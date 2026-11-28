@@ -127,7 +127,8 @@ visitor can see.
   in `audience.js`, as a named fact such as `shows.buildDetails`. Test that fact where
   the markup is built. Page code never tests the audience itself.
   Three customer-view rules live outside that list: `styles.css` hides `.developer-only`
-  markup and the branch and compiler tags, and `environment.js` keeps customers on Main.
+  markup and the branch and compiler tags, and `environment.js` keeps customers on the build's
+  catalog branch, Main in production.
 - Give each section of the model page its own module: `performance-section.js`,
   `execution-section.js`, and `accuracy-section.js`. A section module never imports
   `model-view.js` or another section. Markup that sections share goes in
@@ -258,8 +259,8 @@ of `tools/model_report/metrics.json`, and tests keep them in step. Run
 search, and the filters a visitor uses. This section holds what the code does behind
 them.
 
-The customer catalog reads Main's `/catalogs/current` snapshot in one registry
-request. The snapshot supplies model definitions, build and package IDs, and the
+The customer catalog reads its branch's `/catalogs/current` snapshot in one registry
+request, Main's unless a staging build names another branch. The snapshot supplies model definitions, build and package IDs, and the
 taxonomy. The browser renders cards from those definitions and leaves out no
 build profile the snapshot lists. Table and Compare retrieve measurements for their
 views, and the model page loads full run data on demand.
@@ -410,7 +411,8 @@ and publishes it as run metadata.
 
 | Setting | Values | Default | Selects |
 | --- | --- | --- | --- |
-| `MODEL_BROWSER_UI_MODE` | `developer`, `customer` | `developer` | The view. Customer shows Main only, and developer shows the branch selector |
+| `MODEL_BROWSER_UI_MODE` | `developer`, `customer` | `developer` | The view. Customer shows one branch's catalog, and developer shows the branch selector |
+| `MODEL_BROWSER_CATALOG_BRANCH` | A branch name | `main` | The catalog the customer view shows. A production build accepts only `main`; **Deploy Model Browser & Docs** sets the deployed branch on staging |
 | `MODEL_BROWSER_ENVIRONMENT` | `staging`, `production` | `staging` | The registry API, the site origin, and the environment label |
 | `MODEL_REGISTRY_API_URL` | An HTTPS origin, or `http://localhost` for a preview | The selected environment's public registry | Another registry API |
 | `MODEL_HERO_CDN_BASE_URL` | An HTTPS URL, or empty | See [Hero image CDN](#hero-image-cdn) | Where hero images load from |
@@ -479,7 +481,9 @@ Every push and pull request builds the developer view,
 so staging always shows it after a push to Main or Develop. Only a manual
 [**Deploy Model Browser & Docs**](#deploy-from-github-actions) dispatch with the
 `customer` audience builds the
-customer view of the main catalog. Both use the same staging API and
+customer view, of the dispatched branch's catalog on staging and of Main's in production. A
+staging customer deployment from `develop` shows what customers will see once `develop` merges
+into `main`, with `develop`'s own platform and Core instead of the selections `main` published. Both use the same staging API and
 publication URL. The last publication wins; the catalog branch selector does not
 change the site's view.
 

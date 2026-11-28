@@ -91,7 +91,8 @@ customers see would be a line such as `customerNotice: !developer`.
 
 Three customer-view rules live outside this list, and the header of `audience.js` names
 them. `styles.css` hides `.developer-only` markup, and the branch and compiler tags.
-`environment.js` keeps customers on Main.
+`environment.js` keeps customers on the catalog branch the build names, which a production build
+holds to `main`.
 
 ### Hide something new from customers
 

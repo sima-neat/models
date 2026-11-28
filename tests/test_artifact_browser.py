@@ -456,6 +456,29 @@ def test_portal_config_assets_preserve_audience_and_backend_on_rollback(tmp_path
         assert retained[name] == content
 
 
+def test_customer_view_reads_the_deployed_branch_on_staging_and_main_in_production() -> None:
+    script = f"""
+import {{portalConfig}} from {json.dumps((PORTAL_ASSEMBLER.with_name("portal-config.mjs")).as_uri())};
+import {{branchPolicy}} from {json.dumps((BROWSER / "environment.js").as_uri())};
+const config = (env) => portalConfig({{MODEL_BROWSER_UI_MODE: "customer", ...env}});
+const failure = (env) => {{ try {{ config(env); return null; }} catch (error) {{ return error.message; }} }};
+console.log(JSON.stringify({{
+  staging: branchPolicy(config({{MODEL_BROWSER_CATALOG_BRANCH: "develop"}})),
+  unset: branchPolicy(config({{}})),
+  production: failure({{MODEL_BROWSER_ENVIRONMENT: "production", MODEL_BROWSER_CATALOG_BRANCH: "develop"}}),
+  invalid: failure({{MODEL_BROWSER_CATALOG_BRANCH: "-x"}}),
+  developer: branchPolicy(portalConfig({{MODEL_BROWSER_CATALOG_BRANCH: "release-1"}}), "?branches=0"),
+}}));
+"""
+    result = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    policies = json.loads(result.stdout)
+    assert policies["staging"] == {"enabled": False, "defaultBranch": "develop"}
+    assert policies["unset"] == {"enabled": False, "defaultBranch": "main"}
+    assert policies["production"] == "The production customer view reads only the main catalog."
+    assert policies["invalid"] == "Unsupported catalog branch: -x"
+    assert policies["developer"] == {"enabled": False, "defaultBranch": "main"}
+
+
 def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> None:
     shutil.copytree(BROWSER, tmp_path / "artifact-browser")
     assert assemble_portal(tmp_path).returncode == 0

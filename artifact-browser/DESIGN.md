@@ -25,7 +25,8 @@ Standalone previews keep a local header when the shared shell is unavailable.
 
 The build selects the audience. Every push builds the developer view, with
 branch/compiler filters, build history and contributor navigation; a manual
-deployment chooses the customer view of the Main catalog. Both default to the staging registry
+deployment chooses the customer view of the dispatched branch's catalog on staging, and of Main's in
+production. Both default to the staging registry
 and publish to the same staging site; `?env=prod` explicitly previews production
 data with the same staged UI and a Production registry label. Selecting a catalog branch changes data,
 never the audience of the built site. `?branches=0` hides only the branch selector

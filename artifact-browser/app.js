@@ -307,9 +307,9 @@ async function initialize() {
     }
   }
   if (navigationId !== state.navigationId) return;
-  // Without branch selection, the page shows a selection main published, chosen before the cache is read
-  // because the cache keeps each selection's catalog apart.
-  if (!branchSelectionEnabled) {
+  // Without branch selection, a page on Main shows a selection main published, chosen before the cache is read
+  // because the cache keeps each selection's catalog apart. Another branch shows its own catalog's platform and Core.
+  if (!branchSelectionEnabled && DEFAULT_BRANCH === "main") {
     state.selections = await fetchSelections();
     if (navigationId !== state.navigationId) return;
     state.selection = chooseSelection(state.selections, link.get("platform"), link.get("core"));

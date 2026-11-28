@@ -18,7 +18,9 @@ Standalone previews retain local navigation when the shared header is unavailabl
 
 The browser has two views. The customer view shows the catalog of a release that main
 published, one per platform and Neat Core version, and shows Main's catalog until main
-publishes one. It hides the
+publishes one. On staging, a customer view deployed from `develop` shows `develop`'s catalog
+with its platform and Neat Core instead, as customers will see it after `develop` merges into
+`main`. It hides the
 branch and compiler filters, build history, the Details section and contributor
 navigation. It also leaves out the board's Linux memory, MLA Utilization, the
 **Raw result** download, and the commit and workflow links of each result. It leaves
