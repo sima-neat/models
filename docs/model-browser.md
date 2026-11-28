@@ -257,11 +257,13 @@ in this order:
    A component whose stages were not
    measured or simulated, or whose board and simulator stages differ, says so instead.
    Customers do not see this section, because its rates rest on a simulator estimate.
-   **Performance Details** has three cards on the left:
+   **Performance Details** has four cards on the left:
    **Performance** with the throughput, the mean latency, and the p50, p95,
    and p99 latency in one row; **Heat** with the SoC and SoM temperatures;
-   and **CPU** with the core count, the load over all cores and on the
-   busiest core, and a bar per core with its average and peak. On the right,
+   **CPU** with the core count, the load over all cores and on the
+   busiest core, and a bar per core with its average and peak; and **DevKit**
+   with the 1 GHz MLA clock, the 1.4 GHz CPU clock, and the 16 GB SoM that every
+   benchmark since 2026-10-13 ran on, which the CSV also lists. On the right,
    **Power** opens with a bar that splits the average SoM power by rail; the
    two SoC rails sit in one block outlined like the SoC row's mark and
    coloured like the MLA and Non-MLA rows. Below it are the average and peak
