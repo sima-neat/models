@@ -137,7 +137,10 @@ not report fields. Publication records them on the run.
   dimension. A generation measurement has workload, role, and decoding dimensions.
 - The run environment records the DevKit's clocks, CPU governor, and kernel from
   `environment.json`, which `check-report` wrote on the board, and the catalog's
-  `catalog_inputs` under `properties`.
+  `catalog_inputs` under `properties`. Vulcan's readers do not return these properties, so
+  a performance result's test summary also carries `devkit`: the MLA and CPU clocks and the
+  SoM memory (`som_memory_gib`, Linux's `MemTotal` rounded up to a power of two), which the
+  model page shows.
 
 A run completes even when its model tests failed, so that stage is not measured again. The
 `check` job fails the workflow afterward.

@@ -180,6 +180,7 @@ export function readPerformance(benchmarkRun, order = []) {
       generation: report.generation || null,
       workloads: generationWorkloads(report.generation),
       timestamp: run?.finished_at || run?.created_at || null,
+      devkit: report.devkit || null,
       modelId: run?.metadata?.model_id,
       buildProfileId: run?.metadata?.build_profile_id,
       components: inRunOrder(Object.entries(report.components || {}), order).map(([id, component]) => ({

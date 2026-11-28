@@ -19,6 +19,7 @@ from model_registry.report_publication import (
     compiled_mpks,
     model_component_mpks,
     publish_report,
+    som_memory_gib,
 )
 from model_report import METRICS, REPORT_FILE
 
@@ -247,6 +248,7 @@ def publish(
     write_json(output / "environment.json", {
         "board_model": "Modalix", "kernel_release": "6.1", "machine": "aarch64", "cpu_count": 8,
         "cpu_governor": "userspace", "mla_frequency_hz": 1000000000, "cpu_frequency_khz": 1400000,
+        "som_memory_gib": 16,
     })  # fmt: skip
     (output / f"{stage}.log").write_text("measured\n", encoding="utf-8")
     calls = []
@@ -290,7 +292,10 @@ def test_publish_report_publishes_one_whole_model_run_under_the_package_run(tmp_
     test_path = f"/v1/runs/{BENCHMARK_RUN}/test-results/performance/model"
     test_result = next(body for _, path, body in calls if path == test_path)
     assert test_result["status"] == "failed"
-    assert test_result["summary"] == report
+    # The result carries the DevKit it ran on, which the model page shows.
+    assert test_result["summary"] == {
+        **report, "devkit": {"mla_frequency_hz": 1000000000, "cpu_frequency_khz": 1400000, "som_memory_gib": 16}
+    }
     assert test_result["report_artifact_id"] and test_result["log_artifact_id"]
     measurements = next(body for _, path, body in calls if path.endswith("/measurements/batch"))["measurements"]
     assert {item["name"]: item["value"] for item in measurements} == {
@@ -453,3 +458,8 @@ def test_every_component_requires_its_own_metrics(tmp_path, monkeypatch):
         ValidationError, match="decoder: required performance metrics were not measured: avg_power_watts"
     ):
         check_report(tmp_path / REPORT_FILE, ROOT, "rf_detr_nano", "w8a8_mixed_w16a16", "performance")
+
+
+@pytest.mark.parametrize(("mem_total_kib", "gib"), [(14042352, 16), (6900000, 8), (29500000, 32)])
+def test_som_memory_rounds_linux_memory_up_to_the_soms_size(mem_total_kib: int, gib: int) -> None:
+    assert som_memory_gib(f"MemTotal:       {mem_total_kib} kB\nMemFree: 1 kB\n") == gib

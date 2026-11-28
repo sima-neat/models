@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import subprocess
@@ -42,6 +43,9 @@ PACKAGE_RECEIPT = "packages/default/registry-publication.json"
 MLA_FREQUENCY = Path("/sys/class/devfreq/5000000.mla/cur_freq")
 CPU_FREQUENCY = Path("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
 CPU_GOVERNOR = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+MEMINFO = Path("/proc/meminfo")
+# The board readings a performance result carries for the model page.
+DEVKIT_KEYS = ("mla_frequency_hz", "cpu_frequency_khz", "som_memory_gib")
 
 
 def _model(root: Path, model_id: str) -> JsonObject:
@@ -172,8 +176,16 @@ def runner_environment(*, native: bool = False) -> JsonObject:
         "cpu_governor": CPU_GOVERNOR.read_text(encoding="utf-8").strip() if CPU_GOVERNOR.exists() else None,
         "mla_frequency_hz": int(MLA_FREQUENCY.read_text(encoding="utf-8")) if MLA_FREQUENCY.exists() else None,
         "cpu_frequency_khz": int(CPU_FREQUENCY.read_text(encoding="utf-8")) if CPU_FREQUENCY.exists() else None,
+        "som_memory_gib": som_memory_gib(MEMINFO.read_text(encoding="utf-8")) if MEMINFO.exists() else None,
         "runner": os.environ.get("RUNNER_NAME", platform.node()),
     }
+
+
+def som_memory_gib(meminfo: str) -> int:
+    """The SoM's memory size: Linux's MemTotal rounded up to a power of two, because firmware and
+    accelerator carve-outs keep part of the SoM from Linux (a 16 GiB SoM reports about 13.4 GiB)."""
+    kib = next(int(line.split()[1]) for line in meminfo.splitlines() if line.startswith("MemTotal:"))
+    return 1 << math.ceil(math.log2(kib / 2**20))
 
 
 def check_report(
@@ -470,13 +482,16 @@ def publish_report(
         for name, (filename, artifact_type, media_type) in files.items()
     }
     summary = report
+    if stage == "performance":
+        # The DevKit the measurement ran on, which the model page shows beside the readings.
+        summary = {**report, "devkit": {key: board.get(key) for key in DEVKIT_KEYS}}
     if native:
         # Full-dataset token timings belong in the artifact, not an unbounded inline API response.
         def compact(workload):
             return {key: compact(value) if key == "baseline" else value
                     for key, value in workload.items() if key != "requests"}
 
-        summary = {**report, "generation": {**report["generation"],
+        summary = {**summary, "generation": {**report["generation"],
             "workloads": [compact(workload) for workload in report["generation"]["workloads"]]}}
     test_body: JsonObject = {
         "status": test_status,

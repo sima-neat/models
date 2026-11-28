@@ -262,8 +262,9 @@ in this order:
    and p99 latency in one row; **Heat** with the SoC and SoM temperatures;
    **CPU** with the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak; and **DevKit**
-   with the 1 GHz MLA clock, the 1.4 GHz CPU clock, and the 16 GB SoM that every
-   benchmark since 2026-10-13 ran on, which the CSV also lists. On the right,
+   with the MLA clock, the CPU clock, and the SoM memory the benchmark ran on, which
+   the CSV also lists. A result published before the board recorded them shows the
+   1 GHz, 1.4 GHz, and 16 GB that every benchmark since 2026-10-13 ran on. On the right,
    **Power** opens with a bar that splits the average SoM power by rail; the
    two SoC rails sit in one block outlined like the SoC row's mark and
    coloured like the MLA and Non-MLA rows. Below it are the average and peak
