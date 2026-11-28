@@ -96,8 +96,8 @@ function devkitCard() {
   };
 }
 
-// Performance, heat, CPU, and DevKit fill the left column; power, memory, and any other measurements the right.
-const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other"]);
+// Performance, heat, and CPU fill the left column; power, memory, any other measurements, and the DevKit the right.
+const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);
 
 // The tiles and cards place these metrics; any other measured metric is listed under Other measurements.
 const PLACED_METRICS = new Set([
@@ -227,12 +227,12 @@ function performanceDetails(performance, run) {
     power: { lead: railSplit(measurements) },
   };
   const cards = DETAIL_CARDS.map((card) => detailCard(measurements, card, additions[card[0]])).filter(Boolean);
-  if (devkitRuns(performance)) cards.push(devkitCard());
   const otherRows = Object.keys(measurements).filter((key) => !PLACED_METRICS.has(key)).sort()
     .map((key) => measuredValue(key, measurements[key])).filter(Boolean).map(metricRow);
   if (otherRows.length) {
     cards.push({ id: "other", title: "Other", markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons.performance}</i>Other measurements</h4><dl>${otherRows.join("")}</dl></div>` });
   }
+  if (devkitRuns(performance)) cards.push(devkitCard());
   const column = (right) => `<div class="detail-column">${cards
     .filter((card) => RIGHT_COLUMN_CARDS.has(card.id) === right)
     .map((card) => card.markup).join("")}</div>`;
