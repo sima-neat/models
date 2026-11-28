@@ -1373,7 +1373,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     for card in ['["performance", "Performance"', '["heat", "Heat"', '["cpu", "CPU"', '["power", "Power"',
                  '["memory", "Memory"']:
         assert card in script
-    assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other"]);' in script
+    assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);' in script
     assert '["Throughput", ["throughput_fps"]' in script
     assert "sync_throughput_fps" not in browser
     assert "batchSize" not in browser

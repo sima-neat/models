@@ -257,14 +257,11 @@ in this order:
    A component whose stages were not
    measured or simulated, or whose board and simulator stages differ, says so instead.
    Customers do not see this section, because its rates rest on a simulator estimate.
-   **Performance Details** has four cards on the left:
+   **Performance Details** has three cards on the left:
    **Performance** with the throughput, the mean latency, and the p50, p95,
    and p99 latency in one row; **Heat** with the SoC and SoM temperatures;
-   **CPU** with the core count, the load over all cores and on the
-   busiest core, and a bar per core with its average and peak; and **DevKit**
-   with the MLA clock, the CPU clock, and the SoM memory the benchmark ran on, which
-   the CSV also lists. A result published before the board recorded them shows the
-   1 GHz, 1.4 GHz, and 16 GB that every benchmark since 2026-10-13 ran on. On the right,
+   and **CPU** with the core count, the load over all cores and on the
+   busiest core, and a bar per core with its average and peak. On the right,
    **Power** opens with a bar that splits the average SoM power by rail; the
    two SoC rails sit in one block outlined like the SoC row's mark and
    coloured like the MLA and Non-MLA rows. Below it are the average and peak
@@ -283,6 +280,9 @@ in this order:
    every metric, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
    so a new metric shows up without a browser change.
+   **DevKit**, last on the right, shows the MLA clock, the CPU clock, and the SoM memory the
+   benchmark ran on, which the CSV also lists. A result published before the board recorded them
+   shows the 1 GHz, 1.4 GHz, and 16 GB that every benchmark since 2026-10-13 ran on.
    Runtime Layer Analysis sits below Performance Details, followed by an **Execution Graph** disclosure that
    draws the steps the component runs, from input to output, each tagged with the
    processor it runs on; the step on the MLA is the **Compiled Model**. Its summary
