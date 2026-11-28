@@ -8,8 +8,6 @@ export function audienceFacts(uiMode) {
   return {
     // Build history, and a link to one registry run.
     buildHistory: developer,
-    // The compiler filter of the catalog.
-    compilerFilter: developer,
     // Branch runs can augment the published catalog for developers.
     catalogRunMetadata: developer,
     // The Details section of a model page: components, build provenance, package and source inputs.

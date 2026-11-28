@@ -21,7 +21,7 @@ published, one per platform and Neat Core version, and shows Main's catalog unti
 publishes one. On staging, a customer view deployed from `develop` shows `develop`'s catalog
 with its platform and Neat Core instead, as customers will see it after `develop` merges into
 `main`. It hides the
-branch and compiler filters, build history, the Details section and contributor
+branch filter, build history, the Details section and contributor
 navigation. It also leaves out the board's Linux memory, MLA Utilization, the
 **Raw result** download, and the commit and workflow links of each result. It leaves
 out each dataset's **Evaluation details** with the **Published scores** and
@@ -101,9 +101,10 @@ Changing the name, description, or hero does not recompile or remeasure any
 build, because none of them is part of a fingerprint.
 
 The search field matches model, build-profile, and component names and the taxonomy
-labels and family descriptions. Task and model family filters sit beside the cards. Developer view also
-shows Branch, Compiler and Build history directly in the filter panel. Customer
-view keeps Task and Model family, and adds Platform and Neat Core. They open on the newest
+labels and family descriptions. Task, Model family and Compiler filters sit beside the cards. Compiler
+lists the Model Compiler versions of the shown builds. Developer view also
+shows Branch and Build history directly in the filter panel. Customer
+view keeps Task, Model family and Compiler, and adds Platform and Neat Core. They open on the newest
 platform and its default Core release, and a chosen release stays in the URL as `platform`
 and `core`. In the developer view the two filters show the one platform and Core version
 the selected branch's catalog was built with. Both filters are hidden when the catalog

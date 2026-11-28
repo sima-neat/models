@@ -1093,7 +1093,7 @@ def test_developer_filters_are_directly_visible_and_status_is_not_presented() ->
     assert "moreFiltersActive" not in script
     assert html.index('id="task-filter"') < html.index('id="architecture-filter"') < html.index('id="branch-filter"')
     assert '<label class="developer-only branch-filter"><span>Branch</span>' in html
-    assert '<label class="developer-only"><span>Compiler</span>' in html
+    assert '<label><span>Compiler</span><select id="compiler-filter">' in html
     assert 'id="filter-count"' in html
     assert "--filter-surface: color-mix(in srgb, var(--surface) 88%, var(--blue-soft))" in styles
     assert "background: var(--filter-surface)" in styles

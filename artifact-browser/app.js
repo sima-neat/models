@@ -212,7 +212,14 @@ async function loadRuns({ append = false, branch = elements["branch-filter"].val
     const payload = { mode: "models", catalogDefinitions };
     state.catalogLoaded = !runLists;
     applyCatalog(payload);
-    if (!runLists) return;
+    if (!runLists) {
+      // The compile runs of the catalog's own builds name each build's compiler for the Compiler filter,
+      // and add no build. Without them the filter offers only Any version.
+      const catalogRuns = await catalogBuildRuns(catalogDefinitions, [], api, base).catch(() => []);
+      if (requestId !== state.runsRequestId || !catalogRuns.length) return;
+      applyCatalog({ ...payload, compileRuns: catalogRuns }, { cache: false });
+      return;
+    }
 
     const [compile, packages] = await runLists;
     if (requestId !== state.runsRequestId) return;
@@ -248,7 +255,6 @@ async function initialize() {
   elements.search.value = link.get("q") || "";
   elements["history-filter"].checked = shows.buildHistory && link.get("history") === "1";
   state.selectedId = shows.buildHistory ? link.get("run") : null;
-  if (!shows.compilerFilter) elements["compiler-filter"].value = "";
   const compareLink = link.get("view") === "compare";
   // Other pages keep the picks, so returning to Compare finds them.
   if (compareLink) state.comparePicks = picksFromUrl(link);

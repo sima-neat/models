@@ -271,8 +271,9 @@ as soon as the snapshot arrives. When the lists finish, the browser resolves
 missing build IDs through `/runs?summary_ids=…` in batches of up to 40 and
 refreshes the catalog with compiler, source branch, and timing metadata.
 A reader that lacks batch support leaves those fields unavailable for the
-affected builds. The compiler filter includes only builds with a matching
-known compiler. Opening a model still retrieves its exact run data.
+affected builds. The customer view resolves only its catalog's own builds
+that way, to name their compiler, and adds no build. The compiler filter
+includes only builds with a matching known compiler. Opening a model still retrieves its exact run data.
 
 Local storage saves the branch names and each catalog's definitions and
 taxonomy for the next visit. It keeps the live compile and package lists
@@ -420,7 +421,7 @@ and publishes it as run metadata.
 | `MODEL_BROWSER_ANALYTICS_HOST` | A hostname | The selected environment's site host | The only host where analytics runs. Set `127.0.0.1` to test the banner on a local preview |
 
 The view and the environment are independent. Customer view hides contributor
-navigation, branch/compiler filters, build history and the Details section while
+navigation, the branch filter, build history and the Details section while
 retaining browsing, comparison, measurements and downloads.
 `customerPerformanceReport` in `model-report.js` also
 removes the board's Linux memory from each performance report as it is loaded,
