@@ -342,9 +342,10 @@ def find_main_merge_blockers(
     """Say why merging the default branch's `head` into the production branch would change what customers see.
 
     `repository` is checked out at the merge result. A blocker means the production branch would compile,
-    would show a model without the results it shows today, or would keep offering a promoted build of a
-    build profile the merge result no longer declares. A warning names a promoted build the merge leaves
-    without results until it is promoted on the production branch too.
+    would show a model without the results it shows today, would be asked to promote a build that has no
+    results on the default branch, or would keep offering a promoted build of a build profile the merge result
+    no longer declares. A warning names a promoted build the merge leaves without results until it is promoted
+    on the production branch too.
     """
     root = Path(repository).expanduser().resolve()
     blockers: list[str] = []
@@ -376,6 +377,14 @@ def find_main_merge_blockers(
                 f"{model['id']}/{profile_id} is promoted to another build on {DEFAULT_BRANCH}: promote it on "
                 f"{PRODUCTION_BRANCH} after the merge, until then it has no results there"
                 for profile_id in replaced
+            )
+            # A build promoted only on develop is promoted on main after the merge, and main then shows its
+            # develop results, so it needs them now.
+            blockers.extend(
+                f"{model['id']}/{profile_id} is promoted on {DEFAULT_BRANCH} without a {stage} result: measure "
+                f"it or withdraw the promotion on {DEFAULT_BRANCH}"
+                for profile_id in sorted(set(model.get("approved_deployments", {})) - set(shown))
+                for stage in _missing_results(read, read_api_url, model, profile_id)
             )
         else:
             shown = sorted(model.get("benchmark_fingerprints") or {})

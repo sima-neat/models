@@ -1437,6 +1437,10 @@ def stage_benchmark_baseline(
     identity = {"model_id": reference["id"], "display_name": reference["display_name"], "build_profile_id": profile,
                 "deployment": f"{reference['id']}/{profile}/{component['component_id']}/deployment",
                 "compile_run_id": component["run_id"], "artifact_sha256": component["artifact_sha256"]}
+    # The DevKit reads the subset to measure from this receipt, so the benchmark needs no model.yaml there.
+    samples = model.get("performance", {}).get("samples")
+    if samples:
+        identity["samples"] = samples
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps(identity, indent=2) + "\n")
     return result
