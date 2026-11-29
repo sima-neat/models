@@ -47,7 +47,8 @@ depends on.
 
 A push reruns each build whose fingerprint changed. Some files are fingerprint inputs of every
 model: `scripts/run_model_compilation.sh`, the compile helpers in
-`tools/model_registry/compile_script.py`, the image listing in `tools/model_inputs/images.py`,
+`tools/model_registry/compile_script.py`, the `model.yaml` validation in
+`tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
 `scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
 `BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, and `ACCURACY_TOOLING` in `fingerprints.py`, the
 compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Three
