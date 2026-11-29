@@ -73,8 +73,31 @@ const DETAIL_CARDS = [
   ]],
 ];
 
-// Performance, heat, and CPU fill the left column; power, memory, and any other measurements the right.
-const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other"]);
+// The DevKit every published benchmark ran on. scripts/run_model_performance.sh has set both clocks since
+// 2026-10-13 and stops before measuring when the board does not run at them, and every benchmark runner is a
+// 16 GB SoM (runner label modalix-som-16gig). A run's report does not record them, so the card states them.
+const DEVKIT = [
+  ["MLA clock", "1", "GHz", "MLA clock during the measurement."],
+  ["CPU clock", "1.4", "GHz", "Clock of every CPU core during the measurement."],
+  ["SoM memory", "16", "GB", "Memory of the SoM the model ran on."],
+];
+const DEVKIT_SINCE = "2026-10-13";
+
+function devkitRuns(performance) {
+  return Boolean(performance.timestamp) && performance.timestamp >= DEVKIT_SINCE;
+}
+
+function devkitCard() {
+  const rows = DEVKIT.map(([label, text, unit, info]) => `<tr><th scope="row">${readingLabel(label)}${infoMark(info)}</th>${readingCell({ text, unit })}</tr>`);
+  return {
+    id: "devkit",
+    title: "DevKit",
+    markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons.architecture}</i>DevKit</h4><table><tbody>${rows.join("")}</tbody></table></div>`,
+  };
+}
+
+// Performance, heat, and CPU fill the left column; power, memory, any other measurements, and the DevKit the right.
+const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);
 
 // The tiles and cards place these metrics; any other measured metric is listed under Other measurements.
 const PLACED_METRICS = new Set([
@@ -209,6 +232,7 @@ function performanceDetails(performance, run) {
   if (otherRows.length) {
     cards.push({ id: "other", title: "Other", markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons.performance}</i>Other measurements</h4><dl>${otherRows.join("")}</dl></div>` });
   }
+  if (devkitRuns(performance)) cards.push(devkitCard());
   const column = (right) => `<div class="detail-column">${cards
     .filter((card) => RIGHT_COLUMN_CARDS.has(card.id) === right)
     .map((card) => card.markup).join("")}</div>`;
@@ -243,6 +267,7 @@ function performanceCsv(performance) {
     ["CPU cores", performance.cpuCores.length], ["Measured", performance.timestamp], ["Board telemetry", telemetry?.status],
     ["Sentinel", telemetry?.sentinelVersion], ["Telemetry samples", telemetry?.samples],
     ["Telemetry interval", seconds(telemetry?.intervalMs), "s"], ["Runtime", performance.tool],
+    ...(devkitRuns(performance) ? DEVKIT.map(([label, text, unit]) => [label, text, unit]) : []),
   ].filter(([, value]) => value || value === 0).forEach(([name, value, unit]) => add("Context", name, value, unit));
   const metric = (section, key) => {
     const shown = measuredValue(key, performance.measurements[key]);
