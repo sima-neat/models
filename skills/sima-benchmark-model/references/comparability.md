@@ -13,6 +13,7 @@ same. The Models repository's published results fix each of these:
 | The scope | A whole-model report and a per-component report measure different things. | a per-component report sets `scope: components` and holds `metrics` under each component. A whole-model report has no `scope` field and holds `metrics` at its top level. |
 | The telemetry source | An older Sentinel reports no EV74 memory. | the presence of `ev74_memory_avg_mib` |
 | For accuracy, the dataset and its samples | A `--limit` run scores a subset. A score compares with a reference only for the same dataset `id`. | each dataset's `split`, `evaluated_samples`, and `available_samples` |
+| For a speculative decoding benchmark, the prompts | Generation speed depends on the prompts. A model page that shows "50 of 1,319" measured a seeded random subset, and the baseline measured the same prompts. | each dataset workload's `measured_samples`, `available_samples`, `selection`, and `seed` |
 
 Results measured before the scripts took a dataset image used Core's synthetic
 inputs without image preprocessing, and YOLO26 then decoded up to 100

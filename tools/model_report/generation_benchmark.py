@@ -550,9 +550,9 @@ def run_benchmark(deployment: Path, output: Path, baseline: Path | None = None, 
     return report
 
 
-def main(model_dir: Path | None = None) -> None:
-    """Run the benchmark for the model whose performance.py calls this. A speculative model passes its folder, whose
-    model.yaml may declare the performance.samples to measure."""
+def main() -> None:
+    """Run the benchmark for the model whose performance.py calls this. A speculative run reads the
+    performance.samples to measure from the staged baseline receipt."""
     parser = argparse.ArgumentParser(description="Measure a compiled LLM/VLM with MoLE performance workloads.")
     parser.add_argument("--deployment", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
@@ -565,11 +565,7 @@ def main(model_dir: Path | None = None) -> None:
         return
     # The datasets go under the job's dataset folder, never into the uploaded output. MoLE reads its text datasets
     # through Hugging Face, so the cache must be set before any import reads it, and offline mode keeps it off the Hub.
-    if model_dir is None:
-        raise ValueError("a speculative benchmark needs its model folder, passed by the model's performance.py")
-    import yaml
-
-    samples = yaml.safe_load((model_dir / "model.yaml").read_text())["performance"].get("samples")
+    samples = json.loads(args.baseline.read_text()).get("samples")
     root = Path(os.environ.get("DATASET_DIR") or args.output)
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root, prefix="speculative-datasets-") as work:

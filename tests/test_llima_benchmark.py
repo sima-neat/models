@@ -441,6 +441,22 @@ def test_declared_baseline_stages_its_deployment_and_records_the_compilation(mon
     receipt = json.loads((tmp_path / "benchmark-baseline.json").read_text())
     assert receipt["compile_run_id"] == "ordinary-run"
     assert receipt["deployment"] == "gemma_4_e2b_it_textonly/w4a16/model/deployment"
+    assert receipt["samples"] == {"text": 50}
+
+
+def test_speculative_main_reads_the_samples_from_the_baseline_receipt(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(bench, "run_benchmark", lambda *args: calls.append(args))
+    receipt = tmp_path / "benchmark-baseline.json"
+    receipt.write_text(json.dumps({"deployment": "baseline", "samples": {"text": 50, "image": 25}}))
+    monkeypatch.setenv("DATASET_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["performance.py", "--deployment", str(tmp_path), "--output", str(tmp_path),
+                                      "--baseline", str(receipt)])
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+
+    bench.main()
+
+    assert calls[0][4] == {"text": 50, "image": 25}
 
 
 def test_speculative_target_and_its_baseline_download_by_compile_run(monkeypatch, tmp_path):
