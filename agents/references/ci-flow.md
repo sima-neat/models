@@ -45,7 +45,8 @@ package and portal build. It compiles nothing, verifies no MPK, and measures not
 `main` takes its builds and results from `develop`
 ([merge into main](branch-catalogs.md#merge-into-main)). The `main-merge` job therefore
 fails a pull request into `main` when the merge would make `main` compile, show fewer
-results, or keep a promoted build of a profile that is no longer declared. It runs `model-registry check-main-merge` (`find_main_merge_blockers` in
+results, promote a build without results, or keep a promoted build of a profile that is no
+longer declared. It runs `model-registry check-main-merge` (`find_main_merge_blockers` in
 `stage_plan.py`), which reads the production registry without credentials and prints one
 line for each of these blockers:
 
@@ -58,7 +59,11 @@ line for each of these blockers:
    completed run.
 5. An on-demand profile that `main` and `develop` promote to the same deployment has a
    benchmark fingerprint without a completed run. LLM and VLM profiles count.
-6. `develop`'s or `main`'s catalog promotes a profile that the merge result's `model.yaml`
+6. An on-demand profile that `develop` promotes to a deployment `main` does not show has a
+   benchmark fingerprint without a completed run. `main` promotes that deployment after the
+   merge and then shows `develop`'s results, so the line asks to measure it or withdraw the
+   promotion on `develop`.
+7. `develop`'s or `main`'s catalog promotes a profile that the merge result's `model.yaml`
    no longer declares, or whose model folder is gone. The line names the branch to
    withdraw the promotion on
    ([when a promoted profile leaves `model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
