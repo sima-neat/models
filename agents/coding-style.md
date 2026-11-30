@@ -192,6 +192,10 @@ changes only `model.yaml`. A test alone does not reach it.
 - `validate_export` checks the written ONNX: the opset with
   `require_onnx_opset_version(model)`, the input and output names in order, their float
   dtypes and static shapes, and that the file holds every tensor itself.
+- When upstream ships its model code only as a file in its repository, not in a package
+  `requirements-convert.txt` can pin, the conversion file set pins that file at the
+  checkpoint's commit, and `convert.py` imports it from beside the checkpoint with
+  `importlib`, so the reference is upstream's own code (`models/superpoint_open`).
 - The script runs the upstream framework and ONNX Runtime on seeded random inputs (`SEEDS`),
   compares the tensors the package keeps with `np.testing.assert_allclose`, and prints one line
   that names the passed check and the output path.
