@@ -168,32 +168,20 @@ function performanceReadings(report) {
   };
 }
 
-// The DevKit of a result that records none. scripts/run_model_performance.sh has set both clocks since 2026-10-13
-// and stops before measuring when the board does not run at them, and every benchmark runner of such a result
-// was a 16 GB SoM (runner label modalix-som-16gig).
-const UNRECORDED_DEVKIT = { mla_frequency_hz: 1e9, cpu_frequency_khz: 1.4e6, som_memory_gb: 16 };
-const UNRECORDED_DEVKIT_SINCE = "2026-10-13";
-
-// The MLA clock, CPU clock, and SoM memory a performance result ran at, or null when nothing establishes them.
-function devkit(report, timestamp) {
-  if (report.devkit) return report.devkit;
-  return timestamp && timestamp >= UNRECORDED_DEVKIT_SINCE ? UNRECORDED_DEVKIT : null;
-}
-
 // A performance report measures the whole model, however many components it runs, and records each
 // component's layer timings and execution plan. The registry stores the report as PostgreSQL jsonb, which
 // reorders its keys, so `order` gives the component IDs in the order the model runs them.
 export function readPerformance(benchmarkRun, order = []) {
   return read(benchmarkRun, "performance", ({ run, report }) => {
-    const timestamp = run?.finished_at || run?.created_at || null;
     return {
       ...performanceReadings(report),
       scope: report.scope || "model",
       tool: pyneatVersion(report),
       generation: report.generation || null,
       workloads: generationWorkloads(report.generation),
-      timestamp,
-      devkit: devkit(report, timestamp),
+      timestamp: run?.finished_at || run?.created_at || null,
+      // The MLA clock, CPU clock, and SoM memory the result ran at. A result from before results recorded them has none.
+      devkit: report.devkit || null,
       modelId: run?.metadata?.model_id,
       buildProfileId: run?.metadata?.build_profile_id,
       components: inRunOrder(Object.entries(report.components || {}), order).map(([id, component]) => ({
