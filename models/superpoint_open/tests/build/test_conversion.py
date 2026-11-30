@@ -171,7 +171,9 @@ class SuperPoint(torch.nn.Module):
             block(c[2], c[3], 3), block(c[3], c[3], 3),
         )
         self.detector = torch.nn.Sequential(block(c[3], c[4], 3), block(c[4], 65, 1, relu=False))
-        self.descriptor = torch.nn.Sequential(block(c[3], c[4], 3), block(c[4], self.conf.descriptor_dim, 1, relu=False))
+        self.descriptor = torch.nn.Sequential(
+            block(c[3], c[4], 3), block(c[4], self.conf.descriptor_dim, 1, relu=False)
+        )
 
     def forward(self, data):
         features = self.backbone(data["image"])
