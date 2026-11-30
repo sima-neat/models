@@ -285,8 +285,10 @@ in this order:
    every metric, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
    so a new metric shows up without a browser change.
-   **DevKit**, last on the right, shows the 1 GHz MLA clock, the 1.4 GHz CPU clock,
-   and the 16 GB SoM that every benchmark since 2026-10-13 ran on, which the CSV also lists.
+   **DevKit**, last on the right, shows the MLA clock, the CPU clock, and the SoM memory
+   the result was measured with, which the CSV also lists. A result from before results
+   recorded them shows the 1 GHz MLA clock, the 1.4 GHz CPU clock, and the 16 GB SoM that
+   every benchmark since 2026-10-13 ran on.
    Runtime Layer Analysis sits below Performance Details, followed by an **Execution Graph** disclosure that
    draws the steps the component runs, from input to output, each tagged with the
    processor it runs on; the step on the MLA is the **Compiled Model**. Its summary

@@ -73,26 +73,26 @@ const DETAIL_CARDS = [
   ]],
 ];
 
-// The DevKit every published benchmark ran on. scripts/run_model_performance.sh has set both clocks since
-// 2026-10-13 and stops before measuring when the board does not run at them, and every benchmark runner is a
-// 16 GB SoM (runner label modalix-som-16gig). A run's report does not record them, so the card states them.
-const DEVKIT = [
-  ["MLA clock", "1", "GHz", "MLA clock during the measurement."],
-  ["CPU clock", "1.4", "GHz", "Clock of every CPU core during the measurement."],
-  ["SoM memory", "16", "GB", "Memory of the SoM the model ran on."],
+// The DevKit readings of a performance result: label, key, how many of the key's unit make one shown unit, the
+// shown unit, and the (i) text.
+const DEVKIT_READINGS = [
+  ["MLA clock", "mla_frequency_hz", 1e9, "GHz", "MLA clock during the measurement."],
+  ["CPU clock", "cpu_frequency_khz", 1e6, "GHz", "Clock of every CPU core during the measurement."],
+  ["SoM memory", "som_memory_gb", 1, "GB", "Memory of the SoM the model ran on."],
 ];
-const DEVKIT_SINCE = "2026-10-13";
 
-function devkitRuns(performance) {
-  return Boolean(performance.timestamp) && performance.timestamp >= DEVKIT_SINCE;
+// One [label, text, unit, info] row per DevKit reading the result has.
+function devkitRows(devkit) {
+  return DEVKIT_READINGS.filter(([, key]) => Number.isFinite(devkit?.[key]))
+    .map(([label, key, perUnit, unit, info]) => [label, String(Number((devkit[key] / perUnit).toFixed(2))), unit, info]);
 }
 
-function devkitCard() {
-  const rows = DEVKIT.map(([label, text, unit, info]) => `<tr><th scope="row">${readingLabel(label)}${infoMark(info)}</th>${readingCell({ text, unit })}</tr>`);
+function devkitCard(rows) {
+  const markup = rows.map(([label, text, unit, info]) => `<tr><th scope="row">${readingLabel(label)}${infoMark(info)}</th>${readingCell({ text, unit })}</tr>`);
   return {
     id: "devkit",
     title: "DevKit",
-    markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons.architecture}</i>DevKit</h4><table><tbody>${rows.join("")}</tbody></table></div>`,
+    markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons.architecture}</i>DevKit</h4><table><tbody>${markup.join("")}</tbody></table></div>`,
   };
 }
 
@@ -232,7 +232,8 @@ function performanceDetails(performance, run) {
   if (otherRows.length) {
     cards.push({ id: "other", title: "Other", markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons.performance}</i>Other measurements</h4><dl>${otherRows.join("")}</dl></div>` });
   }
-  if (devkitRuns(performance)) cards.push(devkitCard());
+  const devkit = devkitRows(performance.devkit);
+  if (devkit.length) cards.push(devkitCard(devkit));
   const column = (right) => `<div class="detail-column">${cards
     .filter((card) => RIGHT_COLUMN_CARDS.has(card.id) === right)
     .map((card) => card.markup).join("")}</div>`;
@@ -267,7 +268,7 @@ function performanceCsv(performance) {
     ["CPU cores", performance.cpuCores.length], ["Measured", performance.timestamp], ["Board telemetry", telemetry?.status],
     ["Sentinel", telemetry?.sentinelVersion], ["Telemetry samples", telemetry?.samples],
     ["Telemetry interval", seconds(telemetry?.intervalMs), "s"], ["Runtime", performance.tool],
-    ...(devkitRuns(performance) ? DEVKIT.map(([label, text, unit]) => [label, text, unit]) : []),
+    ...devkitRows(performance.devkit).map(([label, text, unit]) => [label, text, unit]),
   ].filter(([, value]) => value || value === 0).forEach(([name, value, unit]) => add("Context", name, value, unit));
   const metric = (section, key) => {
     const shown = measuredValue(key, performance.measurements[key]);

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from model_registry import report_publication
 from model_registry.dependencies import catalog_inputs
 from model_registry.errors import ValidationError
 from model_registry.fingerprints import benchmark_fingerprint
@@ -239,6 +240,26 @@ def test_check_report_rejects_a_stage_the_profile_does_not_measure(tmp_path: Pat
         check_report(tmp_path / REPORT_FILE, repository, "resnet_50", "w16a16", "accuracy")
 
 
+DEVKIT = {"mla_frequency_hz": 1000000000, "cpu_frequency_khz": 1400000, "som_memory_gb": 16}
+
+
+@pytest.mark.parametrize(("device_tree_model", "som_memory_gb"), [
+    ("SiMa.ai Modalix SoM 16Gig Board\x00", 16),
+    ("SiMa.ai Modalix SoM 8Gig Board\x00", 8),
+    ("SiMa.ai Modalix SoM Board\x00", None),
+    (None, None),
+])  # fmt: skip
+def test_som_memory_comes_from_the_device_tree_model(
+    monkeypatch, tmp_path: Path, device_tree_model: str | None, som_memory_gb: int | None
+) -> None:
+    path = tmp_path / "model"
+    if device_tree_model is not None:
+        path.write_text(device_tree_model, encoding="utf-8")
+    monkeypatch.setattr(report_publication, "SOM_MODEL", path)
+
+    assert report_publication._som_memory_gb() == som_memory_gb
+
+
 def publish(
     tmp_path: Path, model_id: str, profile_id: str, stage: str, report: dict, repository: Path = ROOT
 ) -> tuple[list, dict]:
@@ -246,7 +267,7 @@ def publish(
     write_json(output / REPORT_FILE, report)
     write_json(output / "environment.json", {
         "board_model": "Modalix", "kernel_release": "6.1", "machine": "aarch64", "cpu_count": 8,
-        "cpu_governor": "userspace", "mla_frequency_hz": 1000000000, "cpu_frequency_khz": 1400000,
+        "cpu_governor": "userspace", **DEVKIT,
     })  # fmt: skip
     (output / f"{stage}.log").write_text("measured\n", encoding="utf-8")
     calls = []
@@ -290,7 +311,8 @@ def test_publish_report_publishes_one_whole_model_run_under_the_package_run(tmp_
     test_path = f"/v1/runs/{BENCHMARK_RUN}/test-results/performance/model"
     test_result = next(body for _, path, body in calls if path == test_path)
     assert test_result["status"] == "failed"
-    assert test_result["summary"] == report
+    assert test_result["summary"] == {**report, "devkit": DEVKIT}
+    assert create["environment"]["properties"]["som_memory_gb"] == 16
     assert test_result["report_artifact_id"] and test_result["log_artifact_id"]
     measurements = next(body for _, path, body in calls if path.endswith("/measurements/batch"))["measurements"]
     assert {item["name"]: item["value"] for item in measurements} == {
@@ -305,9 +327,13 @@ def test_publish_report_publishes_one_whole_model_run_under_the_package_run(tmp_
 def test_publish_report_counts_each_evaluated_accuracy_sample(tmp_path: Path) -> None:
     registered_build(tmp_path / "_compiled", "resnet_50", "w8a8", ["model"])
 
-    calls, result = publish(tmp_path, "resnet_50", "w8a8", "accuracy", accuracy_report())
+    report = accuracy_report()
+
+    calls, result = publish(tmp_path, "resnet_50", "w8a8", "accuracy", report)
 
     assert calls[0][2]["run_type"] == result["run_type"] == "model_accuracy"
+    # Only a performance result depends on the clocks, so only it carries the DevKit.
+    assert next(body for _, path, body in calls if "/test-results/" in path)["summary"] == report
     measurements = next(body for _, path, body in calls if path.endswith("/measurements/batch"))["measurements"]
     assert sorted(item["name"] for item in measurements) == [
         "model.accuracy.top1_accuracy",

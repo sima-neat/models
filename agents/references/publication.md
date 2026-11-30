@@ -131,13 +131,16 @@ not report fields. Publication records them on the run.
   workloads), and `<stage>-log`.
 - Its test result `<stage>/model` holds the whole report as the summary and the model
   test outcome as the status. A generation report's summary leaves out per-request timings,
-  which stay in the artifact.
+  which stay in the artifact. A performance summary also holds `devkit`: the MLA clock, the
+  CPU clock, and the SoM memory from `environment.json`, which the model page's DevKit card
+  shows. The report artifact does not hold it.
 - It has one measurement per metric, named by the metric's `registry_name`. An accuracy
   measurement has a `dataset` dimension. A component measurement has a `component_id`
   dimension. A generation measurement has workload, role, and decoding dimensions.
-- The run environment records the DevKit's clocks, CPU governor, and kernel from
-  `environment.json`, which `check-report` wrote on the board, and the catalog's
-  `catalog_inputs` under `properties`.
+- The run environment records the DevKit's clocks, SoM memory, CPU governor, and kernel
+  from `environment.json`, which `check-report` wrote on the board, and the catalog's
+  `catalog_inputs` under `properties`. No registry reader returns `properties`, which is
+  why the summary repeats what the model page shows.
 
 A run completes even when its model tests failed, so that stage is not measured again. The
 `check` job fails the workflow afterward.

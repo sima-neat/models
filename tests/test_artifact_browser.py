@@ -311,8 +311,11 @@ def test_preview_resolves_each_benchmark_fingerprint_to_a_model_report(preview: 
         assert set(measured["parameters"]) == {stage, "builds", "runtime"}
         [test] = measured["tests"]
         assert (test["suite"], test["name"], test["status"]) == (stage, "model", "passed")
-        validator.validate(test["summary"])
-        assert test["summary"]["stage"] == stage
+        # A performance summary is the model report with the DevKit the result ran on.
+        report = dict(test["summary"])
+        assert (report.pop("devkit", None) is not None) == (stage == "performance")
+        validator.validate(report)
+        assert report["stage"] == stage
     metrics = accuracy["tests"][0]["summary"]["datasets"]["imagenet-2012-val"]["metrics"]
     assert set(metrics) == {"top1_accuracy", "top5_accuracy"}
     assert accuracy["parameters"]["accuracy"]["datasets"]["imagenet-2012-val"]["id"] == "imagenet-2012"

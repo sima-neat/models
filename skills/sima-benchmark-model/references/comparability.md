@@ -47,6 +47,12 @@ and select the build profile's tab. Compare these fields:
 The page's SoC power tile adds up separate power readings and matches no single
 field of the report, so compare throughput, latency, and accuracy.
 
+The **DevKit** card under Performance Details shows the MLA clock, the CPU clock,
+and the SoM memory the published result ran with. Read the memory of your own
+SoM with `cat /proc/device-tree/model`, which prints a name such as
+`SiMa.ai Modalix SoM 16Gig Board`. Linux reports less in `MemTotal`: about
+14 GB on that SoM.
+
 ## Compare with the expected values
 
 Each published model's `tests/tests.yaml` in the Models repository holds the

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import uuid
 from collections.abc import Callable
@@ -42,6 +43,11 @@ PACKAGE_RECEIPT = "packages/default/registry-publication.json"
 MLA_FREQUENCY = Path("/sys/class/devfreq/5000000.mla/cur_freq")
 CPU_FREQUENCY = Path("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
 CPU_GOVERNOR = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+# The device tree names the SoM with the memory fitted on it, such as "SiMa.ai Modalix SoM 16Gig Board". Linux
+# reports less: MemTotal reads 14042352 kB on that SoM.
+SOM_MODEL = Path("/proc/device-tree/model")
+# What a performance result says about the DevKit it ran on, which the model page shows beside the result.
+DEVKIT_READINGS = ("mla_frequency_hz", "cpu_frequency_khz", "som_memory_gb")
 
 
 def _model(root: Path, model_id: str) -> JsonObject:
@@ -147,8 +153,13 @@ def _run_id(value: Any, path: Path) -> str:
         raise ValidationError(f"{path}: run ID must be a UUID") from exc
 
 
+def _som_memory_gb() -> int | None:
+    named = re.search(r"(\d+)Gig", SOM_MODEL.read_text(encoding="utf-8")) if SOM_MODEL.exists() else None
+    return int(named.group(1)) if named else None
+
+
 def runner_environment(*, native: bool = False) -> JsonObject:
-    """The DevKit's installation and clocks, without taking performance measurements."""
+    """The DevKit's installation, clocks, and SoM memory, without taking performance measurements."""
     # Core installs the Neat runtime as Scheduler packages named simaai-*.
     patterns = ["sima-lmm-*"] if native else ["*neat*", "simaai-*"]
     packages = subprocess.run(
@@ -172,6 +183,7 @@ def runner_environment(*, native: bool = False) -> JsonObject:
         "cpu_governor": CPU_GOVERNOR.read_text(encoding="utf-8").strip() if CPU_GOVERNOR.exists() else None,
         "mla_frequency_hz": int(MLA_FREQUENCY.read_text(encoding="utf-8")) if MLA_FREQUENCY.exists() else None,
         "cpu_frequency_khz": int(CPU_FREQUENCY.read_text(encoding="utf-8")) if CPU_FREQUENCY.exists() else None,
+        "som_memory_gb": _som_memory_gb(),
         "runner": os.environ.get("RUNNER_NAME", platform.node()),
     }
 
@@ -391,7 +403,7 @@ def publish_report(
                 "vulcan_environment": environment,
                 **{
                     key: board[key]
-                    for key in ("machine", "cpu_count", "cpu_governor", "mla_frequency_hz", "cpu_frequency_khz")
+                    for key in ("machine", "cpu_count", "cpu_governor", *DEVKIT_READINGS)
                 },
                 **({"catalog_inputs": inputs} if inputs else {}),
             },
@@ -478,6 +490,9 @@ def publish_report(
 
         summary = {**report, "generation": {**report["generation"],
             "workloads": [compact(workload) for workload in report["generation"]["workloads"]]}}
+    if stage == "performance":
+        # Performance depends on the clocks, and accuracy does not.
+        summary = {**summary, "devkit": {key: board[key] for key in DEVKIT_READINGS}}
     test_body: JsonObject = {
         "status": test_status,
         # The browser uses aggregates; Raw result retains every request in the registered artifact.
