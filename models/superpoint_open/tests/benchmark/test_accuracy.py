@@ -186,7 +186,14 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
 
     reference = np.zeros((accuracy.HEIGHT, accuracy.WIDTH), np.float32)
     identity = np.eye(3)
+    cut = []
+
+    def prepare_model(source: Path, output_dir: Path) -> Path:
+        cut.append(source)
+        return output_dir / "heads.onnx"
+
     monkeypatch.setitem(sys.modules, "onnxruntime", type("onnxruntime", (), {"InferenceSession": Session}))
+    monkeypatch.setitem(sys.modules, "surgery", type("surgery", (), {"prepare_model": staticmethod(prepare_model)}))
     monkeypatch.setattr(accuracy, "sequence_dirs", lambda directory: [Path("v_a")])
     monkeypatch.setattr(accuracy, "load_sequence", lambda path: (reference, [(reference, identity)] * 5))
     output = tmp_path / "fp32-baseline.json"
@@ -201,6 +208,7 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
                       "metrics": {name: round(value, 4) for name, value in expected.items()}}
     assert expected == {"keypoint_repeatability": 1.0, "homography_accuracy": 1.0}
     assert feeds == [{"image": (1, 1, accuracy.HEIGHT, accuracy.WIDTH)}] * 6
+    assert cut == [Path("model.onnx")]
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
