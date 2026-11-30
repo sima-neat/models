@@ -93,13 +93,13 @@ def sample_descriptors(keypoints: np.ndarray, raw_descriptors: np.ndarray) -> np
     return sampled / np.maximum(np.linalg.norm(sampled, axis=1, keepdims=True), 1e-12)
 
 
-def decode(logits: np.ndarray, raw_descriptors: np.ndarray, threshold: float = KEYPOINT_THRESHOLD,
-           limit: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Decode one image's channels-first heads: (x, y) pixel keypoints, scores and unit descriptors.
+def select_keypoints(scores: np.ndarray, descriptors: np.ndarray, threshold: float = KEYPOINT_THRESHOLD,
+                     limit: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Keypoints of an [H, W] score map after NMS: (x, y) pixels above the threshold and off the border, their scores,
+    and the [256, H/8, W/8] descriptors sampled there.
 
     Without a limit the keypoints keep upstream's row-major order; with one, the best `limit` come best first.
     """
-    scores = score_map(logits)
     ys, xs = np.nonzero(scores > threshold)
     inside = (ys >= BORDER) & (ys < scores.shape[0] - BORDER) & (xs >= BORDER) & (xs < scores.shape[1] - BORDER)
     ys, xs = ys[inside], xs[inside]
@@ -108,7 +108,13 @@ def decode(logits: np.ndarray, raw_descriptors: np.ndarray, threshold: float = K
         order = np.argsort(-values, kind="stable")[:limit]
         ys, xs, values = ys[order], xs[order], values[order]
     keypoints = np.stack([xs, ys], axis=1).astype(np.float32)
-    return keypoints, values.astype(np.float32), sample_descriptors(keypoints, raw_descriptors)
+    return keypoints, values.astype(np.float32), sample_descriptors(keypoints, descriptors)
+
+
+def decode(logits: np.ndarray, raw_descriptors: np.ndarray, threshold: float = KEYPOINT_THRESHOLD,
+           limit: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decode one image's channels-first raw heads: (x, y) pixel keypoints, scores and unit descriptors."""
+    return select_keypoints(score_map(logits), raw_descriptors, threshold, limit)
 
 
 def synthetic_image(seed: int) -> np.ndarray:

@@ -9,7 +9,6 @@ from pathlib import Path
 from types import ModuleType
 
 import numpy as np
-import onnx
 import pytest
 from model_registry.errors import ValidationError
 from model_registry.model import load_model as load_metadata
@@ -173,7 +172,7 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
     if precision == "w8a8":
         parameters |= {"calibration_bins": 2048, "calibration_samples": 2}
     monkeypatch.setattr(compile_module, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
-    monkeypatch.setattr(compile_module, "validate_source", lambda source: None)
+    monkeypatch.setattr(compile_module, "prepare_model", lambda source, output_dir: tmp_path / "heads.onnx")
     monkeypatch.setattr(compile_module, "check_quantized_keypoints", lambda source, quantized: (1.0, 1.0))
     monkeypatch.setattr(
         compile_module, "calibration_images", lambda dataset, count: np.zeros((count, 480, 640, 1), np.float32)
@@ -187,28 +186,6 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
         assert data is compile_module.convert_data_generator_to_iterable.return_value
     else:
         assert data is None
-
-
-@pytest.mark.parametrize("case", ["valid", "shape"])
-def test_compile_requires_the_converted_interface(
-    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
-) -> None:
-    compile_module = load_script("compile")
-    helper = onnx.helper
-    image = helper.make_tensor_value_info(compile_module.INPUT, onnx.TensorProto.FLOAT, compile_module.INPUT_SHAPE)
-    shapes = dict(compile_module.OUTPUT_SHAPES)
-    if case == "shape":
-        shapes["descriptors"] = (1, 256, 30, 40)
-    outputs = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in shapes.items()]
-    nodes = [helper.make_node("Identity", [compile_module.INPUT], [name]) for name in shapes]
-    path = tmp_path / "model.onnx"
-    onnx.save(helper.make_model(helper.make_graph(nodes, "fixture", [image], outputs)), path)
-
-    if case == "valid":
-        compile_module.validate_source(path)
-    else:
-        with pytest.raises(ValueError, match="Unsupported SuperPoint graph"):
-            compile_module.validate_source(path)
 
 
 def test_calibration_draws_seeded_images_of_the_cal_sequences(

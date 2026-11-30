@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -68,6 +69,17 @@ def sequence_dirs(dataset: Path) -> list[Path]:
     if len(sequences) != SEQUENCES:
         raise SystemExit(f"expected {SEQUENCES} {SPLIT} sequences in {dataset}, found {len(sequences)}")
     return sequences
+
+
+def selected_sequences(dataset: Path, limit: int | None) -> list[Path]:
+    """Every hpatches-val sequence, or a seeded sample of `limit` of them.
+
+    A sample in place of the first `limit`: the names sort illumination (i_*) before viewpoint (v_*) sequences.
+    """
+    sequences = sequence_dirs(dataset)
+    if limit is None or limit >= len(sequences):
+        return sequences
+    return random.Random(0).sample(sequences, limit)
 
 
 def load_sequence(directory: Path) -> tuple[np.ndarray, list[tuple[np.ndarray, np.ndarray]]]:
@@ -180,10 +192,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first sequences only")
+    parser.add_argument("--limit", type=int, help="measure a seeded sample of this many sequences")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
-    sequences = sequence_dirs(Path(dataset_dir))[: args.limit]
+    sequences = selected_sequences(Path(dataset_dir), args.limit)
 
     # PyNeat runs only on the board; fp32_baseline_accuracy.py imports this script on a host.
     import pyneat

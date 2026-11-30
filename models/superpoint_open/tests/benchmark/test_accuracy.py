@@ -104,6 +104,19 @@ def test_sequence_dirs_needs_every_val_sequence(tmp_path: Path, load_script: Cal
         accuracy.sequence_dirs(tmp_path)
 
 
+def test_limit_scores_a_seeded_sample_of_both_kinds(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+    accuracy = load_script("accuracy")
+    names = [f"i_{index:02d}" for index in range(53)] + [f"v_{index:02d}" for index in range(53)]
+    for name in names:
+        (tmp_path / "val" / name).mkdir(parents=True)
+
+    sample = accuracy.selected_sequences(tmp_path, 10)
+
+    assert sample == accuracy.selected_sequences(tmp_path, 10) and len(set(sample)) == 10
+    assert {path.name[0] for path in sample} == {"i", "v"}
+    assert accuracy.selected_sequences(tmp_path, None) == accuracy.sequence_dirs(tmp_path)
+
+
 def test_neat_decodes_with_the_magic_leap_demo_settings(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
     pyneat = sys.modules["pyneat"]

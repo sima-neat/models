@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Compile the converted SuperPoint ONNX into one Modalix MPK and check the quantized keypoints against FP32."""
+"""Cut the converted SuperPoint Open ONNX at its raw heads, compile it into one Modalix MPK, and check the quantized
+keypoints against FP32."""
 
 from __future__ import annotations
 
@@ -12,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
 from afe.apis.defines import (
     BiasCorrectionType,
     HistogramMSEMethod,
@@ -28,28 +28,14 @@ from afe.apis.model import L2CachingMode
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import calibration_images
-from keypoints import (
-    CELL,
-    DESCRIPTOR_SIZE,
-    HEIGHT,
-    KEYPOINT_CHANNELS,
-    WIDTH,
-    decode,
-    sample_descriptors,
-    synthetic_image,
-)
+from keypoints import decode, sample_descriptors, synthetic_image
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from sima_utils.data.data_generator import DataGenerator
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "superpoint_open"
 COMPONENT_ID = "model"
-INPUT = "image"
-INPUT_SHAPE = (1, 1, HEIGHT, WIDTH)
-OUTPUT_SHAPES = {
-    "logits": (1, KEYPOINT_CHANNELS, HEIGHT // CELL, WIDTH // CELL),
-    "descriptors": (1, DESCRIPTOR_SIZE, HEIGHT // CELL, WIDTH // CELL),
-}
 # MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
 INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
 OUTPUT_BYTES = [math.prod(shape) * 4 for shape in OUTPUT_SHAPES.values()]
@@ -95,7 +81,7 @@ def _channels_first(outputs: list[np.ndarray]) -> dict[str, np.ndarray]:
     named = {}
     for output in outputs:
         array = np.asarray(output, dtype=np.float32).transpose(0, 3, 1, 2)
-        names = [name for name, shape in OUTPUT_SHAPES.items() if array.shape == shape]
+        names = [name for name, shape in OUTPUT_SHAPES.items() if list(array.shape) == shape]
         if len(names) != 1:
             raise RuntimeError(f"unexpected quantized output shape: {np.shape(output)}")
         named[names[0]] = array
@@ -147,17 +133,6 @@ def check_quantized_keypoints(source: Path, quantized: Any) -> tuple[float, floa
     return recall, similarity
 
 
-def validate_source(path: Path) -> None:
-    """Require the converted interface: one grayscale image in, the two raw heads out."""
-    graph = onnx.load(str(path), load_external_data=False).graph
-    shapes = {
-        value.name: tuple(dim.dim_value for dim in value.type.tensor_type.shape.dim)
-        for value in [*graph.input, *graph.output]
-    }
-    if shapes != {INPUT: INPUT_SHAPE, **OUTPUT_SHAPES}:
-        raise ValueError(f"Unsupported SuperPoint graph: {shapes}")
-
-
 def audit_mpk(archive: Path) -> None:
     """Require the whole network on one MLA segment, with no host code, and the declared interface."""
     names, manifest = read_mpk_manifest(archive)
@@ -182,7 +157,6 @@ def audit_mpk(archive: Path) -> None:
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
-    validate_source(source)
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     precision = str(parameters["precision"])
     calibration_bins = int(parameters["calibration_bins"]) if precision == "w8a8" else None
@@ -199,7 +173,10 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         build_dir = Path(temporary)
-        importer = onnx_source(str(source), shape_dict={INPUT: INPUT_SHAPE}, layout="NCHW", flexible_batch_size=True)
+        graph = prepare_model(source, build_dir / "graphs")
+        importer = onnx_source(
+            str(graph), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW", flexible_batch_size=True
+        )
         loaded = load_model(importer, target=gen2_target)
         quantized = loaded.quantize(
             calibration_data=calibration_data,
@@ -207,7 +184,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
             model_name=f"{MODEL_ID}_{profile_id}",
             log_level=compiler_log_level(),
         )
-        check_quantized_keypoints(source, quantized)
+        check_quantized_keypoints(graph, quantized)
         quantized.compile(
             output_path=str(build_dir / "mpk"),
             batch_size=1,

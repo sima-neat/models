@@ -1,11 +1,12 @@
-"""Export the MIT-licensed SuperPoint up to its raw heads and check ONNX plus the CPU decode against upstream.
+"""Export the MIT-licensed SuperPoint's forward pass to its dense outputs and check them against upstream.
 
 The weights and the PyTorch model come from rpautrat/SuperPoint at one commit: superpoint_v6_from_tf.pth and
 superpoint_pytorch.py, which model.yaml pins as one file set. The exported graph takes one 640x480 grayscale image
-in [0, 1] and returns the 65 keypoint logits and the 256 descriptor channels before L2 normalization, both on the
-80x60 grid of 8x8 cells, the interface of models/superpoint. The application decodes them on the CPU, or with Neat's
-SuperPoint decoder; keypoints.py is the reference decode. Upstream's own forward pass, which decodes on the GPU or
-CPU in PyTorch, is the reference the export is checked against.
+in [0, 1] and runs upstream's forward pass as far as its outputs keep a fixed shape: the 640x480 keypoint score map
+after softmax, NMS and border removal, and the unit-length 256-channel descriptor map on the 80x60 grid of 8x8 cells.
+Upstream then keeps the pixels above its threshold, a data-dependent count, and samples the descriptors there;
+keypoints.select_keypoints does both on the CPU. Upstream's own forward pass is the reference the export is checked
+against. surgery.py cuts the graph back to the raw heads the package ships.
 """
 
 import argparse
@@ -19,11 +20,10 @@ from keypoints import (
     CELL,
     DESCRIPTOR_SIZE,
     HEIGHT,
-    KEYPOINT_CHANNELS,
     KEYPOINT_THRESHOLD,
     NMS_RADIUS,
     WIDTH,
-    decode,
+    select_keypoints,
     synthetic_image,
 )
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
@@ -47,7 +47,7 @@ CONFIG = {
 }
 INPUT = {"image": [1, 1, HEIGHT, WIDTH]}
 OUTPUTS = {
-    "logits": [1, KEYPOINT_CHANNELS, HEIGHT // CELL, WIDTH // CELL],
+    "scores": [1, HEIGHT, WIDTH],
     "descriptors": [1, DESCRIPTOR_SIZE, HEIGHT // CELL, WIDTH // CELL],
 }
 INTERFACE = {**INPUT, **OUTPUTS}
@@ -87,47 +87,60 @@ def load_upstream(code):
 
 
 def load_superpoint(checkpoint):
-    """Return upstream's SuperPoint with the checkpoint's weights; the code sits beside the checkpoint."""
+    """Return upstream's module, loaded from beside the checkpoint, and its SuperPoint with the weights."""
     import torch
 
-    model = load_upstream(Path(checkpoint).with_name(UPSTREAM_CODE)).SuperPoint(**CONFIG)
+    upstream = load_upstream(Path(checkpoint).with_name(UPSTREAM_CODE))
+    model = upstream.SuperPoint(**CONFIG)
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)
-    return model.eval()
+    return upstream, model.eval()
 
 
-def build_heads(model):
-    """SuperPoint's backbone and its two heads up to their last batch norms, the graph the MPK runs.
+def build_dense(upstream, model):
+    """Upstream's SuperPoint.forward up to its last fixed-shape tensors, with its own batched_nms.
 
-    Upstream applies softmax to the logits and L2-normalizes the descriptors next; the decode does both.
+    Returns the [1, H, W] score map after NMS with -1 on the border, and the unit [1, 256, H/8, W/8] descriptor map.
     """
     import torch
+    import torch.nn.functional as F
 
-    class Heads(torch.nn.Module):
+    class Dense(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.backbone = model.backbone
-            self.detector = model.detector
-            self.descriptor = model.descriptor
+            self.model = model
+            inside = torch.zeros(1, HEIGHT, WIDTH, dtype=torch.bool)
+            inside[:, BORDER:-BORDER, BORDER:-BORDER] = True
+            self.register_buffer("inside", inside)
 
         def forward(self, image):
-            features = self.backbone(image)
-            return self.detector(features), self.descriptor(features)
+            features = self.model.backbone(image)
+            descriptors = F.normalize(self.model.descriptor(features), p=2, dim=1)
+            scores = F.softmax(self.model.detector(features), 1)[:, :-1]
+            b, _, h, w = scores.shape
+            stride = self.model.stride
+            scores = scores.permute(0, 2, 3, 1).reshape(b, h, w, stride, stride)
+            scores = scores.permute(0, 1, 3, 2, 4).reshape(b, h * stride, w * stride)
+            # batched_nms pools the [b, H, W] map as one unbatched image; ONNX MaxPool needs the channel axis.
+            scores = upstream.batched_nms(scores[:, None], self.model.conf.nms_radius)[:, 0]
+            # Upstream writes -1 into the border rows and columns in place; a mask gives the same tensor.
+            return torch.where(self.inside, scores, torch.full_like(scores, -1.0)), descriptors
 
-    return Heads().eval()
+    return Dense().eval()
 
 
-def compare_with_reference(model, image, logits, descriptors):
-    """Require the decode of the exported heads to give upstream's keypoints, scores and descriptors."""
+def compare_with_reference(model, image, scores, descriptors):
+    """Require the keypoints selected from the exported dense outputs to be upstream's, with its scores and
+    descriptors."""
     import torch
 
     with torch.inference_mode():
         expected = model({"image": torch.from_numpy(image[None, None])})
     expected_keypoints = expected["keypoints"][0].numpy()
     threshold = model.conf.detection_threshold
-    actual_keypoints, actual_scores, actual_descriptors = decode(logits[0], descriptors[0], threshold)
+    actual_keypoints, actual_scores, actual_descriptors = select_keypoints(scores[0], descriptors[0], threshold)
     count = len(expected_keypoints)
     if count == 0 or not np.array_equal(actual_keypoints, expected_keypoints):
-        raise AssertionError(f"keypoints differ: {len(actual_keypoints)} decoded, {count} from upstream")
+        raise AssertionError(f"keypoints differ: {len(actual_keypoints)} selected, {count} from upstream")
     np.testing.assert_allclose(actual_scores, expected["keypoint_scores"][0].numpy(), rtol=SCORE_TOLERANCE, atol=1e-6)
     error = float(np.abs(actual_descriptors - expected["descriptors"][0].numpy()).max())
     if error > DESCRIPTOR_TOLERANCE:
@@ -144,10 +157,10 @@ def convert(source, output_dir):
     if torch.__version__.split("+")[0] != EXPORTER:
         raise RuntimeError(f"Expected torch {EXPORTER}, found {torch.__version__}")
     torch.set_num_threads(4)
-    model = load_superpoint(source)
+    upstream, model = load_superpoint(source)
     with torch.inference_mode():
         torch.onnx.export(
-            build_heads(model), torch.zeros(INPUT["image"]), str(output), input_names=list(INPUT),
+            build_dense(upstream, model), torch.zeros(INPUT["image"]), str(output), input_names=list(INPUT),
             output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
         )
     validate_export(output)
@@ -155,8 +168,8 @@ def convert(source, output_dir):
     session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
     for seed in SEEDS:
         image = synthetic_image(seed)
-        logits, descriptors = session.run(None, {"image": image[None, None]})
-        count, error = compare_with_reference(model, image, logits, descriptors)
+        scores, descriptors = session.run(None, {"image": image[None, None]})
+        count, error = compare_with_reference(model, image, scores, descriptors)
         print(f"seed {seed}: {count} keypoints identical to upstream, descriptors within {error:.1e}")
     print(f"Synthetic-input PyTorch/ONNX keypoint check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
     return output

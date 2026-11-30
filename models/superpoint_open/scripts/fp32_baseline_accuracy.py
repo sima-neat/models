@@ -85,10 +85,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
     parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score the first sequences only, for a quick check")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many sequences, for a quick check")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
-    sequences = accuracy.sequence_dirs(Path(directory))[: args.limit]
+    sequences = accuracy.selected_sequences(Path(directory), args.limit)
 
     import onnxruntime
 
