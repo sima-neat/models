@@ -141,17 +141,78 @@ def test_source_must_be_the_pinned_upstream_files(converter: ModuleType) -> None
         converter.validate_source({"type": "file", "uri": files[0]["uri"]})
 
 
-def test_exported_heads_decode_to_the_upstream_keypoints(model_dir: Path, converter: ModuleType) -> None:
-    torch = pytest.importorskip("torch")
-    from model_registry.fetch import Fetcher
-    from model_registry.model import load_and_validate_model
+# superpoint_pytorch.py's model and forward pass, reduced to what the check runs, so the test downloads nothing.
+UPSTREAM_STAND_IN = """
+from types import SimpleNamespace
 
-    # Upstream's model is code fetched with the weights, so this check runs where conversion runs, with torch.
-    checkpoint, *_ = Fetcher().fetch_source(load_and_validate_model(model_dir)["conversion"]["default"]["source"])
-    model = converter.load_superpoint(checkpoint)
+import torch
+import torch.nn.functional as F
+
+
+def block(c_in, c_out, kernel, relu=True):
+    layers = [torch.nn.Conv2d(c_in, c_out, kernel, padding=(kernel - 1) // 2)]
+    layers += [torch.nn.ReLU()] if relu else []
+    return torch.nn.Sequential(*layers, torch.nn.BatchNorm2d(c_out, eps=0.001))
+
+
+def max_pool(x, radius):
+    return F.max_pool2d(x, kernel_size=radius * 2 + 1, stride=1, padding=radius)
+
+
+class SuperPoint(torch.nn.Module):
+    def __init__(self, **conf):
+        super().__init__()
+        self.conf = SimpleNamespace(**conf)
+        c = self.conf.channels
+        self.backbone = torch.nn.Sequential(
+            block(1, c[0], 3), block(c[0], c[0], 3), torch.nn.MaxPool2d(2),
+            block(c[0], c[1], 3), block(c[1], c[1], 3), torch.nn.MaxPool2d(2),
+            block(c[1], c[2], 3), block(c[2], c[2], 3), torch.nn.MaxPool2d(2),
+            block(c[2], c[3], 3), block(c[3], c[3], 3),
+        )
+        self.detector = torch.nn.Sequential(block(c[3], c[4], 3), block(c[4], 65, 1, relu=False))
+        self.descriptor = torch.nn.Sequential(block(c[3], c[4], 3), block(c[4], self.conf.descriptor_dim, 1, relu=False))
+
+    def forward(self, data):
+        features = self.backbone(data["image"])
+        dense = F.normalize(self.descriptor(features), p=2, dim=1)
+        scores = F.softmax(self.detector(features), 1)[:, :-1]
+        b, _, h, w = scores.shape
+        scores = scores.permute(0, 2, 3, 1).reshape(b, h, w, 8, 8).permute(0, 1, 3, 2, 4).reshape(b, h * 8, w * 8)
+        radius, zeros = self.conf.nms_radius, torch.zeros_like(scores)
+        max_mask = scores == max_pool(scores, radius)
+        for _ in range(2):
+            suppressed = max_pool(max_mask.float(), radius) > 0
+            suppressed_scores = torch.where(suppressed, zeros, scores)
+            max_mask = max_mask | ((suppressed_scores == max_pool(suppressed_scores, radius)) & ~suppressed)
+        scores = torch.where(max_mask, scores, zeros)
+        pad = self.conf.remove_borders
+        scores[:, :pad], scores[:, :, :pad], scores[:, -pad:], scores[:, :, -pad:] = -1, -1, -1, -1
+        scores = scores.squeeze(0)
+        idxs = torch.where(scores > self.conf.detection_threshold)
+        keypoints = torch.stack(idxs[-2:], dim=-1).flip(1).float()
+        grid = (keypoints + 0.5) / keypoints.new_tensor([w, h]) / 8 * 2 - 1
+        sampled = F.grid_sample(dense, grid.view(1, 1, -1, 2), mode="bilinear", align_corners=False)
+        descriptors = F.normalize(sampled.reshape(1, dense.shape[1], -1), p=2, dim=1)
+        return {"keypoints": [keypoints], "keypoint_scores": [scores[idxs]], "descriptors": [descriptors[0].T]}
+"""
+
+
+def test_exported_heads_decode_to_the_upstream_keypoints(tmp_path: Path, converter: ModuleType) -> None:
+    torch = pytest.importorskip("torch")
+    code = tmp_path / converter.UPSTREAM_CODE
+    code.write_text(UPSTREAM_STAND_IN, encoding="utf-8")
+    torch.manual_seed(0)
+    model = converter.load_upstream(code).SuperPoint(**{**converter.CONFIG, "detection_threshold": 0.02}).eval()
+    # A random initialization scores nearly every pixel 1/65, where float rounding breaks NMS ties differently in
+    # torch and NumPy. Larger weights give a confident head, like a trained one; compare keypoints above 0.02.
+    with torch.no_grad():
+        for layer in model.modules():
+            if isinstance(layer, torch.nn.Conv2d):
+                torch.nn.init.normal_(layer.weight, 0, 3 / layer.weight[0].numel() ** 0.5)
+    heads = converter.build_heads(model)
     image = converter.synthetic_image(converter.SEEDS.start)
 
-    heads = converter.build_heads(model)
     with torch.inference_mode():
         logits, descriptors = (value.numpy() for value in heads(torch.from_numpy(image[None, None])))
     count, error = converter.compare_with_reference(model, image, logits, descriptors)
