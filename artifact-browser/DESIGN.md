@@ -86,9 +86,10 @@ same by default; independent components have a selector with separate readings.
 Validation and source-link icons sit beside Download; CLI commands live inside
 the download dialog.
 Each section shows its key facts directly; longer detail sits behind one kind of control: a
-full-width row between thin rules, the label on the left, an optional short
-summary, and a › on the right that turns down when the row opens, like a
-settings list. No other expand control exists, so anything that opens looks
+full-width card with a › on the left that turns down when the card opens, the
+label, a short summary of values from inside, and a blue **Show details** label
+on the right. The card's outline turns blue under the pointer, so it reads as
+something to open. No other expand control exists, so anything that opens looks
 and behaves the same. The one exception is the execution graph: a Details
 button beside the diagram opens the tensor table under the graph, so
 the details stay attached to the graph they describe.

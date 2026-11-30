@@ -677,6 +677,18 @@ def test_every_expandable_area_is_the_shared_disclosure_row() -> None:
     assert '<details class="disclosure" data-disclosure=' in browser
     assert "<details" not in html
     assert ".disclosure[open] > summary > .chevron { transform: rotate(90deg); }" in styles
+    # A closed row reads as something to open: the chevron leads, the label says so, and the card's
+    # outline turns blue under the pointer.
+    assert '<summary>${icons.chevron}<span class="disclosure-label">' in browser
+    assert '<span class="disclosure-show">Show details</span>' in browser
+    assert '<span class="disclosure-hide">Hide details</span>' in browser
+    assert ".disclosure:has(> summary:hover) { border-color: var(--blue); }" in styles
+    assert ".disclosure[open] > summary .disclosure-show, .disclosure:not([open]) > summary .disclosure-hide" in styles
+    # The closed Performance Details row shows readings from inside it, and each component's totals
+    # stand in the closed rows of a pipeline.
+    assert '["p99", "latency_p99_ms"]' in browser
+    assert "`${source.label} ${layerTime(source.analysis.totalUs)} µs`" in browser
+    assert "`${label} ${graph.steps.length} steps`" in browser
     # Re-rendering keeps the rows the reader opened, keyed by the row rather than by its section.
     assert "state.openDisclosures.has(key)" in browser
     assert "if (event.target.open) state.openDisclosures.add(key);" in browser

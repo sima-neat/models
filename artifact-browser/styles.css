@@ -506,19 +506,22 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .accuracy-dataset-title h4 { margin: 0; font-size: 1.1rem; font-weight: 650; }
 .published-scores:first-child, .accuracy-scope + .published-scores { margin-top: 0; }
 
-/* One expand control everywhere: a full-width row between thin lines, its name on the left and a chevron
-   on the right that turns down when open. */
-.disclosure { margin-top: 18px; padding: 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.disclosure + .disclosure, .disclosure-list > .disclosure + .disclosure { margin-top: -1px; }
-.disclosure > summary { min-height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 4px; color: var(--ink); font-size: 15px; font-weight: 600; cursor: pointer; list-style: none; }
+/* One expand control everywhere: a card whose row holds a chevron that turns down when open, its name,
+   a summary of what is inside, and a Show details label. The card's outline turns blue under the pointer.
+   Every card keeps the same gap to what is above it, inside a component panel or not. */
+.disclosure { margin-top: 12px; padding: 0; border: 1px solid var(--line); border-radius: 10px; transition: border-color 160ms ease; }
+.disclosure:has(> summary:hover) { border-color: var(--blue); }
+.disclosure > summary { min-height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 16px 0 12px; border-radius: 9px; color: var(--ink); font-size: 15px; font-weight: 600; cursor: pointer; list-style: none; }
 .disclosure > summary::-webkit-details-marker { display: none; }
 .disclosure > summary:hover { background: var(--surface); }
 .disclosure > summary:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .disclosure-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.disclosure-meta { min-width: 0; max-width: 60%; overflow: hidden; color: var(--ink-soft); font-size: 13px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.disclosure-meta { min-width: 0; max-width: 55%; overflow: hidden; color: var(--ink-soft); font-size: 13px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.disclosure-action { flex: 0 0 auto; color: var(--blue); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.disclosure[open] > summary .disclosure-show, .disclosure:not([open]) > summary .disclosure-hide { display: none; }
 .disclosure .chevron { width: 18px; flex: 0 0 auto; fill: none; stroke: var(--ink-soft); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms ease; }
 .disclosure[open] > summary > .chevron { transform: rotate(90deg); }
-.disclosure-body { min-width: 0; padding: 6px 4px 22px; }
+.disclosure-body { min-width: 0; padding: 6px 16px 20px; }
 .disclosure-body > .disclosure:first-child { margin-top: 0; }
 .disclosure-body pre { max-height: 320px; overflow: auto; margin: 0; padding: 17px; border-radius: 8px; background: var(--surface); font: 13px/1.7 var(--font-mono); }
 .disclosure-text { margin: 0 0 10px; color: var(--ink-soft); font-size: 14px; line-height: 1.55; }

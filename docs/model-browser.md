@@ -148,8 +148,11 @@ already chose there is not asked again. The browser works either way, and
 ## The model page
 
 Selecting an individual model opens its page. The page is built to be read at a glance:
-each section shows its key facts directly, and longer detail sits in a row
-marked with › that opens in place. The header places the model image beside its
+each section shows its key facts directly, and longer detail sits in a card that
+opens in place. A closed card shows a ›, its name, a few values from inside it, and
+**Show details**. Its outline turns blue under the pointer. The closed
+**Performance Details** card shows the p99 latency, the peak SoC temperature, the
+CPU load, and the peak MLA memory. The header places the model image beside its
 name, tags, and description in both UI modes; narrow screens stack them. The
 variant selector follows, and below it the download action with the validation
 and source-link icons. A model whose `model.yaml` names an `example_app` also

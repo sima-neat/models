@@ -220,6 +220,13 @@ function telemetryText(telemetry) {
   return `Sentinel ${telemetry.sentinelVersion} · ${telemetry.samples} samples${interval}`;
 }
 
+// Readings the closed Performance Details row shows, so a reader sees there is data inside. None of them
+// is a headline tile.
+const SUMMARY_METRICS = [
+  ["p99", "latency_p99_ms"], ["SoC peak", "peak_die_temperature_c"], ["CPU", "avg_cpu_usage_pct"],
+  ["MLA memory", "mla_memory_peak_mib"],
+];
+
 function performanceDetails(performance, run) {
   const { measurements } = performance;
   const additions = {
@@ -246,8 +253,11 @@ function performanceDetails(performance, run) {
     ? `<button class="performance-action" type="button" data-download="model-report" data-run-id="${escapeHtml(run.id)}">${icons.download}Raw result</button>`
     : "";
   const csv = `<a class="performance-action" href="${escapeHtml(csvDataUrl(performanceCsv(performance)))}" download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV</a>`;
+  const readings = SUMMARY_METRICS.map(([name, key]) => [name, measuredValue(key, measurements[key])])
+    .filter(([, shown]) => shown).map(([name, { text, unit }]) => `${name} ${text} ${unit}`);
   return {
-    titles: cards.map((card) => card.title),
+    // The closed row names its cards when the report holds none of the summary readings.
+    summary: (readings.length ? readings : cards.map((card) => card.title)).join(" · "),
     markup: `<div class="detail-cards">${column(false)}${column(true)}</div>
     <footer class="performance-footer"><dl class="performance-provenance">${provenance}</dl><div class="performance-actions">${raw}${csv}</div></footer>`,
   };
@@ -320,7 +330,7 @@ export function performanceSummary(performance, run, modelId, componentId = "") 
   const details = performanceDetails(performance, run);
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}
     <p class="performance-context">${escapeHtml(performanceContext(performance))}${measurementSource(run, modelId)}</p>
-    ${disclosure(`performance:${run.id}${componentId ? `:${componentId}` : ""}`, "Performance Details", details.markup, details.titles.join(" · "))}`;
+    ${disclosure(`performance:${run.id}${componentId ? `:${componentId}` : ""}`, "Performance Details", details.markup, details.summary)}`;
 }
 
 export function generativeBenchmark(performance, run, method) {
