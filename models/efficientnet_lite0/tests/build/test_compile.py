@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import random
 import sys
 import tarfile
@@ -169,6 +170,48 @@ def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str
 
     with pytest.raises(ValueError, match="unsupported precision 'w8a16'"):
         recipe._quantization("w8a16")
+
+
+def _mpk_manifest(compile_module: ModuleType) -> dict:
+    return {
+        "input_nodes": [{"name": "pixel_values", "size": 1 * 3 * 224 * 224 * 4}],
+        "plugins": [
+            {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
+            {"sequence": 1, "processor": "MLA", "config_params": {}},
+            {
+                "sequence": 2,
+                "processor": "EV74",
+                "config_params": {"kernel": "dequantize"},
+                "output_nodes": [{"size": compile_module.CLASSES * 4}],
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize("case", ["valid", "two_mla", "host", "input_size", "output_size"])
+def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
+    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    compile_module = load_script("compile")
+    manifest = _mpk_manifest(compile_module)
+    plugins = manifest["plugins"]
+    if case == "two_mla":
+        plugins.insert(2, {"sequence": 1, "processor": "MLA", "config_params": {}})
+    elif case == "host":
+        plugins.insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
+    elif case == "input_size":
+        manifest["input_nodes"][0]["size"] //= 2
+    elif case == "output_size":
+        plugins[-1]["output_nodes"][0]["size"] = 1001 * 4
+    archive = _write_archive(
+        tmp_path / "model_mpk.tar.gz", {"model.elf": b"elf", "model_mpk.json": json.dumps(manifest).encode()}
+    )
+
+    if case == "valid":
+        compile_module.audit_mpk(archive, "pixel_values", (1, 3, 224, 224))
+    else:
+        with pytest.raises(RuntimeError):
+            compile_module.audit_mpk(archive, "pixel_values", (1, 3, 224, 224))
 
 
 def test_bf16_builds_quantize_without_calibration_data(
