@@ -12,6 +12,7 @@ from types import ModuleType
 import numpy as np
 import pytest
 from model_registry.dependencies import onnx_opset_version
+from model_registry.errors import ValidationError
 from PIL import Image
 
 OPSET = onnx_opset_version()
@@ -95,7 +96,7 @@ def test_fidelity_selection_is_the_declared_seeded_training_sample(
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
 def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
     recipe = load_script("compile")
-    parameters = recipe._parameters(profile_id)
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
 
     assert parameters["precision"] == profile_id
     if profile_id == "w8a8":
@@ -105,8 +106,8 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
 def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
 
-    with pytest.raises(ValueError, match="no build profile 'w8a16'"):
-        recipe._parameters("w8a16")
+    with pytest.raises(ValidationError, match="unknown build profile: w8a16"):
+        recipe.component_parameters(recipe.MODEL_DIR, "w8a16", recipe.COMPONENT_ID)
 
 
 def test_logits_come_back_in_onnx_order(load_script: Callable[[str], ModuleType]) -> None:
@@ -195,7 +196,7 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
         drawn.append(count)
         return np.zeros((count, 4, 4, 3), np.float32)
 
-    monkeypatch.setattr(recipe, "_parameters", lambda profile_id: parameters)
+    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
     monkeypatch.setattr(recipe, "calibration_samples", samples)
     cut = tmp_path / "cut.onnx"
     monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: cut)
@@ -220,7 +221,7 @@ def test_the_int8_build_requires_the_calibration_dataset(
 ) -> None:
     recipe = load_script("compile")
     parameters = {"precision": "w8a8", "calibration_bins": 2048, "calibration_samples": 2}
-    monkeypatch.setattr(recipe, "_parameters", lambda profile_id: parameters)
+    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
 
     with pytest.raises(ValueError, match="requires --dataset"):
         recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", None)

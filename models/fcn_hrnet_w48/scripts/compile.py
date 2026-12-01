@@ -3,15 +3,13 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import math
 import os
 import shutil
-import tarfile
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -32,6 +30,7 @@ from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import IMAGE_SIZE, calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
+from model_registry.compile_script import component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
 from surgery import prepare_model
@@ -46,14 +45,6 @@ LOGITS_SHAPE = (1, CLASS_COUNT, IMAGE_SIZE // 4, IMAGE_SIZE // 4)
 # MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
 INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
 OUTPUT_BYTES = [math.prod(LOGITS_SHAPE) * 4]
-
-
-def _parameters(profile_id: str) -> dict[str, Any]:
-    model = load_metadata(MODEL_DIR)
-    profiles = [profile for profile in model["build_profiles"] if profile["id"] == profile_id]
-    if len(profiles) != 1:
-        raise ValueError(f"model.yaml declares no build profile {profile_id!r}")
-    return next(item["parameters"] for item in profiles[0]["components"] if item["id"] == COMPONENT_ID)
 
 
 def _quantization(precision: str, calibration_bins: int | None) -> QuantizationParams:
@@ -74,26 +65,9 @@ def _quantization(precision: str, calibration_bins: int | None) -> QuantizationP
     raise ValueError(f"unsupported precision: {precision}")
 
 
-def _read_mpk_manifest(archive: Path) -> tuple[list[str], dict[str, Any]]:
-    with tarfile.open(archive, "r:gz") as stream:
-        members = stream.getmembers()
-        for member in members:
-            path = PurePosixPath(member.name)
-            if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk():
-                raise RuntimeError(f"unsafe MPK member: {member.name}")
-        names = [member.name for member in members]
-        manifests = [name for name in names if name.endswith("_mpk.json")]
-        if len(manifests) != 1:
-            raise RuntimeError(f"expected one MPK manifest, found {manifests}")
-        source = stream.extractfile(manifests[0])
-        if source is None:
-            raise RuntimeError(f"cannot read MPK manifest: {manifests[0]}")
-        return names, json.load(source)
-
-
 def audit_mpk(archive: Path) -> None:
     """Require the whole network on one MLA segment, with no host code, and the declared interface."""
-    names, manifest = _read_mpk_manifest(archive)
+    names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
     plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
@@ -113,7 +87,7 @@ def audit_mpk(archive: Path) -> None:
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
-    parameters = _parameters(profile_id)
+    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     precision = str(parameters["precision"])
     calibration_bins = int(parameters["calibration_bins"]) if precision == "w8a8" else None
     quantization = _quantization(precision, calibration_bins)
@@ -223,38 +197,18 @@ def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict[s
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--dataset", type=Path, help="dataset-registry calibration archive")
-    parser.add_argument("--fidelity-dataset", type=Path, help="dataset-registry fidelity archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    source = args.model.expanduser().resolve()
-    if source.suffix != ".onnx":
-        parser.error("--model must be the verified ONNX from the conversion workflow")
-    if not source.is_file():
-        parser.error(f"model does not exist: {source}")
-    fidelity = load_metadata(MODEL_DIR).get("numerical_fidelity")
-    if fidelity is not None and args.fidelity_dataset is None:
-        parser.error("model.yaml declares numerical_fidelity; pass --fidelity-dataset")
-    dataset = args.dataset.expanduser().resolve() if args.dataset else None
-    if dataset is not None and not dataset.exists():
-        parser.error(f"dataset does not exist: {dataset}")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
     # force replaces any handler an import installed first, which would otherwise drop these lines from the job log.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    output_dir = args.output_dir.expanduser().resolve()
-    archive, quantized = compile_model(source, output_dir, args.build_profile, dataset)
+    archive, quantized = compile_model(arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     logging.info("Compiled MPK: %s", archive)
+    fidelity = load_metadata(MODEL_DIR).get("numerical_fidelity")
     if fidelity is not None:
         logging.info("Measuring numerical fidelity on %d images", fidelity["selection"]["samples"])
         report = measure_fidelity(
-            source, quantized, args.fidelity_dataset.expanduser().resolve(), fidelity, args.build_profile
+            arguments.model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile
         )
-        (output_dir / "fidelity.json").write_text(
+        (arguments.output_dir / "fidelity.json").write_text(
             json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         logging.info("Fidelity: %s", report["metrics"][0])
