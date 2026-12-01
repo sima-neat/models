@@ -453,7 +453,7 @@ accuracy:
 | Field | Meaning |
 | --- | --- |
 | `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
-| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, so the script evaluates at most that many samples of each dataset. Keep it no larger than the smallest dataset the model evaluates, because most `accuracy.py` scripts draw that many samples at random and stop with an error when a dataset holds fewer. Omitted, the script evaluates every sample. Changing it measures accuracy again. |
+| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, so the script evaluates at most that many samples of each dataset. Keep it no larger than the smallest dataset the model evaluates, because most `accuracy.py` scripts draw that many samples at random and stop with an error when a dataset holds fewer. Omitted, the script evaluates every sample. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from
@@ -487,7 +487,20 @@ scopes write one report per build profile. Core reports must hold the metrics
 customers can copy and run with PyNeat; YAML does not duplicate them.
 
 LLMs and VLMs use [MoLE workloads](benchmarking.md#llima-text-and-image-performance)
-with TTFT and token rates.
+with TTFT and token rates. A model whose build profiles declare a
+`benchmark_baseline` may measure a seeded random subset of each speculative
+benchmark dataset instead of every prompt:
+
+```yaml
+performance:
+  samples:
+    text: 50       # prompts per text dataset
+    image: 25      # prompts per image dataset; omit to measure every image prompt
+```
+
+`text` is required. The baseline measures the same prompts. Omitted, both
+deployments measure every prompt. Changing it measures
+that model's performance again.
 
 See [Accuracy and fidelity](local-accuracy-development.md) and [DevKit
 performance](benchmarking.md) for the scripts and reports, and [what a change

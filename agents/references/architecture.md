@@ -86,18 +86,19 @@ marked CI only from the author package.
 | Module | Owns |
 | --- | --- |
 | `cli.py` | The `model-registry` command. `AUTHOR_COMMANDS` lists the commands the author package exposes. |
-| `model.py` | Loading and validating `model.yaml` and the model folder (`load_models`). Expanding it into components, build profiles with their one compile invocation, and the `default` package. MPK file names (`mpk_filename`). |
+| `model.py` | Loading and validating `model.yaml` and the model folder (`load_models`). Expanding it into components, build profiles with their one compile invocation, and the `default` package. MPK file names (`mpk_filename`). It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build: a rule that only a benchmark needs goes in `benchmark_declarations.py`. |
 | `compile_matrix.py` | The compile matrix: one entry per compile invocation, with its compile fingerprint and the benchmark stages that measure it (`build_matrix`). |
 | `fingerprints.py` | `compile_fingerprint`, `benchmark_fingerprint`, the shared files each one hashes, and each benchmark's run type. |
-| `stage_plan.py` | Which builds compile and which benchmarks run (`plan_stages`), the registry reads that decision needs, base-branch resolution, the merge of source catalogs, and the check that `main` can take a merge from `develop` without compiling or keeping a promoted build of an undeclared profile (`find_main_merge_blockers`). |
+| `stage_plan.py` | Which builds compile and which benchmarks run (`plan_stages`), the registry reads that decision needs, base-branch resolution, the merge of source catalogs, and the check that `main` can take a merge from `develop` without compiling, losing a result, promoting a build without results, or keeping a promoted build of an undeclared profile (`find_main_merge_blockers`). |
 | `conversion.py` | The conversion fingerprint, declared outputs, bundles, conversion publication, the saved selection a plan records, and exact downloads. |
 | `registry_http.py` | The signed HTTP transport, and registry reads that sign only the configured IAM API. |
 | `registry.py` (CI only) | Publishing compile runs, packages with their fidelity report and MLA stage simulation, model documentation, and the branch catalog. Staging a published build's receipts and file list for a benchmark (`stage-registry-build`). |
 | `candidates.py` (CI only) | On-demand candidates: publication, run binding, finalization, and selection in a feature catalog. |
+| `catalog_selection.py` (CI only) | Publishing `main`'s complete catalog as the selection for its platform and Core release, with its `catalog_qualification` run, and making it the platform's default (`publish-selection`). |
 | `promotions.py` (CI only) | Promotion requests, decisions, receipts, and the benchmark reference refresh after a promotion. |
 | `report_publication.py` (CI only) | Checking a `model-report.json` against `model.yaml` (`check_report`) and publishing one benchmark run (`publish_report`). |
 | `neat_core.py` (CI only) | Resolving the selected Core artifact and installing it only when the installed one differs. |
-| `benchmark_declarations.py` | The `performance` and `accuracy` declarations: benchmarked profiles, stage scripts, required metrics, `reference_metrics` validation, the dataset names the model browser shows, and which Python measures a model on a DevKit (`benchmark_runner`). |
+| `benchmark_declarations.py` | The `performance` and `accuracy` declarations: benchmarked profiles, stage scripts, required metrics, `reference_metrics` validation, the check that `performance.samples` has a `benchmark_baseline` profile, the dataset names the model browser shows, and which Python measures a model on a DevKit (`benchmark_runner`). |
 | `artifact.py` | `compile-outputs.json` validation, MPK and LLiMa deployment verification, the LLiMa reproduction recipe, and deployment file indexes. |
 | `runtime_files.py` | Path and checksum validation of a compile's `runtime_files`, and their restoration from a package ZIP. |
 | `compile_script.py` | What every model's `compile.py` shares: its command line (`parse_arguments`), one component's build parameters (`component_parameters`), the MPK member names and manifest (`read_mpk_manifest`), and the log level it passes to the Model Compiler (`compiler_log_level`). It runs in the Model Compiler environment and is in `COMPILE_TOOLING`. |

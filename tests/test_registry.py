@@ -16,7 +16,7 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 from model_registry.compile_matrix import build_matrix
-from model_registry.dependencies import resolve_model_compiler
+from model_registry.dependencies import catalog_inputs, resolve_model_compiler
 from model_registry.errors import FetchError, ValidationError
 from model_registry.fetch import REGISTRY_DOWNLOAD_ATTEMPTS, BuildFile, download_build, download_build_file
 from model_registry.fingerprints import benchmark_fingerprint, compile_fingerprint
@@ -895,6 +895,7 @@ def test_catalog_snapshot_reuses_unchanged_compile_runs() -> None:
 
     assert first["catalog_revision"] == "a" * 40
     assert len(first["taxonomy_sha256"]) == 64
+    assert first["catalog_inputs"] == catalog_inputs(ROOT)
     assert "version" not in first["taxonomy"]
     assert first["taxonomy"]["architectures"]["resnet"]["description"]
     assert json.loads(json.dumps(first))["taxonomy"] == first["taxonomy"]
@@ -2035,15 +2036,18 @@ def test_private_conversion_reader_keeps_dataset_credentials_separate(monkeypatc
     for name in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN"):
         monkeypatch.setenv("AWS_" + name, "dataset-" + name)
         monkeypatch.setenv("MODEL_REGISTRY_READ_AWS_" + name, "registry-" + name)
-    commands = []
+    commands, configs = [], []
     def request(command, **kwargs):
         commands.append(command)
+        configs.append(kwargs["input"])
         return subprocess.CompletedProcess(command, 0, '{"artifact": {}}\n200', '')
     monkeypatch.setattr(registry.subprocess, "run", request)
     assert registry._public_registry_json(base + "/v1/runs/run/artifacts/onnx") == {"artifact": {}}
-    assert "registry-ACCESS_KEY_ID:registry-SECRET_ACCESS_KEY" in commands[0]
-    assert "x-amz-security-token: registry-SESSION_TOKEN" in commands[0]
-    assert not any("dataset-" in argument for argument in commands[0])
+    assert 'user = "registry-ACCESS_KEY_ID:registry-SECRET_ACCESS_KEY"' in configs[0]
+    assert 'header = "x-amz-security-token: registry-SESSION_TOKEN"' in configs[0]
+    assert "dataset-" not in configs[0]
+    # Any process on the runner can read curl's arguments, so no credential appears in them.
+    assert not any("registry-" in argument or "dataset-" in argument for argument in commands[0])
     import os
     assert os.environ["AWS_ACCESS_KEY_ID"] == "dataset-ACCESS_KEY_ID"
 

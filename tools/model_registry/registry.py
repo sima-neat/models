@@ -28,7 +28,7 @@ from .artifact import (
 )
 from .benchmark_declarations import benchmarked_profiles
 from .compile_matrix import build_matrix
-from .dependencies import resolve_model_compiler
+from .dependencies import catalog_inputs, resolve_model_compiler
 from .documentation import load_model_documentation
 from .errors import ModelRegistryError, ValidationError
 from .fetch import (
@@ -791,6 +791,9 @@ def build_catalog_snapshot(
         "taxonomy": taxonomy,
         "models": model_entries,
     }
+    inputs = catalog_inputs(root)
+    if inputs is not None:
+        document["catalog_inputs"] = inputs
     if incremental:
         document["pending_builds"] = pending_builds
     return document
@@ -1453,6 +1456,10 @@ def stage_benchmark_baseline(
     identity = {"model_id": reference["id"], "display_name": reference["display_name"], "build_profile_id": profile,
                 "deployment": f"{reference['id']}/{profile}/{component['component_id']}/deployment",
                 "compile_run_id": component["run_id"], "artifact_sha256": component["artifact_sha256"]}
+    # The DevKit reads the subset to measure from this receipt, so the benchmark needs no model.yaml there.
+    samples = model.get("performance", {}).get("samples")
+    if samples:
+        identity["samples"] = samples
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps(identity, indent=2) + "\n")
     return result

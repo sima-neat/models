@@ -110,3 +110,38 @@ test('the Performance info mark names the runtime that ran the model', () => {
     'Measured on the Modalix DevKit, running the compiled model with LLiMa.');
   assert.equal(performanceMethod({performance: null}), '');
 });
+
+test('a speculative subset shows each dataset as measured of available prompts', () => {
+  const fixture = JSON.parse(readFileSync(new URL('../../artifact-browser/fixtures/genai-model-report.json', import.meta.url), 'utf8'));
+  const subset = workload => ({...workload, dataset: {...workload.dataset, available_samples: 1319}});
+  const report = {...fixture, generation: {...fixture.generation,
+    settings: {...fixture.generation.settings, decoding: 'speculative'}, baseline: {model_id: 'baseline'},
+    workloads: fixture.preview_speculative_workloads.map(subset)}};
+  const performance = readPerformance({run: {id: 'run', metadata: {}}, report}).value;
+  const begin = performanceSource.indexOf('function generativeBenchmark(');
+  const render = new Function('performanceDetails', 'infoMark', 'escapeHtml', 'disclosure',
+    `return (${performanceSource.slice(begin)}\n);`)(() => ({markup: ''}), () => '', String, () => '');
+  const markup = render(performance, {id: 'run'}, 'gemma4_mtp');
+  assert.match(markup, /<td>5 of 1,319<\/td>/);
+  assert.match(markup, /Both use identical prompts and output budgets/);
+  assert.match(markup, /Seeded random subset of each dataset/);
+  const full = render(readPerformance({run: {id: 'run', metadata: {}}, report: {...report, generation: {
+    ...report.generation, workloads: fixture.preview_speculative_workloads}}}).value, {id: 'run'}, 'gemma4_mtp');
+  assert.match(full, /Full datasets/);
+  assert.doesNotMatch(full, /<td>[0-9,]+ of [0-9,]+<\/td>/);
+});
+
+test('a performance result shows the DevKit it recorded, and nothing when it recorded none', () => {
+  const report = {...base, metrics: {throughput_fps: 100}, telemetry: {}, components: {model: stats}};
+  const devkit = report => readPerformance({run: {id: 'run', finished_at: '2026-12-01T00:00:00Z'}, report}).value.devkit;
+  const recorded = {mla_frequency_hz: 800000000, cpu_frequency_khz: 1200000, som_memory_gb: 8};
+  const begin = performanceSource.indexOf('const DEVKIT_READINGS = ');
+  const end = performanceSource.indexOf('\nfunction devkitCard(', begin);
+  const rows = new Function(`${performanceSource.slice(begin, end)}\nreturn devkitRows;`)();
+
+  assert.deepEqual(rows(devkit({...report, devkit: recorded})).map(row => row.slice(0, 3)),
+    [['MLA clock', '0.8', 'GHz'], ['CPU clock', '1.2', 'GHz'], ['SoM memory', '8', 'GB']]);
+  assert.deepEqual(rows(devkit(report)), []);
+  // A reading the DevKit could not give is left out.
+  assert.deepEqual(rows({...recorded, som_memory_gb: null}).map(([label]) => label), ['MLA clock', 'CPU clock']);
+});
