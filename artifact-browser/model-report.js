@@ -168,6 +168,16 @@ function performanceReadings(report) {
   };
 }
 
+// A component's MLA-only latency: the sum over its MLA stages of each stage's mean time of one synchronous run
+// on the MLA, in ms, and the inferences per second it gives when the runs follow one another. A component with an
+// MLA stage that does not record it, as a Core from before mla_only_latency_us does not, has none.
+function mlaOnlyLatency(stageStats, batch) {
+  const stages = stageStats?.status === "ok" && Array.isArray(stageStats.stages) ? stageStats.stages : [];
+  if (!stages.length || !stages.every((stage) => Number.isFinite(stage.mla_only_latency_us))) return null;
+  const ms = stages.reduce((total, stage) => total + stage.mla_only_latency_us, 0) / 1000;
+  return { ms, inferencesPerSecond: (batch * 1000) / ms };
+}
+
 // A performance report measures the whole model, however many components it runs, and records each
 // component's layer timings and execution plan. The registry stores the report as PostgreSQL jsonb, which
 // reorders its keys, so `order` gives the component IDs in the order the model runs them.
@@ -191,6 +201,7 @@ export function readPerformance(benchmarkRun, order = []) {
         mlaStageStats: component?.mla_stage_stats || null,
         // Inferences in each MLA run, which Core's execution plan records for every model.
         batch: component?.execution_plan?.model?.batch,
+        mlaOnlyLatency: mlaOnlyLatency(component?.mla_stage_stats, component?.execution_plan?.model?.batch),
         executionGraph: executionGraph(component?.execution_plan),
       })),
     };
