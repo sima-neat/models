@@ -44,6 +44,7 @@ from afe.apis.model import L2CachingMode
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import MAX_POINTS, POINT_COLUMNS, POINT_TYPES, load_samples, prompt_inputs, select_samples
+from model_registry.compile_script import compiler_log_level
 from model_registry.fetch import sha256_file
 from model_registry.model import load_model as load_metadata
 from onnx import numpy_helper, shape_inference
@@ -509,7 +510,7 @@ def _quantize_component(graph: Path, name: str, component_id: str, parameters: d
         calibration_data=convert_data_generator_to_iterable(DataGenerator(data)),
         quantization_config=_quantization_config(parameters),
         model_name=name,
-        log_level=logging.INFO,
+        log_level=compiler_log_level(),
     )
 
 
@@ -578,7 +579,7 @@ def _compile_component(quantized: Any, build_dir: Path, component_id: str, preci
         output_path=str(build_dir),
         batch_size=1,
         compress=True,
-        log_level=logging.INFO,
+        log_level=compiler_log_level(),
         tessellate_parameters=None,
         l2_caching_mode=L2CachingMode.NONE,
         preserve=True,
