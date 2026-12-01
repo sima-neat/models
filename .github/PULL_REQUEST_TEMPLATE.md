@@ -3,7 +3,7 @@
 
 ## Summary
 
-<!-- Why: the problem and who has it. Then how: the approach and the part that does the work. One or two sentences each. -->
+<!-- Purpose: what this pull request does, in one plain sentence. Then why it is needed, and how it does it. One or two sentences each. -->
 
 ## What changed
 

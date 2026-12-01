@@ -31,7 +31,9 @@ cell, and each stage nobody ran is under `Not verified`.
 
 ````markdown
 ## Summary
-<Why: the problem and who has it, in one or two sentences.>
+<Purpose: what this pull request does, in one plain sentence.>
+
+<Why: the reason it is needed, in one or two sentences.>
 
 <How: the approach in one or two sentences, naming the part that does the work.>
 
@@ -139,7 +141,9 @@ A pull request that changes no model folder draws no graph:
 
 ```markdown
 ## Summary
-<Why: the problem and who has it, in one or two sentences.>
+<Purpose: what this pull request does, in one plain sentence.>
+
+<Why: the reason it is needed, in one or two sentences.>
 
 <How: the approach in one or two sentences, naming the part that does the work.>
 
@@ -170,7 +174,9 @@ appears, because the model already exists. The numbers are illustrative.
 
 ````markdown
 ## Summary
-The yolo26n `w8a8` build lost more COCO mAP to quantization than its `w8a16` build.
+Raises the accuracy of the yolo26n `w8a8` build.
+
+The build lost more COCO mAP to quantization than `w8a16` did.
 
 It now calibrates on 20 images in place of 10, which raises its COCO mAP by 0.002.
 
@@ -234,8 +240,10 @@ Refs #<issue>
 
 ## Writing
 
-- **Open with why and how**, before any block or table. Why names the problem and who has it.
-  How names the approach, so the reviewer knows what to look for in the diff.
+- **Open with the purpose, then why, then how**, before any block or table, each in plain
+  words a reader new to the change understands. The purpose says what the pull request does.
+  Why gives the reason: a problem, a request, or a model the catalog lacks. How names the
+  approach, so the reviewer knows what to look for in the diff.
 - **Keep only what the reviewer needs to judge the change:** what changed, what it measured,
   what reran, and what can break. For a change to an existing model, a field line that did not
   change is left out. A new model gets every line.

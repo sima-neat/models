@@ -125,8 +125,8 @@ The pull request template holds the sections of a change to shared files. A mode
 replaces `What changed` and `Tests` with one block per model. Fill each section so a reviewer
 can judge the change without running it:
 
-- **Summary:** the problem the change solves, then how it solves it, in one or two sentences
-  each.
+- **Summary:** what the pull request does in one plain sentence, then why it is needed and how
+  it does it, in one or two sentences each.
 - **One block per changed model:** the upstream source and revision, the license and its
   redistribution terms, each graph rewrite with its purpose, the quantization of each build
   profile, and the table of stage results.
