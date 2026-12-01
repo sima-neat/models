@@ -1,7 +1,12 @@
-"""Nemotron's Python runtime: log-mel frontend, BF16 cached encoder calls and INT8 CPU RNN-T decoding.
+"""Run Nemotron 3.5 ASR Streaming on a DevKit: log-mel features, the cached BF16 encoder and the INT8 CPU decoder.
 
-performance.py and accuracy.py both run the model through this module. It is not a compile input and not
-shipped in the model download; it is part of both benchmark fingerprints.
+The encoder runs through a hand-built Graph with BF16 tensor input and accelerator-only inference, because its
+state tensors then stay BF16 on the device between chunks: each state output is the next call's input, without a
+cast or a copy on the CPU.
+
+performance.py and accuracy.py both run the model through this module. It is not a compile input and not shipped
+in the model download; it is part of both benchmark fingerprints. Every size comes from runtime_config.json,
+which scripts/surgery.py writes and scripts/compile.py completes with the encoder's tensors.
 """
 
 from __future__ import annotations
@@ -11,94 +16,101 @@ from pathlib import Path
 
 import numpy as np
 
+# The rate runtime_config.json's sample_rate names; Transcriber checks the two agree.
 SAMPLE_RATE = 16000
+# Added to the mel energies before the logarithm, as transformers' NemotronAsrStreamingFeatureExtractor does.
+LOG_ZERO_GUARD = np.float32(2**-24)
+# Each fresh state starts on its own page of the one zero allocation the fresh states share.
+ZERO_STATE_ALIGNMENT_BYTES = 4096
+# How long one encoder call may take before Transcriber gives up on the DevKit.
+ENCODER_TIMEOUT_MS = 60000
+# ONNX Runtime threads of the predictor and the joiner, which run once per token and per frame.
+CPU_THREADS = 2
+CPU_GRAPHS = ("predictor", "joiner")
 
 
-def log_mel(audio, filters, window, *, center=True, normalize=False):
+def log_mel(audio, filters, window, frontend, *, center):
+    """Log-mel features of one audio window, (1, frames, mel bins), as the upstream feature extractor computes them.
+
+    `frontend` is runtime_config.json's entry: n_fft, hop_length, win_length and preemphasis. A recording's first
+    window is centered, with half a transform of zeros on each side; a later window starts half a transform before
+    its first frame and is taken as it is.
+    """
     from scipy.fft import rfft
 
+    n_fft, hop_length = frontend["n_fft"], frontend["hop_length"]
     audio = np.asarray(audio, dtype=np.float32)
     if len(audio) < 2:
-        raise ValueError("Audio window must contain at least two samples")
-    emphasized = np.concatenate((audio[:1], audio[1:] - np.float32(0.97) * audio[:-1]))
+        raise ValueError(f"an audio window needs at least two samples, found {len(audio)}")
+    emphasized = np.concatenate((audio[:1], audio[1:] - np.float32(frontend["preemphasis"]) * audio[:-1]))
     if center:
-        emphasized = np.pad(emphasized, (256, 256))
-    if len(emphasized) < 512:
-        raise ValueError("Audio window is shorter than the Fourier transform")
-    frames = np.lib.stride_tricks.sliding_window_view(emphasized, 512)[::160]
-    padded_window = np.pad(window, (56, 56))
-    spectrum = rfft(frames * padded_window, axis=-1)
-    magnitudes = np.sqrt(spectrum.real**2 + spectrum.imag**2) ** 2
-    features = np.log(magnitudes @ filters.T + np.float32(2**-24))
-    valid = len(audio) // 160 if center else len(features)
-    features = features[:valid]
-    if normalize:
-        if valid < 2:
-            raise ValueError("Normalized audio needs at least two feature frames")
-        mean = features.mean(axis=0, keepdims=True)
-        std = features.std(axis=0, ddof=1, keepdims=True)
-        features = (features - mean) / (std + np.float32(1e-5))
-    return features.astype(np.float32)[None]
+        emphasized = np.pad(emphasized, (n_fft // 2, n_fft // 2))
+    if len(emphasized) < n_fft:
+        raise ValueError(f"an audio window of {len(emphasized)} samples is shorter than the {n_fft}-point transform")
+    frames = np.lib.stride_tricks.sliding_window_view(emphasized, n_fft)[::hop_length]
+    window_padding = (n_fft - frontend["win_length"]) // 2
+    spectrum = rfft(frames * np.pad(window, (window_padding, window_padding)), axis=-1)
+    energies = np.sqrt(spectrum.real**2 + spectrum.imag**2) ** 2
+    features = np.log(energies @ filters.T + LOG_ZERO_GUARD)
+    valid_frames = len(audio) // hop_length if center else len(features)
+    return features[:valid_frames].astype(np.float32)[None]
 
 
 def bf16_bits(value):
+    """Float32 values rounded to nearest-even BF16, as uint16."""
     bits = np.ascontiguousarray(value, dtype=np.float32).view(np.uint32)
     return ((bits + np.uint32(0x7FFF) + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
 
 
+def cpu_session(path):
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = CPU_THREADS
+    options.inter_op_num_threads = 1
+    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
 class Decoder:
-    """Greedy RNNT decoding with cached predictor output until the next token."""
+    """Greedy RNN-T decoding of one recording. The predictor runs only after a token, and its output is kept
+    until the next one."""
 
     def __init__(self, predictor, joiner, config):
-        self.predictor, self.joiner, self.config = predictor, joiner, config
+        self.predictor, self.joiner = predictor, joiner
+        self.blank_token_id = config["blank_token_id"]
+        self.max_symbols_per_step = config["max_symbols_per_step"]
         self.tokens = []
-        self.hidden = np.zeros((2, 1, 640), np.float32)
+        self.hidden = np.zeros((config["decoder_layers"], 1, config["decoder_hidden_size"]), np.float32)
         self.cell = self.hidden.copy()
-        self.predict(config["blank_token_id"])
+        self.predict(self.blank_token_id)
 
     def predict(self, token):
         self.prediction, self.hidden, self.cell = self.predictor.run(
-            None, dict(token=np.array([[token]], np.int64), hidden=self.hidden, cell=self.cell)
+            None, {"token": np.array([[token]], np.int64), "hidden": self.hidden, "cell": self.cell}
         )
 
     def step(self, encoded):
-        frame = 0
-        while frame < encoded.shape[1]:
-            for _ in range(self.config["max_symbols_per_step"]):
-                values = self.joiner.run(
-                    None, dict(encoder_frame=encoded[:, frame : frame + 1], predictor_output=self.prediction)
-                )
-                token = int(values[0].argmax())
-                if token != self.config["blank_token_id"]:
-                    self.tokens.append(token)
-                    self.predict(token)
-                if token == self.config["blank_token_id"]:
+        """Decode one chunk's frames, (1, frames, size): tokens of a frame until blank or the per-frame limit."""
+        for frame in range(encoded.shape[1]):
+            for _ in range(self.max_symbols_per_step):
+                inputs = {"encoder_frame": encoded[:, frame : frame + 1], "predictor_output": self.prediction}
+                token = int(self.joiner.run(None, inputs)[0].argmax())
+                if token == self.blank_token_id:
                     break
-            frame += 1
+                self.tokens.append(token)
+                self.predict(token)
 
 
 class Transcriber:
-    """Own one encoder Run. Call transcribe() for each independent utterance."""
+    """Own one encoder Run. Call transcribe() for each independent recording."""
 
     def __init__(self, mpk, package):
-        import onnxruntime as ort
         import pyneat as pn
-        from tokenizers import Tokenizer
 
         self.pn = pn
         package = Path(package)
-        self.config = json.loads((package / "runtime_config.json").read_text())
-        self.processor = json.loads((package / "processor_config.json").read_text())
-        with np.load(package / "frontend.npz") as data:
-            self.filters, self.window = data["mel_filters"], data["window"]
-        self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
-        options.inter_op_num_threads = 1
-        self.predictor, self.joiner = [
-            ort.InferenceSession(str(package / (name + "_cpu_int8.onnx")), options, providers=["CPUExecutionProvider"])
-            for name in ("predictor", "joiner")
-        ]
+        self.load_package(package)
+        self.predictor, self.joiner = (cpu_session(package / f"{name}_cpu_int8.onnx") for name in CPU_GRAPHS)
         options = pn.ModelOptions()
         terminal = pn.InferenceTerminalPolicy()
         terminal.mla_only = True
@@ -112,14 +124,36 @@ class Transcriber:
         self.graph.add(self.model.inference())
         self.graph.add(pn.nodes.output("encoded"))
         self.run = None
-        # Many logical caches share one immutable zero allocation on the first call.
-        # The Sample API copies tensor descriptors while retaining their shared storage.
+        self.zero_states = self.shared_zero_states()
+
+    def load_package(self, package):
+        """Read the runtime files beside the encoder: its sizes, the language prompts, the mel filters and the
+        tokenizer."""
+        from tokenizers import Tokenizer
+
+        self.config = json.loads((package / "runtime_config.json").read_text(encoding="utf-8"))
+        if self.config["sample_rate"] != SAMPLE_RATE:
+            raise ValueError(f"runtime_config.json is for {self.config['sample_rate']} Hz audio, not {SAMPLE_RATE}")
+        processor = json.loads((package / "processor_config.json").read_text(encoding="utf-8"))
+        self.prompts = processor["prompt_dictionary"]
+        with np.load(package / "frontend.npz") as data:
+            self.filters, self.window = data["mel_filters"], data["window"]
+        self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
+
+    def shared_zero_states(self):
+        """A zero BF16 tensor for every encoder input, all views of one allocation.
+
+        A recording starts from zero states, and the Sample API copies a tensor's descriptor while keeping its
+        storage, so the many states of a first call cost one allocation.
+        """
+        pn = self.pn
+        alignment = ZERO_STATE_ALIGNMENT_BYTES
+        sizes = [-(-port["bytes"] // alignment) * alignment for port in self.config["inputs"]]
+        arena = pn.Tensor.from_numpy(np.zeros(sum(sizes), np.uint8), copy=True, memory=pn.TensorMemory.EV74)
+        # The samples keep the views alive for as long as the transcriber uses them.
         self.zero_samples = []
-        total = sum((port["bytes"] + 4095) // 4096 * 4096 for port in self.config["inputs"])
-        arena = pn.Tensor.from_numpy(np.zeros(total, np.uint8), copy=True, memory=pn.TensorMemory.EV74)
-        self.zero_states = {}
-        offset = 0
-        for port in self.config["inputs"]:
+        zero_states, offset = {}, 0
+        for port, size in zip(self.config["inputs"], sizes, strict=True):
             holder = pn.Sample()
             holder.tensor = arena
             tensor = holder.tensor
@@ -127,9 +161,10 @@ class Transcriber:
             tensor.shape = port["shape"]
             tensor.strides_bytes = []
             tensor.byte_offset = offset
-            self.zero_states[port["name"]] = tensor
+            zero_states[port["name"]] = tensor
             self.zero_samples.append(holder)
-            offset += (port["bytes"] + 4095) // 4096 * 4096
+            offset += size
+        return zero_states
 
     def close(self):
         if self.run is not None:
@@ -147,73 +182,101 @@ class Transcriber:
         return tensor
 
     def encode(self, inputs):
+        """Run one encoder call; return `encoded` as float32 and every output tensor by name, still BF16."""
         ordered = [inputs[port["name"]] for port in self.config["inputs"]]
         if self.run is None:
             options = self.pn.RunOptions()
             options.output_memory = self.pn.OutputMemory.ZeroCopy
             options.startup_preflight = False
             self.run = self.graph.build(ordered, options)
-        tensors = self.run.run(ordered, 60000)
+        tensors = self.run.run(ordered, ENCODER_TIMEOUT_MS)
         if len(tensors) != len(self.config["outputs"]):
-            raise RuntimeError(f"Encoder returned {len(tensors)} tensors; expected {len(self.config['outputs'])}")
+            raise RuntimeError(f"the encoder returned {len(tensors)} tensors, expected {len(self.config['outputs'])}")
         outputs = dict(zip((port["name"] for port in self.config["outputs"]), tensors, strict=True))
         holder = self.pn.Sample()
-        holder.tensor = outputs["encoded"]
+        holder.tensor = outputs[self.config["encoded_output"]]
         words = holder.tensor
         words.dtype = self.pn.TensorDType.UInt16
         encoded = (words.to_numpy().astype(np.uint32) << 16).view(np.float32).copy()
         if not np.isfinite(encoded).all():
-            raise RuntimeError("Encoder returned nonfinite features")
+            raise RuntimeError("the encoder returned non-finite features")
         return encoded, outputs
 
+    def audio_window(self, index):
+        """The first sample and the sample count of the audio a recording's call `index` reads.
+
+        The first call reads from sample 0 up to the last sample its last frame's window touches. A later call
+        starts half a transform before its first frame and reads its frames' hops plus one window, as
+        transformers' NemotronAsrStreamingProcessor sizes its streaming chunks.
+        """
+        config, frontend = self.config, self.config["frontend"]
+        hop_length, win_length = frontend["hop_length"], frontend["win_length"]
+        if index == 0:
+            return 0, (config["first_mel_frames"] - 1) * hop_length + win_length // 2
+        first_frame = config["first_mel_frames"] + (index - 1) * config["mel_frames"]
+        return first_frame * hop_length - frontend["n_fft"] // 2, config["mel_frames"] * hop_length + win_length
+
     def transcribe(self, audio, language="auto"):
-        """Yield cumulative text after each 560 ms chunk."""
+        """Yield the cumulative text after each chunk of a recording, starting from fresh encoder states."""
         audio = np.asarray(audio, dtype=np.float32)
         if audio.ndim != 1 or not np.isfinite(audio).all():
-            raise ValueError("Expected finite mono PCM samples")
-        decoder = Decoder(self.predictor, self.joiner, self.config)
+            raise ValueError("expected finite mono PCM samples")
+        if language not in self.prompts:
+            raise ValueError(f"unknown language prompt {language!r}; processor_config.json lists the prompts")
+        config = self.config
+        mask_config, bias_config, feature_state = (
+            config["subsampling_mask"],
+            config["attention_bias"],
+            config["feature_state"],
+        )
+        mel_bins, chunk_frames, history_frames = config["mel_bins"], config["chunk_frames"], config["history_frames"]
+        feature_state_padding = (
+            feature_state["left_padding"],
+            feature_state["width"] - feature_state["left_padding"] - mel_bins,
+        )
+        decoder = Decoder(self.predictor, self.joiner, config)
         states = dict(self.zero_states)
-        prompt = self.processor["prompt_dictionary"].get(language)
-        if prompt is None:
-            raise ValueError(f"Unknown language prompt: {language}")
-        one_hot = np.zeros((1, 1, 128), np.float32)
-        one_hot[..., prompt] = 1
-        states["language_one_hot"] = self.tensor(one_hot)
-        index = mel_index = 0
+        one_hot = np.zeros((1, 1, config["language"]["prompts"]), np.float32)
+        one_hot[..., self.prompts[language]] = 1
+        states[config["language"]["input"]] = self.tensor(one_hot)
+        index = 0
         while len(audio):
             first = index == 0
-            start = 0 if first else mel_index * 160 - 256
+            start, size = self.audio_window(index)
             if start >= len(audio):
                 break
-            size = 7880 if first else 9360
-            real = min(size, len(audio) - start)
-            raw = np.pad(audio[start : start + size], (0, size - real))
-            features = log_mel(raw, self.filters, self.window, center=first)
-            count = 49 if first else 56
-            features = features[:, :count]
-            fixed = np.pad(features, ((0, 0), (7 if first else 0, 0), (0, 0)))
-            mask = np.ones((1, 48, 1, 1), np.float32)
+            available = min(size, len(audio) - start)
+            samples = np.pad(audio[start : start + size], (0, size - available))
+            frame_count = config["first_mel_frames"] if first else config["mel_frames"]
+            features = log_mel(samples, self.filters, self.window, config["frontend"], center=first)[:, :frame_count]
+            # Every call takes mel_frames frames, so a recording's shorter first chunk starts with zero frames.
+            padded = np.pad(features, ((0, 0), (config["mel_frames"] - frame_count, 0), (0, 0)))
+            mask = np.ones((1, mask_config["rows"], 1, 1), np.float32)
             if first:
-                mask[:, :3] = 0
-                mask[:, 32] = 0
-            bias = np.zeros((1, 7, 64, 1), np.float32)
-            bias[:, :, : 56 - min(index * 7, 56)] = -10000
+                mask[:, mask_config["first_chunk_zero_rows"]] = 0
+            # The key slots earlier chunks have not filled yet come first.
+            empty_slots = history_frames - min(index * chunk_frames, history_frames)
+            bias = np.zeros((1, chunk_frames, bias_config["width"], 1), np.float32)
+            bias[:, :, :empty_slots] = bias_config["masked_score"]
             states.update(
-                features=self.tensor(fixed), subsampling_mask=self.tensor(mask), attention_bias=self.tensor(bias)
+                {
+                    config["features_input"]: self.tensor(padded),
+                    mask_config["input"]: self.tensor(mask),
+                    bias_config["input"]: self.tensor(bias),
+                }
             )
+
             encoded, outputs = self.encode(states)
-            states["sub0"] = self.tensor(
-                np.pad(features[:, -1:, None, :], ((0, 0), (0, 0), (0, 0), (2, 6))).transpose(0, 2, 3, 1)
-            )
-            states["sub1"], states["sub2"] = outputs["sub/next_sub1"], outputs["sub/next_sub2"]
-            for layer in range(24):
-                for name in ("keys", "values", "conv"):
-                    states[f"b{layer:02d}/{name}"] = outputs[f"b{layer:02d}/next_{name}"]
+
+            # The first subsampling convolution's state is the chunk's last feature frame with its padding.
+            last_frame = np.pad(features[:, -1:, None, :], ((0, 0), (0, 0), (0, 0), feature_state_padding))
+            states[feature_state["input"]] = self.tensor(last_frame.transpose(0, 2, 3, 1))
+            for output, name in config["state_feedback"].items():
+                states[name] = outputs[output]
             decoder.step(encoded)
             yield self.tokenizer.decode(decoder.tokens, skip_special_tokens=True)
-            mel_index += count
             index += 1
-            if real < size:
+            if available < size:
                 break
 
 
@@ -221,11 +284,11 @@ def read_audio(path):
     from scipy.io import wavfile
 
     rate, audio = wavfile.read(path)
-    if rate != SAMPLE_RATE or audio.ndim != 1 or audio.dtype not in (np.dtype('int16'), np.dtype('float32')):
-        raise ValueError("Expected a 16 kHz mono PCM16 or float32 WAV")
+    if rate != SAMPLE_RATE or audio.ndim != 1 or audio.dtype not in (np.dtype("int16"), np.dtype("float32")):
+        raise ValueError(f"expected a 16 kHz mono PCM16 or float32 WAV: {path}")
     audio = audio.astype(np.float32) / 32768 if audio.dtype == np.int16 else audio
     if not len(audio) or not np.isfinite(audio).all():
-        raise ValueError("Expected nonempty finite audio")
+        raise ValueError(f"expected nonempty finite audio: {path}")
     return audio
 
 

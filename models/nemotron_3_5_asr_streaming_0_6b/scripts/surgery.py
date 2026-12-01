@@ -1,425 +1,565 @@
-"""Adapt the upstream checkpoint in PyTorch and export fixed-shape graphs during compilation."""
+"""Rewrite Nemotron 3.5 ASR Streaming into one fixed-shape cached encoder call and export it with its CPU decoder
+graphs.
+
+prepare_model restores the checkpoint convert.py bundled, loads it through transformers, and exports three graphs:
+the encoder for one chunk of audio, which takes and returns its streaming memory as tensors, and the predictor
+and the joiner, which the application runs on the CPU. It also writes the files the application needs beside
+them: the tokenizer, the processor configuration, the log-mel filters and runtime_config.json, which holds every
+size of the encoder call. streaming_steps.py holds the PyTorch rewrites and onnx_export.py the ONNX mechanics.
+"""
 
 from __future__ import annotations
 
-import argparse
 import json
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-import torch
-from onnx_export import frontend_metadata
-from torch import nn
-from torch.nn import functional as F
+import numpy as np
+import onnx
+from model_registry.dependencies import require_onnx_opset_version
+from onnx import numpy_helper
 
+# The graphs prepare_model writes, and the files it writes beside them for the application.
+ENCODER_GRAPH = "model.onnx"
+PREDICTOR_GRAPH = "predictor.onnx"
+JOINER_GRAPH = "joiner.onnx"
+TOKENIZER_FILE = "tokenizer.json"
+PROCESSOR_CONFIG_FILE = "processor_config.json"
+FRONTEND_FILE = "frontend.npz"
+RUNTIME_CONFIG_FILE = "runtime_config.json"
+# The checkpoint file name transformers loads from a model directory.
+CHECKPOINT_FILE = "model.safetensors"
 
-class PaddingCache:
-    def __init__(self, states):
-        self.states = states
-        self.next = {}
+# Encoder inputs and outputs. Each block's states are named b<layer>/<state> and returned as b<layer>/next_<state>.
+FEATURES = "features"
+FEATURE_STATE = "sub0"
+SUBSAMPLING_STATES = ("sub1", "sub2")
+SUBSAMPLING_MASK = "subsampling_mask"
+BLOCK_STATES = ("keys", "values", "conv")
+ATTENTION_BIAS = "attention_bias"
+LANGUAGE = "language_one_hot"
+ENCODED = "encoded"
+PREDICTOR_INPUTS = ("token", "hidden", "cell")
+PREDICTOR_OUTPUTS = ("prediction", "next_hidden", "next_cell")
+JOINER_INPUTS = ("encoder_frame", "predictor_output")
+JOINER_OUTPUTS = ("logits",)
 
-    def update(self, x, key, conv):
-        old = self.states[key]
-        axis = 2 if x.ndim == 4 else -1
-        self.next[key] = torch.cat([old, x], dim=axis).narrow(
-            axis, old.shape[axis] + x.shape[axis] - old.shape[axis], old.shape[axis]
-        )
-        return torch.cat([old, x], dim=axis)
+# Sizes the fixed-shape inputs are padded to. chunk_sizes checks that the chunk profile fits each.
+FEATURE_STATE_WIDTH = 136  # sub0 holds one feature frame with its convolution padding: 131 values at 128 mel bins.
+SUBSAMPLING_MASK_ROWS = 48  # Stage 1's rows start at row 0 (28 at 560 ms) and stage 2's at STAGE_2_MASK_ROW (14).
+STAGE_2_MASK_ROW = 32
+ATTENTION_BIAS_WIDTH = 64  # One score per cached key and per key of the chunk: 63 at 560 ms.
+# Added to the attention scores of key slots a recording has not filled yet. Softmax gives them weight 0,
+# exp(-10000) being 0 in float32, and the value stays finite in BF16.
+MASKED_SCORE = -10000.0
 
+# The mask layout and the three-stage memory assume upstream's subsampling: three 3x3 convolutions of stride 2.
+SUBSAMPLING_FACTOR = 8
+SUBSAMPLING_KERNEL = 3
+SUBSAMPLING_STRIDE = 2
 
-class ProjectionStep(nn.Module):
-    def __init__(self, model, frames=7):
-        super().__init__()
-        self.linear = model.prompt_projector.linear_1
-        self.activation = model.prompt_projector.act
-        tail = model.prompt_projector.linear_2
-        projection = model.encoder_projector
-        # Fold the consecutive affine layers before quantization, retaining the ReLU.
-        self.register_buffer(
-            "weight", (projection.weight.detach().double() @ tail.weight.detach().double()).to(projection.weight.dtype)
-        )
-        self.register_buffer(
-            "bias",
-            F.linear(
-                tail.bias.detach().double(), projection.weight.detach().double(), projection.bias.detach().double()
-            ).to(projection.weight.dtype),
-        )
-        self.frames = frames
-
-    def forward(self, hidden, language_one_hot):
-        prompt = language_one_hot.expand(1, self.frames, 128)
-        hidden = self.activation(self.linear(torch.cat([hidden, prompt], dim=-1)))
-        return F.linear(hidden, self.weight, self.bias)
-
-
-class PredictorStep(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.decoder = model.decoder
-
-    def forward(self, token, hidden, cell):
-        x = self.decoder.embedding(token)
-        x, (h, c) = self.decoder.lstm(x, (hidden, cell))
-        return self.decoder.decoder_projector(x), h, c
-
-
-class JoinerStep(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.joint = model.joint
-
-    def forward(self, encoder_frame, predictor_output):
-        return self.joint(predictor_output, encoder_frame)
+# Bound PyTorch's threads on a shared compile runner.
+EXPORT_THREADS = 4
+PARITY_THREADS = 2
+PARITY_SEED = 440
+# The second chunk runs on the memory the first one returned, so the check covers non-zero states.
+PARITY_CHUNKS = 2
+# Largest allowed difference between the exported encoder and upstream's streaming encoder on any `encoded` value.
+# Measured 6.4e-5 on chunk 1 and 1.3e-4 on chunk 2 with ONNX Runtime 1.21.1 against PyTorch 2.8.0 in the SDK's
+# Model Compiler environment, so the limit leaves about four times that for another machine's arithmetic.
+PARITY_TOLERANCE = 5e-4
 
 
-class UnifiedSubsamplingConvProjectionStep(nn.Module):
-    """One steady-shape graph; stage masks reproduce first-chunk zero padding."""
-
-    def __init__(self, model, frames=7):
-        super().__init__()
-        self.subsampling = model.encoder.subsampling
-        self.scale = model.encoder.input_scale
-        self.frames = frames
-
-    def forward(self, features, sub0, sub1, sub2, subsampling_mask):
-        s = self.subsampling
-        cache = PaddingCache({"subsampling.0": sub0[..., :131], "subsampling.1": sub1, "subsampling.2": sub2})
-        # First chunk: prepend seven zero mel frames; zero the three artificial
-        # stem rows and one artificial second-stage row, including their biases.
-        x = s.act_fn(s.conv_in(features.unsqueeze(1), padding_cache=cache))
-        x = x * subsampling_mask[:, :, : self.frames * 4, :]
-        x, _ = s.layers[0](x, None, padding_cache=cache)
-        x = s.act_fn(x) * subsampling_mask[:, :, 32 : 32 + self.frames * 2, :]
-        x, _ = s.layers[1](x, None, padding_cache=cache)
-        x = s.act_fn(x)
-        x = F.conv2d(x, s.linear.weight.reshape(1024, 256, 1, 17), s.linear.bias)
-        x = x.permute(0, 2, 3, 1).reshape(1, self.frames, 1024) * self.scale
-        return x, cache.next["subsampling.1"], cache.next["subsampling.2"]
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported Nemotron checkpoint: {message}")
 
 
-class OptimizedBlockStep(nn.Module):
-    def __init__(self, model, index, frames=7):
-        super().__init__()
-        self.block = model.encoder.layers[index]
-        self.index = index
-        self.frames = frames
-        positions = model.encoder.encode_positions(torch.zeros(1, frames, 1024), cached_frames=56)
-        self.register_buffer("positions", positions)
-        a = self.block.self_attn
-        self.register_buffer(
-            "qkv_weight", torch.cat([p.weight.detach() for p in (a.q_proj, a.k_proj, a.v_proj)])[:, :, None, None]
-        )
-        self.register_buffer(
-            "qkv_bias",
-            None if a.q_proj.bias is None else torch.cat([p.bias.detach() for p in (a.q_proj, a.k_proj, a.v_proj)]),
-        )
-        self.register_buffer("attention_output_weight", a.o_proj.weight.detach()[:, :, None, None])
+@dataclass(frozen=True)
+class ChunkSizes:
+    """Every size of the exported graphs: the chunk profile, upstream's configuration, and what follows from them.
 
-    @staticmethod
-    def pack(value):
-        return torch.cat(value.split(128, dim=1), dim=2)
+    A frame is one encoder output, 80 ms of audio. A feature frame is one log-mel row, 10 ms.
+    """
 
-    def forward(self, hidden, keys, values, conv, attention_bias):
-        b = self.block
-        a = b.self_attn
-        x = hidden + 0.5 * b.feed_forward1(b.norm_feed_forward1(hidden))
-        normalized = b.norm_self_att(x)
-        projections = F.conv2d(normalized.transpose(1, 2).unsqueeze(2), self.qkv_weight, self.qkv_bias)
-        q, k, v = [self.pack(part) for part in projections.split(1024, dim=1)]
-        k = torch.cat([keys, k], dim=3)
-        v = torch.cat([values, v], dim=3)
-        qu = q + a.bias_u.reshape(1, 8, 128, 1).permute(0, 2, 1, 3)
-        qv = q + a.bias_v.reshape(1, 8, 128, 1).permute(0, 2, 1, 3)
-        length = 56 + self.frames
-        # The shift reads only Q-1-query+key: 69 of the original 125 positions.
-        rk = a.relative_k_proj(self.positions)[:, : length + self.frames - 1]
-        rk = rk.reshape(1, length + self.frames - 1, 8, 128).permute(0, 3, 2, 1)
-        relative = torch.einsum("nchw,nchq->nqhw", qv, rk)
-        rows = [
-            relative[:, self.frames - 1 - i : self.frames - 1 - i + length, :, i : i + 1] for i in range(self.frames)
-        ]
-        bd = torch.cat(rows, dim=3) * a.scaling
-        ac = torch.einsum("nchw,nchq->nqhw", qu, k) * a.scaling
-        bias = attention_bias[..., :length].permute(0, 3, 1, 2)
-        weights = F.softmax(ac + bd + bias, dim=1)
-        attended = torch.einsum("nchw,nqhc->nqhw", weights, v)
-        attended = torch.cat(attended.split(1, dim=2), dim=1)
-        projected = F.conv2d(attended, self.attention_output_weight, a.o_proj.bias).squeeze(2).transpose(1, 2)
-        x = x + projected
-        cache = PaddingCache({f"conv.{self.index}": conv})
-        c = b.conv
-        z = F.glu(c.pointwise_conv1(b.norm_conv(x).transpose(1, 2)), dim=1)
-        z = c.depthwise_conv(z, padding_cache=cache).transpose(1, 2)
-        z = c.activation(c.norm(z))
-        z = F.linear(z, c.pointwise_conv2.weight[:, :, 0], c.pointwise_conv2.bias)
-        x = x + z
-        x = x + 0.5 * b.feed_forward2(b.norm_feed_forward2(x))
-        return b.norm_out(x), k[:, :, :, -56:], v[:, :, :, -56:], cache.next[f"conv.{self.index}"]
+    lookahead: int
+    history_frames: int
+    layers: int
+    hidden_size: int
+    heads: int
+    conv_kernel: int
+    mel_bins: int
+    subsampling_channels: int
+    language_prompts: int
+    decoder_layers: int
+    decoder_hidden_size: int
+    vocabulary: int
+
+    @property
+    def chunk_frames(self) -> int:
+        """Frames one call returns: one frame and the frames of its lookahead."""
+        return self.lookahead + 1
+
+    @property
+    def mel_frames(self) -> int:
+        return SUBSAMPLING_FACTOR * self.chunk_frames
+
+    @property
+    def first_mel_frames(self) -> int:
+        """Feature frames of a recording's first call, which has no earlier audio to its left."""
+        return 1 + SUBSAMPLING_FACTOR * self.lookahead
+
+    @property
+    def padded_mel_bins(self) -> int:
+        """Mel bins with the padding upstream's subsampling convolutions add before caching a row."""
+        return self.mel_bins + SUBSAMPLING_KERNEL - 1 + SUBSAMPLING_STRIDE - 1
+
+    @property
+    def stage_1_rows(self) -> int:
+        return self.mel_frames // SUBSAMPLING_STRIDE
+
+    @property
+    def stage_2_rows(self) -> int:
+        return self.stage_1_rows // SUBSAMPLING_STRIDE
+
+    @property
+    def stage_2_mask_row(self) -> int:
+        return STAGE_2_MASK_ROW
+
+    @property
+    def first_chunk_zero_mask_rows(self) -> list[int]:
+        """Mask rows that are 0 on a recording's first call: the stage rows that come from padding alone.
+
+        The first call's features start with mel_frames - first_mel_frames zero frames. Each stride-2 stage halves
+        the rows that hold only padding, rounding down.
+        """
+        stage_1_padding = (self.mel_frames - self.first_mel_frames) // SUBSAMPLING_STRIDE
+        stage_2_padding = stage_1_padding // SUBSAMPLING_STRIDE
+        return [*range(stage_1_padding), *range(STAGE_2_MASK_ROW, STAGE_2_MASK_ROW + stage_2_padding)]
+
+    def block_inputs(self, layer: int) -> dict[str, tuple[int, ...]]:
+        attention_state = (1, self.hidden_size // self.heads, self.heads, self.history_frames)
+        shapes = (attention_state, attention_state, (1, self.hidden_size, self.conv_kernel - 1))
+        return {f"b{layer:02d}/{state}": shape for state, shape in zip(BLOCK_STATES, shapes, strict=True)}
+
+    def encoder_inputs(self) -> dict[str, tuple[int, ...]]:
+        """Each encoder input's shape, in graph order."""
+        stage_1_bins = self.mel_bins // SUBSAMPLING_STRIDE + 1
+        stage_2_bins = stage_1_bins // SUBSAMPLING_STRIDE + 1
+        padding = self.padded_mel_bins - self.mel_bins
+        inputs = {
+            FEATURES: (1, self.mel_frames, self.mel_bins),
+            FEATURE_STATE: (1, 1, 1, FEATURE_STATE_WIDTH),
+            SUBSAMPLING_STATES[0]: (1, self.subsampling_channels, 1, stage_1_bins + padding),
+            SUBSAMPLING_STATES[1]: (1, self.subsampling_channels, 1, stage_2_bins + padding),
+            SUBSAMPLING_MASK: (1, 1, SUBSAMPLING_MASK_ROWS, 1),
+            **self.block_inputs(0),
+            ATTENTION_BIAS: (1, 1, self.chunk_frames, ATTENTION_BIAS_WIDTH),
+        }
+        for layer in range(1, self.layers):
+            inputs.update(self.block_inputs(layer))
+        inputs[LANGUAGE] = (1, 1, self.language_prompts)
+        return inputs
+
+    def state_feedback(self) -> dict[str, str]:
+        """Each state output and the input that takes it on the next call, in output order."""
+        feedback = {f"sub/next_{name}": name for name in SUBSAMPLING_STATES}
+        for layer in range(self.layers):
+            feedback.update({f"b{layer:02d}/next_{state}": f"b{layer:02d}/{state}" for state in BLOCK_STATES})
+        return feedback
+
+    def encoder_outputs(self) -> dict[str, tuple[int, ...]]:
+        """Each encoder output's shape, in graph order. A state output has the shape of the input it feeds."""
+        inputs = self.encoder_inputs()
+        states = {output: inputs[name] for output, name in self.state_feedback().items()}
+        return {ENCODED: (1, self.chunk_frames, self.decoder_hidden_size), **states}
+
+    def predictor_inputs(self) -> dict[str, tuple[int, ...]]:
+        state = (self.decoder_layers, 1, self.decoder_hidden_size)
+        return dict(zip(PREDICTOR_INPUTS, ((1, 1), state, state), strict=True))
+
+    def predictor_outputs(self) -> dict[str, tuple[int, ...]]:
+        state = (self.decoder_layers, 1, self.decoder_hidden_size)
+        return dict(zip(PREDICTOR_OUTPUTS, ((1, 1, self.decoder_hidden_size), state, state), strict=True))
+
+    def joiner_inputs(self) -> dict[str, tuple[int, ...]]:
+        return dict.fromkeys(JOINER_INPUTS, (1, 1, self.decoder_hidden_size))
+
+    def joiner_outputs(self) -> dict[str, tuple[int, ...]]:
+        return {JOINER_OUTPUTS[0]: (1, 1, self.vocabulary)}
 
 
-def compose(model, directory):
-    import gc
-
-    from onnx import helper
-    from onnx_export import append_graph, export_part
-
-    result = helper.make_model(
-        helper.make_graph([], "nemotron_streaming", [], []), opset_imports=[helper.make_opsetid("", 17)], ir_version=8
+def chunk_sizes(parameters: dict[str, Any], config: Any, processor_config: dict[str, Any]) -> ChunkSizes:
+    """The sizes for a component's chunk profile, checked against what the checkpoint and the rewrites support."""
+    encoder = config.encoder_config
+    extractor = processor_config["feature_extractor"]
+    lookahead, chunk_ms = int(parameters["lookahead"]), int(parameters["chunk_ms"])
+    supported = processor_config["supported_num_lookahead_tokens"]
+    _require(lookahead in supported, f"lookahead {lookahead} is not one of the trained lookaheads {supported}")
+    subsampling = (encoder.subsampling_factor, encoder.subsampling_conv_kernel_size, encoder.subsampling_conv_stride)
+    expected = (SUBSAMPLING_FACTOR, SUBSAMPLING_KERNEL, SUBSAMPLING_STRIDE)
+    _require(subsampling == expected, f"subsampling factor, kernel and stride are {subsampling}, expected {expected}")
+    _require(not encoder.attention_bias, "the attention projections have biases, which BlockStep does not fuse")
+    _require(extractor["feature_size"] == encoder.num_mel_bins, "the feature extractor and encoder mel bins differ")
+    frame_ms = 1000 * SUBSAMPLING_FACTOR * extractor["hop_length"] / extractor["sampling_rate"]
+    _require(
+        chunk_ms == (lookahead + 1) * frame_ms,
+        f"chunk_ms {chunk_ms} is not lookahead {lookahead} plus one frame of {frame_ms:g} ms each",
     )
-    public_inputs = set()
-    state_outputs = []
-
-    def add(module, arguments, inputs, outputs, prefix, replacements):
-        part = export_part(module, arguments, inputs, outputs, directory / "part.onnx")
-        graph = append_graph(result, part, prefix=prefix, replacements=replacements)
-        produced = {value for node in result.graph.node for value in node.output}
-        for value in graph.input:
-            if value.name not in produced and value.name not in public_inputs:
-                result.graph.input.append(value)
-                public_inputs.add(value.name)
-        result.graph.value_info.extend(graph.output)
-        return graph
-
-    sub_inputs = ["features", "sub0", "sub1", "sub2", "subsampling_mask"]
-    graph = add(
-        UnifiedSubsamplingConvProjectionStep(model),
-        (
-            torch.zeros(1, 56, 128),
-            torch.zeros(1, 1, 1, 136),
-            torch.zeros(1, 256, 1, 68),
-            torch.zeros(1, 256, 1, 36),
-            torch.ones(1, 1, 48, 1),
-        ),
-        sub_inputs,
-        ["hidden", "next_sub1", "next_sub2"],
-        "sub/",
-        {"sub/" + name: name for name in sub_inputs},
+    sizes = ChunkSizes(
+        lookahead=lookahead,
+        history_frames=encoder.sliding_window - 1,
+        layers=encoder.num_hidden_layers,
+        hidden_size=encoder.hidden_size,
+        heads=encoder.num_attention_heads,
+        conv_kernel=encoder.conv_kernel_size,
+        mel_bins=encoder.num_mel_bins,
+        subsampling_channels=encoder.subsampling_conv_channels,
+        language_prompts=config.num_prompts,
+        decoder_layers=config.num_decoder_layers,
+        decoder_hidden_size=config.decoder_hidden_size,
+        vocabulary=config.vocab_size,
     )
-    hidden = graph.output[0].name
-    state_outputs.extend(graph.output[1:])
-    for layer in range(24):
-        prefix = f"b{layer:02d}/"
-        bias = torch.zeros(1, 1, 7, 64)
-        graph = add(
-            OptimizedBlockStep(model, layer, 7),
-            (
-                torch.zeros(1, 7, 1024),
-                torch.zeros(1, 128, 8, 56),
-                torch.zeros(1, 128, 8, 56),
-                torch.zeros(1, 1024, 8),
-                bias,
-            ),
-            ["hidden", "keys", "values", "conv", "attention_bias"],
-            ["next_hidden", "next_keys", "next_values", "next_conv"],
-            prefix,
-            {prefix + "hidden": hidden, prefix + "attention_bias": "attention_bias"},
-        )
-        hidden = graph.output[0].name
-        state_outputs.extend(graph.output[1:])
-        gc.collect()
-    graph = add(
-        ProjectionStep(model, 7),
-        (torch.zeros(1, 7, 1024), torch.zeros(1, 1, 128)),
-        ["hidden", "language_one_hot"],
-        ["encoded"],
-        "projection/",
-        {
-            "projection/hidden": hidden,
-            "projection/language_one_hot": "language_one_hot",
-            "projection/encoded": "encoded",
-        },
+    # Upstream shows a chunk the whole chunks its attention window covers. The cached keys match only when the
+    # window holds a whole number of chunks.
+    _require(
+        sizes.history_frames % sizes.chunk_frames == 0,
+        f"the {sizes.history_frames} cached frames are not a whole number of {sizes.chunk_frames}-frame chunks",
     )
-    result.graph.output.extend([*graph.output, *state_outputs])
-    encoder_outputs = [value.name for value in result.graph.output]
-    # Independently exported blocks repeat this preparation. Hoist equal constants
-    # and operations; no model values or mask domains change.
-    from onnx import numpy_helper
-
-    constants = {value.name: value for value in result.graph.initializer}
-    producers = {name: node for node in result.graph.node for name in node.output}
-    shared = {}
-    aliases = {}
-    removed = set()
-    for node in result.graph.node:
-        if node.op_type != "Transpose" or list(helper.get_attribute_value(node.attribute[0])) != [0, 3, 1, 2]:
-            continue
-        sliced = producers.get(node.input[0])
-        if sliced is None or sliced.op_type != "Slice" or sliced.input[0] != "attention_bias":
-            continue
-        signature = tuple(
-            (
-                numpy_helper.to_array(constants[name]).dtype.str,
-                tuple(constants[name].dims),
-                numpy_helper.to_array(constants[name]).tobytes(),
-            )
-            for name in sliced.input[1:]
-        )
-        if signature in shared:
-            aliases[node.output[0]] = shared[signature]
-            removed.update([node.name, sliced.name])
-        else:
-            shared[signature] = node.output[0]
-    kept = []
-    for node in result.graph.node:
-        if node.name in removed:
-            continue
-        for i, name in enumerate(node.input):
-            node.input[i] = aliases.get(name, name)
-        kept.append(node)
-    result.graph.ClearField("node")
-    result.graph.node.extend(kept)
-    return result, encoder_outputs
+    _require(sizes.padded_mel_bins <= FEATURE_STATE_WIDTH, f"{sizes.mel_bins} mel bins do not fit {FEATURE_STATE}")
+    _require(
+        sizes.stage_1_rows <= STAGE_2_MASK_ROW and STAGE_2_MASK_ROW + sizes.stage_2_rows <= SUBSAMPLING_MASK_ROWS,
+        f"{sizes.mel_frames} feature frames do not fit the {SUBSAMPLING_MASK_ROWS}-row {SUBSAMPLING_MASK}",
+    )
+    _require(
+        sizes.history_frames + sizes.chunk_frames <= ATTENTION_BIAS_WIDTH,
+        f"{sizes.history_frames} cached and {sizes.chunk_frames} new frames do not fit {ATTENTION_BIAS}",
+    )
+    return sizes
 
 
-MODEL_DIR = Path(__file__).resolve().parents[1]
-KIND = "nemotron"
-
-
-def export_checkpoint(checkpoint: Path, output: Path) -> Path:
-    import onnx
+def restore_checkpoint(source: Path, directory: Path) -> dict[str, np.ndarray]:
+    """Write the bundled checkpoint and its processor files as the directory transformers loads; return the
+    log-mel frontend arrays."""
     import torch
-    from transformers import AutoModelForRNNT, AutoProcessor
-
-    torch.set_num_threads(4)
-    checkpoint = checkpoint.parent if checkpoint.is_file() else checkpoint
-    output.mkdir(parents=True, exist_ok=False)
-    model = AutoModelForRNNT.from_pretrained(
-        checkpoint, dtype=torch.float32, attn_implementation="sdpa", local_files_only=True
-    ).eval()
-    processor = AutoProcessor.from_pretrained(checkpoint, local_files_only=True)
-    with tempfile.TemporaryDirectory(dir=output, prefix="export-") as work:
-        with torch.inference_mode():
-            graph, encoder_outputs = compose(model, Path(work))
-    from onnx_export import export_part
-
-    for module, arguments, inputs, outputs, name in (
-        (
-            PredictorStep(model),
-            (torch.tensor([[13087]]), torch.zeros(2, 1, 640), torch.zeros(2, 1, 640)),
-            ["token", "hidden", "cell"],
-            ["prediction", "next_hidden", "next_cell"],
-            "predictor",
-        ),
-        (
-            JoinerStep(model),
-            (torch.zeros(1, 1, 640), torch.zeros(1, 1, 640)),
-            ["encoder_frame", "predictor_output"],
-            ["logits"],
-            "joiner",
-        ),
-    ):
-        path = output / (name + ".onnx")
-        cpu_graph = export_part(module, arguments, inputs, outputs, path)
-        onnx.save_model(cpu_graph, path)
-        onnx.checker.check_model(str(path))
-    runtime = {
-        "kind": KIND,
-        "sample_rate": 16000,
-        "blank_token_id": 13087,
-        "max_symbols_per_step": int(model.config.max_symbols_per_step),
-        "encoder_outputs": encoder_outputs,
-        "frontend": frontend_metadata(processor),
-        "assets": {
-            name: json.loads((checkpoint / name).read_text()) for name in ("tokenizer.json", "processor_config.json")
-        },
-    }
-    runtime.update(chunk_ms=560, lookahead=6, history_frames=56)
-    entry = graph.metadata_props.add()
-    entry.key = "sima.asr"
-    entry.value = json.dumps(runtime, sort_keys=True)
-    for key, filename in (("license", "LICENSE.txt"), ("attribution", "NOTICE.txt")):
-        item = graph.metadata_props.add()
-        item.key, item.value = key, (MODEL_DIR / "scripts" / filename).read_text()
-    path = output / "model.onnx"
-    onnx.save_model(graph, path, save_as_external_data=True, location=path.name + ".ext")
-    onnx.checker.check_model(str(path))
-    validation = compare_checkpoint(path, model)
-    (output / "source-validation.json").write_text(json.dumps(validation, indent=2) + "\n")
-    return path
-
-
-def compare_checkpoint(converted: Path, model) -> dict:
-    import numpy as np
-    import onnx
-    import onnxruntime as ort
-    import torch
-
-    converted = Path(converted)
-    graph = onnx.load(converted, load_external_data=False)
-    inputs = {
-        value.name: np.zeros([dim.dim_value for dim in value.type.tensor_type.shape.dim], np.float32)
-        for value in graph.graph.input
-    }
-    rng = np.random.default_rng(440)
-    torch.set_num_threads(2)
-    features = rng.normal(size=(1, 49, 128)).astype(np.float32)
-    inputs["features"][:, 7:] = features
-    inputs["subsampling_mask"].fill(1)
-    inputs["subsampling_mask"][:, :, :3] = 0
-    inputs["subsampling_mask"][:, :, 32] = 0
-    inputs["attention_bias"][..., :56] = -10000
-    inputs["language_one_hot"][..., 101] = 1
-    with torch.inference_mode():
-        hidden = torch.from_numpy(rng.normal(size=(1, 7, 1024)).astype(np.float32))
-        prompt = torch.from_numpy(inputs["language_one_hot"])
-        expected_projection = model.encoder_projector(
-            model.prompt_projector(torch.cat([hidden, prompt.expand(1, 7, 128)], dim=-1))
-        )
-        projection = ProjectionStep(model, frames=7)
-        torch.testing.assert_close(projection(hidden, prompt), expected_projection, atol=1e-3, rtol=1e-4)
-        reference = model.get_audio_features(
-            torch.from_numpy(features),
-            prompt_ids=torch.tensor([101]),
-            use_cache=True,
-            num_lookahead_tokens=6,
-            output_attention_mask=False,
-        ).pooler_output.numpy()
-    tolerance = 0.03
-    del model
-    del graph
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    session = ort.InferenceSession(str(converted), options, providers=["CPUExecutionProvider"])
-    actual = session.run(["encoded"], inputs)[0]
-    np.testing.assert_allclose(actual, reference, atol=tolerance, rtol=2e-4)
-    return {
-        "checked_output": "encoded",
-        "max_abs_error": float(np.max(np.abs(actual - reference))),
-        "atol": tolerance,
-        "rtol": 2e-4,
-    }
-
-
-def restore_checkpoint(source: Path, directory: Path) -> None:
-    """Restore the pinned checkpoint locally, without fetching model data during compilation."""
     from safetensors.torch import save_file
 
-    checkpoint = torch.load(source, map_location="cpu", weights_only=True)
+    bundle = torch.load(source, map_location="cpu", weights_only=True)
     directory.mkdir(parents=True, exist_ok=False)
-    for name, content in checkpoint["assets"].items():
+    for name, content in bundle["assets"].items():
         if Path(name).name != name or not name.endswith(".json"):
-            raise ValueError(f"Unexpected checkpoint asset: {name}")
+            raise ValueError(f"unexpected checkpoint asset {name!r}: expected a JSON file name without a folder")
         (directory / name).write_bytes(content.encode("utf-8"))
-    save_file(checkpoint["state_dict"], directory / "model.safetensors", metadata={"format": "pt"})
+    save_file(bundle["state_dict"], directory / CHECKPOINT_FILE, metadata={"format": "pt"})
+    return {name: value.numpy() for name, value in bundle["frontend"].items()}
 
 
-def export_model(source: Path, output: Path) -> Path:
-    """Run PyTorch surgery and source-parity validation during compilation."""
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix="checkpoint-") as work:
-        checkpoint = Path(work) / "checkpoint"
-        restore_checkpoint(source, checkpoint)
-        return export_checkpoint(checkpoint, output)
+def load_upstream_model(directory: Path) -> Any:
+    """The checkpoint in a restored directory as transformers' RNN-T model, without reaching the network."""
+    import torch
+    from transformers import AutoModelForRNNT
+
+    model = AutoModelForRNNT.from_pretrained(
+        directory, dtype=torch.float32, attn_implementation="sdpa", local_files_only=True
+    )
+    return model.eval()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    export_model(args.weights.resolve(), args.output_dir.resolve())
+def compose_encoder(model: Any, sizes: ChunkSizes, work_dir: Path) -> onnx.ModelProto:
+    """Export the subsampling step, each block and the projection on their own and join them into one graph.
+
+    The whole encoder is larger than the 2 GiB one ONNX file holds, so no single export of it can be simplified.
+    """
+    import torch
+    from onnx_export import append_graph, empty_model_like, export_part
+    from streaming_steps import BlockStep, ProjectionStep, SubsamplingStep
+
+    shapes = sizes.encoder_inputs()
+    hidden_shape = (1, sizes.chunk_frames, sizes.hidden_size)
+    part_path = work_dir / "part.onnx"
+
+    def add(encoder: onnx.ModelProto, part: onnx.ModelProto, prefix: str, renames: dict[str, str]) -> onnx.GraphProto:
+        """Join a part, and make each of its inputs no earlier part produces an encoder input."""
+        graph = append_graph(encoder, part, prefix, renames)
+        produced = {name for node in encoder.graph.node for name in node.output}
+        known = {value.name for value in encoder.graph.input}
+        encoder.graph.input.extend(value for value in graph.input if value.name not in produced | known)
+        encoder.graph.value_info.extend(graph.output)
+        return graph
+
+    subsampling_inputs = [FEATURES, FEATURE_STATE, *SUBSAMPLING_STATES, SUBSAMPLING_MASK]
+    arguments = tuple(
+        torch.ones(shapes[name]) if name == SUBSAMPLING_MASK else torch.zeros(shapes[name])
+        for name in subsampling_inputs
+    )
+    outputs = ["hidden", *(f"next_{name}" for name in SUBSAMPLING_STATES)]
+    part = export_part(SubsamplingStep(model, sizes), arguments, subsampling_inputs, outputs, part_path)
+    encoder = empty_model_like(part, "nemotron_streaming")
+    graph = add(encoder, part, "sub/", {f"sub/{name}": name for name in subsampling_inputs})
+    hidden = graph.output[0].name
+    state_outputs = list(graph.output[1:])
+
+    for layer in range(sizes.layers):
+        prefix = f"b{layer:02d}/"
+        arguments = (
+            torch.zeros(hidden_shape),
+            *(torch.zeros(shape) for shape in sizes.block_inputs(layer).values()),
+            torch.zeros(shapes[ATTENTION_BIAS]),
+        )
+        inputs = ["hidden", *BLOCK_STATES, ATTENTION_BIAS]
+        outputs = ["next_hidden", *(f"next_{state}" for state in BLOCK_STATES)]
+        part = export_part(BlockStep(model, layer, sizes), arguments, inputs, outputs, part_path)
+        graph = add(encoder, part, prefix, {f"{prefix}hidden": hidden, f"{prefix}{ATTENTION_BIAS}": ATTENTION_BIAS})
+        hidden = graph.output[0].name
+        state_outputs.extend(graph.output[1:])
+
+    arguments = (torch.zeros(hidden_shape), torch.zeros(shapes[LANGUAGE]))
+    part = export_part(ProjectionStep(model, sizes), arguments, ["hidden", LANGUAGE], [ENCODED], part_path)
+    renames = {"projection/hidden": hidden, f"projection/{LANGUAGE}": LANGUAGE, f"projection/{ENCODED}": ENCODED}
+    graph = add(encoder, part, "projection/", renames)
+    encoder.graph.output.extend([*graph.output, *state_outputs])
+    return encoder
 
 
-if __name__ == "__main__":
-    main()
+def share_attention_bias(encoder: onnx.ModelProto) -> int:
+    """Keep one copy of the Slice and Transpose each block applies to attention_bias; return the copies removed.
+
+    Every block is exported on its own, so each prepares the shared input again with equal constants.
+    """
+    constants = {tensor.name: tensor for tensor in encoder.graph.initializer}
+    producers = {name: node for node in encoder.graph.node for name in node.output}
+    kept: dict[tuple, str] = {}
+    aliases: dict[str, str] = {}
+    removed: set[str] = set()
+    for node in encoder.graph.node:
+        sliced = producers.get(node.input[0]) if node.op_type == "Transpose" else None
+        if sliced is None or sliced.op_type != "Slice" or sliced.input[0] != ATTENTION_BIAS:
+            continue
+        arrays = [numpy_helper.to_array(constants[name]) for name in sliced.input[1:]]
+        permutation = tuple(next(item.ints for item in node.attribute if item.name == "perm"))
+        signature = (permutation, *((array.dtype.str, array.shape, array.tobytes()) for array in arrays))
+        if signature in kept:
+            aliases[node.output[0]] = kept[signature]
+            removed.update((node.output[0], sliced.output[0]))
+        else:
+            kept[signature] = node.output[0]
+
+    nodes = [node for node in encoder.graph.node if node.output[0] not in removed]
+    for node in nodes:
+        for index, name in enumerate(node.input):
+            node.input[index] = aliases.get(name, name)
+    encoder.graph.ClearField("node")
+    encoder.graph.node.extend(nodes)
+    return len(aliases)
+
+
+def graph_interface(path: Path) -> tuple[dict[str, tuple[int, ...]], dict[str, tuple[int, ...]]]:
+    """A written graph's input and output shapes by name, in graph order."""
+    graph = onnx.load(path, load_external_data=False).graph
+
+    def shapes(values: Any) -> dict[str, tuple[int, ...]]:
+        return {value.name: tuple(dim.dim_value for dim in value.type.tensor_type.shape.dim) for value in values}
+
+    return shapes(graph.input), shapes(graph.output)
+
+
+def validate_graph(path: Path, inputs: dict[str, tuple[int, ...]], outputs: dict[str, tuple[int, ...]]) -> None:
+    """Require a written graph to pass the ONNX checker at the shared opset with exactly this interface."""
+    onnx.checker.check_model(str(path))
+    require_onnx_opset_version(onnx.load(path, load_external_data=False))
+    found_inputs, found_outputs = graph_interface(path)
+    for kind, found, expected in (("inputs", found_inputs, inputs), ("outputs", found_outputs, outputs)):
+        if list(found.items()) != list(expected.items()):
+            raise ValueError(f"{path.name} {kind} are {found}, expected {expected}")
+
+
+def export_graphs(model: Any, sizes: ChunkSizes, output_dir: Path, work_dir: Path) -> dict[str, Path]:
+    """Write the encoder, predictor and joiner graphs into output_dir and return their paths by name."""
+    import torch
+    from onnx_export import export_part
+    from streaming_steps import JoinerStep, PredictorStep
+
+    paths = {
+        "model": output_dir / ENCODER_GRAPH,
+        "predictor": output_dir / PREDICTOR_GRAPH,
+        "joiner": output_dir / JOINER_GRAPH,
+    }
+    with torch.inference_mode():
+        encoder = compose_encoder(model, sizes, work_dir)
+    shared = share_attention_bias(encoder)
+    if shared != sizes.layers - 1:
+        raise ValueError(f"shared the {ATTENTION_BIAS} preparation of {shared} blocks, expected {sizes.layers - 1}")
+    location = f"{ENCODER_GRAPH}.ext"
+    onnx.save_model(encoder, paths["model"], save_as_external_data=True, location=location)
+    validate_graph(paths["model"], sizes.encoder_inputs(), sizes.encoder_outputs())
+
+    predictor_shapes, joiner_shapes = sizes.predictor_inputs(), sizes.joiner_inputs()
+    # The predictor is traced on the blank token, the token every recording starts from.
+    blank_token = torch.full(predictor_shapes["token"], model.config.blank_token_id, dtype=torch.long)
+    predictor_arguments = (blank_token, *(torch.zeros(predictor_shapes[name]) for name in PREDICTOR_INPUTS[1:]))
+    joiner_arguments = tuple(torch.zeros(shape) for shape in joiner_shapes.values())
+    for name, module, arguments, inputs, outputs in (
+        ("predictor", PredictorStep(model), predictor_arguments, predictor_shapes, sizes.predictor_outputs()),
+        ("joiner", JoinerStep(model), joiner_arguments, joiner_shapes, sizes.joiner_outputs()),
+    ):
+        onnx.save_model(export_part(module, arguments, list(inputs), list(outputs), paths[name]), paths[name])
+        validate_graph(paths[name], inputs, outputs)
+    return paths
+
+
+def runtime_config(sizes: ChunkSizes, config: Any, processor_config: dict[str, Any]) -> dict[str, Any]:
+    """What an application needs to call the encoder and decode its output, beyond the tensors' own shapes."""
+    extractor = processor_config["feature_extractor"]
+    return {
+        "sample_rate": extractor["sampling_rate"],
+        "frontend": {key: extractor[key] for key in ("n_fft", "hop_length", "win_length", "preemphasis")},
+        "chunk_ms": 1000 * sizes.mel_frames * extractor["hop_length"] // extractor["sampling_rate"],
+        "lookahead": sizes.lookahead,
+        "chunk_frames": sizes.chunk_frames,
+        "history_frames": sizes.history_frames,
+        "mel_bins": sizes.mel_bins,
+        "mel_frames": sizes.mel_frames,
+        "first_mel_frames": sizes.first_mel_frames,
+        "features_input": FEATURES,
+        "feature_state": {
+            "input": FEATURE_STATE,
+            "width": FEATURE_STATE_WIDTH,
+            "left_padding": SUBSAMPLING_KERNEL - 1,
+        },
+        "subsampling_mask": {
+            "input": SUBSAMPLING_MASK,
+            "rows": SUBSAMPLING_MASK_ROWS,
+            "first_chunk_zero_rows": sizes.first_chunk_zero_mask_rows,
+        },
+        "attention_bias": {"input": ATTENTION_BIAS, "width": ATTENTION_BIAS_WIDTH, "masked_score": MASKED_SCORE},
+        "language": {"input": LANGUAGE, "prompts": sizes.language_prompts},
+        "encoded_output": ENCODED,
+        "state_feedback": sizes.state_feedback(),
+        "decoder_layers": sizes.decoder_layers,
+        "decoder_hidden_size": sizes.decoder_hidden_size,
+        "blank_token_id": config.blank_token_id,
+        "max_symbols_per_step": config.max_symbols_per_step,
+    }
+
+
+def parity_features(sizes: ChunkSizes, chunks: int = PARITY_CHUNKS) -> list[np.ndarray]:
+    """Seeded random log-mel features for consecutive calls: the shorter first chunk, then full chunks."""
+    rng = np.random.default_rng(PARITY_SEED)
+    frames = [sizes.first_mel_frames, *[sizes.mel_frames] * (chunks - 1)]
+    return [rng.normal(size=(1, count, sizes.mel_bins)).astype(np.float32) for count in frames]
+
+
+def upstream_chunks(model: Any, sizes: ChunkSizes, features: list[np.ndarray]) -> list[np.ndarray]:
+    """Upstream's streaming encoder and projectors on consecutive chunks, carrying its own caches between them."""
+    import torch
+
+    prompt = torch.tensor([model.config.default_prompt_id])
+    caches: dict[str, Any] = {"past_key_values": None, "padding_cache": None}
+    encoded = []
+    with torch.inference_mode():
+        for chunk in features:
+            output = model.get_audio_features(
+                torch.from_numpy(chunk),
+                prompt_ids=prompt,
+                use_cache=True,
+                num_lookahead_tokens=sizes.lookahead,
+                output_attention_mask=False,
+                **caches,
+            )
+            caches = {"past_key_values": output.past_key_values, "padding_cache": output.padding_cache}
+            encoded.append(output.pooler_output.numpy())
+    return encoded
+
+
+def chunk_inputs(sizes: ChunkSizes, index: int, chunk: np.ndarray) -> dict[str, np.ndarray]:
+    """The inputs an application builds for a recording's call `index` from that chunk's log-mel features."""
+    inputs = sizes.encoder_inputs()
+    features = np.zeros(inputs[FEATURES], np.float32)
+    features[:, sizes.mel_frames - chunk.shape[1] :] = chunk
+    mask = np.ones(inputs[SUBSAMPLING_MASK], np.float32)
+    if index == 0:
+        mask[:, :, sizes.first_chunk_zero_mask_rows] = 0
+    # The key slots earlier chunks have not filled yet come first.
+    empty_slots = sizes.history_frames - min(index * sizes.chunk_frames, sizes.history_frames)
+    bias = np.zeros(inputs[ATTENTION_BIAS], np.float32)
+    bias[..., :empty_slots] = MASKED_SCORE
+    return {FEATURES: features, SUBSAMPLING_MASK: mask, ATTENTION_BIAS: bias}
+
+
+def feature_state(sizes: ChunkSizes, chunk: np.ndarray) -> np.ndarray:
+    """The first subsampling convolution's state for the next call: the chunk's last feature frame, padded."""
+    state = np.zeros(sizes.encoder_inputs()[FEATURE_STATE], np.float32)
+    left_padding = SUBSAMPLING_KERNEL - 1
+    state[..., left_padding : left_padding + sizes.mel_bins] = chunk[:, -1]
+    return state
+
+
+def encoder_chunks(path: Path, sizes: ChunkSizes, features: list[np.ndarray], prompt: int) -> list[np.ndarray]:
+    """The exported encoder on consecutive chunks, feeding each state output back as the next call's input."""
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = PARITY_THREADS
+    # The check measures the graph the compiler receives, without ONNX Runtime's own rewrites.
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+    inputs = {name: np.zeros(shape, np.float32) for name, shape in sizes.encoder_inputs().items()}
+    inputs[LANGUAGE][..., prompt] = 1
+    feedback = sizes.state_feedback()
+    encoded = []
+    for index, chunk in enumerate(features):
+        inputs.update(chunk_inputs(sizes, index, chunk))
+
+        outputs = dict(zip(sizes.encoder_outputs(), session.run(None, inputs), strict=True))
+
+        encoded.append(outputs[ENCODED])
+        inputs.update({name: outputs[output] for output, name in feedback.items()})
+        inputs[FEATURE_STATE] = feature_state(sizes, chunk)
+    return encoded
+
+
+def compare_with_upstream(expected: list[np.ndarray], actual: list[np.ndarray]) -> list[float]:
+    """Require each chunk's `encoded` to match upstream within PARITY_TOLERANCE; return each chunk's largest error."""
+    errors = []
+    for index, (want, got) in enumerate(zip(expected, actual, strict=True), start=1):
+        np.testing.assert_allclose(got, want, rtol=0, atol=PARITY_TOLERANCE, err_msg=f"{ENCODED} of chunk {index}")
+        errors.append(float(np.max(np.abs(got - want))))
+    return errors
+
+
+def prepare_model(source: Path, output_dir: Path, parameters: dict[str, Any]) -> dict[str, Path]:
+    """Export the checkpoint for a component's chunk profile, write the application's files, and check the
+    encoder against upstream. Returns the path of each graph: model, predictor and joiner."""
+    import torch
+
+    torch.set_num_threads(EXPORT_THREADS)
+    output_dir.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=output_dir, prefix="checkpoint-") as work:
+        checkpoint_dir = Path(work) / "checkpoint"
+        frontend = restore_checkpoint(source, checkpoint_dir)
+        model = load_upstream_model(checkpoint_dir)
+        processor_config = json.loads((checkpoint_dir / PROCESSOR_CONFIG_FILE).read_text(encoding="utf-8"))
+        sizes = chunk_sizes(parameters, model.config, processor_config)
+
+        paths = export_graphs(model, sizes, output_dir, Path(work))
+        for name in (TOKENIZER_FILE, PROCESSOR_CONFIG_FILE):
+            (output_dir / name).write_bytes((checkpoint_dir / name).read_bytes())
+        np.savez(output_dir / FRONTEND_FILE, **frontend)
+        config = runtime_config(sizes, model.config, processor_config)
+        (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+        torch.set_num_threads(PARITY_THREADS)
+        features = parity_features(sizes)
+        expected = upstream_chunks(model, sizes, features)
+        prompt = model.config.default_prompt_id
+        # ONNX Runtime loads the weights again, so the PyTorch copy goes first.
+        del model
+        errors = compare_with_upstream(expected, encoder_chunks(paths["model"], sizes, features, prompt))
+    measured = ", ".join(f"{error:.1e}" for error in errors)
+    print(
+        f"Upstream parity check passed: largest {ENCODED} error of consecutive chunks {measured}: {paths['model']}",
+        flush=True,
+    )
+    return paths

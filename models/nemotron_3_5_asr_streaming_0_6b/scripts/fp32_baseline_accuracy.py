@@ -1,32 +1,36 @@
 """Score the FP32 source model on FLEURS English test with accuracy.py's pipeline and scorer, on a host CPU.
 
-Run it from the repository root, on a host with the surgery and accuracy requirements installed:
+Run it from the repository root, on a host with PyTorch, transformers, onnxsim and the accuracy requirements:
 
     PYTHONPATH=tools python models/nemotron_3_5_asr_streaming_0_6b/scripts/fp32_baseline_accuracy.py \\
-        --checkpoint <pinned source directory> --graphs <export directory> \\
+        --weights <weights.pth from convert.py> --graphs <export directory> \\
         --dataset fleurs-en-us-test=<extracted dataset> --output fp32-baseline.json
 
-surgery.py exports the FP32 encoder, predictor and joiner ONNX graphs from the pinned checkpoint (skipped when
---graphs already holds them). benchmark_runtime.Transcriber then runs unchanged except for where the tensors go:
-the encoder runs as FP32 ONNX on ONNX Runtime instead of the BF16 MLA archive, and the predictor and joiner run
-unquantized instead of INT8. Windowing, the log-mel frontend, greedy decoding, the recording order and the
-scorer are accuracy.py's own, so the difference is the BF16 encoder and INT8 CPU models.
+It reads the FP32 encoder, predictor and joiner graphs and the runtime files surgery.py exports from the bundled
+checkpoint, and exports them first when --graphs does not exist. benchmark_runtime.Transcriber then runs
+unchanged except for where the tensors go: the encoder runs as FP32 ONNX on ONNX Runtime instead of the BF16 MPK,
+and the predictor and joiner run unquantized instead of INT8. Windowing, the log-mel frontend, greedy decoding,
+the recording order and the scorer are accuracy.py's own, so the difference is the BF16 encoder and the INT8 CPU
+models.
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import time
 from pathlib import Path
 
 import accuracy
 import numpy as np
-import onnx
 import onnxruntime as ort
-from benchmark_runtime import Transcriber, read_audio
-from tokenizers import Tokenizer
+from benchmark_runtime import CPU_GRAPHS, Transcriber
+from model_registry.compile_script import component_parameters
+from surgery import ENCODER_GRAPH, prepare_model
+
+MODEL_DIR = Path(__file__).resolve().parents[1]
+# The build profile whose chunk profile the baseline exports and scores.
+BUILD_PROFILE = "w8a16"
 
 
 def session(path: Path, threads: int) -> ort.InferenceSession:
@@ -39,98 +43,79 @@ def session(path: Path, threads: int) -> ort.InferenceSession:
 class FP32Transcriber(Transcriber):
     """benchmark_runtime.Transcriber with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
 
-    def __init__(self, graphs: Path, threads: int):
-        graph = onnx.load(graphs / "model.onnx", load_external_data=False)
-        self.config = json.loads(next(item.value for item in graph.metadata_props if item.key == "sima.asr"))
-        assets = self.config.pop("assets")
-        self.processor = assets["processor_config.json"]
-        self.tokenizer = Tokenizer.from_str(json.dumps(assets["tokenizer.json"]))
-        frontend = {
-            key: np.frombuffer(base64.b64decode(value["data"]), dtype="<f4").reshape(value["shape"])
-            for key, value in self.config.pop("frontend").items()
-        }
-        self.filters, self.window = frontend["mel_filters"], frontend["window"]
-        self.encoder = session(graphs / "model.onnx", threads)
-        self.predictor, self.joiner = (session(graphs / f"{name}.onnx", 1) for name in ("predictor", "joiner"))
-        self.ports = {value.name: list(value.shape) for value in self.encoder.get_inputs()}
+    def __init__(self, graphs: Path, threads: int) -> None:
+        self.load_package(graphs)
+        self.encoder = session(graphs / ENCODER_GRAPH, threads)
+        self.predictor, self.joiner = (session(graphs / f"{name}.onnx", 1) for name in CPU_GRAPHS)
+        self.input_shapes = {value.name: list(value.shape) for value in self.encoder.get_inputs()}
         self.output_names = [value.name for value in self.encoder.get_outputs()]
-        # Fresh streaming state for models whose encoder carries caches between calls; Parakeet has none.
-        self.zero_states = {name: np.zeros(shape, np.float32) for name, shape in self.ports.items()}
+        # A recording starts from zero states, as on the DevKit.
+        self.zero_states = {name: np.zeros(shape, np.float32) for name, shape in self.input_shapes.items()}
         self.run = None
 
-    def close(self):
-        pass
-
-    def tensor(self, value):
+    def tensor(self, value: np.ndarray) -> np.ndarray:
         return np.ascontiguousarray(value, dtype=np.float32)
 
-    def encode(self, inputs):
+    def encode(self, inputs: dict[str, np.ndarray]) -> tuple[np.ndarray, dict[str, np.ndarray]]:
         feeds = {}
-        for name, shape in self.ports.items():
+        for name, shape in self.input_shapes.items():
             value = np.asarray(inputs[name], dtype=np.float32)
-            if value.size != int(np.prod(shape)):
-                raise ValueError(f"{name}: {value.shape} does not fit the FP32 encoder input {shape}")
-            # The runtime lays tensors out for the accelerator; only unit axes move, so element order is kept.
-            moved = [dim for dim in value.shape if dim != 1] != [dim for dim in shape if dim != 1]
-            if moved:
-                raise ValueError(f"{name}: {value.shape} and {shape} order their non-unit axes differently")
+            # The runtime lays tensors out for the accelerator. Only axes of size 1 move, so a reshape keeps
+            # every element in place.
+            if [dim for dim in value.shape if dim != 1] != [dim for dim in shape if dim != 1]:
+                raise ValueError(f"{name}: {value.shape} does not reshape to the FP32 encoder input {shape}")
             feeds[name] = value.reshape(shape)
         outputs = dict(zip(self.output_names, self.encoder.run(None, feeds), strict=True))
-        encoded = outputs["encoded"]
-        encoded = encoded.reshape(1, -1, encoded.shape[-1])
+        encoded = outputs[self.config["encoded_output"]]
         if not np.isfinite(encoded).all():
-            raise RuntimeError("Encoder returned nonfinite features")
+            raise RuntimeError("the encoder returned non-finite features")
         return encoded, outputs
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, help="pinned source directory with model.safetensors")
+    parser.add_argument("--weights", type=Path, help="weights.pth from convert.py, to export a missing --graphs")
     parser.add_argument("--graphs", type=Path, required=True, help="FP32 export directory, created when missing")
-    parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=extracted-dataset")
+    parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for metrics and transcripts")
     parser.add_argument("--threads", type=int, default=8, help="encoder ONNX Runtime threads")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of recordings, for a quick local check")
+    parser.add_argument("--limit", type=int, help="measure a seeded sample of recordings")
     args = parser.parse_args()
-    name, separator, path = args.dataset.partition("=")
-    if name != accuracy.DATASET or not separator:
-        parser.error(f"--dataset must be {accuracy.DATASET}=directory")
+    dataset_id, separator, dataset_dir = args.dataset.partition("=")
+    if dataset_id != accuracy.DATASET or not separator:
+        parser.error(f"--dataset must be {accuracy.DATASET}=<extracted directory>")
     graphs = args.graphs.resolve()
-    if not (graphs / "model.onnx").is_file():
-        if args.checkpoint is None:
-            parser.error("--checkpoint is required to export the FP32 graphs")
-        from surgery import export_checkpoint
+    if not graphs.exists():
+        if args.weights is None:
+            parser.error(f"{graphs} does not exist; pass --weights to export the FP32 graphs")
+        prepare_model(
+            args.weights.resolve(strict=True), graphs, component_parameters(MODEL_DIR, BUILD_PROFILE, "model")
+        )
 
-        export_checkpoint(args.checkpoint.resolve(strict=True), graphs)
-    directory = Path(path)
-    rows = accuracy.recordings(directory)
-    selected = accuracy.sample(rows, args.limit)
-    references, transcripts = [], []
+    dataset = Path(dataset_dir)
+    available = accuracy.recordings(dataset)
+    selected = accuracy.sample(available, args.limit)
     started = time.monotonic()
     with FP32Transcriber(graphs, args.threads) as transcriber:
-        for row in selected:
-            audio = read_audio(directory / "audio/test" / row[1])
-            if len(audio) != int(row[5]):
-                raise ValueError(f"FLEURS sample count differs from the TSV: {row[1]}")
-            references.append(row[2])
-            transcripts.append(accuracy.transcribe(transcriber, audio))
+        references, transcripts = accuracy.transcribe_recordings(transcriber, dataset, selected)
     result = {
         "dataset": accuracy.DATASET,
-        "split": "test",
+        "split": accuracy.SPLIT,
         "evaluated_samples": len(selected),
-        "available_samples": len(rows),
+        "available_samples": len(available),
         "language": accuracy.LANGUAGE,
         "precision": "fp32",
         "inference_seconds": round(time.monotonic() - started, 1),
         "metrics": accuracy.scores(references, transcripts),
         "transcripts": [
-            dict(file=row[1], reference=reference, transcript=text)
+            {"file": row[accuracy.FILE_NAME], "reference": reference, "transcript": text}
             for row, reference, text in zip(selected, references, transcripts, strict=True)
         ],
     }
     args.output.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     print(json.dumps({name: round(value, 4) for name, value in result["metrics"].items()}))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
