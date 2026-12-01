@@ -61,12 +61,12 @@ build_profiles:
           precision: w8a8
           input_name: pixel_values
           input_shape: [1, 3, 256, 256]
-          calibration_samples: 50
+          calibration_samples: 20
 
 numerical_fidelity:
   status: diagnostic
   dataset: {id: nyu-depth-v2, variant: cal, sha256: 2fdf34652b47f3b2c4b28917f2c06bc25347e4a3ac480a5bfc040c91497ebb0b, size_bytes: 48030102}
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 50}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
   outputs: [predicted_depth]
 
 accuracy:

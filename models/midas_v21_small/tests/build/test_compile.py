@@ -14,7 +14,8 @@ import onnx
 import pytest
 from onnx import numpy_helper
 
-# CI on the 50 declared cal images measured cosine 0.99994 (w16a16) and 0.99798 (w8a8) against the converted ONNX.
+# CI on 50 declared cal images, with 50 calibration samples, measured cosine 0.99994 (w16a16) and 0.99798 (w8a8)
+# against the converted ONNX.
 # Keep margin for compiler rounding.
 FIDELITY_MIN_COSINE = {"w16a16": 0.9995, "w8a8": 0.995}
 
@@ -147,7 +148,7 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
     assert parameters["precision"] == profile_id
     assert parameters["input_shape"] == [1, 3, 256, 256]
     if profile_id == "w8a8":
-        assert parameters["calibration_samples"] == 50
+        assert parameters["calibration_samples"] == 20
 
 
 def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
