@@ -125,13 +125,14 @@ The pull request template holds the sections of a change to shared files. A mode
 replaces `What changed` and `Tests` with one block per model. Fill each section so a reviewer
 can judge the change without running it:
 
-- **Summary:** plain sentences that say what the pull request does, why it is needed, and how
-  it does it.
+- **Summary:** two or three plain sentences that say why the change is needed and how it meets
+  that need.
+- **Risk:** first which stages the change reruns for which models, following [what a change
+  reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
 - **One block per changed model:** the upstream source and revision, the license and its
-  redistribution terms, each graph rewrite with its purpose, the quantization of each build
-  profile, and the table of stage results.
-- **Reruns:** which stages the change reruns for which models, following [what a change
-  reruns](adding-a-model.md#9-know-what-a-change-reruns).
+  redistribution terms, the components in run order, each graph rewrite with its reason, the
+  quantization and compiler options of each build profile, the accuracy dataset and its
+  reference, and the table of stage results.
 - **Not verified:** each stage or check that did not run, and why.
 - **Tested locally:** which stages you ran for each build and whether each passed:
   compilation, MPK verification, the compile tests, performance, and accuracy.

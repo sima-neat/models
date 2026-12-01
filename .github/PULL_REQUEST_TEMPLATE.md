@@ -3,15 +3,16 @@
 
 ## Summary
 
-<!-- Answer three questions in plain sentences, without labels: what this pull request does, why it is needed, and how it does it. -->
+<!-- Two or three plain sentences. Open with why the change is needed, then say how it meets that need. -->
+
+## Risk
+
+- **Reruns:** <!-- Which stages rerun for which models, and the input that causes each, or none. A shared file that reruns unrelated models comes first. -->
+<!-- One line for each other thing that can break, and for whom. -->
 
 ## What changed
 
 <!-- One line per change, naming the file, command, or workflow it touches. Files that get the same change share one line. -->
-
-## Reruns
-
-<!-- Which stages rerun for which models, and the input that causes each, or none. -->
 
 ## Tests
 

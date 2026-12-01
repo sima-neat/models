@@ -67,7 +67,7 @@ nothing to do with.
 - A code owner in `.github/CODEOWNERS` approves a pull request that reruns models it is not
   about. Until then, cancel the branch's **Vulcan Model Orchestrator** run after each push with
   `gh run cancel <run-id>`, and start it with `gh run rerun <run-id>` after the approval.
-- The pull request description states the same under `Reruns`.
+- The pull request description states the same on the `Reruns` line under `Risk`.
 
 ## Rules no check catches
 
