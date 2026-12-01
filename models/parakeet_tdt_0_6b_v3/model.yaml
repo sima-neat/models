@@ -76,8 +76,9 @@ accuracy:
 
 performance: {}
 
-# The model card's FLEURS score is for offline decoding and names no split, so it does not match this package's
-# buffered windows. scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the package's own pipeline.
+# The model card's FLEURS score (google/fleurs, en_us, test) is for offline decoding of whole recordings, so it does
+# not match this package's buffered windows. scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the
+# package's own pipeline.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py

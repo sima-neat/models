@@ -1,58 +1,84 @@
-"""Parakeet's Python runtime: log-mel frontend, BF16 windowed encoder calls and INT8 CPU TDT decoding.
+"""Run the Parakeet TDT 0.6B v3 package on a DevKit: the log-mel frontend, the encoder through the Model API one
+window at a time, and greedy token-and-duration decoding with the INT8 predictor and joiner on the CPU.
 
 performance.py and accuracy.py both run the model through this module. It is not a compile input and not
-shipped in the model download; it is part of both benchmark fingerprints.
+shipped in the model download; it is part of both benchmark fingerprints. Every size it uses comes from the
+package's runtime_config.json and processor_config.json, which surgery.py writes.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
 
-SAMPLE_RATE = 16000
+SAMPLE_RATE = 16000  # same as surgery.SAMPLE_RATE
+# Added inside the logarithm and to the standard deviation, as transformers' ParakeetFeatureExtractor does.
+LOG_GUARD = np.float32(2**-24)
+NORMALIZATION_EPSILON = np.float32(1e-5)
+TIMEOUT_MS = 60000
 
 
-def log_mel(audio, filters, window, *, center=True, normalize=False):
+def log_mel(audio, frontend):
+    """Normalized log-mel features of one window, as transformers' ParakeetFeatureExtractor computes them.
+
+    `frontend` holds the feature extractor's settings from processor_config.json with the `mel_filters` and
+    `window` arrays of frontend.npz. Returns (1, frames, mel bins), one frame per hop of audio.
+    """
     from scipy.fft import rfft
 
+    transform, hop = frontend["n_fft"], frontend["hop_length"]
     audio = np.asarray(audio, dtype=np.float32)
-    if len(audio) < 2:
-        raise ValueError("Audio window must contain at least two samples")
-    emphasized = np.concatenate((audio[:1], audio[1:] - np.float32(0.97) * audio[:-1]))
-    if center:
-        emphasized = np.pad(emphasized, (256, 256))
-    if len(emphasized) < 512:
-        raise ValueError("Audio window is shorter than the Fourier transform")
-    frames = np.lib.stride_tricks.sliding_window_view(emphasized, 512)[::160]
-    padded_window = np.pad(window, (56, 56))
-    spectrum = rfft(frames * padded_window, axis=-1)
-    magnitudes = np.sqrt(spectrum.real**2 + spectrum.imag**2) ** 2
-    features = np.log(magnitudes @ filters.T + np.float32(2**-24))
-    valid = len(audio) // 160 if center else len(features)
-    features = features[:valid]
-    if normalize:
-        if valid < 2:
-            raise ValueError("Normalized audio needs at least two feature frames")
-        mean = features.mean(axis=0, keepdims=True)
-        std = features.std(axis=0, ddof=1, keepdims=True)
-        features = (features - mean) / (std + np.float32(1e-5))
-    return features.astype(np.float32)[None]
+    if len(audio) < 2 * hop:
+        raise ValueError(f"an audio window needs at least {2 * hop} samples to normalize, found {len(audio)}")
+    emphasized = np.concatenate((audio[:1], audio[1:] - np.float32(frontend["preemphasis"]) * audio[:-1]))
+    emphasized = np.pad(emphasized, transform // 2)
+    frames = np.lib.stride_tricks.sliding_window_view(emphasized, transform)[::hop]
+    window = np.pad(frontend["window"], (transform - frontend["win_length"]) // 2)
+    spectrum = rfft(frames * window, axis=-1)
+    # The square root before the square is the feature extractor's own order of operations.
+    power = np.sqrt(spectrum.real**2 + spectrum.imag**2) ** 2
+    features = np.log(power @ frontend["mel_filters"].T + LOG_GUARD)[: len(audio) // hop]
+    mean = features.mean(axis=0, keepdims=True)
+    std = features.std(axis=0, ddof=1, keepdims=True)
+    return ((features - mean) / (std + NORMALIZATION_EPSILON)).astype(np.float32)[None]
 
 
-def bf16_bits(value):
-    bits = np.ascontiguousarray(value, dtype=np.float32).view(np.uint32)
-    return ((bits + np.uint32(0x7FFF) + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
+def window_bounds(config, index, total_samples):
+    """First sample, first new sample, and end of window `index` of a recording of `total_samples`."""
+    rate = config["sample_rate"]
+    target = index * config["chunk_seconds"] * rate
+    start = max(0, target - config["left_seconds"] * rate)
+    end = min(total_samples, target + (config["chunk_seconds"] + config["right_seconds"]) * rate)
+    return start, target, end
+
+
+def encoder_inputs(config, features):
+    """The encoder's three inputs for one window's features: the features padded to the fixed length, and the
+    masks and attention bias that mark the padding. Matches surgery.padding_inputs."""
+    shapes = {port["name"]: port["shape"] for port in config["inputs"]}
+    valid = min(config["mel_frames"], features.shape[1])
+    padded = np.zeros(shapes["features"], np.float32)
+    padded[0, :valid, :, 0] = features[0, :valid]
+    masks = np.zeros(shapes["padding_masks"], np.float32)
+    for segment in config["padding_mask_segments"]:
+        rows = min(math.ceil(valid / segment["stride"]), segment["frames"])
+        masks[:, segment["offset"] : segment["offset"] + rows] = 1
+    bias = np.zeros(shapes["attention_bias"], np.float32)
+    bias[:, :, math.ceil(valid / config["subsampling_factor"]) :] = config["masked_attention_bias"]
+    return {"features": padded, "padding_masks": masks, "attention_bias": bias}
 
 
 class Decoder:
-    """Greedy TDT decoding with prediction caching and duration carry between chunks."""
+    """Greedy token-and-duration decoding that keeps the predictor state and carries a duration that runs past
+    one window into the next."""
 
     def __init__(self, predictor, joiner, config):
         self.predictor, self.joiner, self.config = predictor, joiner, config
         self.tokens = []
-        self.hidden = np.zeros((2, 1, 640), np.float32)
+        self.hidden = np.zeros(config["predictor_state_shape"], np.float32)
         self.cell = self.hidden.copy()
         self.skip = 0
         self.predict(config["blank_token_id"])
@@ -83,43 +109,32 @@ class Decoder:
 
 
 class Transcriber:
-    """Own one encoder Run. Call transcribe() for each independent utterance."""
+    """The loaded package: one encoder Model and its runner, the CPU graphs, the tokenizer and the frontend.
+    Call transcribe() for each recording."""
 
     def __init__(self, mpk, package):
         import onnxruntime as ort
-        import pyneat as pn
+        import pyneat
         from tokenizers import Tokenizer
 
-        self.pn = pn
+        self.pyneat = pyneat
         package = Path(package)
-        self.config = json.loads((package / "runtime_config.json").read_text())
-        with np.load(package / "frontend.npz") as data:
-            self.filters, self.window = data["mel_filters"], data["window"]
+        self.config = json.loads((package / "runtime_config.json").read_text(encoding="utf-8"))
+        self.frontend = load_frontend(package)
         self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
         options.inter_op_num_threads = 1
-        self.predictor, self.joiner = [
-            ort.InferenceSession(str(package / (name + "_cpu_int8.onnx")), options, providers=["CPUExecutionProvider"])
+        self.predictor, self.joiner = (
+            ort.InferenceSession(str(package / f"{name}_cpu_int8.onnx"), options, providers=["CPUExecutionProvider"])
             for name in ("predictor", "joiner")
-        ]
-        options = pn.ModelOptions()
-        terminal = pn.InferenceTerminalPolicy()
-        terminal.mla_only = True
-        options.inference_terminal = terminal
-        self.model = pn.Model(Path(mpk), options)
-        self.graph = pn.Graph("speech_encoder")
-        ingress = pn.InputOptions()
-        ingress.payload_type = pn.PayloadType.Tensor
-        ingress.format = pn.Format.BF16
-        self.graph.add(pn.nodes.input("features", ingress))
-        self.graph.add(self.model.inference())
-        self.graph.add(pn.nodes.output("encoded"))
-        self.run = None
+        )
+        self.model = pyneat.Model(str(mpk))
+        self.runner = None
 
     def close(self):
-        if self.run is not None:
-            self.run.close()
+        if self.runner is not None:
+            self.runner.close()
 
     def __enter__(self):
         return self
@@ -127,72 +142,76 @@ class Transcriber:
     def __exit__(self, *_):
         self.close()
 
-    def tensor(self, value):
-        tensor = self.pn.Tensor.from_numpy(bf16_bits(value), copy=True, memory=self.pn.TensorMemory.EV74)
-        tensor.dtype = self.pn.TensorDType.BFloat16
-        return tensor
-
     def encode(self, inputs):
-        ordered = [inputs[port["name"]] for port in self.config["inputs"]]
-        if self.run is None:
-            options = self.pn.RunOptions()
-            options.output_memory = self.pn.OutputMemory.ZeroCopy
-            options.startup_preflight = False
-            self.run = self.graph.build(ordered, options)
-        tensors = self.run.run(ordered, 60000)
-        if len(tensors) != len(self.config["outputs"]):
-            raise RuntimeError(f"Encoder returned {len(tensors)} tensors; expected {len(self.config['outputs'])}")
-        outputs = dict(zip((port["name"] for port in self.config["outputs"]), tensors, strict=True))
-        holder = self.pn.Sample()
-        holder.tensor = outputs["encoded"]
-        words = holder.tensor
-        words.dtype = self.pn.TensorDType.UInt16
-        encoded = (words.to_numpy().astype(np.uint32) << 16).view(np.float32).copy()
-        if not np.isfinite(encoded).all():
-            raise RuntimeError("Encoder returned nonfinite features")
-        return encoded, outputs
+        """One window through the encoder: FP32 arrays in, the (1, rows, size) FP32 `encoded` array out. The
+        package casts to and from BF16 itself."""
+        pyneat = self.pyneat
+        # Neat uses HWC as the axis semantic for both HWC and batched NHWC tensors.
+        tensors = [
+            pyneat.Tensor.from_numpy(
+                np.ascontiguousarray(inputs[port["name"]], dtype=np.float32), copy=True, layout=pyneat.TensorLayout.HWC
+            )
+            for port in self.config["inputs"]
+        ]
+        if self.runner is None:
+            run_options = pyneat.RunOptions()
+            run_options.output_memory = pyneat.OutputMemory.Owned
+            self.runner = self.model.build(tensors, run_options=run_options)
+        if not self.runner.push(tensors):
+            raise RuntimeError("the encoder rejected a window")
+        outputs = self.runner.pull(TIMEOUT_MS).tensors
+        if len(outputs) != len(self.config["outputs"]):
+            raise RuntimeError(f"the encoder returned {len(outputs)} tensors within {TIMEOUT_MS} ms, expected 1")
+        return encoded_rows(self.config, outputs[0].to_numpy(copy=False))
 
-    def transcribe(self, audio, language="auto"):
-        """Yield cumulative text after each 2 s central window with 2 s lookahead."""
+    def transcribe(self, audio):
+        """Yield the text so far after each window, which adds the text of its chunk of new audio."""
         audio = np.asarray(audio, dtype=np.float32)
         if audio.ndim != 1 or not np.isfinite(audio).all():
-            raise ValueError("Expected finite mono PCM samples")
-        decoder = Decoder(self.predictor, self.joiner, self.config)
-        if language != "auto":
-            raise ValueError("Parakeet has no language prompt")
-        for target in range(0, len(audio), 32000):
-            start, end = max(0, target - 160000), min(len(audio), target + 64000)
+            raise ValueError("expected finite mono PCM samples")
+        config = self.config
+        samples_per_row = config["hop_length"] * config["subsampling_factor"]
+        chunk_samples = config["chunk_seconds"] * config["sample_rate"]
+        decoder = Decoder(self.predictor, self.joiner, config)
+        for index in range(math.ceil(len(audio) / chunk_samples)):
+            start, target, end = window_bounds(config, index, len(audio))
             raw = audio[start:end]
-            if len(raw) < 320:
-                raw = np.pad(raw, (0, 320 - len(raw)))
-            features = log_mel(raw, self.filters, self.window, normalize=True)
-            valid = min(1400, features.shape[1])
-            fixed = np.pad(features[:, :valid], ((0, 0), (0, 1400 - valid), (0, 0)))[..., None]
-            masks = np.zeros((1, 1232, 1, 1), np.float32)
-            for stride, offset, size in zip((2, 4, 8), (0, 704, 1056), (700, 350, 175), strict=True):
-                masks[:, offset : offset + min((valid + stride - 1) // stride, size)] = 1
-            bias = np.zeros((1, 1, 176, 1), np.float32)
-            bias[:, :, (valid + 7) // 8 :] = -10000
-            encoded, _ = self.encode(
-                dict(
-                    features=self.tensor(fixed), padding_masks=self.tensor(masks), attention_bias=self.tensor(bias)
-                )
-            )
-            first = (target - start) // 1280
-            count = min(25, (len(audio) - target + 1279) // 1280)
-            decoder.step(encoded[:, first : first + count])
+            # The last window of a recording may hold too few samples to normalize.
+            raw = np.pad(raw, (0, max(0, 2 * config["hop_length"] - len(raw))))
+            encoded = self.encode(encoder_inputs(config, log_mel(raw, self.frontend)))
+            first = (target - start) // samples_per_row
+            rows = min(chunk_samples // samples_per_row, math.ceil((len(audio) - target) / samples_per_row))
+            decoder.step(encoded[:, first : first + rows])
             yield self.tokenizer.decode(decoder.tokens, skip_special_tokens=True)
+
+
+def load_frontend(package):
+    """The feature extractor's settings from processor_config.json with the arrays of frontend.npz."""
+    settings = json.loads((Path(package) / "processor_config.json").read_text(encoding="utf-8"))["feature_extractor"]
+    with np.load(Path(package) / "frontend.npz") as arrays:
+        return {**settings, "mel_filters": arrays["mel_filters"], "window": arrays["window"]}
+
+
+def encoded_rows(config, values):
+    """One encoder output as a finite float32 array of its declared shape."""
+    shape = config["outputs"][0]["shape"]
+    encoded = np.array(values, dtype=np.float32)
+    if encoded.size != math.prod(shape):
+        raise RuntimeError(f"the encoder returned {encoded.shape}, which does not hold the declared {shape}")
+    if not np.isfinite(encoded).all():
+        raise RuntimeError("the encoder returned nonfinite values")
+    return encoded.reshape(shape)
 
 
 def read_audio(path):
     from scipy.io import wavfile
 
     rate, audio = wavfile.read(path)
-    if rate != SAMPLE_RATE or audio.ndim != 1 or audio.dtype not in (np.dtype('int16'), np.dtype('float32')):
-        raise ValueError("Expected a 16 kHz mono PCM16 or float32 WAV")
+    if rate != SAMPLE_RATE or audio.ndim != 1 or audio.dtype not in (np.dtype("int16"), np.dtype("float32")):
+        raise ValueError(f"expected a {SAMPLE_RATE} Hz mono PCM16 or float32 WAV: {path}")
     audio = audio.astype(np.float32) / 32768 if audio.dtype == np.int16 else audio
     if not len(audio) or not np.isfinite(audio).all():
-        raise ValueError("Expected nonempty finite audio")
+        raise ValueError(f"expected nonempty finite audio: {path}")
     return audio
 
 

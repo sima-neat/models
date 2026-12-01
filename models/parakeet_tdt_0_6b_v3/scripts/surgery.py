@@ -1,340 +1,538 @@
-"""Adapt the upstream checkpoint in PyTorch and export fixed-shape graphs during compilation."""
+"""Rewrite Parakeet TDT 0.6B v3's encoder in PyTorch for one fixed audio window, and export it with the predictor
+and the joiner.
+
+The encoder takes one window of log-mel features padded to a fixed length. Two more inputs carry the padding:
+`padding_masks` zeroes the padded frames after each subsampling convolution and before each block's depthwise
+convolution, and `attention_bias` keeps every block's attention off the padded rows. The predictor and the joiner
+are exported unchanged, as one LSTM step and one joint step.
+
+Run with --weights weights.pth --build-profile w8a16 --output-dir graphs.
+"""
 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-import torch
-from onnx_export import frontend_metadata
-from torch import nn
-from torch.nn import functional as F
+import numpy as np
+from model_registry.compile_script import component_parameters
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 
-MEL, FRAMES = 1400, 175
-MASK_OFFSETS = (0, 704, 1056)
-MASK_LENGTHS = (700, 350, 175)
+MODEL_DIR = Path(__file__).resolve().parents[1]
+COMPONENT_ID = "model"
+
+SAMPLE_RATE = 16000
+# Audio samples per log-mel frame.
+HOP_LENGTH = 160
+MEL_BINS = 128
+# Log-mel frames per row after each of the encoder's three subsampling convolutions.
+SUBSAMPLING_STRIDES = (2, 4, 8)
+ENCODED_SIZE = 640
+# The three mask segments of padding_masks, and attention_bias, are each padded to a multiple of this many values.
+MASK_ALIGNMENT = 16
+# Added to the attention scores of padded rows. Their softmax weight is then zero, and the value stays finite
+# in BF16, which float("-inf") does not.
+MASKED_ATTENTION_BIAS = -10000.0
+
+INPUTS = ("features", "padding_masks", "attention_bias")
+OUTPUT = "encoded"
+PREDICTOR_INPUTS = ("token", "hidden", "cell")
+PREDICTOR_OUTPUTS = ("prediction", "next_hidden", "next_cell")
+JOINER_INPUTS = ("encoder_frame", "predictor_output")
+JOINER_OUTPUTS = ("token_logits", "duration_logits")
+# The graphs prepare_model writes: the compiled component, then the two the CPU runs.
+GRAPHS = {COMPONENT_ID: "model.onnx", "predictor": "predictor.onnx", "joiner": "joiner.onnx"}
+WINDOW_PARAMETERS = ("left_seconds", "chunk_seconds", "right_seconds")
+BUNDLE_ENTRIES = {"state_dict", "assets", "frontend"}
+TOKENIZER_FILE = "tokenizer.json"
+PROCESSOR_FILE = "processor_config.json"
+FRONTEND_FILE = "frontend.npz"
+RUNTIME_CONFIG_FILE = "runtime_config.json"
+RUNTIME_FILES = (TOKENIZER_FILE, PROCESSOR_FILE, FRONTEND_FILE, RUNTIME_CONFIG_FILE)
+
+SEEDS = range(440, 443)
+# The largest difference the encoder check allows. In the Model Compiler environment the exported encoder
+# measured at most 1.7e-4 from upstream on the seeded windows.
+ENCODER_ATOL, ENCODER_RTOL = 3e-3, 2e-4
 
 
-def controls(valid, device="cpu"):
-    masks = torch.zeros(1, 1, 1232, 1, device=device)
-    for stride, offset, size in zip((2, 4, 8), MASK_OFFSETS, MASK_LENGTHS):
-        count = (valid + stride - 1) // stride
-        masks[:, :, offset : offset + min(count, size)] = 1
-    bias = torch.zeros(1, 1, 1, 176, device=device)
-    bias[..., (valid + 7) // 8 :] = -10000
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported Parakeet TDT 0.6B v3 source: {message}")
+
+
+def _ceil_div(value: int, divisor: int) -> int:
+    return -(-value // divisor)
+
+
+@dataclass(frozen=True)
+class Window:
+    """The encoder's fixed audio window, and every size that follows from it.
+
+    Each call reads `left_seconds` of earlier audio, `chunk_seconds` of new audio and `right_seconds` of
+    lookahead, and its text comes from the rows of the new audio.
+    """
+
+    left_seconds: int
+    chunk_seconds: int
+    right_seconds: int
+
+    @classmethod
+    def from_parameters(cls, parameters: dict[str, Any]) -> Window:
+        """The window a build profile's component parameters in model.yaml declare."""
+        values = [parameters.get(name) for name in WINDOW_PARAMETERS]
+        _require(
+            all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in values)
+            and bool(values[1]),
+            f"the build parameters {WINDOW_PARAMETERS} must be whole seconds with a chunk of at least 1, "
+            f"found {values}",
+        )
+        return cls(*values)
+
+    @property
+    def mel_frames(self) -> int:
+        return (self.left_seconds + self.chunk_seconds + self.right_seconds) * SAMPLE_RATE // HOP_LENGTH
+
+    @property
+    def stage_frames(self) -> tuple[int, ...]:
+        """Rows after each subsampling convolution, which is also the length of that stage's mask segment."""
+        return tuple(_ceil_div(self.mel_frames, stride) for stride in SUBSAMPLING_STRIDES)
+
+    @property
+    def encoded_frames(self) -> int:
+        return self.stage_frames[-1]
+
+    @property
+    def mask_offsets(self) -> tuple[int, ...]:
+        """Where each stage's mask segment starts in padding_masks."""
+        offsets, offset = [], 0
+        for frames in self.stage_frames:
+            offsets.append(offset)
+            offset += _ceil_div(frames, MASK_ALIGNMENT) * MASK_ALIGNMENT
+        return tuple(offsets)
+
+    @property
+    def input_shapes(self) -> dict[str, list[int]]:
+        """The exported encoder's inputs, channel first, in graph order."""
+        masks = self.mask_offsets[-1] + _ceil_div(self.encoded_frames, MASK_ALIGNMENT) * MASK_ALIGNMENT
+        bias = _ceil_div(self.encoded_frames, MASK_ALIGNMENT) * MASK_ALIGNMENT
+        return dict(
+            zip(INPUTS, ([1, 1, self.mel_frames, MEL_BINS], [1, 1, masks, 1], [1, 1, 1, bias]), strict=True)
+        )
+
+    @property
+    def output_shape(self) -> list[int]:
+        return [1, self.encoded_frames, ENCODED_SIZE]
+
+
+def padding_inputs(window: Window, valid_mel_frames: int) -> tuple[np.ndarray, np.ndarray]:
+    """padding_masks and attention_bias for a window whose first `valid_mel_frames` log-mel frames hold audio."""
+    shapes = window.input_shapes
+    masks = np.zeros(shapes["padding_masks"], np.float32)
+    for stride, offset, frames in zip(SUBSAMPLING_STRIDES, window.mask_offsets, window.stage_frames, strict=True):
+        masks[:, :, offset : offset + min(_ceil_div(valid_mel_frames, stride), frames)] = 1
+    bias = np.zeros(shapes["attention_bias"], np.float32)
+    bias[..., _ceil_div(valid_mel_frames, SUBSAMPLING_STRIDES[-1]) :] = MASKED_ATTENTION_BIAS
     return masks, bias
 
 
-class Subsampling(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.sub = model.encoder.subsampling
-        self.scale = model.encoder.input_scale
+def encoder_parts(model: Any, window: Window) -> tuple[Any, list[Any], Any]:
+    """The rewritten encoder as the parts export_encoder exports: the subsampling, each block, and the projection."""
+    import torch
+    from torch import nn
+    from torch.nn import functional as F
 
-    def forward(self, features, padding_masks):
-        x = features
-        stage = -1
-        for index, layer in enumerate(self.sub.layers):
-            x = layer(x)
-            if isinstance(layer, nn.Conv2d):
+    encoder = model.encoder
+    frames = window.encoded_frames
+    offsets, lengths = window.mask_offsets, window.stage_frames
+
+    class Subsampling(nn.Module):
+        """Upstream's subsampling with the padding masks as an input, and its Flatten and Linear as one Conv."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.layers = encoder.subsampling.layers
+            linear = encoder.subsampling.linear
+            channels = self.layers[0].out_channels
+            # Upstream flattens channels then frequency before its Linear. A Conv whose kernel spans the
+            # frequency axis reads the same values in the same order.
+            self.register_buffer("weight", linear.weight.detach().reshape(linear.out_features, channels, 1, -1))
+            self.register_buffer("bias", linear.bias.detach())
+            self.scale = encoder.input_scale
+
+        def forward(self, features: torch.Tensor, padding_masks: torch.Tensor) -> torch.Tensor:
+            hidden = features
+            stage = -1
+            for layer in self.layers:
+                hidden = layer(hidden)
+                if not isinstance(layer, nn.Conv2d):
+                    continue
                 if layer.stride != (1, 1):
                     stage += 1
-                # The following pointwise Conv has its own identical mask.
-                # Retain that later mask, including when the Conv has a bias.
-                if index not in (2, 5):
-                    start, size = MASK_OFFSETS[stage], MASK_LENGTHS[stage]
-                    x = x * padding_masks[:, :, start : start + size]
-        # Original Flatten(C,F)+Linear is exactly this frequency-wide Conv.
-        x = F.conv2d(x, self.sub.linear.weight.reshape(1024, 256, 1, 16), self.sub.linear.bias)
-        return x.permute(0, 2, 3, 1).reshape(1, FRAMES, 1024) * self.scale
+                # Upstream masks after every convolution. A depthwise one is followed by a pointwise one with
+                # the same mask, and a pointwise output depends on its own row only, so the second mask alone
+                # gives the same rows.
+                if layer.groups == 1:
+                    hidden = hidden * padding_masks[:, :, offsets[stage] : offsets[stage] + lengths[stage]]
+            hidden = F.conv2d(hidden, self.weight, self.bias)
+            return hidden.permute(0, 2, 3, 1).reshape(1, frames, -1) * self.scale
 
+    class Block(nn.Module):
+        """One encoder block with its attention on 4D channel-first tensors, one fused query, key and value
+        projection, and each feed-forward's 0.5 residual factor folded into its last weights."""
 
-class Block(nn.Module):
-    def __init__(self, model, index):
-        super().__init__()
-        self.block = model.encoder.layers[index]
-        self.register_buffer("positions", model.encoder.encode_positions(torch.zeros(1, FRAMES, 1024)))
-        a = self.block.self_attn
-        self.register_buffer("qkv_weight", torch.cat([p.weight for p in (a.q_proj, a.k_proj, a.v_proj)]))
-        self.register_buffer(
-            "qkv_bias",
-            None if a.q_proj.bias is None else torch.cat([p.bias for p in (a.q_proj, a.k_proj, a.v_proj)]),
-        )
-        for number, ff in enumerate((self.block.feed_forward1, self.block.feed_forward2), 1):
-            self.register_buffer(f"ff{number}_weight_half", ff.linear2.weight.detach() * 0.5)
+        def __init__(self, block: nn.Module) -> None:
+            super().__init__()
+            self.block = block
+            attention = block.self_attn
+            self.heads, self.head_size = attention.config.num_attention_heads, attention.head_dim
+            projections = (attention.q_proj, attention.k_proj, attention.v_proj)
             self.register_buffer(
-                f"ff{number}_bias_half", None if ff.linear2.bias is None else ff.linear2.bias.detach() * 0.5
+                "qkv_weight", torch.cat([item.weight.detach() for item in projections])[:, :, None, None]
             )
+            self.register_buffer(
+                "qkv_bias",
+                None if attention.q_proj.bias is None else torch.cat([item.bias.detach() for item in projections]),
+            )
+            hidden_size = attention.q_proj.in_features
+            self.register_buffer("positions", encoder.encode_positions(torch.zeros(1, frames, hidden_size)))
+            for name, feed_forward in (("ff1", block.feed_forward1), ("ff2", block.feed_forward2)):
+                last = feed_forward.linear2
+                self.register_buffer(f"{name}_weight", last.weight.detach() * 0.5)
+                self.register_buffer(f"{name}_bias", None if last.bias is None else last.bias.detach() * 0.5)
 
-    def _feed_forward(self, ff, x, number):
-        x = ff.activation(ff.linear1(x))
-        x = F.dropout(x, p=ff.activation_dropout, training=self.training)
-        return F.linear(x, getattr(self, f"ff{number}_weight_half"), getattr(self, f"ff{number}_bias_half"))
+        def feed_forward(self, name: str, feed_forward: nn.Module, hidden: torch.Tensor) -> torch.Tensor:
+            hidden = feed_forward.activation(feed_forward.linear1(hidden))
+            return F.linear(hidden, getattr(self, f"{name}_weight"), getattr(self, f"{name}_bias"))
 
-    def _attention_nchw(self, norm, attention_bias):
-        a = self.block.self_attn
-        qkv = F.conv2d(norm.transpose(1, 2).unsqueeze(2), self.qkv_weight[:, :, None, None], self.qkv_bias)
-        q, k, v = [torch.cat(x.split(128, dim=1), dim=2) for x in qkv.split(1024, dim=1)]
-        bu = a.bias_u.reshape(1, 8, 128, 1).permute(0, 2, 1, 3)
-        bv = a.bias_v.reshape(1, 8, 128, 1).permute(0, 2, 1, 3)
-        rk = a.relative_k_proj(self.positions).reshape(1, 2 * FRAMES - 1, 8, 128).permute(0, 3, 2, 1)
-        ac = torch.einsum("nchw,nchq->nqhw", q + bu, k) * a.scaling
-        relative = torch.einsum("nchw,nchq->nqhw", q + bv, rk)
-        shifted = F.pad(relative.permute(0, 3, 1, 2), (0, 0, 1, 0))
-        shifted = shifted.reshape(1, 2 * FRAMES, FRAMES, 8)[:, 1:]
-        shifted = shifted.reshape(1, FRAMES, 2 * FRAMES - 1, 8)[:, :, :FRAMES]
-        bd = shifted.permute(0, 2, 3, 1) * a.scaling
-        # Key positions occupy axis 1 throughout score normalization.
-        weights = F.softmax(ac + bd + attention_bias[..., :FRAMES].reshape(1, FRAMES, 1, 1), dim=1)
-        attended = torch.einsum("nchw,nqhc->nqhw", weights, v)
-        attended = torch.cat(attended.split(1, dim=2), dim=1)
-        projected = F.conv2d(attended, a.o_proj.weight[:, :, None, None], a.o_proj.bias)
-        return projected.squeeze(2).transpose(1, 2)
+        def split_heads(self, values: torch.Tensor) -> torch.Tensor:
+            """(1, heads * head size, 1, rows) to (1, head size, heads, rows): channel h * size + d is head h."""
+            return torch.cat(values.split(self.head_size, dim=1), dim=2)
 
-    def forward(self, hidden, padding_masks, attention_bias):
-        b = self.block
-        x = hidden + self._feed_forward(b.feed_forward1, b.norm_feed_forward1(hidden), 1)
-        norm = b.norm_self_att(x)
-        projected = self._attention_nchw(norm, attention_bias)
-        x = x + projected
-        c = b.conv
-        conv = c.pointwise_conv1(b.norm_conv(x).transpose(1, 2))
-        conv = F.glu(conv, dim=1)
-        # Padded queries are irrelevant, but must not leak through depthwise Conv.
-        conv = conv * padding_masks[:, :, 1056:1231, 0]
-        conv = c.pointwise_conv2(c.activation(c.norm(c.depthwise_conv(conv))))
-        x = x + conv.transpose(1, 2)
-        x = x + self._feed_forward(b.feed_forward2, b.norm_feed_forward2(x), 2)
-        return b.norm_out(x)
+        def attention(self, hidden: torch.Tensor, attention_bias: torch.Tensor) -> torch.Tensor:
+            attention = self.block.self_attn
+            heads, size, positions = self.heads, self.head_size, 2 * frames - 1
+            qkv = F.conv2d(hidden.transpose(1, 2).unsqueeze(2), self.qkv_weight, self.qkv_bias)
+            query, key, value = [self.split_heads(item) for item in qkv.split(heads * size, dim=1)]
+            content_bias = attention.bias_u.reshape(1, heads, size, 1).permute(0, 2, 1, 3)
+            position_bias = attention.bias_v.reshape(1, heads, size, 1).permute(0, 2, 1, 3)
+            relative_key = attention.relative_k_proj(self.positions).reshape(1, positions, heads, size)
+            relative_key = relative_key.permute(0, 3, 2, 1)
+            # Scores are (1, key row, head, query row), so the softmax over keys runs on the channel axis.
+            content = torch.einsum("nchw,nchq->nqhw", query + content_bias, key) * attention.scaling
+            relative = torch.einsum("nchw,nchq->nqhw", query + position_bias, relative_key)
+            # Upstream's relative shift: pad one position, fold, and drop the first row, which moves each query
+            # row's scores to its own offsets.
+            shifted = F.pad(relative.permute(0, 3, 1, 2), (0, 0, 1, 0))
+            shifted = shifted.reshape(1, positions + 1, frames, heads)[:, 1:]
+            shifted = shifted.reshape(1, frames, positions, heads)[:, :, :frames]
+            position = shifted.permute(0, 2, 3, 1) * attention.scaling
+            key_bias = attention_bias[..., :frames].reshape(1, frames, 1, 1)
+            weights = F.softmax(content + position + key_bias, dim=1)
+            attended = torch.einsum("nchw,nqhc->nqhw", weights, value)
+            attended = torch.cat(attended.split(1, dim=2), dim=1)
+            projected = F.conv2d(attended, attention.o_proj.weight[:, :, None, None], attention.o_proj.bias)
+            return projected.squeeze(2).transpose(1, 2)
 
+        def forward(
+            self, hidden: torch.Tensor, padding_masks: torch.Tensor, attention_bias: torch.Tensor
+        ) -> torch.Tensor:
+            block = self.block
+            hidden = hidden + self.feed_forward("ff1", block.feed_forward1, block.norm_feed_forward1(hidden))
+            hidden = hidden + self.attention(block.norm_self_att(hidden), attention_bias)
+            convolution = block.conv
+            gated = F.glu(convolution.pointwise_conv1(block.norm_conv(hidden).transpose(1, 2)), dim=1)
+            # The bias masks keys only, so a padded row still holds values. The mask keeps them out of the
+            # depthwise convolution's neighbours.
+            gated = gated * padding_masks[:, :, offsets[-1] : offsets[-1] + frames, 0]
+            gated = convolution.activation(convolution.norm(convolution.depthwise_conv(gated)))
+            hidden = hidden + convolution.pointwise_conv2(gated).transpose(1, 2)
+            hidden = hidden + self.feed_forward("ff2", block.feed_forward2, block.norm_feed_forward2(hidden))
+            return block.norm_out(hidden)
 
-class Projection(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.projection = model.encoder_projector
-
-    def forward(self, hidden):
-        return self.projection(hidden)
-
-
-class Predictor(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.decoder = model.decoder
-
-    def forward(self, token, hidden, cell):
-        x = self.decoder.embedding(token)
-        x, (h, c) = self.decoder.lstm(x, (hidden, cell))
-        return self.decoder.decoder_projector(x), h, c
-
-
-class Joiner(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.joint = model.joint
-
-    def forward(self, encoder_frame, predictor_output):
-        logits = self.joint(predictor_output, encoder_frame)
-        return logits[..., :8193], logits[..., 8193:]
+    return Subsampling().eval(), [Block(block).eval() for block in encoder.layers], model.encoder_projector
 
 
-def compose(model, directory):
-    import gc
+def decoder_parts(model: Any) -> tuple[Any, Any]:
+    """The predictor as one LSTM step with its state as inputs and outputs, and the joiner with its two heads."""
+    from torch import nn
 
-    from onnx import helper
-    from onnx_export import append_graph, export_part
+    vocabulary = model.config.vocab_size
 
-    result = helper.make_model(
-        helper.make_graph([], "parakeet_buffered", [], []), opset_imports=[helper.make_opsetid("", 17)], ir_version=8
-    )
-    public_inputs = set()
+    class Predictor(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.decoder = model.decoder
 
-    def add(module, arguments, inputs, outputs, prefix, replacements):
-        part = export_part(module, arguments, inputs, outputs, directory / "part.onnx")
-        graph = append_graph(result, part, prefix=prefix, replacements=replacements)
-        produced = {name for node in result.graph.node for name in node.output}
-        for value in graph.input:
-            if value.name not in produced and value.name not in public_inputs:
-                result.graph.input.append(value)
-                public_inputs.add(value.name)
-        result.graph.value_info.extend(graph.output)
-        return graph
+        def forward(self, token: Any, hidden: Any, cell: Any) -> tuple[Any, Any, Any]:
+            output, (next_hidden, next_cell) = self.decoder.lstm(self.decoder.embedding(token), (hidden, cell))
+            return self.decoder.decoder_projector(output), next_hidden, next_cell
 
-    masks, bias = controls(MEL)
-    graph = add(
-        Subsampling(model),
-        (torch.zeros(1, 1, MEL, 128), masks),
-        ["features", "padding_masks"],
-        ["hidden"],
-        "sub/",
-        {"sub/features": "features", "sub/padding_masks": "padding_masks"},
-    )
-    hidden = graph.output[0].name
-    for layer in range(24):
-        prefix = f"b{layer:02d}/"
-        graph = add(
-            Block(model, layer),
-            (torch.zeros(1, FRAMES, 1024), masks, bias),
-            ["hidden", "padding_masks", "attention_bias"],
-            ["next_hidden"],
-            prefix,
-            {
-                prefix + "hidden": hidden,
-                prefix + "padding_masks": "padding_masks",
-                prefix + "attention_bias": "attention_bias",
-            },
-        )
-        hidden = graph.output[0].name
-        gc.collect()
-    graph = add(
-        Projection(model),
-        (torch.zeros(1, FRAMES, 1024),),
-        ["hidden"],
-        ["encoded"],
-        "projection/",
-        {"projection/hidden": hidden, "projection/encoded": "encoded"},
-    )
-    result.graph.output.extend(graph.output)
-    encoder_outputs = ["encoded"]
-    return result, encoder_outputs
+    class Joiner(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.joint = model.joint
+
+        def forward(self, encoder_frame: Any, predictor_output: Any) -> tuple[Any, Any]:
+            logits = self.joint(predictor_output, encoder_frame)
+            return logits[..., :vocabulary], logits[..., vocabulary:]
+
+    return Predictor().eval(), Joiner().eval()
 
 
-MODEL_DIR = Path(__file__).resolve().parents[1]
-KIND = "parakeet"
+def decoder_shapes(model: Any) -> dict[str, dict[str, list[int]]]:
+    """The predictor's and the joiner's input and output shapes, in graph order."""
+    config = model.config
+    frame, state = [1, 1, config.decoder_hidden_size], [config.num_decoder_layers, 1, config.decoder_hidden_size]
+    predictor = ([1, 1], state, state, frame, state, state)
+    joiner = (frame, frame, [1, 1, config.vocab_size], [1, 1, len(config.durations)])
+    return {
+        "predictor": dict(zip((*PREDICTOR_INPUTS, *PREDICTOR_OUTPUTS), predictor, strict=True)),
+        "joiner": dict(zip((*JOINER_INPUTS, *JOINER_OUTPUTS), joiner, strict=True)),
+    }
 
 
-def export_checkpoint(checkpoint: Path, output: Path) -> Path:
+def load_checkpoint(bundle: dict[str, Any], directory: Path) -> Any:
+    """Restore the pinned checkpoint from the conversion bundle and load it through transformers, offline."""
+    import torch
+    from safetensors.torch import save_file
+    from transformers import AutoModelForTDT
+
+    directory.mkdir(parents=True, exist_ok=False)
+    for name, content in bundle["assets"].items():
+        _require(Path(name).name == name and name.endswith(".json"), f"unexpected checkpoint file {name}")
+        (directory / name).write_bytes(content.encode("utf-8"))
+    save_file(bundle["state_dict"], directory / "model.safetensors", metadata={"format": "pt"})
+    model = AutoModelForTDT.from_pretrained(
+        directory, dtype=torch.float32, attn_implementation="sdpa", local_files_only=True
+    ).eval()
+
+    config, encoder = model.config, model.config.encoder_config
+    extractor = json.loads(bundle["assets"][PROCESSOR_FILE])["feature_extractor"]
+    declared = {
+        "sampling_rate": (extractor["sampling_rate"], SAMPLE_RATE),
+        "hop_length": (extractor["hop_length"], HOP_LENGTH),
+        "num_mel_bins": (encoder.num_mel_bins, MEL_BINS),
+        "subsampling_factor": (encoder.subsampling_factor, SUBSAMPLING_STRIDES[-1]),
+        "decoder_hidden_size": (config.decoder_hidden_size, ENCODED_SIZE),
+        "num_key_value_heads": (encoder.num_key_value_heads, encoder.num_attention_heads),
+    }
+    for name, (found, expected) in declared.items():
+        _require(found == expected, f"expected {name} {expected}, found {found}")
+    return model
+
+
+def export_encoder(model: Any, window: Window, path: Path) -> None:
+    """Export the rewritten encoder part by part, join the parts, and save them with their weights beside them."""
     import onnx
     import torch
-    from transformers import AutoModelForTDT, AutoProcessor
+    from onnx import helper
+    from onnx_export import IR_VERSION, append_part, export_part
 
-    torch.set_num_threads(4)
-    checkpoint = checkpoint.parent if checkpoint.is_file() else checkpoint
-    output.mkdir(parents=True, exist_ok=False)
-    model = AutoModelForTDT.from_pretrained(
-        checkpoint, dtype=torch.float32, attn_implementation="sdpa", local_files_only=True
-    ).eval()
-    processor = AutoProcessor.from_pretrained(checkpoint, local_files_only=True)
-    with tempfile.TemporaryDirectory(dir=output, prefix="export-") as work:
-        with torch.inference_mode():
-            graph, encoder_outputs = compose(model, Path(work))
+    shapes = window.input_shapes
+    features = torch.zeros(shapes["features"])
+    masks, bias = (torch.from_numpy(value) for value in padding_inputs(window, window.mel_frames))
+    subsampling, blocks, projection = encoder_parts(model, window)
+    hidden_example = torch.zeros(1, window.encoded_frames, projection.in_features)
+    joined = helper.make_model(
+        helper.make_graph([], "parakeet_tdt_encoder", [], []),
+        opset_imports=[helper.make_opsetid("", onnx_opset_version())],
+        ir_version=IR_VERSION,
+    )
+    scratch = path.with_name("part.onnx")
+
+    def add(module: Any, arguments: tuple, inputs: list[str], output: str, prefix: str, hidden: str | None) -> str:
+        """Export one part and connect it: the encoder's inputs and output by name, `hidden` to the part before."""
+        connections = {prefix + name: name for name in (*INPUTS, OUTPUT)}
+        if hidden is not None:
+            connections[prefix + "hidden"] = hidden
+        graph = append_part(joined, export_part(module, arguments, inputs, [output], scratch), prefix, connections)
+        declared = {value.name for value in joined.graph.input}
+        joined.graph.input.extend(value for value in graph.input if value.name in INPUTS and value.name not in declared)
+        (produced,) = graph.output
+        (joined.graph.output if produced.name == OUTPUT else joined.graph.value_info).append(produced)
+        return produced.name
+
+    hidden = add(subsampling, (features, masks), ["features", "padding_masks"], "next_hidden", "sub/", None)
+    for index, block in enumerate(blocks):
+        inputs = ["hidden", "padding_masks", "attention_bias"]
+        hidden = add(block, (hidden_example, masks, bias), inputs, "next_hidden", f"b{index:02d}/", hidden)
+        gc.collect()
+    add(projection, (hidden_example,), ["hidden"], OUTPUT, "projection/", hidden)
+    scratch.unlink()
+    onnx.save_model(joined, path, save_as_external_data=True, location=path.name + ".ext")
+
+
+def export_decoder(model: Any, paths: dict[str, Path]) -> None:
+    """Export the predictor and the joiner, each as one self-contained file."""
+    import onnx
+    import torch
     from onnx_export import export_part
 
-    for module, arguments, inputs, outputs, name in (
-        (
-            Predictor(model),
-            (torch.tensor([[8192]]), torch.zeros(2, 1, 640), torch.zeros(2, 1, 640)),
-            ["token", "hidden", "cell"],
-            ["prediction", "next_hidden", "next_cell"],
-            "predictor",
-        ),
-        (
-            Joiner(model),
-            (torch.zeros(1, 1, 640), torch.zeros(1, 1, 640)),
-            ["encoder_frame", "predictor_output"],
-            ["token_logits", "duration_logits"],
-            "joiner",
-        ),
+    shapes = decoder_shapes(model)
+    predictor, joiner = decoder_parts(model)
+    state = torch.zeros(shapes["predictor"]["hidden"])
+    frame = torch.zeros(shapes["joiner"]["encoder_frame"])
+    token = torch.tensor([[model.config.blank_token_id]])
+    for name, module, arguments, inputs, outputs in (
+        ("predictor", predictor, (token, state, state), PREDICTOR_INPUTS, PREDICTOR_OUTPUTS),
+        ("joiner", joiner, (frame, frame), JOINER_INPUTS, JOINER_OUTPUTS),
     ):
-        path = output / (name + ".onnx")
-        cpu_graph = export_part(module, arguments, inputs, outputs, path)
-        onnx.save_model(cpu_graph, path)
-        onnx.checker.check_model(str(path))
-    runtime = {
-        "kind": KIND,
-        "sample_rate": 16000,
-        "blank_token_id": 8192,
-        "max_symbols_per_step": int(model.config.max_symbols_per_step),
-        "encoder_outputs": encoder_outputs,
-        "frontend": frontend_metadata(processor),
-        "assets": {
-            name: json.loads((checkpoint / name).read_text()) for name in ("tokenizer.json", "processor_config.json")
-        },
-    }
-    runtime.update(left_seconds=10, chunk_seconds=2, right_seconds=2, window_seconds=14)
-    entry = graph.metadata_props.add()
-    entry.key = "sima.asr"
-    entry.value = json.dumps(runtime, sort_keys=True)
-    for key, filename in (("license", "LICENSE.txt"), ("attribution", "NOTICE.txt")):
-        item = graph.metadata_props.add()
-        item.key, item.value = key, (MODEL_DIR / "scripts" / filename).read_text()
-    path = output / "model.onnx"
-    onnx.save_model(graph, path, save_as_external_data=True, location=path.name + ".ext")
-    onnx.checker.check_model(str(path))
-    validation = compare_checkpoint(path, model)
-    (output / "source-validation.json").write_text(json.dumps(validation, indent=2) + "\n")
-    return path
+        onnx.save_model(export_part(module, arguments, list(inputs), list(outputs), paths[name]), paths[name])
 
 
-def compare_checkpoint(converted: Path, model) -> dict:
-    import numpy as np
+def validate_graph(path: Path, inputs: dict[str, list[int]], outputs: dict[str, list[int]]) -> None:
+    """Check one written graph: its opset, its input and output names in order with their static shapes, and
+    ONNX's own checks."""
     import onnx
+
+    model = onnx.load(path, load_external_data=False)
+    require_onnx_opset_version(model)
+    for kind, values, expected in (("inputs", model.graph.input, inputs), ("outputs", model.graph.output, outputs)):
+        found = {value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim] for value in values}
+        _require(
+            list(found.items()) == list(expected.items()), f"{path.name} has the {kind} {found}, expected {expected}"
+        )
+    # The checker reads a model above 2 GiB only from its path.
+    onnx.checker.check_model(str(path))
+
+
+def runtime_config(model: Any, window: Window) -> dict[str, Any]:
+    """What an application needs beside the files to run the package: the window, its sizes and the decoder's."""
+    shapes = window.input_shapes
+    return {
+        "sample_rate": SAMPLE_RATE,
+        "hop_length": HOP_LENGTH,
+        **{name: getattr(window, name) for name in WINDOW_PARAMETERS},
+        "mel_frames": window.mel_frames,
+        "encoded_frames": window.encoded_frames,
+        "subsampling_factor": SUBSAMPLING_STRIDES[-1],
+        "padding_mask_segments": [
+            {"stride": stride, "offset": offset, "frames": frames}
+            for stride, offset, frames in zip(
+                SUBSAMPLING_STRIDES, window.mask_offsets, window.stage_frames, strict=True
+            )
+        ],
+        "masked_attention_bias": MASKED_ATTENTION_BIAS,
+        # Each encoder tensor as the Model API takes or returns it: FP32, and a 4D tensor channels last.
+        "inputs": [{"name": name, "shape": [shape[0], *shape[2:], shape[1]]} for name, shape in shapes.items()],
+        "outputs": [{"name": OUTPUT, "shape": window.output_shape}],
+        "blank_token_id": model.config.blank_token_id,
+        "max_symbols_per_step": model.config.max_symbols_per_step,
+        "predictor_state_shape": decoder_shapes(model)["predictor"]["hidden"],
+    }
+
+
+def write_runtime_files(bundle: dict[str, Any], model: Any, window: Window, directory: Path) -> None:
+    """Write the files the CPU steps read: the tokenizer, the processor configuration, the log-mel frontend
+    arrays, and the runtime configuration."""
+    for name in (TOKENIZER_FILE, PROCESSOR_FILE):
+        (directory / name).write_bytes(bundle["assets"][name].encode("utf-8"))
+    np.savez(directory / FRONTEND_FILE, **{name: array.numpy() for name, array in bundle["frontend"].items()})
+    (directory / RUNTIME_CONFIG_FILE).write_text(json.dumps(runtime_config(model, window), indent=2) + "\n")
+
+
+def _session(path: Path) -> Any:
     import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 4
+    # The check measures each graph as written, without ONNX Runtime's own rewrites.
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
+def parity_windows(window: Window) -> list[int]:
+    """Valid log-mel frames of each seeded window: a full one, a recording's first one, and one that ends
+    between two encoder rows."""
+    first = (window.chunk_seconds + window.right_seconds) * SAMPLE_RATE // HOP_LENGTH
+    return [window.mel_frames, first, first - SUBSAMPLING_STRIDES[-1] // 2 - 1]
+
+
+def compare_with_upstream(paths: dict[str, Path], model: Any, window: Window) -> float:
+    """Compare the exported graphs with the upstream model on seeded inputs; the encoder's largest difference."""
     import torch
 
-    converted = Path(converted)
-    graph = onnx.load(converted, load_external_data=False)
-    inputs = {
-        value.name: np.zeros([dim.dim_value for dim in value.type.tensor_type.shape.dim], np.float32)
-        for value in graph.graph.input
-    }
-    rng = np.random.default_rng(440)
-    torch.set_num_threads(2)
-    features = rng.normal(size=(1, 1400, 128)).astype(np.float32)
-    inputs["features"][:, 0] = features
-    inputs["padding_masks"].fill(1)
-    inputs["attention_bias"][..., -1] = -10000
+    encoder = _session(paths[COMPONENT_ID])
+    largest = 0.0
+    for seed, valid in zip(SEEDS, parity_windows(window), strict=True):
+        features = np.random.default_rng(seed).normal(size=(1, window.mel_frames, MEL_BINS)).astype(np.float32)
+        features[:, valid:] = 0
+        masks, bias = padding_inputs(window, valid)
+        with torch.inference_mode():
+            attention_mask = (torch.arange(window.mel_frames)[None] < valid).long()
+            expected = model.get_audio_features(torch.from_numpy(features), attention_mask=attention_mask)
+        rows = _ceil_div(valid, SUBSAMPLING_STRIDES[-1])
+        expected = expected.pooler_output.numpy()[:, :rows]
+        (actual,) = encoder.run([OUTPUT], dict(zip(INPUTS, (features[:, None], masks, bias), strict=True)))
+        # Upstream leaves padded rows undefined, and the decoder reads only the rows that hold audio.
+        np.testing.assert_allclose(actual[:, :rows], expected, atol=ENCODER_ATOL, rtol=ENCODER_RTOL)
+        largest = max(largest, float(np.max(np.abs(actual[:, :rows] - expected))))
+    del encoder
+
+    rng = np.random.default_rng(SEEDS.start)
+    shapes = decoder_shapes(model)
+    token = rng.integers(0, model.config.vocab_size, size=(1, 1))
+    state = np.zeros(shapes["predictor"]["hidden"], np.float32)
+    frame = rng.normal(size=shapes["joiner"]["encoder_frame"]).astype(np.float32)
     with torch.inference_mode():
-        reference = model.get_audio_features(
-            torch.from_numpy(features), attention_mask=torch.ones(1, 1400, dtype=torch.long)
-        ).pooler_output.numpy()
-    tolerance = 0.003
-    del model
-    del graph
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    session = ort.InferenceSession(str(converted), options, providers=["CPUExecutionProvider"])
-    actual = session.run(["encoded"], inputs)[0]
-    np.testing.assert_allclose(actual, reference, atol=tolerance, rtol=2e-4)
-    return {
-        "checked_output": "encoded",
-        "max_abs_error": float(np.max(np.abs(actual - reference))),
-        "atol": tolerance,
-        "rtol": 2e-4,
-    }
+        # Without a cache the upstream predictor starts from the zero state.
+        prediction = model.decoder(torch.from_numpy(token))
+        logits = model.joint(prediction, torch.from_numpy(frame)).numpy()
+    predictor_inputs = dict(zip(PREDICTOR_INPUTS, (token, state, state), strict=True))
+    (predicted,) = _session(paths["predictor"]).run(["prediction"], predictor_inputs)
+    np.testing.assert_allclose(predicted, prediction.numpy(), atol=1e-4, rtol=1e-4)
+    heads = _session(paths["joiner"]).run(None, dict(zip(JOINER_INPUTS, (frame, predicted), strict=True)))
+    np.testing.assert_allclose(np.concatenate(heads, axis=-1), logits, atol=1e-4, rtol=1e-4)
+    return largest
 
 
-def restore_checkpoint(source: Path, directory: Path) -> None:
-    """Restore the pinned checkpoint locally, without fetching model data during compilation."""
-    from safetensors.torch import save_file
+def prepare_model(source: Path, output_dir: Path, window: Window) -> dict[str, Path]:
+    """Export the rewritten encoder, the predictor and the joiner from the conversion bundle, write the runtime
+    files beside them, and check the graphs against the upstream model."""
+    import torch
 
-    checkpoint = torch.load(source, map_location="cpu", weights_only=True)
-    directory.mkdir(parents=True, exist_ok=False)
-    for name, content in checkpoint["assets"].items():
-        if Path(name).name != name or not name.endswith(".json"):
-            raise ValueError(f"Unexpected checkpoint asset: {name}")
-        (directory / name).write_bytes(content.encode("utf-8"))
-    save_file(checkpoint["state_dict"], directory / "model.safetensors", metadata={"format": "pt"})
+    output_dir.mkdir(parents=True, exist_ok=False)
+    torch.set_num_threads(4)
+    bundle = torch.load(source, map_location="cpu", weights_only=True)
+    _require(set(bundle) == BUNDLE_ENTRIES, f"the bundle holds {sorted(bundle)}, expected {sorted(BUNDLE_ENTRIES)}")
+    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
+    with tempfile.TemporaryDirectory(dir=output_dir, prefix="checkpoint-") as checkpoint:
+        model = load_checkpoint(bundle, Path(checkpoint) / "checkpoint")
+        del bundle["state_dict"]
+        with torch.inference_mode():
+            export_encoder(model, window, paths[COMPONENT_ID])
+            export_decoder(model, paths)
+        validate_graph(paths[COMPONENT_ID], window.input_shapes, {OUTPUT: window.output_shape})
+        for name, shapes in decoder_shapes(model).items():
+            inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
+            validate_graph(
+                paths[name],
+                {key: shape for key, shape in shapes.items() if key in inputs},
+                {key: shape for key, shape in shapes.items() if key not in inputs},
+            )
+        write_runtime_files(bundle, model, window, output_dir)
+        largest = compare_with_upstream(paths, model, window)
+    print(
+        f"Upstream PyTorch/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest encoder difference {largest:.2e}: {paths[COMPONENT_ID]}"
+    )
+    return paths
 
 
-def export_model(source: Path, output: Path) -> Path:
-    """Run PyTorch surgery and source-parity validation during compilation."""
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix="checkpoint-") as work:
-        checkpoint = Path(work) / "checkpoint"
-        restore_checkpoint(source, checkpoint)
-        return export_checkpoint(checkpoint, output)
-
-
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, required=True)
+    parser.add_argument("--weights", type=Path, required=True, help="weights.pth from convert.py")
+    parser.add_argument("--build-profile", required=True, help="the profile whose window model.yaml declares")
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    export_model(args.weights.resolve(), args.output_dir.resolve())
+    window = Window.from_parameters(component_parameters(MODEL_DIR, args.build_profile, COMPONENT_ID))
+    prepare_model(args.weights.resolve(), args.output_dir.resolve(), window)
 
 
 if __name__ == "__main__":

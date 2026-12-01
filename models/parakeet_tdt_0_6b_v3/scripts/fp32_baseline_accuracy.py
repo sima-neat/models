@@ -1,32 +1,34 @@
-"""Score the FP32 source model on FLEURS English test with accuracy.py's pipeline and scorer, on a host CPU.
+"""Score the FP32 Parakeet TDT 0.6B v3 graphs on FLEURS English test with accuracy.py's pipeline and scorer, on
+a host CPU.
 
-Run it from the repository root, on a host with the surgery and accuracy requirements installed:
+Run it from the repository root, on a host with the Model Compiler's Python packages and the accuracy
+requirements installed:
 
     PYTHONPATH=tools python models/parakeet_tdt_0_6b_v3/scripts/fp32_baseline_accuracy.py \\
-        --checkpoint <pinned source directory> --graphs <export directory> \\
+        --weights <weights.pth from convert.py> --graphs <export directory> \\
         --dataset fleurs-en-us-test=<extracted dataset> --output fp32-baseline.json
 
-surgery.py exports the FP32 encoder, predictor and joiner ONNX graphs from the pinned checkpoint (skipped when
---graphs already holds them). benchmark_runtime.Transcriber then runs unchanged except for where the tensors go:
-the encoder runs as FP32 ONNX on ONNX Runtime instead of the BF16 MLA archive, and the predictor and joiner run
-unquantized instead of INT8. Windowing, the log-mel frontend, greedy decoding, the recording order and the
-scorer are accuracy.py's own, so the difference is the BF16 encoder and INT8 CPU models.
+It reads the ONNX graphs and runtime files surgery.py writes for the w8a16 build profile, and exports them from
+--weights when --graphs does not exist yet. benchmark_runtime.Transcriber then runs unchanged except for where
+the tensors go: the encoder runs as FP32 ONNX on ONNX Runtime in place of the compiled package, and the
+predictor and joiner run unquantized. The windows, the log-mel frontend, the greedy decoding, the recording
+order and the scorer are accuracy.py's own, so the scores differ from the DevKit's only by the BF16 encoder and
+the INT8 CPU graphs.
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import time
 from pathlib import Path
 
 import accuracy
-import numpy as np
-import onnx
 import onnxruntime as ort
-from benchmark_runtime import Transcriber, read_audio
+from benchmark_runtime import Transcriber, encoded_rows, load_frontend, read_audio
 from tokenizers import Tokenizer
+
+BUILD_PROFILE = "w8a16"
 
 
 def session(path: Path, threads: int) -> ort.InferenceSession:
@@ -39,87 +41,63 @@ def session(path: Path, threads: int) -> ort.InferenceSession:
 class FP32Transcriber(Transcriber):
     """benchmark_runtime.Transcriber with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
 
-    def __init__(self, graphs: Path, threads: int):
-        graph = onnx.load(graphs / "model.onnx", load_external_data=False)
-        self.config = json.loads(next(item.value for item in graph.metadata_props if item.key == "sima.asr"))
-        assets = self.config.pop("assets")
-        self.processor = assets["processor_config.json"]
-        self.tokenizer = Tokenizer.from_str(json.dumps(assets["tokenizer.json"]))
-        frontend = {
-            key: np.frombuffer(base64.b64decode(value["data"]), dtype="<f4").reshape(value["shape"])
-            for key, value in self.config.pop("frontend").items()
-        }
-        self.filters, self.window = frontend["mel_filters"], frontend["window"]
-        self.encoder = session(graphs / "model.onnx", threads)
-        self.predictor, self.joiner = (session(graphs / f"{name}.onnx", 1) for name in ("predictor", "joiner"))
-        self.ports = {value.name: list(value.shape) for value in self.encoder.get_inputs()}
-        self.output_names = [value.name for value in self.encoder.get_outputs()]
-        # Fresh streaming state for models whose encoder carries caches between calls; Parakeet has none.
-        self.zero_states = {name: np.zeros(shape, np.float32) for name, shape in self.ports.items()}
-        self.run = None
-
-    def close(self):
-        pass
-
-    def tensor(self, value):
-        return np.ascontiguousarray(value, dtype=np.float32)
+    def __init__(self, graphs: dict[str, Path], threads: int):
+        package = graphs["model"].parent
+        self.config = json.loads((package / "runtime_config.json").read_text(encoding="utf-8"))
+        self.frontend = load_frontend(package)
+        self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
+        self.encoder = session(graphs["model"], threads)
+        self.predictor, self.joiner = (session(graphs[name], 1) for name in ("predictor", "joiner"))
+        self.runner = None
 
     def encode(self, inputs):
-        feeds = {}
-        for name, shape in self.ports.items():
-            value = np.asarray(inputs[name], dtype=np.float32)
-            if value.size != int(np.prod(shape)):
-                raise ValueError(f"{name}: {value.shape} does not fit the FP32 encoder input {shape}")
-            # The runtime lays tensors out for the accelerator; only unit axes move, so element order is kept.
-            moved = [dim for dim in value.shape if dim != 1] != [dim for dim in shape if dim != 1]
-            if moved:
-                raise ValueError(f"{name}: {value.shape} and {shape} order their non-unit axes differently")
-            feeds[name] = value.reshape(shape)
-        outputs = dict(zip(self.output_names, self.encoder.run(None, feeds), strict=True))
-        encoded = outputs["encoded"]
-        encoded = encoded.reshape(1, -1, encoded.shape[-1])
-        if not np.isfinite(encoded).all():
-            raise RuntimeError("Encoder returned nonfinite features")
-        return encoded, outputs
+        # The Model API takes a 4D tensor channels last and the ONNX graph channels first. Every encoder input
+        # has one channel, so the reshape keeps the element order.
+        feeds = {port.name: inputs[port.name].reshape(port.shape) for port in self.encoder.get_inputs()}
+        (encoded,) = self.encoder.run(None, feeds)
+        return encoded_rows(self.config, encoded)
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, help="pinned source directory with model.safetensors")
-    parser.add_argument("--graphs", type=Path, required=True, help="FP32 export directory, created when missing")
-    parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=extracted-dataset")
-    parser.add_argument("--output", type=Path, required=True, help="JSON file for metrics and transcripts")
+    parser.add_argument("--weights", type=Path, help="weights.pth from convert.py, to export the graphs from")
+    parser.add_argument("--graphs", type=Path, required=True, help="surgery.py's output directory")
+    parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
+    parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics and transcripts")
     parser.add_argument("--threads", type=int, default=8, help="encoder ONNX Runtime threads")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of recordings, for a quick local check")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of recordings")
     args = parser.parse_args()
-    name, separator, path = args.dataset.partition("=")
-    if name != accuracy.DATASET or not separator:
-        parser.error(f"--dataset must be {accuracy.DATASET}=directory")
-    graphs = args.graphs.resolve()
-    if not (graphs / "model.onnx").is_file():
-        if args.checkpoint is None:
-            parser.error("--checkpoint is required to export the FP32 graphs")
-        from surgery import export_checkpoint
+    dataset_id, separator, dataset_dir = args.dataset.partition("=")
+    if dataset_id != accuracy.DATASET or not separator:
+        parser.error(f"--dataset must be {accuracy.DATASET}=<directory>")
+    # surgery.py needs PyTorch and the registry tooling, which scoring exported graphs does not.
+    import surgery
 
-        export_checkpoint(args.checkpoint.resolve(strict=True), graphs)
-    directory = Path(path)
-    rows = accuracy.recordings(directory)
-    selected = accuracy.sample(rows, args.limit)
+    graphs_dir = args.graphs.resolve()
+    graphs = {name: graphs_dir / filename for name, filename in surgery.GRAPHS.items()}
+    if not graphs_dir.exists():
+        if args.weights is None:
+            parser.error("--weights is required to export the FP32 graphs")
+        parameters = surgery.component_parameters(surgery.MODEL_DIR, BUILD_PROFILE, surgery.COMPONENT_ID)
+        surgery.prepare_model(args.weights.resolve(strict=True), graphs_dir, surgery.Window.from_parameters(parameters))
+
+    directory = Path(dataset_dir)
+    available = accuracy.recordings(directory)
+    selected = accuracy.sample(available, args.limit)
     references, transcripts = [], []
     started = time.monotonic()
     with FP32Transcriber(graphs, args.threads) as transcriber:
         for row in selected:
-            audio = read_audio(directory / "audio/test" / row[1])
+            audio = read_audio(directory / "audio" / accuracy.SPLIT / row[1])
             if len(audio) != int(row[5]):
-                raise ValueError(f"FLEURS sample count differs from the TSV: {row[1]}")
+                raise SystemExit(f"FLEURS sample count differs from the TSV: {row[1]}")
             references.append(row[2])
             transcripts.append(accuracy.transcribe(transcriber, audio))
     result = {
         "dataset": accuracy.DATASET,
-        "split": "test",
+        "split": accuracy.SPLIT,
         "evaluated_samples": len(selected),
-        "available_samples": len(rows),
-        "language": accuracy.LANGUAGE,
+        "available_samples": len(available),
         "precision": "fp32",
         "inference_seconds": round(time.monotonic() - started, 1),
         "metrics": accuracy.scores(references, transcripts),
@@ -130,7 +108,8 @@ def main():
     }
     args.output.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     print(json.dumps({name: round(value, 4) for name, value in result["metrics"].items()}))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

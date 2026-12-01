@@ -4,24 +4,33 @@
 
 ## Overview
 
-Parakeet TDT 0.6B v3 turns speech into text, for captions, transcripts of recordings, and voice interfaces that can wait a few seconds. It recognizes 25 European languages without being told which, and returns punctuated text. Every 2 seconds it reads a 14-second window of audio, 10 seconds before and 2 seconds after the new audio, and keeps the text for the new 2 seconds only. The package holds one compiled encoder and two small CPU models that turn its output into text, so the first text arrives about 4 seconds after speech starts.
+Parakeet TDT 0.6B v3 turns speech into text, for captions, transcripts of recordings, and voice interfaces that can wait a few seconds. It recognizes 25 European languages without being told which, and returns punctuated text. Every 2 seconds it reads a 14-second window, 10 seconds before and 2 seconds after the new audio, and keeps the text for the new 2 seconds only, so the first text arrives about 4 seconds after speech starts.
+
+The package holds one compiled encoder and two small models, a predictor and a joiner, that turn its output into text. Those two run on the CPU, because each runs once per row or token in a loop that depends on its own output.
 
 ## Inputs
 
-One 14-second window of 16 kHz mono audio as 128-bin log-mel features: 10 seconds of history, 2 seconds of new audio, and 2 seconds of lookahead.
+One 14-second window of 16 kHz mono audio as three float32 tensors.
+
+| Input | Size | Holds |
+| --- | --- | --- |
+| `features` | 1×1400×128×1 (batch, frame, mel bin, channel) | Log-mel features, one frame per 10 ms |
+| `padding_masks` | 1×1232×1×1 (batch, row, 1, channel) | 1 for audio and 0 for padding, in three parts from rows 0, 704, and 1056 |
+| `attention_bias` | 1×1×176×1 (batch, 1, row, channel) | 0 for each output row of audio, -10000 for the others |
 
 Preprocessing:
 
 1. Apply preemphasis 0.97, then a 512-point transform with a 400-sample symmetric Hann window and a 160-sample hop, using the filters and window in `frontend.npz`.
-2. Take the log of the 128 mel energies, and normalize each bin over the window's real frames.
-3. Pad the window to 1,400 frames and mark the padding in the mask inputs, for the shorter windows at the start and end of a recording.
-4. Move the window forward by 2 seconds for each call.
+2. Take the log of the 128 mel energies, and normalize each bin over the window's frames.
+3. Pad a shorter window's n frames to 1,400 with zeros.
+4. Set the first n/2, n/4, and n/8 values, rounded up, of the three `padding_masks` parts to 1, and `attention_bias` to -10000 from row n/8, rounded up.
+5. Move the window forward by 2 seconds for each call.
 
 ## Outputs
 
 | Output | Size | Holds |
 | --- | --- | --- |
-| `encoded` | 175×640 | One row of 640 values per 80 ms of the window, for the decoder |
+| `encoded` | 1×175×640 (batch, row, value), float32 | One row per 80 ms of the window |
 
 Postprocessing:
 
