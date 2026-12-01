@@ -96,7 +96,7 @@ function pipelineOrder(variant) {
 
 // One row per step on a vertical line from input to output, so every model has the same layout and the
 // number of steps changes only its height. A component carries its number on the line. Each row names the
-// processor it runs on above its text.
+// processor it runs on before its text.
 function pipelineDiagram(pipeline) {
   let component = 0;
   const steps = pipeline.map((stage) => ("component" in stage
