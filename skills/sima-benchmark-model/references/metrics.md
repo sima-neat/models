@@ -51,6 +51,18 @@ How the numbers are filled:
 - Individual temperature sensors and CPU cores are not metrics. They stay in
   the report's `telemetry`.
 
+## Speech recognition metrics
+
+A speech recognition model's performance report adds two metrics:
+
+| Metric | Label | Unit | Better | Comes from |
+| --- | --- | --- | --- | --- |
+| `real_time_factor` | Real-time factor | s/audio s | lower | processing seconds per second of audio, run as fast as the DevKit allows |
+| `time_to_first_text_ms` | Time to first text | ms | lower | mean time from the first audio sample to the first text, with the audio fed at its real rate |
+
+Time to first text includes the audio the model must buffer before its first
+call, so it is never below that buffer.
+
 ## Accuracy metrics
 
 Accuracy scores use the metric's unit. A ratio runs from 0 to 1. `abs_rel` is a

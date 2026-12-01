@@ -234,6 +234,26 @@ component must use the same runtime. The report has `scope: components` and a
 metrics, and timings, power, memory, and energy are never added or averaged.
 Core's evidence files are named `<component>-benchmark-report.json`.
 
+## Models with CPU stages around one MPK
+
+A speech recognition model runs a log-mel frontend and a token decoder on the
+CPU around its encoder MPK. Its `performance.py` times the whole path from audio
+to text and builds the Core `BenchmarkReport` itself, as Parakeet TDT 0.6B v3
+does:
+
+- One inference is one 30-second recording, so `latency_avg_ms` is the time to
+  transcribe it and `throughput_fps` is recordings per second.
+- `real_time_factor` and `time_to_first_text_ms` carry the speech view
+  ([metrics](metrics.md#speech-recognition-metrics)).
+- The MLA stats come from `Model.benchmark` on the encoder MPK. They are the
+  encoder-only timing, separate from the CPU stages.
+- The code both `performance.py` and `accuracy.py` run on the DevKit sits in
+  `scripts/benchmark_runtime.py`.
+- Run the MPK through `pyneat.Model`, so the report holds its execution plan.
+  Core exports no execution plan for a hand-built `Graph`. Nemotron 3.5 ASR
+  Streaming keeps one, because its state tensors go back in as the next call's
+  inputs without leaving the device, and its report says that no plan exists.
+
 ## MLA profiling
 
 With `include_mla_layer_stats` and `include_mla_stage_stats`, Core profiles each
