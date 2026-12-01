@@ -246,7 +246,11 @@ does:
 - `real_time_factor` and `time_to_first_text_ms` carry the speech view
   ([metrics](metrics.md#speech-recognition-metrics)).
 - The MLA stats come from `Model.benchmark` on the encoder MPK. They are the
-  encoder-only timing, separate from the CPU stages.
+  encoder-only timing, separate from the CPU stages. `Model.benchmark` fails
+  with `tensor-set envelope exceeds GStreamer's memory-slot limit` on an MPK
+  with many tensors, such as Nemotron 3.5 ASR Streaming's encoder with its
+  cache tensors. Such a report sets each stats `status` to the reason and
+  leaves the lists empty.
 - The code both `performance.py` and `accuracy.py` run on the DevKit sits in
   `scripts/benchmark_runtime.py`.
 - Run the MPK through `pyneat.Model`, so the report holds its execution plan.

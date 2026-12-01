@@ -60,22 +60,9 @@ class UnavailableExecutionPlan:
         )
 
 
-def mla_stats(mpk: Path) -> tuple[dict[str, object], dict[str, object]]:
-    """Core's MLA layer and stage stats for the encoder MPK, in the shape Core saves them. Their throughput is not
-    the pipeline's, so Core's default run serves. It runs while no other Run holds the MLA."""
-    import pyneat
-
-    options = pyneat.BenchmarkOptions()
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    report = pyneat.Model(str(mpk)).benchmark(options)
-    layer_stats, stage_stats = report.mla_layer_stats, report.mla_stage_stats
-    layers = [
-        {"stage_index": layer.stage_index, "name": layer.name, "latency_us": layer.latency_us}
-        for layer in layer_stats.layers
-    ]
-    stages = [{"stage_index": stage.stage_index, "latency_us": stage.latency_us} for stage in stage_stats.stages]
-    return {"status": layer_stats.status, "layers": layers}, {"status": stage_stats.status, "stages": stages}
+# Core profiles MLA layers and stages through Model.benchmark. That route fails for this encoder with
+# "tensor-set envelope exceeds GStreamer's memory-slot limit", because its tensor set holds the cache tensors.
+MLA_STATS_UNAVAILABLE = "unavailable: Model.benchmark cannot carry this encoder's cache tensors"
 
 
 def load_audio(path):
@@ -159,7 +146,7 @@ def time_to_first_text(transcriber, audio):
         iterator.close()
 
 
-def benchmark_pipeline(transcriber, audio, input_metadata, output, mla_layer_stats, mla_stage_stats):
+def benchmark_pipeline(transcriber, audio, input_metadata, output):
     import pyneat
 
     for _ in range(WARMUP_RECORDINGS):
@@ -192,8 +179,8 @@ def benchmark_pipeline(transcriber, audio, input_metadata, output, mla_layer_sta
         benchmark,
         {"model": UnavailableExecutionPlan()},
         telemetry=telemetry,
-        mla_layer_stats={"model": mla_layer_stats},
-        mla_stage_stats={"model": mla_stage_stats},
+        mla_layer_stats={"model": {"status": MLA_STATS_UNAVAILABLE, "layers": []}},
+        mla_stage_stats={"model": {"status": MLA_STATS_UNAVAILABLE, "stages": []}},
         workload=(
             f"One {duration:.3f} s 16 kHz mono stream from {input_metadata['source']}, float32 PCM SHA-256 {digest}; "
             f"{chunk_ms} ms cached chunks; {LANGUAGE} language prompt, as the accuracy stage uses. "
@@ -202,8 +189,8 @@ def benchmark_pipeline(transcriber, audio, input_metadata, output, mla_layer_sta
             "RTF is unpaced processing seconds / unique audio seconds (overlap counted once). "
             f"Time to first text is the mean of {FIRST_TEXT_TRIALS} paced replays from first audio sample to first "
             "visible text, including input buffering/lookahead and leading silence. Models stay loaded; "
-            "WAV decoding and warm-up are excluded. MLA layer and stage stats come from a separate Core benchmark "
-            "of the encoder MPK before the pipeline loads. Core exposes no execution plan for this inference-only "
+            "WAV decoding and warm-up are excluded. Core's Model.benchmark cannot run this encoder, so the "
+            "report holds no MLA layer or stage stats. Core exposes no execution plan for this inference-only "
             "Graph route."
         ),
     )
@@ -247,10 +234,8 @@ def main():
         audio = load_audio(args.audio)
         input_metadata = {"source": args.audio.name, "wav_sha256": hashlib.sha256(args.audio.read_bytes()).hexdigest()}
 
-    # Core's MLA profile is its own run on the MLA, so it ends before the transcriber's Run starts.
-    mla_layer_stats, mla_stage_stats = mla_stats(mpk)
     with Transcriber(mpk, package) as transcriber:
-        benchmark_pipeline(transcriber, audio, input_metadata, args.output, mla_layer_stats, mla_stage_stats)
+        benchmark_pipeline(transcriber, audio, input_metadata, args.output)
 
 
 if __name__ == "__main__":

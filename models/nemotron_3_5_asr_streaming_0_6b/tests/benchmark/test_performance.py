@@ -30,12 +30,11 @@ def test_transcribes_faster_than_real_time(performance: dict[str, Any]) -> None:
     assert metrics["time_to_first_text_ms"] > 0
 
 
-def test_mla_stats_collected(performance: dict[str, Any]) -> None:
+def test_performance_records_why_it_holds_no_mla_stats(performance: dict[str, Any]) -> None:
     for component_id, item in performance["components"].items():
         layer_stats, stage_stats = item["mla_layer_stats"], item["mla_stage_stats"]
-        assert (layer_stats["status"], stage_stats["status"]) == ("ok", "ok"), component_id
-        assert any(layer["latency_us"] > 0 for layer in layer_stats["layers"]), component_id
-        assert stage_stats["stages"], component_id
+        assert layer_stats["status"].startswith("unavailable") and not layer_stats["layers"], component_id
+        assert stage_stats["status"].startswith("unavailable") and not stage_stats["stages"], component_id
 
 
 def test_performance_records_that_the_graph_route_has_no_execution_plan(performance: dict[str, Any]) -> None:
@@ -331,34 +330,6 @@ def test_dataset_input_is_the_first_30_seconds_in_filename_order(
         benchmark.load_dataset(tmp_path)
 
 
-def test_mla_stats_come_from_cores_own_benchmark_of_the_mpk(
-    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    benchmark = load_script("performance")
-    requests = []
-
-    class Model:
-        def __init__(self, mpk: str) -> None:
-            self.mpk = mpk
-
-        def benchmark(self, options: Any) -> Any:
-            requests.append((self.mpk, options.include_mla_layer_stats, options.include_mla_stage_stats))
-            layers = [SimpleNamespace(stage_index=1, name="conv", latency_us=40.0)]
-            stages = [SimpleNamespace(stage_index=1, latency_us=55.0)]
-            return SimpleNamespace(
-                mla_layer_stats=SimpleNamespace(status="ok", layers=layers),
-                mla_stage_stats=SimpleNamespace(status="ok", stages=stages),
-            )
-
-    monkeypatch.setitem(sys.modules, "pyneat", SimpleNamespace(Model=Model, BenchmarkOptions=SimpleNamespace))
-
-    layer_stats, stage_stats = benchmark.mla_stats(Path("encoder_mpk.tar.gz"))
-
-    assert requests == [("encoder_mpk.tar.gz", True, True)]
-    assert layer_stats == {"status": "ok", "layers": [{"stage_index": 1, "name": "conv", "latency_us": 40.0}]}
-    assert stage_stats == {"status": "ok", "stages": [{"stage_index": 1, "latency_us": 55.0}]}
-
-
 class _Saved(SimpleNamespace):
     """A Core result whose save() writes its fields as the JSON Core would."""
 
@@ -408,10 +379,8 @@ def test_report_counts_unique_audio_once_and_keeps_paced_trials_apart(
         TelemetryMonitor=Monitor, BenchmarkReport=_Saved, __version__="0.6.2", build_info=lambda: {"version": "0.6.2"}
     )
     monkeypatch.setitem(sys.modules, "pyneat", pyneat)
-    layer_stats = {"status": "ok", "layers": [{"stage_index": 1, "name": "conv", "latency_us": 40.0}]}
-    stage_stats = {"status": "ok", "stages": [{"stage_index": 1, "latency_us": 55.0}]}
 
-    benchmark.benchmark_pipeline(transcriber, recording, {"source": "test"}, tmp_path, layer_stats, stage_stats)
+    benchmark.benchmark_pipeline(transcriber, recording, {"source": "test"}, tmp_path)
 
     report = json.loads((tmp_path / "model-report.json").read_text(encoding="utf-8"))
     schema = json.loads((Path(__file__).parents[4] / "schemas/model-report.schema.json").read_text(encoding="utf-8"))
@@ -423,7 +392,8 @@ def test_report_counts_unique_audio_once_and_keeps_paced_trials_apart(
     assert len(paced) == benchmark.FIRST_TEXT_TRIALS
     component = report["components"]["model"]
     assert component["execution_plan"]["status"] == "unavailable"
-    assert (component["mla_layer_stats"], component["mla_stage_stats"]) == (layer_stats, stage_stats)
+    assert component["mla_layer_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "layers": []}
+    assert component["mla_stage_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "stages": []}
     assert "en-US language prompt" in report["workload"] and "560 ms cached chunks" in report["workload"]
     timings = json.loads((tmp_path / "asr-timings.json").read_text(encoding="utf-8"))
     assert timings["audio_samples"] == THIRTY_SECONDS and timings["final_transcript"] == "Full transcript"
