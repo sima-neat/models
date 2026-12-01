@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import random
-import tarfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path, PurePosixPath
 
 import numpy as np
+from model_inputs.images import image_names, read_images
 
 IMAGE_SIZE = 640
 # The MPK's 12 head maps, in output order: each head at strides 8, 16 and 32 with its channels (face and object
@@ -59,46 +59,9 @@ def preprocess_image(content: bytes) -> np.ndarray:
     return letterbox(decode_image(content)).astype(np.float32)
 
 
-def _is_image(name: str) -> bool:
-    return name.lower().endswith(IMAGE_SUFFIXES)
-
-
-def _image_names(dataset: Path) -> list[str]:
-    if dataset.is_dir():
-        return sorted(
-            path.relative_to(dataset).as_posix()
-            for path in dataset.rglob("*")
-            if path.is_file() and _is_image(path.name)
-        )
-    if tarfile.is_tarfile(dataset):
-        with tarfile.open(dataset) as archive:
-            return sorted(member.name for member in archive.getmembers() if member.isfile() and _is_image(member.name))
-    raise ValueError(f"unsupported image dataset input: {dataset}")
-
-
-def read_images(dataset: Path, names: Sequence[str]) -> dict[str, bytes]:
-    """The requested images' bytes by name; an archive is read in one pass."""
-    wanted = set(names)
-    if dataset.is_dir():
-        return {name: (dataset / name).read_bytes() for name in wanted}
-    if not tarfile.is_tarfile(dataset):
-        raise ValueError(f"unsupported image dataset input: {dataset}")
-    found: dict[str, bytes] = {}
-    with tarfile.open(dataset) as archive:
-        for member in archive:
-            if member.name in wanted and member.isfile():
-                stream = archive.extractfile(member)
-                if stream is not None:
-                    found[member.name] = stream.read()
-    missing = wanted - set(found)
-    if missing:
-        raise ValueError(f"{dataset} is missing {len(missing)} requested images, such as {sorted(missing)[0]}")
-    return found
-
-
 def shuffled_training_images(dataset: Path, seed: int) -> list[str]:
     """The archive's training images in a seeded random order."""
-    names = [name for name in _image_names(dataset) if CALIBRATION_SPLIT in PurePosixPath(name).parts]
+    names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if CALIBRATION_SPLIT in PurePosixPath(name).parts]
     if not names:
         raise ValueError(f"{dataset} has no {CALIBRATION_SPLIT} images")
     random.Random(seed).shuffle(names)

@@ -30,7 +30,8 @@ from afe.apis.loaded_net import load_model
 from afe.apis.model import L2CachingMode
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from calibration import CALIBRATION_SEED, calibration_images, fidelity_names, preprocess_image, read_images
+from calibration import CALIBRATION_SEED, calibration_images, fidelity_names, preprocess_image
+from model_inputs.images import read_images
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
 from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
