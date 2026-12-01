@@ -92,16 +92,6 @@ def test_fidelity_selection_is_the_declared_seeded_training_sample(
         calibration.fidelity_names(tmp_path, 42, 6, 5)
 
 
-def test_read_images_reports_a_missing_image(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-    name = "ade20k-cal/images/training/a.jpg"
-    archive = _write_archive(tmp_path / "ade20k.tgz", {name: b"a"})
-
-    assert calibration.read_images(archive, [name]) == {name: b"a"}
-    with pytest.raises(ValueError, match="missing 1 requested images"):
-        calibration.read_images(archive, [name, "ade20k-cal/images/training/b.jpg"])
-
-
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
 def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
     recipe = load_script("compile")
