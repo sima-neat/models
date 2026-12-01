@@ -20,15 +20,16 @@ from __future__ import annotations
 import argparse
 import json
 import random
-import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import model_report
 import numpy as np
 from calibration import HEADS, IMAGE_SIZE, OUTPUTS, STRIDES, decode_image, letterbox, letterbox_geometry
+from model_report import log
 
 DATASET = "wider-face-val"
 IMAGES = "WIDER_val/images"
@@ -233,10 +234,6 @@ def parse_mpks(values: list[str]) -> Path:
     return Path(paths["model"])
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
-
-
 def model_detections(mpk: Path, root: Path, items: Sequence[tuple[str, str]]) -> Iterator[np.ndarray]:
     """Run each letterboxed image through the MPK and yield its detections."""
     import pyneat
@@ -279,8 +276,6 @@ def score(
 
 
 def main(argv: list[str] | None = None) -> int:
-    import model_report
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
