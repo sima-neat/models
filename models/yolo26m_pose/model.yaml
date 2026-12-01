@@ -1,5 +1,6 @@
 display_name: YOLO26m-pose
 description: A mid-size YOLO26 pose estimator for people and their 17 COCO keypoints.
+example_app: https://developer.sima.ai/examples/app/pose-estimation%2Fmulti-stream-pose-estimator
 model_type: vision
 tasks: [pose_estimation]
 
@@ -51,7 +52,7 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   w8a16:
     components:
