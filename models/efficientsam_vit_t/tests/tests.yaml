@@ -6,4 +6,4 @@ performance:
     w16a16:
       throughput_fps: 5.0
     w8a8:
-      throughput_fps: 8.7
+      throughput_fps: 9.2
