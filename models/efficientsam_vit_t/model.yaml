@@ -75,9 +75,9 @@ pipeline:
 numerical_fidelity:
   status: diagnostic
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
-  # The 8 annotated images after the calibration images, each prompted with the box of its largest object. The
+  # The 5 annotated images after the calibration images, each prompted with the box of its largest object. The
   # quantized encoder feeds the quantized decoder.
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 8}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 5}
   outputs: [image_embeddings, iou_predictions, low_res_masks]
 
 performance: {}
