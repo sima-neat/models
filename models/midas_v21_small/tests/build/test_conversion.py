@@ -8,9 +8,11 @@ from urllib.parse import urlsplit
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
 
 MODEL_DIR = Path(__file__).resolve().parents[2]
+OPSET = onnx_opset_version()
 
 
 @pytest.fixture
@@ -57,7 +59,7 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
         # A padding size left to compute at run time from the input's shape.
         nodes.append(helper.make_node("Shape", ["pixel_values"], ["pixel_shape"]))
     graph = helper.make_graph(nodes, "fixture", [pixels], [depth])
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18 if case == "opset" else 17)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":

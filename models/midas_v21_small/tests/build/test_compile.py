@@ -12,7 +12,10 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from onnx import numpy_helper
+
+OPSET = onnx_opset_version()
 
 # CI on 50 declared cal images, with 50 calibration samples, measured cosine 0.99994 (w16a16) and 0.99798 (w8a8)
 # against the converted ONNX.
@@ -252,7 +255,7 @@ def _upsample_then_project(path: Path, kernel: int = 1) -> Path:
         [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [1, 2, 10, 12])],
         initializers,
     )
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)]), path)
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)]), path)
     return path
 
 
