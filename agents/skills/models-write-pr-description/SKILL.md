@@ -40,6 +40,7 @@ cell, and each stage nobody ran is under `Not verified`.
 - **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>. <Which license file ships in the package and where it is pinned, or why none ships.>
 - **Surgery:** <each rewrite and its purpose, or none>
 - **Quantization:** <weights, activations, and calibration, per build profile when they differ>
+- **Accuracy:** <dataset and split scored>, judged against <the FP32 baseline | the published score | no reference>. <Whether the source model reports its score on this dataset.>
 - **Builds:** every push | on demand
 
 ```text
@@ -86,6 +87,7 @@ line.
 | Source | `upstream.repository` and `upstream.revision` in `model.yaml`. When `upstream` is absent, the file-set source's `repository` as `https://huggingface.co/<repository>` and its `revision` ([product identity](../../../docs/metadata-schema.md#product-identity-and-provenance)) |
 | License | `license.spdx` and `license.redistribution` in `model.yaml`, and the `downloadable` value of that ID in `artifact-browser/licenses.json`. How it is handled: each `license` resource under `resources`, with the repository and commit its `uri` pins and its `install_path` under `licenses/`. Say so when the weights carry a second license, when the text is pinned from another repository, when the change adds the license to `licenses.json`, and when no file ships because the license forbids redistribution ([license](../../../docs/metadata-schema.md#license), [license files in the package](../../../docs/metadata-schema.md#license-files-in-the-package)) |
 | Reference | the `reference_metrics` values for the metric and dataset the Accuracy cell reports: the `published` score of the source model's authors and the `fp32_baseline` score on the package's own inputs, each labelled ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). Give both when the model declares both. Write `none` when it declares neither, and say so under `Not verified`, because the accuracy then has nothing to be judged against |
+| Accuracy | the model's first `accuracy` dataset and its split. The reference is the FP32 baseline when `reference_metrics` declares one for that dataset, and the published score otherwise ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
 | Other changes | each changed file outside `models/`, from the diff |
 | Surgery | the rewrites `prepare_model` in `surgery.py` runs, each with the purpose its docstring or comment states |
 | Quantization | each component's `parameters` in the build profile and the `QuantizationParams` that `compile.py` builds from them, with the profile's `calibration_dataset` |

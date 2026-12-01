@@ -62,6 +62,14 @@ finding against the current diff.
   `reference_metrics` holds only numbers its pinned page prints for these weights, and an
   `fp32_baseline` entry holds what `scripts/fp32_baseline_accuracy.py` measured ([reference
   metrics](../../../docs/metadata-schema.md#reference-metrics)).
+- **License.** For a new model, open the license file at the pinned upstream revision and the
+  source's model card. `license.spdx` names that license, and each further license the weights
+  carry has its own resource. `license.redistribution` and the license's `downloadable` value in
+  `artifact-browser/licenses.json` match the terms it sets for distributing the weights
+  ([license](../../../docs/metadata-schema.md#license)).
+- **Accuracy dataset.** The dataset and split that `accuracy.py` scores are the ones the source
+  model's paper or model card reports its score on. Report a difference the description does
+  not state, because the `published` score then does not compare with the measured one.
 - **Conversion and surgery.** `convert.py` exports and `surgery.py` rewrites as `rules.md`
   splits them. Each rewrite has a purpose in the description and a test.
 - **Recipe.** Compiler parameters live in the build profile, and profile IDs follow
