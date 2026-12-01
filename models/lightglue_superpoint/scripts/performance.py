@@ -99,14 +99,7 @@ def mla_stats(mpk: str, tensors: list[pyneat.Tensor]) -> tuple[dict[str, object]
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
     options.inputs = tensors
-    report = pyneat.Model(mpk, tensor_options()).benchmark(options)
-    layer_stats, stage_stats = report.mla_layer_stats, report.mla_stage_stats
-    layers = [
-        {"stage_index": layer.stage_index, "name": layer.name, "latency_us": layer.latency_us}
-        for layer in layer_stats.layers
-    ]
-    stages = [{"stage_index": stage.stage_index, "latency_us": stage.latency_us} for stage in stage_stats.stages]
-    return {"status": layer_stats.status, "layers": layers}, {"status": stage_stats.status, "stages": stages}
+    return model_report.mla_stats(pyneat.Model(mpk, tensor_options()).benchmark(options))
 
 
 def build_runner(model: pyneat.Model, tensors: list[pyneat.Tensor]) -> pyneat.ModelRunner:

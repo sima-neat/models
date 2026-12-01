@@ -173,7 +173,18 @@ pipeline. RF-DETR's
 [script](https://github.com/sima-neat/models/blob/main/models/rf_detr_nano/scripts/performance.py)
 does it in this order:
 
-1. It runs Core's benchmark on each MPK only for its MLA layer and stage stats.
+1. It runs Core's benchmark on each MPK only for its MLA layer and stage stats,
+   and reads them with `model_report.mla_stats()`, which returns them as Core
+   saves them. A field a later Core adds then reaches the report without a
+   script change:
+
+   ```python
+   options = pyneat.BenchmarkOptions()
+   options.include_mla_layer_stats = True
+   options.include_mla_stage_stats = True
+   layer_stats, stage_stats = model_report.mla_stats(pyneat.Model(str(mpk)).benchmark(options))
+   ```
+
 2. It feeds the benchmark frame to the backbone on the image route, and runs
    each Model through its runner (`Model.build`, `push`, `pull`).
 3. A latency pass sends one frame at a time. A throughput pass runs one thread
@@ -242,7 +253,30 @@ MLA stage with MLA-RT after latency and throughput measurement:
 - `mla_layer_stats` gives each compiled layer's `stage_index`, `name`, and
   `latency_us`. Names describe compiled layers, which may fuse or split source
   ONNX operators.
-- `mla_stage_stats` gives each MLA stage's `stage_index` and mean `latency_us`.
+- `mla_stage_stats` gives each MLA stage's `stage_index`, mean `latency_us`,
+  and mean `mla_only_latency_us`, over 200 consecutive MLA-RT runs. A Core that
+  does not record `mla_only_latency_us` leaves it out.
+
+When you read an MLA stage's latency with MLA-RT yourself, its `--stats` file
+reports two averages over the runs. `tile.lat` is the MLA hardware time, which
+`latency_us` holds. `api.lat` is the time of one synchronous run of the stage
+on the MLA, which `mla_only_latency_us` holds and the Model Browser shows,
+summed over a component's MLA stages, as its MLA-only latency. Compare your own
+`api.lat` with `mla_only_latency_us`, not with `latency_us`, because `api.lat`
+includes the time around the hardware run. On a Modalix DevKit with the MLA
+clock at 1 GHz, YOLO26n w8a8's one MLA stage measured over 200 runs of
+`mla-rt --connect kernel -N -m 200 -vss --stats=<file> <elf>`:
+
+| Field | Average | Minimum | Maximum | Standard deviation |
+| --- | --- | --- | --- | --- |
+| `tile.lat` (µs) | 782 | 781 | 784 | 1 |
+| `api.lat` (µs) | 836 | 829 | 893 | 8 |
+
+`api.lat` was 54 µs above `tile.lat`, and three more runs gave 837, 836, and
+835 µs. `-vs` in place of `-vss` gave 835 µs, the same value within the
+run-to-run spread. MLA-RT reports both values in whole microseconds. Neither is
+the model's end-to-end latency: YOLO26n w8a8's whole execution graph took
+3.94 ms on the same DevKit.
 
 Each has a `status`: `ok`, `not requested`, or why Core could not profile. A
 stage index counts all executable stages, including A65 stages, so MLA indices

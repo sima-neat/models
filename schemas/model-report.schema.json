@@ -138,7 +138,7 @@
       "additionalProperties": false
     },
     "mla_stage_stats": {
-      "description": "Core's BenchmarkReport.mla_stage_stats: each MLA stage's mean latency over 200 uninterrupted mla-rt runs. stage_index numbers MLA and A65 stages in execution order, as in mla_layer_stats.",
+      "description": "Core's BenchmarkReport.mla_stage_stats: each MLA stage over 200 uninterrupted mla-rt runs. latency_us is the mean MLA hardware time (mla-rt tile.lat). mla_only_latency_us, which a Core from before it does not record, is the mean time of one synchronous run of the stage on the MLA, without preprocessing or postprocessing (mla-rt api.lat). stage_index numbers MLA and A65 stages in execution order, as in mla_layer_stats.",
       "type": "object",
       "required": ["status", "stages"],
       "properties": {
@@ -150,7 +150,8 @@
             "required": ["stage_index", "latency_us"],
             "properties": {
               "stage_index": {"type": "integer", "minimum": 0},
-              "latency_us": {"type": "number", "minimum": 0}
+              "latency_us": {"type": "number", "minimum": 0},
+              "mla_only_latency_us": {"type": "number", "minimum": 0}
             },
             "additionalProperties": false
           }

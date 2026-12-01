@@ -9,11 +9,16 @@ from pathlib import Path
 import model_report
 import pytest
 import yaml
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 CORE_REPORT = json.loads((REPOSITORY / "tests/fixtures/core-benchmark-report.json").read_text(encoding="utf-8"))
 SCHEMA = Draft202012Validator(json.loads((REPOSITORY / "schemas/model-report.schema.json").read_text()))
+# A Core that records each MLA stage's MLA-only latency (mla-rt api.lat) beside its latency_us (tile.lat), as
+# yolo26n w8a8 measured on a DevKit at 1 GHz. CORE_REPORT comes from a Core from before that field.
+MLA_ONLY_CORE_REPORT = {**CORE_REPORT, "mla_stage_stats": {
+    "status": "ok", "stages": [{"stage_index": 0, "latency_us": 782.0, "mla_only_latency_us": 836.0}],
+}}
 
 
 class Saved:
@@ -137,6 +142,30 @@ def test_a_script_timed_model_passes_its_telemetry_and_each_components_mla_stats
         assert report["components"][component]["mla_layer_stats"] == layer_stats[component]
         assert report["components"][component]["mla_stage_stats"] == stage_stats[component]
     assert report["metrics"]["avg_power_watts"] == CORE_REPORT["telemetry"]["power_som_watts"]["mean"]
+
+
+def test_a_stage_keeps_the_mla_only_latency_core_records(tmp_path):
+    model_report.from_performance(Saved(MLA_ONLY_CORE_REPORT), {"model": Model("m")}, workload="w").save(tmp_path)
+
+    stages = saved_report(tmp_path)["components"]["model"]["mla_stage_stats"]["stages"]
+    assert stages == [{"stage_index": 0, "latency_us": 782.0, "mla_only_latency_us": 836.0}]
+
+
+@pytest.mark.parametrize(("field", "value"), [("mla_only_latency_us", -1.0), ("api_latency_us", 836.0)])
+def test_a_stage_rejects_a_negative_mla_only_latency_and_unknown_fields(tmp_path, field, value):
+    stages = [{"stage_index": 0, "latency_us": 782.0, field: value}]
+    core_report = {**CORE_REPORT, "mla_stage_stats": {"status": "ok", "stages": stages}}
+    model_report.from_performance(Saved(core_report), {"model": Model("m")}, workload="w").save(tmp_path)
+
+    with pytest.raises(ValidationError, match=field):
+        saved_report(tmp_path)
+
+
+@pytest.mark.parametrize("core_report", [CORE_REPORT, MLA_ONLY_CORE_REPORT], ids=["earlier-core", "mla-only-core"])
+def test_mla_stats_are_the_stats_core_saves(core_report):
+    layer_stats, stage_stats = model_report.mla_stats(Saved(core_report))
+
+    assert (layer_stats, stage_stats) == (core_report["mla_layer_stats"], core_report["mla_stage_stats"])
 
 
 def test_several_components_need_their_mla_stats():
@@ -584,24 +613,17 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
                != "components"],
     ids=lambda path: path.parents[1].name,
 )
-def test_every_multi_component_script_keeps_cores_mla_stats(script, monkeypatch):
+@pytest.mark.parametrize("core_report", [CORE_REPORT, MLA_ONLY_CORE_REPORT], ids=["earlier-core", "mla-only-core"])
+def test_every_multi_component_script_keeps_cores_mla_stats(script, core_report, monkeypatch):
     requests = []
 
-    def rows(stats, field):
-        return types.SimpleNamespace(status=stats["status"], **{field: [
-            types.SimpleNamespace(**row) for row in stats[field]
-        ]})
-
     class ScriptModel:
-        def __init__(self, mpk):
-            self.mpk = mpk
+        def __init__(self, *args):
+            self.args = args
 
         def benchmark(self, options):
             requests.append(options)
-            return types.SimpleNamespace(
-                mla_layer_stats=rows(CORE_REPORT["mla_layer_stats"], "layers"),
-                mla_stage_stats=rows(CORE_REPORT["mla_stage_stats"], "stages"),
-            )
+            return Saved(core_report)
 
     pyneat = types.SimpleNamespace(Model=ScriptModel, BenchmarkOptions=BenchmarkOptions)
     monkeypatch.setitem(sys.modules, "pyneat", pyneat)
@@ -610,7 +632,7 @@ def test_every_multi_component_script_keeps_cores_mla_stats(script, monkeypatch)
     layer_stats, stage_stats = runpy.run_path(str(script))["mla_stats"](Path("backbone.tar.gz"))
 
     assert [(r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests] == [(True, True)]
-    assert (layer_stats, stage_stats) == (CORE_REPORT["mla_layer_stats"], CORE_REPORT["mla_stage_stats"])
+    assert (layer_stats, stage_stats) == (core_report["mla_layer_stats"], core_report["mla_stage_stats"])
 
 
 @pytest.mark.parametrize(
