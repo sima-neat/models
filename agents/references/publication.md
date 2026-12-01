@@ -116,7 +116,7 @@ not report fields. Publication records them on the run.
 | Report | Requirement |
 | --- | --- |
 | accuracy | exactly the datasets `model.yaml` declares, each with the metrics its `datasets/<id>.yaml` requires for the model's tasks, and every score within its metric's bounds |
-| performance, whole model | every metric `metrics.json` marks `required`, and the components in `model.yaml` order |
+| performance, whole model | every metric `metrics.json` marks `required`, and the components in `model.yaml` order. A model of several components also measures each component alone, with the required metrics under `components.<id>.metrics`; a single-component report has no component metrics |
 | performance, `scope: components` | the required metrics for each component |
 | performance of a model MoLE measures | `generation` workloads with `ttft_ms` and `decode_tps`, plus `prefill_tps` for text workloads and `avg_power_watts` telemetry. A speculative report must use the declared `benchmark_baseline`. A speech deployment, which PyNeat measures, reports as a whole model, and `generation` workloads fail its check. |
 
@@ -127,7 +127,7 @@ not report fields. Publication records them on the run.
 - It has one `compiled-model-<component>` input per component, and `baseline-model-…`
   inputs for a speculative generation report.
 - Its artifacts are `model-report`, Core's report as `core-benchmark-report` (one per
-  component for `scope: components`, `llima-benchmark-report` for a report with `generation`
+  component measured alone or independently, `llima-benchmark-report` for a report with `generation`
   workloads), and `<stage>-log`.
 - Its test result `<stage>/model` holds the whole report as the summary and the model
   test outcome as the status. A generation report's summary leaves out per-request timings,
@@ -135,8 +135,10 @@ not report fields. Publication records them on the run.
   CPU clock, and the SoM memory from `environment.json`, which the model page's DevKit card
   shows. The report artifact does not hold it.
 - It has one measurement per metric, named by the metric's `registry_name`. An accuracy
-  measurement has a `dataset` dimension. A component measurement has a `component_id`
-  dimension. A generation measurement has workload, role, and decoding dimensions.
+  measurement has a `dataset` dimension. A component measurement, measured alone beside a
+  whole model or as an independent component, has a `component_id` dimension and the key
+  `<fingerprint>-<component>-<metric>`. A whole-model measurement has neither, so readers of
+  the headline see the same keys as before components were measured alone. A generation measurement has workload, role, and decoding dimensions.
 - The run environment records the DevKit's clocks, SoM memory, CPU governor, and kernel
   from `environment.json`, which `check-report` wrote on the board, and the catalog's
   `catalog_inputs` under `properties`. No registry reader returns `properties`, which is

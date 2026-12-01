@@ -146,14 +146,16 @@ model_report.from_performance(
     models,                 # {component: pyneat.Model}, in execution order
     workload="...",         # one line that says what ran
     telemetry=None,         # a TelemetryMonitor.stop() result, when the script timed the model itself
-    mla_layer_stats=None,   # {component: stats}, required for more than one component
-    mla_stage_stats=None,   # {component: stats}, required for more than one component
+    mla_layer_stats=None,   # {component: stats}, for more than one component without components
+    mla_stage_stats=None,   # {component: stats}, for more than one component without components
+    components=None,        # {component: report of that component measured alone}, in execution order
 )
 ```
 
 Without `telemetry`, `from_performance()` reads the telemetry in `benchmark`.
-Without the MLA stats, it reads them from `benchmark` too, which works for one
-component only. It records each Model's
+Without the MLA stats or `components`, it reads the MLA stats from `benchmark` too,
+which works for one component only. With `components`, each component's MLA stats,
+`metrics`, `workload` and `telemetry` come from its report measured alone. It records each Model's
 execution plan, from the same Model the script benchmarks, so the plan reflects
 the script's options. It rejects a Core result that holds a non-finite number.
 
@@ -161,8 +163,9 @@ the script's options. It rejects a Core result that holds a non-finite number.
 
 | File | Contents |
 | --- | --- |
-| `model-report.json` | `schema` (`sima.model-report`), `schema_version` (1), `stage` (`performance`), `runtime` (the PyNeat version and build), `workload`, `metrics`, Core's whole `telemetry`, and `components`, which holds each component's `execution_plan`, `mla_layer_stats`, and `mla_stage_stats` |
+| `model-report.json` | `schema` (`sima.model-report`), `schema_version` (1), `stage` (`performance`), `runtime` (the PyNeat version and build), `workload`, `metrics`, Core's whole `telemetry`, and `components`, which holds each component's `execution_plan`, `mla_layer_stats`, and `mla_stage_stats`, and with `components=` its `metrics`, `workload`, and `telemetry` measured alone |
 | `benchmark-report.json` | Core's own report, kept as evidence |
+| `<component>-benchmark-report.json` | with `components=`, Core's report of each component measured alone |
 
 [Metrics](metrics.md) explains how `metrics` is filled.
 
@@ -173,17 +176,19 @@ pipeline. RF-DETR's
 [script](https://github.com/sima-neat/models/blob/main/models/rf_detr_nano/scripts/performance.py)
 does it in this order:
 
-1. It runs Core's benchmark on each MPK only for its MLA layer and stage stats.
-2. It feeds the benchmark frame to the backbone on the image route, and runs
+1. It feeds the benchmark frame to the backbone on the image route, and runs
    each Model through its runner (`Model.build`, `push`, `pull`).
-3. A latency pass sends one frame at a time. A throughput pass runs one thread
+2. A latency pass sends one frame at a time. A throughput pass runs one thread
    per stage, so the backbone, the CPU step, and the decoder each work on a
    different frame. Each pass measures at least 1000 frames over at least 60
    seconds after 100 warm-up frames.
-4. One `pyneat.TelemetryMonitor` samples the board over the throughput window.
+3. One `pyneat.TelemetryMonitor` samples the board over the throughput window.
+4. Once the runners close, it measures each component alone: Core's benchmark of
+   the component's MPK on a Model without options, with Core's synthetic inputs,
+   1000 samples over at least 60 seconds, and the MLA stats on.
 5. It fills a `pyneat.BenchmarkReport` with what it timed and passes it to
    `from_performance()` with the monitor's telemetry, each component's Model,
-   and each component's MLA stats:
+   and each component's report measured alone:
 
 ```python
 benchmark = pyneat.BenchmarkReport()
@@ -199,14 +204,18 @@ report = model_report.from_performance(
     {"backbone": backbone_model, "decoder": decoder_model},
     workload=workload,
     telemetry=throughput.telemetry,
-    mla_layer_stats=mla_layer_stats,
-    mla_stage_stats=mla_stage_stats,
+    components={
+        name: model_report.from_performance(model.benchmark(options), {name: model}, workload=f"{name} alone: ...")
+        for name, model in alone_models.items()
+    },
 )
 report.save(output)
 ```
 
-The report's scores are the whole model's. Component numbers are never added
-together. Throughput cannot exceed `1 / (1 / backbone_fps + 1 / decoder_fps)`
+The report's top-level scores are the whole model's. Each component's scores
+measured alone sit under `components`, and are never added together, averaged,
+or used to change the whole model's. They leave out preprocessing and the CPU
+work between components. Throughput cannot exceed `1 / (1 / backbone_fps + 1 / decoder_fps)`
 for component rates measured on the same board, because the MLA runs one MPK at
 a time. A result well below that rate points at the pipeline, not the model.
 

@@ -259,8 +259,7 @@ PYTHONPATH=tools ~/pyneat/bin/python models/rf_detr_nano/scripts/performance.py 
   --output /workspace/performance
 ```
 
-RF-DETR's script first runs Core's benchmark on each MPK, with Core's
-synthetic inputs, only for its MLA layer and stage stats. It then feeds the
+RF-DETR's script feeds the
 [benchmark input](#benchmark-input) frame to the backbone, which stretches it
 to the model input on the image route, and runs each Model through its async
 runner (`Model.build`, `push`, `pull`) in two passes, each measuring at least
@@ -270,14 +269,54 @@ CPU step, and the decoder each work on a different frame, and each stage ends
 the next one's input when it finishes. One `pyneat.TelemetryMonitor` samples
 the board over the throughput window.
 
+Once the whole model's runners close, the script measures each component alone:
+Core's benchmark of the component's MPK, on a Model without options, with Core's
+synthetic inputs at the compiled input shape, 1000 samples over at least 60 seconds,
+and the MLA layer and stage stats. That run leaves out Neat preprocessing and the CPU
+work between components, so it answers how fast the compiled component is on its own.
+
 The script fills a `pyneat.BenchmarkReport` with what it timed and passes it
 to `model_report.from_performance()` with the monitor's telemetry, each component's
-Model, and each component's MLA layer and stage stats. The report's scores are the whole
-model's; component numbers are never added together.
+Model, and each component's report measured alone:
+
+```python
+components = {name: model_report.from_performance(
+    alone_model.benchmark(options), {name: alone_model}, workload=f"{name} alone: ...",
+) for name, alone_model in ...}
+report = model_report.from_performance(
+    benchmark, models, workload=workload, telemetry=throughput.telemetry, components=components,
+)
+```
+
+The report's top-level `metrics`, `workload` and `telemetry` are the whole
+model's, and stay its headline. Each `components.<id>` entry adds the component's
+own `metrics`, `workload` and `telemetry`, and its MLA stats come from that run.
+Component numbers are never added together, averaged, or used to change the whole
+model's. Core's report of each run alone is saved as `<component>-benchmark-report.json`.
+A single-component model reports only the whole model, which is its one component.
+The model page shows the whole-model result first, then a table of each component
+alone, in both the customer and developer views.
 
 Throughput cannot exceed `1 / (1 / backbone_fps + 1 / decoder_fps)` for
 component rates measured on the same board, because the MLA runs one MPK at a
 time. A result well below that rate points at the pipeline, not the model.
+
+`tests/tests.yaml` may also expect each component's throughput alone, beside the
+whole model's, and the same 10% limit applies to each:
+
+```yaml
+performance:
+  run_tests: true
+  expected:
+    w8a16_w16a16:
+      throughput_fps: 4.4
+      components:
+        vector_estimator: {throughput_fps: 257.0}
+        vocoder: {throughput_fps: 72.8}
+```
+
+When `components` is given it names every component. Publication sends each
+component's measurements with a `component_id` dimension; the whole model's carry none.
 
 A model that carries state from one input to the next cannot give every stage
 a different input. EdgeTAM tracks an object through a video, and a frame's
@@ -299,9 +338,11 @@ performance:
 ```
 
 Omitting `scope` keeps the whole-model behavior (`scope: model`), including for
-RF-DETR. Both modes publish one performance run per build profile and require
+RF-DETR, whose report also measures each component alone beside the whole model.
+Both modes publish one performance run per build profile and require
 all declared components. Independent components are measured one at a time;
-their timings, power, memory and energy are not added or averaged.
+their timings, power, memory and energy are not added or averaged, and there is no
+whole-model result.
 
 The script builds each component's result with the existing helper, then saves
 one report:
@@ -332,8 +373,8 @@ encoder measurements; each workload states that boundary.
 ## MLA profiling
 
 The model scripts enable `BenchmarkOptions.include_mla_layer_stats` and
-`include_mla_stage_stats` explicitly. RF-DETR requests them separately for each
-component. After latency and throughput measurement, Core profiles each MLA
+`include_mla_stage_stats` explicitly. A multi-component script requests them in
+each component's run alone. After latency and throughput measurement, Core profiles each MLA
 stage with MLA-RT. Its BenchmarkReport holds two results, which the model report
 keeps under each component:
 
