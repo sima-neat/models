@@ -27,8 +27,6 @@ with `sima-`, because Claude Code lets a personal skill of the same name hide a 
 
 - Repository skills: [`models-add-model`](agents/skills/models-add-model/SKILL.md) for a
   model change through to its pull request,
-  [`models-change-tooling`](agents/skills/models-change-tooling/SKILL.md) for a change to
-  shared tooling, CI, or the model browser,
   [`models-review-pr`](agents/skills/models-review-pr/SKILL.md) for every review, and
   [`models-write-pr-description`](agents/skills/models-write-pr-description/SKILL.md) for a
   pull request description.
@@ -115,9 +113,9 @@ When a lesson cannot be written without one of these, leave it out and tell the 
 
 ## Contributing
 
-Follow [`models-add-model`](agents/skills/models-add-model/SKILL.md) for a model change,
-[`models-change-tooling`](agents/skills/models-change-tooling/SKILL.md) for a shared one, and
-[docs/contributing.md](docs/contributing.md) for what a pull request submits.
+Follow [`models-add-model`](agents/skills/models-add-model/SKILL.md) for a model change and
+[docs/contributing.md](docs/contributing.md) for what a pull request submits. Before you request
+review of any change, run `models-review-pr` on it in a fresh session or subagent.
 
 Before a push, run `ruff check .`, `python -m pytest`, and
 `model-registry validate models/<model_id>`, and report which stages you ran and where. CI

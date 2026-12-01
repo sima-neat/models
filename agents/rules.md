@@ -60,9 +60,13 @@ comment made while working on one model, recompiles or remeasures models the pul
 nothing to do with.
 
 - Before each push, list the changed files and check each against those inputs.
-- When one matches, say so before pushing, in these terms: the file, the stages it reruns, and
-  that it reruns all models or how many, beyond the models the pull request is about. Push
-  after the user approves, or move that file to its own pull request.
+- When one matches, say so before you edit it, in these terms: the file, the stages it reruns,
+  and that it reruns all models or how many, beyond the models the pull request is about.
+  First look for a change that reruns nothing. Edit and push only after the user agrees, or
+  move that file to its own pull request.
+- A code owner in `.github/CODEOWNERS` approves a pull request that reruns models it is not
+  about. Until then, cancel the branch's **Vulcan Model Orchestrator** run after each push with
+  `gh run cancel <run-id>`, and start it with `gh run rerun <run-id>` after the approval.
 - The pull request description states the same under `Reruns`.
 
 ## Rules no check catches
