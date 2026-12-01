@@ -379,6 +379,7 @@ is always benchmarked again.
 | the MoLE revision (`llima.install_target`) or `LLIMA_PERFORMANCE_TOOLING` in `fingerprints.py` | native LLM/VLM performance stages |
 | `tools/model_report/transcription_benchmark.py` (`TRANSCRIPTION_PERFORMANCE_TOOLING`) | the performance stages of speech recognition models such as Whisper |
 | the transcript scorer: `speech.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/` (`SPEECH_ACCURACY_TOOLING` in `fingerprints.py`) | the accuracy stages of models whose accuracy datasets require `wer`, `wer_as_written` or `cer` |
+| `tools/model_report/transcription_accuracy.py` (`TRANSCRIPTION_ACCURACY_TOOLING`) | the accuracy stages of the speech recognition models that score through Neat's GenAI server, such as Whisper |
 | a source, a component's `parameters`, the profile's calibration, or `numerical_fidelity` | that model's affected builds, then their benchmarks |
 | an ONNX compile script or other ONNX compile input | that model's affected builds, then their benchmarks |
 | the Model Compiler pin | every build, then every benchmark |

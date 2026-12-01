@@ -86,6 +86,9 @@ SPEECH_ACCURACY_TOOLING = (
 )
 # The GenAI server benchmark of native speech recognition models, hashed only into their performance fingerprints.
 TRANSCRIPTION_PERFORMANCE_TOOLING = ("tools/model_report/transcription_benchmark.py",)
+# The GenAI server scorer those models report accuracy with, hashed with the transcript scorer into their accuracy
+# fingerprints only: the other speech models score through their own scripts/accuracy.py.
+TRANSCRIPTION_ACCURACY_TOOLING = ("tools/model_report/transcription_accuracy.py",)
 
 
 def _hash_files(digest: Any, root: Path, paths: set[Path] | list[Path]) -> None:
@@ -294,6 +297,8 @@ def benchmark_fingerprint(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):
         required.extend(SPEECH_ACCURACY_TOOLING)
+        if transcription_benchmark(model):
+            required.extend(TRANSCRIPTION_ACCURACY_TOOLING)
     # Hashed only when present, so a model without a shared runtime keeps its fingerprints.
     if (root / model_dir / BENCHMARK_RUNTIME).is_file():
         required.append(f"{model_dir}/{BENCHMARK_RUNTIME}")
