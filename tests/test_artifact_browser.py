@@ -1948,13 +1948,13 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     assert "details.flatMap((detail) => detail.provenance.inputs || [])" in render_detail
     assert "(input) => input.sha256 || input.name" in render_detail
     assert "details.map((detail) => componentRow(detail, singleComponent))" in render_detail
-    # The whole model is measured once, whatever its components; a declared pipeline adds a strip above it.
+    # The whole model is measured once, whatever its components; a declared pipeline adds a closed row after it.
     assert "This model runs as ${details.length} components, measured running together." in render_detail
     assert "section-note" not in script
-    strip, performance = (render_detail.index(marker) for marker in (
-        '${order ? pipelineStrip(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
+    orchestration, performance = (render_detail.index(marker) for marker in (
+        '${order ? orchestrationDetails(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
     ))
-    assert strip < performance
+    assert performance < orchestration
     model_performance = script.split("function modelPerformance(", 1)[1].split("\nfunction ", 1)[0]
     # One layer analysis and one execution graph disclosure, each switching between the components.
     assert (
