@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +31,9 @@ LOG = logging.getLogger("regnet_x_8gf.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "regnet_x_8gf"
 COMPONENT_ID = "model"
+# MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
+INPUT_BYTES = 3 * 224 * 224 * 4
+OUTPUT_BYTES = [CLASSES * 4]
 
 
 def _quantization(precision: str) -> QuantizationParams:
@@ -52,8 +54,8 @@ def _quantization(precision: str) -> QuantizationParams:
     raise ValueError(f"unsupported precision {precision!r}")
 
 
-def audit_mpk(archive: Path, input_name: str, input_shape: tuple[int, ...]) -> None:
-    """Require the whole network on one MLA segment, with no host code, the image input and the float32 logits."""
+def audit_mpk(archive: Path, input_name: str) -> None:
+    """Require the whole network on one MLA segment, with no host code, and the declared interface."""
     names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
@@ -66,10 +68,10 @@ def audit_mpk(archive: Path, input_name: str, input_shape: tuple[int, ...]) -> N
             f"shared_objects={shared_objects}"
         )
     inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
-    if inputs != {input_name: math.prod(input_shape) * 4}:
+    if inputs != {input_name: INPUT_BYTES}:
         raise RuntimeError(f"MPK input interface mismatch: {inputs}")
-    outputs = [node.get("size") for node in plugins[-1].get("output_nodes", [])]
-    if outputs != [CLASSES * 4]:
+    outputs = [node.get("size") for node in (plugins[-1] if plugins else {}).get("output_nodes", [])]
+    if outputs != OUTPUT_BYTES:
         raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 
@@ -107,7 +109,7 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
     archives = sorted(component_dir.glob("*_mpk.tar.gz"))
     if len(archives) != 1:
         raise RuntimeError(f"expected exactly one MPK archive, found {len(archives)} in {component_dir}")
-    audit_mpk(archives[0], input_name, input_shape)
+    audit_mpk(archives[0], input_name)
     LOG.info("Compiled MPK: %s", archives[0])
     return saved
 

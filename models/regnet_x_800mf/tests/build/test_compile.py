@@ -206,10 +206,10 @@ def test_mpk_audit_requires_one_mla_segment_and_the_image_to_logits_interface(
     archive = _write_archive(tmp_path / "model_mpk.tar.gz", {**files, "model_mpk.json": json.dumps(manifest).encode()})
 
     if case == "valid":
-        recipe.audit_mpk(archive, "pixel_values", (1, 3, 224, 224))
+        recipe.audit_mpk(archive, "pixel_values")
     else:
         with pytest.raises(RuntimeError):
-            recipe.audit_mpk(archive, "pixel_values", (1, 3, 224, 224))
+            recipe.audit_mpk(archive, "pixel_values")
 
 
 def test_bf16_builds_quantize_without_calibration_data(
