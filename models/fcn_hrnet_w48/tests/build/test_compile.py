@@ -11,7 +11,10 @@ from types import ModuleType
 
 import numpy as np
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from PIL import Image
+
+OPSET = onnx_opset_version()
 
 
 def _jpeg(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
@@ -255,7 +258,7 @@ def _converted_like(path: Path, last: str = "Resize") -> Path:
         [helper.make_tensor_value_info("logits", onnx.TensorProto.FLOAT, [1, 150, 512, 512])],
         [weight, scales],
     )
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10), path)
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=10), path)
     return path
 
 
