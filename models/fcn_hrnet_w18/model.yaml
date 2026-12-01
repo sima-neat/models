@@ -61,7 +61,7 @@ build_profiles:
     calibration_dataset: ade20k-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
 # Scored against the ONNX source on ADE20K training images, the calibration archive's split.
 numerical_fidelity:

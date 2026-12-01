@@ -106,7 +106,7 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
 
     assert parameters["precision"] == profile_id
     if profile_id == "w8a8":
-        assert (parameters["calibration_bins"], parameters["calibration_samples"]) == (2048, 50)
+        assert (parameters["calibration_bins"], parameters["calibration_samples"]) == (2048, 20)
 
 
 def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
