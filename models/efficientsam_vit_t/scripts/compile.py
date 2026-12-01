@@ -98,6 +98,14 @@ def _component_parameters(metadata: dict[str, Any], profile_id: str) -> dict[str
     return {binding["id"]: binding["parameters"] for binding in profiles[0]["components"]}
 
 
+def _calibration_count(component_parameters: dict[str, dict[str, Any]]) -> int:
+    """Both components calibrate on the same images, so they declare one calibration_samples."""
+    counts = {int(parameters["calibration_samples"]) for parameters in component_parameters.values()}
+    if len(counts) != 1:
+        raise ValueError("both components of a build profile calibrate on the same images")
+    return counts.pop()
+
+
 def _precision_label(component_parameters: dict[str, dict[str, Any]]) -> str:
     precisions = {parameters["precision"].upper() for parameters in component_parameters.values()}
     if len(precisions) != 1:
@@ -771,7 +779,7 @@ def compile_model(
     fidelity_config = metadata["numerical_fidelity"]
     selection = fidelity_config["selection"]
     seed, offset, samples = (int(selection[key]) for key in ("seed", "offset", "samples"))
-    count = int(component_parameters["image_encoder"]["calibration_samples"])
+    count = _calibration_count(component_parameters)
     if offset < count:
         raise ValueError("the fidelity selection must begin after the calibration images")
     calibration = select_samples(calibration_dataset, seed, 0, count)

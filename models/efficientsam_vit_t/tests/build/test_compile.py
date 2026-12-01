@@ -173,11 +173,15 @@ def test_every_build_profile_calibrates_before_the_fidelity_images(load_script: 
         parameters = recipe._component_parameters(metadata, profile["id"])
         assert list(parameters) == list(recipe.COMPONENT_IDS)
         assert recipe._precision_label(parameters) == profile["id"].upper()
-        assert int(parameters["image_encoder"]["calibration_samples"]) <= selection["offset"]
+        assert recipe._calibration_count(parameters) <= selection["offset"]
     with pytest.raises(ValueError, match="no build profile 'w32a32'"):
         recipe._component_parameters(metadata, "w32a32")
     with pytest.raises(ValueError, match="one precision"):
         recipe._precision_label({"image_encoder": {"precision": "w8a8"}, "prompt_decoder": {"precision": "w16a16"}})
+    with pytest.raises(ValueError, match="same images"):
+        recipe._calibration_count(
+            {"image_encoder": {"calibration_samples": 20}, "prompt_decoder": {"calibration_samples": 16}}
+        )
 
 
 def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_inputs(

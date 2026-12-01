@@ -54,7 +54,7 @@ build_profiles:
       image_encoder:
         parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 16}
       prompt_decoder:
-        parameters: {precision: w16a16, calibration_bins: 2048}
+        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 16}
 
   w8a8:
     calibration_dataset: coco-2017-cal
@@ -62,7 +62,7 @@ build_profiles:
       image_encoder:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
       prompt_decoder:
-        parameters: {precision: w8a8, calibration_bins: 2048}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
 # Display only: Neat stretches the frame to the encoder's 1024x1024 input; the CPU turns the prompt into the decoder's
 # inputs, and the best of the decoder's masks into the image's mask.
