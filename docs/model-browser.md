@@ -14,20 +14,33 @@ breadcrumb on a model page returns to the family the reader came from.
 The section navigation matches Software documentation: full-width, left-aligned
 links with a blue active label. The catalog and contributor documentation share
 the portal's theme preference.
+A page that embeds the browser, such as the Palette Code VS Code extension, can
+ask for a theme with `?theme=dark` or `?theme=light`. It wins over the shared
+preference for that page and is never stored, so the theme the reader picked
+stays as it was. Other values are ignored. The theme toggle still stores the
+reader's choice.
 Standalone previews retain local navigation when the shared header is unavailable.
 
-The browser has two views. The customer view shows the Main catalog and hides the
-branch and compiler filters, build history, the Details section and contributor
+The browser has two views. The customer view shows the catalog of a release that main
+published, one per platform and Neat Core version, and shows Main's catalog until main
+publishes one. On staging, a customer view deployed from `develop` shows `develop`'s catalog
+with its platform and Neat Core instead, as customers will see it after `develop` merges into
+`main`. It hides the
+branch filter, build history, the Details section and contributor
 navigation. It also leaves out the board's Linux memory, MLA Utilization, the
-**Raw result** download, and the commit and workflow links of each result. The
+**Raw result** download, and the commit and workflow links of each result. It leaves
+out each dataset's **Evaluation details** with the **Published scores** and
+**FP32 baseline** rows, and the branch in the copied CLI command. The
 developer view keeps all of them. Selecting a branch in the developer view changes
 the catalog, not the view.
 
-The customer view also leaves out a variant whose accuracy falls more than 8% below
-the source model's score. The comparison uses the FP32 baseline when the model has
-one, and otherwise the score its authors published for the same dataset split. A
-variant with neither score stays. A model whose every variant is left out does not
-appear.
+Neither view leaves out a variant because of its accuracy. CI does not build a
+variant more than 8% below its reference score, because its author comments the
+profile out of `model.yaml`
+([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
+Both views keep listing a promoted build of such a variant while its promotion
+stands. To stop offering it, a maintainer withdraws it as
+[withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build) describes.
 
 Cards appear when the catalog loads. In the developer view, compiler versions
 and newly completed builds can appear after the cards. A message that a branch
@@ -93,9 +106,14 @@ Changing the name, description, or hero does not recompile or remeasure any
 build, because none of them is part of a fingerprint.
 
 The search field matches model, build-profile, and component names and the taxonomy
-labels and family descriptions. Task and model family filters sit beside the cards. Developer view also
-shows Branch, Compiler and Build history directly in the filter panel. Customer
-view keeps only Task and Model family. Category filters list the values the
+labels and family descriptions. Task, Model family and Compiler filters sit beside the cards. Compiler
+lists the Model Compiler versions of the shown builds. Developer view also
+shows Branch and Build history directly in the filter panel. Customer
+view keeps Task, Model family and Compiler, and adds Platform and Neat Core. They open on the newest
+platform and its default Core release, and a chosen release stays in the URL as `platform`
+and `core`. In the developer view the two filters show the one platform and Core version
+the selected branch's catalog was built with. Both filters are hidden when the catalog
+records neither. Category filters list the values the
 loaded builds use and are hidden when fewer than two remain. Selecting a task
 narrows Model family to the families with that task, and selecting a family
 narrows Task to that family's tasks; developer controls
@@ -122,6 +140,11 @@ The Task menu leaves out tasks with no comparison yet, such as the audio tasks. 
 
 On a phone, the section navigation shortens **Developer docs** to **Docs**.
 
+On the first visit, a cookie notice asks whether to allow optional Google Analytics
+cookies. The choice is shared with the rest of the Developer Center, so a visitor who
+already chose there is not asked again. The browser works either way, and
+**Cookie preferences** at the bottom of the page changes the choice later.
+
 ## The model page
 
 Selecting an individual model opens its page. The page is built to be read at a glance:
@@ -129,11 +152,14 @@ each section shows its key facts directly, and longer detail sits in a row
 marked with › that opens in place. The header places the model image beside its
 name, tags, and description in both UI modes; narrow screens stack them. The
 variant selector follows, and below it the download action with the validation
-and source-link icons. The tags name what holds for every variant:
+and source-link icons. A model whose `model.yaml` names an `example_app` also
+shows an application icon there, which opens that example on the Apps portal.
+The tags name what holds for every variant:
 tasks, model family, model type and license. The download dialog offers an outlined **Copy CLI command**
 button with a copy icon alongside browser downloads where available. The copied
 command names the selected branch in the developer view. In the customer view it
-names no branch, because `sima-cli` downloads from `main` by default. A package dialog names the model, summarizes the variant
+names no branch, because `sima-cli` downloads from `main` by default. It downloads from Main's
+current catalog, so for a release other than Main's newest it can fetch a different build. A package dialog names the model, summarizes the variant
 and size, and shows a quiet filename block and license line with a **Download**
 action, in both views. Dialogs and action buttons use softly rounded corners.
 The model's License section retains attribution in both views. Dialog actions
@@ -182,7 +208,9 @@ in this order:
    in a separate table. TTFT headings explain time to first token in a tooltip.
    Speculative models compare **Baseline** with **MTP**, **DFlash** or **EAGLE3**
    when the compiled build identifies its method. The baseline is the target
-   model without speculative decoding. Generation speedup excludes prompt
+   model without speculative decoding. A run that measured a subset shows each
+   dataset's prompts as "50 of 1,319".
+   Generation speedup excludes prompt
    processing and the first token; draft contribution is the percentage of
    generated tokens accepted from the draft model. Measurement details show
    each workload's telemetry for both deployments. Each CSV identifies its own
@@ -262,6 +290,9 @@ in this order:
    every metric, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
    so a new metric shows up without a browser change.
+   **DevKit**, last on the right, shows the MLA clock, the CPU clock, and the SoM memory
+   the result was measured with, which the CSV also lists. A result from before results
+   recorded them has no DevKit card.
    Runtime Layer Analysis sits below Performance Details, followed by an **Execution Graph** disclosure that
    draws the steps the component runs, from input to output, each tagged with the
    processor it runs on; the step on the MLA is the **Compiled Model**. Its summary
