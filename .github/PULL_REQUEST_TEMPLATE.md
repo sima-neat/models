@@ -3,11 +3,11 @@
 
 ## Summary
 
-<!-- What changes and why, in one or two sentences. -->
+<!-- Why: the problem and who has it. Then how: the approach and the part that does the work. One or two sentences each. -->
 
 ## What changed
 
-<!-- One line per change, naming the file, command, or workflow it touches. -->
+<!-- One line per change, naming the file, command, or workflow it touches. Files that get the same change share one line. -->
 
 ## Reruns
 

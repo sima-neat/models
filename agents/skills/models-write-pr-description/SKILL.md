@@ -31,7 +31,9 @@ cell, and each stage nobody ran is under `Not verified`.
 
 ````markdown
 ## Summary
-<What changes and why, in one or two sentences.>
+<Why: the problem and who has it, in one or two sentences.>
+
+<How: the approach in one or two sentences, naming the part that does the work.>
 
 ## <model_id>
 - **Source:** [<repository>@<short revision>](<repository>/tree/<revision>)
@@ -135,10 +137,12 @@ A pull request that changes no model folder draws no graph:
 
 ```markdown
 ## Summary
-<What changes, for whom, in one or two lines.>
+<Why: the problem and who has it, in one or two sentences.>
+
+<How: the approach in one or two sentences, naming the part that does the work.>
 
 ## What changed
-- <One line per change, naming the file, command, or workflow it touches.>
+- <One line per change, naming the file, command, or workflow it touches. Files that get the same change share one line.>
 
 ## Reruns
 <Stages and models, or none, with the rerun-table row that says so.>
@@ -146,7 +150,7 @@ A pull request that changes no model folder draws no graph:
 ## Tests
 | Test | Checks |
 |---|---|
-| `<file>` | <the behavior it asserts> |
+| `<file>` | <the behaviors it covers, in one short sentence> |
 
 ## Not verified
 <What did not run, and why.>
@@ -164,7 +168,9 @@ appears, because the model already exists. The numbers are illustrative.
 
 ````markdown
 ## Summary
-Doubles the calibration images of the yolo26n `w8a8` build from 10 to 20, which raises its COCO mAP by 0.002.
+The yolo26n `w8a8` build lost more COCO mAP to quantization than its `w8a16` build.
+
+It now calibrates on 20 images in place of 10, which raises its COCO mAP by 0.002.
 
 ## yolo26n
 - **Quantization:** `w8a8` now calibrates on 20 coco-2017-cal images (was 10). `w8a16` and `w16a16` are unchanged.
@@ -226,7 +232,8 @@ Refs #<issue>
 
 ## Writing
 
-- **Open with the change** in one or two plain sentences, before any block or table.
+- **Open with why and how**, before any block or table. Why names the problem and who has it.
+  How names the approach, so the reviewer knows what to look for in the diff.
 - **Keep only what the reviewer needs to judge the change:** what changed, what it measured,
   what reran, and what can break. For a change to an existing model, a field line that did not
   change is left out. A new model gets every line.
@@ -234,6 +241,11 @@ Refs #<issue>
   investigations of other issues, and anything the diff already shows stay in commit messages
   or issue comments. Commands, file hashes, and tool versions stay out, because the repository
   already pins them.
+- **A Tests row names the behaviors its file covers in one short sentence.** The test names
+  hold the inputs, edge cases, and messages. Give a threshold only when the reviewer must
+  judge it.
+- **`Tested locally` and `Not verified` hold only what supports or limits a claim the
+  description makes.** Each entry names the check and its result, without output.
 - **State each fact once.** A fact in the Summary does not come back in a model block, `Reruns`,
   or `Not verified`.
 - **Use the model README's name for each thing** and keep it the same in every section. Give a
