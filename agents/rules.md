@@ -139,10 +139,13 @@ later or never. Apply them while you write.
 
 ### Benchmark
 
-- **Board-only code stays in `performance.py` or `accuracy.py`.** A helper
-  module under `scripts/` is a compile input. Put maintainer explanations in
-  `model.yaml` comments or in the docstrings of `convert.py`, `performance.py`,
-  and `accuracy.py`.
+- **Board-only code stays in `performance.py`, `accuracy.py`, or
+  `benchmark_runtime.py`.** Code that only one stage runs stays in that stage's
+  script. Code both stages run, such as a speech model's frontend, encoder calls,
+  and decoder, goes in `scripts/benchmark_runtime.py`, which both scripts import
+  and both benchmark fingerprints hash. Any other helper module under `scripts/`
+  is a compile input. Put maintainer explanations in `model.yaml` comments or in
+  the docstrings of `convert.py`, `performance.py`, and `accuracy.py`.
 - **Benchmark scripts need only `tools/model_report` and `tools/model_inputs`.**
   `performance.py` and `accuracy.py` run with `tools/` on `PYTHONPATH` and import only those
   two packages from it, without `model_registry` imports, YAML configuration, registry

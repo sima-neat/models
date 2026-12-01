@@ -309,6 +309,19 @@ changes only `model.yaml`. A test alone does not reach it.
 - Each dataset's report entry holds `metrics`, `split`, `evaluated_samples`,
   `available_samples`, and `details` with `inference_seconds`.
 
+## benchmark_runtime.py
+
+- A model has this file only when `performance.py` and `accuracy.py` run the same code on the
+  DevKit beyond one function, such as a speech model's frontend, encoder calls, and decoder.
+  Code only one stage runs stays in that stage's script.
+- It imports `pyneat`, ONNX Runtime, and every other DevKit package inside the function that
+  uses it, so the model's tests load the module on a host.
+- It reads each size the compile fixed, such as a window length or a tensor shape, from the
+  runtime files the package ships, and restates none of them as a number.
+- It runs each MPK through `pyneat.Model`. A hand-built `Graph` needs a reason in the module
+  docstring that a reader can check, such as state tensors that stay on the device between
+  calls.
+
 ## Tests
 
 - A test imports a model script with the `load_script` fixture
