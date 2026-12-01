@@ -5,35 +5,41 @@ description: Change code that every model shares in sima-neat/models, through to
 
 # Change shared tooling, CI, or the model browser
 
-A shared file serves every model, so one edit can rerun builds this work has nothing to do
-with. Before step 1, read [`rules.md`](../../rules.md), the [`change-map.md`](../../change-map.md)
+A shared file serves every model. An edit to a fingerprint input, even to a comment, recompiles
+or remeasures every model that reads it, so a shared change is the last choice for work on one
+model. Before step 1, read [`rules.md`](../../rules.md), the [`change-map.md`](../../change-map.md)
 rows of every file the change will touch, and the reference that [`AGENTS.md`
 "References"](../../../AGENTS.md#references) names for each.
 
 ## Steps
 
-1. List every caller of what you will change: each `model-registry` command, runner script,
+1. Check each file the change will touch against the fingerprint inputs in [`rules.md` "Before
+   a push"](../../rules.md#before-a-push). When one matches, first look for a way to keep the
+   change in the model's folder or in a file no fingerprint reads. When none exists, stop before
+   you edit: tell the user the file, the stages it reruns, and how many models, and continue
+   only after a code owner in `.github/CODEOWNERS` approves. The step is done when no file
+   matches, or that approval is recorded for the description.
+2. List every caller of what you will change: each `model-registry` command, runner script,
    workflow step, model script, and browser module. The step is done when each caller is named
    with the test that covers it.
-2. When the change fixes a bug, write the test that fails for the reported reason. Run it and
+3. When the change fixes a bug, write the test that fails for the reported reason. Run it and
    confirm it fails before you change the code.
-3. Make the change as [`coding-style.md` "How the code
+4. Make the change as [`coding-style.md` "How the code
    reads"](../../coding-style.md#how-the-code-reads) describes, and complete every change-map
    row it touches in the same commit. The step is done when each new helper, option, guard, and
-   fallback has a caller from step 1 that needs it.
-4. Run `ruff check .` and `python -m pytest`. For a change under `artifact-browser/` or
+   fallback has a caller from step 2 that needs it.
+5. Run `ruff check .` and `python -m pytest`. For a change under `artifact-browser/` or
    `website/`, also run the [checks before a
    push](../../../artifact-browser/README.md#checks-before-a-push). The step is done when each
-   passes, the test from step 2 included.
-5. Check each changed file against the fingerprint inputs, as [`rules.md` "Before a
-   push"](../../rules.md#before-a-push) says. The step is done when you can state which stages
-   rerun for which models, and the user has approved every rerun.
-6. Write each lesson into the file that owns it, as [`rules.md` "Where a lesson
+   passes, the test from step 3 included.
+6. Before the push, repeat step 1 for the files the change did touch. The step is done when
+   the stages and models that rerun are the ones the code owner approved.
+7. Write each lesson into the file that owns it, as [`rules.md` "Where a lesson
    goes"](../../rules.md#where-a-lesson-goes) says. The step is done when each lesson is
    written, or you can state `none` with the reason.
-7. Write the description with
+8. Write the description with
    [`models-write-pr-description`](../models-write-pr-description/SKILL.md), from its "Shared
    tooling or docs" template. The step is done when that skill's completion line holds.
-8. Run [`models-review-pr`](../models-review-pr/SKILL.md) in a fresh session or subagent, and give
+9. Run [`models-review-pr`](../models-review-pr/SKILL.md) in a fresh session or subagent, and give
    it the issue, the target branch, and the description. The step is done when each blocker is
    fixed, and each other finding is fixed or reported to the user.
