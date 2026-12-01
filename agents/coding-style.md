@@ -139,6 +139,14 @@ number or a source, beside the value it explains. Use plain words. One line when
 when the reason needs them. Leave code that reads on its own without one.
 
 - Never restate what the code does or what a name says.
+- A function gets a docstring only when its name and signature leave something unclear. Every
+  script keeps its module docstring, because `argparse` prints it as the help text.
+- Comment a constraint the reader would otherwise break, such as a rewrite that must run
+  before another.
+- A failure the script tolerates by design, such as a sample it skips, carries a one-line
+  comment saying so.
+- A workaround for something the Model Compiler rejects carries a one-line comment that names
+  the limit in the words of the compiler's output.
 - Describe the code as it is. How it got this way, a failed attempt, and a measurement from an
   investigation that chose nothing go in the pull request description or the issue. A comment
   may name the issue instead.

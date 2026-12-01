@@ -45,6 +45,8 @@ finding against the current diff.
 7. Compare the change with [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes).
    Name each lesson the work established that no file holds, and each statement in `agents/`,
    `skills/`, or `docs/` the change proves wrong, with the file and the text to add or correct.
+   A comment that names a Model Compiler limit is such a lesson when
+   `skills/sima-compile-model/references/` does not hold it.
 8. Report the two verdicts, then the findings:
    - **Shape:** whether the change follows `rules.md`, `coding-style.md`, and `change-map.md`.
    - **Rule, skill, and knowledge updates:** the file and the text to add or correct, or
@@ -89,7 +91,8 @@ finding against the current diff.
   `models/<model_id>/scripts/` and shared code under `tools/` ([review and merge
   expectations](../../../docs/contributing.md#review-and-merge-expectations)). Report each
   comment that restates the code, runs past two lines, tells how the code got this way, or names
-  compiler or runtime source that is not public, and each chosen value that lacks its reason
+  compiler or runtime source that is not public, each docstring that repeats its function's
+  name, and each chosen value that lacks its reason
   ([`coding-style.md` "A comment leads with its
   point"](../../coding-style.md#a-comment-leads-with-its-point)).
 - **Shared code.** A change outside `models/` follows its reference, and Python under `tools/`
