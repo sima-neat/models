@@ -368,7 +368,8 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .pipeline-steps { position: relative; display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .pipeline-steps::before { position: absolute; top: 12px; bottom: 12px; left: 17px; width: 2px; background: var(--line-strong); content: ""; }
 .pipeline-steps > li { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: center; column-gap: 14px; }
-.pipeline-steps .component-number, .pipeline-marker, .pipeline-end::before { justify-self: center; }
+/* Positioned, so the markers paint over the line. */
+.pipeline-steps .component-number, .pipeline-marker, .pipeline-end::before { position: relative; justify-self: center; }
 .pipeline-end { min-height: 24px; color: var(--ink-soft); font-size: 14px; }
 .pipeline-end::before { width: 10px; height: 10px; border-radius: 50%; background: var(--line-strong); content: ""; }
 .pipeline-marker { width: 12px; height: 12px; border: 2px solid var(--line-strong); border-radius: 50%; background: var(--canvas); }
