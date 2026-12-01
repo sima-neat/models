@@ -179,9 +179,12 @@ class Transcriber:
             raw = audio[start:end]
             # The last window of a recording may hold too few samples to normalize.
             raw = np.pad(raw, (0, max(0, 2 * config["hop_length"] - len(raw))))
-            encoded = self.encode(encoder_inputs(config, log_mel(raw, self.frontend)))
+            features = log_mel(raw, self.frontend)
+            encoded = self.encode(encoder_inputs(config, features))
             first = (target - start) // samples_per_row
-            rows = min(chunk_samples // samples_per_row, math.ceil((len(audio) - target) / samples_per_row))
+            # The rows past the window's last feature frame are padding, which the encoder leaves undefined.
+            valid_rows = math.ceil(features.shape[1] / config["subsampling_factor"])
+            rows = min(chunk_samples // samples_per_row, valid_rows - first)
             decoder.step(encoded[:, first : first + rows])
             yield self.tokenizer.decode(decoder.tokens, skip_special_tokens=True)
 

@@ -145,7 +145,18 @@ def test_windows_cover_a_recording_in_chunks_with_history_and_lookahead(load_scr
     assert bounds == [(0, 0, 64000), (0, 32000, 96000), (32000, 192000, 256000), (288000, 448000, 480000)]
 
 
-def test_transcribe_decodes_only_the_rows_of_each_new_chunk(load_script, monkeypatch):
+@pytest.mark.parametrize(
+    ("samples", "windows_seen", "decoded_rows"),
+    [
+        # 5 s: two whole chunks and a last one of 1 s.
+        (80000, [64000, 80000, 80000], [(0, 25), (25, 25), (50, 13)]),
+        # One sample past a row boundary: the 208 feature frames fill 26 rows, so row 26 is padding.
+        (33281, [33281, 33281], [(0, 25), (25, 1)]),
+    ],
+)
+def test_transcribe_decodes_only_the_valid_rows_of_each_new_chunk(
+    load_script, monkeypatch, samples, windows_seen, decoded_rows
+):
     runtime = load_script("benchmark_runtime")
     config = runtime_config(load_script)
     windows, decoded = [], []
@@ -166,15 +177,13 @@ def test_transcribe_decodes_only_the_rows_of_each_new_chunk(load_script, monkeyp
     transcriber.predictor = transcriber.joiner = None
     transcriber.tokenizer = SimpleNamespace(decode=lambda *_, **__: "Hello")
     transcriber.encode = encode
-    # 5 s: two whole chunks and a last one of 1 s.
-    audio = np.zeros(80000, np.float32)
 
-    texts = list(transcriber.transcribe(audio))
+    texts = list(transcriber.transcribe(np.zeros(samples, np.float32)))
 
-    assert texts == ["Hello"] * 3
-    assert windows == [64000, 80000, 80000]
+    assert texts == ["Hello"] * len(windows_seen)
+    assert windows == windows_seen
     # Each row covers 1,280 samples: a chunk is 25 rows, and it starts after the history the window holds.
-    assert [(rows[0], len(rows)) for rows in decoded] == [(0, 25), (25, 25), (50, 13)]
+    assert [(rows[0], len(rows)) for rows in decoded] == decoded_rows
 
 
 def test_log_mel_matches_a_direct_transform_of_one_tone(load_script):
