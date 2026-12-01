@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 from pathlib import Path
@@ -27,6 +26,7 @@ from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from calibration import calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
+from model_registry.compile_script import component_parameters, parse_arguments
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
 
@@ -34,14 +34,6 @@ LOG = logging.getLogger("regnet_x_8gf.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "regnet_x_8gf"
 COMPONENT_ID = "model"
-
-
-def _parameters(profile_id: str) -> dict[str, Any]:
-    model = load_metadata(MODEL_DIR)
-    profiles = [item for item in model["build_profiles"] if item["id"] == profile_id]
-    if len(profiles) != 1:
-        raise ValueError(f"expected exactly one build profile named {profile_id!r}")
-    return next(item["parameters"] for item in profiles[0]["components"] if item["id"] == COMPONENT_ID)
 
 
 def _quantization(precision: str) -> QuantizationParams:
@@ -63,7 +55,7 @@ def _quantization(precision: str) -> QuantizationParams:
 
 
 def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: Path | None) -> AfeModel:
-    parameters = _parameters(profile_id)
+    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     precision = str(parameters.get("precision"))
     # Fails on an unsupported precision before anything is written.
     quantization = _quantization(precision)
@@ -104,7 +96,7 @@ def measure_fidelity(
     source: Path, candidate: AfeModel, dataset: Path, config: dict[str, Any], profile_id: str
 ) -> dict[str, Any]:
     """Compare the quantized graph's logits with the ONNX source on the declared calibration images."""
-    input_name = str(_parameters(profile_id)["input_name"])
+    input_name = str(component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)["input_name"])
     selection = config["selection"]
     names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
     images = read_images(dataset, names)
@@ -151,33 +143,19 @@ def measure_fidelity(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--dataset", type=Path, help="dataset-registry calibration archive")
-    parser.add_argument("--fidelity-dataset", type=Path, help="dataset-registry fidelity archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
     # The compiler's imports already give the root logger a handler, which a plain basicConfig would keep.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
 
-    source = args.model.expanduser().resolve()
-    if not source.is_file():
-        parser.error(f"model does not exist: {source}")
     fidelity = load_metadata(MODEL_DIR).get("numerical_fidelity")
-    if fidelity is not None and args.fidelity_dataset is None:
-        parser.error("model.yaml declares numerical_fidelity; pass --fidelity-dataset")
-    output_dir = args.output_dir.expanduser().resolve()
+    output_dir = arguments.output_dir
     component_dir = output_dir / COMPONENT_ID
-    dataset = args.dataset.expanduser().resolve() if args.dataset else None
-    candidate = compile_model(source, component_dir, args.build_profile, dataset)
+    candidate = compile_model(arguments.model, component_dir, arguments.build_profile, arguments.dataset)
     if fidelity is not None:
         LOG.info("Measuring numerical fidelity on %d images", fidelity["selection"]["samples"])
-        fidelity_dataset = args.fidelity_dataset.expanduser().resolve()
-        report = measure_fidelity(source, candidate, fidelity_dataset, fidelity, args.build_profile)
+        report = measure_fidelity(
+            arguments.model, candidate, arguments.fidelity_dataset, fidelity, arguments.build_profile
+        )
         (output_dir / "fidelity.json").write_text(
             json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
