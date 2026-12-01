@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import random
-import tarfile
-from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 import numpy as np
+from model_inputs.images import image_names, read_images
 
 # MiDaS's transform for midas_v21_small_256 at the square input of the authors' fixed-size exports (ONNX, OpenVINO):
 # scale RGB to [0, 1], resize to 256x256 bicubically without keeping the aspect ratio, and normalize with the
@@ -18,6 +17,7 @@ STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 # nyu-depth-v2 cal holds cal/rgb_NNNNN.jpg.
 CALIBRATION_SPLIT = "cal"
 CALIBRATION_SEED = 42
+IMAGE_SUFFIXES = (".jpg",)
 IMAGE_PREFIX = "rgb_"
 
 
@@ -32,40 +32,16 @@ def preprocess_image(content: bytes) -> np.ndarray:
     return (cv2.resize(rgb, (WIDTH, HEIGHT), interpolation=cv2.INTER_CUBIC) - MEAN) / STD
 
 
-def _image_names(dataset: Path) -> list[str]:
-    """Image paths relative to the dataset root, from an archive or an extracted directory."""
-    if dataset.is_dir():
-        names = [path.relative_to(dataset).as_posix() for path in dataset.rglob(f"{IMAGE_PREFIX}*.jpg")]
-    else:
-        with tarfile.open(dataset, "r:gz") as archive:
-            names = [member.name for member in archive.getmembers() if member.isfile()]
-    return sorted(name for name in names if PurePosixPath(name).name.startswith(IMAGE_PREFIX) and name.endswith(".jpg"))
-
-
 def split_names(dataset: Path, split: str) -> list[str]:
     """The split's images; an archive holds them under its top-level directory."""
-    names = [name for name in _image_names(dataset) if PurePosixPath(name).parent.name == split]
+    names = [
+        name
+        for name in image_names(dataset, IMAGE_SUFFIXES)
+        if PurePosixPath(name).parent.name == split and PurePosixPath(name).name.startswith(IMAGE_PREFIX)
+    ]
     if not names:
         raise ValueError(f"{dataset} has no images under {split}/")
     return names
-
-
-def read_images(dataset: Path, names: Iterable[str]) -> dict[str, bytes]:
-    """Read the requested images; an archive is scanned once rather than seeked per image."""
-    wanted = set(names)
-    if dataset.is_dir():
-        return {name: (dataset / name).read_bytes() for name in wanted}
-    found: dict[str, bytes] = {}
-    with tarfile.open(dataset, "r|gz") as archive:
-        for member in archive:
-            if member.name in wanted and member.isfile():
-                stream = archive.extractfile(member)
-                if stream is not None:
-                    found[member.name] = stream.read()
-    missing = wanted - set(found)
-    if missing:
-        raise ValueError(f"{dataset} is missing {len(missing)} requested images, such as {sorted(missing)[0]}")
-    return found
 
 
 def calibration_samples(dataset: Path, count: int) -> np.ndarray:

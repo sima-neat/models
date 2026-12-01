@@ -30,7 +30,8 @@ from afe.apis.model import Model as AfeModel
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
-from calibration import HEIGHT, WIDTH, calibration_samples, fidelity_names, preprocess_image, read_images
+from calibration import HEIGHT, WIDTH, calibration_samples, fidelity_names, preprocess_image
+from model_inputs.images import read_images
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
 from surgery import prepare_model

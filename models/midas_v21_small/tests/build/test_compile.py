@@ -101,17 +101,6 @@ def test_calibration_takes_a_seeded_sample_of_the_cal_images(
         calibration.calibration_samples(archive, 3)
 
 
-def test_read_images_reports_a_missing_image(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-    archive = _write_archive(tmp_path / "cal.tgz", {"nyu_depth_v2/cal/rgb_00001.jpg": b"a"})
-
-    assert calibration.read_images(archive, ["nyu_depth_v2/cal/rgb_00001.jpg"]) == {
-        "nyu_depth_v2/cal/rgb_00001.jpg": b"a"
-    }
-    with pytest.raises(ValueError, match="missing 1 requested images"):
-        calibration.read_images(archive, ["nyu_depth_v2/cal/rgb_00001.jpg", "nyu_depth_v2/cal/rgb_00002.jpg"])
-
-
 def test_fidelity_selection_is_the_declared_seeded_sample(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
