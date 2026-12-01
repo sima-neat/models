@@ -49,3 +49,38 @@ fan-out or layout-sensitive operation interrupts the region.
 Validate the isolated rewrite with impulse inputs that expose phase and tap
 ordering, compare full-model outputs after the crop, and inspect the AFE graph to
 confirm the transpose pair was absorbed.
+
+## One-group normalization as global average pools
+
+PyTorch exports `GroupNorm` with one group as `Reshape [N,1,C*H*W] ->
+InstanceNormalization -> Reshape [N,C,H,W]`, followed by the per-channel scale and
+shift. The 3D InstanceNormalization fails its database constraint (4D and 5D
+only), and AFE lowers it to a layer norm over all `C*H*W` values. On a
+`[1,64,128,128]` map, about a million values, AFE reports `Cannot assign node
+layer_norm_<n> ... Channel size is too big for certain operators`, the node falls
+off the MLA, and the compile fails.
+
+Rewrite the three nodes when the InstanceNormalization's scale is all ones and its
+bias all zeros (the exporter applies the group norm's affine after the second
+Reshape) and the first Reshape takes a 4D NCHW tensor. Every channel has the same
+`H*W` values, so the mean of the per-channel means is the mean over the whole map,
+and the same holds for the variance:
+
+```text
+x [N,C,H,W]
+mean     = ReduceMean(GlobalAveragePool(x), axes=[1], keepdims=1)
+centred  = x - mean
+variance = ReduceMean(GlobalAveragePool(centred * centred), axes=[1], keepdims=1)
+y        = centred / Sqrt(variance + epsilon)
+```
+
+`y` replaces the second Reshape's output, so the scale and shift that follow stay
+as they are. Do not apply it to more than one group, to an InstanceNormalization
+whose scale or bias is not ones and zeros, or to a Reshape whose input is not the
+NCHW map.
+
+Validate the full graph against the original with ONNX Runtime and compare the
+difference relative to the output's range: the pools sum in a different order, so
+the outputs agree to float32 rounding, not bit for bit. On the `[1,64,128,128]`
+map above, the rewritten graph compiled to one MLA segment at w16a16 and w8a8, and
+its outputs differed from the original by at most 1.5e-5 of their range.
