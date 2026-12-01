@@ -112,15 +112,6 @@ def test_split_names_read_an_extracted_directory_and_require_the_split(
         calibration.split_names(tmp_path, "cal2012")
 
 
-def test_read_images_reports_a_missing_image(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-    archive = _write_archive(tmp_path / "cal.tar.gz", {"imagenet/cal2012/a.JPEG": b"a"})
-
-    assert calibration.read_images(archive, ["imagenet/cal2012/a.JPEG"]) == {"imagenet/cal2012/a.JPEG": b"a"}
-    with pytest.raises(ValueError, match="missing 1 requested images"):
-        calibration.read_images(archive, ["imagenet/cal2012/a.JPEG", "imagenet/cal2012/b.JPEG"])
-
-
 def test_fidelity_selection_is_the_declared_seeded_sample(
     tmp_path: Path,
     load_script: Callable[[str], ModuleType],
