@@ -100,8 +100,8 @@ function pipelineOrder(variant) {
 function pipelineDiagram(pipeline) {
   let component = 0;
   const steps = pipeline.map((stage) => ("component" in stage
-    ? `<li class="pipeline-component"><span class="component-number">${++component}</span><span class="pipeline-row"><span class="pipeline-processor">MLA</span>${escapeHtml(humanize(stage.component))}</span></li>`
-    : `<li class="pipeline-cpu"><span class="pipeline-marker"></span><span class="pipeline-row"><span class="pipeline-processor">CPU</span>${escapeHtml(stage.cpu)}</span></li>`));
+    ? `<li class="pipeline-component"><span class="component-number">${++component}</span><span class="pipeline-row"><span class="pipeline-processor">(MLA)</span>${escapeHtml(humanize(stage.component))}</span></li>`
+    : `<li class="pipeline-cpu"><span class="pipeline-marker"></span><span class="pipeline-row"><span class="pipeline-processor">(CPU)</span>${escapeHtml(stage.cpu)}</span></li>`));
   return `<ol class="pipeline-steps" aria-label="Order the model runs in"><li class="pipeline-end">Input</li>${steps.join("")}<li class="pipeline-end">Output</li></ol>`;
 }
 

@@ -15,8 +15,8 @@ test('every step is one row between Input and Output, labelled with the processo
   const rows = [...html.matchAll(/<li class="([^"]+)">/g)].map((match) => match[1]);
   assert.deepEqual(rows, ['pipeline-end', 'pipeline-cpu', 'pipeline-component', 'pipeline-cpu', 'pipeline-component',
     'pipeline-end']);
-  assert.match(html, /<span class="component-number">1<\/span><span class="pipeline-row"><span class="pipeline-processor">MLA<\/span>image encoder</);
-  assert.match(html, /<span class="component-number">2<\/span><span class="pipeline-row"><span class="pipeline-processor">MLA<\/span>decoder</);
-  assert.match(html, /<span class="pipeline-processor">CPU<\/span>Resize the frame</);
-  assert.match(html, /<span class="pipeline-processor">CPU<\/span>Top 300 proposals</);
+  assert.match(html, /<span class="component-number">1<\/span><span class="pipeline-row"><span class="pipeline-processor">\(MLA\)<\/span>image encoder</);
+  assert.match(html, /<span class="component-number">2<\/span><span class="pipeline-row"><span class="pipeline-processor">\(MLA\)<\/span>decoder</);
+  assert.match(html, /<span class="pipeline-processor">\(CPU\)<\/span>Resize the frame</);
+  assert.match(html, /<span class="pipeline-processor">\(CPU\)<\/span>Top 300 proposals</);
 });

@@ -310,8 +310,8 @@ in this order:
    a closed **Orchestration Details** row after **Execution Graph**.
    Opened, it draws every step from input
    to output as one row on a vertical line, labelled with the processor it
-   runs on: each numbered component **MLA**, and each step your application
-   runs **CPU**, such as RF-DETR's **Top 300 proposals**.
+   runs on: each numbered component **(MLA)**, and each step your application
+   runs **(CPU)**, such as RF-DETR's **Top 300 proposals**.
    An info mark beside the Performance title says the result was measured on the
    DevKit, running the compiled model with the Neat Model API, or with LLiMa for an
    LLM or VLM.
