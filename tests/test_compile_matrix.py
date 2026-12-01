@@ -925,37 +925,29 @@ def test_new_runner_classes_do_not_change_compile_fingerprint(model_repository, 
     assert _fingerprint(model_repository, "alpha", COMPILER_VERSION) == before
 
 
-@pytest.mark.parametrize("model_id", ["nemotron_3_5_asr_streaming_0_6b", "parakeet_tdt_0_6b_v3"])
-def test_asr_decoder_change_invalidates_both_benchmarks_but_not_compilation(
-    model_repository: Path, model_id: str
-) -> None:
-    target = model_repository / "models" / model_id
-    shutil.copytree(ROOT / "models" / model_id, target)
-    for relative in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *SPEECH_ACCURACY_TOOLING}:
-        path = model_repository / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / relative, path)
-    model = load_and_validate_model(target)
-    conversions = {model_id: {
-        "conversion_fingerprint": conversion_fingerprint(model_repository, model), "sha256": "a" * 64,
-    }}
-    builds = {"model": {"run_id": "compiled", "artifact_sha256": "a" * 64}}
+def test_benchmark_runtime_reruns_both_benchmarks_and_neither_conversion_nor_compile(tmp_path: Path) -> None:
+    """performance.py and accuracy.py share scripts/benchmark_runtime.py, which runs only on a DevKit."""
+    model_dir = _copy_repository(tmp_path, "rf_detr_small")
+    model = load_and_validate_model(model_dir)
 
-    def fingerprints():
-        return (
-            compile_fingerprint(model_repository, model_id, "w8a16", "w8a16", "test", conversion_sources=conversions),
-            benchmark_fingerprint(model_repository, model, "w8a16", builds, "performance"),
-            benchmark_fingerprint(model_repository, model, "w8a16", builds, "accuracy"),
-        )
+    def fingerprints() -> dict[str, str]:
+        converted = conversion_fingerprint(tmp_path, model)
+        return {
+            "conversion": converted,
+            "compile": compile_fingerprint(
+                tmp_path, "rf_detr_small", "w8a8_mixed_w16a16", "w8a8_mixed_w16a16", COMPILER_VERSION,
+                conversion_sources={"rf_detr_small": {"sha256": "a" * 64, "conversion_fingerprint": converted}},
+            ),
+            **{stage: benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage)
+               for stage in ("performance", "accuracy")},
+        }
 
-    before_compile, before_performance, before_accuracy = fingerprints()
-    # performance.py and accuracy.py share the decoder through benchmark_runtime.py.
-    script = target / "scripts/benchmark_runtime.py"
-    original = script.read_text()
-    changed = original.replace("token = int(values[0].argmax())", "token = int(values[0].argmin())", 1)
-    assert changed != original  # Change the real decoder implementation, not just a benchmark wrapper.
-    script.write_text(changed)
-    after_compile, after_performance, after_accuracy = fingerprints()
-    assert after_compile == before_compile
-    assert after_performance != before_performance
-    assert after_accuracy != before_accuracy
+    without = fingerprints()
+    runtime = model_dir / "scripts" / "benchmark_runtime.py"
+    for content in ("STEP = 1\n", "STEP = 2\n"):
+        before = fingerprints()
+        runtime.write_text(content, encoding="utf-8")
+        after = fingerprints()
+        assert [name for name in before if before[name] != after[name]] == ["performance", "accuracy"]
+    runtime.unlink()
+    assert fingerprints() == without
