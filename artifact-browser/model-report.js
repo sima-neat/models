@@ -180,6 +180,8 @@ export function readPerformance(benchmarkRun, order = []) {
       generation: report.generation || null,
       workloads: generationWorkloads(report.generation),
       timestamp: run?.finished_at || run?.created_at || null,
+      // The MLA clock, CPU clock, and SoM memory the result ran at. A result from before results recorded them has none.
+      devkit: report.devkit || null,
       modelId: run?.metadata?.model_id,
       buildProfileId: run?.metadata?.build_profile_id,
       components: inRunOrder(Object.entries(report.components || {}), order).map(([id, component]) => ({
