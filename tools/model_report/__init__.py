@@ -1,7 +1,8 @@
 """Write a model's report from what Neat Core returned.
 
-A model's scripts hand Core's results to from_performance() or from_accuracy(). Independent component
-benchmarks combine their single-component reports with from_component_performance().
+A model's scripts hand Core's results to from_performance() or from_accuracy(). A multi-component model's
+whole-model report also carries each component measured alone, given to from_performance() as components.
+Independent component benchmarks combine their single-component reports with from_component_performance().
 Report.save() writes model-report.json, which the registry
 publishes unchanged and the model browser reads. metrics.json names every metric a report may hold, with
 its unit, direction, and the Vulcan measurement name (registry_name) it is published under.
@@ -95,6 +96,7 @@ def from_performance(
     telemetry: Any | None = None,
     mla_layer_stats: dict[str, dict[str, Any]] | None = None,
     mla_stage_stats: dict[str, dict[str, Any]] | None = None,
+    components: dict[str, Report] | None = None,
 ) -> Report:
     """A performance report from a Core ``BenchmarkReport`` of the whole model.
 
@@ -104,6 +106,11 @@ def from_performance(
     ``mla_layer_stats`` and ``mla_stage_stats``, in the shape Core saves them; otherwise all three come from
     ``benchmark``. Core reports 0 for a value it did not measure, and a metric it did not measure is absent
     from the report.
+
+    A multi-component model also measures each component alone after the whole model, and passes those
+    single-component reports, built with ``from_performance(component_benchmark, {component: model},
+    workload=...)``, as ``components``. Each keeps its own metrics, workload and telemetry beside the
+    whole-model ones, which they never change, and gives the component's MLA stats.
     """
     if not models:
         raise ValueError("models must name at least one component")
@@ -111,6 +118,17 @@ def from_performance(
         core_report = _saved(benchmark, Path(scratch) / CORE_REPORT_FILE)
         measured_telemetry = (
             core_report["telemetry"] if telemetry is None else _saved(telemetry, Path(scratch) / "telemetry.json")
+        )
+    alone, evidence = {}, {CORE_REPORT_FILE: core_report}
+    if components is not None:
+        if mla_layer_stats is not None or mla_stage_stats is not None:
+            raise ValueError("components give each component's MLA stats; do not also pass mla_layer_stats")
+        alone = _alone(components, models)
+        mla_layer_stats = {name: entry.pop("mla_layer_stats") for name, entry in alone.items()}
+        mla_stage_stats = {name: entry.pop("mla_stage_stats") for name, entry in alone.items()}
+        evidence.update(
+            {f"{name}-{filename}": value for name, report in components.items()
+             for filename, value in report.evidence.items()}
         )
     layer_stats = _component_stats("mla_layer_stats", mla_layer_stats, core_report, models)
     stage_stats = _component_stats("mla_stage_stats", mla_stage_stats, core_report, models)
@@ -125,11 +143,12 @@ def from_performance(
                     "execution_plan": json.loads(model.execution_plan().to_json()),
                     "mla_layer_stats": layer_stats[component],
                     "mla_stage_stats": stage_stats[component],
+                    **alone.get(component, {}),
                 }
                 for component, model in models.items()
             },
         },
-        {CORE_REPORT_FILE: core_report},
+        evidence,
     )
 
 
@@ -141,19 +160,11 @@ def from_component_performance(reports: dict[str, Report]) -> Report:
     """
     if not reports:
         raise ValueError("reports must name at least one component")
-    components, evidence = {}, {}
     header = _header("performance")
-    for name, report in reports.items():
-        document = report.document
-        if document.get("stage") != "performance" or set(document.get("components", {})) != {name}:
-            raise ValueError(f"{name}: expected a performance report of exactly that component")
-        if document["runtime"] != header["runtime"]:
-            raise ValueError(f"{name}: component benchmarks must use the same runtime")
-        components[name] = {
-            **document["components"][name],
-            **{key: document[key] for key in ("metrics", "workload", "telemetry")},
-        }
-        evidence.update({f"{name}-{filename}": value for filename, value in report.evidence.items()})
+    components = {name: _single_component(name, report, header["runtime"]) for name, report in reports.items()}
+    evidence = {
+        f"{name}-{filename}": value for name, report in reports.items() for filename, value in report.evidence.items()
+    }
     return Report({**header, "scope": "components", "components": components}, evidence)
 
 
@@ -171,6 +182,35 @@ def from_accuracy(datasets: dict[str, dict[str, Any]]) -> Report:
             "datasets": {name: _dataset_result(name, result) for name, result in datasets.items()},
         }
     )
+
+
+def _single_component(name: str, report: Report, runtime: dict[str, Any]) -> dict[str, Any]:
+    """A one-component performance report's entry for ``name``, with its metrics, workload and telemetry."""
+    document = report.document
+    if document.get("stage") != "performance" or set(document.get("components", {})) != {name}:
+        raise ValueError(f"{name}: expected a performance report of exactly that component")
+    if document["runtime"] != runtime:
+        raise ValueError(f"{name}: component benchmarks must use the same runtime")
+    return {
+        **document["components"][name],
+        **{key: document[key] for key in ("metrics", "workload", "telemetry")},
+    }
+
+
+def _alone(components: dict[str, Report], models: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Each component measured alone, for a whole-model report of ``models``; its execution plan is the
+    whole model's, so only its metrics, workload, telemetry and MLA stats are kept."""
+    if len(models) < 2:
+        raise ValueError("components are measured alone only for a model of several components")
+    if list(components) != list(models):
+        raise ValueError("components must name exactly the components in models, in the same order")
+    runtime = _header("performance")["runtime"]
+    alone = {}
+    for name, report in components.items():
+        entry = _single_component(name, report, runtime)
+        del entry["execution_plan"]
+        alone[name] = entry
+    return alone
 
 
 def _component_stats(
