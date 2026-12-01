@@ -155,7 +155,8 @@ waits, cancels, or runs beside another. This section owns what that does to the 
 
 ## What the model browser shows
 
-The customer browser reads the published Main snapshot once. The developer
+The customer browser reads one branch's published snapshot once: Main's in production, or the
+deployed branch's in a staging preview. The developer
 browser renders the selected branch's snapshot while the branch's compile and
 package lists load. Each browser saves the definitions and taxonomy locally for
 repeat visits.

@@ -73,8 +73,31 @@ const DETAIL_CARDS = [
   ]],
 ];
 
-// Performance, heat, and CPU fill the left column; power, memory, and any other measurements the right.
-const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other"]);
+// The DevKit readings of a performance result: label, key, how many of the key's unit make one shown unit, the
+// shown unit, and the (i) text.
+const DEVKIT_READINGS = [
+  ["MLA clock", "mla_frequency_hz", 1e9, "GHz", "MLA clock during the measurement."],
+  ["CPU clock", "cpu_frequency_khz", 1e6, "GHz", "Clock of every CPU core during the measurement."],
+  ["SoM memory", "som_memory_gb", 1, "GB", "Memory of the SoM the model ran on."],
+];
+
+// One [label, text, unit, info] row per DevKit reading the result has.
+function devkitRows(devkit) {
+  return DEVKIT_READINGS.filter(([, key]) => Number.isFinite(devkit?.[key]))
+    .map(([label, key, perUnit, unit, info]) => [label, String(Number((devkit[key] / perUnit).toFixed(2))), unit, info]);
+}
+
+function devkitCard(rows) {
+  const markup = rows.map(([label, text, unit, info]) => `<tr><th scope="row">${readingLabel(label)}${infoMark(info)}</th>${readingCell({ text, unit })}</tr>`);
+  return {
+    id: "devkit",
+    title: "DevKit",
+    markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons.architecture}</i>DevKit</h4><table><tbody>${markup.join("")}</tbody></table></div>`,
+  };
+}
+
+// Performance, heat, and CPU fill the left column; power, memory, any other measurements, and the DevKit the right.
+const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);
 
 // The tiles and cards place these metrics; any other measured metric is listed under Other measurements.
 const PLACED_METRICS = new Set([
@@ -197,6 +220,13 @@ function telemetryText(telemetry) {
   return `Sentinel ${telemetry.sentinelVersion} · ${telemetry.samples} samples${interval}`;
 }
 
+// Readings the closed Performance Details row shows, so a reader sees there is data inside. None of them
+// is a headline tile.
+const SUMMARY_METRICS = [
+  ["p99", "latency_p99_ms"], ["SoC peak", "peak_die_temperature_c"], ["CPU", "avg_cpu_usage_pct"],
+  ["MLA memory", "mla_memory_peak_mib"],
+];
+
 function performanceDetails(performance, run) {
   const { measurements } = performance;
   const additions = {
@@ -209,6 +239,8 @@ function performanceDetails(performance, run) {
   if (otherRows.length) {
     cards.push({ id: "other", title: "Other", markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons.performance}</i>Other measurements</h4><dl>${otherRows.join("")}</dl></div>` });
   }
+  const devkit = devkitRows(performance.devkit);
+  if (devkit.length) cards.push(devkitCard(devkit));
   const column = (right) => `<div class="detail-column">${cards
     .filter((card) => RIGHT_COLUMN_CARDS.has(card.id) === right)
     .map((card) => card.markup).join("")}</div>`;
@@ -221,8 +253,11 @@ function performanceDetails(performance, run) {
     ? `<button class="performance-action" type="button" data-download="model-report" data-run-id="${escapeHtml(run.id)}">${icons.download}Raw result</button>`
     : "";
   const csv = `<a class="performance-action" href="${escapeHtml(csvDataUrl(performanceCsv(performance)))}" download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV</a>`;
+  const readings = SUMMARY_METRICS.map(([name, key]) => [name, measuredValue(key, measurements[key])])
+    .filter(([, shown]) => shown).map(([name, { text, unit }]) => `${name} ${text} ${unit}`);
   return {
-    titles: cards.map((card) => card.title),
+    // The closed row names its cards when the report holds none of the summary readings.
+    summary: (readings.length ? readings : cards.map((card) => card.title)).join(" · "),
     markup: `<div class="detail-cards">${column(false)}${column(true)}</div>
     <footer class="performance-footer"><dl class="performance-provenance">${provenance}</dl><div class="performance-actions">${raw}${csv}</div></footer>`,
   };
@@ -243,6 +278,7 @@ function performanceCsv(performance) {
     ["CPU cores", performance.cpuCores.length], ["Measured", performance.timestamp], ["Board telemetry", telemetry?.status],
     ["Sentinel", telemetry?.sentinelVersion], ["Telemetry samples", telemetry?.samples],
     ["Telemetry interval", seconds(telemetry?.intervalMs), "s"], ["Runtime", performance.tool],
+    ...devkitRows(performance.devkit).map(([label, text, unit]) => [label, text, unit]),
   ].filter(([, value]) => value || value === 0).forEach(([name, value, unit]) => add("Context", name, value, unit));
   const metric = (section, key) => {
     const shown = measuredValue(key, performance.measurements[key]);
@@ -294,7 +330,7 @@ export function performanceSummary(performance, run, modelId, componentId = "") 
   const details = performanceDetails(performance, run);
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}
     <p class="performance-context">${escapeHtml(performanceContext(performance))}${measurementSource(run, modelId)}</p>
-    ${disclosure(`performance:${run.id}${componentId ? `:${componentId}` : ""}`, "Performance Details", details.markup, details.titles.join(" · "))}`;
+    ${disclosure(`performance:${run.id}${componentId ? `:${componentId}` : ""}`, "Performance Details", details.markup, details.summary)}`;
 }
 
 export function generativeBenchmark(performance, run, method) {
@@ -316,11 +352,16 @@ export function generativeBenchmark(performance, run, method) {
         <th scope="col">${ttftHeading}</th><th scope="col">Generation (tokens/s)</th>
       </tr></thead><tbody><tr>${cells(workload, ["ttft_ms", "decode_tps"])}</tr></tbody></table></div>
     </div>`).join("");
+  const datasets = benchmark.workloads.filter(workload => workload.dataset);
+  const measured = workload => workload.metrics.decode_tps.sample_count;
+  const subset = datasets.some(workload => measured(workload) < workload.dataset.available_samples);
+  const requests = workload => subset
+    ? `${measured(workload).toLocaleString()} of ${workload.dataset.available_samples.toLocaleString()}` : measured(workload);
   const datasetTable = (kind, title) => {
     const workloads = benchmark.workloads.filter(workload => workload.kind === kind);
     if (!workloads.length) return "";
     const rows = workloads.map(workload => `<tr><th scope="row">${escapeHtml(label(workload))}</th>
-      <td>${escapeHtml(workload.metrics.decode_tps.sample_count)}</td>${cells(workload.baseline, ["ttft_ms"])}
+      <td>${escapeHtml(requests(workload))}</td>${cells(workload.baseline, ["ttft_ms"])}
       ${cells(workload, ["ttft_ms"])}${cells(workload.baseline, ["decode_tps"])}${cells(workload, ["decode_tps", "draft_contribution_pct", "decode_speedup"])}</tr>`).join("");
     return `<div class="benchmark-measurements"><h4>${title}</h4><div class="benchmark-measurements-wrap">
       <table aria-label="${title}"><thead><tr><th scope="col">Dataset</th><th scope="col">Requests</th>
@@ -349,7 +390,7 @@ export function generativeBenchmark(performance, run, method) {
     </tr></thead><tbody>${rows}</tbody></table></div></div>` : ""}${images}
     ${speculative ? `<p>Baseline: ${escapeHtml(benchmark.baseline?.display_name || benchmark.baseline?.model_id)}, without speculative decoding. Both use identical prompts and output budgets.</p>` : ""}
     ${datasetTable("text_dataset", "Text datasets")}${datasetTable("image_dataset", "Image + text datasets")}
-    <p class="benchmark-context">${speculative ? "Full datasets · one measurement per prompt · one excluded warmup per dataset and deployment"
+    <p class="benchmark-context">${speculative ? `${subset ? "Seeded random subset of each dataset" : "Full datasets"} · one measurement per prompt · one excluded warmup per dataset and deployment`
       : `1 warmup · ${escapeHtml(benchmark.settings?.repetitions)} measured runs`} · empty cache · up to 256 output tokens${speculative ? "" : " (text buckets: first token plus 256 decode steps)"}</p>
     ${disclosure("genai-method", "Measurement details", details, "Heat · CPU · Power · Memory")}</div>`;
 }

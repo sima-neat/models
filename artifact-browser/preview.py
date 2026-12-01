@@ -872,6 +872,11 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         elif rest == ["test-results"]:
             read = _performance_report if stage == "performance" else _accuracy_report
             report = read(model, benchmark["profile"])
+            if stage == "performance":
+                # publish_report adds the DevKit a performance result ran on to its summary.
+                report = {**report, "devkit": {
+                    "mla_frequency_hz": 1000000000, "cpu_frequency_khz": 1400000, "som_memory_gb": 16,
+                }}
             # The model browser reads the whole report from the stage's model test result.
             self._json({"run_id": run_id, "test_results": [
                 {"suite": stage, "name": "model", "status": "passed", "version": "1", "summary": report},

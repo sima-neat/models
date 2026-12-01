@@ -104,6 +104,11 @@ def validate_benchmark_declarations(model: dict[str, Any], directory: Path) -> N
         if unknown_profiles:
             names = ", ".join(sorted(unknown_profiles))
             raise ValidationError(f"{directory}: {stage} names unknown build profiles: {names}")
+    # The DevKit reads performance.samples only from the benchmark-baseline.json a baseline profile stages.
+    if model.get("performance", {}).get("samples") and not any(
+        profile.get("benchmark_baseline") for profile in model["build_profiles"]
+    ):
+        raise ValidationError(f"{directory}: performance.samples needs a build profile with a benchmark_baseline")
     datasets = {dataset["id"] for dataset in model.get("accuracy", {}).get("datasets", {}).values()}
     _validate_reference_metrics(model.get("reference_metrics", []), datasets, directory)
 

@@ -311,8 +311,11 @@ def test_preview_resolves_each_benchmark_fingerprint_to_a_model_report(preview: 
         assert set(measured["parameters"]) == {stage, "builds", "runtime"}
         [test] = measured["tests"]
         assert (test["suite"], test["name"], test["status"]) == (stage, "model", "passed")
-        validator.validate(test["summary"])
-        assert test["summary"]["stage"] == stage
+        # A performance summary is the model report with the DevKit the result ran on.
+        report = dict(test["summary"])
+        assert (report.pop("devkit", None) is not None) == (stage == "performance")
+        validator.validate(report)
+        assert report["stage"] == stage
     metrics = accuracy["tests"][0]["summary"]["datasets"]["imagenet-2012-val"]["metrics"]
     assert set(metrics) == {"top1_accuracy", "top5_accuracy"}
     assert accuracy["parameters"]["accuracy"]["datasets"]["imagenet-2012-val"]["id"] == "imagenet-2012"
@@ -454,6 +457,29 @@ def test_portal_config_assets_preserve_audience_and_backend_on_rollback(tmp_path
     retained = dict(deployments)
     for name, content in deployments:
         assert retained[name] == content
+
+
+def test_customer_view_reads_the_deployed_branch_on_staging_and_main_in_production() -> None:
+    script = f"""
+import {{portalConfig}} from {json.dumps((PORTAL_ASSEMBLER.with_name("portal-config.mjs")).as_uri())};
+import {{branchPolicy}} from {json.dumps((BROWSER / "environment.js").as_uri())};
+const config = (env) => portalConfig({{MODEL_BROWSER_UI_MODE: "customer", ...env}});
+const failure = (env) => {{ try {{ config(env); return null; }} catch (error) {{ return error.message; }} }};
+console.log(JSON.stringify({{
+  staging: branchPolicy(config({{MODEL_BROWSER_CATALOG_BRANCH: "develop"}})),
+  unset: branchPolicy(config({{}})),
+  production: failure({{MODEL_BROWSER_ENVIRONMENT: "production", MODEL_BROWSER_CATALOG_BRANCH: "develop"}}),
+  invalid: failure({{MODEL_BROWSER_CATALOG_BRANCH: "-x"}}),
+  developer: branchPolicy(portalConfig({{MODEL_BROWSER_CATALOG_BRANCH: "release-1"}}), "?branches=0"),
+}}));
+"""
+    result = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    policies = json.loads(result.stdout)
+    assert policies["staging"] == {"enabled": False, "defaultBranch": "develop"}
+    assert policies["unset"] == {"enabled": False, "defaultBranch": "main"}
+    assert policies["production"] == "The production customer view reads only the main catalog."
+    assert policies["invalid"] == "Unsupported catalog branch: -x"
+    assert policies["developer"] == {"enabled": False, "defaultBranch": "main"}
 
 
 def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> None:
@@ -651,6 +677,18 @@ def test_every_expandable_area_is_the_shared_disclosure_row() -> None:
     assert '<details class="disclosure" data-disclosure=' in browser
     assert "<details" not in html
     assert ".disclosure[open] > summary > .chevron { transform: rotate(90deg); }" in styles
+    # A closed row reads as something to open: the chevron leads, the label says so, and the card's
+    # outline turns blue under the pointer.
+    assert '<summary>${icons.chevron}<span class="disclosure-label">' in browser
+    assert '<span class="disclosure-show">Show details</span>' in browser
+    assert '<span class="disclosure-hide">Hide details</span>' in browser
+    assert ".disclosure:has(> summary:hover) { border-color: var(--blue); }" in styles
+    assert ".disclosure[open] > summary .disclosure-show, .disclosure:not([open]) > summary .disclosure-hide" in styles
+    # The closed Performance Details row shows readings from inside it, and each component's totals
+    # stand in the closed rows of a pipeline.
+    assert '["p99", "latency_p99_ms"]' in browser
+    assert "`${source.label} ${layerTime(source.analysis.totalUs)} µs`" in browser
+    assert "`${label} ${graph.steps.length} steps`" in browser
     # Re-rendering keeps the rows the reader opened, keyed by the row rather than by its section.
     assert "state.openDisclosures.has(key)" in browser
     assert "if (event.target.open) state.openDisclosures.add(key);" in browser
@@ -1041,6 +1079,22 @@ def test_browser_has_persistent_dual_theme_and_accessibility_controls() -> None:
     assert "prefers-reduced-motion: reduce" in styles
 
 
+def test_browser_never_stores_a_theme_from_the_url() -> None:
+    # sima-neat/models#1246: ?theme=dark|light (tests/browser/theme.test.mjs covers index.html)
+    # is shown without being stored; the toggle and a stored header theme still store it.
+    script = _browser_source("app.js", "download-dialog.js")
+    initialize = script.split("async function initialize()", 1)[1].split("const link", 1)[0]
+
+    assert "function setTheme(theme, { persist = true } = {})" in script
+    set_theme = script.split("function setTheme(", 1)[1].split("\n}\n", 1)[0]
+    assert set_theme.index("if (persist) {") < set_theme.index('localStorage.setItem("theme", theme)')
+    assert set_theme.index("if (persist) {") < set_theme.index("document.cookie = `sima-neat-theme=")
+    assert "delete document.documentElement.dataset.themeSource;" in set_theme
+    assert 'persist: document.documentElement.dataset.themeSource !== "url"' in initialize
+    assert "setTheme(theme, { persist: event.detail.persist !== false })" in script
+    assert 'setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"))' in script
+
+
 def test_browser_uses_refined_search_first_layout() -> None:
     html = (BROWSER / "index.html").read_text(encoding="utf-8")
     styles = (BROWSER / "styles.css").read_text(encoding="utf-8")
@@ -1070,7 +1124,7 @@ def test_developer_filters_are_directly_visible_and_status_is_not_presented() ->
     assert "moreFiltersActive" not in script
     assert html.index('id="task-filter"') < html.index('id="architecture-filter"') < html.index('id="branch-filter"')
     assert '<label class="developer-only branch-filter"><span>Branch</span>' in html
-    assert '<label class="developer-only"><span>Compiler</span>' in html
+    assert '<label><span>Compiler</span><select id="compiler-filter">' in html
     assert 'id="filter-count"' in html
     assert "--filter-surface: color-mix(in srgb, var(--surface) 88%, var(--blue-soft))" in styles
     assert "background: var(--filter-surface)" in styles
@@ -1113,7 +1167,8 @@ def test_browser_loads_taxonomy_from_the_current_catalog_and_exposes_category_fa
     for removed in ("model-type-filter", "paradigm-filter", "input-modality-filter"):
         assert f'id="{removed}"' not in html
         assert removed not in script
-    assert "/catalogs/current?git_ref=" in script
+    assert "/catalogs/current?${query}" in script
+    assert "{ git_ref: `refs/heads/${branch}` }" in script
     assert "applyTaxonomy(document?.taxonomy || null, snapshotBranch)" in script
     assert '"task-filter": "task"' in script
     assert '"architecture-filter": "architecture_id"' in script
@@ -1372,7 +1427,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     for card in ['["performance", "Performance"', '["heat", "Heat"', '["cpu", "CPU"', '["power", "Power"',
                  '["memory", "Memory"']:
         assert card in script
-    assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other"]);' in script
+    assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);' in script
     assert '["Throughput", ["throughput_fps"]' in script
     assert "sync_throughput_fps" not in browser
     assert "batchSize" not in browser
@@ -1893,13 +1948,13 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     assert "details.flatMap((detail) => detail.provenance.inputs || [])" in render_detail
     assert "(input) => input.sha256 || input.name" in render_detail
     assert "details.map((detail) => componentRow(detail, singleComponent))" in render_detail
-    # The whole model is measured once, whatever its components; a declared pipeline adds a strip above it.
+    # The whole model is measured once, whatever its components; a declared pipeline adds a closed row after it.
     assert "This model runs as ${details.length} components, measured running together." in render_detail
     assert "section-note" not in script
-    strip, performance = (render_detail.index(marker) for marker in (
-        '${order ? pipelineStrip(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
+    orchestration, performance = (render_detail.index(marker) for marker in (
+        '${order ? orchestrationDetails(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
     ))
-    assert strip < performance
+    assert performance < orchestration
     model_performance = script.split("function modelPerformance(", 1)[1].split("\nfunction ", 1)[0]
     # One layer analysis and one execution graph disclosure, each switching between the components.
     assert (

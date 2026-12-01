@@ -1155,7 +1155,21 @@ def test_merge_check_blocks_a_result_main_would_lose(merge_repository, missing, 
     assert _merge_check(repository, head, registry) == {"blockers": [blocker], "warnings": []}
 
 
-def test_merge_check_ignores_an_on_demand_build_main_does_not_promote(merge_repository) -> None:
+def test_merge_check_passes_a_develop_promotion_main_does_not_show_yet_when_it_has_results(
+    merge_repository,
+) -> None:
+    repository, head, _ = merge_repository
+    main = _merge_catalog(head)
+    main["models"][1]["approved_deployments"] = {}
+    registry = FakeRegistry({"develop": _merge_catalog(head), "main": main}, MERGE_RUNS)
+
+    assert _merge_check(repository, head, registry) == {"blockers": [], "warnings": []}
+    assert _merge_check(repository, head, FakeRegistry({"develop": _merge_catalog(head)}, MERGE_RUNS)) == {
+        "blockers": [], "warnings": [],
+    }
+
+
+def test_merge_check_blocks_a_develop_promotion_without_results(merge_repository) -> None:
     repository, head, _ = merge_repository
     main = _merge_catalog(head)
     main["models"][1]["approved_deployments"] = {}
@@ -1163,10 +1177,10 @@ def test_merge_check_ignores_an_on_demand_build_main_does_not_promote(merge_repo
         ("model_performance", "3" * 64),
     })
 
-    assert _merge_check(repository, head, registry) == {"blockers": [], "warnings": []}
-    assert _merge_check(repository, head, FakeRegistry({"develop": _merge_catalog(head)}, MERGE_RUNS)) == {
-        "blockers": [], "warnings": [],
-    }
+    assert _merge_check(repository, head, registry) == {"blockers": [
+        "on_demand/w8a8 is promoted on develop without a performance result: measure it or withdraw the "
+        "promotion on develop",
+    ], "warnings": []}
 
 
 def test_merge_check_warns_about_a_build_promoted_differently_on_develop(merge_repository) -> None:
@@ -1177,7 +1191,10 @@ def test_merge_check_warns_about_a_build_promoted_differently_on_develop(merge_r
         ("model_performance", "3" * 64),
     })
 
-    assert _merge_check(repository, head, registry) == {"blockers": [], "warnings": [
+    assert _merge_check(repository, head, registry) == {"blockers": [
+        "on_demand/w8a8 is promoted on develop without a performance result: measure it or withdraw the "
+        "promotion on develop",
+    ], "warnings": [
         "on_demand/w8a8 is promoted to another build on develop: promote it on main after the merge, "
         "until then it has no results there",
     ]}

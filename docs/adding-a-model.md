@@ -287,7 +287,7 @@ model's `resources` declaration instead.
 Every build profile publishes one package, `default`, holding all its
 components; there is nothing to declare. For a multi-component product, add
 `pipeline` so the model browser shows the order the components run in and the
-CPU steps between them; see [Packages and
+steps the application runs on the CPU; see [Packages and
 pipeline](metadata-schema.md#packages-and-pipeline).
 
 ## 8. Declare quality and performance

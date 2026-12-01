@@ -12,7 +12,7 @@ on:
         default: staging
         required: true
       audience:
-        description: Developer exposes branch selection; customer shows Main only
+        description: Developer exposes branch selection; customer shows this branch on staging and Main in production
         type: choice
         options: [developer, customer]
         default: developer

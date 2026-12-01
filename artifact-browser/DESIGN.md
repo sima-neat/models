@@ -24,16 +24,17 @@ with bold links and a blue active label.
 Standalone previews keep a local header when the shared shell is unavailable.
 
 The build selects the audience. Every push builds the developer view, with
-branch/compiler filters, build history and contributor navigation; a manual
-deployment chooses the customer view of the Main catalog. Both default to the staging registry
+the branch filter, build history and contributor navigation; a manual
+deployment chooses the customer view of the dispatched branch's catalog on staging, and of Main's in
+production. Both default to the staging registry
 and publish to the same staging site; `?env=prod` explicitly previews production
 data with the same staged UI and a Production registry label. Selecting a catalog branch changes data,
 never the audience of the built site. `?branches=0` hides only the branch selector
 and keeps the selected catalog on Main without changing the audience.
 
 Refined minimalism with generous space and progressive disclosure. Light and
-dark themes remain supported. Search is the dominant action; Task and Model family
-are the catalog filters. Developer view also exposes Branch, Compiler and Build history.
+dark themes remain supported. Search is the dominant action; Task, Model family and Compiler
+are the catalog filters. Developer view also exposes Branch and Build history.
 Avoid crowded toolbars, repeated status
 indicators, and decorative effects that compete with model information.
 
@@ -85,9 +86,10 @@ same by default; independent components have a selector with separate readings.
 Validation and source-link icons sit beside Download; CLI commands live inside
 the download dialog.
 Each section shows its key facts directly; longer detail sits behind one kind of control: a
-full-width row between thin rules, the label on the left, an optional short
-summary, and a › on the right that turns down when the row opens, like a
-settings list. No other expand control exists, so anything that opens looks
+full-width card with a › on the left that turns down when the card opens, the
+label, a short summary of values from inside, and a blue **Show details** label
+on the right. The card's outline turns blue under the pointer, so it reads as
+something to open. No other expand control exists, so anything that opens looks
 and behaves the same. The one exception is the execution graph: a Details
 button beside the diagram opens the tensor table under the graph, so
 the details stay attached to the graph they describe.
