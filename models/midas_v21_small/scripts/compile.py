@@ -27,7 +27,7 @@ from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from calibration import HEIGHT, WIDTH, calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
-from model_registry.compile_script import component_parameters, parse_arguments
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments
 from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
@@ -84,10 +84,10 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
         prepared = prepare_model(source, Path(temporary) / "model.onnx")
         importer = onnx_source(str(prepared), {input_name: input_shape}, {input_name: ScalarType.float32})
         loaded = load_model(importer, target=gen2_target)
-        quantized = loaded.quantize(data, quantization, model_name=model_name)
+        quantized = loaded.quantize(data, quantization, model_name=model_name, log_level=compiler_log_level())
     quantized.save(model_name=model_name, output_directory=str(component_dir))
     saved = AfeModel.load(model_name=f"{model_name}.sima", network_directory=str(component_dir))
-    saved.compile(output_path=str(component_dir))
+    saved.compile(output_path=str(component_dir), log_level=compiler_log_level())
 
     archives = sorted(component_dir.glob("*_mpk.tar.gz"))
     if len(archives) != 1:
