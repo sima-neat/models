@@ -94,7 +94,7 @@ line.
 | Accuracy | the published value of the first metric `datasets/<id>.yaml` requires for the model's task, on its first accuracy dataset, with the digits `tools/model_report/metrics.json` gives |
 | Benchmark time | the durations of the `Measure performance on DevKit` and `Measure accuracy on DevKit` steps of the build's `Benchmark on DevKit` job, as `<performance> + <accuracy>`. No registry run records them. The job's own duration adds the DevKit setup: tooling, the build's download from the registry, the dataset unpacked for the job, Core, and MoLE for a model it measures ([benchmark workflow](../../references/ci-flow.md#benchmark-workflow)). |
 | Reruns | [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), per model and build profile, with the input that causes each. When a shared file reruns models the pull request is not about, the line opens with that: the file, the stages, and all models or how many ([`rules.md` "Before a push"](../../rules.md#before-a-push)) |
-| Tested locally | the stages run before the push and the result of each: compile, `verify-artifact`, the compile tests, performance, and accuracy |
+| Tested locally | the stages run before the push and the result of each: compile, `verify-artifact`, the compile tests, performance, and accuracy. For a shared change, `ruff check .`, `python -m pytest`, and the browser checks |
 | Links | the pull request that published the conversion when that was a separate one, and the Dataset Registry change when the change adds data |
 
 [CI flow](../../references/ci-flow.md) and [publication](../../references/publication.md) say
@@ -150,6 +150,8 @@ A pull request that changes no model folder draws no graph:
 
 ## Not verified
 <What did not run, and why.>
+
+Tested locally: <the checks that passed, and any that failed or did not run>
 
 Rule, skill, and knowledge updates: <file and lesson, or none with the reason>
 Refs #<issue>

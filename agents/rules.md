@@ -1,7 +1,7 @@
 # Repository rules
 
 These rules hold for every change in this repository. [coding-style.md](coding-style.md)
-owns how model scripts and model tests read, and [change-map.md](change-map.md) lists the
+owns how model scripts, model tests, and shared Python read, and [change-map.md](change-map.md) lists the
 files that change together.
 
 ## Stages and fingerprints
@@ -156,6 +156,13 @@ later or never. Apply them while you write.
   vision model. Shared benchmark code that must tell them apart calls `benchmark_runner`
   in `benchmark_declarations.py`, which returns `mole` only for a deployment that
   generates text.
+- **Benchmark code that chooses nothing about the measurement is written once, in a new module
+  under `tools/model_inputs`.** List the module in its stage's tooling list in
+  `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
+  are inputs of every model. Preprocessing, the sample selection, the decode, and the scorer
+  stay in the model's script, because they show how the number was measured. Move a copy that
+  models already hold only in a change that remeasures every model, because an edit to
+  `accuracy.py` or `performance.py` reruns that model's stage.
 
 ### Tests
 
@@ -179,6 +186,10 @@ later or never. Apply them while you write.
   its report. `check-main-merge` (`find_main_merge_blockers` in `stage_plan.py`) checks
   that each profile has a completed result, not its test outcome, so it lets the merge carry
   the profile to customers.
+- **A test helper that two models need goes in `conftest.py`.** No fingerprint reads `tests/`
+  or `conftest.py`, so the move reruns no stage. The helper imports a package the DevKit lacks
+  inside its body, as "DevKit tests import lazily" says. A fixture that states one model's interface
+  stays in that model's tests.
 
 ### Publication and approval
 
@@ -243,7 +254,7 @@ Every pull request feeds what its work taught back into the file that owns the t
   |---|---|
   | A graph surgery pattern, an operator fact, or a quantization or compile option | `skills/sima-compile-model/references/` |
   | A way to measure performance or accuracy | `skills/sima-benchmark-model/` |
-  | How model scripts or model tests are written | [coding-style.md](coding-style.md) |
+  | How model scripts, model tests, or shared Python are written | [coding-style.md](coding-style.md) |
   | A step an agent's workflow in this repository lacked or got wrong | the skill under `agents/skills/` that runs it |
   | A rule every change in this repository follows | this file |
   | A change that is incomplete without another file | [change-map.md](change-map.md) |

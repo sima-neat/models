@@ -9,6 +9,9 @@ it in one pass. Two model folders are the reference:
 - [`models/rf_detr_nano`](../models/rf_detr_nano) for several components with host work
   between them: the backbone, the top 300 proposals on the CPU, then the decoder.
 
+Keep the code simple and keep the structure of the two references. Add a helper, option, guard,
+or fallback only when you can name the build, stage, or reader that breaks without it.
+
 Read both before writing or reviewing a model script. Where a reference script or another
 model's script differs from a rule on this page, the rule wins, because some older recipes
 predate the rules: a `compile.py` without a temporary directory or an `audit_mpk`, or an
@@ -22,6 +25,9 @@ may import, how scripts read conversion output names, and how DevKit tests impor
 below assume those.
 
 ## How the code reads
+
+This section also holds for shared Python under `tools/`. The sections after it cover model
+scripts.
 
 A violation is code a reader misreads or cannot follow. A name that only differs from the one
 you would pick is not one. Each pair below shows one piece of code twice, and code that matches
@@ -161,7 +167,8 @@ LOGIT_FLOOR = -7.0  # sigmoid(-7) is about 0.0009.
 
 ### Every branch, option, and constant is reached
 
-Each one runs from this model's entry point. Remove a branch for a precision no profile in
+Each one runs from this model's entry point, or for shared code from a `model-registry` command,
+a runner script, or a workflow. Remove a branch for a precision no profile in
 `model.yaml` names, declared or commented out, and a helper a copy from another model left
 unused. A commented-out profile keeps its branch and its `tests.yaml` entries, so restoring it
 changes only `model.yaml`. A test alone does not reach it.

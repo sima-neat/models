@@ -121,14 +121,21 @@ authors do not invoke those publication steps themselves.
 
 ## Pull request description
 
-Give reviewers enough evidence to reproduce and assess the contribution:
+The pull request template holds the sections of a change to shared files. A model change
+replaces `What changed` and `Tests` with one block per model. Fill each section so a reviewer
+can judge the change without running it:
 
-- model purpose, upstream project, immutable revision, and conversion history;
-- license and redistribution assessment;
-- components, build profiles, packages, and any model-specific surgery or compiler workarounds;
-- which stages you ran locally for each build and whether each passed:
-  compilation, MPK verification, fidelity report, performance, and accuracy;
-- known limitations, unsupported combinations, and follow-up work.
+- **Summary:** what changes and why, in one or two sentences.
+- **One block per changed model:** the upstream source and revision, the license and its
+  redistribution terms, each graph rewrite with its purpose, the quantization of each build
+  profile, and the table of stage results.
+- **Reruns:** which stages the change reruns for which models, following [what a change
+  reruns](adding-a-model.md#9-know-what-a-change-reruns).
+- **Not verified:** each stage or check that did not run, and why.
+- **Tested locally:** which stages you ran for each build and whether each passed:
+  compilation, MPK verification, the compile tests, performance, and accuracy.
+- **Rule, skill, and knowledge updates:** each guide or skill the change corrects or extends,
+  or `none` with the reason.
 
 Link the model's tracking issue, upstream model card or conversion pull
 request, and Dataset Registry change when new data was introduced. `model.yaml`
