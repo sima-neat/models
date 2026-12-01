@@ -62,6 +62,7 @@ export const ACCURACY_METRIC_LABELS = {
   delta1: "δ1",
   miou: "mIoU",
   wer: "WER",
+  wer_as_written: "WER as written",
   cer: "CER",
 };
 
@@ -71,6 +72,7 @@ export const ACCURACY_METRIC_SCALES = {
   d1_all: { unit: "%", direction: "lower" },
   abs_rel: { unit: "ratio", direction: "lower", display: {unit: "", scale: 1} },
   wer: { unit: "ratio", direction: "lower" },
+  wer_as_written: { unit: "ratio", direction: "lower" },
   cer: { unit: "ratio", direction: "lower" },
 };
 
@@ -133,7 +135,13 @@ export function referenceNotes(name, scoresByOrigin) {
   });
 }
 
-// A Dataset Registry archive as readers know it: its ID and variant, such as "coco-2017 val".
+// A dataset as readers know it: the name datasets/<id>.yaml gives it, such as "COCO 2017". A dataset without
+// one goes by its Dataset Registry archive, such as "coco-2017 val".
 export function datasetName(dataset) {
+  return dataset.name || registryArchive(dataset);
+}
+
+// A Dataset Registry archive: its ID and variant, such as "coco-2017 val".
+export function registryArchive(dataset) {
   return [dataset.id, dataset.variant].filter(Boolean).join(" ");
 }

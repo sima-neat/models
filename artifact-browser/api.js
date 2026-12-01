@@ -1,6 +1,6 @@
 import { heroImageSources } from "./hero-images.js";
 // Registry API requests, local caches, and catalog build selection.
-import { deploymentCatalog, runProfile, variantBuildKey, variantBuildRuns, withoutProfiles } from "./branch-builds.js";
+import { deploymentCatalog, runProfile, variantBuildKey, variantBuildRuns } from "./branch-builds.js";
 import { BENCHMARK_RUN_TYPES, customerPerformanceReport } from "./model-report.js";
 import { config, shows, DEFAULT_BRANCH, branchSelectionEnabled, state, elements, categoryFilters } from "./state.js";
 
@@ -26,12 +26,35 @@ export async function api(path) {
   return payload;
 }
 
-// Each benchmark stage of a build profile is its own registry run, found by the benchmark fingerprint the
-// catalog records for that profile. No run means the stage has not benchmarked this build.
-async function loadBenchmarkRun(stage, benchmarkFingerprint) {
-  if (!benchmarkFingerprint) return null;
+// A selection pins its catalog and the benchmark run of each fingerprint. Without one, the catalog is the
+// branch's and the registry resolves each fingerprint to its newest run.
+export function selectionQuery() {
+  const selection = state.selection;
+  return selection ? { platform_version: selection.platform_version, neat_core_revision: selection.neat_core_revision } : {};
+}
+
+// Keep resolved reports by selection, stage, and fingerprint so Table, Compare, and model pages share their requests.
+const benchmarkRuns = new Map();
+
+function loadBenchmarkRun(stage, fingerprint) {
+  if (!fingerprint) return null;
+  const key = `${state.selection?.selection_id ?? "branch"}:${stage}:${fingerprint}`;
+  if (!benchmarkRuns.has(key)) {
+    const pending = fetchBenchmarkRun(stage, fingerprint).then((result) => {
+      if (!result) benchmarkRuns.delete(key);
+      return result;
+    }, (error) => {
+      benchmarkRuns.delete(key);
+      throw error;
+    });
+    benchmarkRuns.set(key, pending);
+  }
+  return benchmarkRuns.get(key);
+}
+
+async function fetchBenchmarkRun(stage, benchmarkFingerprint) {
   const repo = state.repository;
-  const query = new URLSearchParams({ run_type: BENCHMARK_RUN_TYPES[stage], fingerprint: benchmarkFingerprint });
+  const query = new URLSearchParams({ run_type: BENCHMARK_RUN_TYPES[stage], fingerprint: benchmarkFingerprint, ...selectionQuery() });
   let resolved;
   try {
     ({ run: resolved } = await api(`/v1/repositories/${encodeURIComponent(repo.organization)}/${encodeURIComponent(repo.name)}/resolve?${query}`));
@@ -91,13 +114,14 @@ export function documentationHeroFallbackUrl(documentation) {
 function catalogCacheKey() {
   const repo = state.repository;
   const history = elements["history-filter"].checked ? "history" : "latest";
-  const branch = (state.preferredBranch ?? elements["branch-filter"].value) || "all";
+  const selection = state.selection && `selection:${state.selection.platform_version}:${state.selection.neat_core_revision}`;
+  const branch = selection || (state.preferredBranch ?? elements["branch-filter"].value) || "all";
   // Search, categories, and compiler filter a branch snapshot locally.
   const branchSnapshot = history === "latest" && branch !== "all";
   const categories = branchSnapshot ? [] : Object.entries(categoryFilters()).filter(([, value]) => value).sort();
   const search = branchSnapshot ? "" : elements.search.value.trim();
   const compiler = branchSnapshot ? "any" : elements["compiler-filter"].value || "any";
-  return `sima-neat-model-catalog:v5:${state.apiBase}:${repo.organization}/${repo.name}:${history}:${branch}:${compiler}:${search}:${JSON.stringify(categories)}`;
+  return `sima-neat-model-catalog:v6:${state.apiBase}:${repo.organization}/${repo.name}:${history}:${branch}:${compiler}:${search}:${JSON.stringify(categories)}`;
 }
 
 function branchCatalogCacheKey() {
@@ -159,16 +183,13 @@ export function readCachedCatalog() {
 
 export function writeCachedCatalog() {
   try {
+    const payload = state.catalogMode === "models"
+      ? { catalogDefinitions: state.catalogDefinitions }
+      : { runs: state.runs, cursor: state.cursor, hasMore: state.hasMore };
     localStorage.setItem(catalogCacheKey(), JSON.stringify({
-      savedAt: new Date().toISOString(),
       mode: state.catalogMode,
-      runs: state.runs,
-      compileRuns: state.compileRuns,
-      packageRuns: state.packageRuns,
-      catalogDefinitions: state.catalogDefinitions,
-      cursor: state.cursor,
-      hasMore: state.hasMore,
       taxonomy: state.taxonomy,
+      ...payload,
     }));
   } catch {
     // Storage may be disabled; the live registry remains fully functional.
@@ -193,11 +214,26 @@ function catalogCategories(model) {
     architecture_id: modelCategory(model, "architecture_id", architecture.id),
     architecture_paradigm: modelCategory(model, "architecture_paradigm", architecture.paradigm),
     tasks: modelCategory(model, "tasks", categories.tasks) || [],
-    input_modalities: modelCategory(model, "input_modalities", categories.input_modalities) || [],
-    output_modalities: modelCategory(model, "output_modalities", categories.output_modalities) || [],
+    input_modalities: modelCategory(model, "input_modalities", categories.modalities?.inputs ?? categories.input_modalities) || [],
+    output_modalities: modelCategory(model, "output_modalities", categories.modalities?.outputs ?? categories.output_modalities) || [],
     model_tags: modelCategory(model, "model_tags", categories.tags) || [],
     model_categories: categories,
   };
+}
+
+// The snapshot holds pending builds at the document level and categories under each model.
+export function snapshotModels(document) {
+  const pendingByModel = new Map();
+  for (const build of document.pending_builds || []) {
+    if (!pendingByModel.has(build.model_id)) pendingByModel.set(build.model_id, []);
+    pendingByModel.get(build.model_id).push(build);
+  }
+  return document.models.map((model) => ({
+    ...model,
+    ...catalogCategories(model),
+    model_id: model.id,
+    pending_builds: pendingByModel.get(model.id) || [],
+  }));
 }
 
 // branchModels gives every shown build the compile run that produced it.
@@ -284,16 +320,24 @@ function loadReferenceMetrics(modelId) {
   return referenceMetrics.then((reference) => reference[modelId] || []);
 }
 
-// The catalog an audience sees. The customer view leaves out the build profiles whose accuracy falls too far
-// below the source model's reference score, listed from model.yaml and tests.yaml when the portal is built.
-// Without the list every profile shows, so a failed fetch is not an error.
-let lowAccuracyVariants = null;
-export async function audienceCatalog(catalogModels) {
-  if (shows.lowAccuracyVariants) return catalogModels;
-  lowAccuracyVariants ||= fetch(new URL("./low-accuracy-variants.json", import.meta.url))
+// The name of each dataset by its Dataset Registry ID, from datasets/<id>.yaml when the portal is built.
+// Without the list the page names a dataset by its ID, so a failed fetch is not an error.
+let datasetNames = null;
+function loadDatasetNames() {
+  datasetNames ||= fetch(new URL("./dataset-names.json", import.meta.url))
     .then((response) => (response.ok ? response.json() : {}))
     .catch(() => ({}));
-  return withoutProfiles(catalogModels, await lowAccuracyVariants);
+  return datasetNames;
+}
+
+// The Apps portal page of an example application that runs each model, from `example_app` in model.yaml when
+// the portal is built. Without it the model page shows no application link, so a failed fetch is not an error.
+let exampleApps = null;
+function loadExampleApp(modelId) {
+  exampleApps ||= fetch(new URL("./example-apps.json", import.meta.url))
+    .then((response) => (response.ok ? response.json() : {}))
+    .catch(() => ({}));
+  return exampleApps.then((apps) => apps[modelId] || null);
 }
 
 // The licenses a model may declare, from licenses.json beside this module. Without the list the page
@@ -327,27 +371,37 @@ export async function loadBenchmarkResults(model, profile) {
   return { performance, accuracy, reference };
 }
 
+// One build shows different benchmark results under different selections, so the cache keeps them apart.
+export function variantCacheKey(anchor) {
+  return `${state.selection?.selection_id ?? "branch"}:${variantBuildKey(anchor)}`;
+}
+
 export async function loadVariant(anchor) {
-  const key = variantBuildKey(anchor);
+  const key = variantCacheKey(anchor);
   if (state.variantCache.has(key)) return state.variantCache.get(key);
   const componentRuns = await variantRuns(anchor);
   const details = await mapWithConcurrency(componentRuns, 6, (run) => loadRunDetail(run.id));
   const runs = details.map((detail) => detail.summary.run);
   const packageRun = variantPackage(componentRuns);
   const fingerprints = await benchmarkFingerprints(runs, runProfile(anchor));
-  const [performance, accuracy, [packageSummary, packageTests], pipeline, reference, licenses] = await Promise.all([
+  const [performance, accuracy, [packageSummary, packageTests], pipeline, reference, licenses, names, exampleApp] = await Promise.all([
     loadBenchmarkRun("performance", fingerprints.performance),
     loadBenchmarkRun("accuracy", fingerprints.accuracy),
     packageRun ? loadPackageRun(packageRun.run_id) : [null, null],
     loadComponentPipeline(anchor.metadata?.model_id),
     loadReferenceMetrics(anchor.metadata?.model_id),
     loadLicenses(),
+    loadDatasetNames(),
+    loadExampleApp(anchor.metadata?.model_id),
   ]);
+  // readAccuracy names each dataset of the report from this list.
   const variant = {
-    key, modelId: anchor.metadata?.model_id, profile: runProfile(anchor), anchor, runs, details, performance, accuracy,
-    packageSummary, packageTests, requestedPackageId: packageRun?.run_id || null, pipeline, reference, licenses,
+    key, modelId: anchor.metadata?.model_id, profile: runProfile(anchor), anchor, runs, details, performance,
+    accuracy: accuracy && { ...accuracy, datasetNames: names },
+    packageSummary, packageTests, requestedPackageId: packageRun?.run_id || null, pipeline, reference, licenses, exampleApp,
   };
-  state.variantCache.set(key, variant);
+  // A load that outlived its selection keeps its result out of the cache.
+  if (variantCacheKey(anchor) === key) state.variantCache.set(key, variant);
   return variant;
 }
 

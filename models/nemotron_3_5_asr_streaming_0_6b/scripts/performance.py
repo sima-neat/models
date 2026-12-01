@@ -1,22 +1,20 @@
-"""Measure complete ASR processing and live-style time to first visible text.
+"""Measure Nemotron 3.5 ASR Streaming on a DevKit: complete transcription of 30 s of speech and time to first text.
 
 Usage: PYTHONPATH=tools python performance.py --mpk encoder_mpk.tar.gz \
     --dataset fleurs-en-us-test=extracted-dataset --output results
 
-Use the same 30 s of FLEURS English test speech for both models: concatenate
-recordings in filename order and retain the first 480,000 samples, without
-adding silence. The report identifies each recording and the resulting PCM.
---audio optionally takes a local PCM16 or float32 WAV instead. The unpaced
-pass measures full-recording latency and RTF, including log-mel extraction,
-encoder calls and INT8 CPU prediction/joining. Overlapping context counts once
-in audio duration. A separate paced pass waits for each chunk's input, including
-lookahead, before processing it. Time to first text starts at the first audio
-sample and ends at the first non-whitespace decoded text (leading silence counts).
-Loading, WAV decoding and warm-up are outside both passes. Separate encoder
-layer/stage profiling is not requested.
+The input is the first 30 s of FLEURS English test speech: its recordings concatenated in filename order and cut
+at 480,000 samples, without added silence. --audio takes a local PCM16 or float32 WAV of at least 30 s instead.
+
+The unpaced pass transcribes that stream over and over and gives latency, throughput and the real-time factor:
+log-mel extraction, encoder calls and the INT8 CPU predictor and joiner, with overlapping context counted once in
+the audio duration. A separate paced pass waits for each chunk's audio, lookahead included, before it processes
+the chunk. Time to first text runs from the first audio sample to the first non-whitespace text, so leading
+silence counts. Loading, WAV decoding and warm-up are outside both passes.
 
 The model runs through benchmark_runtime.py, which accuracy.py shares; neither is shipped in the model download.
-The first CI runs collect measurements; regression thresholds need a real baseline.
+Core records no execution plan for that route, so the report says so in its place. The encoder's MLA layer and
+stage stats come from Core's own benchmark of the MPK, which runs before the pipeline loads.
 """
 
 from __future__ import annotations
@@ -31,56 +29,94 @@ import model_report
 import numpy as np
 from benchmark_runtime import SAMPLE_RATE, Transcriber, read_audio, runtime_directory
 
+DATASET = "fleurs-en-us-test"
+LANGUAGE = "en-US"  # same as accuracy.LANGUAGE, so both stages run the model with one prompt
+# Enough speech for most chunks to run with the encoder's attention memory full, as in a long stream.
+BENCHMARK_SECONDS = 30
 WARMUP_RECORDINGS = 2
+# The unpaced pass runs at least this many streams and at least this long, whichever ends later.
 MEASURED_RECORDINGS = 10
 MIN_DURATION_S = 60
 FIRST_TEXT_TRIALS = 5
 
 
+class UnavailableExecutionPlan:
+    """Stands in for the encoder's pyneat.Model where model_report asks each component for its execution plan.
+
+    model_report records `model.execution_plan().to_json()`. A Model's plan describes the route Model.build
+    takes, with float32 cast stages this benchmark never runs, and Core exports no plan for the hand-built Graph
+    that does run. The report therefore records that the plan is unavailable and why.
+    """
+
+    def execution_plan(self) -> UnavailableExecutionPlan:
+        return self
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "status": "unavailable",
+                "reason": "Core cannot export a Model execution plan for this inference-only Graph route",
+            }
+        )
+
+
+# Core profiles MLA layers and stages through Model.benchmark. That route fails for this encoder with
+# "tensor-set envelope exceeds GStreamer's memory-slot limit", because its tensor set holds the cache tensors.
+MLA_STATS_UNAVAILABLE = "unavailable: Model.benchmark cannot carry this encoder's cache tensors"
+
+
 def load_audio(path):
     audio = read_audio(path)
-    if len(audio) < 30 * SAMPLE_RATE:
-        raise ValueError("Use at least 30 seconds of real speech to exercise steady-state windows")
+    if len(audio) < BENCHMARK_SECONDS * SAMPLE_RATE:
+        raise ValueError(
+            f"{path} holds {len(audio) / SAMPLE_RATE:.1f} s; use at least {BENCHMARK_SECONDS} s of real speech"
+        )
     return audio
 
 
 def load_dataset(directory):
-    rows = [line.split('\t') for line in (directory / 'test.tsv').read_text(encoding='utf-8').splitlines()]
+    """The first BENCHMARK_SECONDS of FLEURS test audio in filename order, and which recordings it came from."""
+    rows = [line.split("\t") for line in (directory / "test.tsv").read_text(encoding="utf-8").splitlines()]
     if not rows or any(len(row) != 7 for row in rows):
-        raise ValueError("Expected the original seven-column FLEURS test.tsv")
+        raise ValueError(f"expected the original seven-column FLEURS test.tsv in {directory}")
     filenames = [row[1] for row in rows]
     if len(set(filenames)) != len(filenames) or any(
-        Path(name).name != name or not name.endswith('.wav') for name in filenames
+        Path(name).name != name or not name.endswith(".wav") for name in filenames
     ):
-        raise ValueError("Expected unique, safe FLEURS WAV filenames")
-    pieces, selected, remaining = [], [], 30 * SAMPLE_RATE
+        raise ValueError(f"expected unique WAV file names without folders in {directory / 'test.tsv'}")
+    pieces, selected, remaining = [], [], BENCHMARK_SECONDS * SAMPLE_RATE
     for row in sorted(rows, key=lambda row: row[1]):
-        path = directory / 'audio/test' / row[1]
+        path = directory / "audio/test" / row[1]
         audio = read_audio(path)
         if len(audio) != int(row[5]):
             raise ValueError(f"FLEURS sample count differs from the TSV: {row[1]}")
         count = min(remaining, len(audio))
         pieces.append(audio[:count])
-        selected.append({'id': f'en_us/test/{path.stem}', 'samples_used': count,
-                         'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
+        selected.append(
+            {
+                "id": f"en_us/test/{path.stem}",
+                "samples_used": count,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        )
         remaining -= count
         if not remaining:
             break
     if remaining:
-        raise ValueError("FLEURS input contains less than 30 seconds of audio")
-    return np.concatenate(pieces), {'source': 'fleurs-en-us-test', 'recordings': selected}
+        raise ValueError(f"{directory} holds less than {BENCHMARK_SECONDS} seconds of audio")
+    return np.concatenate(pieces), {"source": DATASET, "recordings": selected}
 
 
-def available_samples(index, total):
-    """Last raw sample required by the runtime's chunk, including FFT context."""
-    needed = 7880 if index == 0 else (49 + 56 * (index - 1)) * 160 - 256 + 9360
-    return min(total, needed)
+def available_samples(transcriber, index, total):
+    """The audio a live stream must have delivered before the runtime can process chunk `index`."""
+    start, size = transcriber.audio_window(index)
+    return min(total, start + size)
 
 
 def transcribe_recording(transcriber, audio):
     started = time.perf_counter()
     text = ""
-    for text in transcriber.transcribe(audio, "auto"):
+    for text in transcriber.transcribe(audio, LANGUAGE):
         pass
     elapsed = time.perf_counter() - started
     if not text.strip():
@@ -89,12 +125,13 @@ def transcribe_recording(transcriber, audio):
 
 
 def time_to_first_text(transcriber, audio):
+    """Seconds from the first audio sample to the first visible text when the audio arrives in real time."""
     started = time.perf_counter()
-    iterator = transcriber.transcribe(audio, "auto")
+    iterator = transcriber.transcribe(audio, LANGUAGE)
     try:
         index = 0
         while True:
-            ready = available_samples(index, len(audio)) / SAMPLE_RATE
+            ready = available_samples(transcriber, index, len(audio)) / SAMPLE_RATE
             delay = started + ready - time.perf_counter()
             if delay > 0:
                 time.sleep(delay)
@@ -125,8 +162,9 @@ def benchmark_pipeline(transcriber, audio, input_metadata, output):
         span = time.perf_counter() - started
     finally:
         telemetry = monitor.stop()
-    # Each call resets predictor/encoder history while keeping model weights and the Run loaded.
+    # Each call starts from fresh predictor and encoder states, with the models and the Run still loaded.
     first_text = [time_to_first_text(transcriber, audio) for _ in range(FIRST_TEXT_TRIALS)]
+
     duration = len(audio) / SAMPLE_RATE
     benchmark = pyneat.BenchmarkReport()
     benchmark.latency_ms = float(np.mean(seconds) * 1000)
@@ -135,28 +173,25 @@ def benchmark_pipeline(transcriber, audio, input_metadata, output):
     benchmark.fps = len(seconds) / span
     benchmark.throughput_duration_ms = span * 1000
     benchmark.throughput_samples = len(seconds)
-    profile = '560 ms cached chunks'
-    digest = hashlib.sha256(audio.astype('<f4', copy=False).tobytes()).hexdigest()
+    digest = hashlib.sha256(audio.astype("<f4", copy=False).tobytes()).hexdigest()
+    chunk_ms = transcriber.config["chunk_ms"]
     report = model_report.from_performance(
-        benchmark, {"model": transcriber.model}, telemetry=telemetry,
-        execution_plans={"model": {
-            "status": "unavailable",
-            "reason": "Core cannot export a Model execution plan for this inference-only Graph route",
-            "evidence": "encoder-run.json",
-        }},
-        mla_layer_stats={"model": {"status": "not requested", "layers": []}},
-        mla_stage_stats={"model": {"status": "not requested", "stages": []}},
+        benchmark,
+        {"model": UnavailableExecutionPlan()},
+        telemetry=telemetry,
+        mla_layer_stats={"model": {"status": MLA_STATS_UNAVAILABLE, "layers": []}},
+        mla_stage_stats={"model": {"status": MLA_STATS_UNAVAILABLE, "stages": []}},
         workload=(
             f"One {duration:.3f} s 16 kHz mono stream from {input_metadata['source']}, float32 PCM SHA-256 {digest}; "
-            f"{profile}; auto language. "
+            f"{chunk_ms} ms cached chunks; {LANGUAGE} language prompt, as the accuracy stage uses. "
             "Full log-mel frontend, BF16 encoder and INT8 CPU predictor/joiner, one recording at a time. "
             "Latency is unpaced full-recording transcription; throughput is recordings/s. "
             "RTF is unpaced processing seconds / unique audio seconds (overlap counted once). "
-            "Time to first text is the mean of five paced replays from first audio sample to first visible "
-            "text, including input buffering/lookahead and leading silence. Models stay loaded; "
-            "WAV decoding and warm-up are excluded; separate encoder profiling is not requested. "
-            "The executed inference graph is saved as encoder-run.json; Core does not expose "
-            "a Model.execution_plan() for this inference-only Graph route."
+            f"Time to first text is the mean of {FIRST_TEXT_TRIALS} paced replays from first audio sample to first "
+            "visible text, including input buffering/lookahead and leading silence. Models stay loaded; "
+            "WAV decoding and warm-up are excluded. Core's Model.benchmark cannot run this encoder, so the "
+            "report holds no MLA layer or stage stats. Core exposes no execution plan for this inference-only "
+            "Graph route."
         ),
     )
     report.document["metrics"].update(
@@ -164,9 +199,14 @@ def benchmark_pipeline(transcriber, audio, input_metadata, output):
         time_to_first_text_ms=float(np.mean(first_text) * 1000),
     )
     report.evidence["asr-timings.json"] = {
-        "input": input_metadata, "audio_sha256": digest, "audio_samples": len(audio), "sample_rate": SAMPLE_RATE,
-        "model_kind": "nemotron", "language": "auto", "unpaced_seconds": seconds,
-        "unpaced_span_seconds": span, "paced_first_text_seconds": first_text,
+        "input": input_metadata,
+        "audio_sha256": digest,
+        "audio_samples": len(audio),
+        "sample_rate": SAMPLE_RATE,
+        "language": LANGUAGE,
+        "unpaced_seconds": seconds,
+        "unpaced_span_seconds": span,
+        "paced_first_text_seconds": first_text,
         "final_transcript": transcript,
     }
     report.evidence["encoder-run.json"] = json.loads(transcriber.run.json())
@@ -179,25 +219,24 @@ def main():
     parser.add_argument("--mpk", required=True, help="encoder archive, optionally model=path")
     parser.add_argument("--resources", type=Path, help="package resources; defaults to the encoder's directory")
     inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument("--audio", type=Path, help="same speech WAV for both models")
-    inputs.add_argument("--dataset", help="fleurs-en-us-test=extracted-dataset")
-    parser.add_argument("--output", type=Path, required=True)
+    inputs.add_argument("--audio", type=Path, help=f"a speech WAV of at least {BENCHMARK_SECONDS} s")
+    inputs.add_argument("--dataset", help=f"{DATASET}=extracted-dataset")
+    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
     args = parser.parse_args()
     mpk = Path(args.mpk.removeprefix("model=")).resolve(strict=True)
     package = runtime_directory(mpk, args.resources.resolve(strict=True) if args.resources else None)
     if args.dataset:
-        name, separator, path = args.dataset.partition('=')
-        if name != 'fleurs-en-us-test' or not separator:
-            parser.error("--dataset must be fleurs-en-us-test=directory")
+        name, separator, path = args.dataset.partition("=")
+        if name != DATASET or not separator:
+            parser.error(f"--dataset must be {DATASET}=directory")
         audio, input_metadata = load_dataset(Path(path))
     else:
         audio = load_audio(args.audio)
-        input_metadata = {'source': args.audio.name, 'wav_sha256': hashlib.sha256(args.audio.read_bytes()).hexdigest()}
+        input_metadata = {"source": args.audio.name, "wav_sha256": hashlib.sha256(args.audio.read_bytes()).hexdigest()}
+
     with Transcriber(mpk, package) as transcriber:
         benchmark_pipeline(transcriber, audio, input_metadata, args.output)
 
 
-
 if __name__ == "__main__":
     main()
-

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import uuid
 from collections.abc import Callable
@@ -23,8 +24,8 @@ from urllib.parse import quote
 from jsonschema import Draft202012Validator
 from model_report import CORE_REPORT_FILE, METRICS, REPORT_FILE, REQUIRED_PERFORMANCE_METRICS, accuracy_value_error
 
-from .benchmark_declarations import benchmarked_profiles, transcription_benchmark
-from .dependencies import resolve_benchmark_runtime
+from .benchmark_declarations import benchmark_runner, benchmarked_profiles
+from .dependencies import catalog_inputs, resolve_benchmark_runtime
 from .errors import ValidationError
 from .fetch import sha256_file
 from .fingerprints import BENCHMARK_RUN_TYPES, benchmark_fingerprint
@@ -42,6 +43,11 @@ PACKAGE_RECEIPT = "packages/default/registry-publication.json"
 MLA_FREQUENCY = Path("/sys/class/devfreq/5000000.mla/cur_freq")
 CPU_FREQUENCY = Path("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")
 CPU_GOVERNOR = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+# The device tree names the SoM with the memory fitted on it, such as "SiMa.ai Modalix SoM 16Gig Board". Linux
+# reports less: MemTotal reads 14042352 kB on that SoM.
+SOM_MODEL = Path("/proc/device-tree/model")
+# What a performance result says about the DevKit it ran on, which the model page shows beside the result.
+DEVKIT_READINGS = ("mla_frequency_hz", "cpu_frequency_khz", "som_memory_gb")
 
 
 def _model(root: Path, model_id: str) -> JsonObject:
@@ -55,23 +61,37 @@ def _read_json(path: Path, label: str) -> Any:
         raise ValidationError(f"could not read {label} {path}: {exc}") from exc
 
 
-def compiled_components(compiled_dir: str | Path, model: JsonObject, build_profile_id: str) -> dict[str, JsonObject]:
-    """Each compiled component archive or native manifest, checked against compile-outputs.json."""
+def compiled_outputs(compiled_dir: str | Path, model: JsonObject, build_profile_id: str) -> dict[str, JsonObject]:
+    """Each component's archive or native manifest path and SHA-256, as compile-outputs.json records them."""
     profile_dir = Path(compiled_dir).expanduser().resolve() / model["id"] / build_profile_id
     outputs = _read_json(profile_dir / "compile-outputs.json", "compile outputs").get("outputs", [])
-    mpks = {}
+    recorded = {}
     for component in model["components"]:
         matches = [item for item in outputs if isinstance(item, dict) and item.get("component_id") == component["id"]]
         native = component["interface"]["format"] == "huggingface"
         path_field, sha_field = ("artifact_path", "artifact_sha256") if native else ("mpk_path", "mpk_sha256")
         if len(matches) != 1 or path_field not in matches[0]:
             raise ValidationError(f"{profile_dir}: the benchmark needs exactly one compiled {component['id']} artifact")
-        path = profile_dir / matches[0][path_field]
-        if sha256_file(path)[0] != matches[0].get(sha_field):
+        digest = matches[0].get(sha_field)
+        # The benchmark fingerprint and the published run name the build by this digest.
+        if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            raise ValidationError(
+                f"{profile_dir}/compile-outputs.json: {sha_field} of {component['id']} must be a lowercase SHA-256 "
+                f"digest, not {digest!r}"
+            )
+        recorded[component["id"]] = {"path": profile_dir / matches[0][path_field], "sha256": digest}
+    return recorded
+
+
+def compiled_components(compiled_dir: str | Path, model: JsonObject, build_profile_id: str) -> dict[str, JsonObject]:
+    """Each compiled component archive or native manifest, checked against compile-outputs.json."""
+    components = compiled_outputs(compiled_dir, model, build_profile_id)
+    native = model["components"][0]["interface"]["format"] == "huggingface"
+    for output in components.values():
+        if sha256_file(output["path"])[0] != output["sha256"]:
             label = "artifact" if native else "MPK"
-            raise ValidationError(f"{path}: {label} SHA-256 does not match compile-outputs.json")
-        mpks[component["id"]] = {"path": path, "sha256": matches[0][sha_field]}
-    return mpks
+            raise ValidationError(f"{output['path']}: {label} SHA-256 does not match compile-outputs.json")
+    return components
 
 
 def compiled_mpks(compiled_dir: str | Path, model: JsonObject, build_profile_id: str) -> dict[str, JsonObject]:
@@ -102,10 +122,11 @@ def model_component_artifacts(
 def _registered_builds(
     compiled_dir: Path, model: JsonObject, build_profile_id: str
 ) -> tuple[dict[str, JsonObject], str]:
-    """Each component's compile run and MPK digest, and the profile's package run."""
+    """Each component's compile run and MPK digest, and the profile's package run, from the staged receipts and
+    compile-outputs.json alone: publication never holds the build's files."""
     profile_dir = compiled_dir / model["id"] / build_profile_id
     builds = {}
-    for component_id, mpk in compiled_components(compiled_dir, model, build_profile_id).items():
+    for component_id, mpk in compiled_outputs(compiled_dir, model, build_profile_id).items():
         path = profile_dir / component_id / "registry-publication.json"
         runs = _read_json(path, "compile publication").get("runs", [])
         if len(runs) != 1 or runs[0].get("component_id") != component_id:
@@ -132,8 +153,13 @@ def _run_id(value: Any, path: Path) -> str:
         raise ValidationError(f"{path}: run ID must be a UUID") from exc
 
 
+def _som_memory_gb() -> int | None:
+    named = re.search(r"(\d+)Gig", SOM_MODEL.read_text(encoding="utf-8")) if SOM_MODEL.exists() else None
+    return int(named.group(1)) if named else None
+
+
 def runner_environment(*, native: bool = False) -> JsonObject:
-    """The DevKit's installation and clocks, without taking performance measurements."""
+    """The DevKit's installation, clocks, and SoM memory, without taking performance measurements."""
     # Core installs the Neat runtime as Scheduler packages named simaai-*.
     patterns = ["sima-lmm-*"] if native else ["*neat*", "simaai-*"]
     packages = subprocess.run(
@@ -157,6 +183,7 @@ def runner_environment(*, native: bool = False) -> JsonObject:
         "cpu_governor": CPU_GOVERNOR.read_text(encoding="utf-8").strip() if CPU_GOVERNOR.exists() else None,
         "mla_frequency_hz": int(MLA_FREQUENCY.read_text(encoding="utf-8")) if MLA_FREQUENCY.exists() else None,
         "cpu_frequency_khz": int(CPU_FREQUENCY.read_text(encoding="utf-8")) if CPU_FREQUENCY.exists() else None,
+        "som_memory_gb": _som_memory_gb(),
         "runner": os.environ.get("RUNNER_NAME", platform.node()),
     }
 
@@ -191,14 +218,14 @@ def check_report(
             measured = report["datasets"][name]["metrics"]
             _check_metrics(f"{report_path}: {name}", stage, measured, dataset["required_metrics"])
         return report
-    # A native speech recognition model reports like a Core model: the GenAI server ran it, not MoLE.
-    native = model["components"][0]["interface"]["format"] == "huggingface" and not transcription_benchmark(model)
-    if native:
+    # A speech model is packaged like a language model, and PyNeat measures it, so it reports like a vision model.
+    generates_text = benchmark_runner(model) == "mole"
+    if generates_text:
         from model_report import telemetry_metrics
         from model_report.generation_benchmark import validate_report
 
         if "generation" not in report:
-            raise ValidationError(f"{report_path}: a native LLiMa performance report needs generation workloads")
+            raise ValidationError(f"{report_path}: a text generation performance report needs generation workloads")
         try:
             validate_report(report["generation"])
         except ValueError as exc:
@@ -222,7 +249,7 @@ def check_report(
                 raise ValidationError("generation report does not use the declared benchmark baseline")
         return report
     if "generation" in report:
-        raise ValidationError(f"{report_path}: generation workloads require a native LLiMa model")
+        raise ValidationError(f"{report_path}: generation workloads require a model that generates text")
     scope = model["performance"].get("scope", "model")
     if report.get("scope", "model") != scope:
         raise ValidationError(f"{report_path}: performance scope must be {scope}")
@@ -251,7 +278,7 @@ def _check_metrics(label: str, stage: str, metrics: dict[str, float], required: 
             raise ValidationError(f"{label}: {'; '.join(errors)}")
 
 
-def _put_file(
+def put_run_file(
     client: SigV4RegistryClient,
     store: S3ArtifactStore,
     path: Path,
@@ -265,6 +292,7 @@ def _put_file(
     metadata: JsonObject,
     stable_key: str,
 ) -> JsonObject:
+    """Store the file under its SHA-256 and register it as the run's artifact `name`."""
     stored = store.ensure_native_sha256(path, s3_key, sha256_file(path)[0], media_type=media_type)
     return client.request(
         "PUT",
@@ -345,12 +373,11 @@ def publish_report(
             raise ValidationError("baseline report does not match its registered compilation")
     fingerprint = benchmark_fingerprint(root, model, build_profile_id, builds, stage)
     run_type = BENCHMARK_RUN_TYPES[stage]
-    generation = "generation" in report
-    tool = "llima" if generation else "pyneat"
-    # A native build is a LLiMa deployment even when Neat's GenAI server measured it, as for Whisper.
-    native = model["components"][0]["interface"]["format"] == "huggingface"
+    native = "generation" in report
+    tool = "llima" if native else "pyneat"
     board = {**_read_json(output / ENVIRONMENT_FILE, "runner environment"), tool: report["runtime"][tool]}
     runtime = resolve_benchmark_runtime(root)
+    inputs = catalog_inputs(root)
     report_digest = canonical_sha256(report)
     stable_digest = hashlib.sha256(f"{package_run_id}:{fingerprint}:{report_digest}".encode()).hexdigest()
     stable_key = f"models-{stage}-{stable_digest}"
@@ -376,8 +403,9 @@ def publish_report(
                 "vulcan_environment": environment,
                 **{
                     key: board[key]
-                    for key in ("machine", "cpu_count", "cpu_governor", "mla_frequency_hz", "cpu_frequency_khz")
+                    for key in ("machine", "cpu_count", "cpu_governor", *DEVKIT_READINGS)
                 },
+                **({"catalog_inputs": inputs} if inputs else {}),
             },
         },
         "metadata": {**subject, "stage": stage, "package_run_id": package_run_id},
@@ -423,14 +451,9 @@ def publish_report(
 
     files = {"model-report": (REPORT_FILE, "model-report", "application/json")}
     if (output / CORE_REPORT_FILE).is_file():
-        files["llima-benchmark-report" if generation else "core-benchmark-report"] = (
+        files["llima-benchmark-report" if native else "core-benchmark-report"] = (
             CORE_REPORT_FILE, "benchmark-report", "application/json"
         )
-    if stage == "performance":
-        for name in ("encoder-run", "asr-timings"):
-            filename = f"{name}.json"
-            if (output / filename).is_file():
-                files[name] = (filename, "benchmark-report", "application/json")
     if report.get("scope") == "components":
         for component in report["components"]:
             filename = f"{component}-{CORE_REPORT_FILE}"
@@ -443,7 +466,7 @@ def publish_report(
     if (output / f"{stage}.log").is_file():
         files[f"{stage}-log"] = (f"{stage}.log", "log", "text/plain")
     artifacts = {
-        name: _put_file(
+        name: put_run_file(
             client,
             store,
             output / filename,
@@ -467,6 +490,9 @@ def publish_report(
 
         summary = {**report, "generation": {**report["generation"],
             "workloads": [compact(workload) for workload in report["generation"]["workloads"]]}}
+    if stage == "performance":
+        # Performance depends on the clocks, and accuracy does not.
+        summary = {**summary, "devkit": {key: board[key] for key in DEVKIT_READINGS}}
     test_body: JsonObject = {
         "status": test_status,
         # The browser uses aggregates; Raw result retains every request in the registered artifact.

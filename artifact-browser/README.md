@@ -111,8 +111,8 @@ supported by this browser** instead of guessing at an incompatible structure.
 ## Rules for changing the browser
 
 Read [DESIGN.md](DESIGN.md), [How the page is built](#how-the-page-is-built), and
-[model browser code](../knowledge/model-browser.md) before you change a file here. Update
-[docs/model-browser.md](../docs/model-browser.md) in the same change as anything a
+[model browser code](../agents/references/model-browser.md) before you change a file here.
+Update [docs/model-browser.md](../docs/model-browser.md) in the same change as anything a
 visitor can see.
 
 **Page structure**
@@ -127,7 +127,8 @@ visitor can see.
   in `audience.js`, as a named fact such as `shows.buildDetails`. Test that fact where
   the markup is built. Page code never tests the audience itself.
   Three customer-view rules live outside that list: `styles.css` hides `.developer-only`
-  markup and the branch and compiler tags, and `environment.js` keeps customers on Main.
+  markup and the branch and compiler tags, and `environment.js` keeps customers on the build's
+  catalog branch, Main in production.
 - Give each section of the model page its own module: `performance-section.js`,
   `execution-section.js`, and `accuracy-section.js`. A section module never imports
   `model-view.js` or another section. Markup that sections share goes in
@@ -199,6 +200,7 @@ delegation.
 | `config.js` | The registry, environment, and view settings for a source preview. Assembly writes its own for a deployed build |
 | `environment.js` | The `env=prod` production preview and the `branches=0` branch policy |
 | `portal-shell.js` | Load and mount the shared Developer Portal header |
+| `analytics.js` | The cookie consent banner and consent-gated GA4 page views, shared with the developer docs |
 | `state.js` | Shared page state, configuration, and DOM element lookup |
 | `api.js` | Registry requests, caches, catalog build selection, and build profile order |
 | `branch-builds.js` | Which builds a branch shows, and grouping by workflow |
@@ -235,13 +237,14 @@ reserved for links that leave the browser. Cards group related numbers only
 sections and thin rules.
 
 `website/scripts/assemble-portal.mjs` renames every module with the revision
-for the deployed portal and fails when a module imports a file missing from its
-`fingerprintedAssets` list, so add a new module there.
+for the deployed portal, preloads the entry point and its modules, and fails when
+a module imports a file missing from its `fingerprintedAssets` list.
 It also writes `component-pipelines.<revision>.json` from the `pipeline` field
 of each `model.yaml`, which draws the component order on a multi-component
 model page, `reference-metrics.<revision>.json` from each
-`reference_metrics`, and `low-accuracy-variants.<revision>.json`, the variants
-the customer view leaves out; `preview.py` serves the same data from `models/`.
+`reference_metrics`, `dataset-names.<revision>.json` from the `name`
+of each `datasets/<id>.yaml`, and `example-apps.<revision>.json` from each
+`example_app`; `preview.py` serves the same data from the checkout.
 It copies `licenses.json` to `licenses.<revision>.json`. That file names each
 license and decides whether a model page offers downloads, and it sits in this
 directory so that a static file server serves it with the page.
@@ -256,17 +259,27 @@ of `tools/model_report/metrics.json`, and tests keep them in step. Run
 search, and the filters a visitor uses. This section holds what the code does behind
 them.
 
-The initial view loads the repository branch catalog independently from build
-runs and caches both so repeat visits can render immediately while refreshing.
-The selected branch's model cards show what the branch delivers: the builds in
-its catalog, including builds it inherits from its base branch. A completed
-build compiled on the branch that is newer than the catalog's build of the same
-model and build profile replaces it, so a build the catalog has not recorded
-still shows. Each build keeps the provenance of its own compile run, so an
-inherited build names the branch that compiled it. A branch without a catalog
-shows an empty state until its first push completes. Components are grouped
-only within the same workflow build, and a full package appears only when its
-recorded component run IDs match the shown build.
+The customer catalog reads its branch's `/catalogs/current` snapshot in one registry
+request, Main's unless a staging build names another branch. The snapshot supplies model definitions, build and package IDs, and the
+taxonomy. The browser renders cards from those definitions and leaves out no
+build profile the snapshot lists. Table and Compare retrieve measurements for their
+views, and the model page loads full run data on demand.
+
+The developer view discovers branches first, then requests the selected
+branch's snapshot and its compile and package lists together. Cards render
+as soon as the snapshot arrives. When the lists finish, the browser resolves
+missing build IDs through `/runs?summary_ids=…` in batches of up to 40 and
+refreshes the catalog with compiler, source branch, and timing metadata.
+A reader that lacks batch support leaves those fields unavailable for the
+affected builds. The customer view resolves only its catalog's own builds
+that way, to name their compiler, and adds no build. The compiler filter
+includes only builds with a matching known compiler. Opening a model still retrieves its exact run data.
+
+Local storage saves the branch names and each catalog's definitions and
+taxonomy for the next visit. It keeps the live compile and package lists
+in memory. A package appears only when its recorded component IDs match
+the displayed build.
+
 Build history lists one entry per variant build, newest first, naming its
 components; an entry gains components as **Load more builds** brings in the rest of its
 build. If branch discovery is
@@ -342,8 +355,8 @@ cards or replace a selection. Develop and Main show approved selections.
 Completed candidates also remain in build history.
 Approved package membership comes from the profile's `build_requirements`. Only
 packages covering every shown component are offered as full-model downloads.
-[knowledge/on-demand-builds.md](../knowledge/on-demand-builds.md) defines these
-catalog fields.
+[agents/references/on-demand-builds.md](../agents/references/on-demand-builds.md)
+defines these catalog fields.
 
 The following confirmation flow applies to archive deployments, including
 previously published LLiMa ZIPs.
@@ -399,13 +412,16 @@ and publishes it as run metadata.
 
 | Setting | Values | Default | Selects |
 | --- | --- | --- | --- |
-| `MODEL_BROWSER_UI_MODE` | `developer`, `customer` | `developer` | The view. Customer shows Main only, and developer shows the branch selector |
+| `MODEL_BROWSER_UI_MODE` | `developer`, `customer` | `developer` | The view. Customer shows one branch's catalog, and developer shows the branch selector |
+| `MODEL_BROWSER_CATALOG_BRANCH` | A branch name | `main` | The catalog the customer view shows. A production build accepts only `main`; **Deploy Model Browser & Docs** sets the deployed branch on staging |
 | `MODEL_BROWSER_ENVIRONMENT` | `staging`, `production` | `staging` | The registry API, the site origin, and the environment label |
 | `MODEL_REGISTRY_API_URL` | An HTTPS origin, or `http://localhost` for a preview | The selected environment's public registry | Another registry API |
 | `MODEL_HERO_CDN_BASE_URL` | An HTTPS URL, or empty | See [Hero image CDN](#hero-image-cdn) | Where hero images load from |
+| `MODEL_BROWSER_GA_MEASUREMENT_ID` | A GA4 measurement ID, or empty | The selected environment's Developer Center stream: `G-T1D371DW1K` for staging, `G-Y6YREB4EG5` for production | Where page views report. Empty disables analytics and the consent banner |
+| `MODEL_BROWSER_ANALYTICS_HOST` | A hostname | The selected environment's site host | The only host where analytics runs. Set `127.0.0.1` to test the banner on a local preview |
 
 The view and the environment are independent. Customer view hides contributor
-navigation, branch/compiler filters, build history and the Details section while
+navigation, the branch filter, build history and the Details section while
 retaining browsing, comparison, measurements and downloads.
 `customerPerformanceReport` in `model-report.js` also
 removes the board's Linux memory from each performance report as it is loaded,
@@ -424,6 +440,16 @@ The staging default is the WAF-protected public staging registry at
 `artifacts-registry.stg.neat.sima.ai` endpoint is reserved for IAM-signed
 publisher traffic and rejects direct public reads.
 
+Analytics follows the rest of the Developer Center. The browser and the developer
+docs share one cookie decision for the developer.sima.ai origin with the core
+documentation, stored in `localStorage` as `sima-developer-center-cookie-consent`.
+A visitor who already chose on another Developer Center page is not asked again.
+Without a stored decision, the page shows the consent banner. GA4 loads only after
+analytics is accepted, and a page view is sent on load, on each `pushState`
+navigation, and on Back and Forward; `replaceState` URL updates are not page views.
+**Cookie preferences** in the footer reopens the settings. Local previews and the
+smoke test run on another host, so they show no banner and send nothing.
+
 The assembled configuration file is named after a hash of its contents. Changing the
 view or the environment at one source revision therefore keeps the earlier settings
 for cached pages and for an index rollback.
@@ -437,19 +463,28 @@ publishes that portal to the staging docs bucket under `models/`. The
 Developer Center CloudFront distribution routes that prefix to the docs bucket,
 making the browser available at <https://developer-stg.sima.ai/models>.
 
+A push there waits while an earlier push run of the same branch runs, and a
+newer push replaces a waiting run, which then publishes nothing. A browser change
+merged during a running run therefore reaches staging after that run ends, when
+the next run publishes its portal. To publish it sooner, run
+[**Deploy Model Browser & Docs**](#deploy-from-github-actions) with `staging`
+and the `developer` audience.
+
 A manual dispatch of the orchestrator on either branch also republishes it.
 The frontend build and publication always use staging, independently of
 `VULCAN_ENV` and the selected model build/registry environment. The separate
 `resolve-staging-browser-config` job resolves the bucket, publisher role, KMS key,
 and CloudFront distribution from the shared staging Vulcan configuration.
-[knowledge/ci-flow.md](../knowledge/ci-flow.md#model-browser-publication) lists the
-jobs of both publication paths.
+[agents/references/ci-flow.md](../agents/references/ci-flow.md#model-browser-publication)
+lists the jobs of both publication paths.
 
 Every push and pull request builds the developer view,
 so staging always shows it after a push to Main or Develop. Only a manual
 [**Deploy Model Browser & Docs**](#deploy-from-github-actions) dispatch with the
 `customer` audience builds the
-customer view of the main catalog. Both use the same staging API and
+customer view, of the dispatched branch's catalog on staging and of Main's in production. A
+staging customer deployment from `develop` shows what customers will see once `develop` merges
+into `main`, with `develop`'s own platform and Core instead of the selections `main` published. Both use the same staging API and
 publication URL. The last publication wins; the catalog branch selector does not
 change the site's view.
 

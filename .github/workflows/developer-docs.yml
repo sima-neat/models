@@ -25,6 +25,8 @@ jobs:
     env:
       MODEL_BROWSER_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
       MODEL_BROWSER_UI_MODE: ${{ inputs.ui_mode }}
+      # A staging customer view previews the deployed branch's catalog; production reads only main's.
+      MODEL_BROWSER_CATALOG_BRANCH: ${{ inputs.environment == 'production' && 'main' || github.ref_name }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out the repository

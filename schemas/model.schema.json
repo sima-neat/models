@@ -15,6 +15,10 @@
     "display_name": {"type": "string", "minLength": 1},
     "parameter_count_billion": {"type": "number", "exclusiveMinimum": 0, "description": "Published parameter count in billions before quantization, including embeddings and all MoE experts; may be rounded."},
     "description": {"type": "string", "minLength": 1},
+    "example_app": {
+      "description": "Apps portal page of an example application that runs this model. The model browser links it.",
+      "type": "string", "pattern": "^https://developer\\.sima\\.ai/examples/app/[A-Za-z0-9._%-]+$"
+    },
     "build-on-demand": {"type": "boolean", "default": false},
     "model_type": {"$ref": "#/$defs/id"},
     "tasks": {"$ref": "#/$defs/idSet"},
@@ -121,7 +125,10 @@
           "properties": {
             "method": {"const": "seeded_random_without_replacement"},
             "seed": {"type": "integer", "minimum": 0}, "offset": {"type": "integer", "minimum": 0},
-            "samples": {"type": "integer", "minimum": 1}
+            "samples": {
+              "description": "The fidelity samples scripts/compile.py compares. At most 5, because the compile runs the source and the quantized graph on each one.",
+              "type": "integer", "minimum": 1, "maximum": 5
+            }
           }
         },
         "outputs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
@@ -132,6 +139,10 @@
       "type": "object", "additionalProperties": false, "required": ["datasets"],
       "properties": {
         "datasets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/dataset"}},
+        "samples": {
+          "description": "Optional cap on the samples scripts/accuracy.py evaluates on each dataset, passed as --limit. Omitted, it evaluates every sample.",
+          "type": "integer", "minimum": 1
+        },
         "build_profiles": {"$ref": "#/$defs/profileIds"}
       }
     },
@@ -139,9 +150,16 @@
       "description": "Measures the whole model by default, or independent components when scope is components. Each measured result holds the required performance metrics.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "dataset": {"description": "Optional benchmark input; otherwise reuse the profile's first accuracy dataset.", "$ref": "#/$defs/dataset"},
         "build_profiles": {"$ref": "#/$defs/profileIds"},
-        "scope": {"enum": ["model", "components"], "default": "model"}
+        "scope": {"enum": ["model", "components"], "default": "model"},
+        "samples": {
+          "description": "Optional, for a model whose build profiles declare a benchmark_baseline: how many prompts of each speculative benchmark dataset to measure, as a seeded random subset. text and image cap each text and image dataset, and the baseline measures the same prompts. Omitted, every prompt is measured on both deployments.",
+          "type": "object", "additionalProperties": false, "required": ["text"],
+          "properties": {
+            "text": {"type": "integer", "minimum": 1},
+            "image": {"type": "integer", "minimum": 1}
+          }
+        }
       }
     },
     "reference_metrics": {

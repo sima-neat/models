@@ -57,6 +57,21 @@ def test_benchmark_baseline_references_an_existing_build(tmp_path: Path, case: s
             validate_model(directory, model, SCHEMA)
 
 
+@pytest.mark.parametrize("case", ["subset", "full", "no_baseline"])
+def test_performance_samples_need_a_benchmark_baseline(case: str) -> None:
+    directory = ROOT / "models/gemma_4_e2b_it_mtp"
+    model = _authored(directory)
+    if case == "full":
+        model["performance"].pop("samples")
+    elif case == "no_baseline":
+        model["build_profiles"]["w4a16"].pop("benchmark_baseline")
+    if case in ("subset", "full"):
+        validate_model(directory, model, SCHEMA)
+    else:
+        with pytest.raises(ValidationError, match="performance.samples"):
+            validate_model(directory, model, SCHEMA)
+
+
 @pytest.mark.parametrize("draft", ["missing-draft", "../outside", "Gemma-4-E2B-it-TextOnly-GPTQ-Safetensors"])
 def test_speculative_draft_must_be_a_separate_pinned_checkpoint(draft: str) -> None:
     directory = ROOT / "models/gemma_4_e2b_it_textonly_mtp"
@@ -184,6 +199,26 @@ def test_model_card_must_be_https(model_card: str) -> None:
         validate_model(FIXTURE, authored, SCHEMA)
 
 
+def test_example_app_accepts_an_apps_portal_page() -> None:
+    authored = _authored()
+    authored["example_app"] = "https://developer.sima.ai/examples/app/object-detection%2Fyolo26-object-detector"
+    assert validate_model(FIXTURE, authored, SCHEMA)["example_app"] == authored["example_app"]
+
+
+@pytest.mark.parametrize("example_app", (
+    "https://developer.sima.ai/examples",
+    "https://developer.sima.ai/examples/app/",
+    "https://developer.sima.ai/examples/app/yolo26?next=https://example.org",
+    "https://example.org/examples/app/yolo26",
+    "http://developer.sima.ai/examples/app/yolo26",
+))
+def test_example_app_must_be_an_apps_portal_application_page(example_app: str) -> None:
+    authored = _authored()
+    authored["example_app"] = example_app
+    with pytest.raises(ValidationError, match="example_app: .* does not match"):
+        validate_model(FIXTURE, authored, SCHEMA)
+
+
 def test_missing_compile_script_fails(tmp_path: Path) -> None:
     directory = tmp_path / "fixture_model"
     shutil.copytree(FIXTURE, directory)
@@ -301,7 +336,7 @@ def _repository_requiring(tmp_path: Path, requirements: dict | None) -> Path:
     (repository / "datasets").mkdir()
     if requirements is not None:
         (repository / "datasets" / "imagenet-2012.yaml").write_text(
-            yaml.safe_dump({"required_metrics": requirements}), encoding="utf-8"
+            yaml.safe_dump({"name": "ImageNet 2012", "required_metrics": requirements}), encoding="utf-8"
         )
     return repository / "schemas" / "model.schema.json"
 
@@ -348,6 +383,17 @@ def test_accuracy_dataset_requirements_are_validated(tmp_path: Path, requirement
         validate_model(directory, authored, schema)
 
 
+def test_a_dataset_file_must_name_its_dataset(tmp_path: Path) -> None:
+    directory, authored = _benchmarked_model(tmp_path, "accuracy")
+    schema = _repository_requiring(tmp_path, {"image_classification": ["top1_accuracy"]})
+    requirements = tmp_path / "repository" / "datasets" / "imagenet-2012.yaml"
+    requirements.write_text(
+        yaml.safe_dump({"required_metrics": {"image_classification": ["top1_accuracy"]}}), encoding="utf-8"
+    )
+    with pytest.raises(ValidationError, match="'name' is a required property"):
+        validate_model(directory, authored, schema)
+
+
 def _numerical_fidelity(**settings) -> dict:
     return {
         "status": "diagnostic",
@@ -372,6 +418,10 @@ def test_numerical_fidelity_resolves_its_dataset() -> None:
         ({"dataset": "missing"}, "numerical_fidelity.dataset"),
         ({"engine": "model_recipe"}, "'engine' was unexpected"),
         ({"outputs": []}, "numerical_fidelity.outputs"),
+        (
+            {"selection": {"method": "seeded_random_without_replacement", "seed": 1, "offset": 0, "samples": 6}},
+            "numerical_fidelity.selection.samples: 6 is greater than the maximum of 5",
+        ),
     ],
 )
 def test_numerical_fidelity_is_validated(settings: dict, expected: str) -> None:
@@ -648,7 +698,7 @@ def test_catalog_model_is_valid() -> None:
     assert set(profiles) == {"w16a16", "w8a8", "w8a16"}
     assert profiles["w16a16"]["components"][0]["parameters"]["precision"] == "w16a16"
     assert profiles["w8a8"]["components"][0]["parameters"]["precision"] == "w8a8"
-    assert profiles["w8a8"]["components"][0]["parameters"]["calibration_samples"] == 50
+    assert profiles["w8a8"]["components"][0]["parameters"]["calibration_samples"] == 20
     assert profiles["w8a16"]["components"][0]["parameters"]["precision"] == "w8a16"
     assert model["calibrations"][0]["dataset"] == {
         "id": "imagenet-2012",

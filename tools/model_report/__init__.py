@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,11 @@ METRICS: dict[str, dict[str, Any]] = json.loads(Path(__file__).with_name("metric
 REQUIRED_PERFORMANCE_METRICS = [name for name, metric in METRICS.items() if metric.get("required")]
 # Derived from the measured power and rate rather than read from Core.
 ENERGY_PER_INFERENCE = "energy_per_inference_joules"
+
+
+def log(*values: object) -> None:
+    """Print progress to standard error, where a benchmark job's log shows it as the script runs."""
+    print(*values, file=sys.stderr, flush=True)
 
 
 def accuracy_value_error(metric: str, value: float) -> str | None:
@@ -89,7 +95,6 @@ def from_performance(
     telemetry: Any | None = None,
     mla_layer_stats: dict[str, dict[str, Any]] | None = None,
     mla_stage_stats: dict[str, dict[str, Any]] | None = None,
-    execution_plans: dict[str, dict[str, Any]] | None = None,
 ) -> Report:
     """A performance report from a Core ``BenchmarkReport`` of the whole model.
 
@@ -99,15 +104,9 @@ def from_performance(
     ``mla_layer_stats`` and ``mla_stage_stats``, in the shape Core saves them; otherwise all three come from
     ``benchmark``. Core reports 0 for a value it did not measure, and a metric it did not measure is absent
     from the report.
-
-    ``execution_plans`` overrides the default full-model plans when a custom route ran instead. It must
-    name every component. If Core cannot export a route, use a status/reason object and save the
-    actual Run JSON in the report's evidence instead of reporting a different route's plan.
     """
     if not models:
         raise ValueError("models must name at least one component")
-    if execution_plans is not None and execution_plans.keys() != models.keys():
-        raise ValueError("execution_plans must name exactly the measured components")
     with tempfile.TemporaryDirectory() as scratch:
         core_report = _saved(benchmark, Path(scratch) / CORE_REPORT_FILE)
         measured_telemetry = (
@@ -123,10 +122,7 @@ def from_performance(
             "telemetry": measured_telemetry,
             "components": {
                 component: {
-                    "execution_plan": (
-                        json.loads(model.execution_plan().to_json())
-                        if execution_plans is None else execution_plans[component]
-                    ),
+                    "execution_plan": json.loads(model.execution_plan().to_json()),
                     "mla_layer_stats": layer_stats[component],
                     "mla_stage_stats": stage_stats[component],
                 }

@@ -51,6 +51,12 @@ def saved_report(path):
     return report
 
 
+def test_log_prints_to_standard_error_and_keeps_standard_output_clean(capsys):
+    model_report.log("evaluated", 5, "images")
+
+    assert capsys.readouterr() == ("", "evaluated 5 images\n")
+
+
 def test_performance_report_reads_core_report_and_saves_it_as_evidence(tmp_path):
     model_report.from_performance(Saved(CORE_REPORT), {"model": Model("resnet")}, workload="MPK default").save(tmp_path)
 
@@ -71,29 +77,6 @@ def test_energy_per_inference_matches_cores_energy_for_its_sample_count(tmp_path
     metrics = report.document["metrics"]
 
     assert metrics["energy_per_inference_joules"] == pytest.approx(CORE_REPORT["energy_joules"] / 1000)
-
-
-@pytest.mark.parametrize("plan", [
-    {"schema": "sima.neat.execution_plan", "model": "inference-only"},
-    {"status": "unavailable", "reason": "stage plan is not exported", "evidence": "encoder-run.json"},
-])
-def test_custom_route_plan_does_not_build_an_unused_default_route(tmp_path, plan):
-    class InferenceModel:
-        def execution_plan(self):
-            raise AssertionError("the default route was not measured")
-
-    report = model_report.from_performance(
-        Saved(CORE_REPORT), {"model": InferenceModel()}, workload="inference-only",
-        execution_plans={"model": plan},
-    )
-    report.save(tmp_path)
-    assert saved_report(tmp_path)["components"]["model"]["execution_plan"] == plan
-
-
-@pytest.mark.parametrize("plans", [{}, {"other": {}}])
-def test_custom_route_plans_must_cover_exactly_the_measured_components(plans):
-    with pytest.raises(ValueError, match="exactly the measured components"):
-        model_report.from_performance(Saved(CORE_REPORT), {"model": Model("m")}, workload="w", execution_plans=plans)
 
 
 def test_energy_per_inference_does_not_depend_on_the_compiled_batch(tmp_path):
@@ -197,10 +180,10 @@ SAMPLES = {"split": "val", "evaluated_samples": 1, "available_samples": 1}
 
 
 def test_speech_error_rates_are_unbounded_because_insertions_can_exceed_the_reference(tmp_path):
-    result = {**SAMPLES, "metrics": {"wer": 1.2, "cer": 0.0731}}
+    result = {**SAMPLES, "metrics": {"wer": 1.2, "wer_as_written": 1.3, "cer": 0.0731}}
     model_report.from_accuracy({"fleurs-en-us-test": result}).save(tmp_path)
     assert saved_report(tmp_path)["datasets"]["fleurs-en-us-test"]["metrics"] == result["metrics"]
-    assert {model_report.METRICS[name]["direction"] for name in ("wer", "cer")} == {"lower"}
+    assert {model_report.METRICS[name]["direction"] for name in result["metrics"]} == {"lower"}
 
 
 def test_depth_error_is_unbounded_but_threshold_accuracy_is_a_fraction(tmp_path):
