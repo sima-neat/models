@@ -52,7 +52,7 @@ build_profiles:
     calibration_dataset: wider-face-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 100}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
 # Scored against the upstream ONNX on WIDER FACE training images after the calibration draw, the calibration archive's
 # split, so no fidelity image calibrates the model.

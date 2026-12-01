@@ -142,7 +142,7 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
 
     assert parameters["precision"] == profile_id
     if profile_id == "w8a8":
-        assert (parameters["calibration_bins"], parameters["calibration_samples"]) == (2048, 100)
+        assert (parameters["calibration_bins"], parameters["calibration_samples"]) == (2048, 20)
 
 
 def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
@@ -158,8 +158,8 @@ def test_fidelity_images_must_follow_every_calibration_image(load_script: Callab
     recipe.check_fidelity_selection({"seed": 42, "offset": 100})
     with pytest.raises(ValueError, match="seed 7, but calibration uses 42"):
         recipe.check_fidelity_selection({"seed": 7, "offset": 100})
-    with pytest.raises(ValueError, match="inside the first 100 calibration images"):
-        recipe.check_fidelity_selection({"seed": 42, "offset": 99})
+    with pytest.raises(ValueError, match="inside the first 20 calibration images"):
+        recipe.check_fidelity_selection({"seed": 42, "offset": 19})
 
 
 @pytest.mark.parametrize(("precision", "calibrates"), [("w8a8", True), ("w16a16", False)])
