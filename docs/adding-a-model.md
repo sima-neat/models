@@ -64,9 +64,10 @@ models/<model-id>/
 Put every model-specific setting in `model.yaml`, not in separate
 configuration files. [Step 11](#11-write-the-readme) describes the README.
 
-Keep board-only code inside `performance.py` or `accuracy.py`. For ONNX, any other
-`.py` or `.sh` file under `scripts/` is a compile input, so a helper that
-`accuracy.py` imports recompiles the model when it changes. See [step
+Keep board-only code inside `performance.py` or `accuracy.py`, and code both run on
+the DevKit in `benchmark_runtime.py`. For ONNX, any other `.py` or `.sh` file under
+`scripts/` is a compile input, so another helper that `accuracy.py` imports
+recompiles the model when it changes. See [step
 9](#9-know-what-a-change-reruns).
 
 ## 3. Pin every input

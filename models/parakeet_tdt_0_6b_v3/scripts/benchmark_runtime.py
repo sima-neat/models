@@ -157,11 +157,12 @@ class Transcriber:
             run_options = pyneat.RunOptions()
             run_options.output_memory = pyneat.OutputMemory.Owned
             self.runner = self.model.build(tensors, run_options=run_options)
-        if not self.runner.push(tensors):
-            raise RuntimeError("the encoder rejected a window")
-        outputs = self.runner.pull(TIMEOUT_MS).tensors
+        outputs = self.runner.run(tensors, timeout_ms=TIMEOUT_MS)
         if len(outputs) != len(self.config["outputs"]):
-            raise RuntimeError(f"the encoder returned {len(outputs)} tensors within {TIMEOUT_MS} ms, expected 1")
+            raise RuntimeError(
+                f"the encoder returned {len(outputs)} tensors within {TIMEOUT_MS} ms, "
+                f"expected {len(self.config['outputs'])}"
+            )
         return encoded_rows(self.config, outputs[0].to_numpy(copy=False))
 
     def transcribe(self, audio):
