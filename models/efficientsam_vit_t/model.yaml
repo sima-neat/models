@@ -60,7 +60,7 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       image_encoder:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 32}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
       prompt_decoder:
         parameters: {precision: w8a8, calibration_bins: 2048}
 
