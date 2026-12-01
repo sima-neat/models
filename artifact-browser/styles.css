@@ -377,7 +377,7 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .pipeline-component .pipeline-row { background: var(--brand-soft); color: var(--brand); font-size: 16px; font-weight: 500; }
 .pipeline-cpu .pipeline-row { border: 1px dashed var(--line-strong); color: var(--ink); font-size: 15px; }
 /* The processor a step runs on, as a small label before its text, in its row's colour. */
-.pipeline-processor { flex: none; font: 600 11px var(--font-mono); letter-spacing: .06em; }
+.pipeline-processor { flex: none; font: 600 12px var(--font-body); letter-spacing: .04em; opacity: .7; }
 .performance-context { margin: 12px 0 0; color: var(--ink-soft); font-size: 13px; line-height: 1.5; }
 /* The commit and workflow that measured a result, at the end of its context line. */
 .measurement-link { display: inline-flex; align-items: center; gap: 4px; color: var(--blue); text-decoration: none; }
