@@ -186,6 +186,10 @@ comparable with the official model.
   tokenizer or lookup tables, `compile.py` writes them under the profile's output
   directory and lists each `path` and `sha256` as `runtime_files` in
   `compile-outputs.json`.
+  For learned initial tensors, derive them from the same original ONNX used for
+  partitioning; recomputing them in another framework can introduce rounding
+  differences despite identical weights. Compare the reconstructed full forward
+  pass, including those tensors, with the original graph.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.

@@ -168,6 +168,10 @@ the script's options. It rejects a Core result that holds a non-finite number.
 
 ## Multi-component models
 
+When component feature buffers are large, bound the profiling Model's queues
+with `ModelOptions.advanced_execution.internal_queue_depth` as the application
+does; default profiling queues can exhaust CMA before collecting MLA statistics.
+
 A multi-component script measures every MPK and the CPU work between them as one
 pipeline. RF-DETR's
 [script](https://github.com/sima-neat/models/blob/main/models/rf_detr_nano/scripts/performance.py)
