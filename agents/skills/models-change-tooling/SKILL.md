@@ -17,8 +17,7 @@ rows of every file the change will touch, and the reference that [`AGENTS.md`
    a push"](../../rules.md#before-a-push). When one matches, first look for a way to keep the
    change in the model's folder or in a file no fingerprint reads. When none exists, stop before
    you edit: tell the user the file, the stages it reruns, and how many models, and continue
-   only after a code owner in `.github/CODEOWNERS` approves. The step is done when no file
-   matches, or that approval is recorded for the description.
+   only after the user agrees. The step is done when no file matches, or the user has agreed.
 2. List every caller of what you will change: each `model-registry` command, runner script,
    workflow step, model script, and browser module. The step is done when each caller is named
    with the test that covers it.
@@ -32,8 +31,12 @@ rows of every file the change will touch, and the reference that [`AGENTS.md`
    `website/`, also run the [checks before a
    push](../../../artifact-browser/README.md#checks-before-a-push). The step is done when each
    passes, the test from step 3 included.
-6. Before the push, repeat step 1 for the files the change did touch. The step is done when
-   the stages and models that rerun are the ones the code owner approved.
+6. Before the push, repeat step 1 for the files the change did touch. When one matches, cancel
+   the branch's **Vulcan Model Orchestrator** run right after each push with `gh run cancel
+   <run-id>`, because every push to this repository starts one. Keep it cancelled until a code
+   owner in `.github/CODEOWNERS` approves the pull request, then start it with `gh run rerun
+   <run-id>`. The step is done when no file matches, or the newest run is cancelled and the
+   description's `Reruns` line says it waits for that approval.
 7. Write each lesson into the file that owns it, as [`rules.md` "Where a lesson
    goes"](../../rules.md#where-a-lesson-goes) says. The step is done when each lesson is
    written, or you can state `none` with the reason.
