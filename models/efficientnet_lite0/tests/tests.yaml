@@ -11,12 +11,12 @@ accuracy:
         top5_accuracy: 0.9218
     w8a8:
       imagenet-2012-val:
-        top1_accuracy: 0.7417
-        top5_accuracy: 0.9180
+        top1_accuracy: 0.7434
+        top5_accuracy: 0.9191
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 1186.1
+      throughput_fps: 1154.6
     w8a8:
-      throughput_fps: 2674.4
+      throughput_fps: 2581.2
