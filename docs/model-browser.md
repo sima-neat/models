@@ -324,10 +324,10 @@ in this order:
    LLM or VLM.
    The tiles, context line, and **Performance Details** are the
    [whole-model result](benchmarking.md#multi-component-models), with the
-   components and CPU step running together. Such a model shows no MLA-only
-   latency tile, because component numbers are never added together. The
-   Performance card lists each component's MLA-only latency under one
-   **MLA-only latency (mean)** row instead. **Runtime Layer Analysis**,
+   components and CPU step running together. Such a model keeps the SoC power
+   tile in place of the MLA-only latency tile, because component numbers are
+   never added together. The Performance card lists each component's MLA-only
+   latency under one **MLA-only latency (mean)** row instead. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's layer timings.
 3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:

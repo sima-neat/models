@@ -22,7 +22,7 @@ const KPI_METRICS = {
 };
 
 // What the MLA-only latency measures, for its tile and its row.
-const MLA_ONLY_INFO = "MLA only: mean time of one synchronous run of the compiled model on the MLA, over 200 consecutive runs. It leaves out preprocessing and postprocessing. Measured with MLA-RT.";
+const MLA_ONLY_INFO = "MLA only: mean time of one synchronous run of the compiled model on the MLA, over 200 consecutive runs, summed over its MLA stages. It leaves out preprocessing and postprocessing. Measured with MLA-RT.";
 const MLA_ONLY_RATE_INFO = "Inferences/s is derived from this latency, one run after another.";
 
 // Metrics the page shows in no tile or card and the CSV lists with a card, such as energy with power.
@@ -336,8 +336,8 @@ function performanceCsv(performance) {
     performance.components.filter(({ mlaOnlyLatency }) => mlaOnlyLatency).forEach(({ id: component, mlaOnlyLatency }) => {
       const { latency, rate } = mlaOnlyReading(mlaOnlyLatency);
       const name = named ? `, ${humanize(component)}` : "";
-      add(title, `MLA-only latency (mean)${name}`, latency.text, latency.unit, "mla_only_latency_us",
-        "Sum over the MLA stages, measured with MLA-RT");
+      add(title, `MLA-only latency (mean)${name}`, latency.text, latency.unit, "",
+        "Sum of mla_only_latency_us over the MLA stages");
       add(title, `MLA-only inferences/s${name}`, rate.text, rate.unit, "", "Derived from the MLA-only latency");
     });
   });

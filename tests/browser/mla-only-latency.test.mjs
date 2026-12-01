@@ -11,6 +11,17 @@ const {customerPerformanceReport, readPerformance} = await import(
   new URL('../../artifact-browser/model-report.js', import.meta.url));
 const {performanceSummary} = await import(new URL('../../artifact-browser/performance-section.js', import.meta.url));
 const {matchMlaStages} = await import(new URL('../../artifact-browser/mla-utilization.js', import.meta.url));
+const {componentPanels, humanize} = await import(new URL('../../artifact-browser/page-parts.js', import.meta.url));
+
+// The model page's Performance section, as model-view.js builds it, with the sections after the summary left out.
+const modelView = readFileSync(new URL('../../artifact-browser/model-view.js', import.meta.url), 'utf8');
+const sectionStart = modelView.indexOf('function modelPerformance(');
+const modelPerformance = new Function('readPerformance', 'pipelineOrder', 'humanize', 'componentPanels',
+  'performanceSummary', 'layerAnalysisSection', 'renderMlaUtilization', 'mlaStageSimulation', 'componentPrecisions',
+  'executionGraphSection',
+  `return (${modelView.slice(sectionStart, modelView.indexOf('\nfunction componentPrecisions(', sectionStart))}\n);`)(
+  readPerformance, () => null, humanize, componentPanels, performanceSummary, () => '', () => '', () => null,
+  () => ({}), () => '');
 
 // The ResNet-50 report the preview starts from, with yolo26n w8a8's DevKit readings at 1 GHz: one MLA stage whose
 // tile.lat mean is 782 µs and api.lat mean 836 µs, and its end-to-end latency and throughput.
@@ -42,6 +53,19 @@ test('a component sums its MLA stages and derives its rate from its batch', () =
     {ms: 0.836, inferencesPerSecond: 1000 / 0.836});
   const twoStages = read(report({model: [stage(0, 300, 336), stage(2, 450, 500)]}, {batch: 4})).components[0];
   assert.deepEqual(twoStages.mlaOnlyLatency, {ms: 0.836, inferencesPerSecond: 4000 / 0.836});
+});
+
+test('a component without a positive MLA-only latency on every stage, or without a batch, has none', () => {
+  assert.equal(read(report({model: [stage(0, 0, 0), stage(2, 0, 0)]})).components[0].mlaOnlyLatency, null);
+  assert.equal(read(report({model: [stage(0, 782, 836), stage(2, 0, 0)]})).components[0].mlaOnlyLatency, null);
+  const unbatched = report({model: [stage(0, 782, 836)]});
+  delete unbatched.components.model.execution_plan.model.batch;
+  assert.equal(read(unbatched).components[0].mlaOnlyLatency, null);
+
+  const html = performanceSummary(read(report({model: [stage(0, 0, 0)]})), run, 'yolo26n');
+  assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
+  assert.doesNotMatch(html, /Infinity|NaN/);
+  assert.doesNotMatch(performanceSummary(read(unbatched), run, 'yolo26n'), /MLA-only|NaN/);
 });
 
 test('a component with an MLA stage that lacks the field, or no profiled stages, has no MLA-only latency', () => {
@@ -97,11 +121,13 @@ test('a model measured as a whole across several components keeps SoC power and 
 });
 
 test('independent components each show their own MLA-only latency tile', () => {
-  const performance = read(report({image_encoder: [stage(0, 782, 836)], text_encoder: [stage(0, 400)]}, {scope: 'components'}));
-  const panel = (component) => performanceSummary({...performance, ...component, componentId: component.id,
-    components: [component]}, run, 'clip', component.id);
+  const value = report({image_encoder: [stage(0, 782, 836)], text_encoder: [stage(0, 400)]}, {scope: 'components'});
+  const variant = {performance: {run, report: value},
+    details: ['image_encoder', 'text_encoder'].map((id) => ({summary: {run: {metadata: {component_id: id}}}}))};
 
-  const [image, text] = performance.components.map(panel);
+  const html = modelPerformance(variant, 'clip');
+
+  const [image, text] = html.split('<div data-component-panel="').slice(1);
   assert.deepEqual(tiles(image), ['Throughput', 'Average latency', 'MLA-only latency', 'Inferences/Watt']);
   assert.deepEqual(tiles(text), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
 });
@@ -110,7 +136,7 @@ test('the CSV lists the MLA-only latency and its rate with the performance readi
   const html = performanceSummary(read(report({model: [stage(0, 782, 836)]})), run, 'yolo26n');
   const csv = decodeURIComponent(/href="data:text\/csv;charset=utf-8,([^"]+)"/.exec(html)[1]);
 
-  assert.match(csv, /\r\nPerformance,MLA-only latency \(mean\),0\.84,ms,mla_only_latency_us,/);
+  assert.match(csv, /\r\nPerformance,MLA-only latency \(mean\),0\.84,ms,,Sum of mla_only_latency_us over the MLA stages\r\n/);
   assert.match(csv, /\r\nPerformance,MLA-only inferences\/s,1196,inferences\/s,,Derived from the MLA-only latency/);
 });
 
