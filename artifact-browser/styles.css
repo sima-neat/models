@@ -373,7 +373,7 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .pipeline-end { min-height: 24px; color: var(--ink-soft); font-size: 14px; }
 .pipeline-end::before { width: 10px; height: 10px; border-radius: 50%; background: var(--line-strong); content: ""; }
 .pipeline-marker { width: 12px; height: 12px; border: 2px solid var(--line-strong); border-radius: 50%; background: var(--canvas); }
-.pipeline-row { display: flex; align-items: baseline; gap: 16px; padding: 10px 16px; border-radius: 10px; line-height: 1.4; }
+.pipeline-row { display: flex; align-items: baseline; gap: 16px; padding: 10px 16px; border-radius: 10px; line-height: 1.4; overflow-wrap: anywhere; }
 .pipeline-component .pipeline-row { background: var(--brand-soft); color: var(--brand); font-size: 16px; font-weight: 500; }
 .pipeline-cpu .pipeline-row { border: 1px dashed var(--line-strong); color: var(--ink); font-size: 15px; }
 /* The processor a step runs on, as a small label before its text, in its row's colour. */
