@@ -131,8 +131,9 @@ can judge the change without running it:
   reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
 - **One block per changed model:** the upstream source and revision, the license and its
   redistribution terms, the components in run order, each graph rewrite with its reason, the
-  quantization and compiler options of each build profile, the accuracy dataset and its
-  reference, and the table of stage results.
+  quantization and compiler options of each build profile, the variants, the accuracy dataset,
+  whether the result is judged against the FP32 baseline or a published score and where that
+  score comes from, and a table with each variant's performance and accuracy.
 - **Not verified:** each stage or check that did not run, and why.
 - **Tested locally:** which stages you ran for each build and whether each passed:
   compilation, MPK verification, the compile tests, performance, and accuracy.

@@ -44,7 +44,8 @@ how it meets that need. Say what changed only where the reason does not already 
 - **Components:** <each component in run order, where it runs, and the host step between them>
 - **Surgery:** <each rewrite and why the compiler or the MLA needs it, or none>
 - **Compile:** <weights, activations, and calibration per build profile, and each compiler option away from its default with its reason>
-- **Accuracy:** <dataset and split scored>, judged against <the FP32 baseline | the published score | no reference>. <Whether the source model reports its score on this dataset.>
+- **Variants:** <each build profile and what sets it apart. A commented-out profile with its reason.>
+- **Accuracy:** <dataset and split scored>, judged against <the FP32 baseline | the published score | no reference>. Published score from [<page>](<pinned source URL>), measured at <its conditions>. <Whether the source model reports its score on this dataset.>
 - **Builds:** every push | on demand
 
 ```text
@@ -88,7 +89,8 @@ line.
 | Source | `upstream.repository` and `upstream.revision` in `model.yaml`. When `upstream` is absent, the file-set source's `repository` as `https://huggingface.co/<repository>` and its `revision` ([product identity](../../../docs/metadata-schema.md#product-identity-and-provenance)) |
 | License | `license.spdx` and `license.redistribution` in `model.yaml`, and the `downloadable` value of that ID in `artifact-browser/licenses.json`. How it is handled: each `license` resource under `resources`, with the repository and commit its `uri` pins and its `install_path` under `licenses/`. Say so when the weights carry a second license, when the text is pinned from another repository, when the change adds the license to `licenses.json`, and when no file ships because the license forbids redistribution ([license](../../../docs/metadata-schema.md#license), [license files in the package](../../../docs/metadata-schema.md#license-files-in-the-package)) |
 | Reference | the `reference_metrics` values for the metric and dataset the Accuracy cell reports: the `published` score of the source model's authors and the `fp32_baseline` score on the package's own inputs, each labelled ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). Give both when the model declares both. Write `none` when it declares neither, and say so under `Not verified`, because the accuracy then has nothing to be judged against |
-| Accuracy | the model's first `accuracy` dataset and its split. The reference is the FP32 baseline when `reference_metrics` declares one for that dataset, and the published score otherwise ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
+| Variants | `build_profiles` in `model.yaml`, each with the parameters that differ from the others, and each commented-out profile with the reason in its comment |
+| Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the FP32 baseline when `reference_metrics` declares one for that dataset, and the published score otherwise ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
 | Other changes | each changed file outside `models/`, from the diff |
 | Surgery | the rewrites `prepare_model` in `surgery.py` runs, each with the purpose its docstring or comment states |
 | Components | `components` and `pipeline` in `model.yaml`, with each host step from `calibration.py` |
@@ -242,6 +244,8 @@ Refs #<issue>
   pull request is not about opens the `Reruns` line: the file, the stages, and how many models.
 - **One line per field, and no line a reviewer would not act on.** A model block fits on one
   screen.
+- **The table has one row per variant**, with that variant's own performance and accuracy. A
+  value never stands for several variants.
 - **Keep only what the reviewer needs to judge the change:** what changed, what it measured,
   what reran, and what can break. For a change to an existing model, a field line that did not
   change is left out. A new model gets every line.
