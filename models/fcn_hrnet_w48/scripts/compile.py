@@ -31,6 +31,7 @@ from afe.load.importers.general_importer import onnx_source
 from calibration import IMAGE_SIZE, calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
+from model_registry.fidelity import fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
 from surgery import prepare_model
@@ -150,49 +151,25 @@ def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict[s
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-fidelity-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         graph = prepare_model(source, Path(temporary))
         reference = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
-    totals = {"count": 0, "dot": 0.0, "expected": 0.0, "actual": 0.0, "error": 0.0, "absolute": 0.0, "max": 0.0}
+    compared = []
     agreeing = pixels = 0
     for name in names:
         sample = preprocess_image(images[name])
-        expected = reference.run(None, {INPUT: sample.transpose(2, 0, 1)[None]})[0].astype(np.float64)
+        expected = reference.run(None, {INPUT: sample.transpose(2, 0, 1)[None]})[0]
         actual = _logits(candidate.execute(inputs={InputName(INPUT): sample[None]}, use_jax=True))
-        if not (np.isfinite(expected).all() and np.isfinite(actual).all()):
-            raise RuntimeError(f"logits for {name} contain non-finite values")
-        error = actual - expected
-        totals["count"] += expected.size
-        totals["dot"] += float(np.dot(expected.ravel(), actual.ravel()))
-        totals["expected"] += float(np.sum(expected**2))
-        totals["actual"] += float(np.sum(actual**2))
-        totals["error"] += float(np.sum(error**2))
-        totals["absolute"] += float(np.sum(np.abs(error)))
-        totals["max"] = max(totals["max"], float(np.max(np.abs(error))))
+        compared.append({"logits": (expected, actual)})
         agreeing += int(np.sum(actual.argmax(1) == expected.argmax(1)))
         pixels += expected.shape[2] * expected.shape[3]
     # The fidelity schema holds only the numerical metrics, so the class agreement goes to the log.
     logging.info("Per-pixel class agreement with the ONNX source: %.4f over %d images", agreeing / pixels, len(names))
-    count = totals["count"]
-    expected_rms = max(np.sqrt(totals["expected"] / count), np.finfo(np.float64).eps)
-    norm = np.sqrt(totals["expected"] * totals["actual"])
-    return {
-        "schema_version": 1,
-        "model_id": MODEL_ID,
-        "build_profile_id": profile_id,
-        "status": config["status"],
-        "reference": "ONNX source cut by surgery.py (ONNX Runtime)",
-        "candidate": "Quantized AFE graph (JAX execute)",
-        "dataset": {key: config["dataset"][key] for key in ("id", "variant", "sha256")},
-        "selection": selection,
-        "samples": len(names),
-        "metrics": [
-            {
-                "name": "logits",
-                "cosine_similarity": float(np.clip(totals["dot"] / norm if norm else 1.0, -1.0, 1.0)),
-                "normalized_rmse": float(np.sqrt(totals["error"] / count) / expected_rms),
-                "mean_absolute_error": float(totals["absolute"] / count),
-                "max_absolute_error": totals["max"],
-            }
-        ],
-    }
+    return fidelity_report(
+        MODEL_ID,
+        profile_id,
+        config,
+        compared,
+        reference="ONNX source cut by surgery.py (ONNX Runtime)",
+        candidate="Quantized AFE graph (JAX execute)",
+    )
 
 
 def main() -> int:

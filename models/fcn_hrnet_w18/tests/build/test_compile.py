@@ -8,6 +8,7 @@ import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -118,6 +119,49 @@ def test_logits_come_back_in_onnx_order(load_script: Callable[[str], ModuleType]
     np.testing.assert_array_equal(recipe._logits([logits]), logits)
     with pytest.raises(RuntimeError, match="unexpected logits shape"):
         recipe._logits([logits[:, :, :64]])
+
+
+def test_fidelity_compares_the_quantized_logits_with_the_cut_onnx_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    fidelity = recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]
+    images = {"images/training/a.jpg": 1.0, "images/training/b.jpg": 2.0}
+    onnx_inputs, sessions = [], []
+
+    class Session:
+        def __init__(self, path: str, providers: list[str]) -> None:
+            sessions.append(path)
+
+        def run(self, outputs: None, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
+            onnx_inputs.append(feeds["image"].shape)
+            return [np.full(recipe.LOGITS_SHAPE, feeds["image"][0, 0, 0, 0], np.float32)]
+
+    def channels_last_logits(value: float) -> np.ndarray:
+        logits = np.full((1, 128, 128, 150), value, np.float32)
+        logits[..., -1] += 1
+        return logits
+
+    candidate = MagicMock()
+    # The compiler returns the logits channels-last. Each image's last class comes back 1 too high.
+    candidate.execute.side_effect = [[channels_last_logits(value)] for value in images.values()]
+    cut = tmp_path / "cut.onnx"
+    monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: cut)
+    monkeypatch.setattr(recipe, "fidelity_names", lambda dataset, seed, offset, samples: list(images))
+    monkeypatch.setattr(recipe, "read_images", lambda dataset, names: dict(images))
+    monkeypatch.setattr(recipe, "preprocess_image", lambda value: np.full((512, 512, 3), value, np.float32))
+    monkeypatch.setattr(recipe, "ort", MagicMock(InferenceSession=Session))
+
+    report = recipe.measure_fidelity(tmp_path / "model.onnx", candidate, tmp_path / "cal", fidelity, "w8a8")
+
+    # The reference is the graph surgery.py cut, which ends at the same logits as the compiled graph.
+    assert sessions == [str(cut)]
+    assert onnx_inputs == [(1, 3, 512, 512)] * 2
+    assert (report["model_id"], report["build_profile_id"], report["samples"]) == (recipe.MODEL_ID, "w8a8", 2)
+    (metric,) = report["metrics"]
+    assert metric["name"] == "logits"
+    assert metric["max_absolute_error"] == 1.0
+    assert metric["mean_absolute_error"] == pytest.approx(1 / 150)
 
 
 def test_mpk_interface_is_the_float32_onnx_interface(load_script: Callable[[str], ModuleType]) -> None:
