@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -57,14 +58,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first images only")
+    parser.add_argument("--limit", type=int, help="seeded sample; default evaluates all images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     dataset = Path(dataset_dir)
 
     labels = validation_labels(dataset)
     available = sorted(labels)
-    names = available[: args.limit] if args.limit else available
+    if args.limit is not None and not 0 < args.limit <= len(available):
+        raise SystemExit("--limit must be positive and no larger than the image count")
+    names = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
 
     model = pyneat.Model(str(parse_mpks(args.mpk)))
     runner = None
