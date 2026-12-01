@@ -10,6 +10,7 @@ from types import ModuleType
 
 import numpy as np
 import pytest
+from model_registry.errors import ValidationError
 from PIL import Image
 
 MODEL_DIR = Path(__file__).resolve().parents[2]
@@ -132,7 +133,7 @@ def test_fidelity_selection_is_the_declared_seeded_sample(
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
 def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
     recipe = load_script("compile")
-    parameters = recipe._parameters(profile_id)
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
 
     assert parameters["precision"] == profile_id
 
@@ -140,8 +141,8 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
 def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
 
-    with pytest.raises(ValueError, match="exactly one build profile named 'w32a32'"):
-        recipe._parameters("w32a32")
+    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
+        recipe.component_parameters(recipe.MODEL_DIR, "w32a32", recipe.COMPONENT_ID)
 
 
 def test_numerical_fidelity_compares_the_logits(load_script: Callable[[str], ModuleType]) -> None:
@@ -178,8 +179,12 @@ def test_bf16_builds_quantize_without_calibration_data(
     recipe = load_script("compile")
     monkeypatch.setattr(
         recipe,
-        "_parameters",
-        lambda profile_id: {"precision": "w16a16", "input_name": "pixel_values", "input_shape": [1, 3, 380, 380]},
+        "component_parameters",
+        lambda model_dir, profile_id, component_id: {
+            "precision": "w16a16",
+            "input_name": "pixel_values",
+            "input_shape": [1, 3, 380, 380],
+        },
     )
 
     with pytest.raises(RuntimeError, match="expected exactly one MPK archive"):
@@ -193,7 +198,9 @@ def test_compile_rejects_an_undeclared_precision_before_compiling(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "_parameters", lambda profile_id: {"precision": "fp32"})
+    monkeypatch.setattr(
+        recipe, "component_parameters", lambda model_dir, profile_id, component_id: {"precision": "fp32"}
+    )
 
     with pytest.raises(ValueError, match="unsupported precision 'fp32'"):
         recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
