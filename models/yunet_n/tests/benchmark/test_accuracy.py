@@ -99,6 +99,16 @@ def test_wider_face_ap_rewards_found_faces_and_ignores_unscored_ones(load_script
     assert found["hard"] == pytest.approx(2 / 3)
 
 
+def test_wider_face_ap_stays_finite_when_every_score_is_equal(load_script: Callable[[str], ModuleType]) -> None:
+    accuracy = load_script("accuracy")
+    truth = _truth()
+    single = {("0--Parade", "a"): np.array([[10, 10, 40, 40, 0.9]])}
+
+    # One image with one detection, and no detections at all (only placeholders): no two scores differ.
+    assert accuracy.evaluate(single, truth[:1]) == pytest.approx({"easy": 1.0, "medium": 0.5, "hard": 1 / 3})
+    assert accuracy.evaluate({}, truth) == pytest.approx({"easy": 0.0, "medium": 0.0, "hard": 0.0})
+
+
 def test_fp32_baseline_feeds_the_onnx_the_letterboxed_nchw_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:

@@ -211,7 +211,8 @@ def evaluate(
     scores = np.concatenate([found[:, 4] for found in rows.values()])
     low, spread = scores.min(), scores.max() - scores.min()
     for found in rows.values():
-        found[:, 4] = (found[:, 4] - low) / spread
+        # Equal scores, such as a single detection or only placeholders, all rank at the top threshold.
+        found[:, 4] = (found[:, 4] - low) / spread if spread else 1.0
     aps = {}
     for setting in SETTINGS:
         curve, faces_scored = np.zeros((THRESHOLDS, 2)), 0
