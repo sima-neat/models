@@ -195,46 +195,46 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_inputs(
             recipe.audit_mpk(_mpk(tmp_path / f"{name}.tar.gz", *arguments), "prompt_decoder")
 
 
-@pytest.mark.parametrize(
-    ("model", "arguments", "message"),
-    [
-        (
-            "efficientsam_ti_encoder.onnx",
-            ["--build-profile", "w16a16", "--compile-invocation", "w8a8"],
-            "named after it",
-        ),
-        (
-            "model.onnx",
-            ["--build-profile", "w16a16", "--compile-invocation", "w16a16"],
-            "the pinned efficientsam_ti_encoder",
-        ),
-        (
-            "efficientsam_ti_encoder.onnx",
-            ["--build-profile", "w16a16", "--compile-invocation", "w16a16"],
-            "must sit beside",
-        ),
-    ],
-)
 def test_compile_main_rejects_an_incomplete_invocation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     load_script: Callable[[str], ModuleType],
-    model: str,
-    arguments: list[str],
-    message: str,
 ) -> None:
     recipe = load_script("compile")
-    (tmp_path / model).write_bytes(b"onnx")
-    base = ["compile.py", "--model", str(tmp_path / model), "--dataset", str(tmp_path), "--fidelity-dataset",
-            str(tmp_path), "--output-dir", str(tmp_path / "out")]
-    monkeypatch.setattr(sys, "argv", base + arguments)
+    model = tmp_path / "efficientsam_ti_encoder.onnx"
+    model.write_bytes(b"onnx")
+    paths = ["--model", str(model), "--dataset", str(tmp_path), "--fidelity-dataset", str(tmp_path)]
+    profile = ["--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16", "--compile-invocation", "w8a8"]
+    monkeypatch.setattr(sys, "argv", ["compile.py", *paths, *profile])
 
     with pytest.raises(SystemExit) as stopped:
         recipe.main()
 
     assert stopped.value.code == 2
-    assert message in capsys.readouterr().err
+    assert "named after it" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    ("model", "datasets", "message"),
+    [
+        ("model.onnx", True, "the pinned efficientsam_ti_encoder"),
+        ("efficientsam_ti_encoder.onnx", True, "must sit beside"),
+        ("efficientsam_ti_encoder.onnx", False, "requires --dataset"),
+    ],
+)
+def test_compile_model_rejects_the_wrong_sources(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], model: str, datasets: bool, message: str
+) -> None:
+    recipe = load_script("compile")
+    (tmp_path / model).write_bytes(b"onnx")
+    if not datasets:
+        (tmp_path / "efficientsam_ti_decoder.onnx").write_bytes(b"onnx")
+    dataset = tmp_path if datasets else None
+
+    with pytest.raises(ValueError, match=message):
+        recipe.compile_model(tmp_path / model, "w16a16", dataset, dataset, tmp_path / "out")
     assert not (tmp_path / "out").exists()
 
 

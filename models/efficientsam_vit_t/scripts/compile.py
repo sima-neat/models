@@ -12,7 +12,6 @@ on coco-2017 cal images with the box of each image's largest annotated object, a
 
 from __future__ import annotations
 
-import argparse
 import functools
 import json
 import logging
@@ -20,11 +19,10 @@ import math
 import multiprocessing
 import os
 import shutil
-import tarfile
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -44,7 +42,7 @@ from afe.apis.model import L2CachingMode
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import MAX_POINTS, POINT_COLUMNS, POINT_TYPES, load_samples, prompt_inputs, select_samples
-from model_registry.compile_script import compiler_log_level
+from model_registry.compile_script import compiler_log_level, parse_arguments, read_mpk_manifest
 from model_registry.fetch import sha256_file
 from model_registry.model import load_model as load_metadata
 from onnx import numpy_helper, shape_inference
@@ -514,26 +512,9 @@ def _quantize_component(graph: Path, name: str, component_id: str, parameters: d
     )
 
 
-def _read_mpk_manifest(archive: Path) -> tuple[list[str], dict[str, Any]]:
-    with tarfile.open(archive, "r:gz") as stream:
-        members = stream.getmembers()
-        for member in members:
-            path = PurePosixPath(member.name)
-            if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk():
-                raise RuntimeError(f"unsafe MPK member: {member.name}")
-        names = [member.name for member in members]
-        manifests = [name for name in names if name.endswith("_mpk.json")]
-        if len(manifests) != 1:
-            raise RuntimeError(f"expected one MPK manifest, found {manifests}")
-        source = stream.extractfile(manifests[0])
-        if source is None:
-            raise RuntimeError(f"cannot read MPK manifest: {manifests[0]}")
-        return names, json.load(source)
-
-
 def audit_mpk(archive: Path, component_id: str) -> dict[str, Any]:
     """Require one MLA plugin, no CPU plugins and the component's inputs."""
-    names, manifest = _read_mpk_manifest(archive)
+    names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
     plugins = manifest.get("plugins", [])
@@ -775,8 +756,15 @@ def _write_compile_outputs(output_dir: Path, profile_id: str, archives: dict[str
                                                      encoding="utf-8")
 
 
-def compile_model(source: Path, profile_id: str, calibration_dataset: Path, fidelity_dataset: Path,
-                  output_dir: Path) -> dict[str, Path]:
+def compile_model(
+    source: Path, profile_id: str, calibration_dataset: Path | None, fidelity_dataset: Path | None, output_dir: Path
+) -> dict[str, Path]:
+    if source.name != SOURCE_FILES["image_encoder"]:
+        raise ValueError(f"--model must be the pinned {SOURCE_FILES['image_encoder']}")
+    if not (source.parent / SOURCE_FILES["prompt_decoder"]).is_file():
+        raise ValueError(f"{SOURCE_FILES['prompt_decoder']} must sit beside the encoder")
+    if calibration_dataset is None or fidelity_dataset is None:
+        raise ValueError("EfficientSAM ViT-T requires --dataset and --fidelity-dataset from dataset-registry")
     metadata = load_metadata(MODEL_DIR)
     component_parameters = _component_parameters(metadata, profile_id)
     precision = _precision_label(component_parameters)
@@ -813,30 +801,10 @@ def compile_model(source: Path, profile_id: str, calibration_dataset: Path, fide
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True, help="the encoder ONNX; the decoder ONNX sits beside it")
-    parser.add_argument("--dataset", type=Path, required=True, help="calibration images")
-    parser.add_argument("--fidelity-dataset", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    source = args.model.expanduser().resolve()
-    dataset = args.dataset.expanduser().resolve()
-    fidelity_dataset = args.fidelity_dataset.expanduser().resolve()
-    if source.name != SOURCE_FILES["image_encoder"] or not source.is_file():
-        parser.error(f"--model must be the pinned {SOURCE_FILES['image_encoder']}")
-    if not (source.parent / SOURCE_FILES["prompt_decoder"]).is_file():
-        parser.error(f"{SOURCE_FILES['prompt_decoder']} must sit beside the encoder")
-    if not dataset.exists():
-        parser.error(f"dataset does not exist: {dataset}")
-    if not fidelity_dataset.exists():
-        parser.error(f"fidelity dataset does not exist: {fidelity_dataset}")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
     outputs = compile_model(
-        source, args.build_profile, dataset, fidelity_dataset, args.output_dir.expanduser().resolve()
+        arguments.model, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset, arguments.output_dir
     )
     for component_id, archive in outputs.items():
         logging.info("Compiled %s MPK: %s", component_id, archive)
