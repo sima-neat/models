@@ -2,6 +2,7 @@
 build-on-demand: true
 display_name: YOLO26x-seg
 description: The largest YOLO26 instance segmenter here, for COCO objects.
+example_app: https://developer.sima.ai/examples/app/segmentation%2Fsingle-stream-instance-segmenter
 model_type: vision
 tasks: [instance_segmentation]
 
@@ -53,7 +54,7 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 1024, calibration_samples: 50}
+        parameters: {precision: w8a8, calibration_bins: 1024, calibration_samples: 20}
 
   w8a16:
     components:
