@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -193,7 +194,8 @@ def parse_dataset(parser: argparse.ArgumentParser, value: str, limit: int | None
         parser.error(f"expected all {IMAGES} ADE20K validation images, found {len(available)}")
     if limit is not None and not 1 <= limit <= len(available):
         parser.error(f"--limit must be between 1 and {len(available)}")
-    return root, available[:limit], len(available)
+    images = sorted(random.Random(0).sample(available, limit)) if limit else available
+    return root, images, len(available)
 
 
 def model_logits(path: Path, images: Sequence[Path]) -> Iterator[np.ndarray]:
@@ -242,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
     parser.add_argument("--resources", type=Path, help="package resource directory (license only)")
-    parser.add_argument("--limit", type=int, help="measure the first images only")
+    parser.add_argument("--limit", type=int, help="measure a seeded sample of images")
     args = parser.parse_args(argv)
     root, images, available = parse_dataset(parser, args.dataset, args.limit)
 
