@@ -13,6 +13,7 @@ measure on a DevKit.
 model
 ├── display_name ─────────── name on the model card
 ├── description ──────────── one-line description on the model card
+├── example_app ──────────── optional: Apps portal page of an application that runs the model
 ├── parameter_count_billion  optional: parameter count in billions
 ├── model_type ───────────── taxonomy ID
 ├── tasks ────────────────── taxonomy IDs
@@ -62,6 +63,18 @@ See [Model taxonomy](model-taxonomy.md) for sanctioned taxonomy values.
 Optional `parameter_count_billion` gives the unquantized total parameter count,
 including embeddings and all experts, in billions (for example `0.8` or `5.1`).
 Speculative models use the target's count.
+
+Optional `example_app` is the Apps portal page of an example application that runs
+this model:
+
+```yaml
+example_app: https://developer.sima.ai/examples/app/object-detection%2Fyolo26-object-detector
+```
+
+Copy the address from the application's page on the
+[Apps portal](https://developer.sima.ai/examples). The model browser shows an
+application icon beside the download action that opens it. Changing it reruns no
+stage.
 
 `upstream` records where the source model comes from, for people to review:
 
@@ -268,9 +281,13 @@ calibrations:
 A build profile that needs calibration names its entry with
 `calibration_dataset`. The recipe receives the verified archive as
 `--dataset`, calibrates the first component, and calibrates later components
-on its outputs. Calibration prepares quantization ranges; it is not a
+on its outputs. Calibration prepares quantization ranges. It is not a
 quality measurement. See [Datasets for local model
 development](datasets.md).
+
+A component's `calibration_samples` parameter sets how many samples it
+calibrates on. Keep it at 20 or fewer, because every sample adds compile time
+to each build. Validation does not check this value.
 
 ## Build profiles
 
@@ -279,20 +296,24 @@ build parameters:
 
 ```yaml
 build_profiles:
-  w8a8_w16a16:
+  w8a16_w16a16:
     calibration_dataset: coco-2017-cal
     components:
       backbone:
-        parameters: {precision: w8a8, calibration_samples: 50}
+        parameters: {precision: w8a16, per_token: true}
       decoder:
-        parameters: {precision: w16a16, calibration_samples: 50}
+        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 20}
 ```
+
+The model's `compile.py` decides what each parameter does. In this RF-DETR
+Nano profile, `per_token: true` gives each token's activations their own INT8
+scale in the backbone's INT8-weight operations.
 
 Compose the profile ID from the precision tokens in
 [`naming-conventions.yaml`](../naming-conventions.yaml): one token per
 component in component order, with a repeated token written once. Both
-components W8A8 is `w8a8`; an INT8 backbone followed by a BF16 decoder is
-`w8a8_w16a16`. Leave the target out of the ID. If two profiles of one model
+components W8A8 is `w8a8`. A W8A16 backbone followed by a BF16 decoder is
+`w8a16_w16a16`, as above. Leave the target out of the ID. If two profiles of one model
 would share an ID, append the first vocabulary tokens that tell them apart.
 The Model Browser shows variant IDs in uppercase, while
 `sima-cli models download --variant` takes the lowercase ID.
@@ -331,9 +352,9 @@ Each compiled MPK is named after its model and variant:
 `<model_id>_<profile_id>_<component_id>_mpk.tar.gz` when the model has
 several components. `scripts/compile.py` passes the name without
 `_mpk.tar.gz` to the compiler as the model name, and CI rejects an
-MPK with any other name. For example, RF-DETR's `w8a8_w16a16` profile
-produces `rf_detr_nano_w8a8_w16a16_backbone_mpk.tar.gz` and
-`rf_detr_nano_w8a8_w16a16_decoder_mpk.tar.gz`. The package and the browser and
+MPK with any other name. For example, RF-DETR's `w8a16_w16a16` profile
+produces `rf_detr_nano_w8a16_w16a16_backbone_mpk.tar.gz` and
+`rf_detr_nano_w8a16_w16a16_decoder_mpk.tar.gz`. The package and the browser and
 CLI downloads all use this name.
 
 ## Packages and pipeline
@@ -411,7 +432,7 @@ profile's MPKs. CI publishes it with the package.
 | --- | --- |
 | `status` | `diagnostic`, `provisional`, or `ready`. |
 | `dataset` | The Dataset Registry pin it compares on. |
-| `selection` | `method: seeded_random_without_replacement`, with `seed`, `offset`, and `samples`. |
+| `selection` | `method: seeded_random_without_replacement`, with `seed`, `offset`, and `samples`. The recipe sorts the split's image names, shuffles them with `random.Random(seed)`, and takes `samples` names from `offset`. `samples` is 1 to 5, because the compile runs the source and the quantized graph, in the Model Compiler, on each one. Validation rejects more. |
 | `outputs` | Output names of the model to compare. |
 
 The report follows
@@ -425,13 +446,14 @@ Measured on a DevKit by `scripts/accuracy.py` in the accuracy stage:
 ```yaml
 accuracy:
   datasets:
-  - {id: imagenet-2012, variant: mini, sha256: d769e759…, size_bytes: 356052889}
+  - {id: imagenet-2012, variant: val, sha256: 018bf95e…, size_bytes: 6666407650}
   build_profiles: [w8a8]
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-mini`. |
+| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
+| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, so the script evaluates at most that many samples of each dataset. Keep it no larger than the smallest dataset the model evaluates, because most `accuracy.py` scripts draw that many samples at random and stop with an error when a dataset holds fewer. Omitted, the script evaluates every sample. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from
@@ -465,7 +487,20 @@ scopes write one report per build profile. Core reports must hold the metrics
 customers can copy and run with PyNeat; YAML does not duplicate them.
 
 LLMs and VLMs use [MoLE workloads](benchmarking.md#llima-text-and-image-performance)
-with TTFT and token rates.
+with TTFT and token rates. A model whose build profiles declare a
+`benchmark_baseline` may measure a seeded random subset of each speculative
+benchmark dataset instead of every prompt:
+
+```yaml
+performance:
+  samples:
+    text: 50       # prompts per text dataset
+    image: 25      # prompts per image dataset; omit to measure every image prompt
+```
+
+`text` is required. The baseline measures the same prompts. Omitted, both
+deployments measure every prompt. Changing it measures
+that model's performance again.
 
 See [Accuracy and fidelity](local-accuracy-development.md) and [DevKit
 performance](benchmarking.md) for the scripts and reports, and [what a change
@@ -517,7 +552,10 @@ only numbers the source or the script prints, not values derived from them. Two
 entries of one origin may not give the same metric for the same dataset. An FP32
 baseline names one of the model's `accuracy` datasets. A reference score appears
 beside a measured one only when both name the same dataset `id`. The field
-feeds no fingerprint, so editing it reruns nothing.
+feeds no fingerprint, so editing it reruns nothing. `model-registry validate` and
+the DevKit accuracy test compare each build profile's accuracy with it, as
+[comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
+describes.
 
 ## Validation
 
