@@ -20,9 +20,9 @@ from afe.apis.model import Model as AfeModel
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
-from calibration import calibration_samples, fidelity_names, preprocess_image
+from calibration import CLASSES, calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
-from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
@@ -31,6 +31,9 @@ LOG = logging.getLogger("regnet_y_3_2gf.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "regnet_y_3_2gf"
 COMPONENT_ID = "model"
+# MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
+INPUT_BYTES = 3 * 224 * 224 * 4
+OUTPUT_BYTES = [CLASSES * 4]
 
 
 def _quantization(precision: str) -> QuantizationParams:
@@ -49,6 +52,27 @@ def _quantization(precision: str) -> QuantizationParams:
             weight_quantization_scheme=bfloat16_scheme(),
         )
     raise ValueError(f"unsupported precision {precision!r}")
+
+
+def audit_mpk(archive: Path, input_name: str) -> None:
+    """Require the whole network on one MLA segment, with no host code, and the declared interface."""
+    names, manifest = read_mpk_manifest(archive)
+    elfs = [name for name in names if name.endswith(".elf")]
+    shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
+    plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
+    mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
+    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU"}]
+    if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins:
+        raise RuntimeError(
+            f"invalid MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, host={len(host_plugins)}, "
+            f"shared_objects={shared_objects}"
+        )
+    inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
+    if inputs != {input_name: INPUT_BYTES}:
+        raise RuntimeError(f"MPK input interface mismatch: {inputs}")
+    outputs = [node.get("size") for node in (plugins[-1] if plugins else {}).get("output_nodes", [])]
+    if outputs != OUTPUT_BYTES:
+        raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 
 def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: Path | None) -> AfeModel:
@@ -85,6 +109,7 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
     archives = sorted(component_dir.glob("*_mpk.tar.gz"))
     if len(archives) != 1:
         raise RuntimeError(f"expected exactly one MPK archive, found {len(archives)} in {component_dir}")
+    audit_mpk(archives[0], input_name)
     LOG.info("Compiled MPK: %s", archives[0])
     return saved
 
