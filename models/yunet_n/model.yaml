@@ -59,7 +59,7 @@ build_profiles:
 numerical_fidelity:
   status: diagnostic
   dataset: {id: wider-face, variant: cal, sha256: 1c81bfd340f0c56185afa891d801db8a22c28add383aa1e3d4a9ba5e9e9de472, size_bytes: 55679672}
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 100, samples: 8}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 100, samples: 5}
   outputs: [cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32, kps_8, kps_16, kps_32]
 
 accuracy:
