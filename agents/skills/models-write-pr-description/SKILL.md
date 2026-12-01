@@ -31,11 +31,8 @@ cell, and each stage nobody ran is under `Not verified`.
 
 ````markdown
 ## Summary
-<Purpose: what this pull request does, in one plain sentence.>
-
-<Why: the reason it is needed, in one or two sentences.>
-
-<How: the approach in one or two sentences, naming the part that does the work.>
+<A short paragraph that answers three questions in plain sentences, without labels: what the
+pull request does, why it is needed, and how it does it.>
 
 ## <model_id>
 - **Source:** [<repository>@<short revision>](<repository>/tree/<revision>)
@@ -141,11 +138,8 @@ A pull request that changes no model folder draws no graph:
 
 ```markdown
 ## Summary
-<Purpose: what this pull request does, in one plain sentence.>
-
-<Why: the reason it is needed, in one or two sentences.>
-
-<How: the approach in one or two sentences, naming the part that does the work.>
+<A short paragraph that answers three questions in plain sentences, without labels: what the
+pull request does, why it is needed, and how it does it.>
 
 ## What changed
 - <One line per change, naming the file, command, or workflow it touches. Files that get the same change share one line.>
@@ -174,11 +168,7 @@ appears, because the model already exists. The numbers are illustrative.
 
 ````markdown
 ## Summary
-Raises the accuracy of the yolo26n `w8a8` build.
-
-The build lost more COCO mAP to quantization than `w8a16` did.
-
-It now calibrates on 20 images in place of 10, which raises its COCO mAP by 0.002.
+Raises the accuracy of the yolo26n `w8a8` build, which lost more COCO mAP to quantization than `w8a16` did. It now calibrates on 20 images in place of 10, which raises its COCO mAP by 0.002.
 
 ## yolo26n
 - **Quantization:** `w8a8` now calibrates on 20 coco-2017-cal images (was 10). `w8a16` and `w16a16` are unchanged.
@@ -240,10 +230,10 @@ Refs #<issue>
 
 ## Writing
 
-- **Open with the purpose, then why, then how**, before any block or table, each in plain
-  words a reader new to the change understands. The purpose says what the pull request does.
-  Why gives the reason: a problem, a request, or a model the catalog lacks. How names the
-  approach, so the reviewer knows what to look for in the diff.
+- **The Summary answers three questions** in plain sentences a reader new to the change
+  understands, without labels: what the pull request does, why it is needed, and how it does
+  it. The reason is a problem, a request, or a model the catalog lacks. The approach tells the
+  reviewer what to look for in the diff.
 - **Keep only what the reviewer needs to judge the change:** what changed, what it measured,
   what reran, and what can break. For a change to an existing model, a field line that did not
   change is left out. A new model gets every line.

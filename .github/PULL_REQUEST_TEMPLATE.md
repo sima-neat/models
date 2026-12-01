@@ -3,7 +3,7 @@
 
 ## Summary
 
-<!-- Purpose: what this pull request does, in one plain sentence. Then why it is needed, and how it does it. One or two sentences each. -->
+<!-- Answer three questions in plain sentences, without labels: what this pull request does, why it is needed, and how it does it. -->
 
 ## What changed
 
