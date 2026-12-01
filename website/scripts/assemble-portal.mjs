@@ -21,7 +21,7 @@ const fingerprintedAssets = [
   'app', 'state', 'audience', 'ui', 'metrics', 'api', 'catalog-view', 'compare-view', 'model-view', 'page-parts',
   'performance-section', 'execution-section', 'accuracy-section', 'download-dialog',
   'model-report', 'mla-layer-stats', 'mla-utilization', 'branch-builds', 'downloads', 'markdown', 'accuracy-metrics',
-  'brand', 'styles', 'config', 'portal-shell', 'hero-images', 'environment',
+  'brand', 'styles', 'config', 'portal-shell', 'hero-images', 'environment', 'analytics',
 ];
 const stylesheets = ['brand', 'styles'];
 const modules = fingerprintedAssets.filter((asset) => !stylesheets.includes(asset) && asset !== 'config');
@@ -63,9 +63,9 @@ browserHtml = browserHtml
 writeFileSync(join(output, 'index.html'), browserHtml);
 
 // Repository data the page reads beside the registry API. api.js fetches each file by its unfingerprinted
-// name: the order each multi-component model runs in, the scores each source model's authors published, and
-// the variants the customer view hides for low accuracy, and the name of each dataset, all built from the
-// repository by the registry tooling, and the browser's licenses.json, shipped as authored.
+// name: the order each multi-component model runs in, the scores each source model's authors published, the name
+// of each dataset, and the example application of each model, all built from the repository by the registry
+// tooling, and the browser's licenses.json, shipped as authored.
 const apiModule = join(output, `api.${revision}.js`);
 let apiSource = readFileSync(apiModule, 'utf8');
 function shipModelData(name, write) {
@@ -77,7 +77,7 @@ function shipModelData(name, write) {
   }
   apiSource = apiSource.replace(`"${url}"`, `"./${file}"`);
 }
-for (const name of ['component-pipelines', 'reference-metrics', 'low-accuracy-variants', 'dataset-names']) {
+for (const name of ['component-pipelines', 'reference-metrics', 'dataset-names', 'example-apps']) {
   shipModelData(name, (file) => execFileSync(process.env.PYTHON || 'python3', [
     '-m', 'model_registry', name, '--repository', repository, '--output', file,
   ], {env: {...process.env, PYTHONPATH: join(repository, 'tools')}, stdio: 'inherit'}));
