@@ -119,7 +119,6 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
             log_level=compiler_log_level(),
             tessellate_parameters=None,
             l2_caching_mode=L2CachingMode.NONE,
-            deployable=True,
         )
         archives = sorted(build_dir.glob("*_mpk.tar.gz"))
         if len(archives) != 1:
