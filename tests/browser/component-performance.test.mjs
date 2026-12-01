@@ -9,23 +9,28 @@ const start = source.indexOf('function modelPerformance(');
 const end = source.indexOf('\nfunction componentPrecisions(', start);
 const render = new Function('readPerformance', 'pipelineOrder', 'humanize', 'componentPanels', 'performanceSummary',
   'layerAnalysisSection', 'renderMlaUtilization', 'mlaStageSimulation', 'componentPrecisions', 'executionGraphSection',
-  `return (${source.slice(start, end)}\n);`);
+  'componentsAlone', `return (${source.slice(start, end)}\n);`);
 const stats = {execution_plan: null, mla_layer_stats: {status: 'not requested', layers: []},
   mla_stage_stats: {status: 'not requested', stages: []}};
 const base = {schema: 'sima.model-report', schema_version: 1, stage: 'performance', runtime: {pyneat: 'test'}};
 const humanize = id => id.replaceAll('_', ' ');
 
 function page(report) {
-  const summaries = [], panels = [];
+  const summaries = [], panels = [], alone = [];
   const modelPerformance = render(readPerformance, () => ['image_encoder', 'text_encoder'], humanize,
     (labels, markup) => {panels.push(labels); return markup.join('');},
     (result, run, modelId, componentId = '') => {
       summaries.push({rate: result.measurements.throughput_fps.value, componentId,
         componentCount: result.components.length, workload: result.workload});
       return String(result.measurements.throughput_fps.value);
-    }, () => '', () => '', () => null, () => ({}), () => '');
+    }, () => '', () => '', () => null, () => ({}), () => '',
+    components => {
+      alone.push(components.filter(component => component.measurements)
+        .map(component => [component.id, component.measurements.throughput_fps.value, component.workload]));
+      return '';
+    });
   const html = modelPerformance({performance: {run: {id: 'run'}, report}}, 'clip');
-  return {html, summaries, panels};
+  return {html, summaries, panels, alone};
 }
 
 test('the page presents each independent component with its own readings and workload', () => {
@@ -45,6 +50,43 @@ test('a composed two-component model keeps one combined performance summary', ()
     components: {backbone: stats, decoder: stats}});
   assert.deepEqual(result.panels, []);
   assert.deepEqual(result.summaries, [{rate: 160, componentId: '', componentCount: 2, workload: 'composed pipeline'}]);
+});
+
+test('a composed model shows its whole-model summary first, then each component measured alone', () => {
+  const result = page({...base, metrics: {throughput_fps: 30}, workload: 'composed pipeline', telemetry: {},
+    components: {
+      backbone: {...stats, metrics: {throughput_fps: 120}, workload: 'backbone alone', telemetry: {}},
+      decoder: {...stats, metrics: {throughput_fps: 300}, workload: 'decoder alone', telemetry: {}},
+    }});
+  // The headline stays the whole model's, never a sum or mean of the components'.
+  assert.deepEqual(result.summaries, [{rate: 30, componentId: '', componentCount: 2, workload: 'composed pipeline'}]);
+  assert.deepEqual(result.alone, [[['backbone', 120, 'backbone alone'], ['decoder', 300, 'decoder alone']]]);
+});
+
+test('the table of components measured alone lists each component in run order with its own readings', async () => {
+  const begin = performanceSource.indexOf('// What the table of components measured alone shows');
+  const finish = performanceSource.indexOf('\nexport function generativeBenchmark(', begin);
+  const {metricDefinition, metricDisplay} = await import('../../artifact-browser/metrics.js');
+  const measuredStart = performanceSource.indexOf('function measuredValue(');
+  const measuredEnd = performanceSource.indexOf('\nfunction metricRow(', measuredStart);
+  const table = new Function('metricDefinition', 'metricDisplay', 'escapeHtml', 'humanize', 'infoMark',
+    `${performanceSource.slice(measuredStart, measuredEnd)}\n${performanceSource.slice(begin, finish).replace('export ', '')}
+    return componentsAlone;`)(metricDefinition, metricDisplay, String, humanize, () => '');
+  // The registry may store the components in any order; the table follows the order the model runs them.
+  const report = {...base, metrics: {throughput_fps: 30}, workload: 'w', telemetry: {}, components: {
+    decoder: {...stats, metrics: {throughput_fps: 300}, workload: 'alone', telemetry: {}},
+    backbone: {...stats, metrics: {throughput_fps: 120, latency_avg_ms: 8.25}, workload: 'alone', telemetry: {}},
+  }};
+  const {components} = readPerformance({run: {id: 'run'}, report}, ['backbone', 'decoder']).value;
+  const html = table(components);
+  assert.match(html, /Each component alone/);
+  assert.match(html, /<th scope="col">Average latency \(ms\)<\/th><th scope="col">Throughput \(inferences\/s\)<\/th>/);
+  assert.ok(html.indexOf('backbone') < html.indexOf('decoder'));
+  assert.match(html, /<th scope="row">backbone<\/th><td>8\.25<\/td><td>120\.0<\/td>/);
+  assert.match(html, /<th scope="row">decoder<\/th><td>—<\/td><td>300\.0<\/td>/);
+  // A result from before components were measured alone shows no table.
+  const earlier = {...report, components: {backbone: stats, decoder: stats}};
+  assert.equal(table(readPerformance({run: {id: 'run'}, report: earlier}).value.components), '');
 });
 
 test('comparison does not turn independent component rates into whole-model throughput', () => {

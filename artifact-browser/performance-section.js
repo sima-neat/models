@@ -288,6 +288,15 @@ function performanceCsv(performance) {
     if (Number.isFinite(core.maximum)) add("CPU cores", `Core ${index}, peak`, core.maximum.toFixed(1), "%");
   });
   Object.keys(performance.measurements).filter((key) => !placed.has(key)).sort().forEach((key) => metric("Other", key));
+  // A whole-model result's components, each measured alone; an independent component's readings are the result's own.
+  if (performance.scope !== "components") {
+    performance.components.filter((component) => component.measurements).forEach(({ id, measurements }) => {
+      Object.keys(measurements).sort().forEach((key) => {
+        const shown = measuredValue(key, measurements[key]);
+        if (shown) add(`${humanize(id)} alone`, shown.label, shown.text, shown.unit, key, "Core benchmark of this component alone");
+      });
+    });
+  }
   const named = performance.components.length > 1;
   performance.components.forEach(({ id, layerAnalysis }) => {
     layerAnalysis?.layers.forEach((layer) => add(
@@ -321,6 +330,25 @@ export function performanceSummary(performance, run, modelId, componentId = "") 
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}
     <p class="performance-context">${escapeHtml(performanceContext(performance))}${measurementSource(run, modelId)}</p>
     ${disclosure(`performance:${run.id}${componentId ? `:${componentId}` : ""}`, "Performance Details", details.markup, details.titles.join(" · "))}`;
+}
+
+// What the table of components measured alone shows, in column order, when any component has the reading.
+const ALONE_METRICS = ["latency_avg_ms", "throughput_fps", "avg_power_watts", "energy_per_inference_joules", "mla_memory_peak_mib"];
+
+// A whole-model result's components, each measured alone after the whole model with Core's synthetic inputs. The
+// rows describe each component on its own; they are not a breakdown of the whole model and do not add up to it.
+export function componentsAlone(components) {
+  const measured = components.filter((component) => component.measurements && Object.keys(component.measurements).length);
+  if (!measured.length) return "";
+  const keys = ALONE_METRICS.filter((key) => measured.some((component) => measuredValue(key, component.measurements[key])));
+  const head = keys.map((key) => {
+    const definition = metricDefinition(key);
+    return `<th scope="col">${escapeHtml(definition.label)} (${escapeHtml(definition.unit)})</th>`;
+  }).join("");
+  const rows = measured.map((component) => `<tr><th scope="row">${escapeHtml(component.label || humanize(component.id))}</th>${keys
+    .map((key) => `<td>${escapeHtml(measuredValue(key, component.measurements[key])?.text ?? "—")}</td>`).join("")}</tr>`).join("");
+  return `<div class="components-alone"><h4>Each component alone${infoMark("Core's benchmark of each compiled component on its own, with synthetic inputs at its compiled shape, after the whole-model run. It leaves out Neat preprocessing and the CPU work between components, so these numbers do not add up to the whole model's.")}</h4>
+    <div class="components-alone-wrap"><table aria-label="Each component measured alone"><thead><tr><th scope="col">Component</th>${head}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
 export function generativeBenchmark(performance, run, method) {
