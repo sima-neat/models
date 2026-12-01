@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import os
@@ -31,6 +30,7 @@ from afe.load.importers.general_importer import onnx_source
 from calibration import CALIBRATION_SEED, calibration_images, fidelity_names, preprocess_image
 from model_inputs.images import read_images
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
+from model_registry.fidelity import write_fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
 from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
@@ -158,59 +158,27 @@ def _flatten(name: str, value: Any) -> np.ndarray:
     return array.reshape(SOURCE_OUTPUT_SHAPES[name])
 
 
-def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict[str, Any], profile_id: str) -> dict:
-    """Compare the quantized graph's 12 head maps with the upstream ONNX outputs on WIDER FACE training images."""
+def measure_fidelity(
+    source: Path, candidate: Any, dataset: Path, config: dict[str, Any]
+) -> list[dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """Pair the quantized graph's 12 head maps with the upstream ONNX outputs on WIDER FACE training images."""
     selection = config["selection"]
     names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
     images = read_images(dataset, names)
     reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
     reference_names = [value.name for value in reference.get_outputs()]
-    totals = {name: {"dot": 0.0, "expected": 0.0, "actual": 0.0, "error": 0.0, "absolute": 0.0, "max": 0.0, "count": 0}
-              for name in config["outputs"]}
+    compared = []
     for image_name in names:
         sample = preprocess_image(images[image_name])
         reference_outputs = reference.run(None, {INPUT: sample.transpose(2, 0, 1)[None]})
         expected = dict(zip(reference_names, reference_outputs, strict=True))
         outputs = candidate.execute(inputs={InputName(INPUT): sample[None]}, use_jax=True)
         actual = {name: _flatten(name, value) for name, value in zip(OUTPUTS, outputs, strict=True)}
-        for name, total in totals.items():
-            reference_value, compiled = expected[name].astype(np.float64), actual[name]
-            if not (np.isfinite(reference_value).all() and np.isfinite(compiled).all()):
+        for name in config["outputs"]:
+            if not (np.isfinite(expected[name]).all() and np.isfinite(actual[name]).all()):
                 raise RuntimeError(f"{name} for {image_name} contains non-finite values")
-            error = compiled - reference_value
-            total["dot"] += float(np.dot(reference_value.ravel(), compiled.ravel()))
-            total["expected"] += float(np.sum(reference_value**2))
-            total["actual"] += float(np.sum(compiled**2))
-            total["error"] += float(np.sum(error**2))
-            total["absolute"] += float(np.sum(np.abs(error)))
-            total["max"] = max(total["max"], float(np.max(np.abs(error))))
-            total["count"] += reference_value.size
-    metrics = []
-    for name, total in totals.items():
-        count = total["count"]
-        expected_rms = max(np.sqrt(total["expected"] / count), np.finfo(np.float64).eps)
-        norm = np.sqrt(total["expected"] * total["actual"])
-        metrics.append(
-            {
-                "name": name,
-                "cosine_similarity": float(np.clip(total["dot"] / norm if norm else 1.0, -1.0, 1.0)),
-                "normalized_rmse": float(np.sqrt(total["error"] / count) / expected_rms),
-                "mean_absolute_error": float(total["absolute"] / count),
-                "max_absolute_error": total["max"],
-            }
-        )
-    return {
-        "schema_version": 1,
-        "model_id": MODEL_ID,
-        "build_profile_id": profile_id,
-        "status": config["status"],
-        "reference": "Upstream ONNX (ONNX Runtime)",
-        "candidate": "Quantized AFE graph (JAX execute)",
-        "dataset": {key: config["dataset"][key] for key in ("id", "variant", "sha256")},
-        "selection": selection,
-        "samples": len(names),
-        "metrics": metrics,
-    }
+        compared.append({name: (expected[name], actual[name]) for name in config["outputs"]})
+    return compared
 
 
 def main() -> int:
@@ -225,15 +193,10 @@ def main() -> int:
     )
     logging.info("Compiled MPK: %s", archive)
     if fidelity is not None:
-        report = measure_fidelity(
-            arguments.model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile
+        compared = measure_fidelity(arguments.model, quantized, arguments.fidelity_dataset, fidelity)
+        write_fidelity_report(
+            MODEL_DIR, arguments.build_profile, compared, arguments.output_dir, reference="Upstream ONNX (ONNX Runtime)"
         )
-        (arguments.output_dir / "fidelity.json").write_text(
-            json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-        # The compiler reconfigures logging while it runs, so the summary is printed too.
-        summary = {metric["name"]: round(metric["cosine_similarity"], 6) for metric in report["metrics"]}
-        print(f"Fidelity cosine similarity: {json.dumps(summary)}", flush=True)
     return 0
 
 

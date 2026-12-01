@@ -7,7 +7,8 @@ import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import onnx
@@ -264,6 +265,53 @@ def test_head_maps_return_to_the_upstream_layout(load_script: Callable[[str], Mo
     np.testing.assert_array_equal(recipe._flatten("bbox_16", value), upstream)
     with pytest.raises(RuntimeError, match="unexpected bbox_16 shape"):
         recipe._flatten("bbox_16", value[..., :2])
+
+
+def test_fidelity_pairs_each_head_map_with_the_upstream_onnx_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    fidelity = recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]
+    images = {"WIDER_train/a.jpg": 1.0, "WIDER_train/b.jpg": 2.0}
+    onnx_inputs = []
+    # The upstream ONNX lists its outputs in its own order, so the pairs are matched by name.
+    upstream_order = list(reversed(recipe.OUTPUTS))
+
+    class Session:
+        def __init__(self, path: str, providers: list[str]) -> None:
+            pass
+
+        def get_outputs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name=name) for name in upstream_order]
+
+        def run(self, outputs: None, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
+            onnx_inputs.append(feeds[recipe.INPUT].shape)
+            value = feeds[recipe.INPUT][0, 0, 0, 0]
+            return [np.full(recipe.SOURCE_OUTPUT_SHAPES[name], value, np.float32) for name in upstream_order]
+
+    def channels_last(name: str, value: float) -> np.ndarray:
+        batch, channels, height, width = recipe.OUTPUT_SHAPES[name]
+        # The compiler returns each head map channels-last. kps_32 comes back 1 too high.
+        return np.full((batch, height, width, channels), value + (name == "kps_32"), np.float32)
+
+    candidate = MagicMock()
+    candidate.execute.side_effect = [
+        [channels_last(name, value) for name in recipe.OUTPUTS] for value in images.values()
+    ]
+    monkeypatch.setattr(recipe, "fidelity_names", lambda dataset, seed, offset, samples: list(images))
+    monkeypatch.setattr(recipe, "read_images", lambda dataset, names: dict(images))
+    monkeypatch.setattr(recipe, "preprocess_image", lambda value: np.full((640, 640, 3), value, np.float32))
+    monkeypatch.setattr(recipe, "ort", MagicMock(InferenceSession=Session))
+
+    compared = recipe.measure_fidelity(tmp_path / "model.onnx", candidate, tmp_path / "wider", fidelity)
+
+    assert onnx_inputs == [(1, 3, 640, 640)] * 2
+    assert [list(pairs) for pairs in compared] == [fidelity["outputs"]] * 2
+    for value, pairs in zip(images.values(), compared, strict=True):
+        for name, (expected, actual) in pairs.items():
+            assert expected.shape == actual.shape == tuple(recipe.SOURCE_OUTPUT_SHAPES[name])
+            np.testing.assert_array_equal(actual - expected, 1.0 if name == "kps_32" else 0.0)
+            assert (expected == value).all()
 
 
 @pytest.mark.parametrize(
