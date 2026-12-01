@@ -583,15 +583,8 @@ def _compile_component(quantized: Any, build_dir: Path, component_id: str, preci
         tessellate_parameters=None,
         l2_caching_mode=L2CachingMode.NONE,
         preserve=True,
-        deployable=True,
-        retained_temporary_directory_name=None,
-        use_power_limits=False,
-        max_mla_power=None,
         # The option applies to every layer norm, and INT8 ones reject it.
         layer_norm_use_fp32_intermediates=precision == "w16a16",
-        rms_norm_use_fp32_intermediates=False,
-        enable_filter_sharing=False,
-        layout_search_effort_level=0,
     )
     archive = _find_mpk(build_dir, component_id)
     audit_mpk(archive, component_id)
