@@ -180,6 +180,15 @@ comparable with the official model.
 - For graph surgery in PyTorch, publish the checkpoint with
   `outputs: [weights.pth]`. `surgery.py` edits the model and exports the ONNX to
   compile, so `compilation.format` stays `onnx`.
+- When a model input has five dimensions, such as a video clip in
+  (N, C, T, H, W) order, give the graph a 4D input that stacks the frames along
+  the height, (N, C, T*H, W), and start the graph with a `Reshape` back to the
+  clip. PyNeat 0.6.2 cannot build a runner for an MPK whose inputs have five
+  dimensions: `Model.build` fails with "publication strides differ from kernel
+  output". The reshape moves no data, because frame t's row h is already row
+  t*H + h, so the host builds each input with a plain `reshape` of the
+  channels-last clip and passes it as a `pyneat.Tensor` with
+  `layout=pyneat.TensorLayout.HWC`.
 - When surgery derives files the application runs on the CPU, such as a
   tokenizer or lookup tables, `compile.py` writes them under the profile's output
   directory and lists each `path` and `sha256` as `runtime_files` in
