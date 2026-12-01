@@ -233,7 +233,7 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
 def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
     expected = {"precision": profile_id}
     if profile_id == "w8a8":
-        expected |= {"calibration_bins": 2048, "calibration_samples": 50}
+        expected |= {"calibration_bins": 2048, "calibration_samples": 20}
 
     assert load_script("compile")._parameters(profile_id) == expected
 
