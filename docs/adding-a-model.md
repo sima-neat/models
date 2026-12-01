@@ -464,8 +464,11 @@ performance:
 ```
 
 The shared limits apply to each component separately. Whole-model scope keeps
-the flat `expected.<profile>.throughput_fps` form below. See
-[independent components](benchmarking.md#independent-components).
+the flat `expected.<profile>.throughput_fps` form below. A whole-model model of
+several components may add a `components` map beside it, with every component's
+throughput measured alone. See
+[independent components](benchmarking.md#independent-components) and
+[multi-component models](benchmarking.md#multi-component-models).
 
 A measured value passes when it falls at most 5% below its expected accuracy
 or 10% below its expected throughput. For a metric that `metrics.json` marks
