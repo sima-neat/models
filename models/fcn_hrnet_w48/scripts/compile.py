@@ -176,7 +176,9 @@ def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     # force replaces any handler an import installed first, which would otherwise drop these lines from the job log.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    archive, quantized = compile_model(arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    archive, quantized = compile_model(
+        arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset
+    )
     logging.info("Compiled MPK: %s", archive)
     fidelity = load_metadata(MODEL_DIR).get("numerical_fidelity")
     if fidelity is not None:
