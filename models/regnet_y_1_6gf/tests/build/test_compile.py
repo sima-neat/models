@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import random
 import sys
 import tarfile
@@ -169,6 +170,46 @@ def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str
 
     with pytest.raises(ValueError, match="unsupported precision 'w8a16'"):
         recipe._quantization("w8a16")
+
+
+def _mpk_manifest() -> dict:
+    """The plugin chain of a compiled W8A8 MPK: a quantize of the image, the MLA, then a slice and a dequantize."""
+    return {
+        "input_nodes": [{"name": "pixel_values", "size": 1 * 3 * 224 * 224 * 4}],
+        "plugins": [
+            {"sequence": 1, "processor": "EV74", "name": "quantize_0"},
+            {"sequence": 2, "processor": "MLA", "name": "MLA_0"},
+            {"sequence": 3, "processor": "EV74", "name": "slice_MLA_0_slice_transform"},
+            {"sequence": 4, "processor": "EV74", "name": "dequantize_1", "output_nodes": [{"size": 1000 * 4}]},
+        ],
+    }
+
+
+@pytest.mark.parametrize("case", ["valid", "two_inputs", "output", "two_mla", "host", "shared_object"])
+def test_mpk_audit_requires_one_mla_segment_and_the_image_to_logits_interface(
+    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    manifest = _mpk_manifest()
+    plugins = manifest["plugins"]
+    files = {"model_stage1_mla.elf": b"elf"}
+    if case == "two_inputs":
+        manifest["input_nodes"].append({"name": "mask", "size": 1 * 224 * 224 * 4})
+    elif case == "output":
+        plugins[-1]["output_nodes"][0]["size"] = 1001 * 4
+    elif case == "two_mla":
+        plugins.insert(2, {"sequence": 2, "processor": "MLA", "name": "MLA_1"})
+    elif case == "host":
+        plugins.insert(2, {"sequence": 2, "processor": "A65", "name": "softmax"})
+    elif case == "shared_object":
+        files["libsoftmax.so"] = b"so"
+    archive = _write_archive(tmp_path / "model_mpk.tar.gz", {**files, "model_mpk.json": json.dumps(manifest).encode()})
+
+    if case == "valid":
+        recipe.audit_mpk(archive, "pixel_values")
+    else:
+        with pytest.raises(RuntimeError):
+            recipe.audit_mpk(archive, "pixel_values")
 
 
 def test_bf16_builds_quantize_without_calibration_data(
