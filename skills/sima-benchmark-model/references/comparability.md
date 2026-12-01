@@ -48,10 +48,11 @@ and select the build profile's tab. Compare these fields:
 Throughput and average latency are end to end: they cover the whole execution
 graph, from input to result. The MLA-only latency covers only the compiled
 model's runs on the MLA, so compare it with MLA-RT's `api.lat`, as
-[MLA profiling](performance-script.md#mla-profiling) describes. The inferences/s
-beside it is the batch in the execution plan divided by that latency, the rate of
-one run after another, and is not a throughput measurement. A page whose
-report has no MLA-only latency shows SoC power in that tile. SoC power adds up
+[MLA profiling](performance-script.md#mla-profiling) describes. The page's
+MLA-only throughput (synchronous) is the batch in the execution plan divided by
+that latency: the inferences per second when the MLA runs one synchronous run
+after another. Throughput keeps several inputs in flight, so it can be higher.
+A page whose report has no MLA-only latency shows SoC power in that tile. SoC power adds up
 separate power readings and matches no single field of the report, so compare
 throughput, latency, and accuracy.
 

@@ -21,9 +21,9 @@ const KPI_METRICS = {
   latency_avg_ms: "End to end: mean time for one inference over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
 };
 
-// What the MLA-only latency measures, for its tile and its row.
+// What the MLA-only latency measures, for its tile and its row, and what the rate derived from it measures.
 const MLA_ONLY_INFO = "MLA only: mean time of one synchronous run of the compiled model on the MLA, over 200 consecutive runs, summed over its MLA stages. It leaves out preprocessing and postprocessing. Measured with MLA-RT.";
-const MLA_ONLY_RATE_INFO = "Inferences/s is derived from this latency, one run after another.";
+const MLA_ONLY_RATE_INFO = "MLA only: inferences per second when the MLA runs the compiled model one synchronous run after another, derived from the MLA-only latency.\nThe end-to-end Throughput keeps several inputs in flight, so it can be higher.";
 
 // Metrics the page shows in no tile or card and the CSV lists with a card, such as energy with power.
 const CSV_EXTRA_METRICS = { power: ["energy_per_inference_joules"] };
@@ -118,7 +118,8 @@ function kpiTile(key, metric) {
   return value ? tile(value.label, value.text, value.unit, "", KPI_METRICS[key]) : "";
 }
 
-// A component's MLA-only latency as the page shows it: "0.84 ms", and its derived rate, "1196 inferences/s".
+// A component's MLA-only latency as the page shows it, "0.84 ms", and the synchronous throughput derived from it,
+// "1196 inferences/s".
 function mlaOnlyReading({ ms, inferencesPerSecond }) {
   return {
     latency: { text: ms.toFixed(2), unit: "ms" },
@@ -172,21 +173,19 @@ function secondaryTiles(measurements, components) {
     + (soc > 0 && Number.isFinite(throughput) ? tile("Inferences/Watt", (throughput / soc).toFixed(1), "", "SoC Power") : "");
 }
 
-// The Performance card's MLA-only latency rows: "0.84 ms / 1196 inferences/s" for a model's one component, or
-// a row for each component under one heading row. Components without an MLA-only latency show "—".
+// The Performance card's MLA-only rows: the latency, "0.84 ms", and the synchronous throughput derived from it,
+// "1196 inferences/s", for a model's one component, or each under a heading row with a row for each component.
+// Components without an MLA-only latency show "—".
 function mlaOnlyRows(components) {
   if (!components.some(({ mlaOnlyLatency }) => mlaOnlyLatency)) return "";
-  const label = "MLA-only latency (mean)";
-  const info = infoMark(`${MLA_ONLY_INFO}\n${MLA_ONLY_RATE_INFO}`);
-  const cell = (mlaOnly) => {
-    if (!mlaOnly) return "<td>—</td>";
-    const { latency, rate } = mlaOnlyReading(mlaOnly);
-    const value = ({ text, unit }) => `${escapeHtml(text)}<small>${escapeHtml(unit)}</small>`;
-    return `<td>${value(latency)} / ${value(rate)}</td>`;
-  };
-  if (components.length === 1) return `<tr><th scope="row">${readingLabel(label)}${info}</th>${cell(components[0].mlaOnlyLatency)}</tr>`;
-  return `<tr><th scope="row">${readingLabel(label)}${info}</th><td></td></tr>${components.map(({ id, mlaOnlyLatency }) =>
-    `<tr class="depth-1"><th scope="row">${escapeHtml(humanize(id))}</th>${cell(mlaOnlyLatency)}</tr>`).join("")}`;
+  const readings = [["MLA-only latency (mean)", MLA_ONLY_INFO, "latency"], ["MLA-only throughput (synchronous)", MLA_ONLY_RATE_INFO, "rate"]];
+  return readings.map(([label, info, reading]) => {
+    const heading = `<th scope="row">${readingLabel(label)}${infoMark(info)}</th>`;
+    const cell = (mlaOnly) => readingCell(mlaOnly && mlaOnlyReading(mlaOnly)[reading]);
+    if (components.length === 1) return `<tr>${heading}${cell(components[0].mlaOnlyLatency)}</tr>`;
+    return `<tr>${heading}<td></td></tr>${components.map(({ id, mlaOnlyLatency }) =>
+      `<tr class="depth-1"><th scope="row">${escapeHtml(humanize(id))}</th>${cell(mlaOnlyLatency)}</tr>`).join("")}`;
+  }).join("");
 }
 
 function railDot(key) {
@@ -338,7 +337,7 @@ function performanceCsv(performance) {
       const name = named ? `, ${humanize(component)}` : "";
       add(title, `MLA-only latency (mean)${name}`, latency.text, latency.unit, "",
         "Sum of mla_only_latency_us over the MLA stages");
-      add(title, `MLA-only inferences/s${name}`, rate.text, rate.unit, "", "Derived from the MLA-only latency");
+      add(title, `MLA-only throughput (synchronous)${name}`, rate.text, rate.unit, "", "Derived from the MLA-only latency");
     });
   });
   namedRails(performance.measurements).forEach((rail) => {

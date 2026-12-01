@@ -279,10 +279,12 @@ in this order:
    Customers do not see this section, because its rates rest on a simulator estimate.
    **Performance Details** has three cards on the left:
    **Performance** with the throughput, the latency as mean / p50 / p95 / p99
-   in one row, and the MLA-only latency (mean) with the inferences per second
-   it gives when one run follows another, such as `0.84 ms / 1196
-   inferences/s`. That rate is derived from the MLA-only latency and is not a
-   throughput measurement. **Heat** with the SoC and SoM temperatures;
+   in one row, the MLA-only latency (mean), such as `0.84 ms`, and the
+   MLA-only throughput (synchronous), such as `1196 inferences/s`. The
+   MLA-only throughput is the inferences per second when the MLA runs one
+   synchronous run after another, derived from the MLA-only latency. The
+   end-to-end throughput keeps several inputs in flight, so it can be higher.
+   **Heat** with the SoC and SoM temperatures;
    and **CPU** with the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak. On the right,
    **Power** opens with a bar that splits the average SoM power by rail; the
@@ -300,7 +302,7 @@ in this order:
    Sentinel version and the samples behind the board readings, or why they
    are missing) and the runtime. Beside it, **Raw result** downloads the
    model report and **Download CSV** saves one table of the result's context,
-   every metric, the MLA-only latency and its rate, every SoM rail, every CPU core, and all compiled layer timings.
+   every metric, the MLA-only latency and its synchronous throughput, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
    so a new metric shows up without a browser change.
    **DevKit**, last on the right, shows the MLA clock, the CPU clock, and the SoM memory
@@ -327,7 +329,8 @@ in this order:
    components and CPU step running together. Such a model keeps the SoC power
    tile in place of the MLA-only latency tile, because component numbers are
    never added together. The Performance card lists each component's MLA-only
-   latency under one **MLA-only latency (mean)** row instead. **Runtime Layer Analysis**,
+   latency under one **MLA-only latency (mean)** row and its MLA-only
+   throughput under one **MLA-only throughput (synchronous)** row instead. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's layer timings.
 3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:

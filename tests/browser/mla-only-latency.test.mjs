@@ -76,7 +76,7 @@ test('a component with an MLA stage that lacks the field, or no profiled stages,
   assert.equal(read(unprofiled).components[0].mlaOnlyLatency, null);
 });
 
-test('the MLA-only latency takes the SoC power tile and gets its own Performance row', () => {
+test('the MLA-only latency takes the SoC power tile and gets its own Performance rows', () => {
   const html = performanceSummary(read(report({model: [stage(0, 782, 836)]})), run, 'yolo26n');
 
   assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'MLA-only latency', 'Inferences/Watt']);
@@ -84,12 +84,16 @@ test('the MLA-only latency takes the SoC power tile and gets its own Performance
   assert.match(html, /<strong>0\.84<small>ms<\/small><\/strong>/);
   const card = performanceCard(html);
   assert.deepEqual([...card.matchAll(/<th scope="row">([^<]+)/g)].map(([, label]) => label),
-    ['Throughput', 'Latency', 'MLA-only latency']);
+    ['Throughput', 'Latency', 'MLA-only latency', 'MLA-only throughput']);
   assert.match(card, /<td>3\.94 \/ 3\.93 \/ 4\.10 \/ 4\.20<small>ms<\/small><\/td>/);
-  assert.match(card, /<td>0\.84<small>ms<\/small> \/ 1196<small>inferences\/s<\/small><\/td>/);
-  assert.match(card, /Inferences\/s is derived from this latency, one run after another\./);
-  // The derived rate is never called throughput, which names the end-to-end rate.
-  assert.doesNotMatch(card.slice(card.indexOf('MLA-only latency')), /throughput/i);
+  assert.match(card, /MLA-only latency<span class="qualifier">\(mean\)<\/span><span class="info-mark"[^>]*>i<\/span><\/th><td>0\.84<small>ms<\/small><\/td>/);
+  assert.match(card, /MLA-only throughput<span class="qualifier">\(synchronous\)<\/span><span class="info-mark"[^>]*>i<\/span><\/th><td>1196<small>inferences\/s<\/small><\/td>/);
+  // The latency row leaves the rate to its own row, which says why the end-to-end throughput can be higher.
+  const [latencyInfo, rateInfo] = [...card.matchAll(/MLA-only [^<]+<span class="qualifier">[^<]+<\/span><span class="info-mark"[^>]*data-tooltip="([^"]+)"/g)]
+    .map(([, text]) => text);
+  assert.doesNotMatch(latencyInfo, /inferences/i);
+  assert.match(rateInfo, /one synchronous run after another, derived from the MLA-only latency\./);
+  assert.match(rateInfo, /The end-to-end Throughput keeps several inputs in flight, so it can be higher\./);
 });
 
 test('the end-to-end tiles and rows say they cover the whole execution graph', () => {
@@ -115,9 +119,11 @@ test('a model measured as a whole across several components keeps SoC power and 
 
   assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
   const card = performanceCard(html);
-  assert.match(card, /<tr><th scope="row">MLA-only latency<span class="qualifier">\(mean\)<\/span><span class="info-mark"[^>]*>i<\/span><\/th><td><\/td><\/tr>/);
-  assert.match(card, /<tr class="depth-1"><th scope="row">Backbone<\/th><td>0\.84<small>ms<\/small> \/ 1196<small>inferences\/s<\/small><\/td><\/tr>/);
-  assert.match(card, /<tr class="depth-1"><th scope="row">Decoder<\/th><td>—<\/td><\/tr>/);
+  const heading = (name, qualifier) => `<tr><th scope="row">${name}<span class="qualifier">\\(${qualifier}\\)<\\/span><span class="info-mark"[^>]*>i<\\/span><\\/th><td><\\/td><\\/tr>`;
+  const component = (name, cell) => `<tr class="depth-1"><th scope="row">${name}<\\/th><td>${cell}<\\/td><\\/tr>`;
+  assert.match(card, new RegExp(heading('MLA-only latency', 'mean') + component('Backbone', '0\\.84<small>ms<\\/small>')
+    + component('Decoder', '—') + heading('MLA-only throughput', 'synchronous')
+    + component('Backbone', '1196<small>inferences\\/s<\\/small>') + component('Decoder', '—')));
 });
 
 test('independent components each show their own MLA-only latency tile', () => {
@@ -132,12 +138,12 @@ test('independent components each show their own MLA-only latency tile', () => {
   assert.deepEqual(tiles(text), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
 });
 
-test('the CSV lists the MLA-only latency and its rate with the performance readings', () => {
+test('the CSV lists the MLA-only latency and its synchronous throughput with the performance readings', () => {
   const html = performanceSummary(read(report({model: [stage(0, 782, 836)]})), run, 'yolo26n');
   const csv = decodeURIComponent(/href="data:text\/csv;charset=utf-8,([^"]+)"/.exec(html)[1]);
 
   assert.match(csv, /\r\nPerformance,MLA-only latency \(mean\),0\.84,ms,,Sum of mla_only_latency_us over the MLA stages\r\n/);
-  assert.match(csv, /\r\nPerformance,MLA-only inferences\/s,1196,inferences\/s,,Derived from the MLA-only latency/);
+  assert.match(csv, /\r\nPerformance,MLA-only throughput \(synchronous\),1196,inferences\/s,,Derived from the MLA-only latency/);
 });
 
 test('the customer report keeps the MLA-only latency', () => {
