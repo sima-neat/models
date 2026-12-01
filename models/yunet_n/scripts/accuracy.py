@@ -71,6 +71,8 @@ def head_maps(outputs: Sequence[np.ndarray]) -> dict[str, np.ndarray]:
         array = np.asarray(output, dtype=np.float32)
         if array.size != grid * grid * channels or array.shape[-1] != channels:
             raise RuntimeError(f"unexpected {name} shape {array.shape}")
+        if not np.isfinite(array).all():
+            raise RuntimeError(f"{name} contains non-finite values")
         maps[name] = array.reshape(grid * grid, channels)
     return maps
 
