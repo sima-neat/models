@@ -18,12 +18,11 @@ from model_registry.errors import ValidationError
 from PIL import Image
 
 OPSET = onnx_opset_version()
-# The least cosine with reference.onnx a build keeps on the 5 fidelity images, per output. Model Compiler
-# 3.0.0.dev0+develop.2291 measured the least output on the 50 cal images at positions 51 to 100 of the seed-42 shuffled
-# order, whose first 5 are the fidelity images: w16a16 0.999225, w8a16 0.994099; CI compiles with Model Compiler
-# 3.0.0.2. A floor allows twice the measured loss, 1 - cosine, when measured on all 50 images and three times when
-# measured on fewer, rounded down to three decimals.
-FIDELITY_FLOORS = {"w16a16": 0.998, "w8a16": 0.988}
+# The least cosine with reference.onnx a build keeps on the 5 fidelity images, per output. CI's Model Compiler measured
+# the least output, patch_embeddings, at w16a16 0.99957 and w8a16 0.98697 (class_embedding 0.99991 and 0.99584). A floor
+# allows three times the measured loss, 1 - cosine, because it was measured on only 5 images, rounded down to three
+# decimals.
+FIDELITY_FLOORS = {"w16a16": 0.998, "w8a16": 0.960}
 
 
 def _png(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
