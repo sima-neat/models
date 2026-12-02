@@ -115,6 +115,30 @@ def test_other_openmmlab_files_are_not_sources(path: str) -> None:
         SourceSpec(uri=f"https://download.openmmlab.com/{path}", sha256=DIGEST, size_bytes=10).resolve_url()
 
 
+META_RESEARCH_CHECKPOINT = "https://dl.fbaipublicfiles.com/dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth"
+
+
+def test_meta_research_released_checkpoint_is_a_source() -> None:
+    source = SourceSpec(uri=META_RESEARCH_CHECKPOINT, sha256=DIGEST, size_bytes=10)
+    assert source.resolve_url() == META_RESEARCH_CHECKPOINT
+    assert source.filename == "dino_resnet50_pretrain.pth"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "dino_resnet50_pretrain.pth",
+        "dino/dino_resnet50_pretrain/dino_resnet50_pretrain.onnx",
+        "dino/dino_resnet50_pretrain/",
+        "Dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth",
+        "dino/dino resnet50/dino_resnet50_pretrain.pth",
+    ],
+)
+def test_other_meta_research_files_are_not_sources(path: str) -> None:
+    with pytest.raises(SourcePolicyError, match="released .pth checkpoint"):
+        SourceSpec(uri=f"https://dl.fbaipublicfiles.com/{path}", sha256=DIGEST, size_bytes=10).resolve_url()
+
+
 @pytest.mark.parametrize(
     ("uri", "reason"),
     [
