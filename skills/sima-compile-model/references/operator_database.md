@@ -16,6 +16,11 @@ Read this when you interpret an `audit-model` finding or an entry that
 - A `Y` flag does not settle the attribute, shape, opset, dtype,
   constant-input, and fallback conditions. Read every field `query-op` prints
   for the operator before you rely on the entry.
+- An empty flag does not always keep an operator off the MLA. `BatchNormalization`
+  has empty flags and the note "Folded to conv.", yet one that follows a `Relu`,
+  where it cannot fold into the convolution before it, still compiled onto the
+  MLA: SuperPoint Open's ten such nodes compiled into one MLA segment at `w8a8`,
+  `w8a16`, and `w16a16`.
 
 ## Audit results
 
