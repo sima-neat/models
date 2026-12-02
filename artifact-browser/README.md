@@ -87,9 +87,6 @@ outputs, zero-time entries and several MLA stages, to exercise the analysis
 controls. Input placeholders are omitted, matching the
 benchmark API. These names do not describe the selected model's actual graph.
 A deployed page uses only the layer timings in each published model report.
-The generated MLA stage latencies also give each page an illustrative MLA-only
-latency, so a single-component model's page shows the MLA-only latency tile and a
-multi-component model's page keeps SoC power.
 Each preview package run also carries a generated MLA stage simulation for the
 same stages, at illustrative rates, so developer mode shows MLA Utilization.
 `fixtures/model-report-accuracy.json` gives each accuracy run its shape; the

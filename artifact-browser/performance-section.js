@@ -14,16 +14,15 @@ function metricRow({ label, text, unit }) {
   return `<div class="metric-row"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></dd></div>`;
 }
 
-// The headline metrics, one number each, with the (i) text of each tile. Two more tiles follow them: the MLA-only
-// latency, or SoC power when the result has none, and inferences per watt.
-const KPI_METRICS = {
+// The headline metrics, one number each. Two more tiles follow them: SoC power and inferences per watt.
+const KPI_METRICS = ["throughput_fps", "latency_avg_ms"];
+const KPI_INFO = {
   throughput_fps: "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
   latency_avg_ms: "End to end: mean time for one inference over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
 };
 
-// What the MLA-only latency measures, for its tile and its row, and what the throughput derived from it measures.
 const MLA_ONLY_INFO = "MLA only: mean time the MLA spends executing the compiled model, over 200 consecutive runs. It excludes preprocessing, postprocessing, and runtime overhead.";
-const MLA_ONLY_RATE_INFO = "MLA only: inferences per second calculated as 1 / MLA-only latency. It excludes preprocessing, postprocessing, and runtime overhead.";
+const MLA_ONLY_RATE_INFO = "MLA only: inferences per second calculated as batch size / MLA-only latency. It excludes preprocessing, postprocessing, and runtime overhead.";
 
 // Metrics the page shows in no tile or card and the CSV lists with a card, such as energy with power.
 const CSV_EXTRA_METRICS = { power: ["energy_per_inference_joules"] };
@@ -108,31 +107,14 @@ const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);
 
 // The tiles and cards place these metrics; any other measured metric is listed under Other measurements.
 const PLACED_METRICS = new Set([
-  ...Object.keys(KPI_METRICS),
+  ...KPI_METRICS,
   ...Object.values(CSV_EXTRA_METRICS).flat(),
   ...DETAIL_CARDS.flatMap(([, , , , rows]) => rows.flatMap(([, keys]) => (Array.isArray(keys) ? keys : []))),
 ]);
 
 function kpiTile(key, metric) {
   const value = measuredValue(key, metric);
-  return value ? tile(value.label, value.text, value.unit, "", KPI_METRICS[key]) : "";
-}
-
-// A component's MLA-only latency as the page shows it, "0.78 ms", and the throughput derived from it,
-// "1279 inferences/s", which is null without a batch.
-function mlaOnlyReading({ ms, inferencesPerSecond }) {
-  return {
-    latency: { text: ms.toFixed(2), unit: "ms" },
-    // From 100 up the throughput shows whole inferences, such as 1279. A slower one keeps its tenths, such as 2.5.
-    throughput: inferencesPerSecond === null ? null
-      : { text: inferencesPerSecond.toFixed(inferencesPerSecond >= 100 ? 0 : 1), unit: "inferences/s" },
-  };
-}
-
-// The MLA-only latency of the result's one component. A model measured as a whole across several components
-// has none: component numbers are never added together, so each component's value is a Performance row.
-function modelMlaOnlyLatency(components) {
-  return components.length === 1 ? components[0].mlaOnlyLatency : null;
+  return value ? tile(value.label, value.text, value.unit, "", KPI_INFO[key]) : "";
 }
 
 // A label's trailing "(...)" qualifier, such as "Latency (mean / p50 / p95 / p99)", is set in quieter text after the name.
@@ -160,31 +142,33 @@ function railReadings(measurements, key) {
   return [reading(sum("mean")), reading(sum("maximum"))];
 }
 
-// The MLA-only latency tile, or average SoC power when the result has no MLA-only latency, then the inferences
-// per second each watt of SoC power delivers. No metric holds SoC power: it comes from the SoC rails, so a report
-// without rail readings shows neither SoC tile.
-function secondaryTiles(measurements, components) {
-  const mlaOnly = modelMlaOnlyLatency(components);
-  const mlaOnlyTile = mlaOnly && tile("MLA-only latency", mlaOnlyReading(mlaOnly).latency.text, "ms", "", MLA_ONLY_INFO);
+// Average SoC power, and the inferences per second each watt of it delivers. No metric holds either: both
+// come from the SoC rails, so a report without rail readings shows neither tile.
+// A model with one component shows its MLA-only latency in place of SoC power.
+function socPowerTiles(measurements, mlaOnly) {
+  const latency = mlaOnly ? tile("MLA-only latency", mlaOnly.ms.toFixed(2), "ms", "", MLA_ONLY_INFO) : "";
   const watts = powerRails(measurements).filter((rail) => SOC_RAILS.includes(rail.key));
-  if (watts.length !== SOC_RAILS.length) return mlaOnlyTile || "";
+  if (watts.length !== SOC_RAILS.length) return latency;
   const soc = watts.reduce((total, rail) => total + rail.mean, 0);
   const throughput = metricDisplay(measurements.throughput_fps, metricDefinition("throughput_fps"))?.value;
-  return (mlaOnlyTile || tile("SoC power", soc.toFixed(2), "W"))
+  return (latency || tile("SoC power", soc.toFixed(2), "W"))
     + (soc > 0 && Number.isFinite(throughput) ? tile("Inferences/Watt", (throughput / soc).toFixed(1), "", "SoC Power") : "");
 }
 
-// The Performance card's MLA-only rows: the latency, "0.78 ms", and the throughput derived from it,
-// "1279 inferences/s", for a model's one component, or each under a heading row with a row for each component.
-// A row shows when one component has its reading. A component without it shows "—".
+// With several components, each reading heads one row per component, "—" for one without it.
 function mlaOnlyRows(components) {
-  const readings = components.map(({ mlaOnlyLatency }) => mlaOnlyLatency && mlaOnlyReading(mlaOnlyLatency));
-  const rows = [["MLA-only latency (mean)", MLA_ONLY_INFO, "latency"], ["MLA-only throughput (mean)", MLA_ONLY_RATE_INFO, "throughput"]];
-  return rows.filter(([, , reading]) => readings.some((shown) => shown?.[reading])).map(([label, info, reading]) => {
+  const readings = [
+    ["MLA-only latency (mean)", MLA_ONLY_INFO, ({ ms }) => ({ text: ms.toFixed(2), unit: "ms" })],
+    ["MLA-only throughput (mean)", MLA_ONLY_RATE_INFO,
+      ({ inferencesPerSecond }) => inferencesPerSecond && { text: inferencesPerSecond.toFixed(1), unit: "inferences/s" }],
+  ];
+  return readings.map(([label, info, reading]) => {
+    const values = components.map(({ mlaOnlyLatency }) => mlaOnlyLatency && reading(mlaOnlyLatency));
+    if (!values.some(Boolean)) return "";
     const heading = `<th scope="row">${readingLabel(label)}${infoMark(info)}</th>`;
-    if (components.length === 1) return `<tr>${heading}${readingCell(readings[0][reading])}</tr>`;
+    if (components.length === 1) return `<tr>${heading}${readingCell(values[0])}</tr>`;
     return `<tr>${heading}<td></td></tr>${components.map(({ id }, index) =>
-      `<tr class="depth-1"><th scope="row">${escapeHtml(humanize(id))}</th>${readingCell(readings[index]?.[reading])}</tr>`).join("")}`;
+      `<tr class="depth-1"><th scope="row">${escapeHtml(humanize(id))}</th>${readingCell(values[index])}</tr>`).join("")}`;
   }).join("");
 }
 
@@ -327,21 +311,9 @@ function performanceCsv(performance) {
     if (shown) add(section, shown.label, shown.text, shown.unit, key);
   };
   const placed = new Set();
-  const named = performance.components.length > 1;
   DETAIL_CARDS.forEach(([id, title, , , cardRows]) => {
     [...cardRows.flatMap(([, keys]) => (Array.isArray(keys) ? keys : [])), ...(CSV_EXTRA_METRICS[id] || [])]
       .forEach((key) => { placed.add(key); metric(title, key); });
-    if (id !== "performance") return;
-    performance.components.filter(({ mlaOnlyLatency }) => mlaOnlyLatency).forEach(({ id: component, mlaOnlyLatency }) => {
-      const { latency, throughput } = mlaOnlyReading(mlaOnlyLatency);
-      const name = named ? `, ${humanize(component)}` : "";
-      add(title, `MLA-only latency (mean)${name}`, latency.text, latency.unit, "",
-        "Sum of latency_us over the MLA stages in mla_stage_stats");
-      if (throughput) {
-        add(title, `MLA-only throughput (mean)${name}`, throughput.text, throughput.unit, "",
-          "Batch of the execution plan / MLA-only latency");
-      }
-    });
   });
   namedRails(performance.measurements).forEach((rail) => {
     add("Power rails", `${rail.name}, average`, rail.mean.toFixed(2), "W", rail.key);
@@ -352,6 +324,7 @@ function performanceCsv(performance) {
     if (Number.isFinite(core.maximum)) add("CPU cores", `Core ${index}, peak`, core.maximum.toFixed(1), "%");
   });
   Object.keys(performance.measurements).filter((key) => !placed.has(key)).sort().forEach((key) => metric("Other", key));
+  const named = performance.components.length > 1;
   performance.components.forEach(({ id, layerAnalysis }) => {
     layerAnalysis?.layers.forEach((layer) => add(
       named ? `${humanize(id)} MLA layers` : "MLA layers", layer.name, layer.timeUs, "µs",
@@ -379,8 +352,8 @@ function performanceContext(performance) {
 
 // The KPI tiles, the context line, and Performance details of one performance result.
 export function performanceSummary(performance, run, modelId, componentId = "") {
-  const tiles = Object.keys(KPI_METRICS).map((key) => kpiTile(key, performance.measurements[key])).join("")
-    + secondaryTiles(performance.measurements, performance.components);
+  const mlaOnly = performance.components.length === 1 ? performance.components[0].mlaOnlyLatency : null;
+  const tiles = KPI_METRICS.map((key) => kpiTile(key, performance.measurements[key])).join("") + socPowerTiles(performance.measurements, mlaOnly);
   const details = performanceDetails(performance, run);
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}
     <p class="performance-context">${escapeHtml(performanceContext(performance))}${measurementSource(run, modelId)}</p>

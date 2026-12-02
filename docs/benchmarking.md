@@ -340,11 +340,10 @@ keeps under each component:
 - `mla_layer_stats`: each compiled layer's `stage_index`, `name` and
   `latency_us`. Zero-time entries are kept in compiler order. Names describe
   compiled layers, which may fuse or split source ONNX operators.
-- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`, over
-  200 consecutive MLA-RT runs. `latency_us` is the time the MLA spends
-  executing the stage, which MLA-RT's `--stats` file reports as `tile.lat`. The
-  model browser adds up a component's `latency_us` over its MLA stages and
-  shows the sum as its [MLA-only latency](model-browser.md#the-model-page).
+- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`, the
+  time the MLA spends executing the stage, which MLA-RT's `--stats` file reports
+  as `tile.lat`. The model browser shows a component's sum as its
+  [MLA-only latency](model-browser.md#the-model-page).
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
 A stage index counts all executable stages, including A65 stages, so MLA

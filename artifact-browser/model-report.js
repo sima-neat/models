@@ -168,16 +168,12 @@ function performanceReadings(report) {
   };
 }
 
-// A component's MLA-only latency: the sum over its MLA stages of each stage's latency_us, the mean time the MLA
-// spends executing the stage (mla-rt tile.lat), in ms. A component has none, and the page falls back to SoC
-// power, unless its stage stats are ok and every stage has a positive latency_us. Its MLA-only throughput,
-// batch / latency in inferences per second, needs the batch of its execution plan.
+// The sum of the MLA stages' latency_us (mla-rt tile.lat) in ms, and batch / that sum in inferences/s.
 function mlaOnlyLatency(stageStats, batch) {
-  const stages = stageStats?.status === "ok" && Array.isArray(stageStats.stages) ? stageStats.stages : [];
-  const measured = stages.length > 0 && stages.every((stage) => Number.isFinite(stage.latency_us) && stage.latency_us > 0);
-  if (!measured) return null;
+  const stages = stageStats?.status === "ok" ? stageStats.stages : [];
+  if (!stages.length || !stages.every((stage) => stage.latency_us > 0)) return null;
   const ms = stages.reduce((total, stage) => total + stage.latency_us, 0) / 1000;
-  return { ms, inferencesPerSecond: Number.isFinite(batch) && batch > 0 ? (batch * 1000) / ms : null };
+  return { ms, inferencesPerSecond: batch > 0 ? (batch * 1000) / ms : null };
 }
 
 // A performance report measures the whole model, however many components it runs, and records each
@@ -196,20 +192,16 @@ export function readPerformance(benchmarkRun, order = []) {
       devkit: report.devkit || null,
       modelId: run?.metadata?.model_id,
       buildProfileId: run?.metadata?.build_profile_id,
-      components: inRunOrder(Object.entries(report.components || {}), order).map(([id, component]) => {
-        const mlaStageStats = component?.mla_stage_stats || null;
+      components: inRunOrder(Object.entries(report.components || {}), order).map(([id, component]) => ({
+        id,
+        ...(report.scope === "components" ? performanceReadings(component) : {}),
+        layerAnalysis: analyzeLayers(component?.mla_layer_stats?.layers),
+        mlaStageStats: component?.mla_stage_stats || null,
         // Inferences in each MLA run, which Core's execution plan records for every model.
-        const batch = component?.execution_plan?.model?.batch;
-        return {
-          id,
-          ...(report.scope === "components" ? performanceReadings(component) : {}),
-          layerAnalysis: analyzeLayers(component?.mla_layer_stats?.layers),
-          mlaStageStats,
-          batch,
-          mlaOnlyLatency: mlaOnlyLatency(mlaStageStats, batch),
-          executionGraph: executionGraph(component?.execution_plan),
-        };
-      }),
+        batch: component?.execution_plan?.model?.batch,
+        mlaOnlyLatency: mlaOnlyLatency(component?.mla_stage_stats, component?.execution_plan?.model?.batch),
+        executionGraph: executionGraph(component?.execution_plan),
+      })),
     };
   });
 }
