@@ -179,7 +179,7 @@ function secondaryTiles(measurements, components) {
 // A row shows when one component has its reading. A component without it shows "—".
 function mlaOnlyRows(components) {
   const readings = components.map(({ mlaOnlyLatency }) => mlaOnlyLatency && mlaOnlyReading(mlaOnlyLatency));
-  const rows = [["MLA-only latency (mean)", MLA_ONLY_INFO, "latency"], ["MLA-only throughput", MLA_ONLY_RATE_INFO, "throughput"]];
+  const rows = [["MLA-only latency (mean)", MLA_ONLY_INFO, "latency"], ["MLA-only throughput (mean)", MLA_ONLY_RATE_INFO, "throughput"]];
   return rows.filter(([, , reading]) => readings.some((shown) => shown?.[reading])).map(([label, info, reading]) => {
     const heading = `<th scope="row">${readingLabel(label)}${infoMark(info)}</th>`;
     if (components.length === 1) return `<tr>${heading}${readingCell(readings[0][reading])}</tr>`;
@@ -338,7 +338,7 @@ function performanceCsv(performance) {
       add(title, `MLA-only latency (mean)${name}`, latency.text, latency.unit, "",
         "Sum of latency_us over the MLA stages in mla_stage_stats");
       if (throughput) {
-        add(title, `MLA-only throughput${name}`, throughput.text, throughput.unit, "",
+        add(title, `MLA-only throughput (mean)${name}`, throughput.text, throughput.unit, "",
           "Batch of the execution plan / MLA-only latency");
       }
     });

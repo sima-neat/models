@@ -281,7 +281,7 @@ in this order:
    **Performance Details** has three cards on the left:
    **Performance** with the throughput, the latency as mean / p50 / p95 / p99
    in one row, the MLA-only latency (mean), such as `0.78 ms`, and the
-   MLA-only throughput, such as `1279 inferences/s`, which is the batch of the
+   MLA-only throughput (mean), such as `1279 inferences/s`, which is the batch of the
    execution plan divided by the MLA-only latency. A result without a batch
    shows no MLA-only throughput. **Heat** with the SoC and SoM temperatures;
    and **CPU** with the core count, the load over all cores and on the
@@ -332,7 +332,7 @@ in this order:
    tile in place of the MLA-only latency tile, because component numbers are
    never added together. The Performance card lists each component's MLA-only
    latency under one **MLA-only latency (mean)** row and its MLA-only
-   throughput under one **MLA-only throughput** row instead. **Runtime Layer Analysis**,
+   throughput under one **MLA-only throughput (mean)** row instead. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's layer timings.
 3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:

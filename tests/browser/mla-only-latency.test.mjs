@@ -110,7 +110,7 @@ test('the MLA-only latency takes the SoC power tile and gets its own Performance
   const card = performanceCard(html);
   assert.match(card, /<td>3\.94 \/ 3\.93 \/ 4\.10 \/ 4\.20<small>ms<\/small><\/td>/);
   assert.match(card, /MLA-only latency<span class="qualifier">\(mean\)<\/span><span class="info-mark"[^>]*>i<\/span><\/th><td>0\.78<small>ms<\/small><\/td>/);
-  assert.match(card, /MLA-only throughput<span class="info-mark"[^>]*>i<\/span><\/th><td>1279<small>inferences\/s<\/small><\/td>/);
+  assert.match(card, /MLA-only throughput<span class="qualifier">\(mean\)<\/span><span class="info-mark"[^>]*>i<\/span><\/th><td>1279<small>inferences\/s<\/small><\/td>/);
 });
 
 test('the MLA-only tile and rows say what the MLA alone measures', () => {
@@ -152,12 +152,12 @@ test('a model measured as a whole across several components keeps SoC power and 
     + '<\\/th><td><\\/td><\\/tr>';
   const component = (name, cell) => `<tr class="depth-1"><th scope="row">${name}<\\/th><td>${cell}<\\/td><\\/tr>`;
   assert.match(performanceCard(html), new RegExp(heading('MLA-only latency', '<span class="qualifier">\\(mean\\)<\\/span>')
-    + component('Backbone', '0\\.78<small>ms<\\/small>') + component('Decoder', '—') + heading('MLA-only throughput')
+    + component('Backbone', '0\\.78<small>ms<\\/small>') + component('Decoder', '—') + heading('MLA-only throughput', '<span class="qualifier">\\(mean\\)<\\/span>')
     + component('Backbone', '1279<small>inferences\\/s<\\/small>') + component('Decoder', '—')));
   const lines = csv(html).split('\r\n').filter((line) => line.includes('MLA-only'));
   assert.deepEqual(lines, [
     'Performance,"MLA-only latency (mean), Backbone",0.78,ms,,Sum of latency_us over the MLA stages in mla_stage_stats',
-    'Performance,"MLA-only throughput, Backbone",1279,inferences/s,,Batch of the execution plan / MLA-only latency',
+    'Performance,"MLA-only throughput (mean), Backbone",1279,inferences/s,,Batch of the execution plan / MLA-only latency',
   ]);
 });
 
@@ -179,7 +179,7 @@ test('the CSV lists the MLA-only latency and throughput with the performance rea
   const latency = lines.indexOf('Performance,MLA-only latency (mean),0.78,ms,,Sum of latency_us over the MLA stages in mla_stage_stats');
 
   assert.ok(latency > lines.findIndex((line) => line.startsWith('Performance,Average latency,')));
-  assert.equal(lines[latency + 1], 'Performance,MLA-only throughput,1279,inferences/s,,Batch of the execution plan / MLA-only latency');
+  assert.equal(lines[latency + 1], 'Performance,MLA-only throughput (mean),1279,inferences/s,,Batch of the execution plan / MLA-only latency');
 });
 
 test('the customer report keeps the stage latencies the MLA-only latency comes from', () => {
