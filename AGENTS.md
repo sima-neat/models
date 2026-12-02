@@ -40,14 +40,14 @@ with `sima-`, because Claude Code lets a personal skill of the same name hide a 
 | When you | Read |
 |---|---|
 | change a field, script, schema, command, or workflow that other files depend on | [agents/change-map.md](agents/change-map.md) |
-| write or review a model script or model test | [agents/coding-style.md](agents/coding-style.md) |
+| write or review a model script, a model test, or Python under `tools/` | [agents/coding-style.md](agents/coding-style.md) |
 | draw or review a model's flowgraph | [agents/references/flowgraph.md](agents/references/flowgraph.md) |
 | write or review the text of a model README | [agents/references/writing-model-readmes.md](agents/references/writing-model-readmes.md) |
 | write or change a page under `docs/`, or check the wording of any text a person or agent reads | [agents/references/writing-docs.md](agents/references/writing-docs.md) |
 | change shared tooling under `tools/` | [agents/references/architecture.md](agents/references/architecture.md) |
 | change a workflow, job, trigger, or runner | [agents/references/ci-flow.md](agents/references/ci-flow.md) |
 | change what a run publishes or how results are stored | [agents/references/publication.md](agents/references/publication.md) |
-| add or change a registry request, or ask which endpoints this repository calls | [agents/references/registry-api.md](agents/references/registry-api.md) | the two endpoints, where each setting comes from, how a request is signed, every endpoint with its caller |
+| add or change a registry request, or ask which endpoints this repository calls | [agents/references/registry-api.md](agents/references/registry-api.md) |
 | touch branch catalogs or merge behavior | [agents/references/branch-catalogs.md](agents/references/branch-catalogs.md) |
 | set `build-on-demand` or publish a candidate | [agents/references/on-demand-builds.md](agents/references/on-demand-builds.md) |
 | change the LLiMa runner or deployment folder | [agents/references/llima-builds.md](agents/references/llima-builds.md) |
@@ -78,8 +78,7 @@ These names are exceptions, because a file format or another system owns them:
   `mpk_filename`, `compiled_mpks`, `verify-mpk`, and the Vulcan artifact
   `mpk`. Call what an MPK holds a model component.
 - Vulcan's `/measurements` API and its per-value `measurement_key`.
-- Vulcan's compile-run parameter `build_fingerprint`, which carries the
-  compile fingerprint.
+- Vulcan's compile-run parameter `build_fingerprint`, which carries the compile fingerprint.
 - `package_fingerprint`, the SHA-256 of the package manifest's canonical JSON
   (a Vulcan contract).
 - Core's speed-only `Model.benchmark`, `BenchmarkReport`, `BenchmarkOptions`,
@@ -115,7 +114,8 @@ When a lesson cannot be written without one of these, leave it out and tell the 
 ## Contributing
 
 Follow [`models-add-model`](agents/skills/models-add-model/SKILL.md) for a model change and
-[docs/contributing.md](docs/contributing.md) for what a pull request submits.
+[docs/contributing.md](docs/contributing.md) for what a pull request submits. Before you request
+review of any change, run `models-review-pr` on it in a fresh session or subagent.
 
 Before a push, run `ruff check .`, `python -m pytest`, and
 `model-registry validate models/<model_id>`, and report which stages you ran and where. CI

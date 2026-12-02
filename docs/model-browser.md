@@ -318,9 +318,12 @@ in this order:
    what it does, with its processor named in a badge at the bottom. The top accent
    line and badge use the same colour as the graph. Input and Output have no tooltips.
    Tensor information stays under Details. A
-   multi-component model whose `model.yaml` declares a `pipeline` first shows
-   the order its components run in, from input to output: numbered components,
-   with any CPU step between them, such as RF-DETR's **Top 300 proposals**.
+   multi-component model whose `model.yaml` declares a `pipeline` also shows
+   a closed **Orchestration Details** row after **Execution Graph**.
+   Opened, it draws every step from input
+   to output as one row on a vertical line, labelled with the processor it
+   runs on: each numbered component **(MLA)**, and each step your application
+   runs **(CPU)**, such as RF-DETR's **Top 300 proposals**.
    An info mark beside the Performance title says the result was measured on the
    DevKit, running the compiled model with the Neat Model API, or with LLiMa for an
    LLM or VLM.
