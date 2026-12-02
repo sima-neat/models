@@ -134,7 +134,7 @@ def evaluate(dataset: Path, embed: Embed, limit: int | None = None) -> dict[str,
     available = sorted(labels)
     evaluated_classes = set(random.Random(CLASS_SEED).sample(range(CLASSES), EVALUATED_CLASSES))
     names = [name for name in available if labels[name] in evaluated_classes]
-    names = names[:limit] if limit else names
+    names = sorted(random.Random(0).sample(names, min(limit, len(names)))) if limit else names
 
     embeddings = None
     started = time.monotonic()
@@ -169,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first images only")
+    parser.add_argument("--limit", type=int, help="measure a seeded random sample of this many images")
     # The accuracy runner passes the package's resources, here only the license. The measurement reads none of them.
     parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
     args = parser.parse_args(argv)

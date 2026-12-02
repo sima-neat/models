@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--onnx", type=Path, required=True, help="the converted reference.onnx")
     parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score the first images only, for a quick check")
+    parser.add_argument("--limit", type=int, help="score a seeded random sample of this many images, for a quick check")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
 
