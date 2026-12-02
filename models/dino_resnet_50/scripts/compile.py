@@ -42,6 +42,7 @@ COMPONENT_ID = "model"
 REFERENCE = "Reference ONNX, torchvision's resnet50 without its classifier (ONNX Runtime)"
 # MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
 INPUT_BYTES = {INPUT: math.prod(INTERFACE[INPUT]) * 4}
+OUTPUT_BYTES = {name: math.prod(INTERFACE[name]) * 4 for name in OUTPUTS}
 
 
 def _quantization(precision: str) -> QuantizationParams:
@@ -79,7 +80,7 @@ def quantize(source: Path, profile_id: str, precision: str) -> Any:
 
 
 def audit_mpk(archive: Path) -> None:
-    """Require one MLA plugin, no CPU plugins and the model's input."""
+    """Require one MLA plugin, no CPU plugins, and the model's input and outputs."""
     names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
@@ -94,6 +95,16 @@ def audit_mpk(archive: Path) -> None:
     inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
     if inputs != INPUT_BYTES:
         raise RuntimeError(f"MPK input interface mismatch: {inputs}")
+    # The MPK's outputs are the plugin outputs no other plugin reads, each named "<plugin>/<ONNX output>".
+    consumed = {node.get("name") for plugin in plugins for node in plugin.get("input_nodes", [])}
+    outputs = {
+        str(node.get("name")).rsplit("/", 1)[-1]: node.get("size")
+        for plugin in plugins
+        for node in plugin.get("output_nodes", [])
+        if node.get("name") not in consumed
+    }
+    if outputs != OUTPUT_BYTES:
+        raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 
 def compile_model(quantized: Any, component_dir: Path) -> Path:

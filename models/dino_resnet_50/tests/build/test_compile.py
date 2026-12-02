@@ -207,16 +207,40 @@ def test_fidelity_samples_are_the_declared_selection_preprocessed(
     assert samples == ["FIRST", "SECOND"]
 
 
-def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_input(
+def _plugins(class_bytes: int = 2048 * 4, patch_bytes: int = 49 * 2048 * 4) -> list[dict]:
+    """The plugin chain of a BF16 build: a cast in, the MLA, and one cast out per output."""
+    return [
+        {"processor": "EV74", "input_nodes": [{"name": "pixel_values"}], "output_nodes": [{"name": "cast_0"}]},
+        {
+            "processor": "MLA",
+            "input_nodes": [{"name": "cast_0"}],
+            "output_nodes": [{"name": "MLA_0"}, {"name": "MLA_1"}],
+        },
+        {
+            "processor": "EV74",
+            "input_nodes": [{"name": "MLA_0"}],
+            "output_nodes": [{"name": "cast_1/class_embedding", "size": class_bytes}],
+        },
+        {
+            "processor": "EV74",
+            "input_nodes": [{"name": "MLA_1"}],
+            "output_nodes": [{"name": "cast_2/patch_embeddings", "size": patch_bytes}],
+        },
+    ]
+
+
+def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_interface(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    plugins = [{"processor": "EV74"}, {"processor": "MLA"}, {"processor": "EV74"}]
+    plugins = _plugins()
     inputs = [{"name": "pixel_values", "size": 3 * 224 * 224 * 4}]
     recipe.audit_mpk(_mpk(tmp_path / "ok.tar.gz", plugins, inputs))
     for name, arguments, message in (
         ("cpu", ([*plugins, {"processor": "A65"}], inputs), "host=1"),
         ("input", (plugins, [{"name": "pixel_values", "size": 4}]), "input interface"),
+        ("output", (_plugins(patch_bytes=4), inputs), "output interface"),
+        ("missing", (_plugins()[:-1], inputs), "output interface"),
     ):
         with pytest.raises(RuntimeError, match=message):
             recipe.audit_mpk(_mpk(tmp_path / f"{name}.tar.gz", *arguments))
