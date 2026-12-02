@@ -25,6 +25,7 @@ is in [branch catalogs](branch-catalogs.md).
 | Vulcan Model Registry State | `vulcan-model-state.yml` | push to `main` that changes `state.json`, the workflow, or its script, manual dispatch | Publishes `state.json`. |
 | Promote model | `model-promotion.yml` | manual dispatch | [Promotion operations](promotion-operations.md) |
 | Publish Main model metadata | `model-main-catalog.yml` | manual dispatch | [Promotion operations](promotion-operations.md) |
+| Issue Triage | `issue-triage.yml` | issue opened, edited, or reopened, manual dispatch | Calls the `reusable-issue-triage.yml` workflow of `sima-neat/.github`, which labels and comments on the issue. [Issue triage](#issue-triage) |
 
 ## Pull request checks
 
@@ -44,7 +45,8 @@ package and portal build. It compiles nothing, verifies no MPK, and measures not
 `main` takes its builds and results from `develop`
 ([merge into main](branch-catalogs.md#merge-into-main)). The `main-merge` job therefore
 fails a pull request into `main` when the merge would make `main` compile, show fewer
-results, or keep a promoted build of a profile that is no longer declared. It runs `model-registry check-main-merge` (`find_main_merge_blockers` in
+results, promote a build without results, or keep a promoted build of a profile that is no
+longer declared. It runs `model-registry check-main-merge` (`find_main_merge_blockers` in
 `stage_plan.py`), which reads the production registry without credentials and prints one
 line for each of these blockers:
 
@@ -57,7 +59,11 @@ line for each of these blockers:
    completed run.
 5. An on-demand profile that `main` and `develop` promote to the same deployment has a
    benchmark fingerprint without a completed run. LLM and VLM profiles count.
-6. `develop`'s or `main`'s catalog promotes a profile that the merge result's `model.yaml`
+6. An on-demand profile that `develop` promotes to a deployment `main` does not show has a
+   benchmark fingerprint without a completed run. `main` promotes that deployment after the
+   merge and then shows `develop`'s results, so the line asks to measure it or withdraw the
+   promotion on `develop`.
+7. `develop`'s or `main`'s catalog promotes a profile that the merge result's `model.yaml`
    no longer declares, or whose model folder is gone. The line names the branch to
    withdraw the promotion on
    ([when a promoted profile leaves `model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
@@ -108,6 +114,7 @@ compiles and benchmarks nothing and still publishes the catalog.
 | `publish-catalog` | `publishable`, after every `compile` call ends | Publishes the final snapshot for the revision. |
 | `benchmark` | `publishable`, after `initialize-catalog`, for each reused build that lacks a benchmark | Calls `vulcan-model-benchmarking.yml`. Runs while the changed builds compile. |
 | `benchmark-without-compiles` | nothing compiles, after `publish-catalog` | The same call, for a run with no pending catalog. |
+| `publish-selection` | on `main`, after `publish-catalog` and the benchmarks | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
 | `report-partial-publication` | the plan compiles something | Lists each `Compile` or `Publish` job that did not succeed and fails the run. |
 
 Three orderings matter:
@@ -408,14 +415,33 @@ reuse an approval. The manual publish keeps files that the new site no longer ha
 
 ### Branch lifecycle
 
-`model-branch-lifecycle.yml` has two jobs. `cancel-branch-runs` runs
+`model-branch-lifecycle.yml` has four jobs. `cancel-branch-runs` runs
 `scripts/cancel_branch_runs.sh` for a deleted branch and cancels its unfinished runs.
-`update-registry` calls the registry's `purge` endpoint for a deleted branch and `restore`
-for a created one, then waits up to 15 minutes for a purge to complete. It refuses
-`main`, `develop`, and `release-*`. It does not refuse `integration/*`, although
-`is_long_lived` treats those branches as long-lived. The job runs once for the staging
-registry and once for the production registry, each in its own GitHub environment. A
-failure in one registry does not stop the other.
+`resolve-staging` and `resolve-production` call `vulcan-resolve-config.yml` of
+`sima-neat/.github` for their environment. `update-registry` needs both, and each of its two
+runs signs with its own environment's `aws_region`. It calls the registry's `purge` endpoint
+for a deleted branch and `restore` for a created one, then waits up to 15 minutes for a purge
+to complete. It refuses `main`, `develop`, and `release-*`. It does not refuse
+`integration/*`, although `is_long_lived` treats those branches as long-lived. It runs once
+for the staging registry and once for the production registry, each in its own GitHub
+environment. A failure in one registry does not stop the other. `update-registry` runs unless
+the workflow is cancelled, so a config that fails to resolve fails only its own environment's
+run, at the credentials step.
+
+A polling timeout means the wait ended, not that the asynchronous purge failed. Read the
+durable job's status, attempts, error, and retained/deleted counters before retrying. A
+completed purge may retain protected runs and shared object versions. Check that the
+branch is still deleted before retrying a purge; a recreated branch needs operator review.
+
+`model-branch-lifecycle-failure.yml` observes completed lifecycle workflows and sends
+failure notifications through the shared Slack notifier. It covers create, delete, and
+manual requests, including cancellation-job and registry-job failures, without registry
+credentials or checking out the failed revision. Its source must be on the default branch
+before GitHub activates the listener. The repository must have access to `SLACK_BOT_TOKEN`,
+and that bot must be able to post to the configured channel. The run title records the
+operation and requested branch: `workflow_run.head_branch` is the workflow's execution
+ref, not the deleted branch. Older runs without a target title direct readers to the failed
+jobs instead. Successful, skipped, and cancelled runs do not send failure notifications.
 
 ### Registry release state
 
@@ -426,6 +452,12 @@ merge to `develop` publishes nothing. The script validates both fields, uploads 
 `Cache-Control: no-store`, and compares the uploaded file with the source. No fingerprint
 includes this file. Readers outside this repository consume the published file, so keep
 its two fields and its no-store policy when you change the script.
+
+### Issue triage
+
+`issue-triage.yml` passes `.github/issue-triage` to the shared workflow, which reads `config.json` and every other text file in that folder as triage instructions. Keep only triage instructions there. `config.json` lists the labels triage may apply. The issue templates in `.github/ISSUE_TEMPLATE` apply their own label, and `tests/test_issue_triage.py` checks that each one is in that list.
+
+The shared workflow and GitHub's issue events both read the default branch, `main`. A change to the workflow, `config.json`, or `instructions.md` takes effect only after it reaches `main`. The job skips an issue labeled `no-ai-triage`, `customer-confidential`, `security`, or `manual-triage`. A manual dispatch triages an older issue and defaults to a dry run that changes nothing. Triage only adds labels, so a maintainer removes `needs-repro` or a wrong category.
 
 ## Which environment a run targets
 
@@ -500,6 +532,7 @@ from a push to this repository or a manual dispatch.
 | `convert` | self-hosted | `convert.py` and the conversion tests | the publisher role, assumed after conversion and its tests |
 | Publish jobs of the release state, branch lifecycle, and Main metadata workflows | GitHub-hosted | none | the publisher role of their target |
 | Package and browser publish jobs | set by the shared workflows in `sima-neat/.github` | none in this repository | the role this repository passes as `role_to_assume` |
+| Issue triage | set by the shared workflow in `sima-neat/.github` | none | the workflow token with `issues: write` |
 
 The three self-hosted jobs that run model code (Compile, Benchmark on DevKit, and `convert`)
 each request `id-token: write` and name a GitHub environment. What model code could obtain

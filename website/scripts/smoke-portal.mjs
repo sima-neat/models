@@ -61,7 +61,9 @@ async function checkPage(browser, url, readySelector) {
     .catch(() => problems.push(`${readySelector} did not render`));
   if (catalogLanding) {
     const snapshots = registryRequests.filter(path => path.endsWith('/catalogs/current'));
-    if (snapshots.length !== 1 || (customer && registryRequests.length !== 1)) {
+    // A customer landing asks for the published releases, reads one catalog, then the compile runs of its builds.
+    const customerReads = registryRequests.filter(path => !path.endsWith('/models/filters') && !path.endsWith('/runs'));
+    if (snapshots.length !== 1 || (customer && customerReads.length !== 1)) {
       problems.push(`Unexpected catalog requests: ${registryRequests.join(', ')}`);
     }
     if (registryRequests.some(path => path.startsWith('/v1/runs/') || path.endsWith('/models'))) {
@@ -207,9 +209,10 @@ async function checkCatalogLayouts(browser, url) {
         await page.locator('.model-card').first().waitFor();
         if (await page.locator('#more-filters, #model-type-filter, #paradigm-filter, #input-modality-filter').count()) throw new Error('removed filters remain in the catalog');
         if (viewport.width === 390) await page.locator('#filter-toggle').click();
-        for (const id of ['branch-filter', 'compiler-filter', 'history-filter']) {
+        for (const id of ['branch-filter', 'history-filter']) {
           if (await page.locator(`#${id}`).isVisible() !== !customer) throw new Error(`${id} is not visible for the correct audience`);
         }
+        if (!await page.locator('#compiler-filter').isVisible()) throw new Error('compiler-filter is not visible');
         const taskFilter = page.locator('#task-filter');
         await taskFilter.click();
         await page.locator('#result-title').click();
@@ -651,7 +654,7 @@ try {
     const checks = [
       ['model list', new URL('/', variantUrl), '#result-list .model-card'],
       ['variant page', variantUrl, '#components-section .component-performance'],
-      ['component pipeline', new URL('/?model=rf_detr_nano&variant=w8a16_w16a16', variantUrl), '#components-section .component-pipeline'],
+      ['orchestration details', new URL('/?model=rf_detr_nano&variant=w8a16_w16a16', variantUrl), '#components-section .disclosure[data-disclosure="pipeline"]'],
     ];
     for (const viewport of [{width: 1440, height: 1000}, {width: 390, height: 844}]) {
       const page = await browser.newPage({viewport});

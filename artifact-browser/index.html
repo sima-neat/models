@@ -12,6 +12,15 @@
           location.replace(`/models/${location.search}${location.hash}`);
           return;
         }
+        // A page that embeds the browser, such as the Palette Code VS Code extension, asks for a
+        // theme with ?theme=dark|light (sima-neat/models#1246). It wins and is never stored;
+        // data-theme-source="url" tells app.js not to store it.
+        const requested = new URLSearchParams(location.search).get("theme");
+        if (requested === "light" || requested === "dark") {
+          document.documentElement.dataset.theme = requested;
+          document.documentElement.dataset.themeSource = "url";
+          return;
+        }
         let stored = null;
         try {
           stored = localStorage.getItem("portal-theme") || localStorage.getItem("theme") || localStorage.getItem("sima-neat-artifact-theme");
@@ -102,8 +111,10 @@
             <aside id="filter-drawer" class="filter-drawer" data-open="false" aria-label="Filters">
               <label><span>Task</span><select id="task-filter"><option value="">Any task</option></select></label>
               <label><span>Model family</span><select id="architecture-filter"><option value="">Any family</option></select></label>
+              <label id="platform-field" hidden><span>Platform</span><select id="platform-filter"></select></label>
+              <label id="core-field" hidden><span>Neat Core</span><select id="core-filter"></select></label>
               <label class="developer-only branch-filter"><span>Branch</span><select id="branch-filter"><option value="">All branches</option></select></label>
-              <label class="developer-only"><span>Compiler</span><select id="compiler-filter"><option value="">Any version</option></select></label>
+              <label><span>Compiler</span><select id="compiler-filter"><option value="">Any version</option></select></label>
               <div class="toggle-filter developer-only">
                 <span>Build history</span>
                 <label class="switch-row">

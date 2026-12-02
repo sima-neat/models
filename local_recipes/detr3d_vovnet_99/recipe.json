@@ -9,7 +9,7 @@
   },
   "core": "core@v0.6.2",
   "platform": "3.0.1",
-  "model_compiler": "3.0.0.2",
+  "model_compiler": "3.0.1.0",
   "grid_sample_kernels": "https://github.com/sima-neat/kernels/tree/fd86aa96224c31ced415e6156688bfc8560f2a81",
   "profiles": {
     "w16a16": {"backbone": "w16a16", "decoder": "w16a16"},

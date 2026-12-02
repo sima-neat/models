@@ -1,7 +1,7 @@
 # Repository rules
 
 These rules hold for every change in this repository. [coding-style.md](coding-style.md)
-owns how model scripts and model tests read, and [change-map.md](change-map.md) lists the
+owns how model scripts, model tests, and shared Python read, and [change-map.md](change-map.md) lists the
 files that change together.
 
 ## Stages and fingerprints
@@ -47,7 +47,8 @@ depends on.
 
 A push reruns each build whose fingerprint changed. Some files are fingerprint inputs of every
 model: `scripts/run_model_compilation.sh`, the compile helpers in
-`tools/model_registry/compile_script.py`, the image listing in `tools/model_inputs/images.py`,
+`tools/model_registry/compile_script.py`, the `model.yaml` validation in
+`tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
 `scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
 `BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, and `ACCURACY_TOOLING` in `fingerprints.py`, the
 compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Three
@@ -59,10 +60,14 @@ comment made while working on one model, recompiles or remeasures models the pul
 nothing to do with.
 
 - Before each push, list the changed files and check each against those inputs.
-- When one matches, say so before pushing, in these terms: the file, the stages it reruns, and
-  that it reruns all models or how many, beyond the models the pull request is about. Push
-  after the user approves, or move that file to its own pull request.
-- The pull request description states the same under `Reruns`.
+- When one matches, say so before you edit it, in these terms: the file, the stages it reruns,
+  and that it reruns all models or how many, beyond the models the pull request is about.
+  First look for a change that reruns nothing. Edit and push only after the user agrees, or
+  move that file to its own pull request.
+- A code owner in `.github/CODEOWNERS` approves a pull request that reruns models it is not
+  about. Until then, cancel the branch's **Vulcan Model Orchestrator** run after each push with
+  `gh run cancel <run-id>`, and start it with `gh run rerun <run-id>` after the approval.
+- The pull request description states the same on the `Reruns` line under `Risk`.
 
 ## Rules no check catches
 
@@ -155,6 +160,13 @@ later or never. Apply them while you write.
   vision model. Shared benchmark code that must tell them apart calls `benchmark_runner`
   in `benchmark_declarations.py`, which returns `mole` only for a deployment that
   generates text.
+- **Benchmark code that chooses nothing about the measurement is written once, in a new module
+  under `tools/model_inputs`.** List the module in its stage's tooling list in
+  `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
+  are inputs of every model. Preprocessing, the sample selection, the decode, and the scorer
+  stay in the model's script, because they show how the number was measured. Move a copy that
+  models already hold only in a change that remeasures every model, because an edit to
+  `accuracy.py` or `performance.py` reruns that model's stage.
 
 ### Tests
 
@@ -178,11 +190,23 @@ later or never. Apply them while you write.
   its report. `check-main-merge` (`find_main_merge_blockers` in `stage_plan.py`) checks
   that each profile has a completed result, not its test outcome, so it lets the merge carry
   the profile to customers.
+- **A test helper that two models need goes in `conftest.py`.** No fingerprint reads `tests/`
+  or `conftest.py`, so the move reruns no stage. The helper imports a package the DevKit lacks
+  inside its body, as "DevKit tests import lazily" says. A fixture that states one model's interface
+  stays in that model's tests.
 
 ### Publication and approval
 
 - **Approval comes from the server.** Read `approved_deployments` and
   `branch_deployments` as Vulcan returns them. Never write or infer one.
+
+### Machine-specific values
+
+- **Name no specific machine.** Files, pull request text, and review comments hold no DevKit
+  or host IP address or hostname, no lab or site name, and no home directory or local path of
+  one person's machine, such as `/Users/<name>`. Code and configs read these values from the
+  config or the command line. Docs and logs write a placeholder, such as `<devkit-ip>` or
+  `<path>`, because each reader's values differ and the repository is public.
 
 ### Workflows
 
@@ -218,40 +242,41 @@ The code holds each limit, and this table names where. A change to a limit updat
 | Pixel size of a model's `hero.png` | `HERO_WIDTH` and `HERO_HEIGHT` in `documentation.py` | 1200 by 480 |
 | Clock cycles and seconds the MLA stage simulation runs before it stops | `CYCLE_LIMIT` and `TIMEOUT_S` in `tools/model_registry/mla_stage_simulation.py` | 2,000,000,000 cycles, 600 s |
 | Roles and required names in one Vulcan candidate | the check in `tools/model_registry/candidates.py` | 32 roles, 4096 names |
-| Lines in `AGENTS.md`, which every agent session loads | `AGENTS_LINE_BUDGET` in `tests/test_docs.py` | 155 |
+| Lines in `AGENTS.md`, which every agent session loads | `AGENTS_LINE_BUDGET` in `tests/test_docs.py` | 150 |
 
 ## Where a lesson goes
 
 Every pull request feeds what its work taught back into the file that owns the topic:
 
 - **Check.** Before a change rewrites a graph, sets a quantization or compile option, or
-  changes how a build is measured, read what `skills/neat-compile-model/` or
-  `skills/neat-benchmark-model/` says about it. Compare that with the change's compile
+  changes how a build is measured, read what `skills/sima-compile-model/` or
+  `skills/sima-benchmark-model/` says about it. Compare that with the change's compile
   output or measurement.
 - **Lesson.** A finding the work established goes where its topic belongs:
 
   | The lesson is about | It goes in |
   |---|---|
-  | A graph surgery pattern, an operator fact, or a quantization or compile option | `skills/neat-compile-model/references/` |
-  | A way to measure performance or accuracy | `skills/neat-benchmark-model/` |
-  | How model scripts or model tests are written | [coding-style.md](coding-style.md) |
+  | A graph surgery pattern, an operator fact, or a quantization or compile option | `skills/sima-compile-model/references/` |
+  | A way to measure performance or accuracy | `skills/sima-benchmark-model/` |
+  | How model scripts, model tests, or shared Python are written | [coding-style.md](coding-style.md) |
+  | A step an agent's workflow in this repository lacked or got wrong | the skill under `agents/skills/` that runs it |
   | A rule every change in this repository follows | this file |
   | A change that is incomplete without another file | [change-map.md](change-map.md) |
   | How tooling, CI, or publication works | `agents/references/` |
   | The contributor contract for people | `docs/` |
 
-- **Generalize.** Write a lesson as a rule with its condition: when X, do Y, because Z. It
-  names the condition, not the model where it was found, and holds for any model that meets
-  the condition. A fact true of only one model stays in that model's folder. A fact about
-  one operator or option is stated exactly, because it holds wherever that operator or
-  option appears.
+- **Generalize.** Write a lesson brief and to the point, as general as it holds, as a rule with
+  its condition: when X, do Y, because Z. It names the condition, not the model where it was
+  found, and holds for any model that meets the condition. A fact true of only one model stays
+  in that model's folder. A fact about one operator or option is stated exactly, because it
+  holds wherever that operator or option appears.
 - **Evidence.** Each lesson cites a compile output or a measurement from the pull request.
 - **Correct.** A statement the work proves wrong is fixed in the same pull request, wherever
   it lives, even when the pull request is about something else.
 - **Merge.** Extend or generalize an existing statement before adding a new one, so each
   fact lives in one place.
 
-The files `skills/neat-compile-model/source.json` lists started as copies from
+The files `skills/sima-compile-model/source.json` lists started as copies from
 `sima-neat/model-compiler`, at the commit it names. This repository owns them from then on, so
 a lesson edits them here. A later sync from the compiler repository is a manual merge that
 updates `source.json`.

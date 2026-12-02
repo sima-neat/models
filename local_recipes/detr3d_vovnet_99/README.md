@@ -7,13 +7,15 @@ partitioned ONNX, compiled package or checkpoint is an input to surgery.
 
 Catalog onboarding is pending approved model/dataset pins and nuScenes metric
 registration. This directory deliberately lives outside `models/`; it changes
-no catalog entry, shared lifecycle code or dependency pin and triggers no build.
+no catalog entry, shared lifecycle code or repository dependency pin. Catalog CI
+does not select this local recipe; compile and run it with the commands below.
 
 ## Compile on the other machine
 
 The ZIP contains the original ONNX, scripts, tests, helper packages, the separate
 GridSample Kernels SDK and a prebuilt ARM64 application. Use the activated
-Modalix Model Compiler 3.0.0.2 environment. Python 3.11 or newer is required.
+Modalix Model Compiler 3.0.1.0 environment, matching `develop`'s compiler pin.
+Python 3.11 or newer is required.
 Nothing in this recipe installs or replaces Neat.
 
 ```bash
@@ -104,13 +106,20 @@ PyNeat environment and a user-provided original nuScenes mini dataset with
 `v1.0-mini/*.json` and `samples/CAM_*/*.jpg`.
 
 ```bash
-export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
+# Both commands read nuScenes scene metadata, so prepare dependencies first.
+# On the Python 3.13 DevKit, prefer the ZIP's optional offline dependencies.
+if [[ -d "$PWD/deps/accuracy-python313-aarch64/nuscenes" ]]; then
+  DETR3D_SCORER_DEPS="$PWD/deps/accuracy-python313-aarch64"
+else
+  DETR3D_SCORER_DEPS="$PWD/accuracy-deps"
+  ~/pyneat/bin/python -m pip install --no-deps --only-binary=:all: \
+    --target "$DETR3D_SCORER_DEPS" -r scripts/requirements-accuracy.txt
+fi
+export PYTHONPATH="$DETR3D_SCORER_DEPS:$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
 ~/pyneat/bin/python scripts/run.py performance --compiled compiled \
   --runner bin/detr3d_replay --dataset /path/to/nuscenes-mini \
   --output results/performance
 
-# On the Python 3.13 DevKit, use the ZIP's optional offline scorer dependencies.
-export PYTHONPATH="$PWD/deps/accuracy-python313-aarch64:$PYTHONPATH"
 ~/pyneat/bin/python scripts/run.py accuracy --compiled compiled \
   --runner bin/detr3d_replay --dataset /path/to/nuscenes-mini \
   --output results/accuracy --limit 81
@@ -138,11 +147,8 @@ metric calculations. The source checkpoint trained on trainval, including
 mini; these are **deployment-regression scores, not held-out accuracy**.
 Canonical catalog accuracy reporting remains pending nuScenes registration.
 
-If the offline dependency folder is absent, install the pinned scorer extras
-with `~/pyneat/bin/python -m pip install --no-deps --only-binary=:all: --target
-accuracy-deps -r scripts/requirements-accuracy.txt` and add `accuracy-deps` to
-`PYTHONPATH`. Keep `--no-deps`: it preserves PyNeat's NumPy/OpenCV instead of
-trying to install NumPy 1.x on Python 3.13. The official scorer's synthetic
+Keep `--no-deps` in the fallback installation above: it preserves PyNeat's
+NumPy/OpenCV instead of trying to install NumPy 1.x on Python 3.13. The official scorer's synthetic
 full/subset tests passed on the DevKit with its installed NumPy 2.2.4.
 
 ## Validation and packaging

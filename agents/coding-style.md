@@ -9,6 +9,9 @@ it in one pass. Two model folders are the reference:
 - [`models/rf_detr_nano`](../models/rf_detr_nano) for several components with host work
   between them: the backbone, the top 300 proposals on the CPU, then the decoder.
 
+Keep the code simple and keep the structure of the two references. Add a helper, option, guard,
+or fallback only when you can name the build, stage, or reader that breaks without it.
+
 Read both before writing or reviewing a model script. Where a reference script or another
 model's script differs from a rule on this page, the rule wins, because some older recipes
 predate the rules: a `compile.py` without a temporary directory or an `audit_mpk`, or an
@@ -22,6 +25,9 @@ may import, how scripts read conversion output names, and how DevKit tests impor
 below assume those.
 
 ## How the code reads
+
+This section also holds for shared Python under `tools/`. The sections after it cover model
+scripts.
 
 A violation is code a reader misreads or cannot follow. A name that only differs from the one
 you would pick is not one. Each pair below shows one piece of code twice, and code that matches
@@ -132,6 +138,23 @@ a step is there. Say first what the value or step does, then the reason. Put the
 number or a source, beside the value it explains. Use plain words. One line when it fits, two
 when the reason needs them. Leave code that reads on its own without one.
 
+- Never restate what the code does or what a name says.
+- A function gets a docstring only when its name and signature leave something unclear. Every
+  script keeps its module docstring, because `argparse` prints it as the help text.
+- Comment a constraint the reader would otherwise break, such as a rewrite that must run
+  before another.
+- A failure the script tolerates by design, such as a sample it skips, carries a one-line
+  comment saying so.
+- A workaround for something the Model Compiler rejects carries a one-line comment that names
+  the limit in the words of the compiler's output.
+- Describe the code as it is. How it got this way, a failed attempt, and a measurement from an
+  investigation that chose nothing go in the pull request description or the issue. A comment
+  may name the issue instead.
+- Keep only the measurement that justifies a chosen value, because the comment is the one place
+  that reason stays with the code a customer copies.
+- Name no compiler or runtime source that is not public, such as its file paths or function
+  names. Cite the installed Model Compiler's output or a public page instead.
+
 ```python
 # Bad: no comment where one is needed. The reader cannot tell what -7.0 does.
 LOGIT_FLOOR = -7.0
@@ -152,7 +175,8 @@ LOGIT_FLOOR = -7.0  # sigmoid(-7) is about 0.0009.
 
 ### Every branch, option, and constant is reached
 
-Each one runs from this model's entry point. Remove a branch for a precision no profile in
+Each one runs from this model's entry point, or for shared code from a `model-registry` command,
+a runner script, or a workflow. Remove a branch for a precision no profile in
 `model.yaml` names, declared or commented out, and a helper a copy from another model left
 unused. A commented-out profile keeps its branch and its `tests.yaml` entries, so restoring it
 changes only `model.yaml`. A test alone does not reach it.
@@ -236,10 +260,10 @@ changes only `model.yaml`. A test alone does not reach it.
   component processes, in place of the pairs, writes the same schema itself.
 - It passes `Model.compile` no extra keyword argument at its default and none the compiler
   does not read, as [`compile.py` in the model
-  recipe](../skills/neat-compile-model/references/model-recipe.md#compilepy) says.
+  recipe](../skills/sima-compile-model/references/model-recipe.md#compilepy) says.
 - One function turns a component's parameters into `QuantizationParams`, with one branch per
   precision, as [quantization in
-  `compile.py`](../skills/neat-compile-model/references/model-recipe.md#quantization-in-compilepy)
+  `compile.py`](../skills/sima-compile-model/references/model-recipe.md#quantization-in-compilepy)
   shows. Only a component whose parameters set `calibration_samples` receives calibration
   data. The others use `SkipCalibration()`.
 - The compiler works in `tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-",
