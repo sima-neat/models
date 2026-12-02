@@ -42,10 +42,19 @@ and select the build profile's tab. Compare these fields:
 | --- | --- | --- |
 | performance | `metrics.throughput_fps` | Throughput |
 | performance | `metrics.latency_avg_ms` | Average latency |
+| performance | the sum of `components.<component>.mla_stage_stats.stages[].latency_us`, divided by 1000 | MLA-only latency, in ms |
 | accuracy | `datasets["<source id>"].metrics.<metric>` | the metric's label, such as mAP 50–95 for `coco_map`, shown as a percentage |
 
-The page's SoC power tile adds up separate power readings and matches no single
-field of the report, so compare throughput, latency, and accuracy.
+Throughput and average latency are end to end: they cover the whole execution
+graph, from input to result. The MLA-only latency is the time the MLA spends
+executing the compiled model, so compare it with MLA-RT's `tile.lat`, as
+[MLA profiling](performance-script.md#mla-profiling) describes. The page's
+MLA-only throughput is the batch in the execution plan divided by that latency.
+Neither MLA-only value includes preprocessing, postprocessing, or runtime
+overhead. A page whose report has no profiled time for every MLA stage shows
+SoC power in place of the MLA-only latency. SoC power adds up separate power
+readings and matches no single field of the report, so compare throughput,
+latency, and accuracy.
 
 The **DevKit** card under Performance Details shows the MLA clock, the CPU clock,
 and the SoM memory the published result ran with. Read the memory of your own

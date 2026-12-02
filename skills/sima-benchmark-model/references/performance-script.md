@@ -242,7 +242,28 @@ MLA stage with MLA-RT after latency and throughput measurement:
 - `mla_layer_stats` gives each compiled layer's `stage_index`, `name`, and
   `latency_us`. Names describe compiled layers, which may fuse or split source
   ONNX operators.
-- `mla_stage_stats` gives each MLA stage's `stage_index` and mean `latency_us`.
+- `mla_stage_stats` gives each MLA stage's `stage_index` and mean `latency_us`
+  over 200 consecutive MLA-RT runs: the time the MLA spends executing the
+  stage. The Model Browser adds up a component's `latency_us` over its MLA
+  stages and shows the sum as its MLA-only latency.
+
+When you read an MLA stage's latency with MLA-RT yourself, its `--stats` file
+reports two averages over the runs. `tile.lat` is the time the MLA spends
+executing the stage, which `latency_us` holds. `api.lat` is the time of the
+MLA-RT call that runs the stage, so it also includes the time around the
+hardware run, and no report field holds it. Compare your own `tile.lat` with
+`latency_us`. On a Modalix DevKit with the MLA clock at 1 GHz, YOLO26n w8a8's
+one MLA stage measured over 200 runs of
+`mla-rt --connect kernel -N -m 200 -vss --stats=<file> <elf>`:
+
+| Field | Average | Minimum | Maximum | Standard deviation |
+| --- | --- | --- | --- | --- |
+| `tile.lat` (µs) | 782 | 781 | 784 | 1 |
+| `api.lat` (µs) | 836 | 829 | 893 | 8 |
+
+`api.lat` was 54 µs above `tile.lat`, and three more runs gave 835 to 837 µs.
+MLA-RT reports both values in whole microseconds. Neither is the model's
+end-to-end latency, which `metrics.latency_avg_ms` holds.
 
 Each has a `status`: `ok`, `not requested`, or why Core could not profile. A
 stage index counts all executable stages, including A65 stages, so MLA indices
