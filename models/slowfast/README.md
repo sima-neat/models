@@ -6,11 +6,12 @@ SlowFast R50 4×16, trained on Kinetics-400. One clip is 32 frames of 224×224 R
 
 The compiled model is w8a16 (int8 weights, bfloat16 activations): one MLA segment, 33 EV74 segments, and no A65 segments. The inputs are `frame_00` through `frame_31`, each `(1, 224, 224, 3)` NHWC. The output is 400 Kinetics logits.
 
-## Compile
+## Compile (from Host PC)
 
-Compile on a machine with the Model SDK, from this directory:
+Compile from this directory. If the Model Compiler is not installed, install it from [Install Model Compiler](https://developer.sima.ai/software/getting-started/dev-environment/install-model-compiler). Activate it, then compile:
 
 ```bash
+activate-model-compiler
 python3 compile.py
 ```
 
