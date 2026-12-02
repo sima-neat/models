@@ -70,6 +70,11 @@ performance: {}
 # with a 256 resize and 224 center crop, k-NN over the ImageNet train set. scripts/fp32_baseline_accuracy.py measures
 # the FP32 baseline on this package's own inputs and leave-one-out protocol instead.
 reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: imagenet-2012, split: val}
+  conditions: FP32 ONNX on ONNX Runtime CPU; 224x224 antialiased bilinear stretch; leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours and temperature 0.07; 5,000 images, all 50 of 100 classes drawn with seed 0
+  metrics: {knn_top1_accuracy: 0.8002}
 - source: https://github.com/facebookresearch/dino/blob/7c446df5b9f45747937fb0d72314eb9f7b66930a/README.md
   dataset: {id: imagenet-2012, split: val}
   conditions: 256 resize and 224x224 center crop; 20-NN classifier on the pooled embedding over the ImageNet-1k train set
