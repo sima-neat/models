@@ -301,9 +301,6 @@ changes only `model.yaml`. A test alone does not reach it.
   keeps `sample_image`, which says which image the model is measured on.
 - `workload` is one line that names the dataset, the image, the frame, the preprocessing, and
   the decoder settings the script chose.
-- A script that times several components itself takes each component's MLA stats from
-  `model_report.mla_stats()` and copies no field of them by hand, because a dict built by hand
-  drops each field a later Core adds, such as `mla_only_latency_us`.
 - It runs at module level, as the canonical script does, or under
   `if __name__ == "__main__":`, and it ends without `raise SystemExit(main())`, because
   `tests/test_model_report.py` runs each single-component script with `runpy` and checks

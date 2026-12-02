@@ -84,17 +84,15 @@ def test_the_model_takes_tensors_without_image_preprocessing(script: ModuleType)
     assert options.preprocess.color_convert.enable is off
 
 
-def test_mla_stats_come_from_cores_benchmark_of_the_pair(script: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mla_stats_come_from_cores_benchmark_of_the_pair(script: ModuleType) -> None:
     tensors = script.pair_tensors(_images())
-    monkeypatch.setattr(script.model_report, "mla_stats", lambda benchmark: benchmark)
 
-    stats = script.mla_stats("model.tar.gz", tensors)
+    script.mla_stats("model.tar.gz", tensors)
 
     options = script.pyneat.BenchmarkOptions.return_value
     assert (options.include_mla_layer_stats, options.include_mla_stage_stats) == (True, True)
     assert options.inputs == tensors
     script.pyneat.Model.return_value.benchmark.assert_called_once_with(options)
-    assert stats is script.pyneat.Model.return_value.benchmark.return_value
 
 
 def test_every_timed_pair_encodes_the_keypoints_and_extracts_the_matches(

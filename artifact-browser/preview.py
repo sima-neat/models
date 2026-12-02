@@ -426,8 +426,6 @@ _PREVIEW_LAYER_NAMES = (
 )
 # Nonconsecutive, as when an A65 stage runs between two MLA stages.
 _PREVIEW_MLA_STAGES = (0, 2)
-# Measured by a Core that records no MLA-only latency, so their pages show SoC power in its place.
-_WITHOUT_MLA_ONLY_LATENCY = {("resnet_50", "w16a16")}
 
 
 def _components_in_order(model: dict) -> list[str]:
@@ -497,15 +495,10 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
                  * (0.8 + _fraction("layer", *key, component, str(index))), 2)}
             for stage in _PREVIEW_MLA_STAGES for index, name in enumerate(_PREVIEW_LAYER_NAMES)
         ]
-        # A stage's measured latency also holds the time between its layers. Its MLA-only latency, which MLA-RT
-        # gives in whole microseconds, adds the time of a synchronous run around the MLA hardware time.
+        # A stage's measured latency also holds the time between its layers.
         stages = [{"stage_index": stage, "latency_us": round(1.05 * sum(
             layer["latency_us"] for layer in layers if layer["stage_index"] == stage), 2)}
             for stage in _PREVIEW_MLA_STAGES]
-        if (model["id"], profile_id) not in _WITHOUT_MLA_ONLY_LATENCY:
-            for stage in stages:
-                stage["mla_only_latency_us"] = float(round(
-                    stage["latency_us"] + 40 + _fraction("mla-only", *key, component, str(stage["stage_index"])) * 30))
         report["components"][component] = {
             "execution_plan": plan,
             "mla_layer_stats": {"status": "ok", "layers": layers},

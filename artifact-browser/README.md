@@ -89,9 +89,6 @@ benchmark API. These names do not describe the selected model's actual graph.
 A deployed page uses only the layer timings in each published model report.
 Each preview package run also carries a generated MLA stage simulation for the
 same stages, at illustrative rates, so developer mode shows MLA Utilization.
-Each generated MLA stage also records an illustrative MLA-only latency, except
-in ResNet-50 W16A16, whose page shows a result from a Core that records none:
-SoC power in place of the MLA-only latency tile, and no MLA-only rows.
 `fixtures/model-report-accuracy.json` gives each accuracy run its shape; the
 preview fills in the metrics the model's tests expect. YOLO26n W16A16
 keeps its benchmark fingerprint without a run, so its page shows **Not measured at

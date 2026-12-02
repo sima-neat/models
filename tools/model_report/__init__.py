@@ -1,8 +1,7 @@
 """Write a model's report from what Neat Core returned.
 
 A model's scripts hand Core's results to from_performance() or from_accuracy(). Independent component
-benchmarks combine their single-component reports with from_component_performance(). A script that times
-several components itself reads each component's MLA stats from its Core benchmark with mla_stats().
+benchmarks combine their single-component reports with from_component_performance().
 Report.save() writes model-report.json, which the registry
 publishes unchanged and the model browser reads. metrics.json names every metric a report may hold, with
 its unit, direction, and the Vulcan measurement name (registry_name) it is published under.
@@ -102,7 +101,7 @@ def from_performance(
     ``models`` maps each component to the ``pyneat.Model`` that ran it, in execution order. A script that
     times the model itself fills a ``pyneat.BenchmarkReport`` with what it measured, passes the
     ``TelemetryMonitor.stop()`` result as ``telemetry``, and gives each component's MLA stats as
-    ``mla_layer_stats`` and ``mla_stage_stats``, as ``mla_stats()`` reads them; otherwise all three come from
+    ``mla_layer_stats`` and ``mla_stage_stats``, in the shape Core saves them; otherwise all three come from
     ``benchmark``. Core reports 0 for a value it did not measure, and a metric it did not measure is absent
     from the report.
     """
@@ -132,17 +131,6 @@ def from_performance(
         },
         {CORE_REPORT_FILE: core_report},
     )
-
-
-def mla_stats(benchmark: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The MLA layer and stage stats of a Core ``BenchmarkReport``, in the shape Core saves them.
-
-    A multi-component script passes each component's to ``from_performance()``. Every field the installed Core
-    records reaches the report, so a field a later Core adds needs no script change.
-    """
-    with tempfile.TemporaryDirectory() as scratch:
-        core_report = _saved(benchmark, Path(scratch) / CORE_REPORT_FILE)
-    return core_report["mla_layer_stats"], core_report["mla_stage_stats"]
 
 
 def from_component_performance(reports: dict[str, Report]) -> Report:

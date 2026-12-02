@@ -56,18 +56,14 @@ def test_the_model_takes_tensors_without_image_preprocessing(load_script: Callab
     assert options.preprocess.color_convert.enable is off
 
 
-def test_mla_stats_requests_layer_and_stage_stats(
-    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_mla_stats_requests_layer_and_stage_stats(load_script: Callable[[str], ModuleType]) -> None:
     performance = load_script("performance")
-    monkeypatch.setattr(performance.model_report, "mla_stats", lambda benchmark: benchmark)
 
-    stats = performance.mla_stats("model.tar.gz")
+    performance.mla_stats("model.tar.gz")
 
     options = performance.pyneat.BenchmarkOptions.return_value
     assert (options.include_mla_layer_stats, options.include_mla_stage_stats) == (True, True)
     performance.pyneat.Model.return_value.benchmark.assert_called_once_with(options)
-    assert stats is performance.pyneat.Model.return_value.benchmark.return_value
 
 
 def test_every_timed_pair_runs_the_cpu_matching(load_script: Callable[[str], ModuleType]) -> None:
