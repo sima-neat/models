@@ -95,16 +95,17 @@ def audit_mpk(archive: Path) -> None:
     inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
     if inputs != INPUT_BYTES:
         raise RuntimeError(f"MPK input interface mismatch: {inputs}")
-    # The MPK's outputs are the plugin outputs no other plugin reads, each named "<plugin>/<ONNX output>".
+    # The MPK's outputs are the plugin outputs no other plugin reads, in the ONNX's output order. The compiler names
+    # them after its last plugin (pass_through_out_0, pass_through_out_1), so their order and sizes identify them.
     consumed = {node.get("name") for plugin in plugins for node in plugin.get("input_nodes", [])}
-    outputs = {
-        str(node.get("name")).rsplit("/", 1)[-1]: node.get("size")
+    outputs = [
+        (node.get("name"), node.get("size"))
         for plugin in plugins
         for node in plugin.get("output_nodes", [])
         if node.get("name") not in consumed
-    }
-    if outputs != OUTPUT_BYTES:
-        raise RuntimeError(f"MPK output interface mismatch: {outputs}")
+    ]
+    if [size for _, size in outputs] != list(OUTPUT_BYTES.values()):
+        raise RuntimeError(f"MPK output interface mismatch: {outputs}, expected {OUTPUT_BYTES} in this order")
 
 
 def compile_model(quantized: Any, component_dir: Path) -> Path:

@@ -207,24 +207,21 @@ def test_fidelity_samples_are_the_declared_selection_preprocessed(
     assert samples == ["FIRST", "SECOND"]
 
 
-def _plugins(class_bytes: int = 2048 * 4, patch_bytes: int = 49 * 2048 * 4) -> list[dict]:
-    """The plugin chain of a BF16 build: a cast in, the MLA, and one cast out per output."""
+def _plugins(sizes: tuple[int, ...] = (2048 * 4, 49 * 2048 * 4)) -> list[dict]:
+    """The plugin chain of a build: a cast in, the MLA, and a pass-through that names the outputs by position."""
     return [
         {"processor": "EV74", "input_nodes": [{"name": "pixel_values"}], "output_nodes": [{"name": "cast_0"}]},
         {
             "processor": "MLA",
             "input_nodes": [{"name": "cast_0"}],
-            "output_nodes": [{"name": "MLA_0"}, {"name": "MLA_1"}],
+            "output_nodes": [{"name": f"MLA_0_{index}"} for index in range(len(sizes))],
         },
         {
             "processor": "EV74",
-            "input_nodes": [{"name": "MLA_0"}],
-            "output_nodes": [{"name": "cast_1/class_embedding", "size": class_bytes}],
-        },
-        {
-            "processor": "EV74",
-            "input_nodes": [{"name": "MLA_1"}],
-            "output_nodes": [{"name": "cast_2/patch_embeddings", "size": patch_bytes}],
+            "input_nodes": [{"name": f"MLA_0_{index}"} for index in range(len(sizes))],
+            "output_nodes": [
+                {"name": f"pass_through_out_{index}", "size": size} for index, size in enumerate(sizes)
+            ],
         },
     ]
 
@@ -239,8 +236,9 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_interface(
     for name, arguments, message in (
         ("cpu", ([*plugins, {"processor": "A65"}], inputs), "host=1"),
         ("input", (plugins, [{"name": "pixel_values", "size": 4}]), "input interface"),
-        ("output", (_plugins(patch_bytes=4), inputs), "output interface"),
-        ("missing", (_plugins()[:-1], inputs), "output interface"),
+        ("output", (_plugins((2048 * 4, 4)), inputs), "output interface"),
+        ("swapped", (_plugins((49 * 2048 * 4, 2048 * 4)), inputs), "output interface"),
+        ("missing", (_plugins((2048 * 4,)), inputs), "output interface"),
     ):
         with pytest.raises(RuntimeError, match=message):
             recipe.audit_mpk(_mpk(tmp_path / f"{name}.tar.gz", *arguments))
