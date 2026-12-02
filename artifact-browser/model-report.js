@@ -168,17 +168,16 @@ function performanceReadings(report) {
   };
 }
 
-// A component's MLA-only latency: the sum over its MLA stages of each stage's mean time of one synchronous run
-// on the MLA, in ms, and the inferences per second it gives when the runs follow one another. A component has
-// none, and the page falls back to SoC power, when an MLA stage records no positive mla_only_latency_us, as a Core
-// from before that field does not, or when its execution plan records no batch to derive the rate from.
+// A component's MLA-only latency: the sum over its MLA stages of each stage's latency_us, the mean time the MLA
+// spends executing the stage (mla-rt tile.lat), in ms. A component has none, and the page falls back to SoC
+// power, unless its stage stats are ok and every stage has a positive latency_us. Its MLA-only throughput,
+// batch / latency in inferences per second, needs the batch of its execution plan.
 function mlaOnlyLatency(stageStats, batch) {
   const stages = stageStats?.status === "ok" && Array.isArray(stageStats.stages) ? stageStats.stages : [];
-  const measured = stages.length > 0 && stages.every((stage) => Number.isFinite(stage.mla_only_latency_us)
-    && stage.mla_only_latency_us > 0);
-  if (!measured || !Number.isFinite(batch) || batch <= 0) return null;
-  const ms = stages.reduce((total, stage) => total + stage.mla_only_latency_us, 0) / 1000;
-  return { ms, inferencesPerSecond: (batch * 1000) / ms };
+  const measured = stages.length > 0 && stages.every((stage) => Number.isFinite(stage.latency_us) && stage.latency_us > 0);
+  if (!measured) return null;
+  const ms = stages.reduce((total, stage) => total + stage.latency_us, 0) / 1000;
+  return { ms, inferencesPerSecond: Number.isFinite(batch) && batch > 0 ? (batch * 1000) / ms : null };
 }
 
 // A performance report measures the whole model, however many components it runs, and records each

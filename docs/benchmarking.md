@@ -272,19 +272,8 @@ the board over the throughput window.
 
 The script fills a `pyneat.BenchmarkReport` with what it timed and passes it
 to `model_report.from_performance()` with the monitor's telemetry, each component's
-Model, and each component's MLA layer and stage stats. It reads those stats from
-the component's Core benchmark with `model_report.mla_stats()`, which returns
-them as Core saves them, so every field the installed Core records reaches the
-report:
-
-```python
-options = pyneat.BenchmarkOptions()
-options.include_mla_layer_stats = True
-options.include_mla_stage_stats = True
-layer_stats, stage_stats = model_report.mla_stats(pyneat.Model(str(mpk)).benchmark(options))
-```
-
-The report's scores are the whole model's; component numbers are never added together.
+Model, and each component's MLA layer and stage stats. The report's scores are the whole
+model's; component numbers are never added together.
 
 Throughput cannot exceed `1 / (1 / backbone_fps + 1 / decoder_fps)` for
 component rates measured on the same board, because the MLA runs one MPK at a
@@ -351,18 +340,7 @@ keeps under each component:
 - `mla_layer_stats`: each compiled layer's `stage_index`, `name` and
   `latency_us`. Zero-time entries are kept in compiler order. Names describe
   compiled layers, which may fuse or split source ONNX operators.
-- `mla_stage_stats`: each MLA stage's `stage_index`, mean `latency_us`, and
-  mean `mla_only_latency_us`, over 200 consecutive MLA-RT runs.
-
-MLA-RT's `--stats` file reports two latencies, each averaged over the runs. `tile.lat` is the
-MLA hardware time, which `latency_us` holds and MLA Utilization uses.
-`api.lat` is the time of one synchronous run of the stage on the MLA, which
-`mla_only_latency_us` holds. It leaves out preprocessing and postprocessing,
-and it is longer than `tile.lat` because it includes the time around the
-hardware run. A report from a Core that does not record `mla_only_latency_us`
-leaves the field out. The model browser adds up a component's
-`mla_only_latency_us` over its MLA stages and shows the sum as its
-[MLA-only latency](model-browser.md#the-model-page).
+- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`.
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
 A stage index counts all executable stages, including A65 stages, so MLA

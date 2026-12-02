@@ -23,21 +23,29 @@ const modelPerformance = new Function('readPerformance', 'pipelineOrder', 'human
   readPerformance, () => null, humanize, componentPanels, performanceSummary, () => '', () => '', () => null,
   () => ({}), () => '');
 
-// The ResNet-50 report the preview starts from, with yolo26n w8a8's DevKit readings at 1 GHz: one MLA stage whose
-// tile.lat mean is 782 µs and api.lat mean 836 µs, and its end-to-end latency and throughput.
+// The fields an MLA stage of a published report may hold, which every report already carries.
+const STAGE_FIELDS = Object.keys(JSON.parse(readFileSync(new URL('../../schemas/model-report.schema.json', import.meta.url),
+  'utf8')).$defs.mla_stage_stats.properties.stages.items.properties);
+
+const LATENCY_INFO = 'MLA only: mean time the MLA spends executing the compiled model, over 200 consecutive runs. '
+  + 'It excludes preprocessing, postprocessing, and runtime overhead.';
+const THROUGHPUT_INFO = 'MLA only: inferences per second calculated as 1 / MLA-only latency. '
+  + 'It excludes preprocessing, postprocessing, and runtime overhead.';
+
+// The ResNet-50 report the preview starts from, with one MLA stage whose latency_us (mla-rt tile.lat) is 782 µs,
+// as yolo26n w8a8 measured on a DevKit at 1 GHz, and illustrative end-to-end readings.
 const fixture = () => JSON.parse(readFileSync(
   new URL('../../artifact-browser/fixtures/model-report-performance.json', import.meta.url), 'utf8'));
 const run = {id: 'run-1', metadata: {model_id: 'yolo26n', build_profile_id: 'w8a8', stage: 'performance'}};
-const stage = (index, latency, mlaOnly) => ({stage_index: index, latency_us: latency,
-  ...(mlaOnly === undefined ? {} : {mla_only_latency_us: mlaOnly})});
+const stage = (index, latency) => ({stage_index: index, ...(latency === undefined ? {} : {latency_us: latency})});
 
-function report(stagesByComponent, {batch = 1, scope = 'model'} = {}) {
+function report(stagesByComponent, {batch = 1, scope = 'model', status = 'ok'} = {}) {
   const template = fixture();
   const metrics = {...template.metrics, latency_avg_ms: 3.94, latency_p50_ms: 3.93, latency_p95_ms: 4.1,
     latency_p99_ms: 4.2, throughput_fps: 1181};
   const plan = {...template.components.model.execution_plan, model: {...template.components.model.execution_plan.model, batch}};
   const component = (stages) => ({execution_plan: plan, mla_layer_stats: {status: 'ok', layers: []},
-    mla_stage_stats: {status: 'ok', stages},
+    mla_stage_stats: {status, stages},
     ...(scope === 'components' ? {metrics, telemetry: template.telemetry, workload: 'one image'} : {})});
   const components = Object.fromEntries(Object.entries(stagesByComponent).map(([id, stages]) => [id, component(stages)]));
   if (scope === 'components') return {...template, scope, metrics: undefined, telemetry: undefined, components};
@@ -45,59 +53,78 @@ function report(stagesByComponent, {batch = 1, scope = 'model'} = {}) {
 }
 
 const read = (value) => readPerformance({run, parameters: {}, report: value}).value;
+const mlaOnly = (value) => read(value).components[0].mlaOnlyLatency;
 const tiles = (html) => [...html.matchAll(/<div class="kpi"><span>([^<]+)/g)].map(([, label]) => label);
 const performanceCard = (html) => html.slice(html.indexOf('<h4>'), html.indexOf('</table>'));
+const rowLabels = (html) => [...performanceCard(html).matchAll(/<th scope="row">([^<]+)/g)].map(([, label]) => label);
+const csv = (html) => decodeURIComponent(/href="data:text\/csv;charset=utf-8,([^"]+)"/.exec(html)[1]);
+const attribute = (text) => text.replaceAll('"', '&quot;');
 
-test('a component sums its MLA stages and derives its rate from its batch', () => {
-  assert.deepEqual(read(report({model: [stage(0, 782, 836)]})).components[0].mlaOnlyLatency,
-    {ms: 0.836, inferencesPerSecond: 1000 / 0.836});
-  const twoStages = read(report({model: [stage(0, 300, 336), stage(2, 450, 500)]}, {batch: 4})).components[0];
-  assert.deepEqual(twoStages.mlaOnlyLatency, {ms: 0.836, inferencesPerSecond: 4000 / 0.836});
+test('a component sums the latency_us of its MLA stages and divides its batch by the sum', () => {
+  assert.deepEqual(mlaOnly(report({model: [stage(0, 782)]})), {ms: 0.782, inferencesPerSecond: 1000 / 0.782});
+  assert.deepEqual(mlaOnly(report({model: [stage(0, 300), stage(2, 482)]}, {batch: 4})),
+    {ms: 0.782, inferencesPerSecond: 4000 / 0.782});
 });
 
-test('a component without a positive MLA-only latency on every stage, or without a batch, has none', () => {
-  assert.equal(read(report({model: [stage(0, 0, 0), stage(2, 0, 0)]})).components[0].mlaOnlyLatency, null);
-  assert.equal(read(report({model: [stage(0, 782, 836), stage(2, 0, 0)]})).components[0].mlaOnlyLatency, null);
-  const unbatched = report({model: [stage(0, 782, 836)]});
-  delete unbatched.components.model.execution_plan.model.batch;
-  assert.equal(read(unbatched).components[0].mlaOnlyLatency, null);
-
-  const html = performanceSummary(read(report({model: [stage(0, 0, 0)]})), run, 'yolo26n');
-  assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
-  assert.doesNotMatch(html, /Infinity|NaN/);
-  assert.doesNotMatch(performanceSummary(read(unbatched), run, 'yolo26n'), /MLA-only|NaN/);
+test('a component has no MLA-only latency unless its stage stats are ok and every stage took time', () => {
+  assert.equal(mlaOnly(report({model: [stage(0, 782)]}, {status: 'mla-rt not found'})), null);
+  assert.equal(mlaOnly(report({model: [stage(0, 782)]}, {status: 'not requested'})), null);
+  assert.equal(mlaOnly(report({model: []})), null);
+  assert.equal(mlaOnly(report({model: [stage(0, 782), stage(2, 0)]})), null);
+  assert.equal(mlaOnly(report({model: [stage(0, 782), stage(2)]})), null);
+  assert.equal(mlaOnly(report({model: [stage(0, 782), {stage_index: 2, latency_us: null}]})), null);
+  const missing = report({model: []});
+  delete missing.components.model.mla_stage_stats;
+  assert.equal(mlaOnly(missing), null);
 });
 
-test('a component with an MLA stage that lacks the field, or no profiled stages, has no MLA-only latency', () => {
-  assert.equal(read(report({model: [stage(0, 300, 336), stage(2, 450)]})).components[0].mlaOnlyLatency, null);
-  assert.equal(read(report({model: [stage(0, 782)]})).components[0].mlaOnlyLatency, null);
-  const unprofiled = report({model: []});
-  unprofiled.components.model.mla_stage_stats = {status: 'mla-rt not found', stages: []};
-  assert.equal(read(unprofiled).components[0].mlaOnlyLatency, null);
+test('without a usable MLA-only latency the page keeps SoC power and draws no MLA-only row', () => {
+  for (const value of [report({model: [stage(0, 0)]}), report({model: [stage(0, 782)]}, {status: 'not requested'})]) {
+    const html = performanceSummary(read(value), run, 'yolo26n');
+
+    assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
+    assert.doesNotMatch(html, /MLA-only|Infinity|NaN/);
+  }
+});
+
+test('a component without a batch has an MLA-only latency but no MLA-only throughput', () => {
+  for (const batch of [undefined, 0, -1, Number.NaN]) {
+    const value = report({model: [stage(0, 782)]}, {batch});
+    if (batch === undefined) delete value.components.model.execution_plan.model.batch;
+    assert.deepEqual(mlaOnly(value), {ms: 0.782, inferencesPerSecond: null});
+
+    const html = performanceSummary(read(value), run, 'yolo26n');
+    assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'MLA-only latency', 'Inferences/Watt']);
+    assert.deepEqual(rowLabels(html), ['Throughput', 'Latency', 'MLA-only latency']);
+    assert.doesNotMatch(csv(html), /MLA-only throughput/);
+    assert.doesNotMatch(html, /Infinity|NaN/);
+  }
 });
 
 test('the MLA-only latency takes the SoC power tile and gets its own Performance rows', () => {
-  const html = performanceSummary(read(report({model: [stage(0, 782, 836)]})), run, 'yolo26n');
+  const html = performanceSummary(read(report({model: [stage(0, 782)]})), run, 'yolo26n');
 
   assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'MLA-only latency', 'Inferences/Watt']);
-  assert.match(html, /MLA-only latency<span class="info-mark"[^>]*data-tooltip="MLA only: mean time of one synchronous run/);
-  assert.match(html, /<strong>0\.84<small>ms<\/small><\/strong>/);
+  assert.match(html, /MLA-only latency<span class="info-mark"[^>]*>i<\/span><\/span><strong>0\.78<small>ms<\/small><\/strong>/);
+  assert.deepEqual(rowLabels(html), ['Throughput', 'Latency', 'MLA-only latency', 'MLA-only throughput']);
   const card = performanceCard(html);
-  assert.deepEqual([...card.matchAll(/<th scope="row">([^<]+)/g)].map(([, label]) => label),
-    ['Throughput', 'Latency', 'MLA-only latency', 'MLA-only throughput']);
   assert.match(card, /<td>3\.94 \/ 3\.93 \/ 4\.10 \/ 4\.20<small>ms<\/small><\/td>/);
-  assert.match(card, /MLA-only latency<span class="qualifier">\(mean\)<\/span><span class="info-mark"[^>]*>i<\/span><\/th><td>0\.84<small>ms<\/small><\/td>/);
-  assert.match(card, /MLA-only throughput<span class="qualifier">\(synchronous\)<\/span><span class="info-mark"[^>]*>i<\/span><\/th><td>1196<small>inferences\/s<\/small><\/td>/);
-  // The latency row leaves the rate to its own row, which says why the end-to-end throughput can be higher.
-  const [latencyInfo, rateInfo] = [...card.matchAll(/MLA-only [^<]+<span class="qualifier">[^<]+<\/span><span class="info-mark"[^>]*data-tooltip="([^"]+)"/g)]
-    .map(([, text]) => text);
-  assert.doesNotMatch(latencyInfo, /inferences/i);
-  assert.match(rateInfo, /one synchronous run after another, derived from the MLA-only latency\./);
-  assert.match(rateInfo, /The end-to-end Throughput keeps several inputs in flight, so it can be higher\./);
+  assert.match(card, /MLA-only latency<span class="qualifier">\(mean\)<\/span><span class="info-mark"[^>]*>i<\/span><\/th><td>0\.78<small>ms<\/small><\/td>/);
+  assert.match(card, /MLA-only throughput<span class="info-mark"[^>]*>i<\/span><\/th><td>1279<small>inferences\/s<\/small><\/td>/);
+});
+
+test('the MLA-only tile and rows say what the MLA alone measures', () => {
+  const html = performanceSummary(read(report({model: [stage(0, 782)]})), run, 'yolo26n');
+  const tooltip = (label) => new RegExp(`${label}(?:<span class="qualifier">[^<]+</span>)?<span class="info-mark"[^>]*`
+    + `data-tooltip="([^"]+)"`, 'g');
+  const tooltips = (label) => [...html.matchAll(tooltip(label))].map(([, text]) => text);
+
+  assert.deepEqual(tooltips('MLA-only latency'), [attribute(LATENCY_INFO), attribute(LATENCY_INFO)]);
+  assert.deepEqual(tooltips('MLA-only throughput'), [attribute(THROUGHPUT_INFO)]);
 });
 
 test('the end-to-end tiles and rows say they cover the whole execution graph', () => {
-  const html = performanceSummary(read(report({model: [stage(0, 782, 836)]})), run, 'yolo26n');
+  const html = performanceSummary(read(report({model: [stage(0, 782)]})), run, 'yolo26n');
   const tooltips = [...html.matchAll(/data-tooltip="([^"]+)"/g)].map(([, text]) => text);
 
   const endToEnd = tooltips.filter((text) => text.startsWith('End to end: '));
@@ -107,27 +134,35 @@ test('the end-to-end tiles and rows say they cover the whole execution graph', (
   assert.ok(endToEnd.some((text) => text.includes('mean: the average time.') && text.includes('p99: 99% are faster.')));
 });
 
-test('a report without the MLA-only latency shows the SoC power tile and no MLA-only row', () => {
-  const html = performanceSummary(read(report({model: [stage(0, 782)]})), run, 'yolo26n');
+test('a report with only the fields every report already carries shows the MLA-only latency tile', () => {
+  const value = report({model: [stage(0, 782)]});
+  assert.deepEqual(STAGE_FIELDS, ['stage_index', 'latency_us']);
+  assert.deepEqual(Object.keys(value.components.model.mla_stage_stats.stages[0]), STAGE_FIELDS);
 
-  assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
-  assert.doesNotMatch(html, /MLA-only/);
+  const html = performanceSummary(read(value), run, 'yolo26n');
+
+  assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'MLA-only latency', 'Inferences/Watt']);
 });
 
 test('a model measured as a whole across several components keeps SoC power and lists each component', () => {
-  const html = performanceSummary(read(report({backbone: [stage(0, 782, 836)], decoder: [stage(0, 400)]})), run, 'rf_detr_nano');
+  const html = performanceSummary(read(report({backbone: [stage(0, 782)], decoder: [stage(0, 0)]})), run, 'rf_detr_nano');
 
   assert.deepEqual(tiles(html), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
-  const card = performanceCard(html);
-  const heading = (name, qualifier) => `<tr><th scope="row">${name}<span class="qualifier">\\(${qualifier}\\)<\\/span><span class="info-mark"[^>]*>i<\\/span><\\/th><td><\\/td><\\/tr>`;
+  const heading = (name, qualifier = '') => `<tr><th scope="row">${name}${qualifier}<span class="info-mark"[^>]*>i<\\/span>`
+    + '<\\/th><td><\\/td><\\/tr>';
   const component = (name, cell) => `<tr class="depth-1"><th scope="row">${name}<\\/th><td>${cell}<\\/td><\\/tr>`;
-  assert.match(card, new RegExp(heading('MLA-only latency', 'mean') + component('Backbone', '0\\.84<small>ms<\\/small>')
-    + component('Decoder', '—') + heading('MLA-only throughput', 'synchronous')
-    + component('Backbone', '1196<small>inferences\\/s<\\/small>') + component('Decoder', '—')));
+  assert.match(performanceCard(html), new RegExp(heading('MLA-only latency', '<span class="qualifier">\\(mean\\)<\\/span>')
+    + component('Backbone', '0\\.78<small>ms<\\/small>') + component('Decoder', '—') + heading('MLA-only throughput')
+    + component('Backbone', '1279<small>inferences\\/s<\\/small>') + component('Decoder', '—')));
+  const lines = csv(html).split('\r\n').filter((line) => line.includes('MLA-only'));
+  assert.deepEqual(lines, [
+    'Performance,"MLA-only latency (mean), Backbone",0.78,ms,,Sum of latency_us over the MLA stages in mla_stage_stats',
+    'Performance,"MLA-only throughput, Backbone",1279,inferences/s,,Batch of the execution plan / MLA-only latency',
+  ]);
 });
 
 test('independent components each show their own MLA-only latency tile', () => {
-  const value = report({image_encoder: [stage(0, 782, 836)], text_encoder: [stage(0, 400)]}, {scope: 'components'});
+  const value = report({image_encoder: [stage(0, 782)], text_encoder: [stage(0, 0)]}, {scope: 'components'});
   const variant = {performance: {run, report: value},
     details: ['image_encoder', 'text_encoder'].map((id) => ({summary: {run: {metadata: {component_id: id}}}}))};
 
@@ -138,23 +173,24 @@ test('independent components each show their own MLA-only latency tile', () => {
   assert.deepEqual(tiles(text), ['Throughput', 'Average latency', 'SoC power', 'Inferences/Watt']);
 });
 
-test('the CSV lists the MLA-only latency and its synchronous throughput with the performance readings', () => {
-  const html = performanceSummary(read(report({model: [stage(0, 782, 836)]})), run, 'yolo26n');
-  const csv = decodeURIComponent(/href="data:text\/csv;charset=utf-8,([^"]+)"/.exec(html)[1]);
+test('the CSV lists the MLA-only latency and throughput with the performance readings', () => {
+  const lines = csv(performanceSummary(read(report({model: [stage(0, 300), stage(2, 482)]})), run, 'yolo26n'))
+    .split('\r\n');
+  const latency = lines.indexOf('Performance,MLA-only latency (mean),0.78,ms,,Sum of latency_us over the MLA stages in mla_stage_stats');
 
-  assert.match(csv, /\r\nPerformance,MLA-only latency \(mean\),0\.84,ms,,Sum of mla_only_latency_us over the MLA stages\r\n/);
-  assert.match(csv, /\r\nPerformance,MLA-only throughput \(synchronous\),1196,inferences\/s,,Derived from the MLA-only latency/);
+  assert.ok(latency > lines.findIndex((line) => line.startsWith('Performance,Average latency,')));
+  assert.equal(lines[latency + 1], 'Performance,MLA-only throughput,1279,inferences/s,,Batch of the execution plan / MLA-only latency');
 });
 
-test('the customer report keeps the MLA-only latency', () => {
-  const value = report({model: [stage(0, 782, 836)]});
+test('the customer report keeps the stage latencies the MLA-only latency comes from', () => {
+  const value = report({model: [stage(0, 782)]});
 
   assert.deepEqual(customerPerformanceReport(value).components.model.mla_stage_stats,
     value.components.model.mla_stage_stats);
 });
 
-test('MLA Utilization keeps reading the MLA hardware time', () => {
-  const stats = read(report({model: [stage(0, 782, 836)]})).components[0].mlaStageStats;
+test('MLA Utilization keeps reading the same stage latency', () => {
+  const stats = read(report({model: [stage(0, 782)]})).components[0].mlaStageStats;
   const simulated = {status: 'ok', stages: [{stage_index: 0, effective_ops: 1, total_ops: 1, simulated_latency_us: 700}]};
 
   assert.equal(matchMlaStages(stats, simulated).stages[0].measuredUs, 782);
