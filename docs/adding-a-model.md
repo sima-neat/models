@@ -89,6 +89,7 @@ A source comes from an approved host, in this form:
 | GitHub | `https://github.com/<owner>/<repository>/releases/download/<tag>/<file>`, a release file of a public repository |
 | GitHub raw files | `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<file>`, with the full 40-character commit |
 | OpenMMLab | `https://download.openmmlab.com/<project>/<version>/<config>/<name>-<hash>.pth`, a released checkpoint whose name ends with the first 8 hex digits of its SHA-256 |
+| Meta AI Research | `https://dl.fbaipublicfiles.com/<project>/<folders>/<name>.pth`, a checkpoint released with a paper, for projects that publish their weights only there |
 | the registry | the ONNX files the registry converts |
 
 The owner of a repository can replace or delete a GitHub release file, so only
