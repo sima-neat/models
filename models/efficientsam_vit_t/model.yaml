@@ -4,7 +4,7 @@ model_type: vision
 tasks: [promptable_segmentation]
 
 modalities:
-  inputs: [image]
+  inputs: [image, keypoints]
   outputs: [masks]
 
 architecture: sam
@@ -52,9 +52,9 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       image_encoder:
-        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 16}
+        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 20}
       prompt_decoder:
-        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 16}
+        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 20}
 
   w8a8:
     calibration_dataset: coco-2017-cal
