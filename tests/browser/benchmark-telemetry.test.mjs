@@ -42,7 +42,7 @@ test('leaves out a metric the report did not measure as a number', () => {
   assert.equal(measurements.throughput_fps.value, report.metrics.throughput_fps);
 });
 
-test('reads EV74 memory and drops the CMA pool of earlier reports', () => {
+test('reads DSP memory and drops the CMA pool of earlier reports', () => {
   const report = fixture('performance');
   const {measurements} = performance(report).value;
   assert.equal(measurements.ev74_memory_peak_mib.value, report.telemetry.ev74_memory_mib.maximum);
@@ -52,6 +52,25 @@ test('reads EV74 memory and drops the CMA pool of earlier reports', () => {
   const earlier = performance(report).value.measurements;
   assert.equal(earlier.avg_cma_memory_mib, undefined);
   assert.equal(earlier.peak_cma_memory_mib, undefined);
+});
+
+test('shows a stored report\'s EV74 memory as DSP memory, and a report without it as before', async () => {
+  const {METRIC_DEFINITIONS} = await import(new URL('../../artifact-browser/metrics.js', import.meta.url));
+  const report = fixture('performance');
+  const {measurements, components} = performance(report).value;
+  assert.equal(measurements.ev74_memory_avg_mib.value, report.metrics.ev74_memory_avg_mib);
+  assert.equal(measurements.ev74_memory_peak_mib.value, report.metrics.ev74_memory_peak_mib);
+  assert.equal(METRIC_DEFINITIONS.ev74_memory_avg_mib.label, 'DSP memory');
+  assert.equal(METRIC_DEFINITIONS.ev74_memory_peak_mib.label, 'Peak DSP memory');
+  assert.deepEqual(components[0].executionGraph.steps.map(({runsOn}) => runsOn), [null, 'DSP', 'MLA', 'CPU', null]);
+
+  delete report.metrics.ev74_memory_avg_mib;
+  delete report.metrics.ev74_memory_peak_mib;
+  delete report.telemetry.ev74_memory_mib;
+  const without = performance(report).value.measurements;
+  assert.equal(without.ev74_memory_avg_mib, undefined);
+  assert.equal(without.ev74_memory_peak_mib, undefined);
+  assert.equal(without.mla_memory_peak_mib.value, report.metrics.mla_memory_peak_mib);
 });
 
 test('names the model, build, runtime, and time of the run that measured it', () => {

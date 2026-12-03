@@ -289,7 +289,7 @@ in this order:
    SoC). Rails peak at different moments, so the SoC peak is the sum of the
    two peaks, an upper bound. The other SoM rails follow at the SoC's level,
    each coloured like its part of the bar. **Memory** has MLA and
-   EV74 memory, which add up, and the board's Linux memory. The customer UI
+   DSP memory, which add up, and the board's Linux memory. The customer UI
    leaves out Linux memory, here and in the CSV. Readings other than latency and throughput cover
    the throughput pass. The (i) mark beside a reading or
    rail explains what it measures. The footer lists the telemetry (the
@@ -304,7 +304,7 @@ in this order:
    recorded them has no DevKit card.
    Runtime Layer Analysis sits below Performance Details, followed by an **Execution Graph** disclosure that
    draws the steps the component runs, from input to output, each tagged with the
-   processor it runs on; the step on the MLA is the **Compiled Model**. Its summary
+   processor it runs on: MLA, DSP, or CPU. The step on the MLA is the **Compiled Model**. Its summary
    lists those processors. The diagram uses the available width, with equal-width
    Input and Output boxes and **Details** beside it. This button opens a
    table of the tensors passed between steps with their data type, shape,

@@ -346,7 +346,7 @@ keeps under each component:
   [MLA-only latency](model-browser.md#the-model-page).
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
-A stage index counts all executable stages, including A65 stages, so MLA
+A stage index counts all executable stages, including CPU stages, so MLA
 indices can have gaps.
 
 Use an idle DevKit with `mla-rt` in `PATH` and the MIP-to-kernel handoff fix
@@ -420,18 +420,18 @@ throughput pass:
 | `avg_cpu_usage_pct`, `peak_cpu_usage_pct` | CPU usage averaged over all cores |
 | `avg_cpu_core_usage_pct`, `peak_cpu_core_usage_pct` | The busiest CPU core: the highest per-core average, and the highest per-core peak, which can be different cores |
 | `mla_memory_avg_mib`, `mla_memory_peak_mib` | MLA memory: buffers from the MLA memory pool, plus shared buffers only the MLA uses |
-| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | EV74 memory: buffers EV74 holds, such as the frames it preprocesses for the MLA |
+| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | DSP memory: buffers the DSP holds, such as the frames it preprocesses for the MLA |
 | `avg_linux_memory_mib`, `peak_linux_memory_mib` | Memory the whole board uses (Linux `MemTotal - MemAvailable`) |
 
-Sentinel gives each buffer one owner, so MLA and EV74 memory add up to the
-model's accelerator memory: a shared buffer EV74 also uses counts as EV74, and
+Sentinel gives each buffer one owner, so MLA and DSP memory add up to the
+model's accelerator memory: a shared buffer the DSP also uses counts as DSP, and
 frames a video decoder or camera ISP produced count as neither. Linux memory
-covers every process on the board and includes EV74's buffers, so it is board
-context, not the model's memory, and does not add to the other two. EV74
+covers every process on the board and includes the DSP's buffers, so it is board
+context, not the model's memory, and does not add to the other two. DSP
 memory needs Sentinel with `ev74_mem_allocated_mb`; with an older daemon the
-report has no EV74 memory. Reports measured before that change carried the
+report has no DSP memory. Reports measured before that change carried the
 whole contiguous memory (CMA) pool in use instead; the browser no longer shows
-it, and their MLA memory also counted the buffers EV74 hands to the MLA. The
+it, and their MLA memory also counted the buffers the DSP hands to the MLA. The
 individual temperature sensors and CPU cores are not registry metrics; they
 stay in the report's `telemetry`, where the browser reads the per-core load.
 
