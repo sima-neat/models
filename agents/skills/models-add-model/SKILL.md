@@ -9,7 +9,8 @@ The references are [`models/yolo26n`](../../../models/yolo26n) for one component
 [`models/rf_detr_nano`](../../../models/rf_detr_nano) for two components with a host step
 between them. Before step 1, read [`rules.md`](../../rules.md),
 [`coding-style.md`](../../coding-style.md), and the [`change-map.md`](../../change-map.md) rows
-of every file the change will touch.
+of every file the change will touch. For a bug fix, first write the test that fails for the
+reported reason, and run it to confirm it fails.
 
 Keep the change inside the model's folder. A shared file such as
 `scripts/run_model_compilation.sh` is an input of every model, so an edit to it reruns models
@@ -110,3 +111,6 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
     reports which stages ran and where. CI publishes the results. The step is done when every
     local run appears in the description labelled local, and every stage not run is under
     `Not verified`.
+14. Run [`models-review-pr`](../models-review-pr/SKILL.md) in a fresh session or subagent, and give
+    it the issue, the target branch, and the description. The step is done when each blocker is
+    fixed, and each other finding is fixed or reported to the user.
