@@ -31,9 +31,8 @@ import onnxruntime as ort
 from afe.apis.defines import (
     HistogramMSEMethod,
     InputName,
-    RequantizationMode,
+    QuantizationParams,
     bfloat16_scheme,
-    default_quantization,
     gen2_target,
     quantization_scheme,
 )
@@ -252,7 +251,10 @@ def _group_norms_as_pools(model: onnx.ModelProto) -> onnx.ModelProto:
         flatten = producers[norm.input[0]]
         (restore,) = [node for node in graph.node if norm.output[0] in node.input]
         scale, bias = constants.get(norm.input[1]), constants.get(norm.input[2])
+        # The rewrite is exact only when the first Reshape folds every channel into one group: [N, 1, -1].
+        grouped = constants.get(flatten.input[1]) if flatten.op_type == "Reshape" else None
         if flatten.op_type != "Reshape" or restore.op_type != "Reshape" or scale is None or bias is None or \
+                grouped is None or grouped.shape != (3,) or grouped[1] != 1 or \
                 not np.all(scale == 1) or not np.all(bias == 0):
             raise RuntimeError(f"{norm.name} is not the one-group normalization this recipe rewrites")
         epsilon = next(onnx.helper.get_attribute_value(item) for item in norm.attribute if item.name == "epsilon")
@@ -479,26 +481,27 @@ def _prepare_phase(source_dir: Path, temporary_dir: Path, calibration_dataset: P
 # Quantization and compilation.
 
 
-def _quantization_config(parameters: dict[str, Any]) -> Any:
+def _quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
+    """The compiler's calibration and its activation and weight formats for a precision.
+
+    Both precisions calibrate: with BF16 activations the decoder's Sin and Cos still run as INT8 lookup tables, and the
+    operator database lists the Sqrt in the encoder's neck normalizations and in the decoder's as INT8 only.
+    """
     precision = parameters["precision"]
+    calibration_method = HistogramMSEMethod(int(parameters["calibration_bins"]))
     if precision == "w8a8":
-        activation = quantization_scheme(asymmetric=True, per_channel=False, bits=8)
-        weights = quantization_scheme(asymmetric=False, per_channel=True, bits=8)
-    elif precision == "w16a16":
-        activation = weights = bfloat16_scheme()
-    else:
-        raise ValueError(f"unsupported precision: {precision}")
-    return (
-        default_quantization.with_activation_quantization(activation)
-        .with_weight_quantization(weights)
-        .with_requantization_mode(RequantizationMode.sima)
-        # AFE quantizes these graphs only with calibrated ranges, even at BF16.
-        .with_calibration(HistogramMSEMethod(int(parameters["calibration_bins"])))
-        .with_channel_equalization(False)
-        .with_smooth_quant(False)
-        # with_activation_quantization turns per-token quantization on for BF16; these builds do not use it.
-        .with_per_token_quant(False)
-    )
+        return QuantizationParams(
+            calibration_method=calibration_method,
+            activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
+            weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
+        )
+    if precision == "w16a16":
+        return QuantizationParams(
+            calibration_method=calibration_method,
+            activation_quantization_scheme=bfloat16_scheme(),
+            weight_quantization_scheme=bfloat16_scheme(),
+        )
+    raise ValueError(f"unsupported precision: {precision}")
 
 
 def _afe_layout(array: np.ndarray) -> np.ndarray:

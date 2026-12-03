@@ -13,7 +13,9 @@ from types import ModuleType
 from unittest.mock import MagicMock, call
 
 import numpy as np
+import onnx
 import pytest
+from onnx import helper, numpy_helper
 from PIL import Image
 
 
@@ -117,6 +119,42 @@ def test_positional_encoding_is_sine_and_cosine_of_the_projected_point(
     np.testing.assert_allclose(encoding[1], [1, 0, 0, 1], atol=1e-6)
 
 
+def _group_norm(groups: int) -> onnx.ModelProto:
+    """A GroupNorm exported as Reshape [N, groups, -1], InstanceNormalization and Reshape back, on a 1x4x3x3 map."""
+    initializers = [
+        numpy_helper.from_array(np.asarray([1, groups, -1], np.int64), "grouped"),
+        numpy_helper.from_array(np.asarray([1, 4, 3, 3], np.int64), "restored"),
+        numpy_helper.from_array(np.ones(groups, np.float32), "scale"),
+        numpy_helper.from_array(np.zeros(groups, np.float32), "bias"),
+    ]
+    nodes = [
+        helper.make_node("Reshape", ["x", "grouped"], ["flat"]),
+        helper.make_node("InstanceNormalization", ["flat", "scale", "bias"], ["normalized"], name="norm", epsilon=1e-5),
+        helper.make_node("Reshape", ["normalized", "restored"], ["y"]),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "group_norm",
+        [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [1, 4, 3, 3])],
+        [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [1, 4, 3, 3])],
+        initializers,
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+
+
+def test_only_a_one_group_norm_becomes_global_average_pools(load_script: Callable[[str], ModuleType]) -> None:
+    recipe = load_script("compile")
+    x = np.random.default_rng(0).normal(size=(1, 4, 3, 3)).astype(np.float32)
+    expected = recipe._session(_group_norm(1)).run(None, {"x": x})[0]
+
+    rewritten = recipe._group_norms_as_pools(_group_norm(1))
+    assert "InstanceNormalization" not in {node.op_type for node in rewritten.graph.node}
+    np.testing.assert_allclose(recipe._session(rewritten).run(None, {"x": x})[0], expected, atol=1e-5)
+    # Two groups normalize each half of the channels apart, so pooling over all of them would give wrong values.
+    with pytest.raises(RuntimeError, match="not the one-group normalization"):
+        recipe._group_norms_as_pools(_group_norm(2))
+
+
 def test_the_encoder_compiles_without_afes_simulator_check(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
@@ -146,7 +184,7 @@ def test_the_quantization_recipe_follows_the_precision(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], precision: str
 ) -> None:
     recipe = load_script("compile")
-    for name in ("quantization_scheme", "bfloat16_scheme", "HistogramMSEMethod", "default_quantization"):
+    for name in ("quantization_scheme", "bfloat16_scheme", "HistogramMSEMethod", "QuantizationParams"):
         monkeypatch.setattr(recipe, name, MagicMock(name=name))
     recipe._quantization_config({"precision": precision, "calibration_bins": 2048})
     if precision == "w8a8":
@@ -155,10 +193,18 @@ def test_the_quantization_recipe_follows_the_precision(
             call(asymmetric=False, per_channel=True, bits=8),
         ]
         recipe.bfloat16_scheme.assert_not_called()
+        schemes = recipe.quantization_scheme.return_value
     else:
         recipe.quantization_scheme.assert_not_called()
-        recipe.bfloat16_scheme.assert_called_once_with()
+        assert recipe.bfloat16_scheme.call_args_list == [call(), call()]
+        schemes = recipe.bfloat16_scheme.return_value
+    # Both precisions calibrate: the decoder's Sin and Cos run as INT8 lookup tables even with BF16 activations.
     recipe.HistogramMSEMethod.assert_called_once_with(2048)
+    recipe.QuantizationParams.assert_called_once_with(
+        calibration_method=recipe.HistogramMSEMethod.return_value,
+        activation_quantization_scheme=schemes,
+        weight_quantization_scheme=schemes,
+    )
     with pytest.raises(ValueError, match="unsupported precision"):
         recipe._quantization_config({"precision": "w4a8", "calibration_bins": 2048})
 
