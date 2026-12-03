@@ -460,7 +460,7 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
     """A whole-model performance report: the template's DevKit readings at a latency of this build's own.
 
     A multi-component model, such as RF-DETR, reports each component's layers and execution plan in the
-    order its pipeline runs them, and names that pipeline as its workload.
+    order its pipeline runs them, names that pipeline as its workload, and adds each component measured alone.
     """
     report = copy.deepcopy(_report_template("performance"))
     # Readings vary per build profile of the whole model.
@@ -504,15 +504,21 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
             "mla_layer_stats": {"status": "ok", "layers": layers},
             "mla_stage_stats": {"status": "ok", "stages": stages},
         }
-    if model.get("performance", {}).get("scope") == "components":
+    independent = model.get("performance", {}).get("scope") == "components"
+    if independent or len(components) > 1:
         for index, (name, component) in enumerate(report["components"].items(), 1):
+            # A component measured alone runs faster than the whole model whose MLA time it shares.
+            factor = index if independent else index + 1
             measured = copy.deepcopy(metrics)
-            measured["throughput_fps"] *= index
+            measured["throughput_fps"] *= factor
             for key in ("latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"):
-                measured[key] /= index
+                measured[key] /= factor
             measured["energy_per_inference_joules"] = measured["avg_power_watts"] / measured["throughput_fps"]
+            label = name.replace("_", " ")
+            workload = f"Independent {label} benchmark" if independent else f"{label} alone, synthetic inputs"
             component.update(metrics=measured, telemetry=copy.deepcopy(report["telemetry"]),
-                             workload=f"Independent {name.replace('_', ' ')} benchmark; illustrative preview data")
+                             workload=f"{workload}; illustrative preview data")
+    if independent:
         for key in ("metrics", "telemetry", "workload"):
             del report[key]
         report["scope"] = "components"

@@ -385,7 +385,7 @@ export function componentsAlone(components) {
   const rows = measured.map((component) => `<tr><th scope="row">${escapeHtml(component.label || humanize(component.id))}</th>${keys
     .map((key) => `<td>${escapeHtml(measuredValue(key, component.measurements[key])?.text ?? "—")}</td>`).join("")}</tr>`).join("");
   return `<div class="components-alone"><h4>Each component alone${infoMark("Core's benchmark of each compiled component on its own, with synthetic inputs at its compiled shape, after the whole-model run. It leaves out Neat preprocessing and the CPU work between components, so these numbers do not add up to the whole model's.")}</h4>
-    <div class="components-alone-wrap"><table aria-label="Each component measured alone"><thead><tr><th scope="col">Component</th>${head}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
+    <div class="components-alone-wrap" tabindex="0" role="region" aria-label="Each component measured alone"><table><thead><tr><th scope="col">Component</th>${head}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
 export function generativeBenchmark(performance, run, method) {

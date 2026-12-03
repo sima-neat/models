@@ -332,6 +332,9 @@ def test_preview_measures_a_multi_component_model_as_one_report(preview: str) ->
     assert list(report["components"]) == ["decoder", "backbone"]
     assert all(component["mla_layer_stats"]["layers"] and component["mla_stage_stats"]["stages"]
                for component in report["components"].values())
+    # Each component also carries its readings measured alone, faster than the whole model.
+    assert all(component["metrics"]["throughput_fps"] > report["metrics"]["throughput_fps"]
+               and component["workload"] and component["telemetry"] for component in report["components"].values())
     assert report["workload"] == "Backbone, Top 300 proposals on the CPU, decoder"
     assert measured["parameters"]["builds"] == {
         build["component_id"]: {"run_id": build["run_id"], "artifact_sha256": build["artifact_sha256"]}
