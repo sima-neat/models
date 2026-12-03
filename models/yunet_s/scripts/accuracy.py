@@ -262,7 +262,7 @@ def model_detections(mpk: Path, root: Path, items: Sequence[tuple[str, str]]) ->
 
 
 def score(
-    root: Path, items: Sequence[tuple[str, str]], detections: Iterator[np.ndarray], ground_truth: list
+    items: Sequence[tuple[str, str]], detections: Iterator[np.ndarray], ground_truth: list
 ) -> tuple[dict[str, float], int, float]:
     """WIDER FACE AP per subset over the given images, the detection count and the inference time."""
     found, started = {}, time.monotonic()
@@ -291,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     available = [(event, name) for event, name, _, _ in ground_truth]
     items = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
 
-    metrics, detections, seconds = score(root, items, model_detections(parse_mpks(args.mpk), root, items), ground_truth)
+    metrics, detections, seconds = score(items, model_detections(parse_mpks(args.mpk), root, items), ground_truth)
     report = model_report.from_accuracy(
         {
             DATASET: {

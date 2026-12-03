@@ -46,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     available = [(event, name) for event, name, _, _ in ground_truth]
     items = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
 
-    metrics, _, _ = accuracy.score(root, items, onnx_detections(args.onnx, root, items), ground_truth)
+    metrics, _, _ = accuracy.score(items, onnx_detections(args.onnx, root, items), ground_truth)
     rounded = {name: round(value, 4) for name, value in metrics.items()}
     output = {"dataset": accuracy.DATASET, "images": len(items), "metrics": rounded}
     args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
