@@ -1,3 +1,5 @@
+# A build profile of this model compiles for over 20 minutes, so it builds only on request.
+build-on-demand: true
 display_name: RT-DETRv2 R50vd
 description: RT-DETRv2 R50vd COCO object detector with default deformable-attention sampling.
 model_type: vision
