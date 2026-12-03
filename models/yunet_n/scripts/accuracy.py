@@ -226,6 +226,8 @@ def evaluate(
                 ignore[keep[setting] - 1] = 1
             recalled_so_far, proposals = _match(found, faces, ignore)
             curve += _image_curve(found, proposals, recalled_so_far)
+        if not faces_scored:
+            raise ValueError(f"the scored images hold no {setting} faces; score more images")
         aps[setting] = _voc_ap(curve[:, 1] / faces_scored, curve[:, 1] / curve[:, 0])
     return aps
 

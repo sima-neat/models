@@ -109,6 +109,13 @@ def test_wider_face_ap_scores_detections_when_every_score_is_equal(load_script: 
     assert accuracy.evaluate({}, truth) == pytest.approx({"easy": 0.0, "medium": 0.0, "hard": 0.0})
 
 
+def test_wider_face_ap_rejects_images_without_a_scored_face(load_script: Callable[[str], ModuleType]) -> None:
+    accuracy = load_script("accuracy")
+
+    with pytest.raises(ValueError, match="no easy faces"):
+        accuracy.evaluate({}, _truth()[1:])
+
+
 def test_fp32_baseline_feeds_the_onnx_the_letterboxed_nchw_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
