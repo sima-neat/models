@@ -160,9 +160,7 @@ def mla_stats(mpk: Path) -> tuple[dict[str, object], dict[str, object]]:
 def decoder_embeddings(embeddings: pyneat.Tensor) -> pyneat.Tensor:
     """The image encoder's output, copied to EV74 memory for the prompt decoder.
 
-    Neat returns the encoder's output as a CPU tensor, and the decoder's first stage runs on the EV74. Neat Core develop
-    builds since 27 October refuse to bind that tensor to it ("EV74 requires admitted CMA or contiguous camera memory"),
-    so each frame's embedding is copied to EV74 memory, where the prompt is created too.
+    The decoder's EV74 input stage cannot read the encoder's output memory, so each embedding is copied with `cvu()`.
     """
     return embeddings.cvu()
 
