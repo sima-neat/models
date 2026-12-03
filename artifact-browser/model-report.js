@@ -168,6 +168,14 @@ function performanceReadings(report) {
   };
 }
 
+// The sum of the MLA stages' latency_us (mla-rt tile.lat) in ms, and batch / that sum in inferences/s.
+function mlaOnlyLatency(stageStats, batch) {
+  const stages = stageStats?.status === "ok" ? stageStats.stages : [];
+  if (!stages.length || !stages.every((stage) => stage.latency_us > 0)) return null;
+  const ms = stages.reduce((total, stage) => total + stage.latency_us, 0) / 1000;
+  return { ms, inferencesPerSecond: batch > 0 ? (batch * 1000) / ms : null };
+}
+
 // A performance report measures the whole model, however many components it runs, and records each
 // component's layer timings and execution plan. The registry stores the report as PostgreSQL jsonb, which
 // reorders its keys, so `order` gives the component IDs in the order the model runs them.
@@ -191,6 +199,7 @@ export function readPerformance(benchmarkRun, order = []) {
         mlaStageStats: component?.mla_stage_stats || null,
         // Inferences in each MLA run, which Core's execution plan records for every model.
         batch: component?.execution_plan?.model?.batch,
+        mlaOnlyLatency: mlaOnlyLatency(component?.mla_stage_stats, component?.execution_plan?.model?.batch),
         executionGraph: executionGraph(component?.execution_plan),
       })),
     };
