@@ -1,6 +1,6 @@
 ---
 name: models-review-pr
-description: Review a sima-neat/models pull request for merge readiness. Use for the automatic review, for a full review, for a review of one changed model, and for judging whether a change should update agents/, skills/, or docs/.
+description: Review a sima-neat/models pull request, branch, or working diff for merge readiness. Use for the automatic review, for an author's self-review before requesting review, for a review of one changed model or of a shared tooling, CI, or browser change, and for judging whether a change should update agents/, skills/, or docs/.
 ---
 
 # Review a Models pull request
@@ -13,6 +13,10 @@ stage the change does not rerun keeps its old result. [`rules.md`](../../rules.m
 [`docs/`](../../../docs) own the rules. This skill says what to check and in which order, and
 each finding cites the owning file and section.
 
+Review the full diff from the merge base of the change and the pull request's target branch,
+and state the base and the revision reviewed. On a follow-up review, check each earlier
+finding against the current diff.
+
 ## Steps
 
 1. Read the linked issue and the description. List every claim: each changed model and build
@@ -20,24 +24,30 @@ each finding cites the owning file and section.
    local run. Check the description against
    [`models-write-pr-description`](../models-write-pr-description/SKILL.md), and report each block, graph,
    table row, or closing line it lacks.
-2. Read `rules.md`, `coding-style.md`, and the `change-map.md` rows of every changed file. The
-   step is done when each changed file maps to its rows and you have listed the files each row
-   requires.
+2. Read [`AGENTS.md`](../../../AGENTS.md), `rules.md`, `coding-style.md`, and the `change-map.md`
+   rows of every changed file. The step is done when each changed file maps to its rows and you
+   have listed the files each row requires.
 3. For each changed model, trace source pin, conversion, surgery, compile recipe, benchmark
    scripts, tests, and README, in that order. Judge the graph and recipe choices with
    [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md), and the measurement
    with [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). The step is
    done when every claim maps to code you read, or is reported missing.
-4. Work out which stages the change reruns with [`rules.md` "Stages and
+4. For each changed file outside `models/`, read the reference that [`AGENTS.md`
+   "References"](../../../AGENTS.md#references) names for it. Trace each changed function,
+   command, script, and workflow step to every caller. The step is done when each caller is
+   named with the test that covers the changed behavior, or the test is reported missing.
+5. Work out which stages the change reruns with [`rules.md` "Stages and
    fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change
    reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), and compare the result
    with the description's `Reruns` line. Report a stage that reruns without a stated reason, and
    a change meant to move a result that reruns nothing.
-5. Check every item under Shape and under Evidence, and report each one that fails.
-6. Compare the change with [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes).
+6. Check every item under Shape and under Evidence, and report each one that fails.
+7. Compare the change with [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes).
    Name each lesson the work established that no file holds, and each statement in `agents/`,
    `skills/`, or `docs/` the change proves wrong, with the file and the text to add or correct.
-7. Report the two verdicts, then the findings:
+   A comment that names a Model Compiler limit is such a lesson when
+   `skills/sima-compile-model/references/` does not hold it.
+8. Report the two verdicts, then the findings:
    - **Shape:** whether the change follows `rules.md`, `coding-style.md`, and `change-map.md`.
    - **Rule, skill, and knowledge updates:** the file and the text to add or correct, or
      `none` with the reason.
@@ -54,6 +64,14 @@ each finding cites the owning file and section.
   `reference_metrics` holds only numbers its pinned page prints for these weights, and an
   `fp32_baseline` entry holds what `scripts/fp32_baseline_accuracy.py` measured ([reference
   metrics](../../../docs/metadata-schema.md#reference-metrics)).
+- **License.** For a new model, open the license file at the pinned upstream revision and the
+  source's model card. `license.spdx` names that license, and each further license the weights
+  carry has its own resource. `license.redistribution` and the license's `downloadable` value in
+  `artifact-browser/licenses.json` match the terms it sets for distributing the weights
+  ([license](../../../docs/metadata-schema.md#license)).
+- **Accuracy dataset.** The dataset and split that `accuracy.py` scores are the ones the source
+  model's paper or model card reports its score on. Report a difference the description does
+  not state, because the `published` score then does not compare with the measured one.
 - **Conversion and surgery.** `convert.py` exports and `surgery.py` rewrites as `rules.md`
   splits them. Each rewrite has a purpose in the description and a test.
 - **Recipe.** Compiler parameters live in the build profile, and profile IDs follow
@@ -73,9 +91,23 @@ each finding cites the owning file and section.
   `models/<model_id>/scripts/` and shared code under `tools/` ([review and merge
   expectations](../../../docs/contributing.md#review-and-merge-expectations)). Report each
   comment that restates the code, runs past two lines, tells how the code got this way, or names
-  compiler or runtime source that is not public, and each chosen value that lacks its reason
+  compiler or runtime source that is not public, each docstring that repeats its function's
+  name, and each chosen value that lacks its reason
   ([`coding-style.md` "A comment leads with its
   point"](../../coding-style.md#a-comment-leads-with-its-point)).
+- **Shared code.** A change outside `models/` follows its reference, and Python under `tools/`
+  follows [`coding-style.md` "How the code reads"](../../coding-style.md#how-the-code-reads). A
+  browser change passed the [checks before a
+  push](../../../artifact-browser/README.md#checks-before-a-push).
+- **Simplest form.** For each guard, fallback, option, and helper, name the build profile,
+  command, or workflow input that reaches it, and report the ones nothing reaches. Keep the
+  checks `coding-style.md` prescribes, such as `_require` in `surgery.py`, and guards for
+  failures a run can hit. For each simplification you propose, show the code to change, the
+  behavior it keeps, and the stages it reruns ([`rules.md` "Stages and
+  fingerprints"](../../rules.md#stages-and-fingerprints)).
+- **Repeated code.** Report code that a second model's tests or a second shared module repeats,
+  and name the place [`rules.md`](../../rules.md#rules-no-check-catches) gives it. A recipe step
+  that models repeat is expected.
 - **Machine-specific values.** Report a hardcoded address, hostname, lab name, or user path in
   any changed file or in the description ([`rules.md` "Machine-specific
   values"](../../rules.md#machine-specific-values)).
@@ -111,6 +143,8 @@ each finding cites the owning file and section.
 - **CI.** Read the **Vulcan Model Orchestrator** run of the branch's head commit, each build's
   Compile, Publish, and benchmark jobs ([CI flow](../../references/ci-flow.md)). A successful
   compile says nothing about its benchmarks, and a skipped stage test proves nothing.
+- **Earlier commits.** Evidence recorded at an earlier commit holds while no later commit
+  changes an input of that stage's fingerprint. Report it as `not verified` when one does.
 - **Published values.** Each value in the table matches the model browser's developer view for
   the branch at the commit the description names. Its change is against the base branch's
   published value.
