@@ -49,3 +49,24 @@ fan-out or layout-sensitive operation interrupts the region.
 Validate the isolated rewrite with impulse inputs that expose phase and tap
 ordering, compare full-model outputs after the crop, and inspect the AFE graph to
 confirm the transpose pair was absorbed.
+
+## Attention heads folded into the GridSample batch
+
+GridSample quantizes only in BF16. At INT8 the compiler stops with `Only bfloat16 is
+supported for quantization of GridSample`, so keep every GridSample in a BF16 profile or
+region.
+
+Multi-head deformable attention often folds its heads into the GridSample batch: the value
+map becomes `[N*heads, C/heads, H, W]` and the grid `[N*heads, Q, P, 2]`. Model Compiler
+3.0.1.0 rejects that form with `Zero axis of the input shape must have a value of 1` on the
+GridSample and `Reshape affecting the batch axis is not supported.` Rewrite it as one
+batch-one GridSample per head: slice the head's channels of the value map and its grid,
+sample, apply the head's attention weights, reduce, and concatenate the heads in their
+original channel order. Each head samples, weights, and reduces only its own channels, so
+the split reorders no arithmetic.
+
+In BF16 on Model Compiler 3.0.1.0, a batch-one GridSample with a `1x32x80x80` value map and a
+`1x300x4x2` grid compiles to one MLA segment, and a decoder of 144 such GridSamples (6
+layers, 8 heads, maps of 80x80, 40x40, and 20x20) compiles and runs on a DevKit. Compare the
+rewritten graph with the folded one on the CPU before you compile; one 80x80 level of eight
+heads matched within 4.8e-7.
