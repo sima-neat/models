@@ -107,10 +107,10 @@ def audit_mpk(archive: Path) -> None:
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     precision = str(parameters["precision"])
-    calibration_bins = int(parameters["calibration_bins"]) if precision == "w8a8" else None
+    calibration_bins = int(parameters["calibration_bins"]) if "calibration_bins" in parameters else None
     quantization = _quantization(precision, calibration_bins)
     calibration_data = None
-    if precision == "w8a8":
+    if "calibration_samples" in parameters:
         if dataset is None:
             raise ValueError("the INT8 build requires --dataset from dataset-registry")
         samples = calibration_images(dataset, int(parameters["calibration_samples"]))
