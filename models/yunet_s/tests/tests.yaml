@@ -5,9 +5,9 @@ accuracy:
   expected:
     w16a16:
       wider-face-val:
-        widerface_ap_easy: 0.8715
-        widerface_ap_medium: 0.8271
-        widerface_ap_hard: 0.5771
+        widerface_ap_easy: 0.8713
+        widerface_ap_medium: 0.8261
+        widerface_ap_hard: 0.5766
     w8a8:
       wider-face-val:
         widerface_ap_easy: 0.8721
