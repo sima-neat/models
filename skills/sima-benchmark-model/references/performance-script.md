@@ -138,6 +138,17 @@ The `workload` line names the dataset, the image or sample, the frame, and the
 decoder settings. Preprocessing is part of the measurement and can bound
 throughput.
 
+When a small image model's measured throughput is well below 1,000,000 divided
+by its summed MLA stage `latency_us` (see [MLA profiling](#mla-profiling)), a
+stage outside the MLA sets it, so do not report that throughput as the MLA's
+limit, and do not expect a faster MLA graph to raise it. On the 1280x720 image
+route, small ImageNet classifiers stop near 2,600 FPS with `w8a8` and 1,150 FPS
+with `w16a16`, whatever their MLA time. Evidence, Modalix DevKit with Platform
+3.0.1 and Core 0.6.2: ResNet-18 measured 2,604 and 1,139 FPS against MLA stages
+of 327 and 780 µs, and RegNetX-400MF measured 2,552 and 1,144 FPS against 218
+µs (about 4,600 FPS) and 628 µs. The reports do not show which stage outside the
+MLA sets the limit.
+
 ## What `from_performance()` takes and writes
 
 ```python
