@@ -289,7 +289,7 @@ def benchmark_pipeline(mpks: dict[str, Path], dataset_id: str, dataset: Path, ou
     backbone, decoder = build_runners(models, image)
     latencies = measure_latency(backbone, decoder, image)
     throughput = measure_throughput(backbone, decoder, image)
-    # Each component alone, once the whole model's runners have closed.
+    # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
     components = {name: measure_alone(name, mpks[name]) for name in models}
     write_report(output, f"{dataset_id} {path.name}", latencies, throughput, models, components)
 

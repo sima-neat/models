@@ -493,7 +493,7 @@ def benchmark_tracking(mpks: dict[str, Path], dataset_id: str, dataset: Path, ou
     finally:
         for runner in tracker.runners.values():
             runner.close()
-    # Each component alone, once the whole model's runners have closed.
+    # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
     components = {name: measure_alone(name, mpks[name]) for name in COMPONENTS}
     frame_name = f"{dataset_id} {image.parent.name}/{image.name}"
     write_report(output, frame_name, latencies, throughput, models, components)
