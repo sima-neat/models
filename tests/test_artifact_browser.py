@@ -1437,7 +1437,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert '<p class="metric-caption core-legend"><span><b></b>Average</span><span><i></i>Peak</span></p>' in script
     assert ".core-load {" in styles
     assert '<span class="qualifier">' in script
-    assert '["Latency (p50 / p95 / p99)", ["latency_p50_ms", "latency_p95_ms", "latency_p99_ms"]' in script
+    assert '["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms",' in script
     assert "`${performance.cpuCores.length} cores`" in script
     assert 'const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];' in script
     assert 'download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV' in script

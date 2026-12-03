@@ -353,11 +353,14 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .detail-section-title > span { color: var(--ink-soft); font-size: 14px; }
 .section-variant { margin-left: 8px; color: var(--ink-soft); font-size: 14px; font-weight: 500; letter-spacing: 0; }
 .section-lede { margin: -8px 0 20px; color: var(--ink-soft); font-size: 15px; }
-.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); }
-.kpi { min-width: 0; display: grid; align-content: start; gap: 4px; padding: 20px 22px; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); }
+.kpi { position: relative; min-width: 0; display: grid; align-content: start; gap: 4px; padding: 20px 22px; }
 .kpi + .kpi { border-left: 1px solid var(--line); }
 .kpi > span { color: var(--ink-soft); font-size: 13px; }
 .kpi strong { font-size: 2rem; font-weight: 500; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* A tile's (i) tooltip opens from the tile's edge, so it stays inside the page. */
+.kpi .info-mark { position: static; }
+.kpi .info-mark::after { left: 12px; bottom: calc(100% - 12px); }
 .kpi strong small { margin-left: 4px; color: var(--ink-soft); font-size: 15px; font-weight: 400; letter-spacing: 0; }
 .component-performance + .component-performance { margin-top: 32px; }
 .component-performance > h4 { margin: 0 0 12px; font: 600 14px var(--font-mono); }
@@ -673,6 +676,7 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi:nth-child(3) { border-left: 0; }
   .kpi:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  .kpi:nth-child(even) .info-mark::after { left: auto; right: 12px; }
   .disclosure-meta { display: none; }
 }
 
