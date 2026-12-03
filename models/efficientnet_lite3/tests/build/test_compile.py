@@ -231,8 +231,61 @@ def test_bf16_builds_quantize_without_calibration_data(
     )
 
     with pytest.raises(RuntimeError, match="expected exactly one MPK archive"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", tmp_path / "build", "w16a16", None)
     assert recipe.load_model.return_value.quantize.call_args.args[0] is None
+
+
+def test_compile_copies_only_the_audited_mpk_to_the_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    recipe = load_script("compile")
+    monkeypatch.setattr(
+        recipe,
+        "component_parameters",
+        lambda model_dir, profile_id, component_id: {
+            "precision": "w16a16",
+            "input_name": "pixel_values",
+            "input_shape": [1, 3, 224, 224],
+        },
+    )
+    audited = []
+    monkeypatch.setattr(recipe, "audit_mpk", lambda archive, name, shape: audited.append(archive.name))
+
+    def compile_into(output_path: str, log_level: int) -> None:
+        for name in ("model_mpk.tar.gz", "model.sima", "model.fp32.sima"):
+            (Path(output_path) / name).write_bytes(b"x")
+
+    recipe.AfeModel.load.return_value.compile.side_effect = compile_into
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+
+    recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", build_dir, "w16a16", None)
+
+    assert audited == ["model_mpk.tar.gz"]
+    assert sorted(path.name for path in (tmp_path / "out").rglob("*")) == ["model", "model_mpk.tar.gz"]
+
+
+def test_calibration_follows_the_declared_calibration_samples(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    recipe = load_script("compile")
+    monkeypatch.setattr(
+        recipe,
+        "component_parameters",
+        lambda model_dir, profile_id, component_id: {
+            "precision": "w8a8",
+            "input_name": "pixel_values",
+            "input_shape": [1, 3, 224, 224],
+            "calibration_samples": 50,
+        },
+    )
+
+    with pytest.raises(ValueError, match="requires --dataset"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", tmp_path / "build", "w8a8", None)
 
 
 def test_compile_rejects_an_undeclared_precision_before_compiling(
@@ -246,8 +299,8 @@ def test_compile_rejects_an_undeclared_precision_before_compiling(
     )
 
     with pytest.raises(ValueError, match="unsupported precision 'fp32'"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
-    assert not (tmp_path / "model").exists()
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", tmp_path / "build", "w16a16", None)
+    assert not (tmp_path / "out").exists()
 
 
 def test_fidelity_samples_are_the_declared_selection_preprocessed(
