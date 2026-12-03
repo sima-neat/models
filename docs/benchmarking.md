@@ -119,10 +119,10 @@ measurement settings have one source of truth in `performance.py`; they are
 not repeated in YAML.
 
 Scripts measure 1000 samples rather than Core's default of 100, which sizes
-the latency pass. Scripts also keep the throughput pass running for at least
-60 seconds (`BenchmarkOptions.min_duration_ms`) rather than Core's default of
-30, so Sentinel, which samples every 2 seconds, records about 30 readings of
-the loaded board instead of about 15.
+the latency pass. Scripts also keep each pass, latency and throughput, running
+for at least 60 seconds (`BenchmarkOptions.min_duration_ms`) rather than Core's
+default of 10, so Sentinel, which samples every 2 seconds, records about 30
+readings of the loaded board instead of about 5.
 
 The report records each component's execution plan: each step, the processor
 it runs on, and the tensors between steps. The plan comes from the same Model
@@ -273,8 +273,8 @@ the board over the throughput window.
 
 Once the whole model's runners close, the script measures each component alone:
 Core's benchmark of the component's MPK, on a Model without options, with Core's
-synthetic inputs at the compiled input shape, 1000 samples over at least 60 seconds,
-and the MLA layer and stage stats. That run leaves out Neat preprocessing and the CPU
+synthetic inputs at the compiled input shape, 1000 samples, a latency and a
+throughput pass of at least 60 seconds each, and the MLA layer and stage stats. That run leaves out Neat preprocessing and the CPU
 work between components, so it answers how fast the compiled component is on its own.
 
 The script fills a `pyneat.BenchmarkReport` with what it timed and passes it
@@ -296,12 +296,19 @@ own `metrics`, `workload` and `telemetry`, and its MLA stats come from that run.
 Component numbers are never added together, averaged, or used to change the whole
 model's. Core's report of each run alone is saved as `<component>-benchmark-report.json`.
 A single-component model reports only the whole model, which is its one component.
+`model-registry check-report` rejects a report of several components measured as a
+whole unless each component also carries `metrics`, `workload` and `telemetry`
+measured alone, so the model's publication fails without them.
 The model page shows the whole-model result first, then a table of each component
 alone, in both the customer and developer views.
 
-Throughput cannot exceed `1 / (1 / backbone_fps + 1 / decoder_fps)` for
-component rates measured on the same board, because the MLA runs one MPK at a
-time. A result well below that rate points at the pipeline, not the model.
+Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where `fps_i` is component i's
+throughput alone on the same board and `n_i` the inferences of it one output needs,
+counting each item of a batch, because the MLA runs one MPK at a time. RF-DETR needs
+one backbone and one decoder inference per frame; Supertonic 3 needs 16
+vector-estimator inferences, eight batch-2 steps, and one vocoder inference per
+sentence. A result near that rate is limited by the MLA, and one well below it by
+the CPU work or the pipeline.
 
 `tests/tests.yaml` may also expect each component's throughput alone, beside the
 whole model's, and the same 10% limit applies to each:
@@ -311,7 +318,7 @@ performance:
   run_tests: true
   expected:
     w8a16_w16a16:
-      throughput_fps: 4.4
+      throughput_fps: 7.0
       components:
         vector_estimator: {throughput_fps: 257.0}
         vocoder: {throughput_fps: 72.8}

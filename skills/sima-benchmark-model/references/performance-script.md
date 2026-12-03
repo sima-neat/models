@@ -81,9 +81,9 @@ report.save(args.output)
 The settings follow the published scripts:
 
 - `num_samples = 1000` sizes the latency pass, in place of Core's default of 100.
-- `min_duration_ms = 60000` keeps the throughput pass running for at least 60
-  seconds, in place of Core's default of 30. Sentinel samples every 2 seconds,
-  so it records about 30 readings of the loaded board instead of about 15.
+- `min_duration_ms = 60000` keeps each pass, latency and throughput, running for
+  at least 60 seconds, in place of Core's default of 10. Sentinel samples every 2
+  seconds, so it records about 30 readings of the loaded board instead of about 5.
 - `include_mla_layer_stats` and `include_mla_stage_stats` request MLA
   profiling, as [MLA profiling](#mla-profiling) describes.
 - The script contains the exact model selection and decoder settings. YOLO26
@@ -146,20 +146,23 @@ model_report.from_performance(
     models,                 # {component: pyneat.Model}, in execution order
     workload="...",         # one line that says what ran
     telemetry=None,         # a TelemetryMonitor.stop() result, when the script timed the model itself
-    mla_layer_stats=None,   # {component: stats}, for more than one component without components
-    mla_stage_stats=None,   # {component: stats}, for more than one component without components
+    mla_layer_stats=None,   # {component: stats}, when the script filled benchmark itself
+    mla_stage_stats=None,   # {component: stats}, when the script filled benchmark itself
     components=None,        # {component: report of that component measured alone}, in execution order
 )
 ```
 
 Without `telemetry`, `from_performance()` reads the telemetry in `benchmark`.
 Without the MLA stats or `components`, it reads the MLA stats from `benchmark` too,
-which works for one component only. With `components`, each component's MLA stats,
-`metrics`, `workload` and `telemetry` come from its report measured alone. It records each Model's
+which works for one component only. A script that fills `benchmark` itself passes
+the MLA stats from a separate Core run. A model of several components passes
+`components` instead, because publication rejects its report without them: each
+component's MLA stats, `metrics`, `workload` and `telemetry` then come from its
+report measured alone. It records each Model's
 execution plan, from the same Model the script benchmarks, so the plan reflects
 the script's options. It rejects a Core result that holds a non-finite number.
 
-`report.save(output)` writes two files:
+`report.save(output)` writes:
 
 | File | Contents |
 | --- | --- |
@@ -185,7 +188,8 @@ does it in this order:
 3. One `pyneat.TelemetryMonitor` samples the board over the throughput window.
 4. Once the runners close, it measures each component alone: Core's benchmark of
    the component's MPK on a Model without options, with Core's synthetic inputs,
-   1000 samples over at least 60 seconds, and the MLA stats on.
+   1000 samples, a latency and a throughput pass of at least 60 seconds each, and
+   the MLA stats on.
 5. It fills a `pyneat.BenchmarkReport` with what it timed and passes it to
    `from_performance()` with the monitor's telemetry, each component's Model,
    and each component's report measured alone:
@@ -215,9 +219,13 @@ report.save(output)
 The report's top-level scores are the whole model's. Each component's scores
 measured alone sit under `components`, and are never added together, averaged,
 or used to change the whole model's. They leave out preprocessing and the CPU
-work between components. Throughput cannot exceed `1 / (1 / backbone_fps + 1 / decoder_fps)`
-for component rates measured on the same board, because the MLA runs one MPK at
-a time. A result well below that rate points at the pipeline, not the model.
+work between components. Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where
+`fps_i` is component i's throughput alone on the same board and `n_i` the inferences
+of it one output needs, counting each item of a batch, because the MLA runs one MPK
+at a time. RF-DETR needs one backbone and one decoder inference per frame; Supertonic 3
+needs 16 vector-estimator inferences, eight batch-2 steps, and one vocoder inference
+per sentence. A result near that rate is limited by the MLA, and one well below it
+by the CPU work or the pipeline.
 
 A model that carries state from one input to the next cannot give every stage a
 different input. EdgeTAM's throughput pass lets only the image encoder work
