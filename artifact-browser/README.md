@@ -224,8 +224,9 @@ delegation.
 | `ui.js` | Icons, escaping, toasts, and the `disclosure()` row |
 
 Every expandable area is a `disclosure(key, label, body, meta)` row from
-`ui.js`: a full-width row with the label on the left, an optional summary
-(`meta`) and a › that turns down when open. The open rows are kept in
+`ui.js`: a full-width card with a › that turns down when open, the label, an
+optional summary of values from inside (`meta`), and a **Show details** label
+that reads **Hide details** when open. The open rows are kept in
 `state.openDisclosures` by key, so a rerender keeps them open; the set is
 cleared when the page moves to another model. A link opened with `run`
 opens that component's row (`component:<run id>`). Opening the

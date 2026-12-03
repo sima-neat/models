@@ -135,7 +135,7 @@ export function executionGraphSection(components, key) {
   const graphed = components.filter(({ graph }) => graph);
   if (!graphed.length) return "";
   const meta = graphed.length > 1
-    ? graphed.map(({ label }) => label).join(" · ")
+    ? graphed.map(({ label, graph }) => `${label} ${graph.steps.length} steps`).join(" · ")
     : graphed[0].graph.steps.filter((step) => step.runsOn).map((step) => step.runsOn).join(" · ");
   return disclosure(`graphs:${key}`, "Execution Graph",
     componentPanels(graphed.map(({ label }) => label), graphed.map(({ id, graph }) => executionGraphDiagram(graph, id))), meta);
@@ -149,7 +149,7 @@ export function layerAnalysisSection(sources, key) {
   state.layerViews.set(key, entry);
   const { analysis } = analyzed[0];
   const meta = analyzed.length > 1
-    ? analyzed.map(({ label }) => label).join(" · ")
+    ? analyzed.map((source) => `${source.label} ${layerTime(source.analysis.totalUs)} µs`).join(" · ")
     : `${analysis.layers.length.toLocaleString()} layers · ${layerTime(analysis.totalUs)} µs MLA`;
   return disclosure(`layers:${key}`, "Runtime Layer Analysis",
     `<div data-layer-analysis="${escapeHtml(key)}">${layerAnalysisPanel(entry)}</div>`, meta);
