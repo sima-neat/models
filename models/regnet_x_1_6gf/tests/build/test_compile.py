@@ -229,7 +229,7 @@ def test_bf16_builds_quantize_without_calibration_data(
     )
 
     with pytest.raises(RuntimeError, match="expected exactly one MPK archive"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path, "w16a16", None, tmp_path / "fidelity")
     assert recipe.load_model.return_value.quantize.call_args.args[0] is None
 
 
@@ -243,8 +243,50 @@ def test_compile_rejects_an_undeclared_precision_before_compiling(
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
 
     with pytest.raises(ValueError, match="unsupported precision 'fp32'"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path, "w16a16", None, tmp_path / "fidelity")
     assert not (tmp_path / "model").exists()
+
+
+def test_compile_keeps_only_the_mpk_in_the_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    recipe = load_script("compile")
+    monkeypatch.setattr(
+        recipe,
+        "component_parameters",
+        lambda model_dir, profile_id, component_id: {
+            "precision": "w16a16",
+            "input_name": "pixel_values",
+            "input_shape": [1, 3, 224, 224],
+        },
+    )
+
+    def compile_into(output_path: str, log_level: int) -> None:
+        (Path(output_path) / "model_mpk.tar.gz").write_bytes(b"mpk")
+        (Path(output_path) / "model.sima").write_bytes(b"sima")
+
+    recipe.AfeModel.load.return_value.compile.side_effect = compile_into
+    monkeypatch.setattr(recipe, "audit_mpk", lambda archive, input_name: None)
+    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset: [])
+    monkeypatch.setattr(recipe, "compare_with_onnx", lambda *arguments: "compared")
+    reports = []
+    monkeypatch.setattr(
+        recipe,
+        "write_fidelity_report",
+        lambda model_dir, profile_id, compared, output_dir: reports.append((compared, output_dir)),
+    )
+
+    output = tmp_path / "out"
+    archive = recipe.compile_model(tmp_path / "model.onnx", output, "w16a16", None, tmp_path / "fidelity")
+
+    assert archive == output / "model" / "model_mpk.tar.gz"
+    assert sorted(path.relative_to(output).as_posix() for path in output.rglob("*")) == [
+        "model",
+        "model/model_mpk.tar.gz",
+    ]
+    assert reports == [("compared", output)]
 
 
 def test_fidelity_samples_are_the_declared_selection_preprocessed(
