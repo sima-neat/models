@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import multiprocessing
 import random
 import time
@@ -39,9 +40,8 @@ MAX_CANDIDATES = 30000
 MAX_DETECTIONS_PER_IMAGE = 300
 # Ultralytics offsets each class's boxes by this many pixels, so one NMS pass never compares two classes.
 CLASS_OFFSET = 7680
-# sigmoid(-6.91) is about 0.000997, below SCORE_THRESHOLD, so a logit at or below LOGIT_FLOOR is never kept and
-# the decoder skips its sigmoid.
-LOGIT_FLOOR = -6.91
+# The logit whose sigmoid is SCORE_THRESHOLD: a logit at or below it is never kept, so the decoder skips its sigmoid.
+LOGIT_FLOOR = math.log(SCORE_THRESHOLD / (1 - SCORE_THRESHOLD))
 # Each box edge is a distribution over REG_MAX bins; its expected bin is the edge distance in cells.
 REG_MAX = 16
 # On the CPU, Ultralytics' crop_mask crops with rounded box bounds, applied as Python slices, for fewer masks than
@@ -66,7 +66,7 @@ METRICS = {
     },
     "bbox": {"coco_box_map": "AP_all", "coco_box_ap50": "AP_50"},
 }
-MAX_DETECTIONS = [1, 10, 100]
+COCOEVAL_MAX_DETS = [1, 10, 100]
 # Images decode on worker threads while the MPK runs; OpenCV releases the GIL while it decodes and resizes.
 WORKERS = 4
 PREFETCH = 8
@@ -287,8 +287,8 @@ def decode(outputs: Sequence[np.ndarray], image_id: int, width: int, height: int
 
 def coco_stats(scorer: COCOeval_faster, metrics: dict[str, str]) -> dict[str, float]:
     """Return every declared metric by its COCOeval label; COCOeval reports -1 for an empty object-size range."""
-    if list(scorer.params.maxDets) != MAX_DETECTIONS:
-        raise ValueError(f"expected COCOeval maxDets {MAX_DETECTIONS}, got {scorer.params.maxDets}")
+    if list(scorer.params.maxDets) != COCOEVAL_MAX_DETS:
+        raise ValueError(f"expected COCOeval maxDets {COCOEVAL_MAX_DETS}, got {scorer.params.maxDets}")
     labelled = scorer.stats_as_dict
     stats = {name: float(labelled[label]) for name, label in metrics.items()}
     empty = [name for name, value in stats.items() if value < 0]
