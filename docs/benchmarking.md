@@ -129,8 +129,7 @@ it runs on, and the tensors between steps. The plan comes from the same Model
 the script benchmarks, so it reflects that script's options, such as a box
 decoder. The model page draws it as the component's execution graph.
 Core writes each step's processor as `MLA`, `EV74`, or `A65`, and the model
-page shows `EV74` as DSP and `A65` as CPU. The `ev74_` metric keys name the
-DSP too.
+page shows `EV74` as DSP and `A65` as CPU.
 
 A failed call exits unsuccessfully. Keep the log: a missing report is not a
 successful benchmark. Keep archives and results outside Git.
@@ -349,7 +348,7 @@ keeps under each component:
   [MLA-only latency](model-browser.md#the-model-page).
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
-A stage index counts all executable stages, including CPU stages, so MLA
+A stage index counts all executable stages, including CPU (`A65`) stages, so MLA
 indices can have gaps.
 
 Use an idle DevKit with `mla-rt` in `PATH` and the MIP-to-kernel handoff fix
@@ -431,7 +430,7 @@ model's accelerator memory: a shared buffer the DSP also uses counts as DSP, and
 frames a video decoder or camera ISP produced count as neither. Linux memory
 covers every process on the board and includes the DSP's buffers, so it is board
 context, not the model's memory, and does not add to the other two. DSP
-memory needs Sentinel with `ev74_mem_allocated_mb`; with an older daemon the
+memory needs Sentinel with `ev74_mem_allocated_mb`. With an older daemon, the
 report has no DSP memory. Reports measured before that change carried the
 whole contiguous memory (CMA) pool in use instead; the browser no longer shows
 it, and their MLA memory also counted the buffers the DSP hands to the MLA. The

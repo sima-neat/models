@@ -54,7 +54,7 @@ test('reads DSP memory and drops the CMA pool of earlier reports', () => {
   assert.equal(earlier.peak_cma_memory_mib, undefined);
 });
 
-test('reads a report without DSP memory as before', () => {
+test('reads the other memory of a report without DSP memory', () => {
   const report = fixture('performance');
   delete report.metrics.ev74_memory_avg_mib;
   delete report.metrics.ev74_memory_peak_mib;

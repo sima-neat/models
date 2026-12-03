@@ -558,6 +558,10 @@ def test_browser_performance_metrics_match_the_model_report_metrics() -> None:
         for name, metric in _report_metrics("performance").items()
     }
     assert json.loads(definitions.stdout) == expected
+    # Core names the DSP EV74 and the CPU A65. The page and the CSV say DSP and CPU.
+    assert expected["ev74_memory_avg_mib"]["label"] == "DSP memory"
+    assert expected["ev74_memory_peak_mib"]["label"] == "Peak DSP memory"
+    assert not [m["label"] for m in expected.values() if re.search(r"\b(EV74|A65)\b", m["label"])]
 
 
 def test_browser_telemetry_readings_match_the_model_report_metrics() -> None:

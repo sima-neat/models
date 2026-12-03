@@ -45,7 +45,7 @@ const accent = (processor) => styles.match(
 test('shows the processors Core writes as EV74 and A65 as DSP and CPU, and keeps DSP, CPU, and MLA', () => {
   const runsOn = (values) => executionGraph({...plan, edges: [], nodes: values.map((value, index) => (
     {id: `p${index}`, kind: 'Step', runs_on: value}))}).steps.map((step) => step.runsOn);
-  assert.deepEqual(runsOn(['EV74', 'A65', 'DSP', 'CPU', 'MLA', 'APU']), ['DSP', 'CPU', 'DSP', 'CPU', 'MLA', 'APU']);
+  assert.deepEqual(runsOn(['EV74', 'A65', 'DSP', 'CPU', 'MLA', 'X1']), ['DSP', 'CPU', 'DSP', 'CPU', 'MLA', 'X1']);
   assert.deepEqual(descriptions, {DSP: 'Vector Processor', MLA: 'Machine Learning Accelerator', CPU: 'Arm CPU'});
   assert.deepEqual(['DSP', 'MLA', 'CPU'].map(accent), ['violet', 'blue', 'amber']);
   assert.doesNotMatch(styles, /data-runs-on="(EV74|A65)"/);

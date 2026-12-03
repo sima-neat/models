@@ -48,8 +48,9 @@ How the numbers are filled:
   board, so it is board context, not the model's memory.
 - DSP memory needs a Sentinel that reports `ev74_mem_allocated_mb`. With an
   older daemon the report has no DSP memory.
-- The report's keys, Sentinel, and the pinned Core name the DSP `EV74` and the
-  CPU `A65`, as in `ev74_memory_avg_mib` and an execution plan's `runs_on`.
+- Sentinel and the report's keys name the DSP `ev74`, as in
+  `ev74_mem_allocated_mb` and `ev74_memory_avg_mib`. Core's execution plan
+  writes the DSP as `EV74` and the CPU as `A65` in each step's `runs_on`.
 - Individual temperature sensors and CPU cores are not metrics. They stay in
   the report's `telemetry`.
 
