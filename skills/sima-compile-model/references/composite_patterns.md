@@ -27,3 +27,16 @@ gives the channel-axis-1 form to keep intact through ONNX simplification.
 
 `RMSNormalization` is canonical from opset 23 and is outside the current
 opset-22 database scope.
+
+## Zero Pad before a convolution
+
+When a constant-zero `Pad` on the two spatial axes has a `Conv` as its only consumer, AFE
+merges it into the convolution's padding, asymmetric widths included, so it needs no
+surgery. The merged `Pad` adds no average pool, the conversion `supported_operators.json`
+notes for `Pad`. TensorFlow "SAME" padding on a stride-2 convolution exports in this
+form at a fixed input size, as a `Pad` with widths such as `(0, 1)` before a `Conv` with
+zero pads.
+
+Verify that the quantized graph (`<model>.sima.json`) has no `Pad` layer and no extra
+`AvgPool2D`, and that the compile log's DEBUG line for the convolution
+(`filter size = ..., stride = ..., padding = (...)`) shows the `Pad`'s widths.
