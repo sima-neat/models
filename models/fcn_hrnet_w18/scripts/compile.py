@@ -28,21 +28,17 @@ from afe.apis.loaded_net import load_model
 from afe.apis.model import L2CachingMode
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from calibration import IMAGE_SIZE, calibration_samples, fidelity_names, preprocess_image
+from calibration import calibration_samples, fidelity_names, preprocess_image
 from model_inputs.images import read_images
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
-from surgery import prepare_model
+from surgery import CLASS_COUNT, INPUT, INPUT_SHAPE, LOGITS_SHAPE, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "fcn_hrnet_w18"
 COMPONENT_ID = "model"
-INPUT = "image"
-INPUT_SHAPE = (1, 3, IMAGE_SIZE, IMAGE_SIZE)
-CLASS_COUNT = 150
-LOGITS_SHAPE = (1, CLASS_COUNT, IMAGE_SIZE // 4, IMAGE_SIZE // 4)
 # MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
 INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
 OUTPUT_BYTES = [math.prod(LOGITS_SHAPE) * 4]
@@ -90,10 +86,10 @@ def audit_mpk(archive: Path) -> None:
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     precision = str(parameters["precision"])
-    calibration_bins = int(parameters["calibration_bins"]) if precision == "w8a8" else None
+    calibration_bins = int(parameters["calibration_bins"]) if "calibration_bins" in parameters else None
     quantization = _quantization(precision, calibration_bins)
     calibration_data = None
-    if precision == "w8a8":
+    if "calibration_samples" in parameters:
         if dataset is None:
             raise ValueError("the INT8 build requires --dataset from dataset-registry")
         samples = calibration_samples(dataset, int(parameters["calibration_samples"]))
@@ -104,7 +100,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         build_dir = Path(temporary)
         graph = prepare_model(source, build_dir / "graph")
-        importer = onnx_source(str(graph), shape_dict={INPUT: INPUT_SHAPE}, layout="NCHW")
+        importer = onnx_source(str(graph), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW")
         loaded = load_model(importer, target=gen2_target)
         logging.info("Quantizing %s", precision)
         quantized = loaded.quantize(
@@ -135,7 +131,7 @@ def _logits(outputs: Any) -> np.ndarray:
     logits = np.asarray(outputs[0], dtype=np.float64)
     if logits.shape == (1, *LOGITS_SHAPE[2:], CLASS_COUNT):
         logits = logits.transpose(0, 3, 1, 2)
-    if logits.shape != LOGITS_SHAPE:
+    if logits.shape != tuple(LOGITS_SHAPE):
         raise RuntimeError(f"unexpected logits shape {logits.shape}")
     return logits
 
