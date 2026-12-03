@@ -31,13 +31,21 @@ cell, and each stage nobody ran is under `Not verified`.
 
 ````markdown
 ## Summary
-<What changes and why, in one or two sentences.>
+<Two or three plain sentences, without labels. Open with why the change is needed, then say
+how it meets that need. Say what changed only where the reason does not already show it.>
+
+## Risk
+- **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
+- <Each other thing that can break, and for whom. Leave the line out when nothing can.>
 
 ## <model_id>
 - **Source:** [<repository>@<short revision>](<repository>/tree/<revision>)
 - **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>. <Which license file ships in the package and where it is pinned, or why none ships.>
-- **Surgery:** <each rewrite and its purpose, or none>
-- **Quantization:** <weights, activations, and calibration, per build profile when they differ>
+- **Components:** <each component in run order, where it runs, and the host step between them>
+- **Surgery:** <each rewrite and why the compiler or the MLA needs it, or none>
+- **Compile:** <weights, activations, and calibration per build profile, and each compiler option away from its default with its reason>
+- **Variants:** <each build profile and what sets it apart. A commented-out profile with its reason.>
+- **Accuracy:** <dataset and split scored>, judged against <the FP32 baseline | the published score | no reference>. Published score from [<page>](<pinned source URL>), measured at <its conditions>. <Whether the source model reports its score on this dataset.>
 - **Builds:** every push | on demand
 
 ```text
@@ -52,9 +60,6 @@ Results from commit <sha>.
 
 ## Other changes
 - <One line per changed file outside the model folders: the file and why it changes.>
-
-## Reruns
-<Which stages rerun for which models, and the input that causes each.>
 
 ## Not verified
 <What did not run, and why.>
@@ -84,17 +89,20 @@ line.
 | Source | `upstream.repository` and `upstream.revision` in `model.yaml`. When `upstream` is absent, the file-set source's `repository` as `https://huggingface.co/<repository>` and its `revision` ([product identity](../../../docs/metadata-schema.md#product-identity-and-provenance)) |
 | License | `license.spdx` and `license.redistribution` in `model.yaml`, and the `downloadable` value of that ID in `artifact-browser/licenses.json`. How it is handled: each `license` resource under `resources`, with the repository and commit its `uri` pins and its `install_path` under `licenses/`. Say so when the weights carry a second license, when the text is pinned from another repository, when the change adds the license to `licenses.json`, and when no file ships because the license forbids redistribution ([license](../../../docs/metadata-schema.md#license), [license files in the package](../../../docs/metadata-schema.md#license-files-in-the-package)) |
 | Reference | the `reference_metrics` values for the metric and dataset the Accuracy cell reports: the `published` score of the source model's authors and the `fp32_baseline` score on the package's own inputs, each labelled ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). Give both when the model declares both. Write `none` when it declares neither, and say so under `Not verified`, because the accuracy then has nothing to be judged against |
+| Variants | `build_profiles` in `model.yaml`, each with the parameters that differ from the others, and each commented-out profile with the reason in its comment |
+| Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the FP32 baseline when `reference_metrics` declares one for that dataset, and the published score otherwise ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
 | Other changes | each changed file outside `models/`, from the diff |
 | Surgery | the rewrites `prepare_model` in `surgery.py` runs, each with the purpose its docstring or comment states |
-| Quantization | each component's `parameters` in the build profile and the `QuantizationParams` that `compile.py` builds from them, with the profile's `calibration_dataset` |
+| Components | `components` and `pipeline` in `model.yaml`, with each host step from `calibration.py` |
+| Compile | each component's `parameters` in the build profile and the `QuantizationParams` that `compile.py` builds from them, with the profile's `calibration_dataset` |
 | Builds | `build-on-demand` in `model.yaml`: `true` is `on demand`, absent or `false` is `every push` |
 | Compile time | **Compile recipe duration** in the build's Details in the [model browser](../../../docs/model-browser.md)'s developer view. It shows the compile run's `compile_timing`, which `scripts/run_model_compilation.sh` records around the recipe alone ([duration reporting](../../../artifact-browser/README.md#duration-reporting)). Components compiled together share one value. |
 | Runner | the build's Compile job in the Actions tab: its runner labels name the class, and its **Compile runner** summary names the requested, selected, and actual market. The package manifest's `provenance` keeps the same fields ([verify the result](../../../docs/runner-class-requests.md#verify-the-result-and-diagnose-failures)). Write `<class>, <actual market>`, and add the requested one in parentheses when it differs. |
 | Performance | the published `throughput_fps` in the model browser's developer view with the branch selected, or one value per component for `scope: components` |
 | Accuracy | the published value of the first metric `datasets/<id>.yaml` requires for the model's task, on its first accuracy dataset, with the digits `tools/model_report/metrics.json` gives |
 | Benchmark time | the durations of the `Measure performance on DevKit` and `Measure accuracy on DevKit` steps of the build's `Benchmark on DevKit` job, as `<performance> + <accuracy>`. No registry run records them. The job's own duration adds the DevKit setup: tooling, the build's download from the registry, the dataset unpacked for the job, Core, and MoLE for a model it measures ([benchmark workflow](../../references/ci-flow.md#benchmark-workflow)). |
-| Reruns | [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), per model and build profile, with the input that causes each. When a shared file reruns models the pull request is not about, the line opens with that: the file, the stages, and all models or how many ([`rules.md` "Before a push"](../../rules.md#before-a-push)) |
-| Tested locally | the stages run before the push and the result of each: compile, `verify-artifact`, the compile tests, performance, and accuracy |
+| Reruns, the first line under `Risk` | [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), per model and build profile, with the input that causes each. When a shared file reruns models the pull request is not about, the line opens with that: the file, the stages, and all models or how many ([`rules.md` "Before a push"](../../rules.md#before-a-push)) |
+| Tested locally | the stages run before the push and the result of each: compile, `verify-artifact`, the compile tests, performance, and accuracy. For a shared change, `ruff check .`, `python -m pytest`, and the browser checks |
 | Links | the pull request that published the conversion when that was a separate one, and the Dataset Registry change when the change adds data |
 
 [CI flow](../../references/ci-flow.md) and [publication](../../references/publication.md) say
@@ -135,21 +143,25 @@ A pull request that changes no model folder draws no graph:
 
 ```markdown
 ## Summary
-<What changes, for whom, in one or two lines.>
+<Two or three plain sentences, without labels. Open with why the change is needed, then say
+how it meets that need. Say what changed only where the reason does not already show it.>
+
+## Risk
+- **Reruns:** <which stages rerun for which models, and the input that causes each, or none>
+- <Each other thing that can break, and for whom. Leave the line out when nothing can.>
 
 ## What changed
-- <One line per change, naming the file, command, or workflow it touches.>
-
-## Reruns
-<Stages and models, or none, with the rerun-table row that says so.>
+- <One line per change, naming the file, command, or workflow it touches. Files that get the same change share one line.>
 
 ## Tests
 | Test | Checks |
 |---|---|
-| `<file>` | <the behavior it asserts> |
+| `<file>` | <the behaviors it covers, in one short sentence> |
 
 ## Not verified
 <What did not run, and why.>
+
+Tested locally: <the checks that passed, and any that failed or did not run>
 
 Rule, skill, and knowledge updates: <file and lesson, or none with the reason>
 Refs #<issue>
@@ -162,10 +174,13 @@ appears, because the model already exists. The numbers are illustrative.
 
 ````markdown
 ## Summary
-Doubles the calibration images of the yolo26n `w8a8` build from 10 to 20, which raises its COCO mAP by 0.002.
+The yolo26n `w8a8` build lost more COCO mAP to quantization than `w8a16` did. It now calibrates on 20 images in place of 10, which raises its COCO mAP by 0.002.
+
+## Risk
+- **Reruns:** yolo26n `w8a8` compile, performance, and accuracy, because `calibration_samples` is a compile input. No other build or model reruns.
 
 ## yolo26n
-- **Quantization:** `w8a8` now calibrates on 20 coco-2017-cal images (was 10). `w8a16` and `w16a16` are unchanged.
+- **Compile:** `w8a8` now calibrates on 20 coco-2017-cal images (was 10). `w8a16` and `w16a16` are unchanged.
 
 ```text
 How does an input become a result in yolo26n?
@@ -202,9 +217,6 @@ How does an input become a result in yolo26n?
 Local: w8a8 on a Modalix DevKit, MLA at 1 GHz, commit 0123abc: 964.9 fps, coco_map 0.383
 Results from commit 0123abc.
 
-## Reruns
-yolo26n `w8a8` compile, performance, and accuracy, because `calibration_samples` is a compile input. No other build or model reruns.
-
 ## Not verified
 `w8a8` performance and accuracy on a second DevKit.
 
@@ -224,7 +236,16 @@ Refs #<issue>
 
 ## Writing
 
-- **Open with the change** in one or two plain sentences, before any block or table.
+- **Lead with why.** The Summary opens with the reason for the change, in plain sentences a
+  reader new to it understands: a problem, a request, or a model the catalog lacks. Then it says
+  how the change meets that reason, so the reviewer knows what to look for in the diff. Each
+  field line gives its reason beside its fact in the same way.
+- **Risk comes second and is never left out.** A change to a shared file that reruns models the
+  pull request is not about opens the `Reruns` line: the file, the stages, and how many models.
+- **One line per field, and no line a reviewer would not act on.** A model block fits on one
+  screen.
+- **The table has one row per variant**, with that variant's own performance and accuracy. A
+  value never stands for several variants.
 - **Keep only what the reviewer needs to judge the change:** what changed, what it measured,
   what reran, and what can break. For a change to an existing model, a field line that did not
   change is left out. A new model gets every line.
@@ -232,7 +253,12 @@ Refs #<issue>
   investigations of other issues, and anything the diff already shows stay in commit messages
   or issue comments. Commands, file hashes, and tool versions stay out, because the repository
   already pins them.
-- **State each fact once.** A fact in the Summary does not come back in a model block, `Reruns`,
+- **A Tests row names the behaviors its file covers in one short sentence.** The test names
+  hold the inputs, edge cases, and messages. Give a threshold only when the reviewer must
+  judge it.
+- **`Tested locally` and `Not verified` hold only what supports or limits a claim the
+  description makes.** Each entry names the check and its result, without output.
+- **State each fact once.** A fact in the Summary does not come back in a model block, `Risk`,
   or `Not verified`.
 - **Use the model README's name for each thing** and keep it the same in every section. Give a
   number with its unit, and a link with a short label where a bare URL or hash would run long.
