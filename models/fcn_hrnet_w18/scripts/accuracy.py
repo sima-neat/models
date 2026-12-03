@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from model_report import log
 
 DATASET = "ade20k-val"
 SPLIT = "validation"
@@ -172,7 +173,7 @@ def accumulate(root: Path, images: Sequence[Path], outputs: Iterator[np.ndarray]
                 counts += pending.popleft().result()
             if count == 1 or count % log_every == 0 or count == len(images):
                 elapsed_ms = (time.monotonic() - started) / count * 1000
-                print(f"{count}/{len(images)} images, {elapsed_ms:.0f} ms/image", flush=True)
+                log(f"{count}/{len(images)} images, {elapsed_ms:.0f} ms/image")
         while pending:
             counts += pending.popleft().result()
     return counts
