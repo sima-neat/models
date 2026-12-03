@@ -191,5 +191,8 @@
   `tf_crop_and_resize` resize that can write `extrapolation_value`, a cubic or
   nearest resize unless its exactness is proven separately, or a convolution
   with a spatial kernel, stride, padding, or an activation between the two.
-  Check the rewritten graph against the original with ONNX Runtime on several
+  When the `Resize` takes `sizes`, or `scales` other than 1 on the batch or
+  channel axis, set its channel size to the convolution's output channels or
+  do not swap, because the moved `Resize` would otherwise restore the old
+  channel count. Check the rewritten graph against the original with ONNX Runtime on several
   inputs before compiling.
