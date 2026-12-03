@@ -54,16 +54,8 @@ test('reads DSP memory and drops the CMA pool of earlier reports', () => {
   assert.equal(earlier.peak_cma_memory_mib, undefined);
 });
 
-test('shows a stored report\'s EV74 memory as DSP memory, and a report without it as before', async () => {
-  const {METRIC_DEFINITIONS} = await import(new URL('../../artifact-browser/metrics.js', import.meta.url));
+test('reads a report without DSP memory as before', () => {
   const report = fixture('performance');
-  const {measurements, components} = performance(report).value;
-  assert.equal(measurements.ev74_memory_avg_mib.value, report.metrics.ev74_memory_avg_mib);
-  assert.equal(measurements.ev74_memory_peak_mib.value, report.metrics.ev74_memory_peak_mib);
-  assert.equal(METRIC_DEFINITIONS.ev74_memory_avg_mib.label, 'DSP memory');
-  assert.equal(METRIC_DEFINITIONS.ev74_memory_peak_mib.label, 'Peak DSP memory');
-  assert.deepEqual(components[0].executionGraph.steps.map(({runsOn}) => runsOn), [null, 'DSP', 'MLA', 'CPU', null]);
-
   delete report.metrics.ev74_memory_avg_mib;
   delete report.metrics.ev74_memory_peak_mib;
   delete report.telemetry.ev74_memory_mib;

@@ -128,6 +128,9 @@ The report records each component's execution plan: each step, the processor
 it runs on, and the tensors between steps. The plan comes from the same Model
 the script benchmarks, so it reflects that script's options, such as a box
 decoder. The model page draws it as the component's execution graph.
+Core writes each step's processor as `MLA`, `EV74`, or `A65`, and the model
+page shows `EV74` as DSP and `A65` as CPU. The `ev74_` metric keys name the
+DSP too.
 
 A failed call exits unsuccessfully. Keep the log: a missing report is not a
 successful benchmark. Keep archives and results outside Git.

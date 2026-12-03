@@ -1592,6 +1592,7 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     for removed in ("compare-dialog", "compare-tray", "catalog-compare", "data-compare-variant", "compareSelection"):
         assert removed not in html + browser + styles
     assert "export const MAX_COMPARED_BUILDS = 3;" in script
+    assert '["ev74_memory_peak_mib", "Peak DSP memory"]' in script
     assert 'comparePicks: ["", "", ""]' in script
     assert 'selectControl("Task", "task"' in script
     assert 'const options = taskOptions;' in script
