@@ -55,10 +55,12 @@ build_profiles:
       model:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
-  w8a16:
-    components:
-      model:
-        parameters: {precision: w8a16}
+  # No w8a16: w16a16 scores 0.3047 mask and 0.3666 box mAP at 233.9 FPS on CI's DevKit against its 0.3023 and
+  # 0.3637 at 231.3 FPS, so it offers no trade-off. compile.py keeps its recipe.
+  # w8a16:
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a16}
 
 accuracy:
   # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
