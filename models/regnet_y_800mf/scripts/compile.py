@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -75,7 +78,9 @@ def audit_mpk(archive: Path, input_name: str) -> None:
         raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 
-def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: Path | None) -> AfeModel:
+def compile_model(
+    source: Path, output_dir: Path, profile_id: str, dataset: Path | None, fidelity_dataset: Path
+) -> Path:
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     precision = str(parameters.get("precision"))
     # Fails on an unsupported precision before anything is written.
@@ -86,6 +91,7 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
     if input_shape != (1, 3, 224, 224):
         raise ValueError(f"unsupported RegNetY-800MF input shape: {input_shape}")
 
+    component_dir = output_dir / COMPONENT_ID
     component_dir.mkdir(parents=True, exist_ok=False)
     importer = onnx_source(str(source), {input_name: input_shape}, {input_name: ScalarType.float32})
     loaded = load_model(importer, target=gen2_target)
@@ -102,16 +108,23 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
 
     model_name = f"{MODEL_ID}_{profile_id}"
     quantized = loaded.quantize(data, quantization, model_name=model_name, log_level=compiler_log_level())
-    quantized.save(model_name=model_name, output_directory=str(component_dir))
-    saved = AfeModel.load(model_name=f"{model_name}.sima", network_directory=str(component_dir))
-    saved.compile(output_path=str(component_dir), log_level=compiler_log_level())
+    # The compiler's intermediate files stay in the temporary folder; only the MPK reaches the output.
+    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
+        build_dir = Path(temporary)
+        quantized.save(model_name=model_name, output_directory=str(build_dir))
+        saved = AfeModel.load(model_name=f"{model_name}.sima", network_directory=str(build_dir))
+        saved.compile(output_path=str(build_dir), log_level=compiler_log_level())
 
-    archives = sorted(component_dir.glob("*_mpk.tar.gz"))
-    if len(archives) != 1:
-        raise RuntimeError(f"expected exactly one MPK archive, found {len(archives)} in {component_dir}")
-    audit_mpk(archives[0], input_name)
-    LOG.info("Compiled MPK: %s", archives[0])
-    return saved
+        archives = sorted(build_dir.glob("*_mpk.tar.gz"))
+        if len(archives) != 1:
+            raise RuntimeError(f"expected exactly one MPK archive, found {len(archives)}")
+        audit_mpk(archives[0], input_name)
+        compared = compare_with_onnx(source, saved, fidelity_samples(fidelity_dataset), input_name, ["logits"])
+        archive = component_dir / archives[0].name
+        shutil.copyfile(archives[0], archive)
+    write_fidelity_report(MODEL_DIR, profile_id, compared, output_dir)
+    LOG.info("Compiled MPK: %s", archive)
+    return archive
 
 
 def fidelity_samples(dataset: Path) -> list[np.ndarray]:
@@ -127,13 +140,9 @@ def main() -> int:
     # The compiler's imports already give the root logger a handler, which a plain basicConfig would keep.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
 
-    component_dir = arguments.output_dir / COMPONENT_ID
-    candidate = compile_model(arguments.model, component_dir, arguments.build_profile, arguments.dataset)
-    input_name = str(component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)["input_name"])
-    compared = compare_with_onnx(
-        arguments.model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"]
+    compile_model(
+        arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset
     )
-    write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
     return 0
 
 
