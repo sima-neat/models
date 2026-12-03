@@ -132,6 +132,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
 | Scene Flow | depth estimation | `epe` |
+| WIDER FACE | face detection | `widerface_ap_easy`, `widerface_ap_medium`, `widerface_ap_hard` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 
 ## FP32 baseline
