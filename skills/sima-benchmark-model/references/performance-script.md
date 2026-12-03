@@ -254,7 +254,14 @@ MLA stage with MLA-RT after latency and throughput measurement:
 - `mla_stage_stats` gives each MLA stage's `stage_index` and mean `latency_us`.
 
 Each has a `status`: `ok`, `not requested`, or why Core could not profile. A
-stage index counts all executable stages, including A65 stages, so MLA indices
+stage index counts all executable stages, including CPU (`A65`) stages, so MLA indices
 can have gaps. Profile on an idle DevKit with `mla-rt` in `PATH`. The profile is
 a separate pass with MLA-RT's default inputs, so its summed time is not the
 model's end-to-end latency.
+
+`mla-rt --stats` writes two averages per stage. `tile.lat` is the time the MLA
+spends executing the stage: reports hold it as `latency_us`, and the Model
+Browser shows a component's sum as its MLA-only latency. `api.lat` is one
+synchronous MLA-RT run call, 54 µs longer for YOLO26n w8a8 on a Modalix
+DevKit with the MLA clock at 1 GHz: 836 against 782 µs. Compare your own
+`tile.lat` with `latency_us`.

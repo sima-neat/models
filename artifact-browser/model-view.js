@@ -94,13 +94,23 @@ function pipelineOrder(variant) {
   return order.length === ids.length && order.every((id) => ids.includes(id)) ? order : null;
 }
 
-// One line from input to output: numbered component chips, with any CPU step between them as a dashed chip.
-function pipelineStrip(pipeline) {
-  let number = 0;
-  const stages = pipeline.map((stage) => ("component" in stage
-    ? `<li><span class="pipeline-chip"><span class="component-number">${++number}</span>${escapeHtml(humanize(stage.component))}</span></li>`
-    : `<li><span class="pipeline-chip cpu"><span class="pipeline-cpu">CPU</span>${escapeHtml(stage.cpu)}</span></li>`));
-  return `<ol class="component-pipeline" aria-label="Order the components run in"><li class="pipeline-end">Input</li>${stages.join("")}<li class="pipeline-end">Output</li></ol>`;
+// One row per step on a vertical line from input to output, so every model has the same layout and the
+// number of steps changes only its height. A component carries its number on the line. Each row names the
+// processor it runs on before its text.
+function pipelineDiagram(pipeline) {
+  let component = 0;
+  const steps = pipeline.map((stage) => ("component" in stage
+    ? `<li class="pipeline-component"><span class="component-number">${++component}</span><span class="pipeline-row"><span class="pipeline-processor">(MLA)</span>${escapeHtml(humanize(stage.component))}</span></li>`
+    : `<li class="pipeline-cpu"><span class="pipeline-marker"></span><span class="pipeline-row"><span class="pipeline-processor">(CPU)</span>${escapeHtml(stage.cpu)}</span></li>`));
+  return `<ol class="pipeline-steps" aria-label="Order the model runs in"><li class="pipeline-end">Input</li>${steps.join("")}<li class="pipeline-end">Output</li></ol>`;
+}
+
+// The order the model runs in, closed until the reader opens it.
+function orchestrationDetails(pipeline) {
+  const componentCount = pipeline.filter((stage) => "component" in stage).length;
+  const cpuStepCount = pipeline.length - componentCount;
+  const summary = `${componentCount} components, ${cpuStepCount} CPU ${cpuStepCount === 1 ? "step" : "steps"}`;
+  return disclosure("pipeline", "Orchestration Details", pipelineDiagram(pipeline), summary);
 }
 
 // The build profile's numbers for the whole model, with each component's layer analysis, MLA utilization and
@@ -404,8 +414,8 @@ export function renderDetail(variant) {
       ${singleComponent ? "" : `<p class="section-lede">${variant.performance?.report?.scope === "components"
         ? "Each component is benchmarked independently. Select a component to view its measurements."
         : `This model runs as ${details.length} components, measured running together.`}</p>`}
-      ${order ? pipelineStrip(variant.pipeline) : ""}
       ${modelPerformance(variant, model)}
+      ${order ? orchestrationDetails(variant.pipeline) : ""}
     </section>
 
     ${accuracyMarkup}

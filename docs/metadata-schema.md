@@ -405,8 +405,9 @@ accuracy runner passes the profile's output directory as `--resources`. Accuracy
 evaluation generates the class embeddings, so the package does not hold them.
 
 A multi-component model can add `pipeline` so the model browser shows the
-order its components run in. List each component once, in run order, and
-name any CPU step between them:
+order its components run in. List each component once, in run order. Add a
+`cpu` entry for each step the application runs on the CPU before, between, or
+after the components, and describe what that step does:
 
 ```yaml
 pipeline:

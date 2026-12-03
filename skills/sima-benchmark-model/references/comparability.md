@@ -11,14 +11,14 @@ same. The Models repository's published results fix each of these:
 | The workload | Preprocessing, the frame, and decoder settings are part of the measurement. | the report's `workload` line |
 | The measurement settings | They size the latency pass and the throughput window. | `num_samples` 1000 and `min_duration_ms` 60000 in the script |
 | The scope | A whole-model report, a component measured alone, and an independent component measure different things. | a per-component report sets `scope: components` and holds `metrics` under each component. A whole-model report has no `scope` field and holds the whole model's `metrics` at its top level; with several components it also holds each component's `metrics` measured alone under `components`, with Core's synthetic inputs and without preprocessing or CPU stages. Compare a component's numbers only with another component measured alone. |
-| The telemetry source | An older Sentinel reports no EV74 memory. | the presence of `ev74_memory_avg_mib` |
+| The telemetry source | An older Sentinel reports no DSP memory. | the presence of `ev74_memory_avg_mib` |
 | For accuracy, the dataset and its samples | A `--limit` run scores a subset. A score compares with a reference only for the same dataset `id`. | each dataset's `split`, `evaluated_samples`, and `available_samples` |
 | For a speculative decoding benchmark, the prompts | Generation speed depends on the prompts. A model page that shows "50 of 1,319" measured a seeded random subset, and the baseline measured the same prompts. | each dataset workload's `measured_samples`, `available_samples`, `selection`, and `seed` |
 
 Results measured before the scripts took a dataset image used Core's synthetic
 inputs without image preprocessing, and YOLO26 then decoded up to 100
 detections at any score. Do not compare those results with current ones. Older
-reports also counted MLA memory differently, including buffers EV74 hands to
+reports also counted MLA memory differently, including buffers the DSP hands to
 the MLA.
 
 ## When your own timing disagrees
