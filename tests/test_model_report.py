@@ -185,18 +185,27 @@ def test_a_whole_model_report_carries_each_component_measured_alone_beside_its_o
 
 
 @pytest.mark.parametrize(("components", "models", "extra", "message"), [
-    ({"decoder": "decoder", "backbone": "backbone"}, ["backbone", "decoder"], {}, "in the same order"),
     ({"backbone": "backbone"}, ["backbone", "decoder"], {}, "exactly the components"),
-    ({"model": "model"}, ["model"], {}, "several components"),
     ({"backbone": "decoder", "decoder": "decoder"}, ["backbone", "decoder"], {}, "exactly that component"),
     ({"backbone": "backbone", "decoder": "decoder"}, ["backbone", "decoder"],
      {"mla_layer_stats": {"backbone": {}, "decoder": {}}}, "do not also pass mla_layer_stats"),
+    ({"backbone": "backbone", "decoder": "decoder"}, ["backbone", "decoder"],
+     {"mla_stage_stats": {"backbone": {}, "decoder": {}}}, "mla_stage_stats"),
 ])  # fmt: skip
 def test_components_measured_alone_must_match_the_whole_model(components, models, extra, message):
     reports = {name: alone(measured, 100.0) for name, measured in components.items()}
     with pytest.raises(ValueError, match=message):
         model_report.from_performance(Saved(pipeline_timing()), {name: Model(name) for name in models}, workload="w",
                                       components=reports, **extra)
+
+
+def test_components_measured_alone_follow_the_whole_models_order():
+    report = model_report.from_performance(
+        Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")}, workload="w",
+        components={"decoder": alone("decoder", 200.0), "backbone": alone("backbone", 100.0)},
+    ).document
+    assert list(report["components"]) == ["backbone", "decoder"]
+    assert report["components"]["decoder"]["metrics"]["throughput_fps"] == 200.0
 
 
 def test_components_measured_alone_need_the_whole_models_runtime():

@@ -122,7 +122,8 @@ def from_performance(
     alone, evidence = {}, {CORE_REPORT_FILE: core_report}
     if components is not None:
         if mla_layer_stats is not None or mla_stage_stats is not None:
-            raise ValueError("components give each component's MLA stats; do not also pass mla_layer_stats")
+            raise ValueError("components give each component's MLA stats; do not also pass mla_layer_stats or "
+                             "mla_stage_stats")
         alone = _alone(components, models)
         mla_layer_stats = {name: entry.pop("mla_layer_stats") for name, entry in alone.items()}
         mla_stage_stats = {name: entry.pop("mla_stage_stats") for name, entry in alone.items()}
@@ -200,10 +201,8 @@ def _single_component(name: str, report: Report, runtime: dict[str, Any]) -> dic
 def _alone(components: dict[str, Report], models: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Each component measured alone, for a whole-model report of ``models``; its execution plan is the
     whole model's, so only its metrics, workload, telemetry and MLA stats are kept."""
-    if len(models) < 2:
-        raise ValueError("components are measured alone only for a model of several components")
-    if list(components) != list(models):
-        raise ValueError("components must name exactly the components in models, in the same order")
+    if set(components) != set(models):
+        raise ValueError("components must name exactly the components in models")
     runtime = _header("performance")["runtime"]
     alone = {}
     for name, report in components.items():

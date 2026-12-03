@@ -367,7 +367,7 @@ def benchmark_pipeline(mpks: dict[str, Path], resources: Path, output: Path) -> 
         throughput = measure_throughput(pipeline)
     finally:
         pipeline.close()
-    # Each component alone, once the whole model's pipeline has closed.
+    # Each component alone, once the whole model's pipeline has closed, so nothing else runs on the MLA.
     components = {name: measure_alone(name, mpks[name]) for name in models}
     benchmark = pyneat.BenchmarkReport()
     benchmark.latency_ms = float(np.mean(latencies) * 1000)
