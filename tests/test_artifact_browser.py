@@ -558,6 +558,10 @@ def test_browser_performance_metrics_match_the_model_report_metrics() -> None:
         for name, metric in _report_metrics("performance").items()
     }
     assert json.loads(definitions.stdout) == expected
+    # Core names the DSP EV74 and the CPU A65. The page and the CSV say DSP and CPU.
+    assert expected["ev74_memory_avg_mib"]["label"] == "DSP memory"
+    assert expected["ev74_memory_peak_mib"]["label"] == "Peak DSP memory"
+    assert not [m["label"] for m in expected.values() if re.search(r"\b(EV74|A65)\b", m["label"])]
 
 
 def test_browser_telemetry_readings_match_the_model_report_metrics() -> None:
@@ -677,6 +681,18 @@ def test_every_expandable_area_is_the_shared_disclosure_row() -> None:
     assert '<details class="disclosure" data-disclosure=' in browser
     assert "<details" not in html
     assert ".disclosure[open] > summary > .chevron { transform: rotate(90deg); }" in styles
+    # A closed row reads as something to open: the chevron leads, the label says so, and the card's
+    # outline turns blue under the pointer.
+    assert '<summary>${icons.chevron}<span class="disclosure-label">' in browser
+    assert '<span class="disclosure-show">Show details</span>' in browser
+    assert '<span class="disclosure-hide">Hide details</span>' in browser
+    assert ".disclosure:has(> summary:hover) { border-color: var(--blue); }" in styles
+    assert ".disclosure[open] > summary .disclosure-show, .disclosure:not([open]) > summary .disclosure-hide" in styles
+    # The closed Performance Details row shows readings from inside it, and each component's totals
+    # stand in the closed rows of a pipeline.
+    assert '["p99", "latency_p99_ms"]' in browser
+    assert "`${source.label} ${layerTime(source.analysis.totalUs)} µs`" in browser
+    assert "`${label} ${graph.steps.length} steps`" in browser
     # Re-rendering keeps the rows the reader opened, keyed by the row rather than by its section.
     assert "state.openDisclosures.has(key)" in browser
     assert "if (event.target.open) state.openDisclosures.add(key);" in browser
@@ -1425,7 +1441,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert '<p class="metric-caption core-legend"><span><b></b>Average</span><span><i></i>Peak</span></p>' in script
     assert ".core-load {" in styles
     assert '<span class="qualifier">' in script
-    assert '["Latency (p50 / p95 / p99)", ["latency_p50_ms", "latency_p95_ms", "latency_p99_ms"]' in script
+    assert '["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms",' in script
     assert "`${performance.cpuCores.length} cores`" in script
     assert 'const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];' in script
     assert 'download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV' in script
@@ -1448,7 +1464,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "repeating-linear-gradient(135deg, var(--red) 0 2px" in script
     assert ".detail-card tbody tr.depth-2 th" in styles
     assert '["SoM", ["avg_board_temperature_c", "peak_board_temperature_c"]' in script
-    assert '["EV74", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
+    assert '["DSP", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
     assert '["Linux (board)", ["avg_linux_memory_mib", "peak_linux_memory_mib"]' in script
     assert "cma_memory" not in script
     assert "power: { lead: railSplit(measurements) }" in script
@@ -1580,6 +1596,7 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     for removed in ("compare-dialog", "compare-tray", "catalog-compare", "data-compare-variant", "compareSelection"):
         assert removed not in html + browser + styles
     assert "export const MAX_COMPARED_BUILDS = 3;" in script
+    assert '["ev74_memory_peak_mib", "Peak DSP memory"]' in script
     assert 'comparePicks: ["", "", ""]' in script
     assert 'selectControl("Task", "task"' in script
     assert 'const options = taskOptions;' in script
@@ -1936,13 +1953,13 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     assert "details.flatMap((detail) => detail.provenance.inputs || [])" in render_detail
     assert "(input) => input.sha256 || input.name" in render_detail
     assert "details.map((detail) => componentRow(detail, singleComponent))" in render_detail
-    # The whole model is measured once, whatever its components; a declared pipeline adds a strip above it.
+    # The whole model is measured once, whatever its components; a declared pipeline adds a closed row after it.
     assert "This model runs as ${details.length} components, measured running together." in render_detail
     assert "section-note" not in script
-    strip, performance = (render_detail.index(marker) for marker in (
-        '${order ? pipelineStrip(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
+    orchestration, performance = (render_detail.index(marker) for marker in (
+        '${order ? orchestrationDetails(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
     ))
-    assert strip < performance
+    assert performance < orchestration
     model_performance = script.split("function modelPerformance(", 1)[1].split("\nfunction ", 1)[0]
     # One layer analysis and one execution graph disclosure, each switching between the components.
     assert (
