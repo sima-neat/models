@@ -18,9 +18,8 @@ from onnx import numpy_helper
 
 OPSET = onnx_opset_version()
 
-# CI on 50 declared cal images, with 50 calibration samples, measured cosine 0.99994 (w16a16) and 0.99798 (w8a8)
-# against the converted ONNX.
-# Keep margin for compiler rounding.
+# CI, with w8a8 calibrated on 20 samples, measured cosine 0.99994 (w16a16) and 0.99878 (w8a8) against the converted
+# ONNX on the 5 fidelity samples. Keep margin for compiler rounding.
 FIDELITY_MIN_COSINE = {"w16a16": 0.9995, "w8a8": 0.995}
 
 

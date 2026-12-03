@@ -31,7 +31,7 @@ from model_registry.compile_script import compiler_log_level, component_paramete
 from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
-from surgery import prepare_model
+from surgery import OUTPUT, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "midas_v21_small"
@@ -110,7 +110,7 @@ def main() -> int:
     candidate = compile_model(arguments.model, component_dir, arguments.build_profile, arguments.dataset)
     input_name = str(component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)["input_name"])
     compared = compare_with_onnx(
-        arguments.model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["predicted_depth"]
+        arguments.model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, [OUTPUT]
     )
     write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
     return 0
