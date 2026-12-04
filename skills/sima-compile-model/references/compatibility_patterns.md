@@ -97,6 +97,6 @@ the replacement.
 ## LayerNorm after a Linear at W8A8
 
 On Model Compiler 3.0.0.2 and 3.0.1.0, a LayerNorm after a Linear in a detector's proposal
-head stopped the W8A8 quantization with an `AssertionError` in `ideal_layer_norm`; the same
+head stopped the W8A8 quantization with an `AssertionError` from the LayerNorm; the same
 head compiled at W16A16. The cause is not known. Keep such a LayerNorm in a BF16 profile
 until a W8A8 build of it compiles.
