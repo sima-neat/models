@@ -1,0 +1,97 @@
+# A build profile of this model compiles for over 20 minutes, so it builds only on request.
+build-on-demand: true
+display_name: LightGlue for SuperPoint Open
+description: Matches keypoints between two images, taking SuperPoint Open keypoints and descriptors as input; fine-tuned on drone-camera renders.
+model_type: vision
+tasks: [feature_matching]
+
+modalities:
+  inputs: [keypoints, embeddings]
+  outputs: [keypoint_matches]
+
+architecture: lightglue
+
+# The official SuperPoint LightGlue weights (Apache-2.0) fine-tuned for SuperPoint Open's descriptors; the checkpoint
+# holds the matcher only. Its training images are Isaac Sim renders of an airfield scene built only from CC0 and
+# CC-BY-4.0 assets, credited in the Hugging Face repository's CREDITS.md.
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: LightGlue is developed by ETH Zurich's Computer Vision and Geometry Lab and distributed under Apache-2.0. These weights are SiMa.ai's fine-tune of the official SuperPoint LightGlue weights for SuperPoint Open, under Apache-2.0. The package holds the matcher only, not SuperPoint.
+
+upstream:
+  repository: https://huggingface.co/viktor-zaritskyi-sima/lightglue-superpoint-open
+  revision: fb1dbc8b40af50e2f27edf6e39b1f98ea9ed1d24
+  derived_from: https://huggingface.co/ETH-CVG/lightglue_superpoint/tree/5f5f626efee99f37dbc9eafea879d24d297aeab8
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/cvg/LightGlue/5a650c444718caffc2669dc0094cde908f42dd73/LICENSE
+      sha256: 0e6031ed3e62dc91dc8b1c8f240abd200b1083f60773362e64e339fe01d1bf18
+      size_bytes: 11340
+    install_path: licenses/LICENSE
+
+conversion:
+  source:
+    repository: viktor-zaritskyi-sima/lightglue-superpoint-open
+    revision: fb1dbc8b40af50e2f27edf6e39b1f98ea9ed1d24
+    main_file: model.safetensors
+    files:
+      model.safetensors: {sha256: 289522512e0b98538d1e27a3b98e7bcbe134d37ef79831d7e38bf5835eb1808a, size_bytes: 49809620}
+      config.json: {sha256: adea6db482a567b4f01c342b5771f18a0cdcdef047a44974f22e3bf490714471, size_bytes: 898}
+  outputs: [weights.pth]
+
+compilation:
+  format: onnx
+  source: conversion
+
+build_profiles:
+  # BF16 activations need no calibrated ranges, so this is the one profile that does not need SuperPoint Open
+  # calibration data.
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  # The INT8-activation profiles wait for calibration pairs with SuperPoint Open descriptors: yfcc100m-keypoints holds
+  # Magic Leap SuperPoint's, so ranges taken from it do not match what this checkpoint is fed. Uncomment both, with
+  # calibration_dataset pointing at the SuperPoint Open extraction, once that dataset is registered.
+  # w8a8:
+  #   calibration_dataset: yfcc100m-keypoints-cal
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+  #
+  # W8A8 whose attention and residual sums run BF16; surgery.BF16_REGIONS lists each region's operations. In
+  # lightglue_superpoint, with the same recipe, it keeps w16a16's accuracy, where plain w8a8 is faster and loses 6% of
+  # the pose AUC at 5 degrees; this checkpoint has not been measured yet.
+  # w8a8_mixed:
+  #   calibration_dataset: yfcc100m-keypoints-cal
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20, bf16_regions: [attention, residual]}
+
+  # Inherited from lightglue_superpoint, not measured on this checkpoint: there W8A16 keeps 95.7% of the ONNX's matches,
+  # but Model Compiler 3.0.0's simulator check rejects it ("Check FAILED", no MPK) with per-token quantization on.
+  # compile.py keeps its recipe; uncomment the profile once the check passes.
+  # w8a16:
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a16}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: yfcc100m-keypoints, variant: cal, sha256: 086ab34feec1f7aa364d56d7e71fc4ba5c0269af5bc708ba3ed3d4eb6bf0592a, size_bytes: 120522685}
+  # Calibration takes the first pairs of the same seeded order, so the fidelity pairs start after the largest sample.
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 32, samples: 5}
+  outputs: [assignment]
+
+# No accuracy stage yet: yfcc100m-keypoints val holds Magic Leap SuperPoint descriptors, so a score on it would measure
+# another detector's inputs. accuracy.py stays, to be declared again with the SuperPoint Open extraction of the same pairs.
+
+performance: {}
+
+# No reference metrics yet: the yfcc100m-keypoints archives hold Magic Leap SuperPoint descriptors, and this checkpoint
+# is tuned for SuperPoint Open's. Its calibration and accuracy need the same pairs extracted with SuperPoint Open
+# (see the pull request); until then the accuracy and performance tests do not run.
