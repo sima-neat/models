@@ -17,12 +17,25 @@ import onnx
 INPUT = "pixel_values"
 INPUT_SHAPE = (1, 3, 256, 256)
 OUTPUT = "predicted_depth"
+OUTPUT_SHAPE = (1, 256, 256)
 # The four RefineNet blocks, each a bilinear Resize followed by its 1x1 projection.
 PROJECTIONS = 4
 # The float check's inputs and tolerance, relative to the output's scale. On ten noise seeds the prepared graph
 # differed from the converted one by at most 4.3e-7 of the scale; the margin covers other CPUs' rounding.
 SEEDS = range(3)
 TOLERANCE = 1e-4
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"unexpected MiDaS graph: {message}")
+
+
+def _interface(values) -> list[tuple[str, int, tuple[int, ...]]]:
+    return [
+        (value.name, value.type.tensor_type.elem_type, tuple(dim.dim_value for dim in value.type.tensor_type.shape.dim))
+        for value in values
+    ]
 
 
 def _attributes(node: onnx.NodeProto) -> dict:
@@ -92,9 +105,11 @@ def _sort_topologically(graph: onnx.GraphProto) -> None:
 def prepare_model(source: Path, output: Path) -> Path:
     """Write the graph the recipe compiles: the converted ONNX with every projection moved before its upsample."""
     model = onnx.load(source)
+    float32 = onnx.TensorProto.FLOAT
+    _require(_interface(model.graph.input) == [(INPUT, float32, INPUT_SHAPE)], "input interface")
+    _require(_interface(model.graph.output) == [(OUTPUT, float32, OUTPUT_SHAPE)], "output interface")
     moved = commute_projections(model)
-    if moved != PROJECTIONS:
-        raise ValueError(f"unexpected MiDaS graph: moved {moved} projections, expected {PROJECTIONS}")
+    _require(moved == PROJECTIONS, f"moved {moved} projections, expected {PROJECTIONS}")
     # The tensors between the moved nodes changed shape; infer them again.
     model.graph.ClearField("value_info")
     model = onnx.shape_inference.infer_shapes(model, strict_mode=True)

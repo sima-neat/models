@@ -345,11 +345,33 @@ def test_a_wider_convolution_stays_after_its_upsample(tmp_path: Path, load_scrip
 
 
 def test_the_recipe_moves_exactly_the_four_refinenet_projections(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     surgery = load_script("surgery")
+    toy_interface = {"INPUT": "x", "INPUT_SHAPE": (1, 4, 5, 6), "OUTPUT": "y", "OUTPUT_SHAPE": (1, 2, 10, 12)}
+    for name, value in toy_interface.items():
+        monkeypatch.setattr(surgery, name, value)
 
     with pytest.raises(ValueError, match="moved 1 projections, expected 4"):
+        surgery.prepare_model(_upsample_then_project(tmp_path / "block.onnx"), tmp_path / "prepared.onnx")
+
+
+@pytest.mark.parametrize(
+    ("interface", "message"),
+    [({}, "input interface"), ({"INPUT": "x", "INPUT_SHAPE": (1, 4, 5, 6)}, "output interface")],
+)
+def test_the_recipe_rejects_a_source_whose_interface_changed(
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    interface: dict,
+    message: str,
+) -> None:
+    surgery = load_script("surgery")
+    for name, value in interface.items():
+        monkeypatch.setattr(surgery, name, value)
+
+    with pytest.raises(ValueError, match=message):
         surgery.prepare_model(_upsample_then_project(tmp_path / "block.onnx"), tmp_path / "prepared.onnx")
 
 
