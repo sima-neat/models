@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -96,12 +97,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="nyu-depth-v2-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first images only")
+    parser.add_argument("--limit", type=int, help="measure a seeded sample of images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     root = Path(dataset_dir)
     available = validation_images(root)
-    images = available[: args.limit] if args.limit else available
+    images = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
 
     import pyneat
 
