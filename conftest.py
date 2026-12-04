@@ -11,8 +11,10 @@ commented out until it builds.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
+import tarfile
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -212,3 +214,32 @@ def build_profile(request: pytest.FixtureRequest) -> str:
         outputs = json.loads((_given(request, "compiled") / "compile-outputs.json").read_text(encoding="utf-8"))
         return outputs["build_profile_id"]
     raise pytest.UsageError(f"build_profile needs --compiled, --accuracy or --performance: {request.node.nodeid}")
+
+
+@pytest.fixture
+def png() -> Callable[..., bytes]:
+    """Make the PNG bytes of a solid RGB image: png(width, height), red unless given a colour."""
+    # Pillow is imported here, as the DevKit test environment lacks it.
+    from PIL import Image
+
+    def make(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+        stream = io.BytesIO()
+        Image.new("RGB", (width, height), colour).save(stream, format="PNG")
+        return stream.getvalue()
+
+    return make
+
+
+@pytest.fixture
+def write_archive() -> Callable[[Path, dict[str, bytes]], Path]:
+    """Write a .tar.gz at a path holding each named file's bytes, and return the path."""
+
+    def write(path: Path, files: dict[str, bytes]) -> Path:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, content in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+        return path
+
+    return write
