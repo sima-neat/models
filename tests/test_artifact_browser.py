@@ -1446,10 +1446,14 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert 'const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];' in script
     assert 'download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV' in script
     assert "data:text/csv;charset=utf-8," in script
-    # SoC power is the sum of its MLA and Non-MLA rails, nested under SoM; its peak is an upper bound.
-    assert '["SoC", "soc", "MLA plus Non-MLA.' in script
-    assert '["Non-MLA", "power_rail_soc_ddr_vdd_watts",' in script
-    assert 'const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts"];' in script
+    # SoC power is the sum of the rails only the SoC draws on, nested under SoM; its peak is an upper bound.
+    assert '["SoC", "soc", "MLA plus SoC core plus PCIe and Ethernet PHY:' in script
+    assert '["SoC core", "power_rail_soc_ddr_vdd_watts",' in script
+    assert '["PCIe and Ethernet PHY", "power_rail_pcie_eth_watts",' in script
+    assert (
+        'const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts", "power_rail_pcie_eth_watts"];'
+        in script
+    )
     assert 'return [reading(sum("mean")), reading(sum("maximum"))];' in script
     assert "≤" not in script
     # The other SoM rails are rows at the SoC's level, and the bar above the table replaces the legend.

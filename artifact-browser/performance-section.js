@@ -27,18 +27,18 @@ const MLA_ONLY_RATE_INFO = "MLA only: inferences per second calculated as batch 
 // Metrics the page shows in no tile or card and the CSV lists with a card, such as energy with power.
 const CSV_EXTRA_METRICS = { power: ["energy_per_inference_joules"] };
 
-// The SoC draws on two SoM rails: the MLA's own and the one for the rest of the SoC.
-const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts"];
+// The SoM rails only the SoC draws on: the MLA's, the SoC core's, and the PCIe and Ethernet PHYs'.
+const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts", "power_rail_pcie_eth_watts"];
 
 // Names for the SoM power rails Sentinel reports, what each rail supplies, and its colour in the power bar.
 // The SoC rails come first: the power bar outlines them as one block, and the SoC rows name them.
-// Both are red, the SoC's colour; Non-MLA is striped so it stays distinct from the MLA.
+// All are red, the SoC's colour: the MLA solid, the SoC core striped, and the PHYs pale, so each stays distinct.
 const RAILS = {
   power_rail_mla_watts: ["MLA core (0.68 V)", "Supplies the MLA.", "var(--red)"],
-  power_rail_soc_ddr_vdd_watts: ["Non-MLA SoC (VDD)", "Supplies the SoC logic outside the MLA, the memory controller, and DDR activity.", "repeating-linear-gradient(135deg, var(--red) 0 2px, color-mix(in srgb, var(--red) 25%, var(--surface-raised)) 2px 4px)"],
+  power_rail_soc_ddr_vdd_watts: ["SoC core (VDD)", "Supplies the SoC logic outside the MLA, including the memory controller.", "repeating-linear-gradient(135deg, var(--red) 0 2px, color-mix(in srgb, var(--red) 25%, var(--surface-raised)) 2px 4px)"],
+  power_rail_pcie_eth_watts: ["PCIe and Ethernet PHY (0.9 V)", "Supplies the SoC's PCIe and Ethernet PHYs.", "color-mix(in srgb, var(--red) 45%, var(--surface-raised))"],
   power_rail_soc_ddr_vddq_watts: ["DRAM I/O (VDDQ)", "Supplies the SoC to DRAM interface.", "var(--amber)"],
   power_rail_soc_ddr_vdd2h_watts: ["DRAM (VDD2H)", "Supplies part of the DRAM.", "var(--violet)"],
-  power_rail_pcie_eth_watts: ["PCIe and Ethernet PHY", "Supplies the PCIe and Ethernet PHYs.", "var(--green)"],
   power_rail_hdmi_watts: ["HDMI PHY (1.2 V)", "Supplies the HDMI PHY.", "var(--ink-soft)"],
   power_rail_platform_1v8_watts: ["SoM platform (1.8 V)", "Supplies other SoM circuits.", "color-mix(in srgb, var(--blue) 50%, var(--surface-raised))"],
   power_rail_platform_3v3_watts: ["SoM platform (3.3 V)", "Supplies other SoM circuits.", "color-mix(in srgb, var(--green) 50%, var(--surface-raised))"],
@@ -67,9 +67,10 @@ const DETAIL_CARDS = [
   ]],
   ["power", "Power", "power", ["Average", "Peak"], [
     ["SoM", ["avg_power_watts", "peak_power_watts"], "Sum of all SoM rails."],
-    ["SoC", "soc", "MLA plus Non-MLA.\nPeak: sum of their peaks, an upper bound.", null, 1],
+    ["SoC", "soc", "MLA plus SoC core plus PCIe and Ethernet PHY: the rails only the SoC draws on.\nPeak: sum of their peaks, an upper bound.", null, 1],
     ["MLA", ["avg_mla_power_watts", "peak_mla_power_watts"], "MLA core rail (0.68 V).", "power_rail_mla_watts", 2],
-    ["Non-MLA", "power_rail_soc_ddr_vdd_watts", "SoC and DDR VDD rail: the SoC outside the MLA.", null, 2],
+    ["SoC core", "power_rail_soc_ddr_vdd_watts", "SoC and DDR VDD rail: the SoC logic outside the MLA.", null, 2],
+    ["PCIe and Ethernet PHY", "power_rail_pcie_eth_watts", "PCIe and Ethernet VP rail (0.9 V): the SoC's PCIe and Ethernet PHYs.", null, 2],
     ...Object.keys(RAILS).filter((key) => !SOC_RAILS.includes(key)).map((key) => [RAILS[key][0], key, RAILS[key][1], null, 1]),
   ]],
   ["memory", "Memory", "memory", ["Average", "Peak"], [
