@@ -6,9 +6,9 @@ image and has no padding mask, so the scripts use only the pairs whose images bo
 image with fewer, which leaves out 22 of the 4,000 val pairs. The matcher takes each keypoint's rotary position
 encoding, which the CPU computes in float32: the keypoint normalized as LightGlue normalizes it,
 ((x, y) - (320, 240)) / 320, times LightGlue's learned 2-to-32 projection, then the cosines and the sines, each repeated
-twice. Float32 differs from float64 by at most 5e-7, far below the rounding of the BF16 and INT8 inputs. Computed in the
-graph at BF16 instead, where the phases themselves round, the encoding kept 91% of the ONNX's matches at w16a16,
-against 97% from the CPU.
+twice. Float32 differs from float64 by at most 5e-7, far below the rounding of the BF16 and INT8 inputs. In
+lightglue_superpoint, with the same recipe, the encoding computed in the graph at BF16 instead, where the phases
+themselves round, kept 91% of the ONNX's matches at w16a16, against 97% from the CPU.
 """
 
 from __future__ import annotations

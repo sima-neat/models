@@ -7,4 +7,4 @@ accuracy:
   skip_reason: The yfcc100m-keypoints archives hold Magic Leap SuperPoint descriptors, which this checkpoint is not tuned for; expected values follow once the pairs exist with SuperPoint Open descriptors.
 performance:
   run_tests: false
-  skip_reason: CI does not benchmark on-demand builds, so no build has a published report to expect values from.
+  skip_reason: No build has been benchmarked yet, so there is no published report to expect values from.
