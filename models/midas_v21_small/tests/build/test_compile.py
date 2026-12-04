@@ -201,6 +201,50 @@ def test_bf16_builds_quantize_without_calibration_data(
     assert recipe.load_model.return_value.quantize.call_args.args[0] is None
 
 
+def _mpk_manifest() -> dict:
+    """The manifest layout of CI's w8a8 build: quantize on EV74, the network on the MLA, dequantize on EV74."""
+    return {
+        "input_nodes": [{"name": "pixel_values", "size": 1 * 3 * 256 * 256 * 4}],
+        "plugins": [
+            {"sequence": 1, "processor": "EV74", "config_params": {"kernel": "quantization_transform"}},
+            {"sequence": 2, "processor": "MLA", "config_params": {}},
+            {
+                "sequence": 3,
+                "processor": "EV74",
+                "config_params": {"kernel": "dequantization_transform"},
+                "output_nodes": [{"size": 256 * 256 * 4}],
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize("case", ["valid", "two_mla", "host", "shared_object", "input_size", "output_size"])
+def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
+    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    manifest = _mpk_manifest()
+    plugins = manifest["plugins"]
+    files = {"model.elf": b"elf"}
+    if case == "two_mla":
+        plugins.insert(2, {"sequence": 2, "processor": "MLA", "config_params": {}})
+    elif case == "host":
+        plugins.insert(2, {"sequence": 2, "processor": "A65", "config_params": {}})
+    elif case == "shared_object":
+        files["libpostprocess.so"] = b"so"
+    elif case == "input_size":
+        manifest["input_nodes"][0]["size"] //= 2
+    elif case == "output_size":
+        plugins[-1]["output_nodes"][0]["size"] //= 2
+    archive = _write_archive(tmp_path / "model_mpk.tar.gz", files | {"model_mpk.json": json.dumps(manifest).encode()})
+
+    if case == "valid":
+        recipe.audit_mpk(archive)
+    else:
+        with pytest.raises(RuntimeError):
+            recipe.audit_mpk(archive)
+
+
 @pytest.mark.parametrize(
     ("parameters", "message"),
     [
