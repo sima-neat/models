@@ -456,7 +456,7 @@ def test_registry_compile_cli_requires_the_profile_invocation(compiler, monkeypa
     calls = []
     model = tmp_path / "model.onnx"
     model.touch()
-    monkeypatch.setattr(compiler, "compile_model", lambda *args: calls.append(args))
+    monkeypatch.setattr(compiler, "compile_model", lambda *args: calls.append(args) or {})
     monkeypatch.setattr(
         sys,
         "argv",

@@ -205,7 +205,7 @@ def execute_phase(target, arguments):
 
 
 def run_phase(target, **arguments):
-    """Release compiler/JAX memory between phases, as the RF-DETR recipe does."""
+    """Run one phase in its own process, so the compiler and JAX release their memory before the next."""
     process = multiprocessing.get_context("spawn").Process(
         name=target.__name__, target=execute_phase, args=(target, arguments)
     )
@@ -273,7 +273,9 @@ def compile_model(source, profile, fidelity_dataset, output_dir):
 def main():
     arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    compile_model(arguments.model, arguments.build_profile, arguments.fidelity_dataset, arguments.output_dir)
+    outputs = compile_model(arguments.model, arguments.build_profile, arguments.fidelity_dataset, arguments.output_dir)
+    for component, archive in outputs.items():
+        logging.info("Compiled %s MPK: %s", component, archive)
     return 0
 
 
