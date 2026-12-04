@@ -27,7 +27,7 @@ required metric fails the stage in CI.
 | `avg_cpu_usage_pct`, `peak_cpu_usage_pct` | CPU usage, all cores | % | lower | CPU usage averaged over all cores |
 | `avg_cpu_core_usage_pct`, `peak_cpu_core_usage_pct` | CPU usage, busiest core | % | lower | the highest per-core average and the highest per-core peak, which can be different cores |
 | `mla_memory_avg_mib`, `mla_memory_peak_mib` | MLA memory | MiB | lower | buffers from the MLA memory pool, plus shared buffers only the MLA uses |
-| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | EV74 memory | MiB | lower | buffers EV74 holds, such as the frames it preprocesses for the MLA |
+| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | DSP memory | MiB | lower | buffers the DSP holds, such as the frames it preprocesses for the MLA |
 | `avg_linux_memory_mib`, `peak_linux_memory_mib` | Board Linux memory used | MiB | neutral | Linux `MemTotal - MemAvailable` for the whole board |
 
 How the numbers are filled:
@@ -43,11 +43,14 @@ How the numbers are filled:
   samples for a reading it did not take. Those metrics are absent from the
   report. A report without `avg_power_watts` means Sentinel gave no power
   readings.
-- MLA and EV74 memory add up to the model's accelerator memory, because
+- MLA and DSP memory add up to the model's accelerator memory, because
   Sentinel gives each buffer one owner. Linux memory covers every process on the
   board, so it is board context, not the model's memory.
-- EV74 memory needs a Sentinel that reports `ev74_mem_allocated_mb`. With an
-  older daemon the report has no EV74 memory.
+- DSP memory needs a Sentinel that reports `ev74_mem_allocated_mb`. With an
+  older daemon the report has no DSP memory.
+- Sentinel and the report's keys name the DSP `ev74`, as in
+  `ev74_mem_allocated_mb` and `ev74_memory_avg_mib`. Core's execution plan
+  writes the DSP as `EV74` and the CPU as `A65` in each step's `runs_on`.
 - Individual temperature sensors and CPU cores are not metrics. They stay in
   the report's `telemetry`.
 
