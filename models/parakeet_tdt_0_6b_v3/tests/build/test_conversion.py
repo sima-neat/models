@@ -155,7 +155,7 @@ def test_converted_bundle_holds_the_pinned_files_and_frontend(converted, model_d
     assert filters.dtype == window.dtype == torch.float32
 
 
-@pytest.mark.parametrize("changed_file", ["surgery.py", "onnx_export.py", "compile.py"])
+@pytest.mark.parametrize("changed_file", ["surgery.py", "compile.py"])
 def test_compile_changes_do_not_invalidate_conversion(tmp_path, model_dir, changed_file):
     root = model_dir.parents[1]
     for name in ("schemas", "taxonomies", "datasets", "deps"):

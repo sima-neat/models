@@ -129,7 +129,7 @@ def test_converted_bundle_holds_the_pinned_processor_files_and_the_frontend(conv
     assert torch.isfinite(filters).all() and filters.min() >= 0 and filters.max() > 0
 
 
-@pytest.mark.parametrize("changed_file", ["surgery.py", "streaming_steps.py", "onnx_export.py", "compile.py"])
+@pytest.mark.parametrize("changed_file", ["surgery.py", "compile.py"])
 def test_a_compile_script_change_recompiles_without_a_new_conversion(
     tmp_path: Path, model_dir: Path, changed_file: str
 ) -> None:

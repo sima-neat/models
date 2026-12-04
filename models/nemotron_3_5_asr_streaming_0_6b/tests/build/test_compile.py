@@ -3,7 +3,6 @@ from __future__ import annotations
 import io
 import json
 import math
-import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
@@ -176,7 +175,7 @@ def _upstream_trace(surgery: ModuleType, model: Any, sizes: Any, features: list[
 
 def test_subsampling_step_matches_upstream_on_consecutive_chunks(load_script: Callable[[str], ModuleType]) -> None:
     torch = pytest.importorskip("torch")
-    surgery, steps = load_script("surgery"), load_script("streaming_steps")
+    surgery = load_script("surgery")
     model = _tiny_model()
     sizes = surgery.chunk_sizes(TINY_PARAMETERS, model.config, TINY_PROCESSOR)
     features = surgery.parity_features(sizes, chunks=3)
@@ -184,7 +183,7 @@ def test_subsampling_step_matches_upstream_on_consecutive_chunks(load_script: Ca
     shapes = sizes.encoder_inputs()
     state_names = (surgery.FEATURE_STATE, *surgery.SUBSAMPLING_STATES)
     states = [torch.zeros(shapes[name]) for name in state_names]
-    step = steps.SubsamplingStep(model, sizes)
+    step, _, _ = surgery.encoder_parts(model, sizes)
 
     for index, chunk in enumerate(features):
         inputs = {name: torch.from_numpy(value) for name, value in surgery.chunk_inputs(sizes, index, chunk).items()}
@@ -199,15 +198,15 @@ def test_block_step_matches_upstream_while_its_memory_fills_and_slides(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     torch = pytest.importorskip("torch")
-    surgery, steps = load_script("surgery"), load_script("streaming_steps")
+    surgery = load_script("surgery")
     model = _tiny_model()
     sizes = surgery.chunk_sizes(TINY_PARAMETERS, model.config, TINY_PROCESSOR)
     # The 4-frame memory is full after two 2-frame chunks, so the last two chunks drop its oldest frames.
     features = surgery.parity_features(sizes, chunks=4)
     trace = _upstream_trace(surgery, model, sizes, features)
 
-    for layer in range(sizes.layers):
-        step = steps.BlockStep(model, layer, sizes)
+    _, blocks, _ = surgery.encoder_parts(model, sizes)
+    for layer, step in enumerate(blocks):
         states = [torch.zeros(shape) for shape in sizes.block_inputs(layer).values()]
         for index, chunk in enumerate(features):
             bias = torch.from_numpy(surgery.chunk_inputs(sizes, index, chunk)[surgery.ATTENTION_BIAS])
@@ -220,7 +219,7 @@ def test_block_step_matches_upstream_while_its_memory_fills_and_slides(
 
 def test_projection_step_matches_the_upstream_projectors(load_script: Callable[[str], ModuleType]) -> None:
     torch = pytest.importorskip("torch")
-    surgery, steps = load_script("surgery"), load_script("streaming_steps")
+    surgery = load_script("surgery")
     model = _tiny_model()
     sizes = surgery.chunk_sizes(TINY_PARAMETERS, model.config, TINY_PROCESSOR)
     hidden = torch.randn(1, sizes.chunk_frames, sizes.hidden_size)
@@ -229,21 +228,19 @@ def test_projection_step_matches_the_upstream_projectors(load_script: Callable[[
         fused = model.prompt_projector(torch.cat([hidden, prompt.expand(1, sizes.chunk_frames, -1)], dim=-1))
         expected = model.encoder_projector(fused)
 
-        actual = steps.ProjectionStep(model, sizes)(hidden, prompt)
+        _, _, projection = surgery.encoder_parts(model, sizes)
+        actual = projection(hidden, prompt)
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=TOLERANCE)
 
 
 def test_exported_graphs_match_upstream_on_consecutive_chunks(
-    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     torch = pytest.importorskip("torch")
     pytest.importorskip("onnxsim")
     ort = pytest.importorskip("onnxruntime")
     surgery = load_script("surgery")
-    # surgery.py imports these two siblings when it exports, after load_script has put the module path back.
-    for sibling in ("onnx_export", "streaming_steps"):
-        monkeypatch.setitem(sys.modules, sibling, load_script(sibling))
     model = _tiny_model()
     sizes = surgery.chunk_sizes(TINY_PARAMETERS, model.config, TINY_PROCESSOR)
     features = surgery.parity_features(sizes, chunks=4)
@@ -593,7 +590,7 @@ def test_benchmark_scripts_are_not_compile_inputs(model_dir: Path) -> None:
     inputs = _compile_input_files(root, load_metadata(model_dir))
 
     scripts = {path.name for path in inputs if path.parent == model_dir / "scripts"}
-    assert scripts == {"compile.py", "surgery.py", "streaming_steps.py", "onnx_export.py"}
+    assert scripts == {"compile.py", "surgery.py"}
 
 
 def test_compiled_build_ships_the_encoder_with_its_cpu_models_and_runtime_files(compiled: Path) -> None:

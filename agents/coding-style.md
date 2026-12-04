@@ -223,6 +223,17 @@ changes only `model.yaml`. A test alone does not reach it.
 - Module constants name the component interface: `INPUT`, `INPUT_SHAPE`, `OUTPUT_SHAPES`, and
   `OUTPUTS`, plus the boundary tensors of a split, such as RF-DETR's `BOUNDARY_SHAPES`.
 - Each graph it writes passes `onnx.checker.check_model` before `prepare_model` returns.
+- A rewrite made in PyTorch is a class inside the function that builds and returns its
+  `nn.Module`, and that function imports `torch`, as `encoder_parts` of
+  [`models/parakeet_tdt_0_6b_v3`](../models/parakeet_tdt_0_6b_v3/scripts/surgery.py) does.
+  `surgery.py` then loads on a host without PyTorch, where the model's tests read its constants
+  and shapes. When the script deletes the checkpoint before a later step, the class takes the
+  checkpoint as a constructor argument. A class that reads it from the enclosing function keeps
+  it in memory after `del` until the garbage collector runs.
+- Code that `surgery.py` alone uses stays in `surgery.py`, such as a rewrite's classes and the
+  functions that export them and join the exported parts, so a reader of `surgery.py` sees the
+  whole rewrite. A helper file holds only what a second script imports. A model whose helper
+  predates this rule moves it in a change that already recompiles the model.
 
 ## compile.py
 

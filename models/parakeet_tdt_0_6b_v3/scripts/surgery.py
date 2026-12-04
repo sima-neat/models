@@ -54,6 +54,8 @@ PROCESSOR_FILE = "processor_config.json"
 FRONTEND_FILE = "frontend.npz"
 RUNTIME_CONFIG_FILE = "runtime_config.json"
 RUNTIME_FILES = (TOKENIZER_FILE, PROCESSOR_FILE, FRONTEND_FILE, RUNTIME_CONFIG_FILE)
+# The ONNX IR version every exported part and the joined encoder declare.
+IR_VERSION = 8
 
 SEEDS = range(440, 443)
 # The largest difference the encoder check allows. In the Model Compiler environment the exported encoder
@@ -327,12 +329,63 @@ def load_checkpoint(bundle: dict[str, Any], directory: Path) -> Any:
     return model
 
 
+def export_part(module: Any, arguments: tuple, inputs: list[str], outputs: list[str], path: Path) -> Any:
+    """Export one module at the shapes of its example arguments and fold its constants.
+
+    The encoder is exported one part at a time, because one export of the whole encoder exceeds the 2 GiB an
+    ONNX file holds without external data.
+    """
+    import onnx
+    import torch
+    from onnxsim import simplify
+
+    module.eval()
+    with torch.inference_mode():
+        torch.onnx.export(
+            module,
+            arguments,
+            str(path),
+            input_names=inputs,
+            output_names=outputs,
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+            do_constant_folding=True,
+        )
+    part = onnx.load(path)
+    part.ir_version = IR_VERSION
+    part, valid = simplify(part)
+    if not valid:
+        raise RuntimeError(f"onnxsim could not validate the simplified export of {type(module).__name__}")
+    return part
+
+
+def append_part(model: Any, part: Any, prefix: str, connections: dict[str, str]) -> Any:
+    """Add one exported part to the joined model and return the part's graph, with its tensors renamed.
+
+    Every tensor of the part gets the prefix, so two parts never share a name. `connections` then maps a
+    prefixed input or output to the tensor of the joined model it stands for.
+    """
+    from onnx import compose
+
+    graph = compose.add_prefix(part, prefix).graph
+    for node in graph.node:
+        for names in (node.input, node.output):
+            for index, name in enumerate(names):
+                names[index] = connections.get(name, name)
+    for values in (graph.input, graph.output, graph.value_info):
+        for value in values:
+            value.name = connections.get(value.name, value.name)
+    model.graph.node.extend(graph.node)
+    model.graph.initializer.extend(graph.initializer)
+    model.graph.value_info.extend(graph.value_info)
+    return graph
+
+
 def export_encoder(model: Any, window: Window, path: Path) -> None:
     """Export the rewritten encoder part by part, join the parts, and save them with their weights beside them."""
     import onnx
     import torch
     from onnx import helper
-    from onnx_export import IR_VERSION, append_part, export_part
 
     shapes = window.input_shapes
     features = torch.zeros(shapes["features"])
@@ -372,7 +425,6 @@ def export_decoder(model: Any, paths: dict[str, Path]) -> None:
     """Export the predictor and the joiner, each as one self-contained file."""
     import onnx
     import torch
-    from onnx_export import export_part
 
     shapes = decoder_shapes(model)
     predictor, joiner = decoder_parts(model)

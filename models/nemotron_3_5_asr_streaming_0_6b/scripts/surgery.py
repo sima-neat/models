@@ -5,21 +5,22 @@ prepare_model restores the checkpoint convert.py bundled, loads it through trans
 the encoder for one chunk of audio, which takes and returns its streaming memory as tensors, and the predictor
 and the joiner, which the application runs on the CPU. It also writes the files the application needs beside
 them: the tokenizer, the processor configuration, the log-mel filters and runtime_config.json, which holds every
-size of the encoder call. streaming_steps.py holds the PyTorch rewrites and onnx_export.py the ONNX mechanics.
+size of the encoder call.
 """
 
 from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import onnx
-from model_registry.dependencies import require_onnx_opset_version
-from onnx import numpy_helper
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from onnx import compose, helper, numpy_helper
 
 # The graphs prepare_model writes, and the files it writes beside them for the application.
 ENCODER_GRAPH = "model.onnx"
@@ -267,16 +268,285 @@ def load_upstream_model(directory: Path) -> Any:
     return model.eval()
 
 
+def encoder_parts(model: Any, sizes: ChunkSizes) -> tuple[Any, Iterator[Any], Any]:
+    """The rewritten encoder as the parts compose_encoder exports: the subsampling step, each block, and the
+    projection.
+
+    Upstream keeps its streaming memory in Python cache objects and changes tensor shapes between the first call
+    and later calls. Each part takes that memory as tensors of fixed shape and returns the next memory, so one
+    static graph serves every call. Each computes what the upstream module computes, and
+    tests/build/test_compile.py measures each against the module it replaces. Each class takes the checkpoint as an
+    argument, because a class that read it from this function would keep it in memory after prepare_model drops it.
+    """
+    import torch
+    from torch import nn
+    from torch.nn import functional as F
+
+    class PaddingCache:
+        """Stands in for upstream's convolution padding cache: the earlier rows come in as tensors, and the rows to keep
+        for the next call are collected in `next`."""
+
+        def __init__(self, states: dict[str, torch.Tensor]) -> None:
+            self.states = states
+            self.next: dict[str, torch.Tensor] = {}
+
+        def update(self, x: torch.Tensor, key: str, conv: nn.Module) -> torch.Tensor:
+            """Prepend the cached rows to x, as the upstream convolutions ask, and keep the last rows of x."""
+            cached = self.states[key]
+            # A subsampling convolution caches along time, axis 2 of (batch, channel, time, mel). A block's depthwise
+            # convolution caches along time too, the last axis of (batch, channel, time).
+            axis = 2 if x.ndim == 4 else -1
+            padded = torch.cat([cached, x], dim=axis)
+            self.next[key] = padded.narrow(axis, x.shape[axis], cached.shape[axis])
+            return padded
+
+    class SubsamplingStep(nn.Module):
+        """The three subsampling convolutions and their projection, with one input shape for every call.
+
+        A recording's first call carries fewer feature frames than a later one, so its features start with zero frames.
+        The first rows of the first two convolution stages then come from that padding alone, and upstream never
+        computes them. `subsampling_mask` zeroes those rows, their biases included, and is all ones on later calls.
+        """
+
+        def __init__(self, model: Any, sizes: ChunkSizes) -> None:
+            super().__init__()
+            config = model.config.encoder_config
+            self.subsampling = model.encoder.subsampling
+            self.scale = model.encoder.input_scale
+            self.sizes = sizes
+            self.hidden_size = config.hidden_size
+            self.channels = config.subsampling_conv_channels
+            self.mel_bins_out = config.subsampling_out_hidden_size // config.subsampling_conv_channels
+
+        def forward(
+            self,
+            features: torch.Tensor,
+            sub0: torch.Tensor,
+            sub1: torch.Tensor,
+            sub2: torch.Tensor,
+            subsampling_mask: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            subsampling, sizes = self.subsampling, self.sizes
+            cache = PaddingCache(
+                {"subsampling.0": sub0[..., : sizes.padded_mel_bins], "subsampling.1": sub1, "subsampling.2": sub2}
+            )
+
+            x = subsampling.act_fn(subsampling.conv_in(features.unsqueeze(1), padding_cache=cache))
+            x = x * subsampling_mask[:, :, : sizes.stage_1_rows, :]
+
+            x, _ = subsampling.layers[0](x, None, padding_cache=cache)
+            stage_2_start = sizes.stage_2_mask_row
+            stage_2_mask = subsampling_mask[:, :, stage_2_start : stage_2_start + sizes.stage_2_rows, :]
+            x = subsampling.act_fn(x) * stage_2_mask
+
+            x, _ = subsampling.layers[1](x, None, padding_cache=cache)
+            x = subsampling.act_fn(x)
+
+            # The linear layer over each frame's channels and mel bins, as a convolution over the 4D tensor.
+            weight = subsampling.linear.weight.reshape(self.hidden_size, self.channels, 1, self.mel_bins_out)
+            x = F.conv2d(x, weight, subsampling.linear.bias)
+            x = x.permute(0, 2, 3, 1).reshape(1, sizes.chunk_frames, self.hidden_size) * self.scale
+            return x, cache.next["subsampling.1"], cache.next["subsampling.2"]
+
+    class BlockStep(nn.Module):
+        """One conformer block on a chunk, with its attention keys and values and its convolution rows as tensors.
+
+        Attention runs on 4D tensors laid out (batch, head size, head, time), with the query, key and value projections
+        fused into one 1x1 convolution. The checkpoint's projections have no bias, which chunk_sizes checks.
+        `attention_bias` hides the key slots a recording has not filled yet.
+        """
+
+        def __init__(self, model: Any, index: int, sizes: ChunkSizes) -> None:
+            super().__init__()
+            config = model.config.encoder_config
+            self.block = model.encoder.layers[index]
+            self.cache_key = f"conv.{index}"
+            self.frames = sizes.chunk_frames
+            self.history = sizes.history_frames
+            self.hidden_size = config.hidden_size
+            self.heads = config.num_attention_heads
+            self.head_size = config.hidden_size // config.num_attention_heads
+            attention = self.block.self_attn
+            projections = (attention.q_proj, attention.k_proj, attention.v_proj)
+            zeros = torch.zeros(1, self.frames, self.hidden_size)
+            self.register_buffer("positions", model.encoder.encode_positions(zeros, cached_frames=self.history))
+            self.register_buffer("qkv_weight", torch.cat([p.weight.detach() for p in projections])[:, :, None, None])
+            self.register_buffer("attention_output_weight", attention.o_proj.weight.detach()[:, :, None, None])
+
+        def heads_apart(self, value: torch.Tensor) -> torch.Tensor:
+            """(batch, hidden, 1, time) to (batch, head size, head, time)."""
+            return torch.cat(value.split(self.head_size, dim=1), dim=2)
+
+        def per_head(self, bias: torch.Tensor) -> torch.Tensor:
+            """A (head, head size) bias to (1, head size, head, 1)."""
+            return bias.reshape(1, self.heads, self.head_size, 1).permute(0, 2, 1, 3)
+
+        def forward(
+            self,
+            hidden: torch.Tensor,
+            keys: torch.Tensor,
+            values: torch.Tensor,
+            conv: torch.Tensor,
+            attention_bias: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+            block, attention = self.block, self.block.self_attn
+            frames, key_count = self.frames, self.history + self.frames
+            x = hidden + 0.5 * block.feed_forward1(block.norm_feed_forward1(hidden))
+
+            normalized = block.norm_self_att(x)
+            projections = F.conv2d(normalized.transpose(1, 2).unsqueeze(2), self.qkv_weight)
+            q, k, v = [self.heads_apart(part) for part in projections.split(self.hidden_size, dim=1)]
+            k = torch.cat([keys, k], dim=3)
+            v = torch.cat([values, v], dim=3)
+
+            # Upstream scores every relative position and shifts the result. Query i reads only the positions from
+            # frames - 1 - i on, one per key, so the first key_count + frames - 1 positions cover every query.
+            positions = attention.relative_k_proj(self.positions)[:, : key_count + frames - 1]
+            positions = positions.reshape(1, key_count + frames - 1, self.heads, self.head_size).permute(0, 3, 2, 1)
+            by_position = torch.einsum("nchw,nchq->nqhw", q + self.per_head(attention.bias_v), positions)
+            shifted = [by_position[:, frames - 1 - i : frames - 1 - i + key_count, :, i : i + 1] for i in range(frames)]
+            position_scores = torch.cat(shifted, dim=3) * attention.scaling
+            content_scores = torch.einsum("nchw,nchq->nqhw", q + self.per_head(attention.bias_u), k) * attention.scaling
+            bias = attention_bias[..., :key_count].permute(0, 3, 1, 2)
+            weights = F.softmax(content_scores + position_scores + bias, dim=1)
+            attended = torch.einsum("nchw,nqhc->nqhw", weights, v)
+            attended = torch.cat(attended.split(1, dim=2), dim=1)
+            projected = F.conv2d(attended, self.attention_output_weight, attention.o_proj.bias)
+            x = x + projected.squeeze(2).transpose(1, 2)
+
+            cache = PaddingCache({self.cache_key: conv})
+            convolution = block.conv
+            z = F.glu(convolution.pointwise_conv1(block.norm_conv(x).transpose(1, 2)), dim=1)
+            z = convolution.depthwise_conv(z, padding_cache=cache).transpose(1, 2)
+            z = convolution.activation(convolution.norm(z))
+            z = F.linear(z, convolution.pointwise_conv2.weight[:, :, 0], convolution.pointwise_conv2.bias)
+            x = x + z
+
+            x = x + 0.5 * block.feed_forward2(block.norm_feed_forward2(x))
+            history = self.history
+            return block.norm_out(x), k[:, :, :, -history:], v[:, :, :, -history:], cache.next[self.cache_key]
+
+    class ProjectionStep(nn.Module):
+        """The language prompt projector and the encoder projection, with their two adjacent linear layers folded."""
+
+        def __init__(self, model: Any, sizes: ChunkSizes) -> None:
+            super().__init__()
+            self.linear = model.prompt_projector.linear_1
+            self.activation = model.prompt_projector.act
+            self.frames = sizes.chunk_frames
+            self.language_prompts = model.config.num_prompts
+            # No activation separates the prompt projector's second layer from the encoder projection, so they are one
+            # affine layer. The product is taken in float64 and stored in the weights' own type.
+            tail, projection = model.prompt_projector.linear_2, model.encoder_projector
+            dtype = projection.weight.dtype
+            weight = projection.weight.detach().double()
+            self.register_buffer("weight", (weight @ tail.weight.detach().double()).to(dtype))
+            self.register_buffer(
+                "bias", F.linear(tail.bias.detach().double(), weight, projection.bias.detach().double()).to(dtype)
+            )
+
+        def forward(self, hidden: torch.Tensor, language_one_hot: torch.Tensor) -> torch.Tensor:
+            prompt = language_one_hot.expand(1, self.frames, self.language_prompts)
+            hidden = self.activation(self.linear(torch.cat([hidden, prompt], dim=-1)))
+            return F.linear(hidden, self.weight, self.bias)
+
+    # Each block is built when the export reaches it, so one block's fused weights are in memory at a time.
+    blocks = (BlockStep(model, index, sizes) for index in range(sizes.layers))
+    return SubsamplingStep(model, sizes), blocks, ProjectionStep(model, sizes)
+
+
+def decoder_parts(model: Any) -> tuple[Any, Any]:
+    """The predictor and the joiner as export_graphs exports them: one LSTM step and one joint step."""
+    import torch
+    from torch import nn
+
+    class PredictorStep(nn.Module):
+        """The prediction network on one token, with its LSTM state as inputs and outputs."""
+
+        def __init__(self, model: Any) -> None:
+            super().__init__()
+            self.decoder = model.decoder
+
+        def forward(
+            self, token: torch.Tensor, hidden: torch.Tensor, cell: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            embedded = self.decoder.embedding(token)
+            output, (next_hidden, next_cell) = self.decoder.lstm(embedded, (hidden, cell))
+            return self.decoder.decoder_projector(output), next_hidden, next_cell
+
+    class JoinerStep(nn.Module):
+        """The joint network on one encoder frame and one prediction."""
+
+        def __init__(self, model: Any) -> None:
+            super().__init__()
+            self.joint = model.joint
+
+        def forward(self, encoder_frame: torch.Tensor, predictor_output: torch.Tensor) -> torch.Tensor:
+            return self.joint(predictor_output, encoder_frame)
+
+    return PredictorStep(model), JoinerStep(model)
+
+
+def export_part(module: Any, arguments: tuple, inputs: list[str], outputs: list[str], path: Path) -> onnx.ModelProto:
+    """Export one module to `path` and return it as a simplified ONNX model, with every shape static."""
+    import torch
+    from onnxsim import simplify
+
+    module.eval()
+    with torch.inference_mode():
+        torch.onnx.export(
+            module,
+            arguments,
+            str(path),
+            input_names=inputs,
+            output_names=outputs,
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+            do_constant_folding=True,
+        )
+    part, valid = simplify(onnx.load(path))
+    if not valid:
+        raise RuntimeError(f"onnxsim could not validate the simplified export of {type(module).__name__}")
+    return part
+
+
+def empty_model_like(part: onnx.ModelProto, name: str) -> onnx.ModelProto:
+    """A model without nodes that declares the opset and IR version of an exported part."""
+    graph = helper.make_graph([], name, [], [])
+    return helper.make_model(graph, opset_imports=list(part.opset_import), ir_version=part.ir_version)
+
+
+def append_graph(
+    destination: onnx.ModelProto, part: onnx.ModelProto, prefix: str, renames: dict[str, str]
+) -> onnx.GraphProto:
+    """Add a part's nodes, weights and value infos to `destination` and return the part's renamed graph.
+
+    Every name of the part gets `prefix`. `renames` then maps a prefixed tensor name to the name it has in
+    `destination`, which connects the part to a tensor an earlier part produced or to a shared graph input.
+    """
+    graph = compose.add_prefix(part, prefix).graph
+    for node in graph.node:
+        for names in (node.input, node.output):
+            for index, name in enumerate(names):
+                names[index] = renames.get(name, name)
+    for values in (graph.input, graph.output, graph.value_info):
+        for value in values:
+            value.name = renames.get(value.name, value.name)
+    destination.graph.node.extend(graph.node)
+    destination.graph.initializer.extend(graph.initializer)
+    destination.graph.value_info.extend(graph.value_info)
+    return graph
+
+
 def compose_encoder(model: Any, sizes: ChunkSizes, work_dir: Path) -> onnx.ModelProto:
     """Export the subsampling step, each block and the projection on their own and join them into one graph.
 
     The whole encoder is larger than the 2 GiB one ONNX file holds, so no single export of it can be simplified.
     """
     import torch
-    from onnx_export import append_graph, empty_model_like, export_part
-    from streaming_steps import BlockStep, ProjectionStep, SubsamplingStep
 
     shapes = sizes.encoder_inputs()
+    subsampling, blocks, projection = encoder_parts(model, sizes)
     hidden_shape = (1, sizes.chunk_frames, sizes.hidden_size)
     part_path = work_dir / "part.onnx"
 
@@ -295,13 +565,13 @@ def compose_encoder(model: Any, sizes: ChunkSizes, work_dir: Path) -> onnx.Model
         for name in subsampling_inputs
     )
     outputs = ["hidden", *(f"next_{name}" for name in SUBSAMPLING_STATES)]
-    part = export_part(SubsamplingStep(model, sizes), arguments, subsampling_inputs, outputs, part_path)
+    part = export_part(subsampling, arguments, subsampling_inputs, outputs, part_path)
     encoder = empty_model_like(part, "nemotron_streaming")
     graph = add(encoder, part, "sub/", {f"sub/{name}": name for name in subsampling_inputs})
     hidden = graph.output[0].name
     state_outputs = list(graph.output[1:])
 
-    for layer in range(sizes.layers):
+    for layer, block in enumerate(blocks):
         prefix = f"b{layer:02d}/"
         arguments = (
             torch.zeros(hidden_shape),
@@ -310,13 +580,13 @@ def compose_encoder(model: Any, sizes: ChunkSizes, work_dir: Path) -> onnx.Model
         )
         inputs = ["hidden", *BLOCK_STATES, ATTENTION_BIAS]
         outputs = ["next_hidden", *(f"next_{state}" for state in BLOCK_STATES)]
-        part = export_part(BlockStep(model, layer, sizes), arguments, inputs, outputs, part_path)
+        part = export_part(block, arguments, inputs, outputs, part_path)
         graph = add(encoder, part, prefix, {f"{prefix}hidden": hidden, f"{prefix}{ATTENTION_BIAS}": ATTENTION_BIAS})
         hidden = graph.output[0].name
         state_outputs.extend(graph.output[1:])
 
     arguments = (torch.zeros(hidden_shape), torch.zeros(shapes[LANGUAGE]))
-    part = export_part(ProjectionStep(model, sizes), arguments, ["hidden", LANGUAGE], [ENCODED], part_path)
+    part = export_part(projection, arguments, ["hidden", LANGUAGE], [ENCODED], part_path)
     renames = {"projection/hidden": hidden, f"projection/{LANGUAGE}": LANGUAGE, f"projection/{ENCODED}": ENCODED}
     graph = add(encoder, part, "projection/", renames)
     encoder.graph.output.extend([*graph.output, *state_outputs])
@@ -378,8 +648,6 @@ def validate_graph(path: Path, inputs: dict[str, tuple[int, ...]], outputs: dict
 def export_graphs(model: Any, sizes: ChunkSizes, output_dir: Path, work_dir: Path) -> dict[str, Path]:
     """Write the encoder, predictor and joiner graphs into output_dir and return their paths by name."""
     import torch
-    from onnx_export import export_part
-    from streaming_steps import JoinerStep, PredictorStep
 
     paths = {
         "model": output_dir / ENCODER_GRAPH,
@@ -400,9 +668,10 @@ def export_graphs(model: Any, sizes: ChunkSizes, output_dir: Path, work_dir: Pat
     blank_token = torch.full(predictor_shapes["token"], model.config.blank_token_id, dtype=torch.long)
     predictor_arguments = (blank_token, *(torch.zeros(predictor_shapes[name]) for name in PREDICTOR_INPUTS[1:]))
     joiner_arguments = tuple(torch.zeros(shape) for shape in joiner_shapes.values())
+    predictor, joiner = decoder_parts(model)
     for name, module, arguments, inputs, outputs in (
-        ("predictor", PredictorStep(model), predictor_arguments, predictor_shapes, sizes.predictor_outputs()),
-        ("joiner", JoinerStep(model), joiner_arguments, joiner_shapes, sizes.joiner_outputs()),
+        ("predictor", predictor, predictor_arguments, predictor_shapes, sizes.predictor_outputs()),
+        ("joiner", joiner, joiner_arguments, joiner_shapes, sizes.joiner_outputs()),
     ):
         onnx.save_model(export_part(module, arguments, list(inputs), list(outputs), paths[name]), paths[name])
         validate_graph(paths[name], inputs, outputs)
