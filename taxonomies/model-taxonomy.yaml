@@ -220,6 +220,11 @@ architectures:
     description: Detects objects and outlines each instance with a segmentation mask using transformer-based detectors.
     paradigm: transformer
     allowed_model_types: [vision]
+  rt_detr:
+    display_name: RT-DETR
+    description: Detects objects in images in real time with a hybrid CNN encoder and a transformer decoder.
+    paradigm: transformer
+    allowed_model_types: [vision]
   segformer:
     display_name: SegFormer
     description: Labels every pixel of an image with hierarchical transformer encoders and lightweight decoders.
