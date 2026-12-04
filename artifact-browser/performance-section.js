@@ -27,18 +27,20 @@ const MLA_ONLY_RATE_INFO = "MLA only: inferences per second calculated as batch 
 // Metrics the page shows in no tile or card and the CSV lists with a card, such as energy with power.
 const CSV_EXTRA_METRICS = { power: ["energy_per_inference_joules"] };
 
-// The SoC draws on two SoM rails: the MLA's own and the one for the rest of the SoC.
-const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts"];
+// The SoM rails only the SoC draws on: the MLA's own, and the two that feed the rest of the SoC (Non-MLA).
+const NON_MLA_RAILS = ["power_rail_soc_ddr_vdd_watts", "power_rail_pcie_eth_watts"];
+const SOC_RAILS = ["power_rail_mla_watts", ...NON_MLA_RAILS];
 
 // Names for the SoM power rails Sentinel reports, what each rail supplies, and its colour in the power bar.
 // The SoC rails come first: the power bar outlines them as one block, and the SoC rows name them.
-// Both are red, the SoC's colour; Non-MLA is striped so it stays distinct from the MLA.
+// All are red, the SoC's colour; the Non-MLA rails are striped so they stay distinct from the MLA.
+const NON_MLA_COLOUR = "repeating-linear-gradient(135deg, var(--red) 0 2px, color-mix(in srgb, var(--red) 25%, var(--surface-raised)) 2px 4px)";
 const RAILS = {
   power_rail_mla_watts: ["MLA core (0.68 V)", "Supplies the MLA.", "var(--red)"],
-  power_rail_soc_ddr_vdd_watts: ["Non-MLA SoC (VDD)", "Supplies the SoC logic outside the MLA, the memory controller, and DDR activity.", "repeating-linear-gradient(135deg, var(--red) 0 2px, color-mix(in srgb, var(--red) 25%, var(--surface-raised)) 2px 4px)"],
+  power_rail_soc_ddr_vdd_watts: ["Non-MLA SoC (VDD)", "Supplies the SoC logic outside the MLA, the memory controller, and DDR activity.", NON_MLA_COLOUR],
+  power_rail_pcie_eth_watts: ["Non-MLA SoC (PCIe and Ethernet PHY, 0.9 V)", "Supplies the SoC's PCIe and Ethernet PHYs.", NON_MLA_COLOUR],
   power_rail_soc_ddr_vddq_watts: ["DRAM I/O (VDDQ)", "Supplies the SoC to DRAM interface.", "var(--amber)"],
   power_rail_soc_ddr_vdd2h_watts: ["DRAM (VDD2H)", "Supplies part of the DRAM.", "var(--violet)"],
-  power_rail_pcie_eth_watts: ["PCIe and Ethernet PHY", "Supplies the PCIe and Ethernet PHYs.", "var(--green)"],
   power_rail_hdmi_watts: ["HDMI PHY (1.2 V)", "Supplies the HDMI PHY.", "var(--ink-soft)"],
   power_rail_platform_1v8_watts: ["SoM platform (1.8 V)", "Supplies other SoM circuits.", "color-mix(in srgb, var(--blue) 50%, var(--surface-raised))"],
   power_rail_platform_3v3_watts: ["SoM platform (3.3 V)", "Supplies other SoM circuits.", "color-mix(in srgb, var(--green) 50%, var(--surface-raised))"],
@@ -69,7 +71,7 @@ const DETAIL_CARDS = [
     ["SoM", ["avg_power_watts", "peak_power_watts"], "Sum of all SoM rails."],
     ["SoC", "soc", "MLA plus Non-MLA.\nPeak: sum of their peaks, an upper bound.", null, 1],
     ["MLA", ["avg_mla_power_watts", "peak_mla_power_watts"], "MLA core rail (0.68 V).", "power_rail_mla_watts", 2],
-    ["Non-MLA", "power_rail_soc_ddr_vdd_watts", "SoC and DDR VDD rail: the SoC outside the MLA.", null, 2],
+    ["Non-MLA", "non_mla", "SoC and DDR VDD rail plus PCIe and Ethernet VP rail (0.9 V): the SoC outside the MLA.\nPeak: sum of their peaks, an upper bound.", "power_rail_soc_ddr_vdd_watts", 2],
     ...Object.keys(RAILS).filter((key) => !SOC_RAILS.includes(key)).map((key) => [RAILS[key][0], key, RAILS[key][1], null, 1]),
   ]],
   ["memory", "Memory", "memory", ["Average", "Peak"], [
@@ -131,10 +133,10 @@ function powerRails(measurements) {
   return (measurements.peak_power_watts?.details?.breakdown || []).filter((rail) => Number.isFinite(rail.mean));
 }
 
-// The average and peak of one SoM rail, or of the SoC rails together, from the rail details of peak SoM power.
-// Rails peak at different moments, so the sum of their peaks is only an upper bound on the SoC peak.
+// The average and peak of one SoM rail, or of the SoC or Non-MLA rails together, from the rail details of peak SoM power.
+// Rails peak at different moments, so the sum of their peaks is only an upper bound on the group's peak.
 function railReadings(measurements, key) {
-  const keys = key === "soc" ? SOC_RAILS : [key];
+  const keys = { soc: SOC_RAILS, non_mla: NON_MLA_RAILS }[key] || [key];
   const rails = powerRails(measurements).filter((rail) => keys.includes(rail.key));
   if (rails.length !== keys.length) return [];
   const sum = (field) => rails.reduce((total, rail) => total + rail[field], 0);
