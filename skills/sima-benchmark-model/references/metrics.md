@@ -76,6 +76,7 @@ accuracy metric and a value outside its bounds.
 | `jf_mean`, `j_mean`, `f_mean` | video object segmentation on DAVIS 2017 | ratio | higher |
 | `recall_at_1`, `recall_at_5`, `recall_at_10` | loop closure on Pittsburgh 30k | ratio | higher |
 | `miou` | semantic segmentation on ADE20K | ratio | higher |
+| `widerface_ap_easy`, `widerface_ap_medium`, `widerface_ap_hard` | face detection on WIDER FACE, one AP per official subset | ratio | higher |
 | `delta1` | depth estimation on NYU Depth V2 | ratio | higher |
 | `abs_rel` | depth estimation on NYU Depth V2 | ratio, no upper bound | lower |
 | `epe`, `d1_all` | stereo depth on Scene Flow | px, % | lower |

@@ -11,8 +11,10 @@ commented out until it builds.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
+import tarfile
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -20,7 +22,9 @@ from types import ModuleType
 from typing import Any
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.errors import ValidationError
 from model_registry.model import MODEL_FILE, load_model
 from model_registry.model_tests import STAGE_GROUP, TESTS_FILE, load_model_tests, skip_reason
@@ -212,3 +216,120 @@ def build_profile(request: pytest.FixtureRequest) -> str:
         outputs = json.loads((_given(request, "compiled") / "compile-outputs.json").read_text(encoding="utf-8"))
         return outputs["build_profile_id"]
     raise pytest.UsageError(f"build_profile needs --compiled, --accuracy or --performance: {request.node.nodeid}")
+
+
+@pytest.fixture
+def png() -> Callable[..., bytes]:
+    """Make the PNG bytes of a solid RGB image: png(width, height), red unless given a colour."""
+    # Pillow is imported here, as the DevKit test environment lacks it.
+    from PIL import Image
+
+    def make(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+        stream = io.BytesIO()
+        Image.new("RGB", (width, height), colour).save(stream, format="PNG")
+        return stream.getvalue()
+
+    return make
+
+
+@pytest.fixture
+def write_archive() -> Callable[[Path, dict[str, bytes]], Path]:
+    """Write a .tar.gz at a path holding each named file's bytes, and return the path."""
+
+    def write(path: Path, files: dict[str, bytes]) -> Path:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, content in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+        return path
+
+    return write
+
+
+@pytest.fixture
+def yunet_empty_maps() -> Callable[[ModuleType], dict[str, np.ndarray]]:
+    """YuNet head maps with no face anywhere, zero scores and zero offsets, shaped by a loaded accuracy.py."""
+
+    def make(accuracy: ModuleType) -> dict[str, np.ndarray]:
+        return {
+            name: np.zeros(
+                (accuracy.GRIDS[int(name.split("_")[1])] ** 2, accuracy.HEADS[name.split("_")[0]]), np.float32
+            )
+            for name in accuracy.OUTPUTS
+        }
+
+    return make
+
+
+@pytest.fixture
+def wider_face_truth() -> list:
+    """Two WIDER FACE images: three faces the hard subset scores (one also easy), and one image without faces."""
+    faces = np.array([[10, 10, 40, 40], [100, 100, 20, 20], [200, 50, 30, 30]], float)
+    keep = {"easy": np.array([1]), "medium": np.array([1, 2]), "hard": np.array([1, 2, 3])}
+    empty = {setting: np.zeros(0, int) for setting in ("easy", "medium", "hard")}
+    return [("0--Parade", "a", faces, keep), ("0--Parade", "b", np.zeros((0, 4)), empty)]
+
+
+@pytest.fixture
+def yunet_like() -> Callable[..., Path]:
+    """Save a small graph with YuNet's input and head tails: yunet_like(path, heads, strides, broken=None).
+
+    Each head is Conv, Transpose(0, 2, 3, 1), Reshape, then Sigmoid on scores; the `broken` head transposes
+    channels first.
+    """
+    # onnx is imported here, as the DevKit test environment lacks it.
+    import onnx
+    from onnx import helper, numpy_helper
+
+    def save(path: Path, heads: dict[str, int], strides: tuple[int, ...], broken: str | None = None) -> Path:
+        rng = np.random.RandomState(0)
+        nodes, initializers, outputs = [], [], []
+        for head, channels in heads.items():
+            for stride in strides:
+                name, side = f"{head}_{stride}", 640 // stride
+                initializers.append(
+                    numpy_helper.from_array(
+                        rng.normal(0, 0.01, (channels, 3, stride, stride)).astype(np.float32), f"{name}_w"
+                    )
+                )
+                initializers.append(numpy_helper.from_array(np.array([1, -1, channels], np.int64), f"{name}_shape"))
+                nodes.append(helper.make_node("Conv", ["input", f"{name}_w"], [f"{name}_conv"],
+                                              strides=[stride, stride], kernel_shape=[stride, stride]))
+                perm = [0, 3, 2, 1] if name == broken else [0, 2, 3, 1]
+                nodes.append(helper.make_node("Transpose", [f"{name}_conv"], [f"{name}_t"], perm=perm))
+                scored = head in ("cls", "obj")
+                nodes.append(
+                    helper.make_node("Reshape", [f"{name}_t", f"{name}_shape"], [f"{name}_r" if scored else name])
+                )
+                if scored:
+                    nodes.append(helper.make_node("Sigmoid", [f"{name}_r"], [name]))
+                outputs.append(helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1, side * side, channels]))
+        graph = helper.make_graph(
+            nodes, "yunet_like", [helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, [1, 3, 640, 640])],
+            outputs, initializers,
+        )
+        opset = [helper.make_opsetid("", onnx_opset_version())]
+        onnx.save(helper.make_model(graph, opset_imports=opset, ir_version=10), path)
+        return path
+
+    return save
+
+
+@pytest.fixture
+def yunet_mpk_manifest() -> Callable[[ModuleType], dict]:
+    """The model_mpk.json of a valid YuNet MPK, from a loaded compile.py: EV74, one MLA segment, EV74 pass-through."""
+
+    def make(recipe: ModuleType) -> dict:
+        (input_size,) = recipe.INPUT_BYTES.values()
+        return {
+            "input_nodes": [{"name": recipe.INPUT, "size": input_size}],
+            "plugins": [
+                {"sequence": 1, "processor": "EV74"},
+                {"sequence": 2, "processor": "MLA"},
+                {"sequence": 3, "processor": "EV74", "config_params": {"kernel": "pass_through"},
+                 "output_nodes": [{"size": size} for size in recipe.OUTPUT_BYTES]},
+            ],
+        }
+
+    return make
