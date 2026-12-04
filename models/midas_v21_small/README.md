@@ -30,7 +30,7 @@ Postprocessing:
 1. Resize `predicted_depth` to your image's resolution with bicubic interpolation.
 2. For a relative depth view, use the values directly.
 3. For metric depth, fit a scale s and an offset t so that s × value + t matches 1 / distance at points of known distance, such as from a depth sensor.
-4. Take each pixel's distance as 1 / (s × value + t), capped at the farthest distance your scene can contain.
+4. Take each pixel's distance as 1 / max(s × value + t, 1 / max_distance), where max_distance is the farthest distance your scene can contain. Clamping before the reciprocal keeps a zero or negative fit from giving an infinite or negative distance.
 
 ## Building applications
 
