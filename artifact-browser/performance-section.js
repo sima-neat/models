@@ -155,7 +155,16 @@ function socPowerTiles(measurements, mlaOnly) {
     + (soc > 0 && Number.isFinite(throughput) ? tile("Inferences/Watt", (throughput / soc).toFixed(1), "", "SoC Power") : "");
 }
 
-// With several components, each reading heads one row per component, "—" for one without it.
+// A reading of several components heads one row per component, in run order, "—" for one without it; a card
+// with columns gives each component's row one cell per column.
+function componentRows(label, info, components, readings) {
+  const values = components.map(readings);
+  if (!values.flat().some(Boolean)) return "";
+  const heading = `<tr><th scope="row">${readingLabel(label)}${infoMark(info)}</th>${values[0].map(() => "<td></td>").join("")}</tr>`;
+  return heading + components.map(({ id, label: name }, index) =>
+    `<tr class="depth-1"><th scope="row">${escapeHtml(name || humanize(id))}</th>${values[index].map(readingCell).join("")}</tr>`).join("");
+}
+
 function mlaOnlyRows(components) {
   const readings = [
     ["MLA-only latency (mean)", MLA_ONLY_INFO, ({ ms }) => ({ text: ms.toFixed(2), unit: "ms" })],
@@ -163,13 +172,24 @@ function mlaOnlyRows(components) {
       ({ inferencesPerSecond }) => inferencesPerSecond && { text: inferencesPerSecond.toFixed(1), unit: "inferences/s" }],
   ];
   return readings.map(([label, info, reading]) => {
-    const values = components.map(({ mlaOnlyLatency }) => mlaOnlyLatency && reading(mlaOnlyLatency));
-    if (!values.some(Boolean)) return "";
-    const heading = `<th scope="row">${readingLabel(label)}${infoMark(info)}</th>`;
-    if (components.length === 1) return `<tr>${heading}${readingCell(values[0])}</tr>`;
-    return `<tr>${heading}<td></td></tr>${components.map(({ id }, index) =>
-      `<tr class="depth-1"><th scope="row">${escapeHtml(humanize(id))}</th>${readingCell(values[index])}</tr>`).join("")}`;
+    if (components.length > 1) {
+      return componentRows(label, info, components, ({ mlaOnlyLatency }) => [mlaOnlyLatency && reading(mlaOnlyLatency)]);
+    }
+    const value = components[0]?.mlaOnlyLatency && reading(components[0].mlaOnlyLatency);
+    return value ? `<tr><th scope="row">${readingLabel(label)}${infoMark(info)}</th>${readingCell(value)}</tr>` : "";
   }).join("");
+}
+
+const ALONE_INFO = "Standalone: mean time for one inference of the compiled component on its own, in Core's benchmark with synthetic inputs at its compiled shape, after the whole-model run.\nIt leaves out Neat preprocessing and the CPU work between components, so these readings do not add up to the whole model's.";
+const ALONE_RATE_INFO = "Standalone: inferences per second of the compiled component on its own, several inputs in flight, in Core's benchmark with synthetic inputs at its compiled shape, after the whole-model run.\nIt leaves out Neat preprocessing and the CPU work between components, so these readings do not add up to the whole model's.";
+
+// Each component measured alone, listed under the MLA-only rows in the same form. A result from before components
+// were measured alone, or of one component, has none.
+function aloneRows(components) {
+  if (components.length < 2) return "";
+  return [["Standalone latency (mean)", ALONE_INFO, "latency_avg_ms"], ["Standalone throughput (mean)", ALONE_RATE_INFO, "throughput_fps"]]
+    .map(([label, info, key]) => componentRows(label, info, components,
+      ({ measurements = {} }) => [measuredValue(key, measurements[key])])).join("");
 }
 
 function railDot(key) {
@@ -255,7 +275,7 @@ const SUMMARY_METRICS = [
 function performanceDetails(performance, run) {
   const { measurements } = performance;
   const additions = {
-    performance: { rows: mlaOnlyRows(performance.components) },
+    performance: { rows: mlaOnlyRows(performance.components) + aloneRows(performance.components) },
     cpu: { note: performance.cpuCores.length > 0 && `${performance.cpuCores.length} cores`, extra: coreLoad(performance.cpuCores) },
     power: { lead: railSplit(measurements) },
   };
@@ -324,6 +344,15 @@ function performanceCsv(performance) {
     if (Number.isFinite(core.maximum)) add("CPU cores", `Core ${index}, peak`, core.maximum.toFixed(1), "%");
   });
   Object.keys(performance.measurements).filter((key) => !placed.has(key)).sort().forEach((key) => metric("Other", key));
+  // A whole-model result's components, each measured alone; an independent component's readings are the result's own.
+  if (performance.scope !== "components") {
+    performance.components.filter((component) => component.measurements).forEach(({ id, measurements }) => {
+      Object.keys(measurements).sort().forEach((key) => {
+        const shown = measuredValue(key, measurements[key]);
+        if (shown) add(`${humanize(id)} alone`, shown.label, shown.text, shown.unit, key, "Core benchmark of this component alone");
+      });
+    });
+  }
   const named = performance.components.length > 1;
   performance.components.forEach(({ id, layerAnalysis }) => {
     layerAnalysis?.layers.forEach((layer) => add(

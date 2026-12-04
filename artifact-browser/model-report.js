@@ -177,8 +177,10 @@ function mlaOnlyLatency(stageStats, batch) {
 }
 
 // A performance report measures the whole model, however many components it runs, and records each
-// component's layer timings and execution plan. The registry stores the report as PostgreSQL jsonb, which
-// reorders its keys, so `order` gives the component IDs in the order the model runs them.
+// component's layer timings and execution plan. A model of several components also measures each one alone,
+// beside the whole model; independent components (scope: components) have only their own readings. The registry
+// stores the report as PostgreSQL jsonb, which reorders its keys, so `order` gives the component IDs in the order
+// the model runs them.
 export function readPerformance(benchmarkRun, order = []) {
   return read(benchmarkRun, "performance", ({ run, report }) => {
     return {
@@ -194,7 +196,7 @@ export function readPerformance(benchmarkRun, order = []) {
       buildProfileId: run?.metadata?.build_profile_id,
       components: inRunOrder(Object.entries(report.components || {}), order).map(([id, component]) => ({
         id,
-        ...(report.scope === "components" ? performanceReadings(component) : {}),
+        ...(report.scope === "components" || component?.metrics ? performanceReadings(component) : {}),
         layerAnalysis: analyzeLayers(component?.mla_layer_stats?.layers),
         mlaStageStats: component?.mla_stage_stats || null,
         // Inferences in each MLA run, which Core's execution plan records for every model.

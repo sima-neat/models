@@ -281,8 +281,9 @@ PYTHONPATH=tools ~/pyneat/bin/python models/yolo26n/scripts/performance.py \
 
 `PYTHONPATH=tools` lets the script import `model_report`, which writes the report, and
 `model_inputs`, which builds the benchmark frame. The
-script places one `val2017` image in a 1280x720 frame. It measures latency over 1000
-inferences and throughput over at least 60 seconds, then writes
+script places one `val2017` image in a 1280x720 frame. It measures latency over at least
+1000 inferences, with the latency and throughput passes each lasting at least 60 seconds,
+then writes
 `results/performance/model-report.json`.
 
 Other models differ here:

@@ -325,9 +325,13 @@ in this order:
    [whole-model result](benchmarking.md#multi-component-models), with the
    components and CPU step running together. Such a model keeps the SoC power
    tile, and the Performance card lists each component's MLA-only latency and
-   throughput. **Runtime Layer Analysis**,
+   throughput. When each component was also measured alone, with Core's benchmark of
+   that component on its own, the same card lists **Standalone latency** and
+   **Standalone throughput** below them in the same form, one row per component in
+   the order it runs. They do not add up to the whole model. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
-   components, and **Download CSV** lists each component's layer timings.
+   components, and **Download CSV** lists each component's readings alone and its
+   layer timings.
 3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:
    the first four metrics in their units (ratios as
    percentages, EPE in pixels, D1-all in percent), the date of the measurement, and,
@@ -366,7 +370,9 @@ For models declaring `performance.scope: components`, the Performance section
 shows a component selector. Each selection has its own throughput, latency,
 power, memory, workload and telemetry, with no combined score. The catalog table
 lists the components' measurements separately. Models using the default
-whole-model scope, such as RF-DETR, keep their pipeline-level result.
+whole-model scope, such as RF-DETR, keep their pipeline-level result as the
+headline, in the catalog table, and in **Compare**, with each component alone
+listed in its Performance card on the model page.
 
 ### Model folder downloads
 
