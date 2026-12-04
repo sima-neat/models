@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model_tests import measured_shortfalls
 
 
@@ -172,7 +173,8 @@ def test_fp32_baseline_cuts_the_conversion_and_feeds_it_the_preprocessed_nchw_im
         [weight, scales],
     )
     model = tmp_path / "model.onnx"
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10), model)
+    opset = helper.make_opsetid("", onnx_opset_version())
+    onnx.save(helper.make_model(graph, opset_imports=[opset], ir_version=10), model)
     image = tmp_path / "image.jpg"
     pil.new("RGB", (64, 48), (200, 30, 90)).save(image, quality=100)
 
