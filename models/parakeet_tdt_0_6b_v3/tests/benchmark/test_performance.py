@@ -73,7 +73,7 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
 
     monkeypatch.setattr(benchmark, "Transcriber", Transcriber)
     monkeypatch.setattr(benchmark, "measure_mla_stats", lambda _: stats)
-    arguments = ["--mpk", f"model={mpk}", "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
+    arguments = ["--mpk", str(mpk), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
     monkeypatch.setattr(sys, "argv", ["performance.py", *arguments, "--output", str(tmp_path / "results")])
 
     benchmark.main()

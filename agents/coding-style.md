@@ -309,6 +309,22 @@ changes only `model.yaml`. A test alone does not reach it.
   with `measure_transcription` and `report` from `model_report.speech_performance`, in place
   of the frame and Core's benchmark. Its `pipeline` sentence names the dataset and what the
   model runs on each recording, with each size read from the runtime files.
+- A speech model's `Transcriber` takes what stays the same for every recording, such as a
+  language prompt, in its constructor. Its `transcribe(audio)` takes one recording's samples,
+  starts from fresh model state, and yields the text so far after each step, because the
+  shared speech modules call it that way ([the shared speech rule](rules.md#benchmark)). It
+  reads each size the compile fixed, such as a window length or a tensor shape, from the
+  runtime files the package ships, and restates none of them as a number.
+- A speech model's `performance.py` and `accuracy.py` each hold that class and the code it
+  calls, under the comment `# From here to <last function>, the code that runs the model is
+  the same as in <the other script>.` `tests/test_speech_models.py` compares the two copies
+  from that comment to that function. The code imports `pyneat`, ONNX Runtime, SciPy, and
+  `tokenizers` inside the function that uses each, because the DevKit test environment has
+  only NumPy and pytest, and `fp32_baseline_accuracy.py` imports `accuracy.py` on a host
+  without PyNeat.
+- A script runs each MPK through `pyneat.Model`. A hand-built `Graph` needs a reason in the
+  module docstring that a reader can check, such as state tensors that stay on the device
+  between calls.
 
 ## accuracy.py
 
@@ -329,24 +345,8 @@ changes only `model.yaml`. A test alone does not reach it.
   `available_samples`, and `details` with `inference_seconds`.
 - A speech recognition model takes the `--limit` sample from `fleurs.sample`, transcribes
   with `speech_accuracy.transcribe_recordings`, and scores with
-  `speech_error_rates.error_rates`, in place of its own `decode` and scorer.
-
-## benchmark_runtime.py
-
-- A model has this file only when `performance.py` and `accuracy.py` run the same code on the
-  DevKit beyond one function, such as a speech model's frontend, encoder calls, and decoder.
-  Code only one stage runs stays in that stage's script.
-- It imports `pyneat`, ONNX Runtime, and every other DevKit package inside the function that
-  uses it, so the model's tests load the module on a host.
-- It reads each size the compile fixed, such as a window length or a tensor shape, from the
-  runtime files the package ships, and restates none of them as a number.
-- It runs each MPK through `pyneat.Model`. A hand-built `Graph` needs a reason in the module
-  docstring that a reader can check, such as state tensors that stay on the device between
-  calls.
-- A speech model's `Transcriber` takes what stays the same for every recording, such as a
-  language prompt, in its constructor. Its `transcribe(audio)` takes one recording's samples,
-  starts from fresh model state, and yields the text so far after each step, because the
-  shared speech modules call it that way ([the shared speech rule](rules.md#benchmark)).
+  `speech_error_rates.error_rates`, in place of its own `decode` and scorer. It holds the
+  same `Transcriber` as `performance.py`.
 
 ## Tests
 

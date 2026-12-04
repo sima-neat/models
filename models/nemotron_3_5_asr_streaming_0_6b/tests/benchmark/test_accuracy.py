@@ -118,7 +118,7 @@ def test_parse_mpks_accepts_only_the_declared_component(
 def test_decoder_emits_tokens_of_a_frame_until_blank_or_the_frame_limit(
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     config = {"blank_token_id": 9, "max_symbols_per_step": 3, "decoder_layers": 2, "decoder_hidden_size": 4}
     predicted = []
 
@@ -136,7 +136,7 @@ def test_decoder_emits_tokens_of_a_frame_until_blank_or_the_frame_limit(
             token = {0: 5 if previous == 9 else 9, 1: 7, 2: 9}[frame]
             return [np.eye(10, dtype=np.float32)[token]]
 
-    decoder = runtime.Decoder(Predictor(), Joiner(), config)
+    decoder = accuracy.Decoder(Predictor(), Joiner(), config)
     decoder.step(np.arange(3, dtype=np.float32).reshape(1, 3, 1))
 
     assert decoder.tokens == [5, 7, 7, 7]
@@ -146,20 +146,20 @@ def test_decoder_emits_tokens_of_a_frame_until_blank_or_the_frame_limit(
 
 
 def test_bf16_bits_round_to_the_nearest_even_value(load_script: Callable[[str], ModuleType]) -> None:
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     # BF16 keeps a float32's upper 16 bits; a value halfway between two of them goes to the even one.
     exact, halfway_to_even, halfway_to_odd, above_half = 0x3F800000, 0x3F808000, 0x3F818000, 0x3F808001
     values = np.array([exact, halfway_to_even, halfway_to_odd, above_half], np.uint32).view(np.float32)
 
-    assert runtime.bf16_bits(values).tolist() == [0x3F80, 0x3F80, 0x3F82, 0x3F81]
-    assert runtime.bf16_bits(np.array([-2.0, 0.0], np.float32)).tolist() == [0xC000, 0]
+    assert accuracy.bf16_bits(values).tolist() == [0x3F80, 0x3F80, 0x3F82, 0x3F81]
+    assert accuracy.bf16_bits(np.array([-2.0, 0.0], np.float32)).tolist() == [0xC000, 0]
 
 
 @pytest.mark.parametrize("layout", ["beside the MPK", "in resources", "in the model folder of resources", "missing"])
 def test_runtime_directory_finds_the_runtime_files(
     tmp_path: Path, load_script: Callable[[str], ModuleType], layout: str
 ) -> None:
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     build, resources = tmp_path / "build", tmp_path / "resources"
     (resources / "model").mkdir(parents=True)
     build.mkdir()
@@ -172,7 +172,7 @@ def test_runtime_directory_finds_the_runtime_files(
         (expected / "runtime_config.json").write_text("{}", encoding="utf-8")
 
     if expected:
-        assert runtime.runtime_directory(build / "encoder_mpk.tar.gz", resources) == expected
+        assert accuracy.runtime_directory(build / "encoder_mpk.tar.gz", resources) == expected
     else:
         with pytest.raises(FileNotFoundError, match="runtime_config.json is in none of"):
-            runtime.runtime_directory(build / "encoder_mpk.tar.gz", resources)
+            accuracy.runtime_directory(build / "encoder_mpk.tar.gz", resources)

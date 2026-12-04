@@ -280,8 +280,9 @@ report.save(output)
   with many tensors, such as Nemotron 3.5 ASR Streaming's encoder with its
   cache tensors. Such a report sets each stats `status` to the reason and
   leaves the lists empty.
-- The code both `performance.py` and `accuracy.py` run on the DevKit sits in
-  `scripts/benchmark_runtime.py`.
+- `performance.py` and `accuracy.py` each hold the code that runs the model, such
+  as the frontend, the encoder calls, and the decoder. Keep the two copies the
+  same, so the timed model is the scored one.
 - Run the MPK through `pyneat.Model`, so the report holds its execution plan.
   Core exports no execution plan for a hand-built `Graph`. Nemotron 3.5 ASR
   Streaming keeps one, because its state tensors go back in as the next call's

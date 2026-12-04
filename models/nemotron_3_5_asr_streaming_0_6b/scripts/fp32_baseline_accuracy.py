@@ -7,7 +7,7 @@ Run it from the repository root, on a host with PyTorch, transformers, onnxsim a
         --dataset fleurs-en-us-test=<extracted dataset> --output fp32-baseline.json
 
 It reads the FP32 encoder, predictor and joiner graphs and the runtime files surgery.py exports from the bundled
-checkpoint, and exports them first when --graphs does not exist. benchmark_runtime.Transcriber then runs
+checkpoint, and exports them first when --graphs does not exist. accuracy.py's Transcriber then runs
 unchanged except for where the tensors go: the encoder runs as FP32 ONNX on ONNX Runtime instead of the BF16 MPK,
 and the predictor and joiner run unquantized instead of INT8. Windowing, the log-mel frontend, greedy decoding,
 the language prompt, the recording order and the scorer are the ones accuracy.py uses, so the difference is the
@@ -23,7 +23,6 @@ from pathlib import Path
 import accuracy
 import numpy as np
 import onnxruntime as ort
-from benchmark_runtime import CPU_GRAPHS, Transcriber
 from model_inputs import fleurs
 from model_registry.compile_script import component_parameters
 from model_report import speech_accuracy, speech_error_rates
@@ -41,14 +40,14 @@ def session(path: Path, threads: int) -> ort.InferenceSession:
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
-class FP32Transcriber(Transcriber):
-    """benchmark_runtime.Transcriber with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
+class FP32Transcriber(accuracy.Transcriber):
+    """accuracy.py's Transcriber with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
 
     def __init__(self, graphs: Path, threads: int, language: str) -> None:
         self.load_package(graphs)
         self.language_prompt = self.prompt_index(language)
         self.encoder = session(graphs / ENCODER_GRAPH, threads)
-        self.predictor, self.joiner = (session(graphs / f"{name}.onnx", 1) for name in CPU_GRAPHS)
+        self.predictor, self.joiner = (session(graphs / f"{name}.onnx", 1) for name in accuracy.CPU_GRAPHS)
         self.input_shapes = {value.name: list(value.shape) for value in self.encoder.get_inputs()}
         self.output_names = [value.name for value in self.encoder.get_outputs()]
         # A recording starts from zero states, as on the DevKit.

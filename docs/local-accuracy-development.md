@@ -153,7 +153,8 @@ references = [recording.transcription for recording in recordings]  # FLEURS raw
 metrics = speech_error_rates.error_rates(references, transcripts, "en")  # wer, wer_as_written, cer
 ```
 
-`Transcriber` is the model's own class in `scripts/benchmark_runtime.py`. Its
+`Transcriber` is the model's own class in `accuracy.py`, and `performance.py` holds
+the same class, so the stage that times the model runs it as this one does. Its
 `transcribe(audio)` takes one recording's samples, starts from fresh model state,
 and yields the text so far after each step, such as a window or a chunk. The
 last text is the recording's transcript.

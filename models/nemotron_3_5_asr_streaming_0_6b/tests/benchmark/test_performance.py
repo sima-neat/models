@@ -55,10 +55,10 @@ def _runtime_config(model_dir: Path, load_script: Callable[[str], ModuleType]) -
 
 
 def _transcriber(
-    runtime: ModuleType, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, language: str = "en-US"
+    benchmark: ModuleType, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, language: str = "en-US"
 ) -> Any:
     """A Transcriber without a DevKit: tensors stay NumPy arrays and the encoder returns marked state outputs."""
-    transcriber = runtime.Transcriber.__new__(runtime.Transcriber)
+    transcriber = benchmark.Transcriber.__new__(benchmark.Transcriber)
     transcriber.config = config
     transcriber.prompts = {"auto": 101, "en-US": 0}
     transcriber.language_prompt = transcriber.prompt_index(language)
@@ -75,16 +75,16 @@ def _transcriber(
         return np.zeros((1, config["chunk_frames"], config["decoder_hidden_size"]), np.float32), outputs
 
     transcriber.encode = encode
-    monkeypatch.setattr(runtime, "Decoder", lambda *_: SimpleNamespace(tokens=[1], step=lambda encoded: None))
+    monkeypatch.setattr(benchmark, "Decoder", lambda *_: SimpleNamespace(tokens=[1], step=lambda encoded: None))
     return transcriber
 
 
 def test_transcribe_builds_each_call_of_the_560_ms_profile(
     model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runtime = load_script("benchmark_runtime")
+    benchmark = load_script("performance")
     config = _runtime_config(model_dir, load_script)
-    transcriber = _transcriber(runtime, config, monkeypatch)
+    transcriber = _transcriber(benchmark, config, monkeypatch)
     windows = []
 
     def log_mel(
@@ -95,7 +95,7 @@ def test_transcribe_builds_each_call_of_the_560_ms_profile(
         frames = np.arange(1, 61, dtype=np.float32)
         return np.repeat(frames[None, :, None], config["mel_bins"], axis=2)
 
-    monkeypatch.setattr(runtime, "log_mel", log_mel)
+    monkeypatch.setattr(benchmark, "log_mel", log_mel)
     # Each sample holds its own index, so a window shows where it starts.
     audio = np.arange(88000, dtype=np.float32)
 
@@ -137,16 +137,16 @@ def test_transcribe_builds_each_call_of_the_560_ms_profile(
 def test_transcribe_stops_at_the_window_the_audio_ends_in(
     model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runtime = load_script("benchmark_runtime")
+    benchmark = load_script("performance")
     config = _runtime_config(model_dir, load_script)
-    transcriber = _transcriber(runtime, config, monkeypatch, language="auto")
+    transcriber = _transcriber(benchmark, config, monkeypatch, language="auto")
     lengths = []
 
     def log_mel(samples: np.ndarray, *_: Any, **__: Any) -> np.ndarray:
         lengths.append((len(samples), int(np.count_nonzero(samples))))
         return np.ones((1, 60, config["mel_bins"]), np.float32)
 
-    monkeypatch.setattr(runtime, "log_mel", log_mel)
+    monkeypatch.setattr(benchmark, "log_mel", log_mel)
 
     list(transcriber.transcribe(np.ones(10000, np.float32)))
 
@@ -161,7 +161,7 @@ def test_log_mel_matches_a_direct_transform_of_each_frame(
     model_dir: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     pytest.importorskip("scipy")
-    runtime = load_script("benchmark_runtime")
+    benchmark = load_script("performance")
     frontend = _runtime_config(model_dir, load_script)["frontend"]
     rng = np.random.default_rng(0)
     audio = rng.normal(size=4000).astype(np.float32)
@@ -178,8 +178,8 @@ def test_log_mel_matches_a_direct_transform_of_each_frame(
         )
         return np.log(filters.astype(np.float64) @ np.abs(np.fft.rfft(padded)) ** 2 + 2**-24)
 
-    centered = runtime.log_mel(audio, filters, window, frontend, center=True)
-    later = runtime.log_mel(audio, filters, window, frontend, center=False)
+    centered = benchmark.log_mel(audio, filters, window, frontend, center=True)
+    later = benchmark.log_mel(audio, filters, window, frontend, center=False)
 
     # A centered window's frame t is centered on sample 160 t; another window's frame t starts at 160 t.
     assert centered.shape == (1, 4000 // 160, 128) and later.shape == (1, (4000 - 512) // 160 + 1, 128)

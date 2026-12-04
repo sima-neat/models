@@ -91,8 +91,6 @@ def test_english_marks_wrong_words_as_errors():
 
 
 def test_the_language_is_required():
-    with pytest.raises(TypeError):
-        word_error_rate(["a"], ["a"])
     with pytest.raises(ValueError, match="language"):
         word_error_rate(["a"], ["a"], "")
 

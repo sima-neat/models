@@ -476,7 +476,7 @@ def test_command_line_accepts_only_what_the_runner_passes(tmp_path, load_script,
         assert error in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("changed_file", ["performance.py", "accuracy.py", "benchmark_runtime.py"])
+@pytest.mark.parametrize("changed_file", ["performance.py", "accuracy.py"])
 def test_benchmark_script_changes_do_not_recompile(tmp_path, model_dir, changed_file):
     root = model_dir.parents[1]
     for name in ("schemas", "taxonomies", "datasets", "deps"):

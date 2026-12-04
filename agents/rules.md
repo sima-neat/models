@@ -35,8 +35,8 @@ depends on.
   tooling convert the same inputs to a different model. Planning then fails
   until Vulcan Model Convert reruns for every conversion-backed model.
 - For an ONNX model, every `.py` and `.sh` file under `models/<id>/scripts/` is a
-  compile input, except `convert.py`, `performance.py`, `accuracy.py`,
-  `benchmark_runtime.py`, and `fp32_baseline_accuracy.py` (`NON_COMPILE_SCRIPTS`). Editing a comment in a
+  compile input, except `convert.py`, `performance.py`, `accuracy.py`, and
+  `fp32_baseline_accuracy.py` (`NON_COMPILE_SCRIPTS`). Editing a comment in a
   compile input recompiles and then remeasures the model.
 - No fingerprint reads a model's `README.md`, `hero.png`, `tests/`, its `license`
   field, the taxonomy, `docs/`, `agents/`, `skills/`, or `AGENTS.md`. Editing them
@@ -146,13 +146,10 @@ later or never. Apply them while you write.
 
 ### Benchmark
 
-- **Board-only code stays in `performance.py`, `accuracy.py`, or
-  `benchmark_runtime.py`.** Code that only one stage runs stays in that stage's
-  script. Code both stages run, such as a speech model's frontend, encoder calls,
-  and decoder, goes in `scripts/benchmark_runtime.py`, which both scripts import
-  and both benchmark fingerprints hash. Any other helper module under `scripts/`
-  is a compile input. Put maintainer explanations in `model.yaml` comments or in
-  the docstrings of `convert.py`, `performance.py`, and `accuracy.py`.
+- **Board-only code stays in `performance.py` or `accuracy.py`.** A helper
+  module under `scripts/` is a compile input. Put maintainer explanations in
+  `model.yaml` comments or in the docstrings of `convert.py`, `performance.py`,
+  and `accuracy.py`.
 - **Benchmark scripts need only `tools/model_report` and `tools/model_inputs`.**
   `performance.py` and `accuracy.py` run with `tools/` on `PYTHONPATH` and import only those
   two packages from it, without `model_registry` imports, YAML configuration, registry
@@ -183,10 +180,12 @@ later or never. Apply them while you write.
   does not call them. A model that measures FLEURS selects and reads its recordings with
   `tools/model_inputs/fleurs.py`. The sample selection and the scorer are shared here, unlike the rule
   above, because two speech models compare only when both transcribe the same recordings and
-  count the same errors. The model keeps what is its own in `scripts/benchmark_runtime.py`: a
-  `Transcriber` whose `transcribe(audio)` starts from fresh state and yields the text so far
-  after each step. The shared modules are in `SPEECH_PERFORMANCE_TOOLING` and
-  `SPEECH_ACCURACY_TOOLING`, so an edit remeasures the speech models and no other model.
+  count the same errors. The model keeps what is its own: a `Transcriber` whose
+  `transcribe(audio)` starts from fresh state and yields the text so far after each step.
+  `performance.py` and `accuracy.py` each hold that class and the code it calls, and the same
+  test fails a model whose two copies differ, so the timed model is the scored one. The shared
+  modules are in `SPEECH_PERFORMANCE_TOOLING` and `SPEECH_ACCURACY_TOOLING`, so an edit
+  remeasures the speech models and no other model.
 
 ### Tests
 

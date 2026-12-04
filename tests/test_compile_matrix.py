@@ -948,31 +948,3 @@ def test_new_runner_classes_do_not_change_compile_fingerprint(model_repository, 
     path.write_text(yaml.safe_dump(authored, sort_keys=False))
     load_and_validate_model(path.parent, model_repository / "schemas/model.schema.json")
     assert _fingerprint(model_repository, "alpha", COMPILER_VERSION) == before
-
-
-def test_benchmark_runtime_reruns_both_benchmarks_and_neither_conversion_nor_compile(tmp_path: Path) -> None:
-    """performance.py and accuracy.py share scripts/benchmark_runtime.py, which runs only on a DevKit."""
-    model_dir = _copy_repository(tmp_path, "rf_detr_small")
-    model = load_and_validate_model(model_dir)
-
-    def fingerprints() -> dict[str, str]:
-        converted = conversion_fingerprint(tmp_path, model)
-        return {
-            "conversion": converted,
-            "compile": compile_fingerprint(
-                tmp_path, "rf_detr_small", "w8a8_mixed_w16a16", "w8a8_mixed_w16a16", COMPILER_VERSION,
-                conversion_sources={"rf_detr_small": {"sha256": "a" * 64, "conversion_fingerprint": converted}},
-            ),
-            **{stage: benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage)
-               for stage in ("performance", "accuracy")},
-        }
-
-    without = fingerprints()
-    runtime = model_dir / "scripts" / "benchmark_runtime.py"
-    for content in ("STEP = 1\n", "STEP = 2\n"):
-        before = fingerprints()
-        runtime.write_text(content, encoding="utf-8")
-        after = fingerprints()
-        assert [name for name in before if before[name] != after[name]] == ["performance", "accuracy"]
-    runtime.unlink()
-    assert fingerprints() == without

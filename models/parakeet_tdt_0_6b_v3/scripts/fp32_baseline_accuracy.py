@@ -9,7 +9,7 @@ requirements installed:
         --dataset fleurs-en-us-test=<extracted dataset> --output fp32-baseline.json
 
 It reads the ONNX graphs and runtime files surgery.py writes for the w8a16 build profile, and exports them from
---weights when --graphs does not exist yet. benchmark_runtime.Transcriber then runs unchanged except for where
+--weights when --graphs does not exist yet. accuracy.py's Transcriber then runs unchanged except for where
 the tensors go: the encoder runs as FP32 ONNX on ONNX Runtime in place of the compiled package, and the
 predictor and joiner run unquantized. The windows, the log-mel frontend, the greedy decoding, the recording
 order and the scorer are the ones accuracy.py uses, so the scores differ from the DevKit's only by the BF16
@@ -24,7 +24,7 @@ from pathlib import Path
 
 import accuracy
 import onnxruntime as ort
-from benchmark_runtime import Transcriber, encoded_rows, load_frontend
+import surgery
 from model_inputs import fleurs
 from model_report import speech_accuracy, speech_error_rates
 from tokenizers import Tokenizer
@@ -39,13 +39,13 @@ def session(path: Path, threads: int) -> ort.InferenceSession:
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
-class FP32Transcriber(Transcriber):
-    """benchmark_runtime.Transcriber with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
+class FP32Transcriber(accuracy.Transcriber):
+    """accuracy.py's Transcriber with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
 
     def __init__(self, graphs: dict[str, Path], threads: int):
         package = graphs["model"].parent
         self.config = json.loads((package / "runtime_config.json").read_text(encoding="utf-8"))
-        self.frontend = load_frontend(package)
+        self.frontend = accuracy.load_frontend(package)
         self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
         self.encoder = session(graphs["model"], threads)
         self.predictor, self.joiner = (session(graphs[name], 1) for name in ("predictor", "joiner"))
@@ -56,7 +56,7 @@ class FP32Transcriber(Transcriber):
         # has one channel, so the reshape keeps the element order.
         feeds = {port.name: inputs[port.name].reshape(port.shape) for port in self.encoder.get_inputs()}
         (encoded,) = self.encoder.run(None, feeds)
-        return encoded_rows(self.config, encoded)
+        return accuracy.encoded_rows(self.config, encoded)
 
 
 def main() -> int:
@@ -71,9 +71,6 @@ def main() -> int:
     dataset_id, separator, dataset_dir = args.dataset.partition("=")
     if dataset_id != accuracy.DATASET or not separator:
         parser.error(f"--dataset must be {accuracy.DATASET}=<directory>")
-    # surgery.py needs PyTorch and the registry tooling, which scoring exported graphs does not.
-    import surgery
-
     graphs_dir = args.graphs.resolve()
     graphs = {name: graphs_dir / filename for name, filename in surgery.GRAPHS.items()}
     if not graphs_dir.exists():
