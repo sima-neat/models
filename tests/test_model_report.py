@@ -185,6 +185,7 @@ def test_a_whole_model_report_carries_each_component_measured_alone_beside_its_o
 
 
 @pytest.mark.parametrize(("components", "models", "extra", "message"), [
+    ({"model": "model"}, ["model"], {}, "measured only as the whole model"),
     ({"backbone": "backbone"}, ["backbone", "decoder"], {}, "exactly the components"),
     ({"backbone": "decoder", "decoder": "decoder"}, ["backbone", "decoder"], {}, "exactly that component"),
     ({"backbone": "backbone", "decoder": "decoder"}, ["backbone", "decoder"],
@@ -217,14 +218,15 @@ def test_components_measured_alone_need_the_whole_models_runtime():
                                                                 "decoder": decoder})
 
 
-def test_a_component_measured_alone_gives_metrics_workload_and_telemetry_together():
+@pytest.mark.parametrize("missing", ["metrics", "workload", "telemetry"])
+def test_a_component_measured_alone_gives_metrics_workload_and_telemetry_together(missing):
     report = model_report.from_performance(
         Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")}, workload="w",
         components={"backbone": alone("backbone", 100.0), "decoder": alone("decoder", 100.0)},
     ).document
-    del report["components"]["decoder"]["telemetry"]
+    del report["components"]["decoder"][missing]
     assert not SCHEMA.is_valid(report)
-    for field in ("metrics", "workload"):
+    for field in {"metrics", "workload", "telemetry"} - {missing}:
         del report["components"]["decoder"][field]
     assert SCHEMA.is_valid(report)
 

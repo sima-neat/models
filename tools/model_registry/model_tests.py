@@ -86,9 +86,9 @@ def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, repo
         whole = {name: value for name, value in expected.items() if name != "components"}
         independent = report.get("scope") == "components"
         if independent and whole:
-            return ["performance scope must be model"]
+            return [f"{TESTS_FILE} expects whole-model values of a report of independent components"]
         if not whole and not independent:
-            return ["performance scope must be components"]
+            return [f"{TESTS_FILE} expects only component values of a whole-model report"]
         measured = report.get("components", {})
         shortfalls = _shortfalls("", whole, report["metrics"], PERFORMANCE_ALLOWED_DROP) if whole else []
         for component, values in expected.get("components", {}).items():

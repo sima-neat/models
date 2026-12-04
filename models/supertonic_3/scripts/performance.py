@@ -52,7 +52,7 @@ LATENT = (1, LATENT_LENGTH, 144)
 WARMUP_SENTENCES = 10
 MEASURED_SENTENCES = 200
 MIN_DURATION_S = 60
-# Core's runs of each component alone, after the whole model, as in a single-component benchmark.
+# Core's runs of each component alone, after the whole model, measure as many samples as a single-component benchmark.
 COMPONENT_SAMPLES = 1000
 TIMEOUT_MS = 10000
 # Sentences the throughput pass keeps in flight; each has one step on the vector estimator at a time.
@@ -73,6 +73,7 @@ def measure_alone(name: str, mpk: Path) -> model_report.Report:
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
     model = pyneat.Model(str(mpk))
+    model_report.log(f"measuring {name} alone")
     benchmark = model.benchmark(options)
     model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
     return model_report.from_performance(

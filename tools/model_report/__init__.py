@@ -201,6 +201,8 @@ def _single_component(name: str, report: Report, runtime: dict[str, Any]) -> dic
 def _alone(components: dict[str, Report], models: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Each component measured alone, for a whole-model report of ``models``; its execution plan is the
     whole model's, so only its metrics, workload, telemetry and MLA stats are kept."""
+    if len(models) == 1:
+        raise ValueError("a single-component model is measured only as the whole model; do not pass components")
     if set(components) != set(models):
         raise ValueError("components must name exactly the components in models")
     runtime = _header("performance")["runtime"]

@@ -464,8 +464,8 @@ performance:
 ```
 
 The shared limits apply to each component separately. Whole-model scope keeps
-the flat `expected.<profile>.throughput_fps` form below. A whole-model model of
-several components may add a `components` map beside it, with every component's
+the flat `expected.<profile>.throughput_fps` form below. A model of several
+components measured as a whole may add a `components` map beside it, with every component's
 throughput measured alone. See
 [independent components](benchmarking.md#independent-components) and
 [multi-component models](benchmarking.md#multi-component-models).

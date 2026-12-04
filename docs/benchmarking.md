@@ -9,8 +9,9 @@ its input: one image from the model's accuracy dataset in a 1280x720 frame,
 which Neat preprocesses inside the measurement, or one sample as tensors for a
 model whose inputs are not images (see [Benchmark input](#benchmark-input)).
 Scripts of single-component models load the MPK
-with `pyneat.Model` and call Neat Core's benchmark API; RF-DETR, a
-multi-component model, times its pipeline itself in its script. Core owns
+with `pyneat.Model` and call Neat Core's benchmark API; a multi-component model
+such as RF-DETR times its pipeline itself in its script, then calls Core's
+benchmark on each component alone. Core owns
 warmup, latency and throughput measurement, board telemetry, and runner
 lifetime. The scripts hand Core's results to `tools/model_report`, which
 writes the one report the registry publishes.
@@ -118,9 +119,8 @@ workload's telemetry must give `avg_power_watts`. Decoder and
 measurement settings have one source of truth in `performance.py`; they are
 not repeated in YAML.
 
-Scripts measure 1000 samples rather than Core's default of 100, which sizes
-the latency pass. Scripts also keep each pass, latency and throughput, running
-for at least 60 seconds (`BenchmarkOptions.min_duration_ms`) rather than Core's
+Scripts measure at least 1000 samples per pass rather than Core's default of
+100, and keep each pass, latency and throughput, running for at least 60 seconds (`BenchmarkOptions.min_duration_ms`) rather than Core's
 default of 10, so Sentinel, which samples every 2 seconds, records about 30
 readings of the loaded board instead of about 5.
 
@@ -282,9 +282,17 @@ to `model_report.from_performance()` with the monitor's telemetry, each componen
 Model, and each component's report measured alone:
 
 ```python
-components = {name: model_report.from_performance(
-    alone_model.benchmark(options), {name: alone_model}, workload=f"{name} alone: ...",
-) for name, alone_model in ...}
+options = pyneat.BenchmarkOptions()
+options.num_samples = 1000
+options.min_duration_ms = 60000
+options.include_mla_layer_stats = True
+options.include_mla_stage_stats = True
+components = {}
+for name, mpk in mpks.items():  # the compiled MPK of each component, in model.yaml order
+    alone = pyneat.Model(str(mpk))  # a new Model without the pipeline's options
+    components[name] = model_report.from_performance(
+        alone.benchmark(options), {name: alone}, workload=f"{name} alone: ...",
+    )
 report = model_report.from_performance(
     benchmark, models, workload=workload, telemetry=throughput.telemetry, components=components,
 )
@@ -299,8 +307,9 @@ A single-component model reports only the whole model, which is its one componen
 `model-registry check-report` rejects a report of several components measured as a
 whole unless each component also carries `metrics`, `workload` and `telemetry`
 measured alone, so the model's publication fails without them.
-The model page shows the whole-model result first, then a table of each component
-alone, in both the customer and developer views.
+The model page keeps the whole-model result as the headline and lists each
+component's standalone latency and throughput in the Performance card, under the
+MLA-only rows, in both the customer and developer views.
 
 Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where `fps_i` is component i's
 throughput alone on the same board and `n_i` the inferences of it one output needs,
