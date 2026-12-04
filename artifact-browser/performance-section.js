@@ -180,14 +180,15 @@ function mlaOnlyRows(components) {
   }).join("");
 }
 
-const ALONE_INFO = "Core's benchmark of each compiled component on its own, with synthetic inputs at its compiled shape, after the whole-model run.\nIt leaves out Neat preprocessing and the CPU work between components, so these readings do not add up to the whole model's.";
+const ALONE_INFO = "Standalone: mean time for one inference of the compiled component on its own, in Core's benchmark with synthetic inputs at its compiled shape, after the whole-model run.\nIt leaves out Neat preprocessing and the CPU work between components, so these readings do not add up to the whole model's.";
+const ALONE_RATE_INFO = "Standalone: inferences per second of the compiled component on its own, several inputs in flight, in Core's benchmark with synthetic inputs at its compiled shape, after the whole-model run.\nIt leaves out Neat preprocessing and the CPU work between components, so these readings do not add up to the whole model's.";
 
 // Each component measured alone, listed under the MLA-only rows in the same form. A result from before components
 // were measured alone, or of one component, has none.
 function aloneRows(components) {
   if (components.length < 2) return "";
-  return [["Standalone latency (mean)", "latency_avg_ms"], ["Standalone throughput (mean)", "throughput_fps"]]
-    .map(([label, key]) => componentRows(label, ALONE_INFO, components,
+  return [["Standalone latency (mean)", ALONE_INFO, "latency_avg_ms"], ["Standalone throughput (mean)", ALONE_RATE_INFO, "throughput_fps"]]
+    .map(([label, info, key]) => componentRows(label, info, components,
       ({ measurements = {} }) => [measuredValue(key, measurements[key])])).join("");
 }
 

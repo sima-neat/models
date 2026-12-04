@@ -468,7 +468,7 @@ def test_whole_model_expectations_also_gate_each_component_measured_alone(model_
     ]
     # Whole-model expectations cannot hold a report of independent components.
     assert measured_shortfalls(model_dir, "performance", "w8a8", {**report, "scope": "components"}) == [
-        "performance scope must be model"
+        "tests.yaml expects whole-model values of a report of independent components"
     ]
 
 

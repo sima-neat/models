@@ -80,7 +80,7 @@ report.save(args.output)
 
 The settings follow the published scripts:
 
-- `num_samples = 1000` sizes the latency pass, in place of Core's default of 100.
+- `num_samples = 1000` measures at least 1000 samples per pass, in place of Core's default of 100.
 - `min_duration_ms = 60000` keeps each pass, latency and throughput, running for
   at least 60 seconds, in place of Core's default of 10. Sentinel samples every 2
   seconds, so it records about 30 readings of the loaded board instead of about 5.
@@ -148,7 +148,7 @@ model_report.from_performance(
     telemetry=None,         # a TelemetryMonitor.stop() result, when the script timed the model itself
     mla_layer_stats=None,   # {component: stats}, when the script filled benchmark itself
     mla_stage_stats=None,   # {component: stats}, when the script filled benchmark itself
-    components=None,        # {component: report of that component measured alone}, in execution order
+    components=None,        # {component: report of that component measured alone}, one per entry of models
 )
 ```
 
@@ -195,6 +195,12 @@ does it in this order:
    and each component's report measured alone:
 
 ```python
+options = pyneat.BenchmarkOptions()
+options.num_samples = 1000
+options.min_duration_ms = 60000
+options.include_mla_layer_stats = True
+options.include_mla_stage_stats = True
+alone_models = {name: pyneat.Model(str(mpk)) for name, mpk in mpks.items()}  # new Models, without options
 benchmark = pyneat.BenchmarkReport()
 benchmark.latency_ms = float(np.mean(latencies) * 1000)
 benchmark.latency_p50_ms = percentile_ms(latencies, 50)

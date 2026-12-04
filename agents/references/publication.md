@@ -126,9 +126,10 @@ not report fields. Publication records them on the run.
   component's compile receipt and a package receipt that links exactly those runs.
 - It has one `compiled-model-<component>` input per component, and `baseline-model-…`
   inputs for a speculative generation report.
-- Its artifacts are `model-report`, Core's report as `core-benchmark-report` (one per
-  component measured alone or independently, `llima-benchmark-report` for a report with `generation`
-  workloads), and `<stage>-log`.
+- Its artifacts are `model-report`, Core's report as `core-benchmark-report`, plus
+  `core-benchmark-report-<component>` (underscores as hyphens) for each component measured
+  alone or independently, or `llima-benchmark-report` for a report with `generation`
+  workloads, and `<stage>-log`.
 - Its test result `<stage>/model` holds the whole report as the summary and the model
   test outcome as the status. A generation report's summary leaves out per-request timings,
   which stay in the artifact. A performance summary also holds `devkit`: the MLA clock, the

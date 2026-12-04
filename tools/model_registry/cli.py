@@ -1012,6 +1012,9 @@ def _check_report(args: argparse.Namespace) -> int:
             print(f"Checked the performance report for {name}: {', '.join(sorted(result['metrics']))}")
     else:
         print(f"Checked the {args.stage} report: {', '.join(sorted(report['metrics']))}")
+        for name, result in report.get("components", {}).items():
+            if "metrics" in result:
+                print(f"Checked {name} measured alone: {', '.join(sorted(result['metrics']))}")
     return 0
 
 

@@ -26,8 +26,8 @@ IMAGE_SIZE = 512
 QUERY_COUNT = 300
 WARMUP_FRAMES = 100
 MEASURED_FRAMES = 1000
-# Core's runs of each component alone, after the whole model, measure as many samples.
-COMPONENT_SAMPLES = MEASURED_FRAMES
+# Core's runs of each component alone, after the whole model, measure as many samples as a single-component benchmark.
+COMPONENT_SAMPLES = 1000
 MIN_DURATION_S = 60
 TIMEOUT_MS = 10000
 # Frames each runner may queue; deeper queues add latency without adding throughput.
@@ -76,6 +76,7 @@ def measure_alone(name: str, mpk: Path) -> model_report.Report:
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
     model = pyneat.Model(str(mpk))
+    model_report.log(f"measuring {name} alone")
     benchmark = model.benchmark(options)
     model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
     return model_report.from_performance(
