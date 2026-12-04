@@ -245,7 +245,7 @@ MLA stage with MLA-RT after latency and throughput measurement:
 - `mla_stage_stats` gives each MLA stage's `stage_index` and mean `latency_us`.
 
 Each has a `status`: `ok`, `not requested`, or why Core could not profile. A
-stage index counts all executable stages, including A65 stages, so MLA indices
+stage index counts all executable stages, including CPU (`A65`) stages, so MLA indices
 can have gaps. Profile on an idle DevKit with `mla-rt` in `PATH`. The profile is
 a separate pass with MLA-RT's default inputs, so its summed time is not the
 model's end-to-end latency.

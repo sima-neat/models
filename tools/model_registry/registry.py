@@ -398,7 +398,10 @@ def _catalog_outputs(model: JsonObject) -> tuple[list[JsonObject], list[JsonObje
     builds = [item for item in model.get("builds", []) if item.get("build_profile_id") not in selections]
     packages = [item for item in model.get("packages", []) if item.get("build_profile_id") not in selections]
     for profile_id, selection in selections.items():
-        requirements = selection["requirements"]
+        # The registry leaves requirements out of a branch selection. It keeps the selection only
+        # while the profile's build_requirements equal them.
+        requirements = (selection["requirements"] if "requirements" in selection
+                        else model["build_requirements"][profile_id])
         components = [item for item in selection["artifacts"] if item.get("component_id")]
         for component in components:
             invocation = next(item for item in requirements["invocations"]
