@@ -90,7 +90,9 @@ def _afe_layout(array: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(array.transpose(0, 2, 3, 1) if array.ndim == 4 else array)
 
 
-def _quantize_component(graph: Path, name: str, component_id: str, parameters: dict[str, Any]) -> Any:
+def _quantize_component(
+    graph: Path, name: str, component_id: str, parameters: dict[str, Any], type_conversions_on_mla: bool = False
+) -> Any:
     shapes = COMPONENT_GRAPHS[component_id]["inputs"]
     importer = onnx_source(str(graph), shape_dict=shapes, layout="NCHW", flexible_batch_size=True)
     loaded = load_model(importer, target=gen2_target)
@@ -99,6 +101,7 @@ def _quantize_component(graph: Path, name: str, component_id: str, parameters: d
         quantization_config=_quantization_config(parameters),
         model_name=name,
         log_level=compiler_log_level(),
+        **({"type_conversions_on_mla": True} if type_conversions_on_mla else {}),
     )
 
 
@@ -272,7 +275,9 @@ def _text_phase(graph: Path, temporary_dir: Path, profile_id: str, parameters: d
     with np.load(temporary_dir / PROMPTS_FILE) as saved:
         prompts = saved["prompts"]
     name = _component_name(profile_id, "text_encoder")
-    encoder = _quantize_component(graph, name, "text_encoder", parameters)
+    # The CPU sends the text encoder float32 token embeddings and reads float32 back, with no Neat preprocessing to
+    # convert them, so the MLA quantizes its input and dequantizes its output itself.
+    encoder = _quantize_component(graph, name, "text_encoder", parameters, type_conversions_on_mla=True)
     _compile_component(encoder, temporary_dir / name, "text_encoder")
     with np.load(temporary_dir / REFERENCE_OUTPUTS) as saved:
         reference = saved["text_embeds"]

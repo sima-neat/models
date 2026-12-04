@@ -121,7 +121,7 @@ def quantization_config(parameters) -> QuantizationParams:
     raise ValueError(f"Unsupported precision: {precision!r}")
 
 
-def quantize_component(graph, name, parameters, arrays):
+def quantize_component(graph, name, parameters, arrays, type_conversions_on_mla=False):
     """Quantize one component; arrays holds its calibration inputs, or None when it skips calibration."""
     loaded = load_model(onnx_source(str(graph), layout="NCHW"))
     data = None
@@ -136,6 +136,7 @@ def quantize_component(graph, name, parameters, arrays):
         quantization_config=quantization_config(parameters),
         model_name=name,
         log_level=compiler_log_level(),
+        **({"type_conversions_on_mla": True} if type_conversions_on_mla else {}),
     )
     if "bf16_regions" in parameters:
         require_mixed_precision(quantized)
@@ -267,7 +268,11 @@ def backbone_phase(profile, parameters, dataset, calibration_names, evaluation_n
 
 
 def decoder_phase(profile, parameters, work):
-    model = quantize_component(work / "graphs/decoder.onnx", f"{MODEL_ID}_{profile}_decoder", parameters, None)
+    # The CPU sends the decoder float32 tensors and reads float32 back, with no Neat preprocessing or box decoder to
+    # convert them, so the MLA quantizes its inputs and dequantizes its outputs itself.
+    model = quantize_component(
+        work / "graphs/decoder.onnx", f"{MODEL_ID}_{profile}_decoder", parameters, None, type_conversions_on_mla=True
+    )
     compile_component(model, work, "decoder")
     compared = []
     with (

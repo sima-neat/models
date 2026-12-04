@@ -166,6 +166,9 @@ def _load_and_quantize(
         quantization_config=_quantization(parameters),
         model_name=model_name,
         log_level=compiler_log_level(),
+        # The CPU sends both components float32 tensors and reads float32 back, with no Neat preprocessing to
+        # convert them, so the MLA quantizes their inputs and dequantizes their outputs itself.
+        type_conversions_on_mla=True,
     )
     return loaded, quantized, afe_inputs
 

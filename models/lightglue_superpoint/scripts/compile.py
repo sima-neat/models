@@ -144,6 +144,9 @@ def quantize(source: Path, profile_id: str, dataset: Path | None, seed: int) -> 
         quantization_config=config,
         model_name=f"{MODEL_ID}_{profile_id}",
         log_level=compiler_log_level(),
+        # The CPU sends the matcher float32 keypoints and descriptors and reads float32 back, with no Neat
+        # preprocessing to convert them, so the MLA quantizes its inputs and dequantizes its outputs itself.
+        type_conversions_on_mla=True,
     )
     if regions:
         _require_bf16_regions(quantized, regions)
