@@ -64,6 +64,23 @@ INT8 quantization defaults to `--requant_mode sima` for faster quantization.
 If the resulting accuracy is insufficient, retry with `--requant_mode tflite`.
 It is slower but may improve accuracy.
 
+## Weights set to zero
+
+An INT8 compile can log, per convolution, "Saturation was detected for integer
+convolution. Weights were set to zero to avoid numeric saturation." and suggest
+bfloat16 quantization. When it does, measure the build's accuracy on its full
+accuracy dataset before switching, because the warning alone does not mean a
+loss, and the number of warned layers does not predict the size of the loss.
+Switch only when that measured accuracy falls short. Small squeeze-and-excitation
+convolutions draw most of these warnings.
+
+Evidence, Model Compiler 3.0.1.0, `w8a8` with MSE calibration on 20 ImageNet
+images, top-1 on all 50,000 ImageNet validation images: ten RegNetX and RegNetY
+builds logged 0 to 20 warned layers each, 42 of RegNetY's 44 in
+squeeze-and-excitation `fc1` or `fc2` convolutions, and every build stayed within
+1.3% of its FP32 top-1. RegNetY-1.6GF, with 20 warned layers, lost 0.4 points;
+RegNetY-3.2GF, with 7, lost 1.0.
+
 ## Outputs
 
 The script writes into `<build_dir>/<model_basename>/`, named after the source

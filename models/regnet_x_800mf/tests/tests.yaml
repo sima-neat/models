@@ -1,0 +1,22 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      imagenet-2012-val:
+        top1_accuracy: 0.7733
+        top5_accuracy: 0.9365
+    w8a8:
+      imagenet-2012-val:
+        top1_accuracy: 0.7685
+        top5_accuracy: 0.9352
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 1135.5
+    w8a8:
+      throughput_fps: 2604.9
