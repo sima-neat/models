@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Compile one RT-DETRv2 R50vd build profile with the registry's existing flow.
+"""Split, quantize and compile one RT-DETRv2 R50vd build profile into backbone and decoder MPKs.
 
-model.yaml owns each component's precision. Both components run BF16 activations, which
-need no calibrated ranges, so neither calibrates. Full-model fidelity is diagnostic because
-quantization can reorder selected queries; COCO evaluation is the task gate.
+Full-model fidelity is diagnostic, because quantization can reorder selected queries; COCO accuracy is the gate.
 """
 
 from __future__ import annotations
@@ -34,9 +32,8 @@ MODEL_ID = "rt_detr_v2_r50vd"
 COMPONENTS = ("backbone", "decoder")
 SHAPES = {"backbone": {INPUT: INPUT_SHAPE}, "decoder": DECODER_INPUTS}
 OUTPUT_SHAPES = {"backbone": tuple(BACKBONE_OUTPUTS.values()), "decoder": tuple(OUTPUTS.values())}
-# How far the floating split and bounded reference logits may move the outputs. Measured on 50 COCO val2017
-# images: boxes 1.6e-3 and logits 4.0e-3 at most, on low-score queries, where upstream's float32
-# inverse_sigmoid(sigmoid(z)) loses precision that the bounded Clip keeps.
+# How far the split and bounded reference logits may move the outputs. On 50 COCO val2017 images they
+# moved boxes by 1.6e-3 and logits by 4.0e-3 at most, on low-score queries.
 SPLIT_TOLERANCE = {"pred_boxes": 5e-3, "pred_logits": 1e-2}
 
 
@@ -54,7 +51,6 @@ def _component_parameters(metadata, profile_id):
 
 
 def quantization_config(parameters) -> QuantizationParams:
-    """BF16 weights and activations; BF16 needs no calibrated ranges."""
     if parameters != {"precision": "w16a16"}:
         raise ValueError(f"unsupported build parameters {parameters!r}, expected {{'precision': 'w16a16'}}")
     return QuantizationParams(

@@ -1,9 +1,6 @@
-"""Split the validated static RT-DETRv2 R50vd export at its CPU proposal-selection boundary.
+"""Split the RT-DETRv2 R50vd export at its CPU Top300 proposal selection and rewrite both parts for the compiler.
 
-Shape freezing and the proposal split preserve numerical operations. The backbone then gets
-finite invalid anchors, and the decoder gets per-head attention sampling, which reorders no
-arithmetic, and the bounded reference logits below, a measured approximation that compile.py
-checks against the original floating model.
+Only the decoder's bounded reference logits approximate upstream; compile.py checks them against the original model.
 """
 
 from __future__ import annotations
@@ -33,9 +30,8 @@ LEVELS = tuple((IMAGE_SIZE // stride, IMAGE_SIZE // stride) for stride in (8, 16
 POINTS = (4, 4, 4)
 TOKENS = sum(height * width for height, width in LEVELS)
 DECODER_LAYERS = 6
-# Upstream marks anchors outside (0.01, 0.99) with float32's maximum, which BF16 cannot hold.
-# Any logit this large reaches the decoder as the same reference: sigmoid gives 1 exactly in
-# float32, and the decoder's bounded reference logits clip it to their upper bound.
+# Replaces upstream's float32-maximum logit for invalid anchors, which BF16 cannot hold. Its float32
+# sigmoid is 1 exactly, as the maximum's is, so the decoder sees the same reference.
 INVALID_ANCHOR_LOGIT = 1e4
 INPUT = "input"
 REFERENCE_LOGITS = "reference_logits"
@@ -415,8 +411,7 @@ def _attention_levels(graph, concat):
 def per_head_attention(model):
     """Sample each attention head on its own, as the compiler needs batch-one GridSample.
 
-    Upstream folds the eight heads into the GridSample batch. Each head samples, weights
-    and reduces its own channels, so separating the heads reorders no arithmetic.
+    Each head samples, weights and reduces only its own channels, so the split reorders no arithmetic.
     """
     model = deepcopy(model)
     graph = index(model)
@@ -550,14 +545,9 @@ def _inverse_sigmoid_input(graph, log, epsilon):
 
 
 def bounded_reference_logits(model):
-    """Replace each decoder layer's inverse_sigmoid(sigmoid(z)) chain, not arbitrary Log ops.
+    """Replace each decoder layer's inverse_sigmoid(sigmoid(z)) chain with z clipped to +/- -log(eps).
 
-    Every layer refines its reference box as sigmoid(delta + inverse_sigmoid(reference)), and
-    the reference is the previous layer's sigmoid, or the sigmoid of the decoder's input
-    reference logits. AFE lowers Log to a calibrated INT8 lookup even under a BF16 policy, and
-    its wide positive input range loses useful reference values. For each checked chain, clamp
-    z to +/- -log(eps). FP32 sigmoid saturation makes this an approximation, not an
-    algebraically exact floating-point cancellation.
+    A BF16 build runs Log as an INT8 lookup; see sima-compile-model "Inverse sigmoid of a sigmoid in a BF16 build".
     """
     model = deepcopy(model)
     graph = index(model)
@@ -588,11 +578,7 @@ def bounded_reference_logits(model):
 
 
 def finite_invalid_anchors(model):
-    """Replace the backbone's constant anchor computation with its value, keeping invalid anchors finite.
-
-    After shape freezing, the anchors depend on no input. Evaluating them once is exact for
-    every valid anchor; each invalid one, upstream's float32 maximum, becomes INVALID_ANCHOR_LOGIT.
-    """
+    """Replace the backbone's input-independent anchors with their value, invalid ones with INVALID_ANCHOR_LOGIT."""
     model = deepcopy(model)
     graph = index(model)
     add = graph.producer(REFERENCE_LOGITS, "Add")
