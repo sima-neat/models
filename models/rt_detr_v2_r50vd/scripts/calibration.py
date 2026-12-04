@@ -11,11 +11,11 @@ import numpy as np
 from model_inputs.images import image_names, read_images
 from PIL import Image
 
-IMAGE_SIZE = 640
-QUERY_COUNT = 300
+IMAGE_SIZE = 640  # same as surgery.IMAGE_SIZE
+QUERY_COUNT = 300  # same as surgery.QUERY_COUNT
 # Proposals the backbone scores, one per cell of its 80x80, 40x40 and 20x20 maps, and the decoder width.
-TOKENS = 8400
-WIDTH = 256
+TOKENS = 8400  # same as surgery.TOKENS
+WIDTH = 256  # same as surgery.WIDTH
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".webp")
 # RT-DETRv2 takes RGB scaled to [0, 1] with no ImageNet mean or std.
 MEAN = np.zeros(3, np.float32)
@@ -26,7 +26,7 @@ def select_images(dataset: Path, seed: int, start: int, count: int) -> tuple[str
     """Return images start to start + count of the dataset's seeded shuffle."""
     names = image_names(dataset, IMAGE_SUFFIXES)
     if start < 0 or count < 1:
-        raise ValueError("an image selection needs a non-negative start and a positive count")
+        raise ValueError(f"image selection start {start} and count {count}, expected start >= 0 and count >= 1")
     if len(names) < start + count:
         raise ValueError(f"dataset contains {len(names)} images, but {start + count} are required")
     random.Random(seed).shuffle(names)
@@ -41,24 +41,23 @@ def preprocess_image(content: bytes) -> np.ndarray:
 
 
 def load_images(dataset: Path, names: Sequence[str]) -> np.ndarray:
-    if not names:
-        raise ValueError("at least one image must be selected")
     images = read_images(dataset, names)
     return np.stack([preprocess_image(images[name]) for name in names])
 
 
 def to_afe_layout(array: np.ndarray) -> np.ndarray:
-    if array.ndim == 4:
-        array = array.transpose(0, 2, 3, 1)
-    return np.ascontiguousarray(array)
+    return np.ascontiguousarray(array.transpose(0, 2, 3, 1))
 
 
 def select_top_queries(scores, content, reference_logits):
     """Gather content and raw references in stable Top300 order, never attention memory."""
-    if scores.shape != (1, TOKENS) or content.shape != (1, TOKENS, WIDTH) or reference_logits.shape != (1, TOKENS, 4):
-        raise ValueError("Unexpected RT-DETRv2 proposal boundary")
-    if any(x.dtype != np.float32 or not np.isfinite(x).all() for x in (scores, content, reference_logits)):
-        raise ValueError("Expected finite float32 proposal tensors")
+    shapes = (scores.shape, content.shape, reference_logits.shape)
+    if shapes != ((1, TOKENS), (1, TOKENS, WIDTH), (1, TOKENS, 4)):
+        raise ValueError(f"proposal shapes {shapes}, expected (1, {TOKENS}), (1, {TOKENS}, {WIDTH}), (1, {TOKENS}, 4)")
+    tensors = (scores, content, reference_logits)
+    if any(x.dtype != np.float32 or not np.isfinite(x).all() for x in tensors):
+        dtypes = [str(x.dtype) for x in tensors]
+        raise ValueError(f"proposal dtypes {dtypes} or non-finite values, expected finite float32")
     order = np.argsort(-scores, axis=1, kind="stable")[0, :QUERY_COUNT]
     return tuple(x[0, order, :].reshape(1, QUERY_COUNT, x.shape[-1]) for x in (content, reference_logits))
 
