@@ -12,16 +12,16 @@ modalities:
 architecture: lightglue
 
 # The official SuperPoint LightGlue weights (Apache-2.0) fine-tuned for SuperPoint Open's descriptors; the checkpoint
-# holds the matcher only. Its training images are Isaac Sim renders of NVIDIA's Omniverse demo city assets: the README's
-# Limitations section says what that means for redistribution.
+# holds the matcher only. Its training images are Isaac Sim renders of an airfield scene built only from CC0 and
+# CC-BY-4.0 assets, credited in the Hugging Face repository's CREDITS.md.
 license:
   spdx: Apache-2.0
   redistribution: allowed
   attribution: LightGlue is developed by ETH Zurich's Computer Vision and Geometry Lab and distributed under Apache-2.0. These weights are SiMa.ai's fine-tune of the official SuperPoint LightGlue weights for SuperPoint Open, under Apache-2.0. The package holds the matcher only, not SuperPoint.
 
 upstream:
-  repository: https://huggingface.co/viktor-zaritskyi-sima/lightglue-superpoint-open-isaac
-  revision: 143555f99fba4a5577e90f7212c6c7cb8728c4f5
+  repository: https://huggingface.co/viktor-zaritskyi-sima/lightglue-superpoint-open
+  revision: fb1dbc8b40af50e2f27edf6e39b1f98ea9ed1d24
   derived_from: https://huggingface.co/ETH-CVG/lightglue_superpoint/tree/5f5f626efee99f37dbc9eafea879d24d297aeab8
 
 resources:
@@ -34,11 +34,11 @@ resources:
 
 conversion:
   source:
-    repository: viktor-zaritskyi-sima/lightglue-superpoint-open-isaac
-    revision: 143555f99fba4a5577e90f7212c6c7cb8728c4f5
+    repository: viktor-zaritskyi-sima/lightglue-superpoint-open
+    revision: fb1dbc8b40af50e2f27edf6e39b1f98ea9ed1d24
     main_file: model.safetensors
     files:
-      model.safetensors: {sha256: ca0c014b0895a832ad645922993c05c6fe3dabff2025294ea4e367b984ae882a, size_bytes: 49809620}
+      model.safetensors: {sha256: 289522512e0b98538d1e27a3b98e7bcbe134d37ef79831d7e38bf5835eb1808a, size_bytes: 49809620}
       config.json: {sha256: adea6db482a567b4f01c342b5771f18a0cdcdef047a44974f22e3bf490714471, size_bytes: 898}
   outputs: [weights.pth]
 
