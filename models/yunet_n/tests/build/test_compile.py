@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import io
 import json
 import random
 import sys
-import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -14,45 +12,14 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.errors import ValidationError
-from onnx import helper, numpy_helper
-
-
-def _yunet_like(path: Path, heads: dict[str, int], strides: tuple[int, ...], broken: str | None = None) -> Path:
-    """A small graph with YuNet's input and head tails: Conv, Transpose(0, 2, 3, 1), Reshape, then Sigmoid on scores."""
-    rng = np.random.RandomState(0)
-    nodes, initializers, outputs = [], [], []
-    for head, channels in heads.items():
-        for stride in strides:
-            name, side = f"{head}_{stride}", 640 // stride
-            initializers.append(
-                numpy_helper.from_array(
-                    rng.normal(0, 0.01, (channels, 3, stride, stride)).astype(np.float32), f"{name}_w"
-                )
-            )
-            initializers.append(numpy_helper.from_array(np.array([1, -1, channels], np.int64), f"{name}_shape"))
-            nodes.append(helper.make_node("Conv", ["input", f"{name}_w"], [f"{name}_conv"], strides=[stride, stride],
-                                          kernel_shape=[stride, stride]))
-            perm = [0, 3, 2, 1] if name == broken else [0, 2, 3, 1]
-            nodes.append(helper.make_node("Transpose", [f"{name}_conv"], [f"{name}_t"], perm=perm))
-            scored = head in ("cls", "obj")
-            nodes.append(helper.make_node("Reshape", [f"{name}_t", f"{name}_shape"], [f"{name}_r" if scored else name]))
-            if scored:
-                nodes.append(helper.make_node("Sigmoid", [f"{name}_r"], [name]))
-            outputs.append(helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1, side * side, channels]))
-    graph = helper.make_graph(
-        nodes, "yunet_like", [helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, [1, 3, 640, 640])],
-        outputs, initializers,
-    )
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)], ir_version=10), path)
-    return path
 
 
 def test_surgery_exposes_the_head_maps_and_keeps_upstream_outputs_exactly(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, load_script: Callable[[str], ModuleType], yunet_like: Callable[..., Path]
 ) -> None:
     ort = pytest.importorskip("onnxruntime")
     surgery = load_script("surgery")
-    source = _yunet_like(tmp_path / "yunet.onnx", surgery.HEADS, surgery.STRIDES)
+    source = yunet_like(tmp_path / "yunet.onnx", surgery.HEADS, surgery.STRIDES)
 
     cut = surgery.prepare_model(source, tmp_path / "graphs")
 
@@ -72,58 +39,48 @@ def test_surgery_exposes_the_head_maps_and_keeps_upstream_outputs_exactly(
 
 
 def test_surgery_rejects_a_head_that_does_not_flatten_channels_last(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, load_script: Callable[[str], ModuleType], yunet_like: Callable[..., Path]
 ) -> None:
     surgery = load_script("surgery")
-    source = _yunet_like(tmp_path / "yunet.onnx", surgery.HEADS, surgery.STRIDES, broken="kps_32")
+    source = yunet_like(tmp_path / "yunet.onnx", surgery.HEADS, surgery.STRIDES, broken="kps_32")
 
     with pytest.raises(ValueError, match="kps_32's Transpose permutes"):
         surgery.prepare_model(source, tmp_path / "graphs")
-
-
-def _png(width: int, height: int, colour: tuple[int, int, int] = (40, 80, 120)) -> bytes:
-    import cv2
-
-    ok, encoded = cv2.imencode(".png", np.full((height, width, 3), colour, np.uint8))
-    assert ok
-    return encoded.tobytes()
 
 
 @pytest.mark.parametrize(
     ("width", "height", "expected"), [(1024, 768, (640, 480, 0, 80)), (300, 401, (479, 640, 80, 0))]
 )
 def test_letterbox_centres_the_image_and_pads_with_zeros(
-    load_script: Callable[[str], ModuleType], width: int, height: int, expected: tuple[int, int, int, int]
+    load_script: Callable[[str], ModuleType],
+    png: Callable[..., bytes],
+    width: int,
+    height: int,
+    expected: tuple[int, int, int, int],
 ) -> None:
     calibration = load_script("calibration")
     resized_width, resized_height, left, top = expected
 
-    image = calibration.preprocess_image(_png(width, height))
+    image = calibration.preprocess_image(png(width, height, (120, 80, 40)))
 
     assert (image.shape, image.dtype) == ((640, 640, 3), np.float32)
-    # BGR pixel values in [0, 255], unnormalized: the PNG's (40, 80, 120) colour comes back as stored.
+    # BGR pixel values in [0, 255], unnormalized: the PNG's RGB (120, 80, 40) colour comes back in BGR order.
     np.testing.assert_array_equal(image[top + resized_height // 2, left + resized_width // 2], [40, 80, 120])
     assert (image[:top] == 0).all() and (image[:, :left] == 0).all()
     assert (image[top + resized_height :] == 0).all() and (image[:, left + resized_width :] == 0).all()
 
 
-def _write_archive(path: Path, files: dict[str, bytes]) -> Path:
-    with tarfile.open(path, "w:gz") as archive:
-        for name, content in files.items():
-            member = tarfile.TarInfo(name)
-            member.size = len(content)
-            archive.addfile(member, io.BytesIO(content))
-    return path
-
-
 def test_calibration_and_fidelity_draw_disjoint_training_images(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
+    png: Callable[..., bytes],
+    write_archive: Callable[[Path, dict[str, bytes]], Path],
 ) -> None:
     calibration = load_script("calibration")
     names = [f"wider-face-cal/WIDER_train/images/0--Parade/0_Parade_{index}.jpg" for index in range(10)]
-    files = {name: _png(64, 48) for name in names}
-    files["wider-face-cal/WIDER_val/images/0--Parade/0_Parade_val.jpg"] = _png(64, 48)
-    archive = _write_archive(tmp_path / "wider.tgz", files)
+    files = {name: png(64, 48) for name in names}
+    files["wider-face-cal/WIDER_val/images/0--Parade/0_Parade_val.jpg"] = png(64, 48)
+    archive = write_archive(tmp_path / "wider.tgz", files)
     expected = sorted(names)
     random.Random(42).shuffle(expected)
 
@@ -210,30 +167,16 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
         assert data is None
 
 
-def _mpk_manifest(recipe: ModuleType) -> dict:
-    (input_size,) = recipe.INPUT_BYTES.values()
-    return {
-        "input_nodes": [{"name": recipe.INPUT, "size": input_size}],
-        "plugins": [
-            {"sequence": 1, "processor": "EV74"},
-            {"sequence": 2, "processor": "MLA"},
-            {"sequence": 3, "processor": "EV74", "config_params": {"kernel": "pass_through"},
-             "output_nodes": [{"size": size} for size in recipe.OUTPUT_BYTES]},
-        ],
-    }
-
-
-def _write_mpk(path: Path, manifest: dict, extra: tuple[str, ...] = ()) -> None:
-    members = {"model.elf": b"elf", "model_mpk.json": json.dumps(manifest).encode(), **{name: b"" for name in extra}}
-    _write_archive(path, members)
-
-
 @pytest.mark.parametrize("case", ["valid", "two_mla", "host", "shared_object", "reordered", "input"])
 def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
-    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
+    tmp_path: Path,
+    case: str,
+    load_script: Callable[[str], ModuleType],
+    write_archive: Callable[[Path, dict[str, bytes]], Path],
+    yunet_mpk_manifest: Callable[[ModuleType], dict],
 ) -> None:
     recipe = load_script("compile")
-    manifest = _mpk_manifest(recipe)
+    manifest = yunet_mpk_manifest(recipe)
     plugins = manifest["plugins"]
     if case == "two_mla":
         plugins.insert(2, {"sequence": 2, "processor": "MLA"})
@@ -245,8 +188,10 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
         outputs[0], outputs[9] = outputs[9], outputs[0]
     elif case == "input":
         manifest["input_nodes"][0]["name"] = "images"
-    archive = tmp_path / "model_mpk.tar.gz"
-    _write_mpk(archive, manifest, ("libhost.so",) if case == "shared_object" else ())
+    files = {"model.elf": b"elf", "model_mpk.json": json.dumps(manifest).encode()}
+    if case == "shared_object":
+        files["libhost.so"] = b""
+    archive = write_archive(tmp_path / "model_mpk.tar.gz", files)
 
     if case == "valid":
         recipe.audit_mpk(archive)

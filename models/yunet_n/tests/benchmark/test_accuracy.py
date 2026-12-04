@@ -12,17 +12,11 @@ import pytest
 from model_registry.model_tests import measured_shortfalls
 
 
-def _empty_maps(accuracy: ModuleType) -> dict[str, np.ndarray]:
-    """Head maps with no face anywhere: zero scores and zero offsets."""
-    return {
-        name: np.zeros((accuracy.GRIDS[int(name.split("_")[1])] ** 2, accuracy.HEADS[name.split("_")[0]]), np.float32)
-        for name in accuracy.OUTPUTS
-    }
-
-
-def test_decode_places_a_cell_as_facedetectoryn_does(load_script: Callable[[str], ModuleType]) -> None:
+def test_decode_places_a_cell_as_facedetectoryn_does(
+    load_script: Callable[[str], ModuleType], yunet_empty_maps: Callable[[ModuleType], dict[str, np.ndarray]]
+) -> None:
     accuracy = load_script("accuracy")
-    maps = _empty_maps(accuracy)
+    maps = yunet_empty_maps(accuracy)
     # Stride 16, row 3, column 5: cell 3 * 40 + 5.
     cell = 3 * 40 + 5
     maps["cls_16"][cell], maps["obj_16"][cell] = 0.81, 0.64
@@ -39,9 +33,11 @@ def test_decode_places_a_cell_as_facedetectoryn_does(load_script: Callable[[str]
     assert scores.shape == (6400 + 1600 + 400,) and np.count_nonzero(scores) == 1
 
 
-def test_detections_return_to_image_pixels_through_the_letterbox(load_script: Callable[[str], ModuleType]) -> None:
+def test_detections_return_to_image_pixels_through_the_letterbox(
+    load_script: Callable[[str], ModuleType], yunet_empty_maps: Callable[[ModuleType], dict[str, np.ndarray]]
+) -> None:
     accuracy = load_script("accuracy")
-    maps = _empty_maps(accuracy)
+    maps = yunet_empty_maps(accuracy)
     cell = 20 * 80 + 40
     maps["cls_8"][cell] = maps["obj_8"][cell] = 0.9
     maps["bbox_8"][cell] = [0.0, 0.0, np.log(4.0), np.log(4.0)]
@@ -78,17 +74,11 @@ def test_dataset_is_the_extracted_folder_or_the_directory_holding_it(
         accuracy.parse_dataset(parser, f"wider-face-val={tmp_path / 'missing'}")
 
 
-def _truth() -> list:
-    """Two images: three faces the hard subset scores (one also easy), and one image without faces."""
-    faces = np.array([[10, 10, 40, 40], [100, 100, 20, 20], [200, 50, 30, 30]], float)
-    keep = {"easy": np.array([1]), "medium": np.array([1, 2]), "hard": np.array([1, 2, 3])}
-    empty = {setting: np.zeros(0, int) for setting in ("easy", "medium", "hard")}
-    return [("0--Parade", "a", faces, keep), ("0--Parade", "b", np.zeros((0, 4)), empty)]
-
-
-def test_wider_face_ap_rewards_found_faces_and_ignores_unscored_ones(load_script: Callable[[str], ModuleType]) -> None:
+def test_wider_face_ap_rewards_found_faces_and_ignores_unscored_ones(
+    load_script: Callable[[str], ModuleType], wider_face_truth: list
+) -> None:
     accuracy = load_script("accuracy")
-    truth = _truth()
+    truth = wider_face_truth
     perfect = {("0--Parade", "a"): np.array([[10, 10, 40, 40, 0.9], [100, 100, 20, 20, 0.8], [200, 50, 30, 30, 0.7]])}
     missing = {("0--Parade", "a"): np.array([[10, 10, 40, 40, 0.9], [100, 100, 20, 20, 0.8]])}
 
@@ -99,9 +89,11 @@ def test_wider_face_ap_rewards_found_faces_and_ignores_unscored_ones(load_script
     assert found["hard"] == pytest.approx(2 / 3)
 
 
-def test_wider_face_ap_scores_detections_when_every_score_is_equal(load_script: Callable[[str], ModuleType]) -> None:
+def test_wider_face_ap_scores_detections_when_every_score_is_equal(
+    load_script: Callable[[str], ModuleType], wider_face_truth: list
+) -> None:
     accuracy = load_script("accuracy")
-    truth = _truth()
+    truth = wider_face_truth
     single = {("0--Parade", "a"): np.array([[10, 10, 40, 40, 0.9]])}
 
     # A lone detection must score, not fall to AP 0; with no detections only placeholders remain and AP is 0.
@@ -109,15 +101,20 @@ def test_wider_face_ap_scores_detections_when_every_score_is_equal(load_script: 
     assert accuracy.evaluate({}, truth) == pytest.approx({"easy": 0.0, "medium": 0.0, "hard": 0.0})
 
 
-def test_wider_face_ap_rejects_images_without_a_scored_face(load_script: Callable[[str], ModuleType]) -> None:
+def test_wider_face_ap_rejects_images_without_a_scored_face(
+    load_script: Callable[[str], ModuleType], wider_face_truth: list
+) -> None:
     accuracy = load_script("accuracy")
 
     with pytest.raises(ValueError, match="no easy faces"):
-        accuracy.evaluate({}, _truth()[1:])
+        accuracy.evaluate({}, wider_face_truth[1:])
 
 
 def test_fp32_baseline_feeds_the_onnx_the_letterboxed_nchw_image(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    yunet_empty_maps: Callable[[ModuleType], dict[str, np.ndarray]],
 ) -> None:
     pytest.importorskip("onnxruntime")
     baseline = load_script("fp32_baseline_accuracy")
@@ -135,7 +132,7 @@ def test_fp32_baseline_feeds_the_onnx_the_letterboxed_nchw_image(
 
         def run(self, names, feeds):
             received.append(feeds["input"])
-            return [np.zeros((1, *head.shape), np.float32) for head in _empty_maps(baseline.accuracy).values()]
+            return [np.zeros((1, *head.shape), np.float32) for head in yunet_empty_maps(baseline.accuracy).values()]
 
     monkeypatch.setattr("onnxruntime.InferenceSession", Session)
     image = np.full((640, 640, 3), 7.0, np.float32)
@@ -148,10 +145,10 @@ def test_fp32_baseline_feeds_the_onnx_the_letterboxed_nchw_image(
 
 
 def test_fp32_baseline_scores_with_the_accuracy_evaluation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], wider_face_truth: list
 ) -> None:
     baseline = load_script("fp32_baseline_accuracy")
-    truth = _truth()
+    truth = wider_face_truth
     rows = [np.array([[10, 10, 40, 40, 0.9], [100, 100, 20, 20, 0.8]]), np.zeros((0, 5))]
     monkeypatch.setattr(baseline.accuracy, "parse_dataset", lambda parser, value: tmp_path)
     monkeypatch.setattr(baseline.accuracy, "load_ground_truth", lambda root: truth)
