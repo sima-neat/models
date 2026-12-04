@@ -142,7 +142,9 @@ Python port of the official evaluation
 holds them:
 
 - Every detection score is rescaled to 0 to 1 by the minimum and maximum over
-  the whole split.
+  the whole split. When all scores are equal, such as a single detection or
+  only placeholders, every score becomes 1, so all detections rank at the top
+  threshold instead of dividing by zero.
 - An image without detections contributes one placeholder detection,
   `[10, 10, 20, 20]` with score 0.002.
 - In each image, each detection in descending score order takes the
