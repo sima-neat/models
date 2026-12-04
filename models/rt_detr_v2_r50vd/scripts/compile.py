@@ -105,7 +105,7 @@ def audit_mpk(archive, component):
 def compile_component(model, root, component):
     output = root / component
     output.mkdir()
-    model.compile(output_path=str(output), batch_size=1, log_level=compiler_log_level())
+    model.compile(output_path=str(output), log_level=compiler_log_level())
     archives = sorted(output.glob("*_mpk.tar.gz"))
     if len(archives) != 1:
         raise RuntimeError(f"expected one {component} MPK, found {len(archives)}")
@@ -113,10 +113,7 @@ def compile_component(model, root, component):
 
 
 def session(path):
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    options.inter_op_num_threads = 1
-    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+    return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
 
 
 def execute_backbone(model, image):
