@@ -4,7 +4,6 @@ import io
 import json
 import random
 import sys
-import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -15,21 +14,6 @@ from model_registry.errors import ValidationError
 from PIL import Image
 
 MODEL_DIR = Path(__file__).resolve().parents[2]
-
-
-def _png(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
-    stream = io.BytesIO()
-    Image.new("RGB", (width, height), colour).save(stream, format="PNG")
-    return stream.getvalue()
-
-
-def _write_archive(path: Path, files: dict[str, bytes]) -> Path:
-    with tarfile.open(path, "w:gz") as archive:
-        for name, content in files.items():
-            member = tarfile.TarInfo(name)
-            member.size = len(content)
-            archive.addfile(member, io.BytesIO(content))
-    return path
 
 
 def test_preprocessing_follows_the_checkpoints_config(load_script: Callable[[str], ModuleType]) -> None:
@@ -80,15 +64,17 @@ def test_preprocessing_rounds_the_crop_offset_like_torchvision(load_script: Call
 def test_calibration_samples_the_requested_cal_images_from_the_archive(
     tmp_path: Path,
     load_script: Callable[[str], ModuleType],
+    png: Callable[..., bytes],
+    write_archive: Callable[[Path, dict[str, bytes]], Path],
 ) -> None:
     calibration = load_script("calibration")
-    archive = _write_archive(
+    archive = write_archive(
         tmp_path / "cal.tar.gz",
         {
-            "imagenet/cal2012/n01440764_1.JPEG": _png(300, 260),
-            "imagenet/cal2012/n01443537_1.JPEG": _png(260, 300),
+            "imagenet/cal2012/n01440764_1.JPEG": png(300, 260),
+            "imagenet/cal2012/n01443537_1.JPEG": png(260, 300),
             "imagenet/cal2012.txt": b"n01440764_1.JPEG\nn01443537_1.JPEG\n",
-            "imagenet/val2012/ILSVRC2012_val_00000001.JPEG": _png(256, 256),
+            "imagenet/val2012/ILSVRC2012_val_00000001.JPEG": png(256, 256),
         },
     )
 
@@ -104,10 +90,11 @@ def test_calibration_samples_the_requested_cal_images_from_the_archive(
 def test_split_names_read_an_extracted_directory_and_require_the_split(
     tmp_path: Path,
     load_script: Callable[[str], ModuleType],
+    png: Callable[..., bytes],
 ) -> None:
     calibration = load_script("calibration")
     (tmp_path / "val2012").mkdir()
-    (tmp_path / "val2012" / "x.JPEG").write_bytes(_png(256, 256))
+    (tmp_path / "val2012" / "x.JPEG").write_bytes(png(256, 256))
 
     assert calibration.split_names(tmp_path, "val2012") == ["val2012/x.JPEG"]
     with pytest.raises(ValueError, match="no images under cal2012/"):
@@ -187,7 +174,10 @@ def _mpk_manifest() -> dict:
 
 @pytest.mark.parametrize("case", ["valid", "two_inputs", "output", "two_mla", "host", "shared_object"])
 def test_mpk_audit_requires_one_mla_segment_and_the_image_to_logits_interface(
-    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
+    tmp_path: Path,
+    case: str,
+    load_script: Callable[[str], ModuleType],
+    write_archive: Callable[[Path, dict[str, bytes]], Path],
 ) -> None:
     recipe = load_script("compile")
     manifest = _mpk_manifest()
@@ -203,7 +193,7 @@ def test_mpk_audit_requires_one_mla_segment_and_the_image_to_logits_interface(
         plugins.insert(2, {"sequence": 2, "processor": "A65", "name": "softmax"})
     elif case == "shared_object":
         files["libsoftmax.so"] = b"so"
-    archive = _write_archive(tmp_path / "model_mpk.tar.gz", {**files, "model_mpk.json": json.dumps(manifest).encode()})
+    archive = write_archive(tmp_path / "model_mpk.tar.gz", {**files, "model_mpk.json": json.dumps(manifest).encode()})
 
     if case == "valid":
         recipe.audit_mpk(archive, "pixel_values")
