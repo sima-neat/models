@@ -14,9 +14,8 @@ import math
 import multiprocessing
 import os
 import shutil
-import tarfile
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
@@ -24,7 +23,7 @@ from afe.apis.defines import InputName, QuantizationParams, SkipCalibration, bfl
 from afe.apis.loaded_net import load_model
 from afe.load.importers.general_importer import onnx_source
 from calibration import decoder_inputs, load_images, select_images, to_afe_layout
-from model_registry.compile_script import compiler_log_level, parse_arguments
+from model_registry.compile_script import compiler_log_level, parse_arguments, read_mpk_manifest
 from model_registry.fetch import sha256_file
 from model_registry.fidelity import write_fidelity_report
 from model_registry.model import load_model as load_metadata
@@ -78,35 +77,29 @@ def quantize_component(graph, name, parameters):
 
 def audit_mpk(archive, component):
     """Check hardware placement and the public ABI, not incidental adapter topology."""
-    with tarfile.open(archive) as stream:
-        members = stream.getmembers()
-        for member in members:
-            path = PurePosixPath(member.name)
-            if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk():
-                raise ValueError(f"Unsafe MPK member: {member.name}")
-        names = [m.name for m in members]
-        manifests = [n for n in names if n.endswith("_mpk.json")]
-        if len(manifests) != 1:
-            raise ValueError("Expected one MPK manifest")
-        manifest = json.load(stream.extractfile(manifests[0]))
+    names, manifest = read_mpk_manifest(archive)
     plugins = sorted(manifest["plugins"], key=lambda n: n["sequence"])
     mla = [n for n in plugins if n.get("processor") == "MLA"]
-    if (
-        len(mla) != 1
-        or len([n for n in names if n.endswith(".elf")]) != 1
-        or any(n.endswith(".so") or ".so." in n for n in names)
-        or any(n.get("processor") not in ("MLA", "EV74") for n in plugins)
-    ):
-        raise ValueError("Expected one MLA partition and EV74 adapters, without host model fallback")
+    elfs = [n for n in names if n.endswith(".elf")]
+    shared_objects = [n for n in names if n.endswith(".so") or ".so." in n]
+    processors = sorted({n.get("processor") for n in plugins} - {"MLA", "EV74"})
+    if len(mla) != 1 or len(elfs) != 1 or shared_objects or processors:
+        raise RuntimeError(
+            f"invalid {component} MPK: MLA={len(mla)}, ELF={len(elfs)}, other processors={processors}, "
+            f"shared_objects={shared_objects}; expected one MLA partition and EV74 adapters"
+        )
     inputs = {n["name"]: n["size"] for n in manifest["input_nodes"]}
     expected = {name: math.prod(shape) * 4 for name, shape in SHAPES[component].items()}
+    if inputs != expected:
+        raise RuntimeError(f"{component} MPK input interface mismatch: {inputs}, expected {expected}")
     terminal = plugins[-1]
-    if (
-        inputs != expected
-        or terminal.get("config_params", {}).get("kernel") != "pass_through"
-        or [n["size"] for n in terminal["output_nodes"]] != [math.prod(shape) * 4 for shape in OUTPUT_SHAPES[component]]
-    ):
-        raise ValueError(f"Unexpected {component} public input/output contract")
+    kernel = terminal.get("config_params", {}).get("kernel")
+    sizes = [n["size"] for n in terminal["output_nodes"]]
+    expected_sizes = [math.prod(shape) * 4 for shape in OUTPUT_SHAPES[component]]
+    if kernel != "pass_through" or sizes != expected_sizes:
+        raise RuntimeError(
+            f"{component} MPK output interface mismatch: {kernel} {sizes}, expected pass_through {expected_sizes}"
+        )
     return manifest
 
 

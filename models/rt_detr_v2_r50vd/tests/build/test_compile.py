@@ -6,6 +6,7 @@ import copy
 import io
 import json
 import sys
+import tarfile
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -389,6 +390,57 @@ def test_per_head_attention_rejects_other_attention_layouts(surgery, case):
             node["layer0/weights_t"].attribute[0].ints[:] = [0, 1, 2, 3]
     with pytest.raises(ValueError, match="Unsupported RT-DETRv2 graph"):
         surgery.per_head_attention(model)
+
+
+def decoder_manifest(compiler):
+    return {
+        "input_nodes": [
+            {"name": name, "size": int(np.prod(shape)) * 4} for name, shape in compiler.DECODER_INPUTS.items()
+        ],
+        "plugins": [
+            {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
+            {"sequence": 1, "processor": "MLA", "config_params": {}},
+            {
+                "sequence": 2,
+                "processor": "EV74",
+                "config_params": {"kernel": "pass_through"},
+                "output_nodes": [{"size": int(np.prod(shape)) * 4} for shape in compiler.OUTPUTS.values()],
+            },
+        ],
+    }
+
+
+def write_mpk(path, manifest, extra=()):
+    with tarfile.open(path, "w:gz") as stream:
+        for name, content in (("model.elf", b"elf"), ("model_mpk.json", json.dumps(manifest).encode()), *extra):
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            stream.addfile(info, io.BytesIO(content))
+
+
+@pytest.mark.parametrize("case", ["valid", "two_mla", "host", "shared_object", "input", "outputs"])
+def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(compiler, tmp_path, case):
+    manifest = decoder_manifest(compiler)
+    plugins, extra = manifest["plugins"], ()
+    if case == "two_mla":
+        plugins.insert(2, {"sequence": 1, "processor": "MLA", "config_params": {}})
+    elif case == "host":
+        plugins.insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
+    elif case == "shared_object":
+        extra = (("libmodel.so", b"so"),)
+    elif case == "input":
+        manifest["input_nodes"].pop()
+    elif case == "outputs":
+        outputs = plugins[-1]["output_nodes"]
+        outputs[0], outputs[1] = outputs[1], outputs[0]
+    archive = tmp_path / "decoder_mpk.tar.gz"
+    write_mpk(archive, manifest, extra)
+
+    if case == "valid":
+        assert compiler.audit_mpk(archive, "decoder") == manifest
+    else:
+        with pytest.raises(RuntimeError, match="decoder MPK"):
+            compiler.audit_mpk(archive, "decoder")
 
 
 def test_sdk_system_exit_cannot_look_like_a_successful_phase(compiler):
