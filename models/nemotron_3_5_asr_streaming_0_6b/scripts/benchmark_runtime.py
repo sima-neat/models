@@ -102,14 +102,15 @@ class Decoder:
 
 
 class Transcriber:
-    """Own one encoder Run. Call transcribe() for each independent recording."""
+    """Own one encoder Run and one language prompt. Call transcribe() for each independent recording."""
 
-    def __init__(self, mpk, package):
+    def __init__(self, mpk, package, language):
         import pyneat as pn
 
         self.pn = pn
         package = Path(package)
         self.load_package(package)
+        self.language_prompt = self.prompt_index(language)
         self.predictor, self.joiner = (cpu_session(package / f"{name}_cpu_int8.onnx") for name in CPU_GRAPHS)
         options = pn.ModelOptions()
         terminal = pn.InferenceTerminalPolicy()
@@ -139,6 +140,12 @@ class Transcriber:
         with np.load(package / "frontend.npz") as data:
             self.filters, self.window = data["mel_filters"], data["window"]
         self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
+
+    def prompt_index(self, language):
+        """Where a language's prompt, such as "en-US" or "auto", sits in the encoder's one-hot language input."""
+        if language not in self.prompts:
+            raise ValueError(f"unknown language prompt {language!r}; processor_config.json lists the prompts")
+        return self.prompts[language]
 
     def shared_zero_states(self):
         """A zero BF16 tensor for every encoder input, all views of one allocation.
@@ -216,13 +223,11 @@ class Transcriber:
         first_frame = config["first_mel_frames"] + (index - 1) * config["mel_frames"]
         return first_frame * hop_length - frontend["n_fft"] // 2, config["mel_frames"] * hop_length + win_length
 
-    def transcribe(self, audio, language="auto"):
+    def transcribe(self, audio):
         """Yield the cumulative text after each chunk of a recording, starting from fresh encoder states."""
         audio = np.asarray(audio, dtype=np.float32)
         if audio.ndim != 1 or not np.isfinite(audio).all():
             raise ValueError("expected finite mono PCM samples")
-        if language not in self.prompts:
-            raise ValueError(f"unknown language prompt {language!r}; processor_config.json lists the prompts")
         config = self.config
         mask_config, bias_config, feature_state = (
             config["subsampling_mask"],
@@ -237,7 +242,7 @@ class Transcriber:
         decoder = Decoder(self.predictor, self.joiner, config)
         states = dict(self.zero_states)
         one_hot = np.zeros((1, 1, config["language"]["prompts"]), np.float32)
-        one_hot[..., self.prompts[language]] = 1
+        one_hot[..., self.language_prompt] = 1
         states[config["language"]["input"]] = self.tensor(one_hot)
         index = 0
         while len(audio):
@@ -278,18 +283,6 @@ class Transcriber:
             index += 1
             if available < size:
                 break
-
-
-def read_audio(path):
-    from scipy.io import wavfile
-
-    rate, audio = wavfile.read(path)
-    if rate != SAMPLE_RATE or audio.ndim != 1 or audio.dtype not in (np.dtype("int16"), np.dtype("float32")):
-        raise ValueError(f"expected a 16 kHz mono PCM16 or float32 WAV: {path}")
-    audio = audio.astype(np.float32) / 32768 if audio.dtype == np.int16 else audio
-    if not len(audio) or not np.isfinite(audio).all():
-        raise ValueError(f"expected nonempty finite audio: {path}")
-    return audio
 
 
 def runtime_directory(mpk, resources=None):

@@ -14,7 +14,6 @@ from pathlib import Path
 
 import numpy as np
 
-SAMPLE_RATE = 16000  # same as surgery.SAMPLE_RATE
 # Added inside the logarithm and to the standard deviation, as transformers' ParakeetFeatureExtractor does.
 LOG_GUARD = np.float32(2**-24)
 NORMALIZATION_EPSILON = np.float32(1e-5)
@@ -205,18 +204,6 @@ def encoded_rows(config, values):
     if not np.isfinite(encoded).all():
         raise RuntimeError("the encoder returned nonfinite values")
     return encoded.reshape(shape)
-
-
-def read_audio(path):
-    from scipy.io import wavfile
-
-    rate, audio = wavfile.read(path)
-    if rate != SAMPLE_RATE or audio.ndim != 1 or audio.dtype not in (np.dtype("int16"), np.dtype("float32")):
-        raise ValueError(f"expected a {SAMPLE_RATE} Hz mono PCM16 or float32 WAV: {path}")
-    audio = audio.astype(np.float32) / 32768 if audio.dtype == np.int16 else audio
-    if not len(audio) or not np.isfinite(audio).all():
-        raise ValueError(f"expected nonempty finite audio: {path}")
-    return audio
 
 
 def runtime_directory(mpk, resources=None):

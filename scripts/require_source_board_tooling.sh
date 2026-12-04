@@ -26,11 +26,12 @@ from model_registry.fingerprints import (
     LLIMA_PERFORMANCE_TOOLING,
     PERFORMANCE_TOOLING,
     SPEECH_ACCURACY_TOOLING,
+    SPEECH_PERFORMANCE_TOOLING,
 )
 
 source = Path(sys.argv[1])
-# The speech scorer is compared for every model: the guard does not know which model it measures.
-tooling = {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *SPEECH_ACCURACY_TOOLING,
+# The speech tooling is compared for every model: the guard does not know which model it measures.
+tooling = {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *SPEECH_ACCURACY_TOOLING, *SPEECH_PERFORMANCE_TOOLING,
            "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}
 if sys.argv[2] == "llima":
     tooling.update(LLIMA_PERFORMANCE_TOOLING)

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import math
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
+from model_inputs import fleurs
 from model_registry.model_tests import measured_shortfalls
 
 
@@ -34,13 +36,14 @@ def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> Non
 
 
 def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_path, monkeypatch, capsys):
-    wavfile = pytest.importorskip("scipy.io.wavfile")
     accuracy = load_script("accuracy")
     folder = tmp_path / "audio/test"
     folder.mkdir(parents=True)
     rows = []
     for index, (name, text) in enumerate([("b.wav", "Hello, World."), ("a.wav", "Good morning")]):
-        wavfile.write(folder / name, 16000, np.zeros(1600, np.float32))
+        with wave.open(str(folder / name), "wb") as stream:
+            stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            stream.writeframes(bytes(1600 * 2))
         rows.append(f"{index}\t{name}\t{text}\t{text.lower()}\tx\t1600\tMALE")
     (tmp_path / "test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     # a.wav comes first: the recordings run in filename order.
@@ -79,23 +82,16 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     result = reported["fleurs-en-us-test"]
     # One inserted word over four reference words, after both texts lose case and punctuation.
     assert result["metrics"]["wer"] == pytest.approx(0.25)
+    assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
     assert result["details"]["inference_seconds"] >= 0
     assert status == 0
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["wer"] == 0.25
 
-
-def test_limit_scores_the_same_seeded_sample_every_time(load_script):
-    accuracy = load_script("accuracy")
-    rows = [["id", f"{index:03}.wav"] for index in range(100)]
-
-    sampled = accuracy.sample(rows, 10)
-
-    assert sampled == accuracy.sample(rows, 10) == sorted(sampled)
-    assert len({row[1] for row in sampled}) == 10
-    # A sample of the whole set, not its first recordings.
-    assert sampled != rows[:10] and sampled[-1][1] > "050.wav"
-    assert accuracy.sample(rows, None) == rows
+    heard = iter(["good morning"])
+    assert accuracy.main([*arguments, "--limit", "1"]) == 0
+    sampled = reported["fleurs-en-us-test"]
+    assert (sampled["evaluated_samples"], sampled["available_samples"]) == (1, 2)
 
 
 @pytest.mark.parametrize(
@@ -319,9 +315,9 @@ def test_runtime_files_are_found_beside_the_encoder_or_under_resources(load_scri
 
 
 def test_runtime_window_arithmetic_uses_only_the_runtime_config(load_script):
-    runtime = load_script("benchmark_runtime")
     config = runtime_config(load_script)
     rows_per_chunk = config["chunk_seconds"] * config["sample_rate"] // (config["hop_length"] * 8)
 
     assert (rows_per_chunk, math.prod(config["outputs"][0]["shape"])) == (25, 175 * 640)
-    assert runtime.SAMPLE_RATE == config["sample_rate"]
+    # The rate of the recordings both stages read.
+    assert fleurs.SAMPLE_RATE == config["sample_rate"]

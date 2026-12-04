@@ -1,6 +1,6 @@
 """Word and character error rates for speech recognition accuracy.
 
-A speech model's accuracy.py scores its transcripts with these functions, so every model is measured the same
+A speech model's accuracy.py scores its transcripts with error_rates(), so every model is measured the same
 way. Needs only the Python standard library, like the rest of model_report.
 
 Both texts are normalized before they are compared. English uses Whisper's normalizer (english_normalizer.py), the one
@@ -21,6 +21,21 @@ import unicodedata
 from collections.abc import Callable, Sequence
 
 from .english_normalizer import EnglishTextNormalizer
+
+
+def error_rates(references: Sequence[str], hypotheses: Sequence[str], language: str) -> dict[str, float]:
+    """Every speech accuracy metric of one dataset, under its name in metrics.json.
+
+    Args:
+        references: Each recording's transcription as the dataset wrote it.
+        hypotheses: The model's transcript of each recording, in the same order.
+        language: The language the recordings are spoken in, such as "en" or "hi-IN".
+    """
+    return {
+        "wer": word_error_rate(references, hypotheses, language),
+        "wer_as_written": word_error_rate_as_written(references, hypotheses),
+        "cer": char_error_rate(references, hypotheses, language),
+    }
 
 
 def normalize(text: str) -> str:

@@ -238,12 +238,41 @@ Core's evidence files are named `<component>-benchmark-report.json`.
 
 A speech recognition model runs a log-mel frontend and a token decoder on the
 CPU around its encoder MPK. Its `performance.py` times the whole path from audio
-to text and builds the Core `BenchmarkReport` itself, as Parakeet TDT 0.6B v3
-does:
+to text with the shared speech measurement, as Parakeet TDT 0.6B v3 does:
 
-- One inference is one 30-second recording, so `latency_avg_ms` is the time to
-  transcribe it and `throughput_fps` is recordings per second.
-- `real_time_factor` and `time_to_first_text_ms` carry the speech view
+```python
+from model_inputs import fleurs
+from model_report import speech_performance
+
+recordings = fleurs.performance_recordings(dataset)
+audio = [fleurs.read_audio(dataset, recording) for recording in recordings]
+with Transcriber(mpk, package) as transcriber:
+    measured = speech_performance.measure_transcription(
+        transcriber.transcribe, audio, sample_rate=fleurs.SAMPLE_RATE
+    )
+    report = speech_performance.report(
+        measured,
+        {"model": transcriber.model},
+        recordings=[recording.filename for recording in recordings],
+        pipeline="One sentence that names the recordings and what the model runs on them.",
+        mla_layer_stats={"model": layer_stats},
+        mla_stage_stats={"model": stage_stats},
+    )
+report.save(output)
+```
+
+- `fleurs.performance_recordings` selects the first FLEURS test recordings in
+  filename order that together hold at least 30 s of audio.
+- `measure_transcription` runs two warm-up passes, then at least 10 timed passes
+  over at least 60 s, with board telemetry over the timed passes. One pass
+  transcribes each recording once, each from fresh model state.
+- `report` saves `asr-timings.json` beside the report, with the time of each
+  pass and the last pass's transcript of each recording by file name.
+- `transcriber.transcribe(audio)` is the model's own. It yields the text so far
+  after each step, and the last text is the transcript. A transcript without
+  visible text stops the measurement.
+- One inference is one pass, so `latency_avg_ms` is the time for one pass and
+  `throughput_fps` is passes per second. `rtfx` carries the speech view
   ([metrics](metrics.md#speech-recognition-metrics)).
 - The MLA stats come from `Model.benchmark` on the encoder MPK. They are the
   encoder-only timing, separate from the CPU stages. `Model.benchmark` fails
@@ -256,7 +285,9 @@ does:
 - Run the MPK through `pyneat.Model`, so the report holds its execution plan.
   Core exports no execution plan for a hand-built `Graph`. Nemotron 3.5 ASR
   Streaming keeps one, because its state tensors go back in as the next call's
-  inputs without leaving the device, and its report says that no plan exists.
+  inputs without leaving the device. It passes
+  `speech_performance.ModelWithoutExecutionPlan(reason)` in place of the Model,
+  and its report says that no plan exists.
 
 ## MLA profiling
 

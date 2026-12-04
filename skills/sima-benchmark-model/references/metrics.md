@@ -56,15 +56,16 @@ How the numbers are filled:
 
 ## Speech recognition metrics
 
-A speech recognition model's performance report adds two metrics:
+A speech recognition model's performance report adds one metric:
 
 | Metric | Label | Unit | Better | Comes from |
 | --- | --- | --- | --- | --- |
-| `real_time_factor` | Real-time factor | s/audio s | lower | processing seconds per second of audio, run as fast as the DevKit allows |
-| `time_to_first_text_ms` | Time to first text | ms | lower | mean time from the first audio sample to the first text, with the audio fed at its real rate |
+| `rtfx` | RTFx | × | higher | seconds of audio transcribed per second, run as fast as the DevKit allows |
 
-Time to first text includes the audio the model must buffer before its first
-call, so it is never below that buffer.
+A value above 1 is faster than real time. One inference of a speech model is one
+pass over its recordings, so `latency_avg_ms` is the time for one pass and
+`throughput_fps` is passes per second. `rtfx` is the number to compare between
+speech models, because it does not depend on how much audio a pass holds.
 
 ## Accuracy metrics
 

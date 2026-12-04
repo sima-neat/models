@@ -221,19 +221,22 @@ dataset-image test in `tests/test_model_report.py` skips a model without an
 image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
 
-An audio model measures one fixed stream. Parakeet TDT 0.6B v3 and Nemotron 3.5
-ASR Streaming 0.6B read FLEURS en-US test, their accuracy dataset; the script
-concatenates its recordings in filename order and keeps the first 30 s (480,000
-samples at 16 kHz) without adding silence. An unpaced pass transcribes the whole
-stream repeatedly and gives latency, throughput in recordings per second, and
-`real_time_factor`: processing seconds per second of unique audio, with
-overlapping window context counted once. A paced pass then replays the stream
-at its real rate five times; `time_to_first_text_ms` is the mean time from the
-first audio sample to the first visible text, input buffering, lookahead, and
-leading silence included. The script adds both metrics to the report itself, and
-the workload names the stream's SHA-256 and the windowing: 14 s windows of 10 s
-past, 2 s new, and 2 s lookahead audio for Parakeet, 560 ms cached chunks for
-Nemotron.
+A speech recognition model measures recordings of its accuracy dataset, and
+every speech model measures them the same way. Parakeet TDT 0.6B v3 and
+Nemotron 3.5 ASR Streaming 0.6B read FLEURS en-US test. `performance_recordings`
+in [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
+first recordings in filename order that together hold at least 30 s of audio,
+and each recording stays whole.
+[`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
+then times them. One pass transcribes each recording once, one after another,
+each from fresh model state, as fast as the model allows. Two warm-up passes run
+first. The measurement then runs at least 10 passes and at least 60 s.
+`latency_avg_ms` is the time for one pass, `throughput_fps` is passes per second,
+and `rtfx` is the seconds of audio transcribed per second, so a value above 1 is
+faster than real time. The script passes one sentence that names what the model
+runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
+and 2 s lookahead audio, or Nemotron's 560 ms cached chunks. The workload holds
+that sentence with the number of recordings and the audio they hold.
 
 A model without an accuracy dataset builds a fixed, realistic input in its
 own script and takes no `--dataset`. An image model passes one 1280x720 RGB

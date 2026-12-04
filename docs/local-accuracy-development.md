@@ -135,19 +135,34 @@ CI passes `--limit` only when `model.yaml` sets `accuracy.samples`
 samples the script evaluated. The model's reference score is still the one for
 the whole split, and the model tests compare the capped score with it.
 
-A speech recognition model scores its transcripts with
-[`tools/model_report/speech.py`](../tools/model_report/speech.py), so every
-model is measured the same way:
+A speech recognition model reads, transcribes, and scores its recordings with
+the shared speech modules, so every model is measured the same way:
 
 ```python
-from model_report.speech import char_error_rate, word_error_rate, word_error_rate_as_written
+from model_inputs import fleurs
+from model_report import speech_accuracy, speech_error_rates
 
-metrics = {  # FLEURS raw transcriptions, in the transcripts' order
-    "wer": word_error_rate(references, transcripts, "en"),
-    "wer_as_written": word_error_rate_as_written(references, transcripts),
-    "cer": char_error_rate(references, transcripts, "en"),
-}
+available = fleurs.recordings(dataset)
+recordings = fleurs.sample(available, args.limit)
+audio = (fleurs.read_audio(dataset, recording) for recording in recordings)
+with Transcriber(mpk, package) as transcriber:
+    transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
+        transcriber.transcribe, audio, total=len(recordings)
+    )
+references = [recording.transcription for recording in recordings]  # FLEURS raw transcriptions
+metrics = speech_error_rates.error_rates(references, transcripts, "en")  # wer, wer_as_written, cer
 ```
+
+`Transcriber` is the model's own class in `scripts/benchmark_runtime.py`. Its
+`transcribe(audio)` takes one recording's samples, starts from fresh model state,
+and yields the text so far after each step, such as a window or a chunk. The
+last text is the recording's transcript.
+[`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) reads the
+recordings in filename order,
+[`tools/model_report/speech_accuracy.py`](../tools/model_report/speech_accuracy.py)
+runs them, and
+[`tools/model_report/speech_error_rates.py`](../tools/model_report/speech_error_rates.py)
+scores the transcripts.
 
 `wer` and `cer` normalize both texts for the spoken language first. English
 uses Whisper's normalizer, the one published English error rates are commonly
@@ -164,8 +179,9 @@ of every recording, and can exceed 1 when a model inserts many words.
 `char_error_rate` scores characters with whitespace removed, for languages
 written without spaces. Strip the model's own special tokens, such as a language
 tag, before scoring. A model whose accuracy datasets require `wer`,
-`wer_as_written` or `cer` hashes the scorer (`SPEECH_ACCURACY_TOOLING`) into its
-accuracy fingerprint, so a scoring change reruns only those models.
+`wer_as_written` or `cer` hashes these shared modules (`SPEECH_ACCURACY_TOOLING`)
+into its accuracy fingerprint, so a change to one of them reruns only those
+models.
 
 ### Run it on a DevKit
 

@@ -1,4 +1,4 @@
-"""Score the FP32 source model on FLEURS English test with accuracy.py's pipeline and scorer, on a host CPU.
+"""Score the FP32 source model on FLEURS English test as accuracy.py scores the package, on a host CPU.
 
 Run it from the repository root, on a host with PyTorch, transformers, onnxsim and the accuracy requirements:
 
@@ -10,22 +10,23 @@ It reads the FP32 encoder, predictor and joiner graphs and the runtime files sur
 checkpoint, and exports them first when --graphs does not exist. benchmark_runtime.Transcriber then runs
 unchanged except for where the tensors go: the encoder runs as FP32 ONNX on ONNX Runtime instead of the BF16 MPK,
 and the predictor and joiner run unquantized instead of INT8. Windowing, the log-mel frontend, greedy decoding,
-the recording order and the scorer are accuracy.py's own, so the difference is the BF16 encoder and the INT8 CPU
-models.
+the language prompt, the recording order and the scorer are the ones accuracy.py uses, so the difference is the
+BF16 encoder and the INT8 CPU models.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import time
 from pathlib import Path
 
 import accuracy
 import numpy as np
 import onnxruntime as ort
 from benchmark_runtime import CPU_GRAPHS, Transcriber
+from model_inputs import fleurs
 from model_registry.compile_script import component_parameters
+from model_report import speech_accuracy, speech_error_rates
 from surgery import ENCODER_GRAPH, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -43,8 +44,9 @@ def session(path: Path, threads: int) -> ort.InferenceSession:
 class FP32Transcriber(Transcriber):
     """benchmark_runtime.Transcriber with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
 
-    def __init__(self, graphs: Path, threads: int) -> None:
+    def __init__(self, graphs: Path, threads: int, language: str) -> None:
         self.load_package(graphs)
+        self.language_prompt = self.prompt_index(language)
         self.encoder = session(graphs / ENCODER_GRAPH, threads)
         self.predictor, self.joiner = (session(graphs / f"{name}.onnx", 1) for name in CPU_GRAPHS)
         self.input_shapes = {value.name: list(value.shape) for value in self.encoder.get_inputs()}
@@ -93,23 +95,26 @@ def main() -> int:
         )
 
     dataset = Path(dataset_dir)
-    available = accuracy.recordings(dataset)
-    selected = accuracy.sample(available, args.limit)
-    started = time.monotonic()
-    with FP32Transcriber(graphs, args.threads) as transcriber:
-        references, transcripts = accuracy.transcribe_recordings(transcriber, dataset, selected)
+    available = fleurs.recordings(dataset)
+    recordings = fleurs.sample(available, args.limit)
+    audio = (fleurs.read_audio(dataset, recording) for recording in recordings)
+    with FP32Transcriber(graphs, args.threads, accuracy.PROMPT_LANGUAGE) as transcriber:
+        transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
+            transcriber.transcribe, audio, total=len(recordings)
+        )
+    references = [recording.transcription for recording in recordings]
     result = {
         "dataset": accuracy.DATASET,
-        "split": accuracy.SPLIT,
-        "evaluated_samples": len(selected),
+        "split": fleurs.SPLIT,
+        "evaluated_samples": len(recordings),
         "available_samples": len(available),
-        "language": accuracy.LANGUAGE,
+        "language": accuracy.PROMPT_LANGUAGE,
         "precision": "fp32",
-        "inference_seconds": round(time.monotonic() - started, 1),
-        "metrics": accuracy.scores(references, transcripts),
+        "inference_seconds": round(inference_seconds, 1),
+        "metrics": speech_error_rates.error_rates(references, transcripts, accuracy.TRANSCRIPT_LANGUAGE),
         "transcripts": [
-            {"file": row[accuracy.FILE_NAME], "reference": reference, "transcript": text}
-            for row, reference, text in zip(selected, references, transcripts, strict=True)
+            {"file": recording.filename, "reference": recording.transcription, "transcript": text}
+            for recording, text in zip(recordings, transcripts, strict=True)
         ],
     }
     args.output.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")

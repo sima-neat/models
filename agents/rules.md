@@ -55,10 +55,13 @@ compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.
 more lists there each cover part of the models: `FIDELITY_TOOLING` recompiles each model that
 declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 `tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
-`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, and `SPEECH_ACCURACY_TOOLING`, the
-transcript scorer, remeasures the accuracy of each model whose accuracy datasets require `wer`,
-`wer_as_written` or `cer`. An edit to one of them, even a comment made while working on one
-model, recompiles or remeasures models the pull request has nothing to do with.
+`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
+shared speech timing and recording reader, that of each model with the task
+`automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
+transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
+datasets require `wer`, `wer_as_written` or `cer`. An edit to one of them, even a comment made
+while working on one model, recompiles or remeasures models the pull request has nothing to do
+with.
 
 - Before each push, list the changed files and check each against those inputs.
 - When one matches, say so before you edit it, in these terms: the file, the stages it reruns,
@@ -171,6 +174,19 @@ later or never. Apply them while you write.
   stay in the model's script, because they show how the number was measured. Move a copy that
   models already hold only in a change that remeasures every model, because an edit to
   `accuracy.py` or `performance.py` reruns that model's stage.
+- **A task whose models must compare measures through one shared module per stage.** Speech
+  recognition is that task today. Every model with the task `automatic_speech_recognition`
+  times its recordings with `measure_transcription` and writes its report with `report` from
+  `tools/model_report/speech_performance.py`, runs its accuracy recordings with
+  `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
+  `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
+  does not call them. A model that measures FLEURS selects and reads its recordings with
+  `tools/model_inputs/fleurs.py`. The sample selection and the scorer are shared here, unlike the rule
+  above, because two speech models compare only when both transcribe the same recordings and
+  count the same errors. The model keeps what is its own in `scripts/benchmark_runtime.py`: a
+  `Transcriber` whose `transcribe(audio)` starts from fresh state and yields the text so far
+  after each step. The shared modules are in `SPEECH_PERFORMANCE_TOOLING` and
+  `SPEECH_ACCURACY_TOOLING`, so an edit remeasures the speech models and no other model.
 
 ### Tests
 

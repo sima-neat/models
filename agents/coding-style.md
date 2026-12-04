@@ -305,6 +305,10 @@ changes only `model.yaml`. A test alone does not reach it.
   `if __name__ == "__main__":`, and it ends without `raise SystemExit(main())`, because
   `tests/test_model_report.py` runs each single-component script with `runpy` and checks
   its options.
+- A speech recognition model reads its recordings with `model_inputs.fleurs` and measures
+  with `measure_transcription` and `report` from `model_report.speech_performance`, in place
+  of the frame and Core's benchmark. Its `pipeline` sentence names the dataset and what the
+  model runs on each recording, with each size read from the runtime files.
 
 ## accuracy.py
 
@@ -323,6 +327,9 @@ changes only `model.yaml`. A test alone does not reach it.
   rounded metrics as one JSON object.
 - Each dataset's report entry holds `metrics`, `split`, `evaluated_samples`,
   `available_samples`, and `details` with `inference_seconds`.
+- A speech recognition model takes the `--limit` sample from `fleurs.sample`, transcribes
+  with `speech_accuracy.transcribe_recordings`, and scores with
+  `speech_error_rates.error_rates`, in place of its own `decode` and scorer.
 
 ## benchmark_runtime.py
 
@@ -336,6 +343,10 @@ changes only `model.yaml`. A test alone does not reach it.
 - It runs each MPK through `pyneat.Model`. A hand-built `Graph` needs a reason in the module
   docstring that a reader can check, such as state tensors that stay on the device between
   calls.
+- A speech model's `Transcriber` takes what stays the same for every recording, such as a
+  language prompt, in its constructor. Its `transcribe(audio)` takes one recording's samples,
+  starts from fresh model state, and yields the text so far after each step, because the
+  shared speech modules call it that way ([the shared speech rule](rules.md#benchmark)).
 
 ## Tests
 
