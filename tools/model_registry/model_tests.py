@@ -262,7 +262,7 @@ def _require_performance_values(path: Path, label: str, values: dict[str, Any], 
         _require_metric_values(path, "performance", label, whole, ["throughput_fps"])
     if "components" not in values and not independent:
         return
-    if len(components) == 1:
+    if len(components) == 1 and not independent:
         raise ValidationError(f"{path}: {label}.components needs a model of several components")
     if set(values.get("components", {})) != set(components):
         raise ValidationError(f"{path}: {label}.components must name {sorted(components)}")

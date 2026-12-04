@@ -491,6 +491,8 @@ ALONE = {"backbone": {"throughput_fps": 120.0}, "decoder": {"throughput_fps": 30
         ({"build_profiles": [{"id": "w8a8"}], "components": [{"id": "model"}], "performance": {}},
          {"throughput_fps": 30.0, "components": {"model": {"throughput_fps": 30.0}}},
          "components needs a model of several components"),
+        ({"build_profiles": [{"id": "w8a8"}], "components": [{"id": "model"}], "performance": {"scope": "components"}},
+         {"components": {"model": {"throughput_fps": 30.0}}}, None),
         ({**TWO_COMPONENTS, "performance": {"scope": "components"}}, {"components": ALONE}, None),
         ({**TWO_COMPONENTS, "performance": {"scope": "components"}}, {"throughput_fps": 30.0, "components": ALONE},
          "expects independent components only under components"),
