@@ -198,8 +198,8 @@ in this order:
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    Core models show four tiles: throughput, average latency, average SoC
-   power (the sum of the three rails only the SoC draws on: MLA, SoC core,
-   and PCIe and Ethernet PHY), and inferences
+   power (the MLA rail plus the two rails for the rest of the SoC: VDD, and
+   PCIe and Ethernet PHY), and inferences
    per watt, which is throughput in inferences/s divided by that SoC power
    in watts and is shown without a unit. Throughput and average latency are end
    to end, over the whole execution graph. A single-component model whose report
@@ -284,11 +284,11 @@ in this order:
    busiest core, and a bar per core with its average and peak. On the right,
    **Power** opens with a bar that splits the average SoM power by rail; the
    three SoC rails sit in one block outlined like the SoC row's mark and
-   coloured like the MLA, SoC core, and PCIe and Ethernet PHY rows. Below it are
-   the average and peak of SoM power, then SoC power indented under it, then the
-   three rails that add up to SoC power indented under SoC. Rails peak at
-   different moments, so the SoC peak is the sum of the three peaks, an upper
-   bound. The other SoM rails follow at the SoC's level,
+   coloured like the MLA and Non-MLA rows. Below it are the average and peak
+   of SoM power, then SoC power indented under it, then MLA and Non-MLA (the
+   VDD and the PCIe and Ethernet PHY rails, the rest of the SoC) indented under
+   SoC. Rails peak at different moments, so the SoC and Non-MLA peaks are sums of
+   peaks, upper bounds. The other SoM rails follow at the SoC's level,
    each coloured like its part of the bar. **Memory** has MLA and
    DSP memory, which add up, and the board's Linux memory. The customer UI
    leaves out Linux memory, here and in the CSV. Readings other than latency and throughput cover

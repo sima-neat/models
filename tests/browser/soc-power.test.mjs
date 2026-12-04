@@ -26,18 +26,19 @@ const powerRows = (html) => {
     .map(([, depth, label]) => `${depth} ${label}`);
 };
 
-test('SoC power adds the MLA, SoC core, and PCIe and Ethernet PHY rails', () => {
+// Fixture rail means: MLA 1.9333 W, VDD 3.5 W, PCIe and Ethernet PHY 0.6625 W.
+test('SoC power adds the MLA rail and the Non-MLA rails, VDD and PCIe and Ethernet PHY', () => {
   const html = page();
 
-  // Fixture rail means: MLA 1.9333 W, SoC core 3.5 W, PCIe and Ethernet PHY 0.6625 W.
   assert.equal(tile(html, 'SoC power'), '6.10');
   assert.equal(tile(html, 'Inferences/Watt'), '145.5');
 });
 
-test('the power card nests the three SoC rails under SoC and the power bar outlines them as one block', () => {
+test('the power card shows MLA and Non-MLA under SoC and the power bar outlines the three SoC rails as one block', () => {
   const html = page();
 
-  assert.deepEqual(powerRows(html).slice(0, 4), ['1 SoC', '2 MLA', '2 SoC core', '2 PCIe and Ethernet PHY']);
+  assert.deepEqual(powerRows(html).slice(0, 4), ['1 SoC', '2 MLA', '2 Non-MLA', '1 DRAM I/O']);
+  assert.match(html, /Non-MLA<span class="info-mark"[^]*?<td>4\.16<small>W/);
   const block = html.match(/<span class="rail-soc"[^>]*>((?:<span [^>]*><\/span>)+)<\/span>/)?.[1] || '';
   assert.equal(block.match(/<span /g)?.length, 3);
 });
