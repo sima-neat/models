@@ -38,17 +38,18 @@ DECODER_LAYERS = 6
 # float32, and the decoder's bounded reference logits clip it to their upper bound.
 INVALID_ANCHOR_LOGIT = 1e4
 INPUT = "input"
+REFERENCE_LOGITS = "reference_logits"
 INPUT_SHAPE = (1, 3, IMAGE_SIZE, IMAGE_SIZE)
 BACKBONE_OUTPUTS = {
     "attention_memory": (1, TOKENS, WIDTH),
     "query_content": (1, TOKENS, WIDTH),
     "proposal_scores": (1, TOKENS),
-    "reference_logits": (1, TOKENS, 4),
+    REFERENCE_LOGITS: (1, TOKENS, 4),
 }
 DECODER_INPUTS = {
     "attention_memory": (1, TOKENS, WIDTH),
     "query_content": (1, QUERY_COUNT, WIDTH),
-    "reference_logits": (1, QUERY_COUNT, 4),
+    REFERENCE_LOGITS: (1, QUERY_COUNT, 4),
 }
 OUTPUTS = {"pred_boxes": (1, QUERY_COUNT, 4), "pred_logits": (1, QUERY_COUNT, CLASSES)}
 INDEX_ROUTING = {"Identity", "Unsqueeze", "Reshape", "Expand", "Tile"}
@@ -564,7 +565,7 @@ def bounded_reference_logits(model):
     _require(len(logs) == DECODER_LAYERS, "expected one reference inverse-sigmoid Log per decoder layer")
     epsilon = np.float32(1e-5)
     logits = [_inverse_sigmoid_input(graph, log, epsilon) for log in logs]
-    _require(logits[0] == "reference_logits", "the first layer must refine the decoder's input reference logits")
+    _require(logits[0] == REFERENCE_LOGITS, "the first layer must refine the decoder's input reference logits")
     for current in logits[1:]:
         node = graph.producers.get(current)
         _require(node is not None and node.op_type == "Add", "expected delta + reference refinement")
@@ -594,7 +595,7 @@ def finite_invalid_anchors(model):
     """
     model = deepcopy(model)
     graph = index(model)
-    add = graph.producer("reference_logits", "Add")
+    add = graph.producer(REFERENCE_LOGITS, "Add")
     anchor_inputs = [x for x in add.input if INPUT not in ancestors(x, graph.producers)]
     _require(len(anchor_inputs) == 1, "expected one input-independent anchor operand")
     anchor = anchor_inputs[0]
