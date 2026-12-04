@@ -300,9 +300,11 @@ non-production Core index needs `--artifacts-base-url` or `NEAT_ARTIFACTS_BASE_U
 7. runs `check-report`, which validates the report and writes `environment.json`
 
 For the `mole` runner it skips steps 2 to 4 and passes `--deployment`, plus `--baseline`
-when the staged input holds `benchmark-baseline.json`. A speech model is a deployment
-folder that PyNeat measures: it keeps steps 2 to 4 and passes `--deployment` and the
-dataset, without the MPKs or `--resources`.
+when the staged input holds `benchmark-baseline.json`. A speech model (`entrypoint:
+transcribe`, such as Whisper) is a deployment folder that PyNeat measures: it keeps steps 2
+to 4 and passes `--deployment` and the dataset, without the MPKs or `--resources`, because
+its script measures the deployment through Neat's GenAI server
+(`tools/model_report/transcription_benchmark.py`).
 
 `run_model_accuracy.sh` takes every declared dataset from `DATASET_DIR` with the same script.
 It lists the build with `model-component-artifacts` and passes each MPK as `--mpk`, or

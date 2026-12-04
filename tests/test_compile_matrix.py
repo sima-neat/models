@@ -427,6 +427,55 @@ def _copy_repository(repository: Path, model_id: str) -> Path:
     return repository / "models" / model_id
 
 
+def test_only_speech_recognition_performance_reruns_when_the_genai_server_benchmark_changes(tmp_path: Path) -> None:
+    """Whisper's performance hashes the shared transcription benchmark; an LLM's does not."""
+    _copy_repository(tmp_path, "whisper_small")
+    shutil.copytree(ROOT / "models" / "qwen3_1_7b", tmp_path / "models" / "qwen3_1_7b")
+    builds = {"model": {"run_id": "compiled"}}
+    schema = tmp_path / "schemas" / "model.schema.json"
+    models = {model_id: load_and_validate_model(tmp_path / "models" / model_id, schema)
+              for model_id in ("whisper_small", "qwen3_1_7b")}
+
+    def fingerprints() -> dict[str, str]:
+        return {
+            model_id: benchmark_fingerprint(tmp_path, model, model["build_profiles"][0]["id"], builds, "performance")
+            for model_id, model in models.items()
+        }
+
+    before = fingerprints()
+    script = tmp_path / "tools" / "model_report" / "transcription_benchmark.py"
+    script.write_text(script.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    assert after["whisper_small"] != before["whisper_small"]
+    assert after["qwen3_1_7b"] == before["qwen3_1_7b"]
+
+
+def test_only_genai_speech_accuracy_reruns_when_the_genai_scorer_changes(tmp_path: Path) -> None:
+    """Whisper's accuracy hashes the GenAI server scorer; a speech model with its own accuracy.py does not."""
+    _copy_repository(tmp_path, "whisper_small")
+    shutil.copytree(ROOT / "models" / "parakeet_tdt_0_6b_v3", tmp_path / "models" / "parakeet_tdt_0_6b_v3")
+    # Parakeet is an ONNX build, so its fingerprint reads the component's MPK digest; Whisper's does not.
+    builds = {"model": {"run_id": "compiled", "artifact_sha256": "0" * 64}}
+    schema = tmp_path / "schemas" / "model.schema.json"
+    models = {model_id: load_and_validate_model(tmp_path / "models" / model_id, schema)
+              for model_id in ("whisper_small", "parakeet_tdt_0_6b_v3")}
+
+    def fingerprints() -> dict[str, str]:
+        return {
+            model_id: benchmark_fingerprint(tmp_path, model, model["build_profiles"][0]["id"], builds, "accuracy")
+            for model_id, model in models.items()
+        }
+
+    before = fingerprints()
+    script = tmp_path / "tools" / "model_report" / "transcription_accuracy.py"
+    script.write_text(script.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    assert after["whisper_small"] != before["whisper_small"]
+    assert after["parakeet_tdt_0_6b_v3"] == before["parakeet_tdt_0_6b_v3"]
+
+
 @pytest.mark.parametrize("metric", sorted(SPEECH_METRICS))
 @pytest.mark.parametrize("scorer", SPEECH_ACCURACY_TOOLING)
 def test_only_speech_accuracy_reruns_when_the_transcript_scorer_changes(

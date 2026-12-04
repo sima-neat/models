@@ -18,6 +18,7 @@ from .benchmark_declarations import (
     PERFORMANCE_REQUIREMENTS,
     SCRIPTS,
     benchmark_runner,
+    transcription_benchmark,
 )
 from .dependencies import onnx_opset_version, resolve_benchmark_runtime, resolve_model_compiler
 from .errors import ValidationError
@@ -83,6 +84,11 @@ SPEECH_ACCURACY_TOOLING = (
     "tools/model_report/english_spelling.json",
     "tools/model_report/speech.py",
 )
+# The GenAI server benchmark of native speech recognition models, hashed only into their performance fingerprints.
+TRANSCRIPTION_PERFORMANCE_TOOLING = ("tools/model_report/transcription_benchmark.py",)
+# The GenAI server scorer those models report accuracy with, hashed with the transcript scorer into their accuracy
+# fingerprints only: the other speech models score through their own scripts/accuracy.py.
+TRANSCRIPTION_ACCURACY_TOOLING = ("tools/model_report/transcription_accuracy.py",)
 
 
 def _hash_files(digest: Any, root: Path, paths: set[Path] | list[Path]) -> None:
@@ -280,11 +286,19 @@ def benchmark_fingerprint(
     required = [f"{model_dir}/{SCRIPTS[stage]}", *(PERFORMANCE_TOOLING if stage == "performance" else ACCURACY_TOOLING)]
     native = model["components"][0]["interface"]["format"] == "huggingface"
     if stage == "performance":
-        required.extend(LLIMA_PERFORMANCE_TOOLING if benchmark_runner(model) == "mole" else [FRAME_TOOLING])
+        if benchmark_runner(model) == "mole":
+            required.extend(LLIMA_PERFORMANCE_TOOLING)
+        elif transcription_benchmark(model):
+            # The GenAI speech server reads audio, never tools/model_inputs/frame.py.
+            required.extend(TRANSCRIPTION_PERFORMANCE_TOOLING)
+        else:
+            required.append(FRAME_TOOLING)
     if stage == "accuracy" and any(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):
         required.extend(SPEECH_ACCURACY_TOOLING)
+        if transcription_benchmark(model):
+            required.extend(TRANSCRIPTION_ACCURACY_TOOLING)
     # Hashed only when present, so a model without a shared runtime keeps its fingerprints.
     if (root / model_dir / BENCHMARK_RUNTIME).is_file():
         required.append(f"{model_dir}/{BENCHMARK_RUNTIME}")

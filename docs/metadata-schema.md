@@ -488,7 +488,8 @@ scopes write one report per build profile. Core reports must hold the metrics
 customers can copy and run with PyNeat; YAML does not duplicate them.
 
 LLMs and VLMs use [MoLE workloads](benchmarking.md#llima-text-and-image-performance)
-with TTFT and token rates. A model whose build profiles declare a
+with TTFT and token rates. Whisper uses [Neat's GenAI server](benchmarking.md#llima-speech-recognition-performance)
+on FLEURS speech and reports Core metrics. A model whose build profiles declare a
 `benchmark_baseline` may measure a seeded random subset of each speculative
 benchmark dataset instead of every prompt:
 
