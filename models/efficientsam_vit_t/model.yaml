@@ -30,7 +30,7 @@ resources:
 
 compilation:
   format: onnx
-  # The authors' ONNX export of the image encoder and the prompt decoder; compile.py makes both graphs static.
+  # The authors' ONNX export of the image encoder and the prompt decoder; surgery.py makes both graphs static.
   source:
     repository: yunyangx/EfficientSAM
     revision: 1cf49585c39567bfc49e991ab8eb31f491ad4877

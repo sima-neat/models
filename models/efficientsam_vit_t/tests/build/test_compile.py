@@ -72,8 +72,8 @@ def test_the_performance_script_builds_the_same_prompt_inputs(load_script: Calla
 def test_every_component_input_fills_whole_mla_words(load_script: Callable[[str], ModuleType]) -> None:
     # The MLA reads each input in whole 16-byte words, and the DevKit's Neat refuses an input that leaves one partly
     # filled. A multiple of 16 values fills them at INT8, and so at BF16 too.
-    recipe = load_script("compile")
-    for component in recipe.COMPONENT_GRAPHS.values():
+    surgery = load_script("surgery")
+    for component in surgery.COMPONENT_GRAPHS.values():
         for shape in component["inputs"].values():
             assert math.prod(shape) % 16 == 0, shape
 
@@ -111,10 +111,10 @@ def test_samples_use_each_images_largest_object_in_a_seeded_order(
 def test_positional_encoding_is_sine_and_cosine_of_the_projected_point(
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    recipe = load_script("compile")
+    surgery = load_script("surgery")
     gaussian = np.asarray([[0.25, 0.0], [0.0, 0.5]], np.float32)
     # c = 0.5 projects to 0: sine 0 and cosine 1. c = 1 projects to 2*pi*G's rows.
-    encoding = recipe.positional_encoding(np.asarray([[0.5, 0.5], [1.0, 0.5]], np.float32), gaussian)
+    encoding = surgery.positional_encoding(np.asarray([[0.5, 0.5], [1.0, 0.5]], np.float32), gaussian)
 
     np.testing.assert_allclose(encoding[0], [0, 0, 1, 1], atol=1e-7)
     np.testing.assert_allclose(encoding[1], [1, 0, 0, 1], atol=1e-6)
@@ -144,16 +144,43 @@ def _group_norm(groups: int) -> onnx.ModelProto:
 
 
 def test_only_a_one_group_norm_becomes_global_average_pools(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
+    surgery = load_script("surgery")
     x = np.random.default_rng(0).normal(size=(1, 4, 3, 3)).astype(np.float32)
-    expected = recipe._session(_group_norm(1)).run(None, {"x": x})[0]
+    expected = surgery._session(_group_norm(1)).run(None, {"x": x})[0]
 
-    rewritten = recipe._group_norms_as_pools(_group_norm(1))
+    rewritten = surgery._group_norms_as_pools(_group_norm(1))
     assert "InstanceNormalization" not in {node.op_type for node in rewritten.graph.node}
-    np.testing.assert_allclose(recipe._session(rewritten).run(None, {"x": x})[0], expected, atol=1e-5)
+    np.testing.assert_allclose(surgery._session(rewritten).run(None, {"x": x})[0], expected, atol=1e-5)
     # Two groups normalize each half of the channels apart, so pooling over all of them would give wrong values.
     with pytest.raises(RuntimeError, match="not the one-group normalization"):
-        recipe._group_norms_as_pools(_group_norm(2))
+        surgery._group_norms_as_pools(_group_norm(2))
+
+
+@pytest.mark.parametrize(
+    ("inputs", "outputs", "message"),
+    [
+        (["batched_images"], ["image_embeddings"], None),
+        (["images"], ["image_embeddings"], "image_encoder inputs"),
+        (["batched_images"], ["features"], "image_encoder outputs"),
+    ],
+)
+def test_surgery_requires_the_authors_encoder_interface(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], inputs: list[str], outputs: list[str], message: str | None
+) -> None:
+    surgery = load_script("surgery")
+    graph = helper.make_graph(
+        [helper.make_node("Identity", inputs, outputs)],
+        "encoder",
+        [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1, 3]) for name in inputs],
+        [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1, 3]) for name in outputs],
+    )
+    onnx.save(helper.make_model(graph), tmp_path / "encoder.onnx")
+
+    if message is None:
+        surgery._validate_source(tmp_path / "encoder.onnx", "image_encoder")
+    else:
+        with pytest.raises(ValueError, match=f"Unsupported EfficientSAM ViT-T graph: {message}"):
+            surgery._validate_source(tmp_path / "encoder.onnx", "image_encoder")
 
 
 def test_the_encoder_compiles_without_afes_simulator_check(
