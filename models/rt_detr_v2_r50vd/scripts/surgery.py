@@ -113,25 +113,24 @@ def extract(model, inputs, outputs):
 
 def validate_source(model):
     metadata = {p.key: p.value for p in model.metadata_props}
-    _require(metadata.get("model_id") == MODEL_ID, "model identity mismatch")
+    _require(metadata.get("model_id") == MODEL_ID, f"model_id {metadata.get('model_id')!r}, expected {MODEL_ID!r}")
+    semantics = (metadata.get("box_format"), metadata.get("class_output"))
     _require(
-        metadata.get("box_format") == "normalized_cxcywh" and metadata.get("class_output") == "logits",
-        "unexpected public output semantics",
+        semantics == ("normalized_cxcywh", "logits"),
+        f"box_format and class_output {semantics}, expected ('normalized_cxcywh', 'logits')",
     )
     opset = onnx_opset_version()
-    _require([(x.domain, x.version) for x in model.opset_import] == [("", opset)], f"expected ONNX opset {opset}")
-    _require(
-        {x.name: shape(x) for x in model.graph.input} == {INPUT: INPUT_SHAPE},
-        "expected static batch-one 640 RGB input",
-    )
-    _require(
-        [(x.name, shape(x)) for x in model.graph.output] == list(OUTPUTS.items()),
-        "unexpected public output shapes/order",
-    )
-    _require(
-        all(x.type.tensor_type.elem_type == TensorProto.FLOAT for x in (*model.graph.input, *model.graph.output)),
-        "expected float32 public I/O",
-    )
+    opsets = [(x.domain, x.version) for x in model.opset_import]
+    _require(opsets == [("", opset)], f"opsets {opsets}, expected [('', {opset})]")
+    inputs = {x.name: shape(x) for x in model.graph.input}
+    _require(inputs == {INPUT: INPUT_SHAPE}, f"inputs {inputs}, expected {{{INPUT!r}: {INPUT_SHAPE}}}")
+    outputs = [(x.name, shape(x)) for x in model.graph.output]
+    _require(outputs == list(OUTPUTS.items()), f"outputs {outputs}, expected {list(OUTPUTS.items())}")
+    types = {
+        x.name: TensorProto.DataType.Name(x.type.tensor_type.elem_type)
+        for x in (*model.graph.input, *model.graph.output)
+    }
+    _require(set(types.values()) == {"FLOAT"}, f"public input and output types {types}, expected FLOAT")
     onnx.checker.check_model(model)
 
 
