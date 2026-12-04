@@ -37,6 +37,7 @@ DECODER_LAYERS = 6
 # Any logit this large reaches the decoder as the same reference: sigmoid gives 1 exactly in
 # float32, and the decoder's bounded reference logits clip it to their upper bound.
 INVALID_ANCHOR_LOGIT = 1e4
+INPUT = "input"
 INPUT_SHAPE = (1, 3, IMAGE_SIZE, IMAGE_SIZE)
 BACKBONE_OUTPUTS = {
     "attention_memory": (1, TOKENS, WIDTH),
@@ -120,7 +121,7 @@ def validate_source(model):
     opset = onnx_opset_version()
     _require([(x.domain, x.version) for x in model.opset_import] == [("", opset)], f"expected ONNX opset {opset}")
     _require(
-        {x.name: shape(x) for x in model.graph.input} == {"input": INPUT_SHAPE},
+        {x.name: shape(x) for x in model.graph.input} == {INPUT: INPUT_SHAPE},
         "expected static batch-one 640 RGB input",
     )
     _require(
@@ -288,8 +289,8 @@ def split_model(model):
     backbone_outputs = [memory, content.input[0], scores, references.input[0]]
     decoder_inputs = [memory, content.output[0], references.output[0]]
     needed = set().union(*(ancestors(name, producers, decoder_inputs) for name in OUTPUTS))
-    _require("input" not in needed, "decoder retains a backbone dependency")
-    backbone = extract(model, ["input"], backbone_outputs)
+    _require(INPUT not in needed, "decoder retains a backbone dependency")
+    backbone = extract(model, [INPUT], backbone_outputs)
     decoder = extract(model, decoder_inputs, list(OUTPUTS))
     _require(all(name in needed for name in decoder_inputs), "unused decoder boundary")
     _require(not any(n.op_type == "GatherElements" for n in decoder.graph.node), "unresolved dynamic gather")
@@ -595,7 +596,7 @@ def finite_invalid_anchors(model):
     model = deepcopy(model)
     graph = index(model)
     add = graph.producer("reference_logits", "Add")
-    anchor_inputs = [x for x in add.input if "input" not in ancestors(x, graph.producers)]
+    anchor_inputs = [x for x in add.input if INPUT not in ancestors(x, graph.producers)]
     _require(len(anchor_inputs) == 1, "expected one input-independent anchor operand")
     anchor = anchor_inputs[0]
     value = graph.constants.get(anchor)

@@ -27,12 +27,12 @@ from model_registry.compile_script import compiler_log_level, parse_arguments, r
 from model_registry.fetch import sha256_file
 from model_registry.fidelity import write_fidelity_report
 from model_registry.model import load_model as load_metadata
-from surgery import BACKBONE_OUTPUTS, DECODER_INPUTS, INPUT_SHAPE, OUTPUTS, prepare_model
+from surgery import BACKBONE_OUTPUTS, DECODER_INPUTS, INPUT, INPUT_SHAPE, OUTPUTS, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "rt_detr_v2_r50vd"
 COMPONENTS = ("backbone", "decoder")
-SHAPES = {"backbone": {"input": INPUT_SHAPE}, "decoder": DECODER_INPUTS}
+SHAPES = {"backbone": {INPUT: INPUT_SHAPE}, "decoder": DECODER_INPUTS}
 OUTPUT_SHAPES = {"backbone": tuple(BACKBONE_OUTPUTS.values()), "decoder": tuple(OUTPUTS.values())}
 # How far the floating split and bounded reference logits may move the outputs. Measured on 50 COCO val2017
 # images: boxes 1.6e-3 and logits 4.0e-3 at most, on low-score queries, where upstream's float32
@@ -122,7 +122,7 @@ def session(path):
 
 def execute_backbone(model, image):
     tensors = tuple(
-        np.asarray(v) for v in model.execute(inputs={InputName("input"): to_afe_layout(image[None])}, use_jax=True)
+        np.asarray(v) for v in model.execute(inputs={InputName(INPUT): to_afe_layout(image[None])}, use_jax=True)
     )
     if len(tensors) != 4 or any(
         v.shape != shape or v.dtype != np.float32 or not np.isfinite(v).all()
@@ -143,8 +143,8 @@ def prepare_phase(source, dataset, evaluation_names, work):
     reference, before, after = session(source), session(backbone), session(decoder)
     values = {name: [] for name in OUTPUTS}
     for image in load_images(dataset, evaluation_names):
-        expected = reference.run(None, {"input": image[None]})
-        heads = before.run(None, {"input": image[None]})
+        expected = reference.run(None, {INPUT: image[None]})
+        heads = before.run(None, {INPUT: image[None]})
         actual = after.run(None, decoder_feed(heads))
         for name, original, modified in zip(OUTPUTS, expected, actual, strict=True):
             np.testing.assert_allclose(
