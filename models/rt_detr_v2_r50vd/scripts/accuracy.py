@@ -100,7 +100,8 @@ def prefetched(load: Callable, items: Sequence) -> Iterator:
 
 
 def select_queries(content, scores, references) -> list[pyneat.Tensor]:
-    """Own the gathered rows; leave attention memory on its existing device allocation."""
+    """calibration.select_top_queries on Neat tensors: own the gathered rows, and leave attention memory on its
+    existing device allocation."""
     meta = content.semantic.preprocess
     content, scores, references = (t.to_numpy(copy=False) for t in (content, scores, references))
     if content.shape != (1, TOKENS, WIDTH) or scores.shape != (1, TOKENS) or references.shape != (1, TOKENS, 4):

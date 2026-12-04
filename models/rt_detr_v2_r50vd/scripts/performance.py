@@ -66,7 +66,8 @@ def tensor_options() -> pyneat.ModelOptions:
 
 
 def select_queries(content: pyneat.Tensor, scores: pyneat.Tensor, references: pyneat.Tensor) -> list[pyneat.Tensor]:
-    """Own the two gathered arrays; attention memory is forwarded unchanged."""
+    """calibration.select_top_queries on Neat tensors: own the two gathered arrays, and forward attention memory
+    unchanged."""
     preprocess_meta = content.semantic.preprocess
     content, scores, references = (x.to_numpy(copy=False) for x in (content, scores, references))
     if content.shape != (1, TOKENS, WIDTH) or scores.shape != (1, TOKENS) or references.shape != (1, TOKENS, 4):
