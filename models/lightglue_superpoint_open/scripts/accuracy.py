@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -203,12 +204,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="yfcc100m-keypoints-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first pairs only")
+    parser.add_argument("--limit", type=int, help="measure a seeded random sample of this many usable pairs")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     root = dataset_root(Path(dataset_dir))
     available, usable = read_pairs(root), usable_pairs(root)
-    pairs = usable[: args.limit] if args.limit else usable
+    # A limited run samples the usable pairs, seeded, rather than taking the archive's first ones.
+    pairs = random.Random(0).sample(usable, args.limit) if args.limit and args.limit < len(usable) else usable
 
     # PyNeat runs on the board only; fp32_baseline_accuracy.py imports this script on a host.
     import pyneat

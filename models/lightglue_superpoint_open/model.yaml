@@ -46,31 +46,31 @@ compilation:
   format: onnx
   source: conversion
 
-calibrations:
-- id: yfcc100m-keypoints-cal
-  dataset: {id: yfcc100m-keypoints, variant: cal, sha256: 086ab34feec1f7aa364d56d7e71fc4ba5c0269af5bc708ba3ed3d4eb6bf0592a, size_bytes: 120522685}
-
 build_profiles:
-  # BF16 activations need no calibrated ranges, so only the INT8-activation build calibrates.
+  # BF16 activations need no calibrated ranges, so this is the one profile that does not need SuperPoint Open
+  # calibration data.
   w16a16:
     components:
       model:
         parameters: {precision: w16a16}
 
-  w8a8:
-    calibration_dataset: yfcc100m-keypoints-cal
-    components:
-      model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
-
+  # The INT8-activation profiles wait for calibration pairs with SuperPoint Open descriptors: yfcc100m-keypoints holds
+  # Magic Leap SuperPoint's, so ranges taken from it do not match what this checkpoint is fed. Uncomment both, with
+  # calibration_dataset pointing at the SuperPoint Open extraction, once that dataset is registered.
+  # w8a8:
+  #   calibration_dataset: yfcc100m-keypoints-cal
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+  #
   # W8A8 whose attention and residual sums run BF16; surgery.BF16_REGIONS lists each region's operations. In
   # lightglue_superpoint, with the same recipe, it keeps w16a16's accuracy, where plain w8a8 is faster and loses 6% of
   # the pose AUC at 5 degrees; this checkpoint has not been measured yet.
-  w8a8_mixed:
-    calibration_dataset: yfcc100m-keypoints-cal
-    components:
-      model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20, bf16_regions: [attention, residual]}
+  # w8a8_mixed:
+  #   calibration_dataset: yfcc100m-keypoints-cal
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20, bf16_regions: [attention, residual]}
 
   # Inherited from lightglue_superpoint, not measured on this checkpoint: there W8A16 keeps 95.7% of the ONNX's matches,
   # but Model Compiler 3.0.0's simulator check rejects it ("Check FAILED", no MPK) with per-token quantization on.
@@ -87,11 +87,8 @@ numerical_fidelity:
   selection: {method: seeded_random_without_replacement, seed: 42, offset: 32, samples: 5}
   outputs: [assignment]
 
-# The archives were extracted at SuperPoint's threshold 0.0005, and each holds one image with fewer than 512 keypoints.
-# The matcher takes 512 real keypoints per image, so the scripts leave out that image's pairs: 22 of the 4,000 val pairs.
-accuracy:
-  datasets:
-  - {id: yfcc100m-keypoints, variant: val, sha256: 0ffdbdb0de66b9da22801e47cd588266691d8756ae990b8989e694e88e3b6a66, size_bytes: 713935383}
+# No accuracy stage yet: yfcc100m-keypoints val holds Magic Leap SuperPoint descriptors, so a score on it would measure
+# another detector's inputs. accuracy.py stays, to be declared again with the SuperPoint Open extraction of the same pairs.
 
 performance: {}
 

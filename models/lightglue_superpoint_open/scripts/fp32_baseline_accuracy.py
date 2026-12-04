@@ -1,7 +1,9 @@
 """Measure the FP32 baseline: LightGlue's ONNX on a host, scored exactly as accuracy.py scores the MPK.
 
 The baseline is the accuracy the package would reach without quantization, on the same 512-keypoint inputs and
-yfcc100m-keypoints val pairs. model.yaml publishes it as the reference_metrics entry with origin fp32_baseline. Run
+yfcc100m-keypoints val pairs. Its output is a candidate: model.yaml declares no reference metrics yet, and a baseline
+for this checkpoint needs the pairs with SuperPoint Open descriptors. Once measured on those, it becomes the
+reference_metrics entry with origin fp32_baseline. Run
 it on the model.onnx surgery.py exports from the converted weights, on a host with numpy, opencv-python-headless and
 onnxruntime, and tools/model_report on PYTHONPATH:
 
