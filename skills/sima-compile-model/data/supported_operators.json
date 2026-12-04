@@ -296,7 +296,7 @@
       "tvm_transforms_constraints": "NCHW and NCDHW layout only.",
       "spatial_dimensions": "2D",
       "fived": null,
-      "sima_hw_sw_constraints": "Batch one only: a larger batch stops with 'Zero axis of the input shape must have a value of 1'. (SW)\nmode = 'linear'\npadding_mode != 'reflection'",
+      "sima_hw_sw_constraints": "Batch one only: a larger batch stops with 'Zero axis of the input shape must have a value of 1'. (SW)\nmode = 'bilinear' (the only mode verified)\npadding_mode != 'reflection'",
       "business_study": "mode = bicubic\npadding_mode = reflection",
       "int8": "N",
       "bfloat16": "Y",
