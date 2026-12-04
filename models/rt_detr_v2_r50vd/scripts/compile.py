@@ -81,7 +81,7 @@ def audit_mpk(archive, component):
     mla = [n for n in plugins if n.get("processor") == "MLA"]
     elfs = [n for n in names if n.endswith(".elf")]
     shared_objects = [n for n in names if n.endswith(".so") or ".so." in n]
-    processors = sorted({n.get("processor") for n in plugins} - {"MLA", "EV74"})
+    processors = sorted({str(n.get("processor")) for n in plugins} - {"MLA", "EV74"})
     if len(mla) != 1 or len(elfs) != 1 or shared_objects or processors:
         raise RuntimeError(
             f"invalid {component} MPK: MLA={len(mla)}, ELF={len(elfs)}, other processors={processors}, "
@@ -99,7 +99,6 @@ def audit_mpk(archive, component):
         raise RuntimeError(
             f"{component} MPK output interface mismatch: {kernel} {sizes}, expected pass_through {expected_sizes}"
         )
-    return manifest
 
 
 def compile_component(model, root, component):

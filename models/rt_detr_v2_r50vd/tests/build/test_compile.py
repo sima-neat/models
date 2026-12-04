@@ -431,7 +431,7 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(compiler,
     write_mpk(archive, manifest, extra)
 
     if case == "valid":
-        assert compiler.audit_mpk(archive, "decoder") == manifest
+        compiler.audit_mpk(archive, "decoder")
     else:
         with pytest.raises(RuntimeError, match="decoder MPK"):
             compiler.audit_mpk(archive, "decoder")
