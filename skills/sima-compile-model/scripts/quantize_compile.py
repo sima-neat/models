@@ -324,7 +324,9 @@ class ModelProcessor:
             calibration_data=calib_data,
             quantization_config=quant_config,
             model_name=model_basename,
-            log_level=getattr(logging, self.args.log_level)
+            log_level=getattr(logging, self.args.log_level),
+            # Pass the option only when set, so the default call stays as before.
+            **({"type_conversions_on_mla": True} if self.args.type_conversions_on_mla else {}),
         )
 
         if self.args.analyse_error:
@@ -447,6 +449,14 @@ def main():
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING"],
         help="Log level of the quantize and compile calls (DEBUG explains a failed compile)",
+    )
+    parser.add_argument(
+        "--type-conversions-on-mla",
+        action="store_true",
+        help=(
+            "Quantize float32 inputs and dequantize outputs on the MLA instead of the EV74. "
+            "Only for a model whose application sends float32 tensors with no Neat preprocessing or box decoding"
+        ),
     )
 
     args = parser.parse_args()

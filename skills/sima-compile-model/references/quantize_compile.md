@@ -59,10 +59,43 @@ skill's folder when you run the command from there.
 | `--no-compile` | compilation on | Quantizes and saves the model without compiling it. |
 | `--batch_size` | `1` | Compilation batch size. |
 | `--log_level` | `INFO` | Log level of the quantize and compile calls: `DEBUG`, `INFO`, or `WARNING`. When a compile fails without a clear error, run it again at `DEBUG`, which logs the quantization configuration and the MLA scheduling and memory decisions. |
+| `--type-conversions-on-mla` | off | Advanced. Quantizes the float32 inputs and dequantizes the outputs on the MLA in place of EV74 plugins. See [Type conversions on the MLA](#type-conversions-on-the-mla). |
 
 INT8 quantization defaults to `--requant_mode sima` for faster quantization.
 If the resulting accuracy is insufficient, retry with `--requant_mode tflite`.
 It is slower but may improve accuracy.
+
+## Type conversions on the MLA
+
+`--type-conversions-on-mla` is an advanced option, off by default. It passes
+`type_conversions_on_mla=True` to `quantize`, which moves the conversion of the
+model's float32 inputs to INT8 or BF16, and of its outputs back to float32,
+from EV74 plugins into the MLA. The compiled MLA then takes float32 inputs and
+returns float32 outputs.
+
+Use it only when the application sends the model float32 tensors and reads
+float32 results with no Neat preprocessing or box decoding. In this repository
+those are the text encoders of CLIP, SigLIP 2, and YOLO-World, the RF-DETR and
+D-FINE decoders, EdgeTAM's components after its image encoder, LightGlue,
+SuperGlue, and Supertonic. Leave it off when Neat preprocessing feeds the model
+or BoxDecode reads its outputs. Those EV74 kernels already quantize the input
+and dequantize the outputs as part of their own work.
+
+- It changes only the model's inputs and outputs. Tensors between MLA
+  partitions are unchanged.
+- BF16 casts move to the MLA the same way as INT8 quantization.
+- Per-channel dequantization and int32-to-int64 casts stay on the EV74. An
+  output moves only when the MLA produces it.
+- A model with several outputs keeps an EV74 `pass_through` plugin that
+  returns them together, and a `slice_transform` where the MLA pads an output.
+- After compiling, read the MPK's `*_mpk.json` to confirm which EV74 plugins
+  remain.
+
+On the RF-DETR Nano `w8a16_w16a16` decoder, the option left 2 EV74 plugins in
+place of 7. The two input casts, the two output casts, and the slice of `dets`
+went away. The slice that drops the padding of `labels` and the
+`pass_through` stayed. The quantized decoder's agreement with the ONNX model
+on the fidelity samples did not change.
 
 ## Outputs
 
