@@ -558,6 +558,10 @@ def test_browser_performance_metrics_match_the_model_report_metrics() -> None:
         for name, metric in _report_metrics("performance").items()
     }
     assert json.loads(definitions.stdout) == expected
+    # Core names the DSP EV74 and the CPU A65. The page and the CSV say DSP and CPU.
+    assert expected["ev74_memory_avg_mib"]["label"] == "DSP memory"
+    assert expected["ev74_memory_peak_mib"]["label"] == "Peak DSP memory"
+    assert not [m["label"] for m in expected.values() if re.search(r"\b(EV74|A65)\b", m["label"])]
 
 
 def test_browser_telemetry_readings_match_the_model_report_metrics() -> None:
@@ -1460,7 +1464,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "repeating-linear-gradient(135deg, var(--red) 0 2px" in script
     assert ".detail-card tbody tr.depth-2 th" in styles
     assert '["SoM", ["avg_board_temperature_c", "peak_board_temperature_c"]' in script
-    assert '["EV74", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
+    assert '["DSP", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
     assert '["Linux (board)", ["avg_linux_memory_mib", "peak_linux_memory_mib"]' in script
     assert "cma_memory" not in script
     assert "power: { lead: railSplit(measurements) }" in script
@@ -1592,6 +1596,7 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     for removed in ("compare-dialog", "compare-tray", "catalog-compare", "data-compare-variant", "compareSelection"):
         assert removed not in html + browser + styles
     assert "export const MAX_COMPARED_BUILDS = 3;" in script
+    assert '["ev74_memory_peak_mib", "Peak DSP memory"]' in script
     assert 'comparePicks: ["", "", ""]' in script
     assert 'selectControl("Task", "task"' in script
     assert 'const options = taskOptions;' in script

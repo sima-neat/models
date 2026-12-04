@@ -264,6 +264,10 @@ def test_native_deployment_publish_package_and_retrieve_without_archiving(
             ],
         }}}
         if selection_field == "branch_deployments":
+            # The registry returns a branch selection without its requirements, which equal the
+            # profile's build_requirements.
+            entry = catalog["models"][0]
+            entry["build_requirements"] = {PROFILE: entry[selection_field][PROFILE].pop("requirements")}
             # A branch selection supersedes an approved deployment for the same profile.
             catalog["models"][0]["approved_deployments"] = {
                 PROFILE: {"requirements": {}, "artifacts": []},

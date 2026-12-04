@@ -242,6 +242,9 @@ function quantText(value, format) {
   return Number.isFinite(value) ? format(value) : "—";
 }
 
+// Core's execution plan writes the DSP as EV74 and the CPU as A65, and stored reports keep those names.
+const PROCESSORS = new Map([["EV74", "DSP"], ["A65", "CPU"]]);
+
 // The steps the benchmarked Model ran, in order, and the tensors on each connection, read from the
 // Core execution plan the performance script records. Input and Output are the graph's ends; the MLA
 // step is the compiled model. Another plan schema shows no graph.
@@ -250,7 +253,10 @@ export function executionGraph(plan) {
     || !Array.isArray(plan.nodes) || !Array.isArray(plan.edges)) return null;
   const steps = plan.nodes.map((node) => (["Input", "Output"].includes(node.kind)
     ? { name: node.kind, runsOn: null }
-    : { name: node.runs_on === "MLA" ? "Compiled Model" : String(node.kind), runsOn: String(node.runs_on) }));
+    : {
+      name: node.runs_on === "MLA" ? "Compiled Model" : String(node.kind),
+      runsOn: PROCESSORS.get(node.runs_on) ?? String(node.runs_on),
+    }));
   const names = new Map(plan.nodes.map((node, index) => [node.id, steps[index].name]));
   const tensors = plan.edges.flatMap((edge) => (Array.isArray(edge.tensors) ? edge.tensors : []).map((tensor, index) => ({
     connection: index === 0 ? `${names.get(edge.from) ?? edge.from} → ${names.get(edge.to) ?? edge.to}` : "",

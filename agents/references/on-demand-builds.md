@@ -182,9 +182,12 @@ ID never enters a fingerprint.
 ### `approved_deployments` and `branch_deployments`
 
 Vulcan owns both fields (`SERVER_OWNED_SELECTIONS` in `registry.py`). Each maps a build
-profile to a selection with the candidate's `deployment_id`, `requirements`, and
-`artifacts`. Promotion writes `approved_deployments` on develop and main.
-`publish-branch-deployment` asks Vulcan to write `branch_deployments` on a feature branch.
+profile to a selection with the candidate's `deployment_id`, `manifest_digest`, and
+`artifacts`. An approved selection also holds its `requirements`. A branch selection does
+not: Vulcan keeps it only while it matches the profile's `build_requirements`, so
+`_catalog_outputs` reads those. Promotion writes `approved_deployments` on develop and
+main. `publish-branch-deployment` asks Vulcan to write `branch_deployments` on a feature
+branch.
 
 - The producer never writes either field. `publish_catalog` strips them from each deferred
   model entry it carries over (`_without_selections`), because the registry rejects a
