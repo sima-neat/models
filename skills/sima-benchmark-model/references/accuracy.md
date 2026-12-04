@@ -129,6 +129,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
+| Kinetics-400 | video classification | `top1_accuracy` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
 | Scene Flow | depth estimation | `epe` |

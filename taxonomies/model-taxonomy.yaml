@@ -230,6 +230,11 @@ architectures:
     description: Encodes images and text into shared embeddings for similarity search and classification.
     paradigm: transformer
     allowed_model_types: [vlm]
+  slowfast:
+    display_name: SlowFast
+    description: Classifies actions in video clips with a slow, high-detail pathway and a fast, high-frame-rate pathway.
+    paradigm: cnn
+    allowed_model_types: [vision]
   superpoint:
     display_name: SuperPoint
     description: Finds distinctive image points and computes descriptors for matching.
@@ -377,6 +382,9 @@ tasks:
     allowed_model_types: [vision]
   semantic_segmentation:
     display_name: Semantic Segmentation
+    allowed_model_types: [vision]
+  video_classification:
+    display_name: Video Classification
     allowed_model_types: [vision]
   video_object_segmentation:
     display_name: Video Object Segmentation
