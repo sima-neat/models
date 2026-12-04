@@ -68,6 +68,12 @@ def _validate_source(source: Path, component_id: str) -> None:
     _require(inputs == SOURCE_INPUTS[component_id], f"{component_id} inputs {inputs}")
     kept = {"image_encoder": {"image_embeddings"}, "prompt_decoder": {"iou_predictions"}}[component_id]
     _require(kept <= outputs, f"{component_id} outputs {sorted(outputs)}")
+    if component_id == "prompt_decoder":
+        # decoder_graph replaces the Concat that builds the tokens and reads the masks from the /Resize input.
+        tokens = [node.op_type for node in graph.node if TOKENS in node.output]
+        _require(tokens == ["Concat"], f"{TOKENS} comes from {tokens}, not one Concat")
+        resize = [node.op_type for node in graph.node if node.name == "/Resize"]
+        _require(resize == ["Resize"], f"/Resize is {resize}, not one Resize")
 
 
 def _known_shapes(model: onnx.ModelProto) -> dict[str, list[int]]:
