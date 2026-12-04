@@ -24,11 +24,11 @@ from faster_coco_eval import COCO, COCOeval_faster
 from model_report import log
 from PIL import Image
 
-QUERY_COUNT = 300
-CLASSES = 80
+QUERY_COUNT = 300  # same as surgery.QUERY_COUNT
+CLASSES = 80  # same as surgery.CLASSES
 # Proposals the backbone scores, one per cell of its 80x80, 40x40 and 20x20 maps, and the decoder width.
-TOKENS = 8400
-WIDTH = 256
+TOKENS = 8400  # same as surgery.TOKENS
+WIDTH = 256  # same as surgery.WIDTH
 TIMEOUT_MS = 120000
 QUEUE_DEPTH = 4
 # Images decode on worker threads while the MPKs run; Pillow releases the GIL while it decodes.

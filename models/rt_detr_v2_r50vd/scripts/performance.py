@@ -21,11 +21,11 @@ import numpy as np
 import pyneat
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 
-IMAGE_SIZE = 640
-QUERY_COUNT = 300
+IMAGE_SIZE = 640  # same as surgery.IMAGE_SIZE
+QUERY_COUNT = 300  # same as surgery.QUERY_COUNT
 # Proposals the backbone scores, one per cell of its 80x80, 40x40 and 20x20 maps, and the decoder width.
-TOKENS = 8400
-WIDTH = 256
+TOKENS = 8400  # same as surgery.TOKENS
+WIDTH = 256  # same as surgery.WIDTH
 WARMUP_FRAMES = 100
 MEASURED_FRAMES = 1000
 MIN_DURATION_S = 60
