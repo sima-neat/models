@@ -34,9 +34,10 @@ def _write_archive(path: Path, files: dict[str, bytes]) -> Path:
     return path
 
 
-def _mpk(path: Path, plugins: list[str], inputs: dict[str, int]) -> Path:
+def _mpk(path: Path, plugins: list[str], inputs: dict[str, int], outputs: list[int]) -> Path:
     manifest = {
-        "plugins": [{"processor": processor} for processor in plugins],
+        "plugins": [{"processor": processor} for processor in plugins[:-1]]
+        + [{"processor": plugins[-1], "output_nodes": [{"size": size} for size in outputs]}],
         "input_nodes": [{"name": name, "size": size} for name, size in inputs.items()],
     }
     return _write_archive(path, {"model_mpk.json": json.dumps(manifest).encode(), "model.elf": b"elf"})
@@ -230,16 +231,19 @@ def test_every_build_profile_calibrates_before_the_fidelity_images(load_script: 
         )
 
 
-def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_inputs(
+def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_interface(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
     plugins = ["EV74", "MLA", "EV74"]
     inputs = {"image_embeddings": 256 * 64 * 64 * 4, "points": 6 * 8 * 4}
-    assert recipe.audit_mpk(_mpk(tmp_path / "ok.tar.gz", plugins, inputs), "prompt_decoder")["mla_plugins"] == 1
+    outputs = [3 * 4, 3 * 256 * 256 * 4]
+    audit = recipe.audit_mpk(_mpk(tmp_path / "ok.tar.gz", plugins, inputs, outputs), "prompt_decoder")
+    assert audit["mla_plugins"] == 1
     for name, arguments, message in (
-        ("cpu", ([*plugins, "A65"], inputs), "host=1"),
-        ("input", (plugins, {**inputs, "points": 4}), "input interface"),
+        ("cpu", (["EV74", "MLA", "A65", "EV74"], inputs, outputs), "host=1"),
+        ("input", (plugins, {**inputs, "points": 4}, outputs), "input interface"),
+        ("output", (plugins, inputs, outputs[1:]), "output interface"),
     ):
         with pytest.raises(RuntimeError, match=message):
             recipe.audit_mpk(_mpk(tmp_path / f"{name}.tar.gz", *arguments), "prompt_decoder")

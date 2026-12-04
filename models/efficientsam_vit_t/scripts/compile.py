@@ -524,7 +524,7 @@ def _quantize_component(graph: Path, name: str, component_id: str, parameters: d
 
 
 def audit_mpk(archive: Path, component_id: str) -> dict[str, Any]:
-    """Require one MLA plugin, no CPU plugins and the component's inputs."""
+    """Require one MLA plugin, no CPU plugins and the component's inputs and outputs."""
     names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
@@ -540,6 +540,9 @@ def audit_mpk(archive: Path, component_id: str) -> dict[str, Any]:
     expected = {name: _float32_bytes(shape) for name, shape in COMPONENT_GRAPHS[component_id]["inputs"].items()}
     if public_inputs != expected:
         raise RuntimeError(f"{component_id} MPK input interface mismatch: {public_inputs}")
+    outputs = [node.get("size") for node in plugins[-1].get("output_nodes", [])]
+    if outputs != [_float32_bytes(shape) for shape in COMPONENT_GRAPHS[component_id]["outputs"].values()]:
+        raise RuntimeError(f"{component_id} MPK output interface mismatch: {outputs}")
     return {"elf": elfs[0], "mla_plugins": len(mla_plugins)}
 
 
