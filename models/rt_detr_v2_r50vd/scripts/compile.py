@@ -47,17 +47,16 @@ def _component_parameters(metadata, profile_id):
         raise ValueError(f"model.yaml declares no build profile {profile_id!r}")
     parameters = {binding["id"]: binding["parameters"] for binding in profiles[0]["components"]}
     if list(parameters) != list(COMPONENTS):
-        raise ValueError("Expected ordered backbone and decoder components")
-    for name, value in parameters.items():
-        if value != {"precision": "w16a16"}:
-            raise ValueError(f"The {name} must be an uncalibrated W16A16 component, got {value!r}")
+        raise ValueError(
+            f"build profile {profile_id!r} declares components {list(parameters)}, expected {list(COMPONENTS)}"
+        )
     return parameters
 
 
 def quantization_config(parameters) -> QuantizationParams:
     """BF16 weights and activations; BF16 needs no calibrated ranges."""
-    if parameters["precision"] != "w16a16":
-        raise ValueError(f"Unsupported precision: {parameters['precision']!r}")
+    if parameters != {"precision": "w16a16"}:
+        raise ValueError(f"unsupported build parameters {parameters!r}, expected {{'precision': 'w16a16'}}")
     return QuantizationParams(
         calibration_method=SkipCalibration(),
         activation_quantization_scheme=bfloat16_scheme(),
@@ -107,9 +106,9 @@ def compile_component(model, root, component):
     output = root / component
     output.mkdir()
     model.compile(output_path=str(output), batch_size=1, log_level=compiler_log_level())
-    archives = list(output.glob("*_mpk.tar.gz"))
+    archives = sorted(output.glob("*_mpk.tar.gz"))
     if len(archives) != 1:
-        raise ValueError(f"Expected one {component} model package")
+        raise RuntimeError(f"expected one {component} MPK, found {len(archives)}")
     audit_mpk(archives[0], component)
 
 
@@ -124,11 +123,14 @@ def execute_backbone(model, image):
     tensors = tuple(
         np.asarray(v) for v in model.execute(inputs={InputName(INPUT): to_afe_layout(image[None])}, use_jax=True)
     )
-    if len(tensors) != 4 or any(
+    if len(tensors) != len(OUTPUT_SHAPES["backbone"]) or any(
         v.shape != shape or v.dtype != np.float32 or not np.isfinite(v).all()
         for v, shape in zip(tensors, OUTPUT_SHAPES["backbone"], strict=True)
     ):
-        raise ValueError("Unexpected quantized backbone outputs")
+        raise ValueError(
+            f"quantized backbone outputs {[(v.shape, str(v.dtype)) for v in tensors]}, "
+            f"expected finite float32 {list(OUTPUT_SHAPES['backbone'])}"
+        )
     return tensors
 
 

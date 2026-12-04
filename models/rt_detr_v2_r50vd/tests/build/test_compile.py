@@ -35,19 +35,12 @@ def test_compile_reads_the_declared_w16a16_profile(compiler, model_dir):
     assert parameters == {"backbone": {"precision": "w16a16"}, "decoder": {"precision": "w16a16"}}
 
 
-@pytest.mark.parametrize("case", ["unknown", "w8a8_backbone", "w8a8_decoder", "calibration", "order"])
+@pytest.mark.parametrize("case", ["unknown", "order"])
 def test_component_parameters_reject_other_profiles(compiler, model_dir, case):
     metadata = copy.deepcopy(load_model(model_dir))
     profile = metadata["build_profiles"][0]
-    backbone, decoder = (binding["parameters"] for binding in profile["components"])
     if case == "unknown":
         profile["id"] = "w32a32"
-    elif case == "w8a8_backbone":
-        backbone["precision"] = "w8a8"
-    elif case == "w8a8_decoder":
-        decoder["precision"] = "w8a8"
-    elif case == "calibration":
-        backbone.update(calibration_bins=1024, calibration_samples=20)
     else:
         profile["components"].reverse()
     with pytest.raises(ValueError):
@@ -64,8 +57,9 @@ def test_bf16_components_quantize_without_calibration_data(compiler, monkeypatch
     arguments = compiler.QuantizationParams.call_args.kwargs
     assert arguments["calibration_method"] is compiler.SkipCalibration.return_value
     assert loaded.quantize.call_args.kwargs["calibration_data"] is None
-    with pytest.raises(ValueError, match="Unsupported precision"):
-        compiler.quantization_config({"precision": "w8a8"})
+    for parameters in ({"precision": "w8a8"}, {"precision": "w16a16", "calibration_samples": 20}):
+        with pytest.raises(ValueError, match="unsupported build parameters"):
+            compiler.quantization_config(parameters)
 
 
 def test_backbone_phase_saves_owned_evaluation_outputs(compiler, tmp_path, monkeypatch):
