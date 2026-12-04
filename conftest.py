@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.errors import ValidationError
 from model_registry.model import MODEL_FILE, load_model
 from model_registry.model_tests import STAGE_GROUP, TESTS_FILE, load_model_tests, skip_reason
@@ -308,7 +309,8 @@ def yunet_like() -> Callable[..., Path]:
             nodes, "yunet_like", [helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, [1, 3, 640, 640])],
             outputs, initializers,
         )
-        onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)], ir_version=10), path)
+        opset = [helper.make_opsetid("", onnx_opset_version())]
+        onnx.save(helper.make_model(graph, opset_imports=opset, ir_version=10), path)
         return path
 
     return save
