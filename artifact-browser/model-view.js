@@ -21,7 +21,7 @@ import {
 import {
   componentPanels, githubModelUrl, humanize, keyValue, targetName, trustedHttpsUrl, variantSectionTitle,
 } from "./page-parts.js";
-import { componentsAlone, generativeBenchmark, performanceSummary } from "./performance-section.js";
+import { generativeBenchmark, performanceSummary } from "./performance-section.js";
 
 function artifactValidationMark(tests = []) {
   const passed = tests.some((test) => ["mpk-validation", "deployment-validation"].includes(test.name) && test.status === "passed");
@@ -141,7 +141,7 @@ function modelPerformance(variant, modelId) {
     ? componentPanels(components.map(({ label }) => label), components.map((component) =>
       performanceSummary({ ...result.value, ...component, componentId: component.id, components: [component] },
         run, modelId, component.id)))
-    : performanceSummary(result.value, run, modelId) + componentsAlone(components);
+    : performanceSummary(result.value, run, modelId);
   return `<div class="component-performance">
     ${summary}
     ${layerAnalysisSection(components.map(({ label, layerAnalysis }) => ({ label, analysis: layerAnalysis })), run.id)}
