@@ -85,6 +85,17 @@ hints need representative calibration data. Accuracy checks need real data.
 The [Model Compiler quantization guide](https://github.com/sima-neat/model-compiler/blob/661044476aafd629f3aa7cacb53ba2d4031e29b1/docs/guides/quantization.md)
 describes QAT ONNX import and compilation in its QAT exports section.
 
+## Saturation warnings
+
+An INT8 compile can log `Saturation was detected for integer convolution.
+Weights were set to zero to avoid numeric saturation` for some convolutions,
+often the stem and the first residual block. The warning alone does not show
+an accuracy loss: a W8A8 segmenter whose compile logged it for its stem
+convolution and first bottleneck scored 0.3588 ADE20K mIoU against 0.3612 for
+its FP32 baseline. When the log shows it, compare the build's measured accuracy
+with the FP32 baseline before adding a BF16 region or a mixed-precision profile,
+because a BF16 region costs throughput that a small drop does not justify.
+
 ## Memory errors
 
 If compilation is killed or runs out of host memory, lower MLA simulator

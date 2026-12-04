@@ -1,0 +1,20 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      ade20k-val:
+        miou: 0.4115
+    w8a8:
+      ade20k-val:
+        miou: 0.4097
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 39.3
+    w8a8:
+      throughput_fps: 131.7
