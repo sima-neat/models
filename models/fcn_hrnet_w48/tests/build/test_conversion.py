@@ -17,18 +17,9 @@ OPSET = onnx_opset_version()
 PARAMETERS = 65_953_110
 
 
-@pytest.fixture
-def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
-    return load_script("convert")
-
-
-def _logits(seed=0):
-    return np.random.RandomState(seed).normal(0, 4, (1, 150, 128, 128)).astype(np.float32)
-
-
 @pytest.mark.parametrize("case", ["valid", "shape", "nan", "drift"])
-def test_logits_agreement(case, converter: ModuleType):
-    expected = _logits()
+def test_logits_agreement(case, converter: ModuleType, fcn_hrnet_logits: Callable[..., np.ndarray]):
+    expected = fcn_hrnet_logits()
     actual = expected + 1e-5
     error, match = ValueError, "Unexpected or non-finite"
     if case == "shape":
@@ -36,7 +27,7 @@ def test_logits_agreement(case, converter: ModuleType):
     elif case == "nan":
         actual[0, 0, 0, 0] = np.nan
     elif case == "drift":
-        actual = _logits(1)
+        actual = fcn_hrnet_logits(1)
         error, match = AssertionError, "Not equal to tolerance"
     else:
         converter.compare_logits(expected, actual)

@@ -13,19 +13,12 @@ from model_registry.dependencies import onnx_opset_version
 from model_registry.model_tests import measured_shortfalls
 
 
-def _ramp_logits(accuracy: ModuleType) -> np.ndarray:
-    """Class 1 wins on the left half of the logits and class 0 on the right; the rest never win."""
-    logits = np.full((accuracy.CLASS_COUNT, accuracy.LOGITS_SIZE, accuracy.LOGITS_SIZE), -1e3, np.float32)
-    column = np.arange(accuracy.LOGITS_SIZE, dtype=np.float32)
-    logits[0] = column
-    logits[1] = accuracy.LOGITS_SIZE - 1 - column
-    return logits
-
-
-def test_segment_interpolates_the_logits_before_the_argmax(load_script: Callable[[str], ModuleType]) -> None:
+def test_segment_interpolates_the_logits_before_the_argmax(
+    load_script: Callable[[str], ModuleType], fcn_hrnet_ramp_logits: Callable[[ModuleType], np.ndarray]
+) -> None:
     accuracy = load_script("accuracy")
 
-    classes = accuracy.segment(_ramp_logits(accuracy), 40, 256)
+    classes = accuracy.segment(fcn_hrnet_ramp_logits(accuracy), 40, 256)
 
     # At twice the width, output column i samples logit column (i + 0.5) / 2 - 0.5; the classes tie at logit column
     # 63.5, which output column 127.5 samples.
@@ -33,17 +26,9 @@ def test_segment_interpolates_the_logits_before_the_argmax(load_script: Callable
     assert (classes[:, :128] == 1).all() and (classes[:, 128:] == 0).all()
 
 
-def _every_class_argmax(accuracy: ModuleType, logits: np.ndarray, height: int, width: int) -> np.ndarray:
-    """The argmax of all 150 classes interpolated to height x width, without pruning any class."""
-    left, right, across = accuracy._interpolation(accuracy.LOGITS_SIZE, width)
-    top, bottom, down = accuracy._interpolation(accuracy.LOGITS_SIZE, height)
-    columns = logits[:, :, left] * (1 - across) + logits[:, :, right] * across
-    down = down[None, :, None]
-    return (columns[:, top] * (1 - down) + columns[:, bottom] * down).argmax(axis=0)
-
-
 def test_segment_interpolates_only_classes_that_can_win_and_gets_the_same_argmax(
     load_script: Callable[[str], ModuleType],
+    fcn_hrnet_every_class_argmax: Callable[[ModuleType, np.ndarray, int, int], np.ndarray],
 ) -> None:
     accuracy = load_script("accuracy")
     rng = np.random.default_rng(0)
@@ -61,13 +46,15 @@ def test_segment_interpolates_only_classes_that_can_win_and_gets_the_same_argmax
     for logits in (noisy, peaked):
         for height, width in ((70, 90), (300, 201)):
             np.testing.assert_array_equal(
-                accuracy.segment(logits, height, width), _every_class_argmax(accuracy, logits, height, width)
+                accuracy.segment(logits, height, width), fcn_hrnet_every_class_argmax(accuracy, logits, height, width)
             )
 
 
-def test_segment_rejects_unexpected_logits(load_script: Callable[[str], ModuleType]) -> None:
+def test_segment_rejects_unexpected_logits(
+    load_script: Callable[[str], ModuleType], fcn_hrnet_ramp_logits: Callable[[ModuleType], np.ndarray]
+) -> None:
     accuracy = load_script("accuracy")
-    logits = _ramp_logits(accuracy)
+    logits = fcn_hrnet_ramp_logits(accuracy)
 
     with pytest.raises(ValueError, match="logits"):
         accuracy.segment(logits[:, :64], 10, 10)
@@ -103,9 +90,11 @@ def test_confusion_rejects_mismatched_or_out_of_range_labels(load_script: Callab
         accuracy.confusion(np.zeros((1, 1), np.uint8), np.full((1, 1), 151, np.uint8))
 
 
-def test_logits_come_back_channels_first_from_either_layout(load_script: Callable[[str], ModuleType]) -> None:
+def test_logits_come_back_channels_first_from_either_layout(
+    load_script: Callable[[str], ModuleType], fcn_hrnet_ramp_logits: Callable[[ModuleType], np.ndarray]
+) -> None:
     accuracy = load_script("accuracy")
-    logits = _ramp_logits(accuracy)
+    logits = fcn_hrnet_ramp_logits(accuracy)
 
     np.testing.assert_array_equal(accuracy.channels_first(logits[None]), logits)
     np.testing.assert_array_equal(accuracy.channels_first(logits.transpose(1, 2, 0)[None]), logits)

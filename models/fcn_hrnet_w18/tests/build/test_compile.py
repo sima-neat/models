@@ -4,7 +4,6 @@ import io
 import json
 import random
 import sys
-import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -12,26 +11,8 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
-from model_registry.dependencies import onnx_opset_version
 from model_registry.errors import ValidationError
 from PIL import Image
-
-OPSET = onnx_opset_version()
-
-
-def _jpeg(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
-    stream = io.BytesIO()
-    Image.new("RGB", (width, height), colour).save(stream, format="JPEG", quality=100)
-    return stream.getvalue()
-
-
-def _write_archive(path: Path, files: dict[str, bytes]) -> Path:
-    with tarfile.open(path, "w:gz") as archive:
-        for name, content in files.items():
-            member = tarfile.TarInfo(f"./{name}")
-            member.size = len(content)
-            archive.addfile(member, io.BytesIO(content))
-    return path
 
 
 def test_preprocessing_stretches_to_512_and_normalizes_in_rgb(load_script: Callable[[str], ModuleType]) -> None:
@@ -60,14 +41,17 @@ def test_normalization_is_the_imagenet_statistics_in_pixel_units(load_script: Ca
 
 
 def test_calibration_draws_a_seeded_sample_from_the_training_images_only(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
+    jpeg: Callable[..., bytes],
+    write_archive: Callable[[Path, dict[str, bytes]], Path],
 ) -> None:
     calibration = load_script("calibration")
     # Each training image has its own red level, so the stacked samples show which images the seed picked.
     names = [f"ade20k-cal/images/training/ADE_train_{index:08d}.jpg" for index in range(6)]
-    files = {name: _jpeg(64, 48, (40 * index, 0, 0)) for index, name in enumerate(names)}
-    files["ade20k-cal/images/validation/ADE_val_00000001.jpg"] = _jpeg(64, 48, (255, 255, 255))
-    archive = _write_archive(tmp_path / "ade20k.tgz", files)
+    files = {f"./{name}": jpeg(64, 48, (40 * index, 0, 0)) for index, name in enumerate(names)}
+    files["./ade20k-cal/images/validation/ADE_val_00000001.jpg"] = jpeg(64, 48, (255, 255, 255))
+    archive = write_archive(tmp_path / "ade20k.tgz", files)
 
     samples = calibration.calibration_samples(archive, 4)
 
@@ -272,39 +256,14 @@ def test_the_int8_build_requires_the_calibration_dataset(
     assert not (tmp_path / "out").exists()
 
 
-def _converted_like(path: Path, last: str = "Resize") -> Path:
-    """A graph shaped like the conversion: a strided Conv to 128x128 class logits, then their resize to the input."""
-    import onnx
-    from onnx import helper, numpy_helper
-
-    weight = numpy_helper.from_array(np.full((150, 3, 4, 4), 0.01, np.float32), "weight")
-    scales = numpy_helper.from_array(np.array([1, 1, 4, 4], np.float32), "scales")
-    nodes = [helper.make_node("Conv", ["image", "weight"], ["head"], strides=[4, 4])]
-    resize = dict(mode="linear", coordinate_transformation_mode="half_pixel")
-    if last == "Resize":
-        nodes.append(helper.make_node("Resize", ["head", "", "scales"], ["logits"], **resize))
-    else:
-        nodes.append(helper.make_node("Resize", ["head", "", "scales"], ["resized"], **resize))
-        nodes.append(helper.make_node(last, ["resized"], ["logits"]))
-    graph = helper.make_graph(
-        nodes,
-        "converted",
-        [helper.make_tensor_value_info("image", onnx.TensorProto.FLOAT, [1, 3, 512, 512])],
-        [helper.make_tensor_value_info("logits", onnx.TensorProto.FLOAT, [1, 150, 512, 512])],
-        [weight, scales],
-    )
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=10), path)
-    return path
-
-
 def test_surgery_cuts_the_final_resize_and_returns_the_head_logits(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, load_script: Callable[[str], ModuleType], fcn_hrnet_converted_like: Callable[..., Path]
 ) -> None:
     import onnx
 
     surgery = load_script("surgery")
 
-    cut = onnx.load(surgery.prepare_model(_converted_like(tmp_path / "model.onnx"), tmp_path / "graph"))
+    cut = onnx.load(surgery.prepare_model(fcn_hrnet_converted_like(tmp_path / "model.onnx"), tmp_path / "graph"))
 
     assert [node.op_type for node in cut.graph.node] == ["Conv"]
     assert [node.output[0] for node in cut.graph.node] == ["logits"]
@@ -314,42 +273,24 @@ def test_surgery_cuts_the_final_resize_and_returns_the_head_logits(
 
 
 def test_surgery_rejects_logits_that_a_final_resize_does_not_produce(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, load_script: Callable[[str], ModuleType], fcn_hrnet_converted_like: Callable[..., Path]
 ) -> None:
     surgery = load_script("surgery")
 
     with pytest.raises(ValueError, match="the logits do not come from one Resize"):
-        surgery.prepare_model(_converted_like(tmp_path / "model.onnx", last="Relu"), tmp_path / "graph")
-
-
-def _mpk_manifest(recipe: ModuleType) -> dict:
-    (input_size,) = recipe.INPUT_BYTES.values()
-    return {
-        "input_nodes": [{"name": recipe.INPUT, "size": input_size}],
-        "plugins": [
-            {"sequence": 1, "processor": "EV74"},
-            {"sequence": 2, "processor": "MLA"},
-            {"sequence": 3, "processor": "EV74"},
-            {"sequence": 4, "processor": "EV74", "output_nodes": [{"size": size} for size in recipe.OUTPUT_BYTES]},
-        ],
-    }
-
-
-def _write_mpk(path: Path, manifest: dict, extra: tuple[str, ...] = ()) -> None:
-    members = {"model.elf": b"elf", "model_mpk.json": json.dumps(manifest).encode(), **{name: b"" for name in extra}}
-    with tarfile.open(path, "w:gz") as stream:
-        for name, content in members.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            stream.addfile(info, io.BytesIO(content))
+        surgery.prepare_model(fcn_hrnet_converted_like(tmp_path / "model.onnx", last="Relu"), tmp_path / "graph")
 
 
 @pytest.mark.parametrize("case", ["valid", "two_mla", "host", "shared_object", "logits", "input"])
 def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
-    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]
+    tmp_path: Path,
+    case: str,
+    load_script: Callable[[str], ModuleType],
+    write_archive: Callable[[Path, dict[str, bytes]], Path],
+    fcn_hrnet_mpk_manifest: Callable[[ModuleType], dict],
 ) -> None:
     recipe = load_script("compile")
-    manifest = _mpk_manifest(recipe)
+    manifest = fcn_hrnet_mpk_manifest(recipe)
     plugins = manifest["plugins"]
     if case == "two_mla":
         plugins.insert(2, {"sequence": 2, "processor": "MLA"})
@@ -359,8 +300,10 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
         plugins[-1]["output_nodes"][0]["size"] //= 2
     elif case == "input":
         manifest["input_nodes"][0]["name"] = "input"
-    archive = tmp_path / "model_mpk.tar.gz"
-    _write_mpk(archive, manifest, ("libhost.so",) if case == "shared_object" else ())
+    files = {"model.elf": b"elf", "model_mpk.json": json.dumps(manifest).encode()}
+    if case == "shared_object":
+        files["libhost.so"] = b""
+    archive = write_archive(tmp_path / "model_mpk.tar.gz", files)
 
     if case == "valid":
         recipe.audit_mpk(archive)
