@@ -16,7 +16,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from model_report import METRICS
 
-from .benchmark_declarations import benchmarked_profiles
+from .benchmark_declarations import benchmarked_profiles, recognizes_speech
 from .errors import ValidationError
 
 # How far a measured value may fall below the value tests.yaml expects and still pass, relative to that value.
@@ -249,7 +249,9 @@ def _require_expected_values(path: Path, stage: str, expected: dict[str, Any], m
                         ["throughput_fps"],
                     )
                 continue
-            _require_metric_values(path, stage, f"{stage}.expected.{profile}", values, ["throughput_fps"])
+            # A speech report holds RTFx in place of throughput.
+            rate = "rtfx" if recognizes_speech(model) else "throughput_fps"
+            _require_metric_values(path, stage, f"{stage}.expected.{profile}", values, [rate])
             continue
         datasets = model["accuracy"]["datasets"]
         unknown = sorted(set(values) - set(datasets))

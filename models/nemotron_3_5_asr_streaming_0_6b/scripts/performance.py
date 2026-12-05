@@ -4,8 +4,8 @@ Usage: PYTHONPATH=tools python performance.py --mpk encoder_mpk.tar.gz \
     --dataset fleurs-en-us-test=extracted-dataset --output results
 
 model_inputs.fleurs selects the recordings, the first of the test split that hold 30 s of speech, and
-model_report.speech_performance times them and writes the report, as for every speech model: latency for one
-pass over the recordings, passes per second, and RTFx, the seconds of audio transcribed per second.
+model_report.speech_performance times them and writes the report, as for every speech model: RTFx, the seconds of audio
+transcribed per second, and the latency of one chunk with the share of its features, encoder call and decoding.
 
 Transcriber runs each recording: log-mel extraction, one encoder call per chunk and the INT8 predictor and joiner
 on the CPU, with the en-US prompt the accuracy stage uses. The encoder runs through a hand-built Graph, because
@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from model_inputs import fleurs
 from model_report import speech_performance
+from model_report.speech_transcript import StageClock, Step
 
 DATASET = "fleurs-en-us-test"
 PROMPT_LANGUAGE = "en-US"  # same as accuracy.PROMPT_LANGUAGE, so both stages run the model with one prompt
@@ -48,7 +51,7 @@ CPU_THREADS = 2
 CPU_GRAPHS = ("predictor", "joiner")
 
 
-def log_mel(audio, filters, window, frontend, *, center):
+def log_mel(audio: np.ndarray, filters: np.ndarray, window: np.ndarray, frontend: dict, *, center: bool) -> np.ndarray:
     """Log-mel features of one audio window, (1, frames, mel bins), as the upstream feature extractor computes them.
 
     `frontend` is runtime_config.json's entry: n_fft, hop_length, win_length and preemphasis. A recording's first
@@ -75,13 +78,13 @@ def log_mel(audio, filters, window, frontend, *, center):
     return features[:valid_frames].astype(np.float32)[None]
 
 
-def bf16_bits(value):
+def bf16_bits(value: np.ndarray) -> np.ndarray:
     """Float32 values rounded to nearest-even BF16, as uint16."""
     bits = np.ascontiguousarray(value, dtype=np.float32).view(np.uint32)
     return ((bits + np.uint32(0x7FFF) + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
 
 
-def cpu_session(path):
+def cpu_session(path: Path) -> Any:
     import onnxruntime as ort
 
     options = ort.SessionOptions()
@@ -94,21 +97,21 @@ class Decoder:
     """Greedy RNN-T decoding of one recording. The predictor runs only after a token, and its output is kept
     until the next one."""
 
-    def __init__(self, predictor, joiner, config):
+    def __init__(self, predictor: Any, joiner: Any, config: dict) -> None:
         self.predictor, self.joiner = predictor, joiner
         self.blank_token_id = config["blank_token_id"]
         self.max_symbols_per_step = config["max_symbols_per_step"]
-        self.tokens = []
+        self.tokens: list[int] = []
         self.hidden = np.zeros((config["decoder_layers"], 1, config["decoder_hidden_size"]), np.float32)
         self.cell = self.hidden.copy()
         self.predict(self.blank_token_id)
 
-    def predict(self, token):
+    def predict(self, token: int) -> None:
         self.prediction, self.hidden, self.cell = self.predictor.run(
             None, {"token": np.array([[token]], np.int64), "hidden": self.hidden, "cell": self.cell}
         )
 
-    def step(self, encoded):
+    def step(self, encoded: np.ndarray) -> None:
         """Decode one chunk's frames, (1, frames, size): tokens of a frame until blank or the per-frame limit."""
         for frame in range(encoded.shape[1]):
             for _ in range(self.max_symbols_per_step):
@@ -123,7 +126,7 @@ class Decoder:
 class Transcriber:
     """Own one encoder Run and one language prompt. Call transcribe() for each independent recording."""
 
-    def __init__(self, mpk, package, language):
+    def __init__(self, mpk: Path, package: Path, language: str) -> None:
         import pyneat as pn
 
         self.pn = pn
@@ -146,7 +149,7 @@ class Transcriber:
         self.run = None
         self.zero_states = self.shared_zero_states()
 
-    def load_package(self, package):
+    def load_package(self, package: Path) -> None:
         """Read the runtime files beside the encoder: its sizes, the language prompts, the mel filters and the
         tokenizer."""
         from tokenizers import Tokenizer
@@ -160,13 +163,13 @@ class Transcriber:
             self.filters, self.window = data["mel_filters"], data["window"]
         self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
 
-    def prompt_index(self, language):
+    def prompt_index(self, language: str) -> int:
         """Where a language's prompt, such as "en-US" or "auto", sits in the encoder's one-hot language input."""
         if language not in self.prompts:
             raise ValueError(f"unknown language prompt {language!r}; processor_config.json lists the prompts")
         return self.prompts[language]
 
-    def shared_zero_states(self):
+    def shared_zero_states(self) -> dict[str, Any]:
         """A zero BF16 tensor for every encoder input, all views of one allocation.
 
         A recording starts from zero states, and the Sample API copies a tensor's descriptor while keeping its
@@ -192,27 +195,29 @@ class Transcriber:
             offset += size
         return zero_states
 
-    def close(self):
+    def close(self) -> None:
         if self.run is not None:
             self.run.close()
 
-    def __enter__(self):
+    def __enter__(self) -> Transcriber:
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
         self.close()
 
-    def tensor(self, value):
+    def tensor(self, value: np.ndarray) -> Any:
         tensor = self.pn.Tensor.from_numpy(bf16_bits(value), copy=True, memory=self.pn.TensorMemory.EV74)
         tensor.dtype = self.pn.TensorDType.BFloat16
         return tensor
 
-    def encode(self, inputs):
+    def encode(self, inputs: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
         """Run one encoder call; return `encoded` as float32 and every output tensor by name, still BF16."""
         ordered = [inputs[port["name"]] for port in self.config["inputs"]]
         if self.run is None:
             options = self.pn.RunOptions()
             options.output_memory = self.pn.OutputMemory.ZeroCopy
+            # The preflight pushes the build's tensors through the encoder once to validate them, which would
+            # run a recording's first chunk twice. A first call that fails still raises, in run() below.
             options.startup_preflight = False
             self.run = self.graph.build(ordered, options)
         tensors = self.run.run(ordered, ENCODER_TIMEOUT_MS)
@@ -228,7 +233,7 @@ class Transcriber:
             raise RuntimeError("the encoder returned non-finite features")
         return encoded, outputs
 
-    def audio_window(self, index):
+    def audio_window(self, index: int) -> tuple[int, int]:
         """The first sample and the sample count of the audio a recording's call `index` reads.
 
         The first call reads from sample 0 up to the last sample its last frame's window touches. A later call
@@ -242,8 +247,10 @@ class Transcriber:
         first_frame = config["first_mel_frames"] + (index - 1) * config["mel_frames"]
         return first_frame * hop_length - frontend["n_fft"] // 2, config["mel_frames"] * hop_length + win_length
 
-    def transcribe(self, audio):
-        """Yield the cumulative text after each chunk of a recording, starting from fresh encoder states."""
+    def transcribe(self, audio: np.ndarray) -> Iterator[Step]:
+        """Yield a Step after each chunk of a recording, starting from fresh encoder states: the text so far, and
+        the seconds the chunk's features, encoder call and decoding took."""
+        clock = StageClock()
         audio = np.asarray(audio, dtype=np.float32)
         if audio.ndim != 1 or not np.isfinite(audio).all():
             raise ValueError("expected finite mono PCM samples")
@@ -275,6 +282,7 @@ class Transcriber:
             features = log_mel(samples, self.filters, self.window, config["frontend"], center=first)[:, :frame_count]
             # Every call takes mel_frames frames, so a recording's shorter first chunk starts with zero frames.
             padded = np.pad(features, ((0, 0), (config["mel_frames"] - frame_count, 0), (0, 0)))
+            clock.mark("features")
             mask = np.ones((1, mask_config["rows"], 1, 1), np.float32)
             if first:
                 mask[:, mask_config["first_chunk_zero_rows"]] = 0
@@ -297,14 +305,15 @@ class Transcriber:
             states[feature_state["input"]] = self.tensor(last_frame.transpose(0, 2, 3, 1))
             for output, name in config["state_feedback"].items():
                 states[name] = outputs[output]
+            clock.mark("encoder")
             decoder.step(encoded)
-            yield self.tokenizer.decode(decoder.tokens, skip_special_tokens=True)
+            yield clock.step(self.tokenizer.decode(decoder.tokens, skip_special_tokens=True))
             index += 1
             if available < size:
                 break
 
 
-def runtime_directory(mpk, resources=None):
+def runtime_directory(mpk: Path, resources: Path | None = None) -> Path:
     """The folder holding runtime_config.json and the CPU models.
 
     The accuracy runner passes it as --resources. The performance runner passes the model's pinned resources there
@@ -319,7 +328,7 @@ def runtime_directory(mpk, resources=None):
     raise FileNotFoundError(f"runtime_config.json is in none of {', '.join(str(root) for root in roots)}")
 
 
-def pipeline_description(config):
+def pipeline_description(config: dict) -> str:
     """What the package runs on each recording, with the chunk runtime_config.json gives."""
     return (
         f"The first {DATASET} recordings in filename order through the log-mel frontend, the BF16 encoder in "
@@ -328,7 +337,7 @@ def pipeline_description(config):
     )
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", required=True, help="compiled model archive")
     parser.add_argument("--resources", type=Path, help="package resources; defaults to the encoder's directory")

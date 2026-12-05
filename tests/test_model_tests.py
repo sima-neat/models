@@ -323,6 +323,29 @@ def test_accuracy_expectations_give_each_measured_build_profile_its_required_met
             validate_model_tests(model_dir, ACCURACY_MODEL, ROOT / "schemas" / "model-tests.schema.json")
 
 
+@pytest.mark.parametrize(
+    ("task", "rate", "other_rate"),
+    [("image_classification", "throughput_fps", "rtfx"), ("automatic_speech_recognition", "rtfx", "throughput_fps")],
+)
+def test_performance_expects_throughput_and_for_a_speech_model_rtfx(
+    model_dir: Path, task: str, rate: str, other_rate: str
+) -> None:
+    model = {"tasks": [task], "build_profiles": [{"id": "w8a8"}], "performance": {}}
+    tests = model_dir / "tests"
+    (tests / "build").mkdir()
+    (tests / "build" / "test_compile.py").write_text("", encoding="utf-8")
+
+    def expect(metric: str) -> None:
+        performance = {"run_tests": True, "expected": {"w8a8": {metric: 9.5}}}
+        stages = {"compile": {"run_tests": True}, "performance": performance}
+        (tests / "tests.yaml").write_text(yaml.safe_dump(stages), encoding="utf-8")
+        validate_model_tests(model_dir, model, ROOT / "schemas" / "model-tests.schema.json")
+
+    expect(rate)
+    with pytest.raises(ValidationError, match=f"performance.expected.w8a8 lacks {rate}"):
+        expect(other_rate)
+
+
 def test_accuracy_expectations_reject_a_declared_profile_that_is_not_measured(model_dir: Path) -> None:
     model = {**ACCURACY_MODEL, "build_profiles": [{"id": "w8a8"}, {"id": "w16a16"}],
              "accuracy": {**ACCURACY_MODEL["accuracy"], "build_profiles": ["w8a8"]}}

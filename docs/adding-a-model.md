@@ -447,8 +447,9 @@ values of accuracy metrics from
 [`tools/model_report/metrics.json`](../tools/model_report/metrics.json),
 covering at least the metrics that dataset requires. Keep optional expectations such as
 top-5: a missing expected measurement fails. For performance, supply
-`throughput_fps`. Take the values from the model browser's latest `develop`
-results, rounded to 4 decimal places for accuracy and 1 for throughput.
+`throughput_fps`, or `rtfx` for a speech recognition model, whose report holds
+no throughput. Take the values from the model browser's latest `develop`
+results, rounded to 4 decimal places for accuracy and 1 for throughput and RTFx.
 
 When `model.yaml` declares `performance: {scope: components}`, each component
 needs its own throughput expectation. All declared components must appear:

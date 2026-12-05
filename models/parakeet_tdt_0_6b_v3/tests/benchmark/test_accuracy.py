@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from model_inputs import fleurs
 from model_registry.model_tests import measured_shortfalls
+from model_report.speech_transcript import STAGES, Step
 
 
 def runtime_config(load_script) -> dict[str, Any]:
@@ -61,7 +62,7 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
 
         def transcribe(self, audio):
             assert len(audio) == 1600
-            yield next(heard)
+            yield Step(next(heard), dict.fromkeys(STAGES, 0.0))
 
     reported = {}
 
@@ -174,7 +175,7 @@ def test_transcribe_decodes_only_the_valid_rows_of_each_new_chunk(
     transcriber.tokenizer = SimpleNamespace(decode=lambda *_, **__: "Hello")
     transcriber.encode = encode
 
-    texts = list(transcriber.transcribe(np.zeros(samples, np.float32)))
+    texts = [step.text for step in transcriber.transcribe(np.zeros(samples, np.float32))]
 
     assert texts == ["Hello"] * len(windows_seen)
     assert windows == windows_seen

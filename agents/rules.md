@@ -181,7 +181,13 @@ later or never. Apply them while you write.
   `tools/model_inputs/fleurs.py`. The sample selection and the scorer are shared here, unlike the rule
   above, because two speech models compare only when both transcribe the same recordings and
   count the same errors. The model keeps what is its own: a `Transcriber` whose
-  `transcribe(audio)` starts from fresh state and yields the text so far after each step.
+  `transcribe(audio)` starts from fresh state and yields a `Step` after each step: the text so
+  far, and the seconds of the step's features, encoder, and decoder stages, which a
+  `StageClock` from `speech_transcript.py` times. A speech performance report holds `rtfx`, the
+  latency of one step, and those three stage latencies. It holds no `throughput_fps` and no
+  `energy_per_inference_joules`, because a step of one model holds a different amount of audio
+  from a step of another. `REQUIRED_SPEECH_PERFORMANCE_METRICS` in `report_publication.py`
+  lists what such a report must hold, and a speech model's `tests.yaml` expects `rtfx`.
   `performance.py` and `accuracy.py` each hold that class and the code it calls, and the same
   test fails a model whose two copies differ, so the timed model is the scored one. The shared
   modules are in `SPEECH_PERFORMANCE_TOOLING` and `SPEECH_ACCURACY_TOOLING`, so an edit

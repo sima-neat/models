@@ -141,8 +141,8 @@ in filename order and takes the seeded `--limit` sample.
 `model_report.speech_accuracy.transcribe_recordings(transcribe, audio, total=...)`
 runs them and returns the transcripts with the seconds they took. `transcribe`
 is the model's own function: it takes one recording's samples, starts from fresh
-model state, and yields the text so far after each step. The last text is the
-transcript. `model_report.speech_error_rates.error_rates(references,
+model state, and yields a `Step` after each step, with the text so far. The last
+step's text is the transcript. `model_report.speech_error_rates.error_rates(references,
 transcripts, language)` returns `wer`, `wer_as_written` and `cer` together.
 `wer` and `cer` normalize both texts for the spoken language first, and English
 uses Whisper's English normalizer. `wer_as_written` lowercases and strips

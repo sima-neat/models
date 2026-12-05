@@ -24,7 +24,7 @@ from urllib.parse import quote
 from jsonschema import Draft202012Validator
 from model_report import CORE_REPORT_FILE, METRICS, REPORT_FILE, REQUIRED_PERFORMANCE_METRICS, accuracy_value_error
 
-from .benchmark_declarations import benchmark_runner, benchmarked_profiles
+from .benchmark_declarations import benchmark_runner, benchmarked_profiles, recognizes_speech
 from .dependencies import catalog_inputs, resolve_benchmark_runtime
 from .errors import ValidationError
 from .fetch import sha256_file
@@ -48,6 +48,9 @@ CPU_GOVERNOR = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
 SOM_MODEL = Path("/proc/device-tree/model")
 # What a performance result says about the DevKit it ran on, which the model page shows beside the result.
 DEVKIT_READINGS = ("mla_frequency_hz", "cpu_frequency_khz", "som_memory_gb")
+# What a speech recognition report must hold in place of REQUIRED_PERFORMANCE_METRICS. A step holds a different
+# amount of audio in each model, so the report gives RTFx and no throughput or energy per inference.
+REQUIRED_SPEECH_PERFORMANCE_METRICS = ["rtfx", "latency_avg_ms", "avg_power_watts"]
 
 
 def _model(root: Path, model_id: str) -> JsonObject:
@@ -253,11 +256,12 @@ def check_report(
     scope = model["performance"].get("scope", "model")
     if report.get("scope", "model") != scope:
         raise ValidationError(f"{report_path}: performance scope must be {scope}")
+    required = REQUIRED_SPEECH_PERFORMANCE_METRICS if recognizes_speech(model) else REQUIRED_PERFORMANCE_METRICS
     if scope == "components":
         for name, component in report["components"].items():
-            _check_metrics(f"{report_path}: {name}", stage, component["metrics"], REQUIRED_PERFORMANCE_METRICS)
+            _check_metrics(f"{report_path}: {name}", stage, component["metrics"], required)
     else:
-        _check_metrics(str(report_path), stage, report["metrics"], REQUIRED_PERFORMANCE_METRICS)
+        _check_metrics(str(report_path), stage, report["metrics"], required)
     components = [component["id"] for component in model["components"]]
     if list(report["components"]) != components:
         raise ValidationError(f"{report_path}: the report must describe the components {components}, in order")

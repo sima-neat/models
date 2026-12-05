@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
 from model_registry.model_tests import measured_shortfalls
+from model_report.speech_transcript import STAGES, Step
 
 # The window of the w8a16 build profile, as runtime_config.json gives it.
 CONFIG = {"sample_rate": 16000, "left_seconds": 10, "chunk_seconds": 2, "right_seconds": 2}
@@ -69,7 +69,10 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
             heard.append(len(audio) // 16000)
             # Half real time, however many overlapping windows the encoder ran.
             speech_measurement_clock.now += len(audio) / 16000 / 2
-            yield "Full transcript"
+            # A first step, then two steps of 500 ms that spend half their time in the encoder.
+            yield Step("", dict.fromkeys(STAGES, 0.0))
+            for _ in range(2):
+                yield Step("Full transcript", {"features": 0.125, "encoder": 0.25, "decoder": 0.125})
 
     monkeypatch.setattr(benchmark, "Transcriber", Transcriber)
     monkeypatch.setattr(benchmark, "measure_mla_stats", lambda _: stats)
@@ -82,8 +85,9 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
     assert heard == [16, 15] * 4
     report = json.loads((tmp_path / "results/model-report.json").read_text(encoding="utf-8"))
     metrics = report["metrics"]
-    assert metrics["rtfx"] == 2 and metrics["latency_avg_ms"] == 15500
-    assert metrics["throughput_fps"] == pytest.approx(2 / 31)
+    assert metrics["rtfx"] == 2 and metrics["latency_avg_ms"] == 500
+    assert [metrics[f"{stage}_latency_ms"] for stage in ("feature", "encoder", "decoder")] == [125, 250, 125]
+    assert "throughput_fps" not in metrics
     assert "fleurs-en-us-test recordings" in report["workload"]
     assert "14 s windows (10 s past + 2 s new + 2 s lookahead)" in report["workload"]
     assert report["components"]["model"] == {

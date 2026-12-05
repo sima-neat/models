@@ -322,8 +322,12 @@ changes only `model.yaml`. A test alone does not reach it.
   model runs on each recording, with each size read from the runtime files.
 - A speech model's `Transcriber` takes what stays the same for every recording, such as a
   language prompt, in its constructor. Its `transcribe(audio)` takes one recording's samples,
-  starts from fresh model state, and yields the text so far after each step, because the
-  shared speech modules call it that way ([the shared speech rule](rules.md#benchmark)). It
+  starts from fresh model state, and yields a `Step` after each step, such as a window or a
+  chunk, because the shared speech modules call it that way
+  ([the shared speech rule](rules.md#benchmark)). A `StageClock` from
+  `model_report.speech_transcript` builds the `Step`: the function calls `clock.mark("features")`
+  after the audio features and `clock.mark("encoder")` after the encoder call with its tensors,
+  and yields `clock.step(text)` with the text so far. It
   reads each size the compile fixed, such as a window length or a tensor shape, from the
   runtime files the package ships, and restates none of them as a number.
 - A speech model's `performance.py` and `accuracy.py` each hold that class and the code it

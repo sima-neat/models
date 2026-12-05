@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
+from model_report.speech_transcript import STAGES, Step
 
 SAMPLE_RATE = 16000
 # Where each of a recording's first three audio windows ends at 560 ms chunks: 49 feature frames of 160 samples
@@ -99,7 +100,7 @@ def test_transcribe_builds_each_call_of_the_560_ms_profile(
     # Each sample holds its own index, so a window shows where it starts.
     audio = np.arange(88000, dtype=np.float32)
 
-    texts = list(transcriber.transcribe(audio))
+    texts = [step.text for step in transcriber.transcribe(audio)]
 
     first, second, last = transcriber.calls[0], transcriber.calls[1], transcriber.calls[-1]
     assert windows[:3] == [(0, 7880, True), (7584, 9360, False), (16544, 9360, False)]
@@ -222,7 +223,10 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
             heard.append(len(audio) // SAMPLE_RATE)
             # Half real time.
             speech_measurement_clock.now += len(audio) / SAMPLE_RATE / 2
-            yield "Full transcript"
+            # A first step, then two steps of 500 ms that spend half their time in the encoder.
+            yield Step("", dict.fromkeys(STAGES, 0.0))
+            for _ in range(2):
+                yield Step("Full transcript", {"features": 0.125, "encoder": 0.25, "decoder": 0.125})
 
     monkeypatch.setattr(benchmark, "Transcriber", Transcriber)
     arguments = ["--mpk", str(mpk), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
@@ -238,8 +242,9 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
     schema = json.loads((Path(__file__).parents[4] / "schemas/model-report.schema.json").read_text(encoding="utf-8"))
     jsonschema.Draft202012Validator(schema).validate(report)
     metrics = report["metrics"]
-    assert metrics["rtfx"] == 2 and metrics["latency_avg_ms"] == 15500
-    assert metrics["throughput_fps"] == pytest.approx(2 / 31)
+    assert metrics["rtfx"] == 2 and metrics["latency_avg_ms"] == 500
+    assert [metrics[f"{stage}_latency_ms"] for stage in ("feature", "encoder", "decoder")] == [125, 250, 125]
+    assert "throughput_fps" not in metrics
     component = report["components"]["model"]
     assert component["execution_plan"]["status"] == "unavailable"
     assert component["mla_layer_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "layers": []}

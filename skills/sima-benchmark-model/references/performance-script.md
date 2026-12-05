@@ -267,19 +267,41 @@ report.save(output)
   over at least 60 s, with board telemetry over the timed passes. One pass
   transcribes each recording once, each from fresh model state.
 - `report` saves `asr-timings.json` beside the report, with the time of each
-  pass and the last pass's transcript of each recording by file name.
-- `transcriber.transcribe(audio)` is the model's own. It yields the text so far
-  after each step, and the last text is the transcript. A transcript without
-  visible text stops the measurement.
-- One inference is one pass, so `latency_avg_ms` is the time for one pass and
-  `throughput_fps` is passes per second. `rtfx` carries the speech view
-  ([metrics](metrics.md#speech-recognition-metrics)).
+  pass and each step, and the last pass's transcript of each recording by file
+  name.
+- `transcriber.transcribe(audio)` is the model's own. It yields a `Step` after
+  each step, such as a window or a chunk: the text so far, and the seconds the
+  step's stages took. The last step's text is the transcript. A transcript
+  without visible text stops the measurement.
+- The report holds `rtfx`, the latency of one step, and the feature, encoder,
+  and decoder latency of that step. It holds no `throughput_fps`
+  ([metrics](metrics.md#speech-recognition-metrics)). The latencies leave out
+  each recording's first step, so `report` fails when the recordings give
+  fewer than two later steps.
 - The MLA stats come from `Model.benchmark` on the encoder MPK. They are the
   encoder-only timing, separate from the CPU stages. `Model.benchmark` fails
   with `tensor-set envelope exceeds GStreamer's memory-slot limit` on an MPK
   with many tensors, such as Nemotron 3.5 ASR Streaming's encoder with its
   cache tensors. Such a report sets each stats `status` to the reason and
   leaves the lists empty.
+- Time the stages inside `transcribe` with a `StageClock`, so every speech
+  model cuts a step at the same places:
+
+  ```python
+  from model_report.speech_transcript import StageClock
+
+  clock = StageClock()
+  for chunk in chunks:
+      features = log_mel(chunk)
+      clock.mark("features")           # the audio frontend on the CPU
+      encoded = self.encode(features)  # builds the input tensors and reads the outputs
+      clock.mark("encoder")
+      decoder.step(encoded)
+      yield clock.step(self.tokenizer.decode(decoder.tokens))  # ends the decoder stage
+  ```
+
+  A streaming model marks `encoder` after it has fed the state outputs back as
+  the next call's inputs, so that work counts as the encoder's.
 - `performance.py` and `accuracy.py` each hold the code that runs the model, such
   as the frontend, the encoder calls, and the decoder. Keep the two copies the
   same, so the timed model is the scored one.
@@ -289,6 +311,50 @@ report.save(output)
   inputs without leaving the device. It passes
   `speech_performance.ModelWithoutExecutionPlan(reason)` in place of the Model,
   and its report says that no plan exists.
+
+### An encoder whose state stays on the device
+
+A streaming encoder returns state tensors that are the next call's inputs.
+Through `Model.build`, each call would cast every state to float32 on the CPU
+and back. Nemotron 3.5 ASR Streaming runs its encoder MPK through a `Graph` it
+builds itself, which takes and returns the MLA's BF16 tensors unchanged:
+
+```python
+import pyneat as pn
+
+options = pn.ModelOptions()
+terminal = pn.InferenceTerminalPolicy()
+terminal.mla_only = True                 # no cast stages before or after the MLA
+options.inference_terminal = terminal
+model = pn.Model(mpk, options)
+
+graph = pn.Graph("speech_encoder")
+ingress = pn.InputOptions()
+ingress.payload_type = pn.PayloadType.Tensor
+ingress.format = pn.Format.BF16          # the tensors arrive as BF16
+graph.add(pn.nodes.input("features", ingress))
+graph.add(model.inference())
+graph.add(pn.nodes.output("encoded"))
+
+run_options = pn.RunOptions()
+run_options.output_memory = pn.OutputMemory.ZeroCopy   # outputs stay in device memory
+run_options.startup_preflight = False                  # do not run the first chunk twice
+run = graph.build(first_inputs, run_options)
+outputs = run.run(inputs, timeout_ms)
+```
+
+- The script converts each float32 input to BF16 itself: it keeps the upper 16
+  bits of each value, rounded to nearest with ties to even, builds the tensor
+  with `memory=pn.TensorMemory.EV74`, and sets its dtype to
+  `pn.TensorDType.BFloat16`.
+- Each state output goes into the next call's input list as the tensor `run`
+  returned, without a copy. Only the output the decoder reads is converted
+  back to float32.
+- `startup_preflight` pushes the tensors given to `build` through the pipeline
+  once to validate them. For a model with state that is one more encoder call,
+  so the script turns it off. A first call that fails still raises from `run`.
+- A recording starts from zero states. One zero allocation can back all of
+  them, each state a view at its own offset.
 
 ## MLA profiling
 

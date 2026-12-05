@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
+from model_report.speech_transcript import STAGES, Step
 
 SAMPLE_RATE = 16000
 
@@ -68,8 +69,8 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
 
         def transcribe(self, audio: np.ndarray) -> Any:
             """What the model heard in the recording this sound belongs to."""
-            yield "partial"
-            yield heard[round(float(audio[0]) * 100) - 1]
+            for text in ("partial", heard[round(float(audio[0]) * 100) - 1]):
+                yield Step(text, dict.fromkeys(STAGES, 0.0))
 
     monkeypatch.setattr(accuracy, "Transcriber", Transcriber)
     # The header of the report names the Core that measured.

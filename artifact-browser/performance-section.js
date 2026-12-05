@@ -20,6 +20,19 @@ const KPI_INFO = {
   throughput_fps: "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
   latency_avg_ms: "End to end: mean time for one inference over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
 };
+// A speech recognition report holds RTFx and no throughput, and its latency is the time of one step.
+const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];
+const SPEECH_LATENCY_INFO = "Time for one step whose audio is ready, such as one chunk of a streaming model: audio features, encoder, and decoder, one after another.\nA recording's first step is left out.";
+const SPEECH_KPI_INFO = {
+  rtfx: "End to end: seconds of audio transcribed per second, with the audio ready and no pause between steps.\nAbove 1 is faster than real time.",
+  latency_avg_ms: `Mean of the step latency. ${SPEECH_LATENCY_INFO}`,
+};
+const LATENCY_INFO = "End to end: time for one inference over the whole execution graph, from input to result.";
+const PERCENTILE_INFO = "mean: the average time.\np50: 50% are faster.\np95: 95% are faster.\np99: 99% are faster.";
+
+function recognizesSpeech(measurements) {
+  return Boolean(measurements.rtfx);
+}
 
 const MLA_ONLY_INFO = "MLA only: mean time the MLA spends executing the compiled model, over 200 consecutive runs. It excludes preprocessing, postprocessing, and runtime overhead.";
 const MLA_ONLY_RATE_INFO = "MLA only: inferences per second calculated as batch size / MLA-only latency. It excludes preprocessing, postprocessing, and runtime overhead.";
@@ -45,7 +58,8 @@ const RAILS = {
 };
 
 // Performance details: one row per reading, with its label, its metrics, and a short explanation shown
-// behind an (i) mark, one line per value when a row has several. A row names a rail when its colour should match that rail in the power bar,
+// behind an (i) mark, one line per value when a row has several. An explanation that depends on the report is a
+// function of its measurements. A row names a rail when its colour should match that rail in the power bar,
 // and a depth when it is part of the row above it.
 const DETAIL_CARDS = [
   ["performance", "Performance", "gauge", [], [
@@ -56,7 +70,11 @@ const DETAIL_CARDS = [
     ["Generation speedup", ["decode_speedup"], "Speculative generation rate / baseline generation rate.\nExcludes prompt processing and the first token."],
     ["RTFx", ["rtfx"], "Seconds of audio transcribed per second, unpaced.\nAbove 1 is faster than real time."],
     ["Throughput", ["throughput_fps"], "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result."],
-    ["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"], "End to end: time for one inference over the whole execution graph, from input to result.\nmean: the average time.\np50: 50% of inferences are faster.\np95: 95% are faster.\np99: 99% are faster."],
+    ["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"],
+      (measurements) => `${recognizesSpeech(measurements) ? SPEECH_LATENCY_INFO : LATENCY_INFO}\n${PERCENTILE_INFO}`],
+    ["Audio features", ["feature_latency_ms"], "Mean time of one step's audio features, on the CPU.", null, 1],
+    ["Encoder", ["encoder_latency_ms"], "Mean time of one step's encoder call, with its input and output tensors.", null, 1],
+    ["Decoder", ["decoder_latency_ms"], "Mean time of one step's token decoding and text, on the CPU.", null, 1],
   ]],
   ["heat", "Heat", "thermometer", ["Average", "Peak"], [
     ["SoC", ["avg_die_temperature_c", "peak_die_temperature_c"], "Hottest SoC die sensor."],
@@ -113,9 +131,14 @@ const PLACED_METRICS = new Set([
   ...DETAIL_CARDS.flatMap(([, , , , rows]) => rows.flatMap(([, keys]) => (Array.isArray(keys) ? keys : []))),
 ]);
 
-function kpiTile(key, metric) {
+function kpiTile(key, metric, info) {
   const value = measuredValue(key, metric);
-  return value ? tile(value.label, value.text, value.unit, "", KPI_INFO[key]) : "";
+  return value ? tile(value.label, value.text, value.unit, "", info) : "";
+}
+
+function kpiTiles(measurements) {
+  const [keys, info] = recognizesSpeech(measurements) ? [SPEECH_KPI_METRICS, SPEECH_KPI_INFO] : [KPI_METRICS, KPI_INFO];
+  return keys.map((key) => kpiTile(key, measurements[key], info[key])).join("");
 }
 
 // A label's trailing "(...)" qualifier, such as "Latency (mean / p50 / p95 / p99)", is set in quieter text after the name.
@@ -224,7 +247,8 @@ function coreLoad(cores) {
 function detailCard(measurements, [id, title, icon, columns, readings], { note, lead, extra, rows: extraRows = "" } = {}) {
   const rows = readings
     .map(([label, keys, info, rail, depth]) => ({
-      label, info, depth, rail: rail || (Array.isArray(keys) ? null : keys),
+      label, depth, info: typeof info === "function" ? info(measurements) : info,
+      rail: rail || (Array.isArray(keys) ? null : keys),
       values: Array.isArray(keys) ? keys.map((key) => measuredValue(key, measurements[key])) : railReadings(measurements, keys),
     }))
     .filter((row) => row.values.some(Boolean))
@@ -354,7 +378,7 @@ function performanceContext(performance) {
 // The KPI tiles, the context line, and Performance details of one performance result.
 export function performanceSummary(performance, run, modelId, componentId = "") {
   const mlaOnly = performance.components.length === 1 ? performance.components[0].mlaOnlyLatency : null;
-  const tiles = KPI_METRICS.map((key) => kpiTile(key, performance.measurements[key])).join("") + socPowerTiles(performance.measurements, mlaOnly);
+  const tiles = kpiTiles(performance.measurements) + socPowerTiles(performance.measurements, mlaOnly);
   const details = performanceDetails(performance, run);
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}
     <p class="performance-context">${escapeHtml(performanceContext(performance))}${measurementSource(run, modelId)}</p>
