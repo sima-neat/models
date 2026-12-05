@@ -8,7 +8,9 @@ these names.
 
 ## Performance metrics
 
-Every Core performance report must hold the four required metrics. A missing
+Every Core performance report must hold the four required metrics. A speech
+recognition report must hold `rtfx`, `latency_avg_ms`, and `avg_power_watts`
+instead ([speech recognition metrics](#speech-recognition-metrics)). A missing
 required metric fails the stage in CI.
 
 | Metric | Label | Unit | Better | Comes from |
@@ -53,6 +55,30 @@ How the numbers are filled:
   writes the DSP as `EV74` and the CPU as `A65` in each step's `runs_on`.
 - Individual temperature sensors and CPU cores are not metrics. They stay in
   the report's `telemetry`.
+
+## Speech recognition metrics
+
+A speech recognition model's performance report holds these metrics in place
+of `throughput_fps` and `energy_per_inference_joules`:
+
+| Metric | Label | Unit | Better | Comes from |
+| --- | --- | --- | --- | --- |
+| `rtfx` (required) | RTFx | × | higher | seconds of audio transcribed per second, end to end, run as fast as the DevKit allows |
+| `feature_latency_ms` | Feature latency | ms | lower | mean time of one step's audio features on the CPU |
+| `encoder_latency_ms` | Encoder latency | ms | lower | mean time of one step's encoder call with its tensors |
+| `decoder_latency_ms` | Decoder latency | ms | lower | mean time of one step's token decoding and text on the CPU |
+
+A step is what the model runs on one piece of audio that is ready, such as one
+window or one chunk of a streaming model. `latency_avg_ms` and its percentiles
+are the time of one step, and the three stage latencies add up to it. A
+recording's first step also sets the model up, so it counts toward `rtfx` and
+not toward the latencies.
+
+An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
+between speech models. The latency is not, because a step of one model holds a
+different amount of audio from a step of another: a 2 s window against a 560 ms
+chunk. The stage latencies show whether the encoder on the MLA or the frontend
+and decoder on the CPU bound a model.
 
 ## Accuracy metrics
 

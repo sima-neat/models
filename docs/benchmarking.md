@@ -112,7 +112,9 @@ performance: {}
 Without `build_profiles`, every build profile is measured. Every Core report must
 hold the metrics [`metrics.json`](../tools/model_report/metrics.json) marks
 `required`: average latency, throughput, average SoM power, and energy per
-inference. An LLM or VLM report is checked per workload instead. Each workload must
+inference. A speech recognition report must hold `rtfx`, average latency, and
+average SoM power instead, and holds no throughput
+([speech recognition](#benchmark-input)). An LLM or VLM report is checked per workload instead. Each workload must
 hold `ttft_ms` and `decode_tps`, a text workload also `prefill_tps`, and each
 workload's telemetry must give `avg_power_watts`. Decoder and
 measurement settings have one source of truth in `performance.py`; they are
@@ -220,6 +222,30 @@ application gets from inputs to matches, as for image models. The shared
 dataset-image test in `tests/test_model_report.py` skips a model without an
 image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
+
+A speech recognition model measures recordings of its accuracy dataset, and
+every speech model measures them the same way. Parakeet TDT 0.6B v3 and
+Nemotron 3.5 ASR Streaming 0.6B read FLEURS en-US test. `performance_recordings`
+in [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
+first recordings in filename order that together hold at least 30 s of audio,
+and each recording stays whole.
+[`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
+then times them. One pass transcribes each recording once, one after another,
+each from fresh model state, as fast as the model allows. Two warm-up passes run
+first. The measurement then runs at least 10 passes and at least 60 s.
+`rtfx` is the seconds of audio transcribed per second, end to end, so a value
+above 1 is faster than real time. `latency_avg_ms` and its percentiles are the
+time for one step whose audio is ready, such as one Parakeet window or one
+Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
+`decoder_latency_ms` are the mean time of that step's log-mel features, its
+encoder call with its tensors, and its token decoding. A recording's first step
+also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+The report holds no `throughput_fps` and no `energy_per_inference_joules`,
+because a step of one model holds a different amount of audio from a step of
+another. Compare speech models by `rtfx`. The script passes one sentence that names what the model
+runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
+and 2 s lookahead audio, or Nemotron's 560 ms cached chunks. The workload holds
+that sentence with the number of recordings and the audio they hold.
 
 A model without an accuracy dataset builds a fixed, realistic input in its
 own script and takes no `--dataset`. An image model passes one 1280x720 RGB

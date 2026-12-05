@@ -184,6 +184,24 @@ comparable with the official model.
   tokenizer or lookup tables, `compile.py` writes them under the profile's output
   directory and lists each `path` and `sha256` as `runtime_files` in
   `compile-outputs.json`.
+- PyTorch surgery runs with the packages the Model Compiler's Python already
+  has, which include `torch`, `transformers`, `onnx`, `onnxsim`, and ONNX Runtime.
+  `compile.py` installs nothing and downloads nothing. Check a package with
+  `python -c "import <package>"` in the compiler environment before relying on it.
+  A value that needs a package the compiler lacks, such as mel filters built with
+  `librosa`, is computed in `convert.py`, whose environment comes from
+  `requirements-convert.txt`, and saved in `weights.pth`.
+- Run a PyTorch export in a process started with
+  `multiprocessing.get_context("spawn")`, so its memory is free before the
+  compiler starts on a large graph.
+- One ONNX file holds at most 2 GiB without external data, so one export of a
+  larger graph cannot be simplified as a whole. Export each part, such as one
+  encoder block, join the parts with `onnx.compose`, and save the result with
+  external data. Parakeet TDT 0.6B v3 and Nemotron 3.5 ASR Streaming 0.6B both
+  export their encoders this way.
+- Check a streaming encoder against its checkpoint over at least two
+  consecutive chunks. The first chunk runs on zero caches, so it does not
+  measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.

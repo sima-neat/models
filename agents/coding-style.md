@@ -223,6 +223,17 @@ changes only `model.yaml`. A test alone does not reach it.
 - Module constants name the component interface: `INPUT`, `INPUT_SHAPE`, `OUTPUT_SHAPES`, and
   `OUTPUTS`, plus the boundary tensors of a split, such as RF-DETR's `BOUNDARY_SHAPES`.
 - Each graph it writes passes `onnx.checker.check_model` before `prepare_model` returns.
+- A rewrite made in PyTorch is a class inside the function that builds and returns its
+  `nn.Module`, and that function imports `torch`, as `encoder_parts` of
+  [`models/parakeet_tdt_0_6b_v3`](../models/parakeet_tdt_0_6b_v3/scripts/surgery.py) does.
+  `surgery.py` then loads on a host without PyTorch, where the model's tests read its constants
+  and shapes. When the script deletes the checkpoint before a later step, the class takes the
+  checkpoint as a constructor argument. A class that reads it from the enclosing function keeps
+  it in memory after `del` until the garbage collector runs.
+- Code that `surgery.py` alone uses stays in `surgery.py`, such as a rewrite's classes and the
+  functions that export them and join the exported parts, so a reader of `surgery.py` sees the
+  whole rewrite. A helper file holds only what a second script imports. A model whose helper
+  predates this rule moves it in a change that already recompiles the model.
 
 ## compile.py
 
@@ -305,6 +316,30 @@ changes only `model.yaml`. A test alone does not reach it.
   `if __name__ == "__main__":`, and it ends without `raise SystemExit(main())`, because
   `tests/test_model_report.py` runs each single-component script with `runpy` and checks
   its options.
+- A speech recognition model reads its recordings with `model_inputs.fleurs` and measures
+  with `measure_transcription` and `report` from `model_report.speech_performance`, in place
+  of the frame and Core's benchmark. Its `pipeline` sentence names the dataset and what the
+  model runs on each recording, with each size read from the runtime files.
+- A speech model's `Transcriber` takes what stays the same for every recording, such as a
+  language prompt, in its constructor. Its `transcribe(audio)` takes one recording's samples,
+  starts from fresh model state, and yields a `Step` after each step, such as a window or a
+  chunk, because the shared speech modules call it that way
+  ([the shared speech rule](rules.md#benchmark)). A `StageClock` from
+  `model_report.speech_transcript` builds the `Step`: the function calls `clock.mark("features")`
+  after the audio features and `clock.mark("encoder")` after the encoder call with its tensors,
+  and yields `clock.step(text)` with the text so far. It
+  reads each size the compile fixed, such as a window length or a tensor shape, from the
+  runtime files the package ships, and restates none of them as a number.
+- A speech model's `performance.py` and `accuracy.py` each hold that class and the code it
+  calls, under the comment `# From here to <last function>, the code that runs the model is
+  the same as in <the other script>.` `tests/test_speech_models.py` compares the two copies
+  from that comment to that function. The code imports `pyneat`, ONNX Runtime, SciPy, and
+  `tokenizers` inside the function that uses each, because the DevKit test environment has
+  only NumPy and pytest, and `fp32_baseline_accuracy.py` imports `accuracy.py` on a host
+  without PyNeat.
+- A script runs each MPK through `pyneat.Model`. A hand-built `Graph` needs a reason in the
+  module docstring that a reader can check, such as state tensors that stay on the device
+  between calls.
 
 ## accuracy.py
 
@@ -323,6 +358,10 @@ changes only `model.yaml`. A test alone does not reach it.
   rounded metrics as one JSON object.
 - Each dataset's report entry holds `metrics`, `split`, `evaluated_samples`,
   `available_samples`, and `details` with `inference_seconds`.
+- A speech recognition model takes the `--limit` sample from `fleurs.sample`, transcribes
+  with `speech_accuracy.transcribe_recordings`, and scores with
+  `speech_error_rates.error_rates`, in place of its own `decode` and scorer. It holds the
+  same `Transcriber` as `performance.py`.
 
 ## Tests
 

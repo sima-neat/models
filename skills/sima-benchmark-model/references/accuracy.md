@@ -128,11 +128,26 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | ADE20K | semantic segmentation | `miou` |
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
+| FLEURS | automatic speech recognition | `wer` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
 | Scene Flow | depth estimation | `epe` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
+
+A speech recognition model measures with the shared speech modules, so every
+model is scored the same way. `model_inputs.fleurs` reads the FLEURS recordings
+in filename order and takes the seeded `--limit` sample.
+`model_report.speech_accuracy.transcribe_recordings(transcribe, audio, total=...)`
+runs them and returns the transcripts with the seconds they took. `transcribe`
+is the model's own function: it takes one recording's samples, starts from fresh
+model state, and yields a `Step` after each step, with the text so far. The last
+step's text is the transcript. `model_report.speech_error_rates.error_rates(references,
+transcripts, language)` returns `wer`, `wer_as_written` and `cer` together.
+`wer` and `cer` normalize both texts for the spoken language first, and English
+uses Whisper's English normalizer. `wer_as_written` lowercases and strips
+punctuation only, so it also counts a number written as digits against one
+written as words.
 
 ## FP32 baseline
 

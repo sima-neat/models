@@ -484,7 +484,7 @@ performance:
 Each component then has separate metrics, workload, telemetry and execution
 statistics in the report's `components` map, with no combined metrics. Both
 scopes write one report per build profile. Core reports must hold the metrics
-[`metrics.json`](../tools/model_report/metrics.json) marks `required`. Decoder selection and measurement settings stay in the script, which
+[`metrics.json`](../tools/model_report/metrics.json) marks `required`, and a speech recognition report `rtfx`, average latency, and average SoM power in their place. Decoder selection and measurement settings stay in the script, which
 customers can copy and run with PyNeat; YAML does not duplicate them.
 
 LLMs and VLMs use [MoLE workloads](benchmarking.md#llima-text-and-image-performance)

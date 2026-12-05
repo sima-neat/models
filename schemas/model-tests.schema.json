@@ -30,7 +30,7 @@
       "unevaluatedProperties": false,
       "properties": {
         "expected": {
-          "description": "Per build profile, performance expectations for the whole model or a components map with one expectation per independent component.",
+          "description": "Per build profile, performance expectations for the whole model or a components map with one expectation per independent component. A whole model expects throughput_fps, and a speech recognition model rtfx in its place.",
           "type": "object",
           "additionalProperties": {
             "if": {"required": ["components"]},
@@ -47,8 +47,11 @@
               }
             },
             "else": {
-              "$ref": "#/$defs/metricValues", "required": ["throughput_fps"],
-              "properties": {"throughput_fps": {"type": "number", "exclusiveMinimum": 0}}
+              "$ref": "#/$defs/metricValues",
+              "properties": {
+                "throughput_fps": {"type": "number", "exclusiveMinimum": 0},
+                "rtfx": {"type": "number", "exclusiveMinimum": 0}
+              }
             }
           }
         }
