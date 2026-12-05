@@ -79,6 +79,6 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 560 ms cached chunks; en-US language prompt; 647 English recordings
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 560 ms cached chunks; en-US language prompt; 647 English recordings; wer and cer after Whisper's English text normalization
   note: Audio and transcriptions from google/fleurs on Hugging Face rather than the registry's pinned archive; not compared byte for byte.
   metrics: {wer: 0.0826, wer_as_written: 0.1081, cer: 0.0376}
