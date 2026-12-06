@@ -172,7 +172,7 @@ A catalog is one document per branch and revision. `build_catalog_snapshot` in
 | `models[].builds[]` | `build_profile_id`, `compile_invocation_id`, `component_id`, `compile_fingerprint`, `artifact_sha256`, `run_id` |
 | `models[].packages[]` | `package_id`, `build_profile_id`, `run_id`, `artifact_sha256`, `size_bytes`, `package_fingerprint`, `component_run_ids` |
 | `models[].build_on_demand`, `build_requirements` | on-demand models only ([on-demand builds](on-demand-builds.md)) |
-| `pending_builds[]` | each build the revision still has to compile, with its compile fingerprint |
+| `pending_builds[]` | each automatic build whose head compile fingerprint the catalog's builds do not carry, with that fingerprint. A run compiles it only when it plans the model ([which models a push plans](branch-catalogs.md#which-models-a-push-plans)) |
 
 The registry adds `approved_deployments` and `branch_deployments` itself. A snapshot may
 omit them and may not carry another branch's.
@@ -180,9 +180,10 @@ omit them and may not carry another branch's.
 One orchestrator run publishes the catalog at three points:
 
 1. `initialize-catalog` starts the revision. It seeds the document from the prior catalog
-   ([branch catalogs](branch-catalogs.md)) and lists each build that will compile as
-   pending. A pending profile keeps its prior builds and their benchmark fingerprints, so
-   the previous build stays visible.
+   ([branch catalogs](branch-catalogs.md)) and lists each build whose compile fingerprint
+   is out of date as pending, including the builds of models the run does not plan. A
+   pending profile keeps its prior builds and their benchmark fingerprints, so the
+   previous build stays visible.
 2. Each build's Publish job adds its builds and package and clears its pending entry.
 3. `publish-catalog` writes the final snapshot. It carries metadata-only changes, and when
    nothing compiles it is the catalog the reused builds' benchmarks read.

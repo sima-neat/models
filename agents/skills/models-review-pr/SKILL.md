@@ -40,7 +40,9 @@ finding against the current diff.
    fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change
    reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), and compare the result
    with the description's `Reruns` line. Report a stage that reruns without a stated reason, and
-   a change meant to move a result that reruns nothing.
+   a change meant to move a result that reruns nothing. A push reruns a stage only for the
+   models it plans ([which models a push
+   plans](../../references/branch-catalogs.md#which-models-a-push-plans)).
 6. Check every item under Shape and under Evidence, and report each one that fails.
 7. Compare the change with [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes).
    Name each lesson the work established that no file holds, and each statement in `agents/`,
@@ -143,13 +145,20 @@ finding against the current diff.
 - **CI.** Read the **Vulcan Model Orchestrator** run of the branch's head commit, each build's
   Compile, Publish, and benchmark jobs ([CI flow](../../references/ci-flow.md)). A successful
   compile says nothing about its benchmarks, and a skipped stage test proves nothing.
+- **Planned models.** The branch's run builds each model the change touched, whether or not
+  `representative-models.yaml` lists it. For a change to a shared file it builds only the
+  listed models, so report every other model that file reruns as `not verified`: it keeps its
+  previous build until a commit sets `scope: all`, which a release needs. A pull request that
+  sets `scope: all` makes its target branch build every model after the merge.
 - **Earlier commits.** Evidence recorded at an earlier commit holds while no later commit
   changes an input of that stage's fingerprint. Report it as `not verified` when one does.
 - **Published values.** Each value in the table matches the model browser's developer view for
   the branch at the commit the description names. Its change is against the base branch's
   published value.
-- **On demand.** A model with `build-on-demand: true` has a requested build and benchmark for
-  each result it claims ([on-demand builds](../../../docs/adding-a-model.md#on-demand-builds)).
+- **On demand.** Only a LLiMa model sets `build-on-demand: true`. Report the flag on any other
+  model ([`rules.md` "Compile"](../../rules.md#compile)). A model that sets it has a requested
+  build and benchmark for each result it claims ([on-demand
+  builds](../../../docs/adding-a-model.md#on-demand-builds)).
 - **Conversion.** When a conversion input changed, **Vulcan Model Convert** ran again in each
   environment that builds the model ([when to run Convert
   again](../../../docs/conversion-artifacts.md#when-to-run-convert-again)).

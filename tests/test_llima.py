@@ -730,6 +730,7 @@ def _compiled_candidate(tmp_path, environment, components):
             component: {"parameters": {}} for component in components
         }
     path.write_text(yaml.safe_dump(model, sort_keys=False))
+    (root / "representative-models.yaml").write_text("scope: representative\nmodels: []\n")
     compiler = resolve_model_compiler(root)
     key = compile_fingerprint(root, "fixture_model", "fixture", "fixture", compiler["identity"])
     # The profile's one compile invocation compiles every component.

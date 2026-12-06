@@ -19,7 +19,9 @@ receives as `--model`.
 
 Each stage's registry run carries its fingerprint, and CI runs a stage only
 when no completed run carries the current fingerprint. A change therefore
-reruns exactly the stages whose inputs it touches. `compile_fingerprint` and
+reruns exactly the stages whose inputs it touches, for the models the push plans
+([which models a push plans](references/branch-catalogs.md#which-models-a-push-plans)).
+`compile_fingerprint` and
 `benchmark_fingerprint` in `tools/model_registry/fingerprints.py` and
 `conversion_fingerprint` in `tools/model_registry/conversion.py` compute them.
 [What a change reruns](../docs/adding-a-model.md#9-know-what-a-change-reruns)
@@ -45,8 +47,9 @@ depends on.
 
 ## Before a push
 
-A push reruns each build whose fingerprint changed. Some files are fingerprint inputs of every
-model: `scripts/run_model_compilation.sh`, the compile helpers in
+A push reruns each build whose fingerprint changed, among the models it plans: the models
+`representative-models.yaml` lists and the models the branch changed. Some files are
+fingerprint inputs of every model: `scripts/run_model_compilation.sh`, the compile helpers in
 `tools/model_registry/compile_script.py`, the `model.yaml` validation in
 `tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
 `scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
@@ -61,7 +64,9 @@ shared speech timing and recording reader, that of each model with the task
 transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
 datasets require `wer`, `wer_as_written` or `cer`. An edit to one of them, even a comment made
 while working on one model, recompiles or remeasures models the pull request has nothing to do
-with.
+with: the listed models on each push, and every other model once a commit sets `scope: all`,
+which a release needs. Until then the catalog lists those builds as pending
+([which models a push plans](references/branch-catalogs.md#which-models-a-push-plans)).
 
 - Before each push, list the changed files and check each against those inputs.
 - When one matches, say so before you edit it, in these terms: the file, the stages it reruns,
@@ -103,6 +108,13 @@ later or never. Apply them while you write.
 
 ### Compile
 
+- **Build on demand only a LLiMa model.** Only a model whose `compilation.format` is
+  `huggingface` sets `build-on-demand: true`. Every other model builds automatically, however
+  long its compile takes: a push builds it when `representative-models.yaml` lists it or the
+  push changes it, and a commit that sets `scope: all` builds every model before a release
+  ([which models a push plans](references/branch-catalogs.md#which-models-a-push-plans)). A
+  slow model stays off that list and asks for the runner it needs
+  ([runner requests](../docs/runner-class-requests.md)).
 - **Hide an unready variant by commenting it out.** A commented-out profile in
   `model.yaml` is neither compiled nor benchmarked, and its tests skip. A promoted
   build of it stays promoted, and `check-main-merge` blocks the merge into `main`
@@ -268,6 +280,7 @@ The code holds each limit, and this table names where. A change to a limit updat
 | Clock cycles and seconds the MLA stage simulation runs before it stops | `CYCLE_LIMIT` and `TIMEOUT_S` in `tools/model_registry/mla_stage_simulation.py` | 2,000,000,000 cycles, 600 s |
 | Roles and required names in one Vulcan candidate | the check in `tools/model_registry/candidates.py` | 32 roles, 4096 names |
 | Lines in `AGENTS.md`, which every agent session loads | `AGENTS_LINE_BUDGET` in `tests/test_docs.py` | 150 |
+| Compile invocations that build automatically, because GitHub Actions expands one matrix into at most this many jobs. `model-registry validate-models` fails above it | `MATRIX_JOB_LIMIT` in `tools/model_registry/cli.py` | 256 |
 
 ## Where a lesson goes
 

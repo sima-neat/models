@@ -171,8 +171,8 @@ A resource is a compile input, so adding or changing a license pin recompiles
 the model and remeasures it. LLiMa packages ship their deployment folder and
 take no resources.
 
-Optional top-level `build-on-demand` is a boolean, default `false`, for any
-model requiring explicit build selection. When `true`, pushes validate the
+Optional top-level `build-on-demand` is a boolean, default `false`. Only a
+model that LLiMa compiles sets it. When `true`, pushes validate the
 model and publish its metadata but never compile or measure it. Manual
 selection requires model and profile IDs. This field changes scheduling and
 catalog metadata only; it is excluded from compilation fingerprints. See
