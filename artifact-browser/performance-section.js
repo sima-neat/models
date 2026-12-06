@@ -24,7 +24,7 @@ const KPI_INFO = {
 const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];
 const SPEECH_LATENCY_INFO = "Time for one step whose audio is ready, such as one chunk of a streaming model: audio features, encoder, and decoder, one after another.\nA recording's first step is left out.";
 const SPEECH_KPI_INFO = {
-  rtfx: "End to end: seconds of audio transcribed per second, with the audio ready and no pause between steps.\nAbove 1 is faster than real time.",
+  rtfx: "Seconds of audio the board transcribes in one second. An RTFx of 8 means 8 seconds of audio per second.\nMeasured in a synchronous run: audio features, encoder, and decoder run one after another, never in parallel.",
   latency_avg_ms: `Mean of the step latency. ${SPEECH_LATENCY_INFO}`,
 };
 const LATENCY_INFO = "End to end: time for one inference over the whole execution graph, from input to result.";
@@ -68,7 +68,7 @@ const DETAIL_CARDS = [
     ["Generation", ["decode_tps"], "Generated tokens per second, excluding the first token."],
     ["Draft contribution", ["draft_contribution_pct"], "Percentage of generated tokens accepted from the draft model."],
     ["Generation speedup", ["decode_speedup"], "Speculative generation rate / baseline generation rate.\nExcludes prompt processing and the first token."],
-    ["RTFx", ["rtfx"], "Seconds of audio transcribed per second, unpaced.\nAbove 1 is faster than real time."],
+    ["RTFx", ["rtfx"], "Seconds of audio transcribed in one second, measured in a synchronous run."],
     ["Throughput", ["throughput_fps"], "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result."],
     ["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"],
       (measurements) => `${recognizesSpeech(measurements) ? SPEECH_LATENCY_INFO : LATENCY_INFO}\n${PERCENTILE_INFO}`],
