@@ -1,4 +1,3 @@
-build-on-demand: true
 display_name: Parakeet TDT 0.6B v3
 description: Transcribes multilingual speech in overlapping buffered windows using a token-and-duration decoder.
 model_type: audio
