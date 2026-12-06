@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from model_registry.benchmark_declarations import (  # noqa: E402
     benchmarked_profiles,
     dataset_names,
+    recognizes_speech,
     reference_metrics_by_model,
 )
 from model_registry.compile_matrix import build_matrix  # noqa: E402
@@ -473,6 +474,12 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
     for name in ("latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"):
         metrics[name] = round(metrics[name] * scale, 3)
     metrics["energy_per_inference_joules"] = metrics["avg_power_watts"] / metrics["throughput_fps"]
+    if recognizes_speech(model):
+        # A speech report holds RTFx and the stages of one step, and no throughput or energy per inference.
+        del metrics["throughput_fps"], metrics["energy_per_inference_joules"]
+        metrics["rtfx"] = round(400 / latency, 1)
+        for stage, share in (("feature", 0.1), ("encoder", 0.7), ("decoder", 0.2)):
+            metrics[f"{stage}_latency_ms"] = round(latency * share, 3)
     memory = report["telemetry"]["mla_memory_mib"]
     memory_scale = (16.0 + _fraction("memory", *key) * 240.0) / memory["maximum"]
     memory.update({name: round(memory[name] * memory_scale, 1) for name in ("mean", "minimum", "maximum")})

@@ -30,14 +30,14 @@
       "unevaluatedProperties": false,
       "properties": {
         "expected": {
-          "description": "Per build profile, the whole model's performance expectations, with each component's under components when a model of several components measures them alone, or under components alone for independent components (scope: components).",
+          "description": "Per build profile, the whole model's performance expectations, with each component's under components when a model of several components measures them alone, or under components alone for independent components (scope: components). A whole model expects throughput_fps, and a speech recognition model rtfx in its place.",
           "type": "object",
           "additionalProperties": {
             "type": "object", "minProperties": 1,
-            "if": {"not": {"required": ["components"]}}, "then": {"required": ["throughput_fps"]},
             "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
             "properties": {
               "throughput_fps": {"type": "number", "exclusiveMinimum": 0},
+              "rtfx": {"type": "number", "exclusiveMinimum": 0},
               "components": {
                 "type": "object", "minProperties": 1,
                 "additionalProperties": {

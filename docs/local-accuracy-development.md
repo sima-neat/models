@@ -121,7 +121,7 @@ How the script evaluates each dataset is up to the model. Every score is
 named as an accuracy metric in
 [`tools/model_report/metrics.json`](../tools/model_report/metrics.json) and
 given in that metric's unit: a ratio from 0 to 1 for most metrics, a
-nonnegative ratio without an upper bound for `abs_rel`, a percentage from 0 to 100
+nonnegative ratio without an upper bound for `abs_rel`, `wer`, `wer_as_written` and `cer`, a percentage from 0 to 100
 for `d1_all`, and pixels for `epe`. Each dataset's
 result must hold every metric its requirements file lists for
 the model's tasks. Other known accuracy metrics are allowed. Existing scripts also accept
@@ -134,6 +134,57 @@ CI passes `--limit` only when `model.yaml` sets `accuracy.samples`
 ([accuracy](metadata-schema.md#accuracy)). The report then records how many
 samples the script evaluated. The model's reference score is still the one for
 the whole split, and the model tests compare the capped score with it.
+
+A speech recognition model reads, transcribes, and scores its recordings with
+the shared speech modules, so every model is measured the same way:
+
+```python
+from model_inputs import fleurs
+from model_report import speech_accuracy, speech_error_rates
+
+available = fleurs.recordings(dataset)
+recordings = fleurs.sample(available, args.limit)
+audio = (fleurs.read_audio(dataset, recording) for recording in recordings)
+with Transcriber(mpk, package) as transcriber:
+    transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
+        transcriber.transcribe, audio, total=len(recordings)
+    )
+references = [recording.transcription for recording in recordings]  # FLEURS raw transcriptions
+metrics = speech_error_rates.error_rates(references, transcripts, "en")  # wer, wer_as_written, cer
+```
+
+`Transcriber` is the model's own class in `accuracy.py`, and `performance.py` holds
+the same class, so the stage that times the model runs it as this one does. Its
+`transcribe(audio)` takes one recording's samples, starts from fresh model state,
+and yields a `Step` after each step, such as a window or a chunk. A `Step` holds
+the text so far and the seconds the step's audio features, encoder call, and
+decoding took, which the performance stage reports. The last step's text is the
+recording's transcript.
+[`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) reads the
+recordings in filename order,
+[`tools/model_report/speech_accuracy.py`](../tools/model_report/speech_accuracy.py)
+runs them, and
+[`tools/model_report/speech_error_rates.py`](../tools/model_report/speech_error_rates.py)
+scores the transcripts.
+
+`wer` and `cer` normalize both texts for the spoken language first. English
+uses Whisper's normalizer, the one published English error rates are commonly
+scored with: "15" matches "fifteen", "it's" matches "it is", and "travellers"
+matches "travelers". Unlike Whisper's, it keeps the words inside brackets, which
+FLEURS speakers read aloud. Any other language uses a plain rule: Unicode NFKC,
+lowercase, punctuation and symbols replaced by spaces, and whitespace collapsed.
+`wer_as_written` applies the plain rule in every language, so "15" and "fifteen"
+count as an error there. A published score is comparable only when its source
+used the same normalizer.
+
+A rate is a corpus total, the edits of every recording over the reference words
+of every recording, and can exceed 1 when a model inserts many words.
+`char_error_rate` scores characters with whitespace removed, for languages
+written without spaces. Strip the model's own special tokens, such as a language
+tag, before scoring. A model whose accuracy datasets require `wer`,
+`wer_as_written` or `cer` hashes these shared modules (`SPEECH_ACCURACY_TOOLING`)
+into its accuracy fingerprint, so a change to one of them reruns only those
+models.
 
 ### Run it on a DevKit
 

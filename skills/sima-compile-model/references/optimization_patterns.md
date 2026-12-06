@@ -57,6 +57,17 @@
   not fuse different groups, strides, pads, dilations, precision requirements,
   or branch-specific activations.
 
+## `constant-affine-fold`
+
+- **Match:** A constant-weight `MatMul/Gemm + optional bias` or 1x1 Conv whose only
+  consumer is a constant scalar `Mul` or a second constant-weight linear layer.
+- **Rewrite:** Fold the scalar into the weights and bias, as for a residual branch scaled
+  by 0.5. For two linear layers, use one layer with weight `W2 @ W1` and bias
+  `W2 @ b1 + b2`, computed in float64 and cast back.
+- **Guards:** Fold only a pure linear chain, with no activation, normalization, or
+  quantization boundary between the layers. Check the folded graph against the original
+  before compiling.
+
 ## `rmsnorm-fusion-preservation`
 
 - **Match:** Channel-axis RMSNorm with static 4D input, reduction axis 1,
@@ -117,15 +128,17 @@
      unmasked element in every row and no other consumer of the masked logits.
 
 - **Rewrite:** For variant 1, use `data * mask`. For variant 2, use an equivalent
-  arithmetic/additive mask with the score dtype's finite minimum.
+  arithmetic/additive mask with a finite value the activation format can hold.
+  Float32's finite minimum rounds to minus infinity in BF16, so use a moderate
+  value such as -10000 there.
 - **Guards:** Preserve comparison polarity and broadcasting. Reject nonbinary,
   inverted, probabilistic, NaN-bearing, or transformed masks; all-masked
   Softmax rows; and paths that mix positions.
   For variant 1, keep `Where` unless every masked-out `data` element is proven finite:
   `Where` returns 0 there, and `0 * inf` or `0 * NaN` is NaN.
   For variant 2, keep `Where` unless every unmasked score is proven far enough above the
-  finite minimum that a masked position still gets probability 0. An unmasked score at the
-  minimum ties with the masked ones and takes a share of their probability.
+  mask value that a masked position still gets probability 0. An unmasked score at the
+  mask value ties with the masked ones and takes a share of their probability.
 
 ## `reshape-shuffle-to-depthtospace`
 

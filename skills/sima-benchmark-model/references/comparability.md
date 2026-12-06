@@ -57,13 +57,14 @@ SoM with `cat /proc/device-tree/model`, which prints a name such as
 
 Each published model's `tests/tests.yaml` in the Models repository holds the
 expected values of each build profile, taken from the latest published results
-and rounded to 4 decimal places for accuracy and 1 for throughput. YOLO26n
+and rounded to 4 decimal places for accuracy and 1 for throughput, or for the
+`rtfx` a speech recognition model expects in its place. YOLO26n
 expects `coco_map: 0.3808` for `w8a8` on `coco-2017-val`.
 
 CI tests a stage's values only when its entry in `tests.yaml` leaves
 `run_tests` at `true`. An entry with `run_tests: false` gives a `skip_reason`
 instead. The Models tests fail an accuracy score more than 5% below its expected
-value, and a throughput more than 10% below. They also fail an accuracy score
+value, and a throughput or `rtfx` more than 10% below. They also fail an accuracy score
 more than 8% below the model's reference score for that dataset: its FP32
 baseline, else the score its authors published for the same split. A metric
 whose better direction is lower may rise by that much instead. Every model

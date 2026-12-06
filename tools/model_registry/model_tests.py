@@ -16,7 +16,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from model_report import METRICS
 
-from .benchmark_declarations import benchmarked_profiles
+from .benchmark_declarations import benchmarked_profiles, recognizes_speech
 from .errors import ValidationError
 
 # How far a measured value may fall below the value tests.yaml expects and still pass, relative to that value.
@@ -251,15 +251,18 @@ def _require_expected_values(path: Path, stage: str, expected: dict[str, Any], m
 
 def _require_performance_values(path: Path, label: str, values: dict[str, Any], model: dict[str, Any]) -> None:
     """A profile's performance expectations. Independent components each expect their throughput and nothing is
-    expected of the whole model. A whole-model profile expects its throughput, and a model of several components
-    may also expect, under components, the throughput of each component measured alone."""
+    expected of the whole model. A whole-model profile expects its throughput, or a speech recognition model its RTFx,
+    and a model of several components may also expect, under components, the throughput of each component measured
+    alone."""
     components = [component["id"] for component in model["components"]]
     whole = {name: value for name, value in values.items() if name != "components"}
     independent = model["performance"].get("scope") == "components"
     if independent and whole:
         raise ValidationError(f"{path}: {label} expects independent components only under components")
     if not independent:
-        _require_metric_values(path, "performance", label, whole, ["throughput_fps"])
+        # A speech report holds RTFx in place of throughput.
+        rate = "rtfx" if recognizes_speech(model) else "throughput_fps"
+        _require_metric_values(path, "performance", label, whole, [rate])
     if "components" not in values and not independent:
         return
     if len(components) == 1 and not independent:
