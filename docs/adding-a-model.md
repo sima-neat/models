@@ -471,7 +471,7 @@ the flat `expected.<profile>.throughput_fps` form below. See
 [independent components](benchmarking.md#independent-components).
 
 A measured value passes when it falls at most 5% below its expected accuracy
-or 10% below its expected throughput. For a metric that `metrics.json` marks
+or 10% below its expected performance value. For a metric that `metrics.json` marks
 lower is better, it may rise by that much instead. Every model uses these limits:
 `ACCURACY_ALLOWED_DROP` and `PERFORMANCE_ALLOWED_DROP` in
 `tools/model_registry/model_tests.py`.

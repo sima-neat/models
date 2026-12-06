@@ -82,10 +82,10 @@ and decoder on the CPU bound a model.
 
 ## Accuracy metrics
 
-Accuracy scores use the metric's unit. A ratio runs from 0 to 1. `abs_rel` is a
-nonnegative ratio without an upper bound, `d1_all` is a percentage from 0 to
-100, and `epe` is in pixels. `model_report.from_accuracy()` rejects an unknown
-accuracy metric and a value outside its bounds.
+Accuracy scores use the metric's unit. A ratio runs from 0 to 1 unless its row
+says it has no upper bound, `d1_all` is a percentage from 0 to 100, and `epe` is
+in pixels. `model_report.from_accuracy()` rejects an unknown accuracy metric and
+a value outside its bounds.
 
 | Metrics | Reported by | Unit | Better |
 | --- | --- | --- | --- |
@@ -105,6 +105,7 @@ accuracy metric and a value outside its bounds.
 | `delta1` | depth estimation on NYU Depth V2 | ratio | higher |
 | `abs_rel` | depth estimation on NYU Depth V2 | ratio, no upper bound | lower |
 | `epe`, `d1_all` | stereo depth on Scene Flow | px, % | lower |
+| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS | ratio, no upper bound | lower |
 
 ## Language model metrics
 

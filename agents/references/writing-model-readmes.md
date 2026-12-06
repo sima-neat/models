@@ -102,7 +102,7 @@ returns, and how to decode it. They are brief, precise, and the same shape on ev
 - One step per line, in the order the application performs it. A step that needs a formula gives the formula.
 - Write each step so that it works for every input, not only the usual one. Do not tell the reader to cut a token list to the input length, because that drops the end token of a long prompt. Say to set the tokenizer's truncation instead, as `clip_vit_b_16` does.
 - Do not squeeze steps to save words. "Repeat step 5's drop across windows with 0.3" is shorter than the full rule and useless to someone implementing it. The limit is 400 words so that dense models can state each step in full.
-- A language or speech model has no tensors to show. It keeps the two sections and gives one short list under each: what to supply, and what comes back.
+- A model packaged as a deployment folder has no tensors to show. It keeps the two sections and gives one short list under each: what to supply, and what comes back.
 
 ## Keeping a family consistent
 

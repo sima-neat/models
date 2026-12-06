@@ -119,7 +119,7 @@ not report fields. Publication records them on the run.
 | performance, whole model | every metric `metrics.json` marks `required`, and the components in `model.yaml` order |
 | performance of a speech recognition model | `rtfx`, `latency_avg_ms`, and `avg_power_watts` (`REQUIRED_SPEECH_PERFORMANCE_METRICS`) in place of the `required` metrics, and the components in `model.yaml` order |
 | performance, `scope: components` | the required metrics for each component |
-| performance of a model MoLE measures | `generation` workloads with `ttft_ms` and `decode_tps`, plus `prefill_tps` for text workloads and `avg_power_watts` telemetry. A speculative report must use the declared `benchmark_baseline`. A speech deployment, which PyNeat measures, reports as a whole model, and `generation` workloads fail its check. |
+| performance of a model MoLE measures | `generation` workloads with `ttft_ms` and `decode_tps`, plus `prefill_tps` for text workloads and `avg_power_watts` telemetry. A speculative report must use the declared `benchmark_baseline`. A speech deployment, which PyNeat measures, reports as a speech recognition model, and `generation` workloads fail its check. |
 
 `publish_report` then publishes one run per stage:
 

@@ -84,8 +84,8 @@ describes.
    benchmark input rules. Done when the script takes `--mpk`, `--output`,
    `--dataset <source id>=<directory>` when the model has an accuracy dataset,
    and `--resources` when it declares supporting files, measures one fixed
-   input, and hands Core's result to `model_report.from_performance()` with a
-   `workload` line.
+   workload, and writes its report through `model_report` with a `workload`
+   line.
 
 3. **Run it.** From the run folder:
 

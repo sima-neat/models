@@ -2,10 +2,10 @@
 
 A performance script measures a build's whole model on the DevKit: every
 compiled MPK and the CPU work between them. It loads each MPK with
-`pyneat.Model`, and a single-component script calls Neat Core's benchmark API.
-Core owns warm-up, latency and throughput measurement, board telemetry, and
-runner lifetime. The script hands Core's results to
-`model_report.from_performance()`, which writes the report.
+`pyneat.Model`, and a single-component script measures with shared code, most
+often Neat Core's benchmark API. That code owns warm-up, timing, board
+telemetry, and runner lifetime. The script hands the results to `model_report`,
+which writes the report.
 
 The script needs PyNeat, and `tools/model_report` and `tools/model_inputs` on
 `PYTHONPATH`. It needs no registry installation or YAML configuration.
@@ -307,8 +307,8 @@ report.save(output)
   same, so the timed model is the scored one.
 - Run the MPK through `pyneat.Model`, so the report holds its execution plan.
   Core exports no execution plan for a hand-built `Graph`. Nemotron 3.5 ASR
-  Streaming keeps one, because its state tensors go back in as the next call's
-  inputs without leaving the device. It passes
+  Streaming runs a hand-built `Graph` anyway, because its state tensors go back
+  in as the next call's inputs without leaving the device. It passes
   `speech_performance.ModelWithoutExecutionPlan(reason)` in place of the Model,
   and its report says that no plan exists.
 

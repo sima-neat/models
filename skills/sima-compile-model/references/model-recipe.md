@@ -282,6 +282,9 @@ its components in one invocation named after it. The recipe does this:
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
   several components adds `_<component-id>` to both.
+- It catches `SystemExit` around the quantize and compile calls and raises an
+  error. The Model Compiler can stop a failed quantization or compilation with
+  `SystemExit()`, which ends the process with exit code 0 and leaves no MPK.
 - It writes `fidelity.json` in `<output-dir>` when `model.yaml` declares
   `numerical_fidelity`, and stops before compiling when `--fidelity-dataset` is
   missing.

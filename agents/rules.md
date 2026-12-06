@@ -51,7 +51,7 @@ model: `scripts/run_model_compilation.sh`, the compile helpers in
 `tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
 `scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
 `BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, and `ACCURACY_TOOLING` in `fingerprints.py`, the
-compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Four
+compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Five
 more lists there each cover part of the models: `FIDELITY_TOOLING` recompiles each model that
 declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 `tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
@@ -159,11 +159,11 @@ later or never. Apply them while you write.
   samples to score. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
-- **The benchmark tooling asks who measures a model, not how it is packaged.** A speech
-  model is a deployment folder like a language model, and PyNeat measures it like a
-  vision model. Shared benchmark code that must tell them apart calls `benchmark_runner`
-  in `benchmark_declarations.py`, which returns `mole` only for a deployment that
-  generates text.
+- **The benchmark tooling asks who measures a model, not how it is packaged.** A deployment
+  folder that transcribes speech is packaged like a language model, and PyNeat measures it
+  like a vision model. Shared benchmark code that must tell them apart calls
+  `benchmark_runner` in `benchmark_declarations.py`, which returns `mole` only for a
+  deployment that generates text.
 - **Benchmark code that chooses nothing about the measurement is written once, in a new module
   under `tools/model_inputs`.** List the module in its stage's tooling list in
   `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
