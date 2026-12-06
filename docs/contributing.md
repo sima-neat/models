@@ -249,7 +249,7 @@ to shared code.
 | Push to | CI builds and benchmarks |
 | --- | --- |
 | your branch | the representative models, and each model the branch changed since it left its base branch |
-| `develop`, a `release-*` branch, or an `integration/*` branch | the representative models, and each model changed since the revision CI last published for that branch. When the file sets `scope: all`, every model. |
+| `develop`, a `release-*` branch, or an `integration/*` branch | the representative models, each model changed since the revision CI last published for that branch, and each model that has no build on that branch. When the file sets `scope: all`, every model. |
 | `main` | every model, whatever the file says |
 
 - A push changes a model when it changes a file in `models/<model-id>/` other
@@ -260,13 +260,21 @@ to shared code.
 - A workflow run that a maintainer starts with `models` set builds those
   models, whatever the file lists.
 
-Every other model keeps its previous build and results. When you change your
-model, CI therefore builds it on your branch and again after the merge, even
-when the file does not list it. When you change a shared file, such as
-`scripts/run_model_compilation.sh`, CI builds only the representative models.
-It builds the other models again once the file sets `scope: all`, which a
-maintainer sets on `develop` before a release into `main` and sets back to
-`scope: representative` afterwards.
+Every other model waits, and what its page shows depends on the change:
+
+- After a change to a compile input, such as `scripts/run_model_compilation.sh`,
+  the model keeps its previous build with that build's results.
+- After a change to benchmark code only, such as `scripts/run_model_accuracy.sh`,
+  the model keeps its build, and its results are missing until CI measures it
+  again.
+
+When you change your model, CI therefore builds it on your branch and again
+after the merge, even when the file does not list it. When you change a shared
+file, CI builds only the representative models. It builds and measures the
+other models again once the file sets `scope: all`, which a maintainer sets on
+`develop` before a release into `main` and sets back to `scope: representative`
+afterwards. A pull request that must measure every model again sets
+`scope: all` itself.
 
 `model-registry validate-models` checks the file. It accepts only the keys
 `scope` and `models`, and it rejects a repeated model ID, an unknown one, and a

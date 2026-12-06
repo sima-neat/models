@@ -81,7 +81,7 @@ both call it.
 | --- | --- |
 | `main` | Every model. It ignores the file. |
 | `develop`, `release-*`, `integration/*`, with scope `all` | Every model. |
-| the same branches, with scope `representative` | The listed models, plus the models changed since the commit of the branch's current catalog. Without a catalog, the models changed since the branch left its closest base branch. With neither, the listed models only. |
+| the same branches, with scope `representative` | The listed models, plus the models changed since the commit of the branch's current catalog, plus each model with a build profile that catalog has no build of. Without a catalog, the listed models plus the models changed since the branch left its closest base branch. With neither, the listed models only. |
 | feature | The listed models, plus the models changed since the branch left its closest base branch. It ignores scope `all`, because the commit that sets the scope reaches a long-lived branch through a pull request. |
 
 - A changed model has a changed file under `models/<id>/` other than `README.md`,
@@ -94,9 +94,20 @@ both call it.
   [the next section](#what-a-push-compiles-and-benchmarks) decides.
 
 A model the run does not plan keeps its previous build and package in the branch catalog.
-When its compile fingerprint is out of date, the catalog lists the build in
-`pending_builds` until a run builds it (`build_catalog_snapshot` in `registry.py`). After
-a change to shared code, `develop` therefore lists pending builds that no job compiles.
+What the catalog shows for it depends on the input that changed (`build_catalog_snapshot`
+in `registry.py`):
+
+| Changed input | The catalog records | The browser shows |
+| --- | --- | --- |
+| a compile input | the build in `pending_builds`, with the previous build and its benchmark fingerprints | the previous build with its results |
+| a benchmark input only | the current build with the head benchmark fingerprints, which no run carries | the current build and "Not measured at this revision" |
+
+After a change to shared code, `develop` therefore lists pending builds that no job
+compiles, or current builds without results, until a run plans those models.
+
+A long-lived branch always plans a model its catalog has no build of, so a new model or a
+compile that failed with no earlier build is built by the next push. Every automatic model
+therefore has a build, which may be older than the head revision.
 
 Three consequences follow:
 
@@ -104,8 +115,9 @@ Three consequences follow:
   branch, and again on `develop` after the merge. A pull request that changes only shared
   code builds only the listed models.
 - On a long-lived branch, the next push compares with the new catalog revision and no
-  longer sees an earlier change. A changed model outside the list whose build failed is
-  planned again only when its folder changes again or when the scope is `all`.
+  longer sees an earlier change. A changed model outside the list whose compile failed
+  keeps its earlier build, and is planned again only when its folder changes again or
+  when the scope is `all`.
 - A later run of a commit that already has a catalog cannot publish a build of a model
   the push did not plan, because a package cannot change within one catalog revision
   ([what is immutable](publication.md#what-is-immutable)). Building every model therefore
@@ -117,10 +129,12 @@ Three consequences follow:
 `plan_stages` walks every compile invocation of the models the run plans. It skips an
 on-demand model unless the dispatch selected it ([on-demand builds](on-demand-builds.md)).
 
-1. On a feature branch, it leaves a build of a representative model to the closest base
-   branch that has a catalog when that catalog lists the profile as pending at the head
+1. On a feature branch, it leaves a build to the closest base branch that has a catalog
+   when that branch lists the model in its own `representative-models.yaml`
+   (`_models_listed_on`) and its catalog lists the profile as pending at the head
    fingerprints. The base branch compiles and benchmarks it. The branch builds every other
-   planned model itself, because the base branch may never plan that model.
+   planned model itself, because the base branch may never plan that model. This includes a
+   model the branch adds to the list.
 2. It compiles a build when the prior catalog has no build of some component with the
    head compile fingerprint, or when the dispatch sets `force_rebuild_all`.
 3. Otherwise the build is reused. For each stage the profile declares, the plan computes
@@ -130,7 +144,7 @@ on-demand model unless the dispatch selected it ([on-demand builds](on-demand-bu
 | Decision | Where it looks |
 | --- | --- |
 | compile | the builds in the prior catalog |
-| benchmark | a completed run with the benchmark fingerprint, from any branch (`stage_run_exists`). For a representative model, a feature branch also accepts a fingerprint that the closest base branch's catalog records. |
+| benchmark | a completed run with the benchmark fingerprint, from any branch (`stage_run_exists`). For a model its closest base branch lists, a feature branch also accepts a fingerprint that the base branch's catalog records. |
 
 A benchmark fingerprint names every component's compile run. It therefore matches only a
 benchmark of the same build, and a lookup across branches is safe.
@@ -146,8 +160,8 @@ A merge is a push to `develop`, which compares with its own catalog. Among the m
 push plans, builds whose compile fingerprint the merge changed compile again on `develop`,
 and their benchmarks run again. The builds the feature branch compiled are not reused.
 
-A feature branch that later merges `develop` does not repeat that work for a
-representative model. It leaves to `develop` each such profile `develop` is compiling and
+A feature branch that later merges `develop` does not repeat that work for a model
+`develop` lists. It leaves to `develop` each such profile `develop` is compiling and
 each such benchmark whose fingerprint `develop`'s catalog records.
 
 ## Merge into main
@@ -236,7 +250,8 @@ repeat visits.
 | `main` takes `develop`'s finished automatic builds first. | Customers read `main`. Compiling and measuring every model again after each merge left it without results for about a day. |
 | `main` never waits for a build `develop` is compiling. | A pending entry on `main` that only `develop` can finish would stay if `develop` moved on. |
 | A push plans the representative models and the models its branch changed. | A change to shared code is proven on each push, and the commit that sets `scope: all` builds every other model once. |
-| A feature branch leaves the pending profiles and recorded benchmarks of representative models to its closest base branch. | The work a merge started on `develop` is not repeated on each branch that merges `develop`. The base branch may never plan another model, so the branch builds that one itself. |
+| A long-lived branch plans a model its catalog has no build of. | Every automatic model has a build to show and download, even when a compile failed or the model is new. |
+| A feature branch leaves the pending profiles and recorded benchmarks of the models its closest base branch lists to that branch. | The work a merge started on `develop` is not repeated on each branch that merges `develop`. The base branch may never plan another model, so the branch builds that one itself. |
 | Feature branches are never base branches. | Graph distance cannot tell a sibling from the branch both were cut from. |
 | Base branches seed a new revision only. | During a revision, a base branch could otherwise restore a package the revision withheld, or replace a published one when the base branch finishes rebuilding first. |
 | A pending profile keeps its prior build. | The model stays visible, with its benchmarks, until a run builds the replacement. |

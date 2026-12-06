@@ -317,6 +317,19 @@ def stage_run_exists(read: ReadRequest, read_api_url: str, run_type: str, finger
     return True
 
 
+def _models_listed_on(repository: Path, catalog: dict[str, Any]) -> set[str]:
+    """The representative models of the branch that published `catalog`, which it builds on every push.
+
+    A feature branch may list a model its base branch does not list yet, so the base branch's own file decides.
+    """
+    branch = str(catalog.get("git_ref", "")).removeprefix("refs/heads/")
+    try:
+        content = yaml.safe_load(_git(repository, "show", f"origin/{branch}:{REPRESENTATIVE_MODELS_FILE}"))
+    except (ValidationError, yaml.YAMLError):
+        return set()
+    return set(content.get("models") or []) if isinstance(content, dict) else set()
+
+
 def models_changed_since(repository: Path, revision: str, models: dict[str, Any]) -> set[str]:
     """The models with a changed file that a build or benchmark reads, since the checkout left `revision`."""
     branch_point = _git(repository, "merge-base", revision, "HEAD")
@@ -337,26 +350,28 @@ def models_planned_by_push(
     branch: str,
     base_branches: list[str] | None,
     catalog_revision: str | None,
+    models_without_a_build: set[str],
 ) -> set[str] | None:
     """The models a push to `branch` builds and benchmarks, or None when it plans every model.
 
     The production branch plans every model, so a merge takes each build the default branch made. Every
     other branch plans the representative models and the models it changed: a long-lived branch since the
     revision of its catalog, a feature branch since it left its closest base branch. A long-lived branch
-    plans every model while the scope is `all`. A feature branch ignores that scope, because the commit
-    that sets it reaches the long-lived branch through a pull request.
+    with a catalog also plans each model that catalog has no build of, so a new model or a failed compile
+    is built by the next push. A long-lived branch plans every model while the scope is `all`. A feature
+    branch ignores that scope, because the commit that sets it reaches the long-lived branch through a
+    pull request.
     """
     if branch == PRODUCTION_BRANCH:
         return None
     if is_long_lived(branch) and representative["scope"] == "all":
         return None
+    planned = set(representative["models"])
     if is_long_lived(branch) and catalog_revision:
-        since = catalog_revision
-    elif base_branches:
-        since = f"origin/{base_branches[0]}"
-    else:
-        return set(representative["models"])
-    return {*representative["models"], *models_changed_since(repository, since, models)}
+        return planned | models_without_a_build | models_changed_since(repository, catalog_revision, models)
+    if base_branches:
+        return planned | models_changed_since(repository, f"origin/{base_branches[0]}", models)
+    return planned
 
 
 def plan_promoted_benchmarks(
@@ -574,13 +589,24 @@ def plan_stages(
         document = merge_catalog_sources([*default_branch_builds, *sources], head)
         if base_sources and not is_long_lived(branch) and not force_rebuild_all:
             base = base_sources[0]
+    builds = catalog_builds(document)
     planned_ids = None
     if not model_ids and not force_rebuild_all:
+        models_without_a_build = {
+            entry["model_id"]
+            for entry in head
+            if not entry.get("build_on_demand", False)
+            and any(
+                (entry["model_id"], entry["build_profile_id"], component_id) not in builds
+                for component_id in entry["component_ids"]
+            )
+        }
         planned_ids = models_planned_by_push(
             root, models, representative, branch=branch, base_branches=base_branches, catalog_revision=revision,
+            models_without_a_build=models_without_a_build,
         )
-    builds = catalog_builds(document)
     base_pending = _pending_fingerprints(base)
+    base_models = _models_listed_on(root, base) if base else set()
     base_benchmarks = {
         (model["id"], profile_id): fingerprints
         for model in base.get("models", [])
@@ -596,8 +622,8 @@ def plan_stages(
             continue
         key = (entry["model_id"], entry["build_profile_id"])
         fingerprints = {component_id: entry["compile_fingerprint"] for component_id in entry["component_ids"]}
-        # The base branch plans every representative model, and may never plan another one.
-        base_plans_model = entry["model_id"] in representative["models"]
+        # The base branch plans every model it lists, and may never plan another one.
+        base_plans_model = entry["model_id"] in base_models
         if base_plans_model and base_pending.get(key) == fingerprints:
             continue
         prior = {

@@ -1480,15 +1480,35 @@ def test_feature_branch_ignores_scope_all(scoped_repository: Path) -> None:
 
 def test_long_lived_branch_plans_the_models_changed_since_its_catalog(scoped_repository: Path) -> None:
     published = _git(scoped_repository, "rev-parse", "HEAD")
+    catalog = _published_catalog(scoped_repository)
     head = _change(scoped_repository, UNLISTED_MODEL, "scripts/compile.py")
 
     def plan(catalog_revision: str) -> dict:
-        registry = FakeRegistry({"develop": {"models": []}}, set(), revisions={"develop": catalog_revision})
+        registry = FakeRegistry({"develop": catalog}, set(), revisions={"develop": catalog_revision})
         return _plan(scoped_repository, registry, branch="develop")
 
     assert _planned_models(plan(published)) == BOTH_MODELS
-    # The next push no longer sees the change, so a build that failed waits for scope `all`.
+    # The next push no longer sees the change, and the model keeps its previous build until scope `all`.
     assert _planned_models(plan(head)) == [PLAN_MODEL]
+
+
+@pytest.mark.parametrize(("branch", "base_branches", "planned"), [
+    ("develop", [], BOTH_MODELS),
+    # A feature branch leaves the model to its base branch, which also measures the representative model.
+    (BRANCH, ["develop"], []),
+])
+def test_long_lived_branch_plans_a_model_its_catalog_has_no_build_of(
+    scoped_repository: Path, branch: str, base_branches: list[str], planned: list[str],
+) -> None:
+    """A compile that failed left no build, so the next push to the long-lived branch plans the model again."""
+    catalog = _published_catalog(scoped_repository)
+    catalog["models"] = [model for model in catalog["models"] if model["id"] != UNLISTED_MODEL]
+    head = _git(scoped_repository, "rev-parse", "HEAD")
+    registry = FakeRegistry({"develop": catalog}, set(), revisions={"develop": head})
+
+    plan = _plan(scoped_repository, registry, branch=branch, base_branches=base_branches)
+
+    assert _planned_models(plan) == planned
 
 
 @pytest.mark.parametrize(("branch", "scope", "planned"), [
@@ -1540,6 +1560,28 @@ def test_feature_branch_compiles_a_changed_model_its_base_branch_lists_as_pendin
     assert [(entry["model_id"], entry["build_profile_id"]) for entry in plan["compile"]["include"]] == [
         (UNLISTED_MODEL, "w16a16"), (UNLISTED_MODEL, "w8a16"), (UNLISTED_MODEL, "w8a8"),
     ]
+
+
+def test_feature_branch_compiles_a_model_it_adds_to_the_list(scoped_repository: Path) -> None:
+    """The base branch does not list the model yet, so it never compiles the build its catalog lists as pending."""
+    document = _published_catalog(scoped_repository)
+    develop = copy.deepcopy(document)
+    unlisted = next(model for model in develop["models"] if model["id"] == UNLISTED_MODEL)
+    develop["pending_builds"] = [
+        {"model_id": UNLISTED_MODEL, "build_profile_id": build["build_profile_id"],
+         "compile_invocation_id": build["build_profile_id"], "component_ids": [build["component_id"]],
+         "compile_fingerprint": build["compile_fingerprint"]}
+        for build in unlisted["builds"]
+    ]
+    for build in unlisted["builds"]:
+        build["compile_fingerprint"] = "0" * 64
+    _write_representative_models(scoped_repository, PLAN_MODEL, UNLISTED_MODEL)
+    _commit(scoped_repository)
+    registry = FakeRegistry({"develop": develop}, _published_runs(document))
+
+    plan = _plan(scoped_repository, registry, base_branches=["develop"])
+
+    assert {entry["model_id"] for entry in plan["compile"]["include"]} == {UNLISTED_MODEL}
 
 
 def test_feature_branch_measures_a_changed_model_its_base_branch_did_not_measure(scoped_repository: Path) -> None:
