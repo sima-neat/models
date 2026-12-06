@@ -1958,7 +1958,7 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     assert "details.map((detail) => componentRow(detail, singleComponent))" in render_detail
     # The whole model is measured once, whatever its components; a declared pipeline adds a closed row after it.
     assert "This model runs as ${details.length} components, measured running together${" in render_detail
-    assert '.some((component) => component?.metrics) ? " and each alone" : ""}.' in render_detail
+    assert '.some((component) => component?.metrics) ? " and per component" : ""}.' in render_detail
     assert "section-note" not in script
     orchestration, performance = (render_detail.index(marker) for marker in (
         '${order ? orchestrationDetails(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",

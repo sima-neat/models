@@ -308,8 +308,8 @@ A single-component model reports only the whole model, which is its one componen
 whole unless each component also carries `metrics`, `workload` and `telemetry`
 measured alone, so the model's publication fails without them.
 The model page keeps the whole-model result as the headline and lists each
-component's standalone latency and throughput in the Performance card, under the
-MLA-only rows, in both the customer and developer views.
+component's own latency and throughput in the Performance card, under the whole
+model's Throughput and Latency rows, in both the customer and developer views.
 
 Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where `fps_i` is component i's
 throughput alone on the same board and `n_i` the inferences of it one output needs,

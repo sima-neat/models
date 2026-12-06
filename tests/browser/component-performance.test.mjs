@@ -61,31 +61,32 @@ test('a composed model shows its whole-model summary first, then each component 
   assert.deepEqual(result.alone, [['backbone', 120, 'backbone alone'], ['decoder', 300, 'decoder alone']]);
 });
 
-test('the Performance card lists each component measured alone like the MLA-only rows, in run order', async () => {
+test('the Performance card lists each component under the whole model\'s Throughput and Latency, in run order', async () => {
   const {metricDefinition, metricDisplay} = await import('../../artifact-browser/metrics.js');
   const slice = (from, to) => performanceSource.slice(performanceSource.indexOf(from), performanceSource.indexOf(to));
-  const rows = new Function('metricDefinition', 'metricDisplay', 'escapeHtml', 'humanize', 'infoMark', `
+  const rows = new Function('metricDefinition', 'metricDisplay', 'escapeHtml', 'humanize', `
     ${slice('function measuredValue(', '\nfunction metricRow(')}
-    ${slice('function readingLabel(', '\nfunction powerRails(')}
-    ${slice('function componentRows(', '\nfunction railDot(')}
-    return aloneRows;`)(metricDefinition, metricDisplay, String, humanize, () => '');
+    ${slice('const PER_COMPONENT_INFO', '\nfunction railDot(')}
+    ${slice('function joinedCell(', '\n// The SoM rails')}
+    return perComponentRows;`)(metricDefinition, metricDisplay, String, humanize);
   // The registry may store the components in any order; the rows follow the order the model runs them.
   const report = {...base, metrics: {throughput_fps: 30}, workload: 'w', telemetry: {}, components: {
     decoder: {...stats, metrics: {throughput_fps: 300}, workload: 'alone', telemetry: {}},
     backbone: {...stats, metrics: {throughput_fps: 120, latency_avg_ms: 8.25}, workload: 'alone', telemetry: {}},
   }};
   const {components} = readPerformance({run: {id: 'run'}, report}, ['backbone', 'decoder']).value;
-  const html = rows(components);
-  // The same form as the MLA-only rows: a heading per reading, latency then throughput, then one row per component.
-  assert.ok(html.indexOf('Standalone latency') < html.indexOf('Standalone throughput'));
-  assert.match(html, /<tr><th scope="row">Standalone latency<span class="qualifier">\(mean\)<\/span><\/th><td><\/td><\/tr>/);
-  assert.ok(html.indexOf('backbone') < html.indexOf('decoder'));
-  assert.match(html, /<tr class="depth-1"><th scope="row">backbone<\/th><td>8\.25<small>ms<\/small><\/td><\/tr><tr class="depth-1"><th scope="row">decoder<\/th><td>—<\/td><\/tr>/);
-  assert.match(html, /<tr class="depth-1"><th scope="row">backbone<\/th><td>120\.0<small>inferences\/s<\/small><\/td><\/tr>/);
-  // A result from before components were measured alone, or of one component, adds no rows.
+  const {Throughput: throughput, 'Latency (mean / p50 / p95 / p99)': latency} = rows(components);
+  // Each row it follows ends its explanation with what a component's reading leaves out.
+  assert.match(throughput.info, /do not add up to the whole model's/);
+  assert.equal(latency.info, throughput.info);
+  assert.equal(throughput.rows, '<tr class="depth-1"><th scope="row">backbone</th><td>120.0<small>inferences/s</small></td></tr>'
+    + '<tr class="depth-1"><th scope="row">decoder</th><td>300.0<small>inferences/s</small></td></tr>');
+  assert.equal(latency.rows, '<tr class="depth-1"><th scope="row">backbone</th><td>8.25 / — / — / —<small>ms</small></td></tr>'
+    + '<tr class="depth-1"><th scope="row">decoder</th><td>— / — / — / —<small></small></td></tr>');
+  // A result from before components were measured on their own, or of one component, adds no rows.
   const earlier = {...report, components: {backbone: stats, decoder: stats}};
-  assert.equal(rows(readPerformance({run: {id: 'run'}, report: earlier}).value.components), '');
-  assert.equal(rows(components.slice(0, 1)), '');
+  assert.deepEqual(rows(readPerformance({run: {id: 'run'}, report: earlier}).value.components), {});
+  assert.deepEqual(rows(components.slice(0, 1)), {});
 });
 
 test('comparison does not turn independent component rates into whole-model throughput', () => {

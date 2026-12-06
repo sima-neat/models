@@ -414,7 +414,7 @@ export function renderDetail(variant) {
       ${singleComponent ? "" : `<p class="section-lede">${variant.performance?.report?.scope === "components"
         ? "Each component is benchmarked independently. Select a component to view its measurements."
         : `This model runs as ${details.length} components, measured running together${
-          Object.values(variant.performance?.report?.components || {}).some((component) => component?.metrics) ? " and each alone" : ""}.`}</p>`}
+          Object.values(variant.performance?.report?.components || {}).some((component) => component?.metrics) ? " and per component" : ""}.`}</p>`}
       ${modelPerformance(variant, model)}
       ${order ? orchestrationDetails(variant.pipeline) : ""}
     </section>
