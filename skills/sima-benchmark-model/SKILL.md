@@ -109,7 +109,9 @@ describes.
 4. **Read the report.** [Metrics](references/metrics.md) lists every metric
    with its unit, better direction, and source. Read `metrics`, `workload`,
    `runtime.pyneat`, and each component's `mla_layer_stats` and
-   `mla_stage_stats` status. Done when you have `throughput_fps`,
+   `mla_stage_stats` status. A model of several components also has each
+   component's `metrics` measured alone under `components`; they are not a
+   breakdown of the whole model's. Done when you have `throughput_fps`,
    `latency_avg_ms`, `avg_power_watts`, and `energy_per_inference_joules`, or
    for a speech recognition model `rtfx`, `latency_avg_ms`, and `avg_power_watts`, with
    their units, the reason for any that is absent, the PyNeat version, and the

@@ -3,7 +3,8 @@
 scripts/performance.py and scripts/accuracy.py write model-report.json with tools/model_report. On the board,
 check_report() holds the report to model.yaml and records the board it ran on. publish_report() then publishes
 it unchanged under the profile's package run: the report, Core's evidence and the log as artifacts, the model's
-test outcome, and one measurement per metric, per dataset for accuracy. The run fingerprint is the stage's
+test outcome, and one measurement per metric: per dataset for accuracy, and for performance per whole model and
+per component measured on its own, which carries a component_id dimension. The run fingerprint is the stage's
 benchmark fingerprint, so a registry run with the same fingerprint means the stage need not run again.
 """
 
@@ -256,15 +257,22 @@ def check_report(
     scope = model["performance"].get("scope", "model")
     if report.get("scope", "model") != scope:
         raise ValidationError(f"{report_path}: performance scope must be {scope}")
+    # A speech report holds RTFx in place of throughput.
     required = REQUIRED_SPEECH_PERFORMANCE_METRICS if recognizes_speech(model) else REQUIRED_PERFORMANCE_METRICS
-    if scope == "components":
-        for name, component in report["components"].items():
-            _check_metrics(f"{report_path}: {name}", stage, component["metrics"], required)
-    else:
-        _check_metrics(str(report_path), stage, report["metrics"], required)
     components = [component["id"] for component in model["components"]]
     if list(report["components"]) != components:
         raise ValidationError(f"{report_path}: the report must describe the components {components}, in order")
+    if scope == "model":
+        _check_metrics(str(report_path), stage, report["metrics"], required)
+        # A model of several components also measures each one alone; a single component is the whole model.
+        missing = [name for name, component in report["components"].items() if "metrics" not in component]
+        if len(components) > 1 and missing:
+            raise ValidationError(f"{report_path}: each component must also be measured alone; missing {missing}")
+        if len(components) == 1 and not missing:
+            raise ValidationError(f"{report_path}: a single-component model is measured only as the whole model")
+    for name, component in report["components"].items():
+        if "metrics" in component:
+            _check_metrics(f"{report_path}: {name}", stage, component["metrics"], required)
     return report
 
 
@@ -458,7 +466,7 @@ def publish_report(
         files["llima-benchmark-report" if native else "core-benchmark-report"] = (
             CORE_REPORT_FILE, "benchmark-report", "application/json"
         )
-    if report.get("scope") == "components":
+    if stage == "performance" and not native:
         for component in report["components"]:
             filename = f"{component}-{CORE_REPORT_FILE}"
             if (output / filename).is_file():
@@ -519,15 +527,15 @@ def publish_report(
             for name, value in sorted(result["metrics"].items())
         ]
         if stage == "accuracy"
-        else [
-            _measurement(f"{fingerprint}-{component}-{name}", name, value, 1, {**subject, "component_id": component})
-            for component, result in report["components"].items()
-            for name, value in sorted(result["metrics"].items())
-        ]
-        if report.get("scope") == "components"
+        # Whole-model measurements carry no component_id; a component's, measured alone or independently, do.
         else [
             _measurement(f"{fingerprint}-{name}", name, value, 1, subject)
-            for name, value in sorted(report["metrics"].items())
+            for name, value in sorted(report.get("metrics", {}).items())
+        ]
+        + [
+            _measurement(f"{fingerprint}-{component}-{name}", name, value, 1, {**subject, "component_id": component})
+            for component, result in report["components"].items()
+            for name, value in sorted(result.get("metrics", {}).items())
         ]
     )
     if native:

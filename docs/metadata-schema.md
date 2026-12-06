@@ -474,7 +474,8 @@ performance: {}
 
 The optional `build_profiles` selects the measured profiles, as for `accuracy`.
 The optional `scope` is `model` by default: one measurement of the whole model,
-including composed pipelines such as RF-DETR. Independent encoders declare:
+including composed pipelines such as RF-DETR, whose report also measures each
+component alone beside it. Independent encoders declare:
 
 ```yaml
 performance:

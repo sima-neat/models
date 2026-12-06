@@ -139,6 +139,98 @@ def test_a_script_timed_model_passes_its_telemetry_and_each_components_mla_stats
     assert report["metrics"]["avg_power_watts"] == CORE_REPORT["telemetry"]["power_som_watts"]["mean"]
 
 
+def alone(component, fps, power=CORE_REPORT["telemetry"]["power_som_watts"]["mean"]):
+    """One component's report, measured alone with Core's benchmark."""
+    telemetry = {**CORE_REPORT["telemetry"], "power_som_watts": {**CORE_REPORT["telemetry"]["power_som_watts"],
+                                                                 "mean": power}}
+    measured = {**CORE_REPORT, "fps": fps, "telemetry": telemetry}
+    return model_report.from_performance(Saved(measured), {component: Model(component)}, workload=f"{component} alone")
+
+
+def pipeline_timing():
+    """What a script times of the whole model: no Core telemetry or MLA stats of its own."""
+    return {**CORE_REPORT, "fps": 30.0, "latency_ms": 50.0, "telemetry": {},
+            "mla_layer_stats": {"status": "not requested", "layers": []},
+            "mla_stage_stats": {"status": "not requested", "stages": []}}
+
+
+def test_a_whole_model_report_carries_each_component_measured_alone_beside_its_own_metrics(tmp_path):
+    components = {"backbone": alone("backbone", 120.0, power=6.0), "decoder": alone("decoder", 300.0, power=4.0)}
+    whole = model_report.from_performance(
+        Saved(pipeline_timing()), {"backbone": Model("pipeline-backbone"), "decoder": Model("pipeline-decoder")},
+        workload="Backbone, proposals, decoder", telemetry=Saved(CORE_REPORT["telemetry"]), components=components,
+    )
+    whole.save(tmp_path)
+
+    report = saved_report(tmp_path)
+    # The whole model's metrics are its own timing and telemetry, never a sum or mean of its components'.
+    assert report["metrics"]["throughput_fps"] == 30.0 and report["metrics"]["latency_avg_ms"] == 50.0
+    assert report["metrics"]["avg_power_watts"] == CORE_REPORT["telemetry"]["power_som_watts"]["mean"]
+    assert list(report["components"]) == ["backbone", "decoder"]
+    for name, rate, power in (("backbone", 120.0, 6.0), ("decoder", 300.0, 4.0)):
+        component = report["components"][name]
+        assert component["metrics"]["throughput_fps"] == rate
+        assert component["metrics"]["avg_power_watts"] == power
+        assert component["metrics"]["energy_per_inference_joules"] == pytest.approx(power / rate)
+        assert component["workload"] == f"{name} alone"
+        assert component["telemetry"]["power_som_watts"]["mean"] == power
+        # The MLA stats come from the run alone; the execution plan is the one the whole model ran.
+        assert component["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
+        assert component["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
+        assert component["execution_plan"]["model"] == f"pipeline-{name}"
+        assert json.loads((tmp_path / f"{name}-benchmark-report.json").read_text())["fps"] == rate
+    assert json.loads((tmp_path / model_report.CORE_REPORT_FILE).read_text())["fps"] == 30.0
+    # Building the whole-model report leaves the component reports as they were.
+    assert "execution_plan" in components["backbone"].document["components"]["backbone"]
+
+
+@pytest.mark.parametrize(("components", "models", "extra", "message"), [
+    ({"model": "model"}, ["model"], {}, "measured only as the whole model"),
+    ({"backbone": "backbone"}, ["backbone", "decoder"], {}, "exactly the components"),
+    ({"backbone": "decoder", "decoder": "decoder"}, ["backbone", "decoder"], {}, "exactly that component"),
+    ({"backbone": "backbone", "decoder": "decoder"}, ["backbone", "decoder"],
+     {"mla_layer_stats": {"backbone": {}, "decoder": {}}}, "do not also pass mla_layer_stats"),
+    ({"backbone": "backbone", "decoder": "decoder"}, ["backbone", "decoder"],
+     {"mla_stage_stats": {"backbone": {}, "decoder": {}}}, "mla_stage_stats"),
+])  # fmt: skip
+def test_components_measured_alone_must_match_the_whole_model(components, models, extra, message):
+    reports = {name: alone(measured, 100.0) for name, measured in components.items()}
+    with pytest.raises(ValueError, match=message):
+        model_report.from_performance(Saved(pipeline_timing()), {name: Model(name) for name in models}, workload="w",
+                                      components=reports, **extra)
+
+
+def test_components_measured_alone_follow_the_whole_models_order():
+    report = model_report.from_performance(
+        Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")}, workload="w",
+        components={"decoder": alone("decoder", 200.0), "backbone": alone("backbone", 100.0)},
+    ).document
+    assert list(report["components"]) == ["backbone", "decoder"]
+    assert report["components"]["decoder"]["metrics"]["throughput_fps"] == 200.0
+
+
+def test_components_measured_alone_need_the_whole_models_runtime():
+    decoder = alone("decoder", 100.0)
+    decoder.document["runtime"]["pyneat"] = "another-runtime"
+    with pytest.raises(ValueError, match="same runtime"):
+        model_report.from_performance(Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")},
+                                      workload="w", components={"backbone": alone("backbone", 100.0),
+                                                                "decoder": decoder})
+
+
+@pytest.mark.parametrize("missing", ["metrics", "workload", "telemetry"])
+def test_a_component_measured_alone_gives_metrics_workload_and_telemetry_together(missing):
+    report = model_report.from_performance(
+        Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")}, workload="w",
+        components={"backbone": alone("backbone", 100.0), "decoder": alone("decoder", 100.0)},
+    ).document
+    del report["components"]["decoder"][missing]
+    assert not SCHEMA.is_valid(report)
+    for field in {"metrics", "workload", "telemetry"} - {missing}:
+        del report["components"]["decoder"][field]
+    assert SCHEMA.is_valid(report)
+
+
 def test_several_components_need_their_mla_stats():
     with pytest.raises(ValueError, match="mla_layer_stats"):
         model_report.from_performance(Saved(CORE_REPORT), {"a": Model("a"), "b": Model("b")}, workload="w")
@@ -595,33 +687,39 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
                != "components"],
     ids=lambda path: path.parents[1].name,
 )
-def test_every_multi_component_script_keeps_cores_mla_stats(script, monkeypatch):
-    requests = []
+def test_every_multi_component_script_measures_each_component_alone(script, monkeypatch):
+    loaded, requests = [], []
 
-    def rows(stats, field):
-        return types.SimpleNamespace(status=stats["status"], **{field: [
-            types.SimpleNamespace(**row) for row in stats[field]
-        ]})
-
-    class ScriptModel:
-        def __init__(self, mpk):
-            self.mpk = mpk
+    class ScriptModel(Model):
+        def __init__(self, *args):
+            super().__init__("backbone")
+            loaded.append(args)
 
         def benchmark(self, options):
             requests.append(options)
-            return types.SimpleNamespace(
-                mla_layer_stats=rows(CORE_REPORT["mla_layer_stats"], "layers"),
-                mla_stage_stats=rows(CORE_REPORT["mla_stage_stats"], "stages"),
-            )
+            return types.SimpleNamespace(fps=CORE_REPORT["fps"], latency_ms=CORE_REPORT["latency_ms"],
+                                         save=Saved(CORE_REPORT).save)
 
-    pyneat = types.SimpleNamespace(Model=ScriptModel, BenchmarkOptions=BenchmarkOptions)
-    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
+        __version__="3.0.0", build_info=lambda: {"version": "3.0.0"}, Model=ScriptModel,
+        BenchmarkOptions=BenchmarkOptions,
+    ))
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace())
 
-    layer_stats, stage_stats = runpy.run_path(str(script))["mla_stats"](Path("backbone.tar.gz"))
+    model = ScriptModel("backbone.tar.gz", "the whole model's options")
+    report = runpy.run_path(str(script))["measure_component"]("backbone", model)
 
-    assert [(r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests] == [(True, True)]
-    assert (layer_stats, stage_stats) == (CORE_REPORT["mla_layer_stats"], CORE_REPORT["mla_stage_stats"])
+    # Core's synthetic inputs on the Model the whole model ran, with its options, for as long as a single-component
+    # benchmark; the MPK is not loaded again.
+    assert loaded == [("backbone.tar.gz", "the whole model's options")]
+    assert [(r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats)
+            for r in requests] == [(1000, 60000, True, True)]
+    assert not hasattr(requests[0], "inputs")
+    document = report.document
+    assert list(document["components"]) == ["backbone"]
+    assert document["metrics"]["throughput_fps"] == CORE_REPORT["fps"]
+    assert document["workload"].startswith("backbone alone: Core's synthetic inputs")
+    assert document["components"]["backbone"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
 
 
 @pytest.mark.parametrize(
