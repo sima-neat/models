@@ -1083,6 +1083,11 @@ def publish_catalog(
 ) -> JsonObject:
     client = SigV4RegistryClient(api_url, aws_region, request=request)
     read = read_request or _public_registry_json
+    # Everything the checkout alone decides is computed once, before the catalog is read.
+    root = Path(repository).expanduser().resolve()
+    models = load_models(root)
+    matrix = _head_matrix(root, models)
+    deferred_models = set(models) - set(_catalog_models(models))
     documentation_receipts = None
     if bucket is not None:
         if not environment:
@@ -1094,8 +1099,11 @@ def publish_catalog(
             for model in catalog_models
             if isinstance(model.get("documentation"), dict)
         }
+        # A run that selected fewer models may have cataloged this revision. Its receipts then lack the
+        # models this run adds, so the revision's receipts are reused only when they cover each of them.
         if (record and record.get("catalog_revision") == git_sha.lower()
-                and previous_receipts and len(previous_receipts) == len(catalog_models)):
+                and len(previous_receipts) == len(catalog_models)
+                and set(models) - deferred_models <= set(previous_receipts)):
             documentation_receipts = previous_receipts
         else:
             documentation_receipts = publish_model_documentation(
@@ -1114,11 +1122,6 @@ def publish_catalog(
                 read_request=read,
                 previous_receipts=previous_receipts,
             )
-    # Everything the checkout alone decides is computed once, before the catalog is read.
-    root = Path(repository).expanduser().resolve()
-    models = load_models(root)
-    matrix = _head_matrix(root, models)
-    deferred_models = set(models) - set(_catalog_models(models))
     digests: dict[str, str] = {}
     deadline = time.monotonic() + CATALOG_CONFLICT_RETRY_SECONDS
     # The registry accepts a snapshot only if the catalog it replaces is the one read here. Each pass keeps
