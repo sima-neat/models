@@ -72,7 +72,10 @@ A step is what the model runs on one piece of audio that is ready, such as one
 window or one chunk of a streaming model. `latency_avg_ms` and its percentiles
 are the time of one step, and the three stage latencies add up to it. A
 recording's first step also sets the model up, so it counts toward `rtfx` and
-not toward the latencies.
+not toward the latencies. A model that cannot time its stages apart, such as
+one behind a server that takes a whole recording per request, reports no
+stage latencies. When its first step sets nothing up, its script says so, and
+that step counts toward the latencies too.
 
 An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
 between speech models. The latency is not, because a step of one model holds a

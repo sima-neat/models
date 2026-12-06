@@ -224,8 +224,8 @@ image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
 
 A speech recognition model measures recordings of its accuracy dataset, and
-every speech model measures them the same way. Parakeet TDT 0.6B v3 and
-Nemotron 3.5 ASR Streaming 0.6B read FLEURS en-US test. `performance_recordings`
+every speech model measures them the same way. Parakeet TDT 0.6B v3,
+Nemotron 3.5 ASR Streaming 0.6B, and the Whisper models read FLEURS en-US test. `performance_recordings`
 in [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
 first recordings in filename order that together hold at least 30 s of audio,
 and each recording stays whole.
@@ -240,6 +240,10 @@ Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
 `decoder_latency_ms` are the mean time of that step's log-mel features, its
 encoder call with its tensors, and its token decoding. A recording's first step
 also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+A Whisper model runs behind Neat's GenAI server, which takes one whole recording
+per request. Its step is one recording, its first step counts toward the
+latencies, and its report holds no stage latencies, because the script cannot
+time the stages apart from outside the server.
 The report holds no `throughput_fps` and no `energy_per_inference_joules`,
 because a step of one model holds a different amount of audio from a step of
 another. Compare speech models by `rtfx`. The script passes one sentence that names what the model

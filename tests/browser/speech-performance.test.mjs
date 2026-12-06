@@ -44,6 +44,17 @@ test('the performance card lists the stages of a step under its latency', () => 
   assert.match(card(page(speechReport())), /Encoder<span class="info-mark"[^>]*>i<\/span><\/th><td>45\.00<small>ms/);
 });
 
+test('a speech report without stage latencies lists none and points to the workload for its step', () => {
+  const {feature_latency_ms, encoder_latency_ms, decoder_latency_ms, ...metrics} = speechReport().metrics;
+  const html = page({...speechReport(), metrics});
+  const rows = [...card(html).matchAll(/<th scope="row">([^<]+)/g)].map(([, label]) => label);
+
+  assert.deepEqual(tiles(html), ['RTFx', 'Average latency', 'SoC power']);
+  assert.deepEqual(rows, ['RTFx', 'Latency']);
+  assert.match(html, /Mean of the step latency\. Time for one step whose audio is ready\. The Workload says what one step holds\./);
+  assert.doesNotMatch(html, /first step is left out/);
+});
+
 test('a report with throughput keeps its end-to-end latency explanation', () => {
   const html = page(JSON.parse(fixture));
 
