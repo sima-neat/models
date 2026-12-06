@@ -341,6 +341,29 @@ if "calibration_samples" in parameters:
     calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
 ```
 
+### Formats and scales
+
+A quantized value is an integer code times a scale. A scale may vary only along an axis
+the operation does not sum, because the integer sum is rescaled once, at the end. For a
+convolution or MatMul the summed axis is the input channels, so weights take one scale per
+output channel, and activations never take one per channel.
+
+| Precision | Activations | Weights |
+|---|---|---|
+| INT8 | asymmetric, one scale per tensor, set by calibration | symmetric, one scale per output channel or per tensor |
+| INT4 | rejected | symmetric blocks with a scale per output channel; BF16 activations only |
+| BF16 | no scale; before an INT8-weight operation, converted to INT8 on each call with one scale per tensor, or per token with `per_token_quant=True` | no scale; BF16 activations only |
+| INT16 | rejected | rejected |
+
+- A per-token scale comes from the layer's input, one per position: a `[1, 56, 56, 256]`
+  input gets 3136. It is computed on each call, so it needs BF16 activations.
+- `with_activation_quantization(bfloat16_scheme())` also turns `per_token_quant` on. A
+  `QuantizationParams(...)` call leaves it off until the build sets it.
+- When a w8a8 transformer loses accuracy, run `--analyse-error`
+  ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
+  LayerNorm points to a few loud activation channels setting their tensor's one scale;
+  w8a16 removes that limit.
+
 ## Reproduce a published model
 
 [Getting started](https://github.com/sima-neat/models/blob/main/docs/getting-started.md)
