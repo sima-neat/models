@@ -146,8 +146,8 @@ the model alone. A reviewer checks each point:
 - Write each list item and each table row on one line, because the model page ends a list item at its line break.
 - Take each value from `model.yaml` and the current scripts.
 
-A language or speech model has no tensors. It keeps the two sections and writes one short
-list under each: what to supply, and what comes back.
+A model packaged as a deployment folder has no tensors. It keeps the two sections and writes
+one short list under each: what to supply, and what comes back.
 
 `python -m pytest tests/test_documentation.py` checks one more rule. A `bash`, `sh`, or
 `shell` code block holds no placeholder such as `<path>`, because a shell reads it as a

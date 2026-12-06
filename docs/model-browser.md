@@ -197,9 +197,12 @@ in this order:
    [README requirements](model-readme.md).
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
-   Core models show four tiles: throughput, average latency, average SoC
-   power (the MLA rail plus the two rails for the rest of the SoC: VDD, and
-   PCIe and Ethernet PHY), and inferences
+   A speech recognition model shows RTFx, the average latency of one step, and
+   SoC power, and its Performance Details list the step's audio features,
+   encoder, and decoder latency. Other Core models show four tiles: throughput,
+   average latency, average SoC power, and inferences per watt. SoC power is the
+   MLA rail plus the two rails for the rest of the SoC: VDD, and PCIe and
+   Ethernet PHY. Inferences
    per watt, which is throughput in inferences/s divided by that SoC power
    in watts and is shown without a unit. Throughput and average latency are end
    to end, over the whole execution graph. A single-component model whose report

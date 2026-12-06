@@ -2,10 +2,10 @@
 
 A performance script measures a build's whole model on the DevKit: every
 compiled MPK and the CPU work between them. It loads each MPK with
-`pyneat.Model`, and a single-component script calls Neat Core's benchmark API.
-Core owns warm-up, latency and throughput measurement, board telemetry, and
-runner lifetime. The script hands Core's results to
-`model_report.from_performance()`, which writes the report.
+`pyneat.Model`, and a single-component script measures with shared code, most
+often Neat Core's benchmark API. That code owns warm-up, timing, board
+telemetry, and runner lifetime. The script hands the results to `model_report`,
+which writes the report.
 
 The script needs PyNeat, and `tools/model_report` and `tools/model_inputs` on
 `PYTHONPATH`. It needs no registry installation or YAML configuration.
@@ -233,6 +233,128 @@ component must use the same runtime. The report has `scope: components` and a
 `telemetry`, execution plan, and MLA stats. It has no top-level combined
 metrics, and timings, power, memory, and energy are never added or averaged.
 Core's evidence files are named `<component>-benchmark-report.json`.
+
+## Models with CPU stages around one MPK
+
+A speech recognition model runs a log-mel frontend and a token decoder on the
+CPU around its encoder MPK. Its `performance.py` times the whole path from audio
+to text with the shared speech measurement, as Parakeet TDT 0.6B v3 does:
+
+```python
+from model_inputs import fleurs
+from model_report import speech_performance
+
+recordings = fleurs.performance_recordings(dataset)
+audio = [fleurs.read_audio(dataset, recording) for recording in recordings]
+with Transcriber(mpk, package) as transcriber:
+    measured = speech_performance.measure_transcription(
+        transcriber.transcribe, audio, sample_rate=fleurs.SAMPLE_RATE
+    )
+    report = speech_performance.report(
+        measured,
+        {"model": transcriber.model},
+        recordings=[recording.filename for recording in recordings],
+        pipeline="One sentence that names the recordings and what the model runs on them.",
+        mla_layer_stats={"model": layer_stats},
+        mla_stage_stats={"model": stage_stats},
+    )
+report.save(output)
+```
+
+- `fleurs.performance_recordings` selects the first FLEURS test recordings in
+  filename order that together hold at least 30 s of audio.
+- `measure_transcription` runs two warm-up passes, then at least 10 timed passes
+  over at least 60 s, with board telemetry over the timed passes. One pass
+  transcribes each recording once, each from fresh model state.
+- `report` saves `asr-timings.json` beside the report, with the time of each
+  pass and each step, and the last pass's transcript of each recording by file
+  name.
+- `transcriber.transcribe(audio)` is the model's own. It yields a `Step` after
+  each step, such as a window or a chunk: the text so far, and the seconds the
+  step's stages took. The last step's text is the transcript. A transcript
+  without visible text stops the measurement.
+- The report holds `rtfx`, the latency of one step, and the feature, encoder,
+  and decoder latency of that step. It holds no `throughput_fps`
+  ([metrics](metrics.md#speech-recognition-metrics)). The latencies leave out
+  each recording's first step, so `report` fails when the recordings give
+  fewer than two later steps.
+- The MLA stats come from `Model.benchmark` on the encoder MPK. They are the
+  encoder-only timing, separate from the CPU stages. `Model.benchmark` fails
+  with `tensor-set envelope exceeds GStreamer's memory-slot limit` on an MPK
+  with many tensors, such as Nemotron 3.5 ASR Streaming's encoder with its
+  cache tensors. Such a report sets each stats `status` to the reason and
+  leaves the lists empty.
+- Time the stages inside `transcribe` with a `StageClock`, so every speech
+  model cuts a step at the same places:
+
+  ```python
+  from model_report.speech_transcript import StageClock
+
+  clock = StageClock()
+  for chunk in chunks:
+      features = log_mel(chunk)
+      clock.mark("features")           # the audio frontend on the CPU
+      encoded = self.encode(features)  # builds the input tensors and reads the outputs
+      clock.mark("encoder")
+      decoder.step(encoded)
+      yield clock.step(self.tokenizer.decode(decoder.tokens))  # ends the decoder stage
+  ```
+
+  A streaming model marks `encoder` after it has fed the state outputs back as
+  the next call's inputs, so that work counts as the encoder's.
+- `performance.py` and `accuracy.py` each hold the code that runs the model, such
+  as the frontend, the encoder calls, and the decoder. Keep the two copies the
+  same, so the timed model is the scored one.
+- Run the MPK through `pyneat.Model`, so the report holds its execution plan.
+  Core exports no execution plan for a hand-built `Graph`. Nemotron 3.5 ASR
+  Streaming runs a hand-built `Graph` anyway, because its state tensors go back
+  in as the next call's inputs without leaving the device. It passes
+  `speech_performance.ModelWithoutExecutionPlan(reason)` in place of the Model,
+  and its report says that no plan exists.
+
+### An encoder whose state stays on the device
+
+A streaming encoder returns state tensors that are the next call's inputs.
+Through `Model.build`, each call would cast every state to float32 on the CPU
+and back. Nemotron 3.5 ASR Streaming runs its encoder MPK through a `Graph` it
+builds itself, which takes and returns the MLA's BF16 tensors unchanged:
+
+```python
+import pyneat as pn
+
+options = pn.ModelOptions()
+terminal = pn.InferenceTerminalPolicy()
+terminal.mla_only = True                 # no cast stages before or after the MLA
+options.inference_terminal = terminal
+model = pn.Model(mpk, options)
+
+graph = pn.Graph("speech_encoder")
+ingress = pn.InputOptions()
+ingress.payload_type = pn.PayloadType.Tensor
+ingress.format = pn.Format.BF16          # the tensors arrive as BF16
+graph.add(pn.nodes.input("features", ingress))
+graph.add(model.inference())
+graph.add(pn.nodes.output("encoded"))
+
+run_options = pn.RunOptions()
+run_options.output_memory = pn.OutputMemory.ZeroCopy   # outputs stay in device memory
+run_options.startup_preflight = False                  # do not run the first chunk twice
+run = graph.build(first_inputs, run_options)
+outputs = run.run(inputs, timeout_ms)
+```
+
+- The script converts each float32 input to BF16 itself: it keeps the upper 16
+  bits of each value, rounded to nearest with ties to even, builds the tensor
+  with `memory=pn.TensorMemory.EV74`, and sets its dtype to
+  `pn.TensorDType.BFloat16`.
+- Each state output goes into the next call's input list as the tensor `run`
+  returned, without a copy. Only the output the decoder reads is converted
+  back to float32.
+- `startup_preflight` pushes the tensors given to `build` through the pipeline
+  once to validate them. For a model with state that is one more encoder call,
+  so the script turns it off. A first call that fails still raises from `run`.
+- A recording starts from zero states. One zero allocation can back all of
+  them, each state a view at its own offset.
 
 ## MLA profiling
 

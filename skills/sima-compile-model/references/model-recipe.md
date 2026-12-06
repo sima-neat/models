@@ -184,6 +184,24 @@ comparable with the official model.
   tokenizer or lookup tables, `compile.py` writes them under the profile's output
   directory and lists each `path` and `sha256` as `runtime_files` in
   `compile-outputs.json`.
+- PyTorch surgery runs with the packages the Model Compiler's Python already
+  has, which include `torch`, `transformers`, `onnx`, `onnxsim`, and ONNX Runtime.
+  `compile.py` installs nothing and downloads nothing. Check a package with
+  `python -c "import <package>"` in the compiler environment before relying on it.
+  A value that needs a package the compiler lacks, such as mel filters built with
+  `librosa`, is computed in `convert.py`, whose environment comes from
+  `requirements-convert.txt`, and saved in `weights.pth`.
+- Run a PyTorch export in a process started with
+  `multiprocessing.get_context("spawn")`, so its memory is free before the
+  compiler starts on a large graph.
+- One ONNX file holds at most 2 GiB without external data, so one export of a
+  larger graph cannot be simplified as a whole. Export each part, such as one
+  encoder block, join the parts with `onnx.compose`, and save the result with
+  external data. Parakeet TDT 0.6B v3 and Nemotron 3.5 ASR Streaming 0.6B both
+  export their encoders this way.
+- Check a streaming encoder against its checkpoint over at least two
+  consecutive chunks. The first chunk runs on zero caches, so it does not
+  measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.
@@ -264,6 +282,9 @@ its components in one invocation named after it. The recipe does this:
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
   several components adds `_<component-id>` to both.
+- It catches `SystemExit` around the quantize and compile calls and raises an
+  error. The Model Compiler can stop a failed quantization or compilation with
+  `SystemExit()`, which ends the process with exit code 0 and leaves no MPK.
 - It writes `fidelity.json` in `<output-dir>` when `model.yaml` declares
   `numerical_fidelity`, and stops before compiling when `--fidelity-dataset` is
   missing.
@@ -322,6 +343,29 @@ if "calibration_samples" in parameters:
     samples = calibration_images(dataset, int(parameters["calibration_samples"]))
     calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
 ```
+
+### Formats and scales
+
+A quantized value is an integer code times a scale. A scale may vary only along an axis
+the operation does not sum, because the integer sum is rescaled once, at the end. For a
+convolution or MatMul the summed axis is the input channels, so weights take one scale per
+output channel, and activations never take one per channel.
+
+| Precision | Activations | Weights |
+|---|---|---|
+| INT8 | asymmetric, one scale per tensor, set by calibration | symmetric, one scale per output channel or per tensor |
+| INT4 | rejected | symmetric blocks with a scale per output channel; BF16 activations only |
+| BF16 | no scale; before an INT8-weight operation, converted to INT8 on each call with one scale per tensor, or per token with `per_token_quant=True` | no scale; BF16 activations only |
+| INT16 | rejected | rejected |
+
+- A per-token scale comes from the layer's input, one per position: a `[1, 56, 56, 256]`
+  input gets 3136. It is computed on each call, so it needs BF16 activations.
+- `with_activation_quantization(bfloat16_scheme())` also turns `per_token_quant` on. A
+  `QuantizationParams(...)` call leaves it off until the build sets it.
+- When a w8a8 transformer loses accuracy, run `--analyse-error`
+  ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
+  LayerNorm points to a few loud activation channels setting their tensor's one scale;
+  w8a16 removes that limit.
 
 ## Reproduce a published model
 

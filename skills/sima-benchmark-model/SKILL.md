@@ -84,8 +84,8 @@ describes.
    benchmark input rules. Done when the script takes `--mpk`, `--output`,
    `--dataset <source id>=<directory>` when the model has an accuracy dataset,
    and `--resources` when it declares supporting files, measures one fixed
-   input, and hands Core's result to `model_report.from_performance()` with a
-   `workload` line.
+   workload, and writes its report through `model_report` with a `workload`
+   line.
 
 3. **Run it.** From the run folder:
 
@@ -110,7 +110,8 @@ describes.
    with its unit, better direction, and source. Read `metrics`, `workload`,
    `runtime.pyneat`, and each component's `mla_layer_stats` and
    `mla_stage_stats` status. Done when you have `throughput_fps`,
-   `latency_avg_ms`, `avg_power_watts`, and `energy_per_inference_joules` with
+   `latency_avg_ms`, `avg_power_watts`, and `energy_per_inference_joules`, or
+   for a speech recognition model `rtfx`, `latency_avg_ms`, and `avg_power_watts`, with
    their units, the reason for any that is absent, the PyNeat version, and the
    workload line.
 
@@ -144,4 +145,5 @@ describes.
    explains a hand-written loop's lower number. Done when each compared pair matches on MPK,
    runtime, clocks, workload, and dataset samples, or the mismatch is named
    beside the numbers, and each result states what it measured, in the form
-   `<model-id> <profile>: throughput_fps <value>, MLA 1 GHz, CPU 1.4 GHz, PyNeat <version>`.
+   `<model-id> <profile>: throughput_fps <value>, MLA 1 GHz, CPU 1.4 GHz, PyNeat <version>`,
+   with `rtfx <value>` for a speech recognition model.
