@@ -146,8 +146,8 @@ the model alone. A reviewer checks each point:
 - Write each list item and each table row on one line, because the model page ends a list item at its line break.
 - Take each value from `model.yaml` and the current scripts.
 
-A language or speech model has no tensors. It keeps the two sections and writes one short
-list under each: what to supply, and what comes back.
+A model packaged as a deployment folder has no tensors. It keeps the two sections and writes
+one short list under each: what to supply, and what comes back.
 
 `python -m pytest tests/test_documentation.py` checks one more rule. A `bash`, `sh`, or
 `shell` code block holds no placeholder such as `<path>`, because a shell reads it as a
@@ -198,7 +198,7 @@ A reviewer checks the rest:
 
 Put an explanation for maintainers in a `model.yaml` comment, or in the docstring of
 `convert.py`, `performance.py`, or `accuracy.py`. For an ONNX model, every other `.py`
-and `.sh` file under `scripts/`, except `fp32_baseline_accuracy.py` and `benchmark_runtime.py`, is a compile input,
+and `.sh` file under `scripts/`, except `fp32_baseline_accuracy.py`, is a compile input,
 so a comment there recompiles the model. An edit to `convert.py` reruns the conversion,
 and an edit to `performance.py` or `accuracy.py` reruns that benchmark. A procedure that
 applies to every model belongs in `docs/`.

@@ -17,6 +17,7 @@ from model_registry.fingerprints import (
     FIDELITY_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_METRICS,
+    SPEECH_PERFORMANCE_TOOLING,
     benchmark_fingerprint,
     compile_fingerprint,
 )
@@ -427,61 +428,36 @@ def _copy_repository(repository: Path, model_id: str) -> Path:
     return repository / "models" / model_id
 
 
-def test_only_speech_recognition_performance_reruns_when_the_genai_server_benchmark_changes(tmp_path: Path) -> None:
-    """Whisper's performance hashes the shared transcription benchmark; an LLM's does not."""
-    _copy_repository(tmp_path, "whisper_small")
-    shutil.copytree(ROOT / "models" / "qwen3_1_7b", tmp_path / "models" / "qwen3_1_7b")
-    builds = {"model": {"run_id": "compiled"}}
-    schema = tmp_path / "schemas" / "model.schema.json"
-    models = {model_id: load_and_validate_model(tmp_path / "models" / model_id, schema)
-              for model_id in ("whisper_small", "qwen3_1_7b")}
+@pytest.mark.parametrize("measurement", SPEECH_PERFORMANCE_TOOLING)
+def test_only_speech_performance_reruns_when_the_shared_speech_measurement_changes(
+    tmp_path: Path, measurement: str
+) -> None:
+    """A change to the timed passes or the recording reader reruns the performance of models that recognize
+    speech, and no other model's."""
+    model_dir = _copy_repository(tmp_path, "rf_detr_small")
+    detector = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
+    transcriber = {**copy.deepcopy(detector), "tasks": ["automatic_speech_recognition"]}
 
-    def fingerprints() -> dict[str, str]:
-        return {
-            model_id: benchmark_fingerprint(tmp_path, model, model["build_profiles"][0]["id"], builds, "performance")
-            for model_id, model in models.items()
-        }
-
-    before = fingerprints()
-    script = tmp_path / "tools" / "model_report" / "transcription_benchmark.py"
-    script.write_text(script.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
-    after = fingerprints()
-
-    assert after["whisper_small"] != before["whisper_small"]
-    assert after["qwen3_1_7b"] == before["qwen3_1_7b"]
-
-
-def test_only_genai_speech_accuracy_reruns_when_the_genai_scorer_changes(tmp_path: Path) -> None:
-    """Whisper's accuracy hashes the GenAI server scorer; a speech model with its own accuracy.py does not."""
-    _copy_repository(tmp_path, "whisper_small")
-    shutil.copytree(ROOT / "models" / "parakeet_tdt_0_6b_v3", tmp_path / "models" / "parakeet_tdt_0_6b_v3")
-    # Parakeet is an ONNX build, so its fingerprint reads the component's MPK digest; Whisper's does not.
-    builds = {"model": {"run_id": "compiled", "artifact_sha256": "0" * 64}}
-    schema = tmp_path / "schemas" / "model.schema.json"
-    models = {model_id: load_and_validate_model(tmp_path / "models" / model_id, schema)
-              for model_id in ("whisper_small", "parakeet_tdt_0_6b_v3")}
-
-    def fingerprints() -> dict[str, str]:
-        return {
-            model_id: benchmark_fingerprint(tmp_path, model, model["build_profiles"][0]["id"], builds, "accuracy")
-            for model_id, model in models.items()
-        }
+    def fingerprints() -> list[str]:
+        return [benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, "performance")
+                for model in (detector, transcriber)]
 
     before = fingerprints()
-    script = tmp_path / "tools" / "model_report" / "transcription_accuracy.py"
-    script.write_text(script.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    path = tmp_path / measurement
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
     after = fingerprints()
 
-    assert after["whisper_small"] != before["whisper_small"]
-    assert after["parakeet_tdt_0_6b_v3"] == before["parakeet_tdt_0_6b_v3"]
+    assert after[0] == before[0]
+    assert after[1] != before[1]
 
 
 @pytest.mark.parametrize("metric", sorted(SPEECH_METRICS))
 @pytest.mark.parametrize("scorer", SPEECH_ACCURACY_TOOLING)
-def test_only_speech_accuracy_reruns_when_the_transcript_scorer_changes(
+def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
     tmp_path: Path, scorer: str, metric: str
 ) -> None:
-    """A scoring change reruns the accuracy of models reporting any speech metric, and no other model's."""
+    """A change to the scorer, the transcription loop or the recording reader reruns the accuracy of models
+    reporting any speech metric, and no other model's."""
     model_dir = _copy_repository(tmp_path, "rf_detr_small")
     detector = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
     transcriber = copy.deepcopy(detector)
@@ -972,31 +948,3 @@ def test_new_runner_classes_do_not_change_compile_fingerprint(model_repository, 
     path.write_text(yaml.safe_dump(authored, sort_keys=False))
     load_and_validate_model(path.parent, model_repository / "schemas/model.schema.json")
     assert _fingerprint(model_repository, "alpha", COMPILER_VERSION) == before
-
-
-def test_benchmark_runtime_reruns_both_benchmarks_and_neither_conversion_nor_compile(tmp_path: Path) -> None:
-    """performance.py and accuracy.py share scripts/benchmark_runtime.py, which runs only on a DevKit."""
-    model_dir = _copy_repository(tmp_path, "rf_detr_small")
-    model = load_and_validate_model(model_dir)
-
-    def fingerprints() -> dict[str, str]:
-        converted = conversion_fingerprint(tmp_path, model)
-        return {
-            "conversion": converted,
-            "compile": compile_fingerprint(
-                tmp_path, "rf_detr_small", "w8a8_mixed_w16a16", "w8a8_mixed_w16a16", COMPILER_VERSION,
-                conversion_sources={"rf_detr_small": {"sha256": "a" * 64, "conversion_fingerprint": converted}},
-            ),
-            **{stage: benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage)
-               for stage in ("performance", "accuracy")},
-        }
-
-    without = fingerprints()
-    runtime = model_dir / "scripts" / "benchmark_runtime.py"
-    for content in ("STEP = 1\n", "STEP = 2\n"):
-        before = fingerprints()
-        runtime.write_text(content, encoding="utf-8")
-        after = fingerprints()
-        assert [name for name in before if before[name] != after[name]] == ["performance", "accuracy"]
-    runtime.unlink()
-    assert fingerprints() == without

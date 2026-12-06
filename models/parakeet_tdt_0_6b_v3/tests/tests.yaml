@@ -14,4 +14,4 @@ performance:
   run_tests: true
   expected:
     w8a16:
-      throughput_fps: 0.590
+      rtfx: 15.7

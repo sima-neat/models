@@ -168,6 +168,14 @@ function performanceReadings(report) {
   };
 }
 
+// The sum of the MLA stages' latency_us (mla-rt tile.lat) in ms, and batch / that sum in inferences/s.
+function mlaOnlyLatency(stageStats, batch) {
+  const stages = stageStats?.status === "ok" ? stageStats.stages : [];
+  if (!stages.length || !stages.every((stage) => stage.latency_us > 0)) return null;
+  const ms = stages.reduce((total, stage) => total + stage.latency_us, 0) / 1000;
+  return { ms, inferencesPerSecond: batch > 0 ? (batch * 1000) / ms : null };
+}
+
 // A performance report measures the whole model, however many components it runs, and records each
 // component's layer timings and execution plan. The registry stores the report as PostgreSQL jsonb, which
 // reorders its keys, so `order` gives the component IDs in the order the model runs them.
@@ -191,6 +199,7 @@ export function readPerformance(benchmarkRun, order = []) {
         mlaStageStats: component?.mla_stage_stats || null,
         // Inferences in each MLA run, which Core's execution plan records for every model.
         batch: component?.execution_plan?.model?.batch,
+        mlaOnlyLatency: mlaOnlyLatency(component?.mla_stage_stats, component?.execution_plan?.model?.batch),
         executionGraph: executionGraph(component?.execution_plan),
       })),
     };
@@ -233,6 +242,9 @@ function quantText(value, format) {
   return Number.isFinite(value) ? format(value) : "—";
 }
 
+// Core's execution plan writes the DSP as EV74 and the CPU as A65, and stored reports keep those names.
+const PROCESSORS = new Map([["EV74", "DSP"], ["A65", "CPU"]]);
+
 // The steps the benchmarked Model ran, in order, and the tensors on each connection, read from the
 // Core execution plan the performance script records. Input and Output are the graph's ends; the MLA
 // step is the compiled model. Another plan schema shows no graph.
@@ -241,7 +253,10 @@ export function executionGraph(plan) {
     || !Array.isArray(plan.nodes) || !Array.isArray(plan.edges)) return null;
   const steps = plan.nodes.map((node) => (["Input", "Output"].includes(node.kind)
     ? { name: node.kind, runsOn: null }
-    : { name: node.runs_on === "MLA" ? "Compiled Model" : String(node.kind), runsOn: String(node.runs_on) }));
+    : {
+      name: node.runs_on === "MLA" ? "Compiled Model" : String(node.kind),
+      runsOn: PROCESSORS.get(node.runs_on) ?? String(node.runs_on),
+    }));
   const names = new Map(plan.nodes.map((node, index) => [node.id, steps[index].name]));
   const tensors = plan.edges.flatMap((edge) => (Array.isArray(edge.tensors) ? edge.tensors : []).map((tensor, index) => ({
     connection: index === 0 ? `${names.get(edge.from) ?? edge.from} → ${names.get(edge.to) ?? edge.to}` : "",

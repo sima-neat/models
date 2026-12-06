@@ -213,15 +213,6 @@ def test_check_report_holds_the_report_to_model_yaml(
         check_report(tmp_path / REPORT_FILE, ROOT, model_id, profile_id, stage)
 
 
-def test_a_native_speech_recognition_model_reports_like_a_core_model(tmp_path: Path) -> None:
-    """Whisper runs inside Neat's GenAI server, so its report holds Core metrics, while an LLM still needs workloads."""
-    write_json(tmp_path / REPORT_FILE, performance_report(["model"]))
-
-    check_report(tmp_path / REPORT_FILE, ROOT, "whisper_small", "w8a16", "performance")
-    with pytest.raises(ValidationError, match="needs generation workloads"):
-        check_report(tmp_path / REPORT_FILE, ROOT, "qwen3_1_7b", "w4a16", "performance")
-
-
 @pytest.mark.parametrize(
     ("metric", "value", "message"),
     [
@@ -239,6 +230,24 @@ def test_accuracy_scores_must_lie_in_their_units_range(metric: str, value: float
 
 def test_an_accuracy_score_in_its_units_range_passes() -> None:
     _check_metrics("report", "accuracy", {"coco_map": 0.5, "d1_all": 53.0, "epe": 2.5}, ["coco_map"])
+
+
+SPEECH_MODEL = "nemotron_3_5_asr_streaming_0_6b"
+
+
+def test_a_speech_performance_report_needs_rtfx_and_no_throughput(tmp_path: Path) -> None:
+    measured = {"rtfx": 8.2, "latency_avg_ms": 60.0, "encoder_latency_ms": 40.0, "avg_power_watts": 8.0}
+    write_json(tmp_path / REPORT_FILE, performance_report(["model"], metrics=measured))
+
+    check_report(tmp_path / REPORT_FILE, ROOT, SPEECH_MODEL, "w8a16", "performance")
+
+
+def test_a_speech_performance_report_without_rtfx_is_rejected(tmp_path: Path) -> None:
+    # What every other model must report does not make a speech report complete.
+    write_json(tmp_path / REPORT_FILE, performance_report(["model"]))
+
+    with pytest.raises(ValidationError, match="required performance metrics were not measured: rtfx"):
+        check_report(tmp_path / REPORT_FILE, ROOT, SPEECH_MODEL, "w8a16", "performance")
 
 
 def test_check_report_rejects_a_stage_the_profile_does_not_measure(tmp_path: Path) -> None:

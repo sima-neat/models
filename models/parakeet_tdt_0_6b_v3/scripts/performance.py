@@ -1,85 +1,251 @@
-"""Measure how fast the Parakeet TDT 0.6B v3 package transcribes a 30-second recording, and how soon its first
-text appears on a live stream.
+"""Measure how fast the Parakeet TDT 0.6B v3 package transcribes FLEURS English test speech on a DevKit.
 
-Usage: PYTHONPATH=tools python performance.py --mpk model=<encoder archive> \
+Usage: PYTHONPATH=tools python performance.py --mpk <encoder archive> \
     --dataset fleurs-en-us-test=<extracted dataset> --output <directory>
 
-The recording is 30 s of FLEURS English test speech: the recordings in filename order, joined without silence
-and cut at 480,000 samples. --audio takes a local 16 kHz mono WAV of at least 30 s instead.
+model_inputs.fleurs selects the recordings, the first of the test split that hold 30 s of speech, and
+model_report.speech_performance times them and writes the report, as for every speech model: RTFx, the seconds of audio
+transcribed per second, and the latency of one window with the share of its features, encoder call and decoding.
 
-The unpaced pass transcribes the recording as fast as the package allows: the log-mel frontend, one encoder call
-per window through the Model API, and the INT8 predictor and joiner on the CPU. Latency is the time for the whole
-recording, throughput is recordings per second, and the real-time factor is processing seconds per second of
-audio, with the audio that overlapping windows share counted once. The paced pass replays the recording as a
-live stream: each window waits until its last sample, lookahead included, would have arrived. Time to first text
-runs from the first audio sample to the first text that is not whitespace, so leading silence counts. Loading,
-WAV decoding and warm-up are outside both passes.
-
-Core's MLA layer and stage stats come from a separate Model.benchmark run on Core's own inputs. The model runs
-through benchmark_runtime.py, which accuracy.py shares; neither is shipped in the model download.
+Transcriber runs each recording: the log-mel frontend, one encoder call per window through the Model API, and
+the INT8 predictor and joiner on the CPU. It is the same code as in accuracy.py, and tests/test_speech_models.py
+fails when the two differ. Core's MLA layer and stage stats come from a separate Model.benchmark run on Core's
+own inputs.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import time
+import math
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
-import model_report
 import numpy as np
-from benchmark_runtime import SAMPLE_RATE, Transcriber, read_audio, runtime_directory, window_bounds
+from model_inputs import fleurs
+from model_report import speech_performance
+from model_report.speech_transcript import StageClock, Step
 
 DATASET = "fleurs-en-us-test"
-RECORDING_SECONDS = 30
-WARMUP_RECORDINGS = 2
-MEASURED_RECORDINGS = 10
-MIN_DURATION_S = 60
-FIRST_TEXT_TRIALS = 5
+
+# From here to runtime_directory, the code that runs the model is the same as in accuracy.py.
+
+# Added inside the logarithm and to the standard deviation, as transformers' ParakeetFeatureExtractor does.
+LOG_GUARD = np.float32(2**-24)
+NORMALIZATION_EPSILON = np.float32(1e-5)
+# How long one encoder call may take before the run stops with an error.
+ENCODER_TIMEOUT_MS = 60000
+# ONNX Runtime threads inside one operator of the predictor and the joiner, which run once per token.
+CPU_THREADS = 2
 
 
-def load_audio(path):
-    audio = read_audio(path)
-    if len(audio) < RECORDING_SECONDS * SAMPLE_RATE:
-        raise ValueError(f"use at least {RECORDING_SECONDS} seconds of speech, found {len(audio) / SAMPLE_RATE:.1f}")
-    return audio
+def log_mel(audio: np.ndarray, frontend: dict) -> np.ndarray:
+    """Normalized log-mel features of one window, as transformers' ParakeetFeatureExtractor computes them.
+
+    `frontend` holds the feature extractor's settings from processor_config.json with the `mel_filters` and
+    `window` arrays of frontend.npz. Returns (1, frames, mel bins), one frame per hop of audio.
+    """
+    from scipy.fft import rfft
+
+    transform, hop = frontend["n_fft"], frontend["hop_length"]
+    audio = np.asarray(audio, dtype=np.float32)
+    if len(audio) < 2 * hop:
+        raise ValueError(f"an audio window needs at least {2 * hop} samples to normalize, found {len(audio)}")
+    emphasized = np.concatenate((audio[:1], audio[1:] - np.float32(frontend["preemphasis"]) * audio[:-1]))
+    emphasized = np.pad(emphasized, transform // 2)
+    frames = np.lib.stride_tricks.sliding_window_view(emphasized, transform)[::hop]
+    window = np.pad(frontend["window"], (transform - frontend["win_length"]) // 2)
+    spectrum = rfft(frames * window, axis=-1)
+    # The square root before the square is the feature extractor's own order of operations.
+    power = np.sqrt(spectrum.real**2 + spectrum.imag**2) ** 2
+    features = np.log(power @ frontend["mel_filters"].T + LOG_GUARD)[: len(audio) // hop]
+    mean = features.mean(axis=0, keepdims=True)
+    std = features.std(axis=0, ddof=1, keepdims=True)
+    return ((features - mean) / (std + NORMALIZATION_EPSILON)).astype(np.float32)[None]
 
 
-def load_dataset(directory):
-    """The first RECORDING_SECONDS of the dataset's recordings joined in filename order, and which they are."""
-    rows = [line.split("\t") for line in (directory / "test.tsv").read_text(encoding="utf-8").splitlines()]
-    if not rows or any(len(row) != 7 for row in rows):
-        raise ValueError("expected the original seven-column FLEURS test.tsv")
-    filenames = [row[1] for row in rows]
-    if len(set(filenames)) != len(filenames) or any(
-        Path(name).name != name or not name.endswith(".wav") for name in filenames
-    ):
-        raise ValueError("expected unique FLEURS WAV filenames without a folder")
-    pieces, selected, remaining = [], [], RECORDING_SECONDS * SAMPLE_RATE
-    for row in sorted(rows, key=lambda row: row[1]):
-        path = directory / "audio/test" / row[1]
-        audio = read_audio(path)
-        if len(audio) != int(row[5]):
-            raise ValueError(f"FLEURS sample count differs from the TSV: {row[1]}")
-        count = min(remaining, len(audio))
-        pieces.append(audio[:count])
-        selected.append(
-            {
-                "id": f"en_us/test/{path.stem}",
-                "samples_used": count,
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            }
+def window_bounds(config: dict, index: int, total_samples: int) -> tuple[int, int, int]:
+    """First sample, first new sample, and end of window `index` of a recording of `total_samples`."""
+    rate = config["sample_rate"]
+    target = index * config["chunk_seconds"] * rate
+    start = max(0, target - config["left_seconds"] * rate)
+    end = min(total_samples, target + (config["chunk_seconds"] + config["right_seconds"]) * rate)
+    return start, target, end
+
+
+def encoder_inputs(config: dict, features: np.ndarray) -> dict[str, np.ndarray]:
+    """The encoder's three inputs for one window's features: the features padded to the fixed length, and the
+    masks and attention bias that mark the padding. Matches surgery.padding_inputs."""
+    shapes = {port["name"]: port["shape"] for port in config["inputs"]}
+    valid = min(config["mel_frames"], features.shape[1])
+    padded = np.zeros(shapes["features"], np.float32)
+    padded[0, :valid, :, 0] = features[0, :valid]
+    masks = np.zeros(shapes["padding_masks"], np.float32)
+    for segment in config["padding_mask_segments"]:
+        rows = min(math.ceil(valid / segment["stride"]), segment["frames"])
+        masks[:, segment["offset"] : segment["offset"] + rows] = 1
+    bias = np.zeros(shapes["attention_bias"], np.float32)
+    bias[:, :, math.ceil(valid / config["subsampling_factor"]) :] = config["masked_attention_bias"]
+    return {"features": padded, "padding_masks": masks, "attention_bias": bias}
+
+
+class Decoder:
+    """Greedy token-and-duration decoding that keeps the predictor state and carries a duration that runs past
+    one window into the next."""
+
+    def __init__(self, predictor: Any, joiner: Any, config: dict) -> None:
+        self.predictor, self.joiner, self.config = predictor, joiner, config
+        self.tokens: list[int] = []
+        self.hidden = np.zeros(config["predictor_state_shape"], np.float32)
+        self.cell = self.hidden.copy()
+        self.skip = 0
+        self.predict(config["blank_token_id"])
+
+    def predict(self, token: int) -> None:
+        self.prediction, self.hidden, self.cell = self.predictor.run(
+            None, dict(token=np.array([[token]], np.int64), hidden=self.hidden, cell=self.cell)
         )
-        remaining -= count
-        if not remaining:
-            break
-    if remaining:
-        raise ValueError(f"the FLEURS input holds less than {RECORDING_SECONDS} seconds of audio")
-    return np.concatenate(pieces), {"source": DATASET, "recordings": selected}
+
+    def step(self, encoded: np.ndarray) -> None:
+        frame = self.skip
+        while frame < encoded.shape[1]:
+            advance = 1
+            for _ in range(self.config["max_symbols_per_step"]):
+                values = self.joiner.run(
+                    None, dict(encoder_frame=encoded[:, frame : frame + 1], predictor_output=self.prediction)
+                )
+                token = int(values[0].argmax())
+                duration = int(values[1].argmax())
+                if token != self.config["blank_token_id"]:
+                    self.tokens.append(token)
+                    self.predict(token)
+                if duration or token == self.config["blank_token_id"]:
+                    advance = max(1, duration)
+                    break
+            frame += advance
+        self.skip = max(0, frame - encoded.shape[1])
 
 
-def mla_stats(mpk):
+class Transcriber:
+    """The loaded package: one encoder Model and its runner, the CPU graphs, the tokenizer and the frontend.
+    Call transcribe() for each recording."""
+
+    def __init__(self, mpk: Path, package: Path) -> None:
+        import onnxruntime as ort
+        import pyneat
+        from tokenizers import Tokenizer
+
+        self.pyneat = pyneat
+        package = Path(package)
+        self.config = json.loads((package / "runtime_config.json").read_text(encoding="utf-8"))
+        self.frontend = load_frontend(package)
+        self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = CPU_THREADS
+        options.inter_op_num_threads = 1
+        self.predictor, self.joiner = (
+            ort.InferenceSession(str(package / f"{name}_cpu_int8.onnx"), options, providers=["CPUExecutionProvider"])
+            for name in ("predictor", "joiner")
+        )
+        self.model = pyneat.Model(str(mpk))
+        self.runner = None
+
+    def close(self) -> None:
+        if self.runner is not None:
+            self.runner.close()
+
+    def __enter__(self) -> Transcriber:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def encode(self, inputs: dict[str, np.ndarray]) -> np.ndarray:
+        """One window through the encoder: FP32 arrays in, the (1, rows, size) FP32 `encoded` array out. The
+        package casts to and from BF16 itself."""
+        pyneat = self.pyneat
+        # Neat uses HWC as the axis semantic for both HWC and batched NHWC tensors.
+        tensors = [
+            pyneat.Tensor.from_numpy(
+                np.ascontiguousarray(inputs[port["name"]], dtype=np.float32), copy=True, layout=pyneat.TensorLayout.HWC
+            )
+            for port in self.config["inputs"]
+        ]
+        if self.runner is None:
+            run_options = pyneat.RunOptions()
+            run_options.output_memory = pyneat.OutputMemory.Owned
+            self.runner = self.model.build(tensors, run_options=run_options)
+        outputs = self.runner.run(tensors, timeout_ms=ENCODER_TIMEOUT_MS)
+        if len(outputs) != len(self.config["outputs"]):
+            raise RuntimeError(
+                f"the encoder returned {len(outputs)} tensors within {ENCODER_TIMEOUT_MS} ms, "
+                f"expected {len(self.config['outputs'])}"
+            )
+        return encoded_rows(self.config, outputs[0].to_numpy(copy=False))
+
+    def transcribe(self, audio: np.ndarray) -> Iterator[Step]:
+        """Yield a Step after each window: the text so far, which gains the text of the window's chunk of new
+        audio, and the seconds the window's features, encoder call and decoding took."""
+        clock = StageClock()
+        audio = np.asarray(audio, dtype=np.float32)
+        if audio.ndim != 1 or not np.isfinite(audio).all():
+            raise ValueError("expected finite mono PCM samples")
+        config = self.config
+        samples_per_row = config["hop_length"] * config["subsampling_factor"]
+        chunk_samples = config["chunk_seconds"] * config["sample_rate"]
+        decoder = Decoder(self.predictor, self.joiner, config)
+        for index in range(math.ceil(len(audio) / chunk_samples)):
+            start, target, end = window_bounds(config, index, len(audio))
+            raw = audio[start:end]
+            # The last window of a recording may hold too few samples to normalize.
+            raw = np.pad(raw, (0, max(0, 2 * config["hop_length"] - len(raw))))
+            features = log_mel(raw, self.frontend)
+            clock.mark("features")
+            encoded = self.encode(encoder_inputs(config, features))
+            clock.mark("encoder")
+            first = (target - start) // samples_per_row
+            # The rows past the window's last feature frame are padding, which the encoder leaves undefined.
+            valid_rows = math.ceil(features.shape[1] / config["subsampling_factor"])
+            rows = min(chunk_samples // samples_per_row, valid_rows - first)
+            decoder.step(encoded[:, first : first + rows])
+            yield clock.step(self.tokenizer.decode(decoder.tokens, skip_special_tokens=True))
+
+
+def load_frontend(package: Path) -> dict:
+    """The feature extractor's settings from processor_config.json with the arrays of frontend.npz."""
+    settings = json.loads((Path(package) / "processor_config.json").read_text(encoding="utf-8"))["feature_extractor"]
+    with np.load(Path(package) / "frontend.npz") as arrays:
+        return {**settings, "mel_filters": arrays["mel_filters"], "window": arrays["window"]}
+
+
+def encoded_rows(config: dict, values: np.ndarray) -> np.ndarray:
+    """One encoder output as a finite float32 array of its declared shape."""
+    shape = config["outputs"][0]["shape"]
+    encoded = np.array(values, dtype=np.float32)
+    if encoded.size != math.prod(shape):
+        raise RuntimeError(f"the encoder returned {encoded.shape}, which does not hold the declared {shape}")
+    if not np.isfinite(encoded).all():
+        raise RuntimeError("the encoder returned nonfinite values")
+    return encoded.reshape(shape)
+
+
+def runtime_directory(mpk: Path, resources: Path | None = None) -> Path:
+    """The folder holding runtime_config.json and the CPU models.
+
+    The accuracy runner passes it as --resources. The performance runner passes the model's pinned resources there
+    instead, and the compiled runtime files sit beside the encoder archive.
+    """
+    roots = [Path(resources)] if resources else []
+    roots.append(Path(mpk).parent)
+    for root in roots:
+        for candidate in (root, root / "model"):
+            if (candidate / "runtime_config.json").is_file():
+                return candidate
+    raise FileNotFoundError(f"runtime_config.json is in none of {', '.join(str(root) for root in roots)}")
+
+
+def measure_mla_stats(mpk: Path) -> tuple[dict, dict]:
     """Core's MLA layer and stage stats for one MPK, in the shape Core saves them. Their throughput is not the
     model's, so Core's default run serves."""
     import pyneat
@@ -97,129 +263,47 @@ def mla_stats(mpk):
     return {"status": layer_stats.status, "layers": layers}, {"status": stage_stats.status, "stages": stages}
 
 
-def transcribe_recording(transcriber, audio):
-    started = time.perf_counter()
-    text = ""
-    for text in transcriber.transcribe(audio):
-        pass
-    elapsed = time.perf_counter() - started
-    if not text.strip():
-        raise RuntimeError("no visible text: use speech audio and check the runtime before benchmarking")
-    return elapsed, text
-
-
-def time_to_first_text(transcriber, audio):
-    """Seconds from the first audio sample to the first visible text, with each window held back until the
-    audio it reads would have arrived on a live stream."""
-    started = time.perf_counter()
-    iterator = transcriber.transcribe(audio)
-    try:
-        index = 0
-        while True:
-            *_, window_end = window_bounds(transcriber.config, index, len(audio))
-            delay = started + window_end / SAMPLE_RATE - time.perf_counter()
-            if delay > 0:
-                time.sleep(delay)
-            try:
-                text = next(iterator)
-            except StopIteration:
-                raise RuntimeError("no visible text in the paced recording") from None
-            if text.strip():
-                return time.perf_counter() - started
-            index += 1
-    finally:
-        iterator.close()
-
-
-def benchmark_pipeline(transcriber, audio, input_metadata, stats, output):
-    import pyneat
-
-    for _ in range(WARMUP_RECORDINGS):
-        transcribe_recording(transcriber, audio)
-    monitor = pyneat.TelemetryMonitor()
-    seconds = []
-    monitor.start()
-    started = time.perf_counter()
-    try:
-        while len(seconds) < MEASURED_RECORDINGS or time.perf_counter() - started < MIN_DURATION_S:
-            elapsed, transcript = transcribe_recording(transcriber, audio)
-            seconds.append(elapsed)
-        span = time.perf_counter() - started
-    finally:
-        telemetry = monitor.stop()
-    # Each call starts a new recording: fresh decoder state, with the Model and its runner still loaded.
-    first_text = [time_to_first_text(transcriber, audio) for _ in range(FIRST_TEXT_TRIALS)]
-
-    duration = len(audio) / SAMPLE_RATE
-    benchmark = pyneat.BenchmarkReport()
-    benchmark.latency_ms = float(np.mean(seconds) * 1000)
-    for percentile in (50, 95, 99):
-        setattr(benchmark, f"latency_p{percentile}_ms", float(np.percentile(seconds, percentile) * 1000))
-    benchmark.fps = len(seconds) / span
-    benchmark.throughput_duration_ms = span * 1000
-    benchmark.throughput_samples = len(seconds)
-    config = transcriber.config
+def pipeline_description(config: dict) -> str:
+    """What the package runs on each recording, with the window runtime_config.json gives."""
     left, chunk, right = (config[f"{part}_seconds"] for part in ("left", "chunk", "right"))
-    digest = hashlib.sha256(audio.astype("<f4", copy=False).tobytes()).hexdigest()
-    layer_stats, stage_stats = stats
-    report = model_report.from_performance(
-        benchmark,
-        {"model": transcriber.model},
-        workload=(
-            f"One {duration:.3f} s 16 kHz mono stream from {input_metadata['source']}, float32 PCM SHA-256 {digest}; "
-            f"{left + chunk + right} s windows ({left} s past + {chunk} s new + {right} s lookahead); "
-            "the log-mel frontend, the encoder through the Model API and the INT8 predictor and joiner on the "
-            "CPU, one recording at a time. Latency is unpaced transcription of the whole recording; throughput "
-            "is recordings per second; the real-time factor is unpaced processing seconds per second of audio, "
-            f"with overlap counted once. Time to first text is the mean of {FIRST_TEXT_TRIALS} paced replays "
-            "from the first audio sample to the first visible text, including input buffering, lookahead and "
-            "leading silence. The models stay loaded; WAV decoding and warm-up are excluded"
-        ),
-        telemetry=telemetry,
-        mla_layer_stats={"model": layer_stats},
-        mla_stage_stats={"model": stage_stats},
+    return (
+        f"The first {DATASET} recordings in filename order through the log-mel frontend, the encoder through the "
+        f"Model API in {left + chunk + right} s windows ({left} s past + {chunk} s new + {right} s lookahead), "
+        "and the INT8 predictor and joiner on the CPU."
     )
-    report.document["metrics"].update(
-        real_time_factor=span / (len(seconds) * duration),
-        time_to_first_text_ms=float(np.mean(first_text) * 1000),
-    )
-    report.evidence["asr-timings.json"] = {
-        "input": input_metadata,
-        "audio_sha256": digest,
-        "audio_samples": len(audio),
-        "sample_rate": SAMPLE_RATE,
-        "unpaced_seconds": seconds,
-        "unpaced_span_seconds": span,
-        "paced_first_text_seconds": first_text,
-        "final_transcript": transcript,
-    }
-    report.save(output)
-    print(json.dumps(report.document["metrics"], indent=2))
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", required=True, help="model=<encoder archive>")
+    parser.add_argument("--mpk", required=True, help="compiled model archive")
     parser.add_argument("--resources", type=Path, help="package resources; the runtime files sit beside the archive")
-    inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument("--audio", type=Path, help=f"a 16 kHz mono WAV of at least {RECORDING_SECONDS} s of speech")
-    inputs.add_argument("--dataset", help=f"{DATASET}=<extracted dataset>")
+    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted dataset>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
     args = parser.parse_args()
-    mpk = Path(args.mpk.removeprefix("model=")).resolve(strict=True)
+    mpk = Path(args.mpk).resolve(strict=True)
     package = runtime_directory(mpk, args.resources.resolve(strict=True) if args.resources else None)
-    if args.dataset:
-        name, separator, path = args.dataset.partition("=")
-        if name != DATASET or not separator:
-            parser.error(f"--dataset must be {DATASET}=<directory>")
-        audio, input_metadata = load_dataset(Path(path))
-    else:
-        audio = load_audio(args.audio)
-        digest = hashlib.sha256(args.audio.read_bytes()).hexdigest()
-        input_metadata = {"source": args.audio.name, "wav_sha256": digest}
-    stats = mla_stats(mpk)
+    dataset_id, separator, dataset_dir = args.dataset.partition("=")
+    if dataset_id != DATASET or not separator:
+        parser.error(f"--dataset must be {DATASET}=<directory>")
+    dataset = Path(dataset_dir)
+
+    recordings = fleurs.performance_recordings(dataset)
+    audio = [fleurs.read_audio(dataset, recording) for recording in recordings]
+    layer_stats, stage_stats = measure_mla_stats(mpk)
     with Transcriber(mpk, package) as transcriber:
-        benchmark_pipeline(transcriber, audio, input_metadata, stats, args.output)
+        measured = speech_performance.measure_transcription(
+            transcriber.transcribe, audio, sample_rate=fleurs.SAMPLE_RATE
+        )
+        report = speech_performance.report(
+            measured,
+            {"model": transcriber.model},
+            recordings=[recording.filename for recording in recordings],
+            pipeline=pipeline_description(transcriber.config),
+            mla_layer_stats={"model": layer_stats},
+            mla_stage_stats={"model": stage_stats},
+        )
+    report.save(args.output)
+    print(json.dumps(report.document["metrics"], indent=2))
 
 
 if __name__ == "__main__":

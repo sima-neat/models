@@ -48,12 +48,10 @@ models/<model-id>/
 ```
 
 Put every model-specific setting in `model.yaml`, not in separate configuration
-files. Keep board-only code inside `performance.py` or `accuracy.py`, and code both
-run on the DevKit in `benchmark_runtime.py`. For ONNX,
+files. Keep board-only code inside `performance.py` or `accuracy.py`. For ONNX,
 every `.py` or `.sh` file under `scripts/` except `convert.py`, `performance.py`,
-`accuracy.py`, `benchmark_runtime.py`, and `fp32_baseline_accuracy.py` is a compile
-input. A change to any other helper therefore recompiles the model, even when only
-`accuracy.py` imports it.
+`accuracy.py`, and `fp32_baseline_accuracy.py` is a compile input. A change to a
+helper therefore recompiles the model, even when only `accuracy.py` imports it.
 
 ## `model.yaml`
 
@@ -196,13 +194,14 @@ comparable with the official model.
 - Run a PyTorch export in a process started with
   `multiprocessing.get_context("spawn")`, so its memory is free before the
   compiler starts on a large graph.
-- A graph above 2 GiB does not export in one `torch.onnx.export` call. Export
-  each part, such as one encoder block, join the parts with `onnx.compose`, and
-  save the result with external data.
+- One ONNX file holds at most 2 GiB without external data, so one export of a
+  larger graph cannot be simplified as a whole. Export each part, such as one
+  encoder block, join the parts with `onnx.compose`, and save the result with
+  external data. Parakeet TDT 0.6B v3 and Nemotron 3.5 ASR Streaming 0.6B both
+  export their encoders this way.
 - Check a streaming encoder against its checkpoint over at least two
   consecutive chunks. The first chunk runs on zero caches, so it does not
-  measure the cache path. Parakeet TDT 0.6B v3 and Nemotron 3.5 ASR Streaming
-  0.6B show both.
+  measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.
@@ -283,6 +282,9 @@ its components in one invocation named after it. The recipe does this:
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
   several components adds `_<component-id>` to both.
+- It catches `SystemExit` around the quantize and compile calls and raises an
+  error. The Model Compiler can stop a failed quantization or compilation with
+  `SystemExit()`, which ends the process with exit code 0 and leaves no MPK.
 - It writes `fidelity.json` in `<output-dir>` when `model.yaml` declares
   `numerical_fidelity`, and stops before compiling when `--fidelity-dataset` is
   missing.
@@ -341,6 +343,29 @@ if "calibration_samples" in parameters:
     samples = calibration_images(dataset, int(parameters["calibration_samples"]))
     calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
 ```
+
+### Formats and scales
+
+A quantized value is an integer code times a scale. A scale may vary only along an axis
+the operation does not sum, because the integer sum is rescaled once, at the end. For a
+convolution or MatMul the summed axis is the input channels, so weights take one scale per
+output channel, and activations never take one per channel.
+
+| Precision | Activations | Weights |
+|---|---|---|
+| INT8 | asymmetric, one scale per tensor, set by calibration | symmetric, one scale per output channel or per tensor |
+| INT4 | rejected | symmetric blocks with a scale per output channel; BF16 activations only |
+| BF16 | no scale; before an INT8-weight operation, converted to INT8 on each call with one scale per tensor, or per token with `per_token_quant=True` | no scale; BF16 activations only |
+| INT16 | rejected | rejected |
+
+- A per-token scale comes from the layer's input, one per position: a `[1, 56, 56, 256]`
+  input gets 3136. It is computed on each call, so it needs BF16 activations.
+- `with_activation_quantization(bfloat16_scheme())` also turns `per_token_quant` on. A
+  `QuantizationParams(...)` call leaves it off until the build sets it.
+- When a w8a8 transformer loses accuracy, run `--analyse-error`
+  ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
+  LayerNorm points to a few loud activation channels setting their tensor's one scale;
+  w8a16 removes that limit.
 
 ## Reproduce a published model
 

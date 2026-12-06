@@ -55,7 +55,8 @@ resources:
     install_path: licenses/LICENSE
 build_profiles:
   w8a16:
-    # The expensive class and on-demand market require the grant in sima-neat/vulcan#356.
+    # No compile finished on the default class: each run was cancelled or lost its runner, one with exit code 137.
+    # The expensive class takes about 60 minutes. It and the on-demand market need the grant in sima-neat/vulcan#356.
     runner_class: expensive
     runner_market: on-demand
     components:
@@ -83,6 +84,5 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk; no language given; 647 English recordings
-  note: Audio and transcriptions from google/fleurs on Hugging Face rather than the registry's pinned archive; not compared byte for byte.
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk; no language given; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0524, wer_as_written: 0.0651, cer: 0.0241}

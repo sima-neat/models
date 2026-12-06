@@ -112,7 +112,9 @@ performance: {}
 Without `build_profiles`, every build profile is measured. Every Core report must
 hold the metrics [`metrics.json`](../tools/model_report/metrics.json) marks
 `required`: average latency, throughput, average SoM power, and energy per
-inference. An LLM or VLM report is checked per workload instead. Each workload must
+inference. A speech recognition report must hold `rtfx`, average latency, and
+average SoM power instead, and holds no throughput
+([speech recognition](#benchmark-input)). An LLM or VLM report is checked per workload instead. Each workload must
 hold `ttft_ms` and `decode_tps`, a text workload also `prefill_tps`, and each
 workload's telemetry must give `avg_power_watts`. Decoder and
 measurement settings have one source of truth in `performance.py`; they are
@@ -128,6 +130,8 @@ The report records each component's execution plan: each step, the processor
 it runs on, and the tensors between steps. The plan comes from the same Model
 the script benchmarks, so it reflects that script's options, such as a box
 decoder. The model page draws it as the component's execution graph.
+Core writes each step's processor as `MLA`, `EV74`, or `A65`, and the model
+page shows `EV74` as DSP and `A65` as CPU.
 
 A failed call exits unsuccessfully. Keep the log: a missing report is not a
 successful benchmark. Keep archives and results outside Git.
@@ -219,19 +223,29 @@ dataset-image test in `tests/test_model_report.py` skips a model without an
 image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
 
-An audio model measures one fixed stream. Parakeet TDT 0.6B v3 and Nemotron 3.5
-ASR Streaming 0.6B read FLEURS en-US test, their accuracy dataset; the script
-concatenates its recordings in filename order and keeps the first 30 s (480,000
-samples at 16 kHz) without adding silence. An unpaced pass transcribes the whole
-stream repeatedly and gives latency, throughput in recordings per second, and
-`real_time_factor`: processing seconds per second of unique audio, with
-overlapping window context counted once. A paced pass then replays the stream
-at its real rate five times; `time_to_first_text_ms` is the mean time from the
-first audio sample to the first visible text, input buffering, lookahead, and
-leading silence included. The script adds both metrics to the report itself, and
-the workload names the stream's SHA-256 and the windowing: 14 s windows of 10 s
-past, 2 s new, and 2 s lookahead audio for Parakeet, 560 ms cached chunks for
-Nemotron.
+A speech recognition model measures recordings of its accuracy dataset, and
+every speech model measures them the same way. Parakeet TDT 0.6B v3 and
+Nemotron 3.5 ASR Streaming 0.6B read FLEURS en-US test. `performance_recordings`
+in [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
+first recordings in filename order that together hold at least 30 s of audio,
+and each recording stays whole.
+[`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
+then times them. One pass transcribes each recording once, one after another,
+each from fresh model state, as fast as the model allows. Two warm-up passes run
+first. The measurement then runs at least 10 passes and at least 60 s.
+`rtfx` is the seconds of audio transcribed per second, end to end, so a value
+above 1 is faster than real time. `latency_avg_ms` and its percentiles are the
+time for one step whose audio is ready, such as one Parakeet window or one
+Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
+`decoder_latency_ms` are the mean time of that step's log-mel features, its
+encoder call with its tensors, and its token decoding. A recording's first step
+also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+The report holds no `throughput_fps` and no `energy_per_inference_joules`,
+because a step of one model holds a different amount of audio from a step of
+another. Compare speech models by `rtfx`. The script passes one sentence that names what the model
+runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
+and 2 s lookahead audio, or Nemotron's 560 ms cached chunks. The workload holds
+that sentence with the number of recordings and the audio they hold.
 
 A model without an accuracy dataset builds a fixed, realistic input in its
 own script and takes no `--dataset`. An image model passes one 1280x720 RGB
@@ -354,10 +368,13 @@ keeps under each component:
 - `mla_layer_stats`: each compiled layer's `stage_index`, `name` and
   `latency_us`. Zero-time entries are kept in compiler order. Names describe
   compiled layers, which may fuse or split source ONNX operators.
-- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`.
+- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`, the
+  time the MLA spends executing the stage, which MLA-RT's `--stats` file reports
+  as `tile.lat`. The model browser shows a component's sum as its
+  [MLA-only latency](model-browser.md#the-model-page).
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
-A stage index counts all executable stages, including A65 stages, so MLA
+A stage index counts all executable stages, including CPU (`A65`) stages, so MLA
 indices can have gaps.
 
 Use an idle DevKit with `mla-rt` in `PATH` and the MIP-to-kernel handoff fix
@@ -431,18 +448,18 @@ throughput pass:
 | `avg_cpu_usage_pct`, `peak_cpu_usage_pct` | CPU usage averaged over all cores |
 | `avg_cpu_core_usage_pct`, `peak_cpu_core_usage_pct` | The busiest CPU core: the highest per-core average, and the highest per-core peak, which can be different cores |
 | `mla_memory_avg_mib`, `mla_memory_peak_mib` | MLA memory: buffers from the MLA memory pool, plus shared buffers only the MLA uses |
-| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | EV74 memory: buffers EV74 holds, such as the frames it preprocesses for the MLA |
+| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | DSP memory: buffers the DSP holds, such as the frames it preprocesses for the MLA |
 | `avg_linux_memory_mib`, `peak_linux_memory_mib` | Memory the whole board uses (Linux `MemTotal - MemAvailable`) |
 
-Sentinel gives each buffer one owner, so MLA and EV74 memory add up to the
-model's accelerator memory: a shared buffer EV74 also uses counts as EV74, and
+Sentinel gives each buffer one owner, so MLA and DSP memory add up to the
+model's accelerator memory: a shared buffer the DSP also uses counts as DSP, and
 frames a video decoder or camera ISP produced count as neither. Linux memory
-covers every process on the board and includes EV74's buffers, so it is board
-context, not the model's memory, and does not add to the other two. EV74
-memory needs Sentinel with `ev74_mem_allocated_mb`; with an older daemon the
-report has no EV74 memory. Reports measured before that change carried the
+covers every process on the board and includes the DSP's buffers, so it is board
+context, not the model's memory, and does not add to the other two. DSP
+memory needs Sentinel with `ev74_mem_allocated_mb`. With an older daemon, the
+report has no DSP memory. Reports measured before that change carried the
 whole contiguous memory (CMA) pool in use instead; the browser no longer shows
-it, and their MLA memory also counted the buffers EV74 hands to the MLA. The
+it, and their MLA memory also counted the buffers the DSP hands to the MLA. The
 individual temperature sensors and CPU cores are not registry metrics; they
 stay in the report's `telemetry`, where the browser reads the per-core load.
 
@@ -530,25 +547,3 @@ with `--deployment`, `--output` and, for speculative models, `--baseline` pointi
 to the staged baseline receipt. A speculative run needs the dataset share at
 `SHARED_DATASET_ARCHIVES`. Results use `model-report.json`; raw reports
 retain request and token timings.
-
-## LLiMa speech recognition performance
-
-Whisper models (`entrypoint: transcribe`) declare `performance` with the FLEURS English
-test set as `dataset`. Their `performance.py` calls
-`tools/model_report/transcription_benchmark.py`, which runs in PyNeat's environment,
-loads the deployment into Neat's GenAI server, and sends `/v1/audio/transcriptions`
-requests with automatic language detection. The input is the same first 30 seconds of
-FLEURS speech that Nemotron and Parakeet measure. Whisper decodes one window per request
-and stops at its first end of text, so each recording's part of those 30 seconds goes in
-its own request, and one pass sends them all in order.
-
-The report has the Core metrics, with latency and throughput per pass, plus
-`real_time_factor` (processing seconds per audio second) and `time_to_first_text_ms`
-(mean of five streamed requests of the first recording, from upload to the first
-visible text). `asr-timings.json` keeps every pass, the server's own TTFT and tokens per
-second, and the transcript. Run it locally with PyNeat:
-
-```bash
-PYTHONPATH=tools ~/pyneat/bin/python models/whisper_small/scripts/performance.py \
-  --deployment <deployment folder> --dataset fleurs-en-us-test=<extracted dataset> --output /tmp/whisper
-```

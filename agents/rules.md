@@ -1,7 +1,7 @@
 # Repository rules
 
 These rules hold for every change in this repository. [coding-style.md](coding-style.md)
-owns how model scripts and model tests read, and [change-map.md](change-map.md) lists the
+owns how model scripts, model tests, and shared Python read, and [change-map.md](change-map.md) lists the
 files that change together.
 
 ## Stages and fingerprints
@@ -35,8 +35,8 @@ depends on.
   tooling convert the same inputs to a different model. Planning then fails
   until Vulcan Model Convert reruns for every conversion-backed model.
 - For an ONNX model, every `.py` and `.sh` file under `models/<id>/scripts/` is a
-  compile input, except `convert.py`, `performance.py`, `accuracy.py`,
-  `benchmark_runtime.py`, and `fp32_baseline_accuracy.py` (`NON_COMPILE_SCRIPTS`). Editing a comment in a
+  compile input, except `convert.py`, `performance.py`, `accuracy.py`, and
+  `fp32_baseline_accuracy.py` (`NON_COMPILE_SCRIPTS`). Editing a comment in a
   compile input recompiles and then remeasures the model.
 - No fingerprint reads a model's `README.md`, `hero.png`, `tests/`, its `license`
   field, the taxonomy, `docs/`, `agents/`, `skills/`, or `AGENTS.md`. Editing them
@@ -51,20 +51,27 @@ model: `scripts/run_model_compilation.sh`, the compile helpers in
 `tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
 `scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
 `BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, and `ACCURACY_TOOLING` in `fingerprints.py`, the
-compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Four
+compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Five
 more lists there each cover part of the models: `FIDELITY_TOOLING` recompiles each model that
 declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 `tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
-`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, and `SPEECH_ACCURACY_TOOLING`, the
-transcript scorer, remeasures the accuracy of each model whose accuracy datasets require `wer`,
-`wer_as_written` or `cer`. An edit to one of them, even a comment made while working on one
-model, recompiles or remeasures models the pull request has nothing to do with.
+`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
+shared speech timing and recording reader, that of each model with the task
+`automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
+transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
+datasets require `wer`, `wer_as_written` or `cer`. An edit to one of them, even a comment made
+while working on one model, recompiles or remeasures models the pull request has nothing to do
+with.
 
 - Before each push, list the changed files and check each against those inputs.
-- When one matches, say so before pushing, in these terms: the file, the stages it reruns, and
-  that it reruns all models or how many, beyond the models the pull request is about. Push
-  after the user approves, or move that file to its own pull request.
-- The pull request description states the same under `Reruns`.
+- When one matches, say so before you edit it, in these terms: the file, the stages it reruns,
+  and that it reruns all models or how many, beyond the models the pull request is about.
+  First look for a change that reruns nothing. Edit and push only after the user agrees, or
+  move that file to its own pull request.
+- A code owner in `.github/CODEOWNERS` approves a pull request that reruns models it is not
+  about. Until then, cancel the branch's **Vulcan Model Orchestrator** run after each push with
+  `gh run cancel <run-id>`, and start it with `gh run rerun <run-id>` after the approval.
+- The pull request description states the same on the `Reruns` line under `Risk`.
 
 ## Rules no check catches
 
@@ -139,13 +146,10 @@ later or never. Apply them while you write.
 
 ### Benchmark
 
-- **Board-only code stays in `performance.py`, `accuracy.py`, or
-  `benchmark_runtime.py`.** Code that only one stage runs stays in that stage's
-  script. Code both stages run, such as a speech model's frontend, encoder calls,
-  and decoder, goes in `scripts/benchmark_runtime.py`, which both scripts import
-  and both benchmark fingerprints hash. Any other helper module under `scripts/`
-  is a compile input. Put maintainer explanations in `model.yaml` comments or in
-  the docstrings of `convert.py`, `performance.py`, and `accuracy.py`.
+- **Board-only code stays in `performance.py` or `accuracy.py`.** A helper
+  module under `scripts/` is a compile input. Put maintainer explanations in
+  `model.yaml` comments or in the docstrings of `convert.py`, `performance.py`,
+  and `accuracy.py`.
 - **Benchmark scripts need only `tools/model_report` and `tools/model_inputs`.**
   `performance.py` and `accuracy.py` run with `tools/` on `PYTHONPATH` and import only those
   two packages from it, without `model_registry` imports, YAML configuration, registry
@@ -155,11 +159,39 @@ later or never. Apply them while you write.
   samples to score. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
-- **The benchmark tooling asks who measures a model, not how it is packaged.** A speech
-  model is a deployment folder like a language model, and PyNeat measures it like a
-  vision model. Shared benchmark code that must tell them apart calls `benchmark_runner`
-  in `benchmark_declarations.py`, which returns `mole` only for a deployment that
-  generates text.
+- **The benchmark tooling asks who measures a model, not how it is packaged.** A deployment
+  folder that transcribes speech is packaged like a language model, and PyNeat measures it
+  like a vision model. Shared benchmark code that must tell them apart calls
+  `benchmark_runner` in `benchmark_declarations.py`, which returns `mole` only for a
+  deployment that generates text.
+- **Benchmark code that chooses nothing about the measurement is written once, in a new module
+  under `tools/model_inputs`.** List the module in its stage's tooling list in
+  `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
+  are inputs of every model. Preprocessing, the sample selection, the decode, and the scorer
+  stay in the model's script, because they show how the number was measured. Move a copy that
+  models already hold only in a change that remeasures every model, because an edit to
+  `accuracy.py` or `performance.py` reruns that model's stage.
+- **A task whose models must compare measures through one shared module per stage.** Speech
+  recognition is that task today. Every model with the task `automatic_speech_recognition`
+  times its recordings with `measure_transcription` and writes its report with `report` from
+  `tools/model_report/speech_performance.py`, runs its accuracy recordings with
+  `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
+  `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
+  does not call them. A model that measures FLEURS selects and reads its recordings with
+  `tools/model_inputs/fleurs.py`. The sample selection and the scorer are shared here, unlike the rule
+  above, because two speech models compare only when both transcribe the same recordings and
+  count the same errors. The model keeps what is its own: a `Transcriber` whose
+  `transcribe(audio)` starts from fresh state and yields a `Step` after each step: the text so
+  far, and the seconds of the step's features, encoder, and decoder stages, which a
+  `StageClock` from `speech_transcript.py` times. A speech performance report holds `rtfx`, the
+  latency of one step, and those three stage latencies. It holds no `throughput_fps` and no
+  `energy_per_inference_joules`, because a step of one model holds a different amount of audio
+  from a step of another. `REQUIRED_SPEECH_PERFORMANCE_METRICS` in `report_publication.py`
+  lists what such a report must hold, and a speech model's `tests.yaml` expects `rtfx`.
+  `performance.py` and `accuracy.py` each hold that class and the code it calls, and the same
+  test fails a model whose two copies differ, so the timed model is the scored one. The shared
+  modules are in `SPEECH_PERFORMANCE_TOOLING` and `SPEECH_ACCURACY_TOOLING`, so an edit
+  remeasures the speech models and no other model.
 
 ### Tests
 
@@ -183,6 +215,10 @@ later or never. Apply them while you write.
   its report. `check-main-merge` (`find_main_merge_blockers` in `stage_plan.py`) checks
   that each profile has a completed result, not its test outcome, so it lets the merge carry
   the profile to customers.
+- **A test helper that two models need goes in `conftest.py`.** No fingerprint reads `tests/`
+  or `conftest.py`, so the move reruns no stage. The helper imports a package the DevKit lacks
+  inside its body, as "DevKit tests import lazily" says. A fixture that states one model's interface
+  stays in that model's tests.
 
 ### Publication and approval
 
@@ -247,7 +283,7 @@ Every pull request feeds what its work taught back into the file that owns the t
   |---|---|
   | A graph surgery pattern, an operator fact, or a quantization or compile option | `skills/sima-compile-model/references/` |
   | A way to measure performance or accuracy | `skills/sima-benchmark-model/` |
-  | How model scripts or model tests are written | [coding-style.md](coding-style.md) |
+  | How model scripts, model tests, or shared Python are written | [coding-style.md](coding-style.md) |
   | A step an agent's workflow in this repository lacked or got wrong | the skill under `agents/skills/` that runs it |
   | A rule every change in this repository follows | this file |
   | A change that is incomplete without another file | [change-map.md](change-map.md) |

@@ -344,7 +344,7 @@ The clone also holds the published values. `models/yolo26n/tests/tests.yaml` lis
 expected values of a build profile once CI has published its report. For `w8a8` they are
 `throughput_fps: 964.5` and `coco_map: 0.3808`. CI fails a model's accuracy test when a
 score falls more than 5% below its expected value, and its performance test when
-throughput falls more than 10%.
+its performance value falls more than 10%.
 
 ## Language models
 
@@ -367,7 +367,7 @@ the details.
 
 The result is a folder, not an MPK, so the DevKit commands of steps 7 and 8 do not apply.
 A language model's `performance.py` takes the folder with `--deployment` and writes its report
-to `--output`. The speech models have no `performance.py`.
+to `--output`. The speech deployment folders have no `performance.py`.
 [LLiMa text and image performance](benchmarking.md#llima-text-and-image-performance)
 describes that run.
 

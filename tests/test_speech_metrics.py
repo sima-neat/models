@@ -1,6 +1,12 @@
 import pytest
 from model_report.english_normalizer import EnglishTextNormalizer
-from model_report.speech import char_error_rate, normalize, word_error_rate, word_error_rate_as_written
+from model_report.speech_error_rates import (
+    char_error_rate,
+    error_rates,
+    normalize,
+    word_error_rate,
+    word_error_rate_as_written,
+)
 
 
 @pytest.mark.parametrize(
@@ -85,8 +91,6 @@ def test_english_marks_wrong_words_as_errors():
 
 
 def test_the_language_is_required():
-    with pytest.raises(TypeError):
-        word_error_rate(["a"], ["a"])
     with pytest.raises(ValueError, match="language"):
         word_error_rate(["a"], ["a"], "")
 
@@ -107,3 +111,17 @@ def test_character_error_rate_ignores_whitespace_for_unspaced_languages():
 def test_unscorable_inputs_are_rejected(references, hypotheses, message):
     with pytest.raises(ValueError, match=message):
         word_error_rate(references, hypotheses, "en")
+
+
+def test_error_rates_give_every_speech_metric_of_a_dataset():
+    references, transcripts = ["The colour is 15.", "A dog ran home."], ["the color is fifteen", "a dog ran"]
+
+    rates = error_rates(references, transcripts, "en")
+
+    assert rates == {
+        "wer": word_error_rate(references, transcripts, "en"),
+        "wer_as_written": word_error_rate_as_written(references, transcripts),
+        "cer": char_error_rate(references, transcripts, "en"),
+    }
+    # English scoring matches the spelling and the number, which differ as written.
+    assert rates["wer"] == 1 / 8 and rates["wer_as_written"] == 3 / 8

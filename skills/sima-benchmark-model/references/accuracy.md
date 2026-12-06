@@ -135,13 +135,19 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | Scene Flow | depth estimation | `epe` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 
-A speech recognition model scores its transcripts with `model_report.speech`, so
-every model is scored the same way. `word_error_rate(references, transcripts,
-language)` and `char_error_rate` normalize both texts for the spoken
-language first, and English uses Whisper's English normalizer.
-`word_error_rate_as_written` lowercases and strips punctuation only, so it also
-counts a number written as digits against one written as words. Report `wer`,
-and add `wer_as_written` and `cer` when they help a reader compare.
+A speech recognition model measures with the shared speech modules, so every
+model is scored the same way. `model_inputs.fleurs` reads the FLEURS recordings
+in filename order and takes the seeded `--limit` sample.
+`model_report.speech_accuracy.transcribe_recordings(transcribe, audio, total=...)`
+runs them and returns the transcripts with the seconds they took. `transcribe`
+is the model's own function: it takes one recording's samples, starts from fresh
+model state, and yields a `Step` after each step, with the text so far. The last
+step's text is the transcript. `model_report.speech_error_rates.error_rates(references,
+transcripts, language)` returns `wer`, `wer_as_written` and `cer` together.
+`wer` and `cer` normalize both texts for the spoken language first, and English
+uses Whisper's English normalizer. `wer_as_written` lowercases and strips
+punctuation only, so it also counts a number written as digits against one
+written as words.
 
 ## FP32 baseline
 

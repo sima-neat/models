@@ -1,16 +1,19 @@
-"""accuracy.py's scoring, the runtime it shares with performance.py, and the published accuracy report."""
+"""accuracy.py's scoring, the code that runs the model, and the published accuracy report."""
 
 from __future__ import annotations
 
 import json
 import math
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
+from model_inputs import fleurs
 from model_registry.model_tests import measured_shortfalls
+from model_report.speech_transcript import STAGES, Step
 
 
 def runtime_config(load_script) -> dict[str, Any]:
@@ -34,13 +37,14 @@ def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> Non
 
 
 def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_path, monkeypatch, capsys):
-    wavfile = pytest.importorskip("scipy.io.wavfile")
     accuracy = load_script("accuracy")
     folder = tmp_path / "audio/test"
     folder.mkdir(parents=True)
     rows = []
     for index, (name, text) in enumerate([("b.wav", "Hello, World."), ("a.wav", "Good morning")]):
-        wavfile.write(folder / name, 16000, np.zeros(1600, np.float32))
+        with wave.open(str(folder / name), "wb") as stream:
+            stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            stream.writeframes(bytes(1600 * 2))
         rows.append(f"{index}\t{name}\t{text}\t{text.lower()}\tx\t1600\tMALE")
     (tmp_path / "test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     # a.wav comes first: the recordings run in filename order.
@@ -58,7 +62,7 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
 
         def transcribe(self, audio):
             assert len(audio) == 1600
-            yield next(heard)
+            yield Step(next(heard), dict.fromkeys(STAGES, 0.0))
 
     reported = {}
 
@@ -79,23 +83,16 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     result = reported["fleurs-en-us-test"]
     # One inserted word over four reference words, after both texts lose case and punctuation.
     assert result["metrics"]["wer"] == pytest.approx(0.25)
+    assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
     assert result["details"]["inference_seconds"] >= 0
     assert status == 0
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["wer"] == 0.25
 
-
-def test_limit_scores_the_same_seeded_sample_every_time(load_script):
-    accuracy = load_script("accuracy")
-    rows = [["id", f"{index:03}.wav"] for index in range(100)]
-
-    sampled = accuracy.sample(rows, 10)
-
-    assert sampled == accuracy.sample(rows, 10) == sorted(sampled)
-    assert len({row[1] for row in sampled}) == 10
-    # A sample of the whole set, not its first recordings.
-    assert sampled != rows[:10] and sampled[-1][1] > "050.wav"
-    assert accuracy.sample(rows, None) == rows
+    heard = iter(["good morning"])
+    assert accuracy.main([*arguments, "--limit", "1"]) == 0
+    sampled = reported["fleurs-en-us-test"]
+    assert (sampled["evaluated_samples"], sampled["available_samples"]) == (1, 2)
 
 
 @pytest.mark.parametrize(
@@ -119,11 +116,11 @@ def test_parse_mpks_accepts_exactly_the_declared_component(load_script, values, 
 
 @pytest.mark.parametrize("valid", [1400, 395, 2])
 def test_runtime_marks_padding_as_surgery_does(load_script, valid):
-    runtime, surgery = load_script("benchmark_runtime"), load_script("surgery")
+    accuracy, surgery = load_script("accuracy"), load_script("surgery")
     config = runtime_config(load_script)
     features = np.random.default_rng(valid).normal(size=(1, valid, 128)).astype(np.float32)
 
-    inputs = runtime.encoder_inputs(config, features)
+    inputs = accuracy.encoder_inputs(config, features)
 
     masks, bias = surgery.padding_inputs(surgery.Window(10, 2, 2), valid)
     assert {name: list(value.shape) for name, value in inputs.items()} == {
@@ -137,10 +134,10 @@ def test_runtime_marks_padding_as_surgery_does(load_script, valid):
 
 
 def test_windows_cover_a_recording_in_chunks_with_history_and_lookahead(load_script):
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     config = runtime_config(load_script)
 
-    bounds = [runtime.window_bounds(config, index, 480000) for index in (0, 1, 6, 14)]
+    bounds = [accuracy.window_bounds(config, index, 480000) for index in (0, 1, 6, 14)]
 
     assert bounds == [(0, 0, 64000), (0, 32000, 96000), (32000, 192000, 256000), (288000, 448000, 480000)]
 
@@ -157,7 +154,7 @@ def test_windows_cover_a_recording_in_chunks_with_history_and_lookahead(load_scr
 def test_transcribe_decodes_only_the_valid_rows_of_each_new_chunk(
     load_script, monkeypatch, samples, windows_seen, decoded_rows
 ):
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     config = runtime_config(load_script)
     windows, decoded = [], []
 
@@ -168,17 +165,17 @@ def test_transcribe_decodes_only_the_valid_rows_of_each_new_chunk(
     def encode(inputs):
         return np.arange(175, dtype=np.float32)[None, :, None]
 
-    monkeypatch.setattr(runtime, "log_mel", log_mel)
+    monkeypatch.setattr(accuracy, "log_mel", log_mel)
     monkeypatch.setattr(
-        runtime, "Decoder", lambda *_: SimpleNamespace(tokens=[1], step=lambda rows: decoded.append(rows[0, :, 0]))
+        accuracy, "Decoder", lambda *_: SimpleNamespace(tokens=[1], step=lambda rows: decoded.append(rows[0, :, 0]))
     )
-    transcriber = runtime.Transcriber.__new__(runtime.Transcriber)
+    transcriber = accuracy.Transcriber.__new__(accuracy.Transcriber)
     transcriber.config, transcriber.frontend = config, None
     transcriber.predictor = transcriber.joiner = None
     transcriber.tokenizer = SimpleNamespace(decode=lambda *_, **__: "Hello")
     transcriber.encode = encode
 
-    texts = list(transcriber.transcribe(np.zeros(samples, np.float32)))
+    texts = [step.text for step in transcriber.transcribe(np.zeros(samples, np.float32))]
 
     assert texts == ["Hello"] * len(windows_seen)
     assert windows == windows_seen
@@ -188,7 +185,7 @@ def test_transcribe_decodes_only_the_valid_rows_of_each_new_chunk(
 
 def test_log_mel_matches_a_direct_transform_of_one_tone(load_script):
     pytest.importorskip("scipy")
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     rng = np.random.default_rng(0)
     frontend = {
         "n_fft": 512, "hop_length": 160, "win_length": 400, "preemphasis": 0.97,
@@ -197,7 +194,7 @@ def test_log_mel_matches_a_direct_transform_of_one_tone(load_script):
     }
     audio = rng.uniform(-0.5, 0.5, 3200).astype(np.float32)
 
-    features = runtime.log_mel(audio, frontend)
+    features = accuracy.log_mel(audio, frontend)
 
     emphasized = np.pad(np.concatenate((audio[:1], audio[1:] - 0.97 * audio[:-1])), 256)
     window = np.pad(frontend["window"], 56)
@@ -210,10 +207,10 @@ def test_log_mel_matches_a_direct_transform_of_one_tone(load_script):
 
 def test_log_mel_rejects_a_window_too_short_to_normalize(load_script):
     pytest.importorskip("scipy")
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
 
     with pytest.raises(ValueError, match="at least 320 samples"):
-        runtime.log_mel(np.zeros(319, np.float32), {"n_fft": 512, "hop_length": 160})
+        accuracy.log_mel(np.zeros(319, np.float32), {"n_fft": 512, "hop_length": 160})
 
 
 @pytest.mark.parametrize(
@@ -226,18 +223,18 @@ def test_log_mel_rejects_a_window_too_short_to_normalize(load_script):
     ],
 )
 def test_encoded_rows_require_the_declared_size_and_finite_values(load_script, values, error):
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     config = runtime_config(load_script)
 
     if error is None:
-        assert runtime.encoded_rows(config, values).shape == (1, 175, 640)
+        assert accuracy.encoded_rows(config, values).shape == (1, 175, 640)
     else:
         with pytest.raises(RuntimeError, match=error):
-            runtime.encoded_rows(config, values)
+            accuracy.encoded_rows(config, values)
 
 
 def test_predictor_runs_only_after_a_token_that_is_not_blank(load_script):
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     config = dict(blank_token_id=3, max_symbols_per_step=10, predictor_state_shape=[2, 1, 640])
 
     class Predictor:
@@ -258,7 +255,7 @@ def test_predictor_runs_only_after_a_token_that_is_not_blank(load_script):
             return [output, np.array([[[1.0, 0.0, 0.0, 0.0, 0.0]]], np.float32)]
 
     predictor = Predictor()
-    decoder = runtime.Decoder(predictor, Joiner(), config)
+    decoder = accuracy.Decoder(predictor, Joiner(), config)
 
     decoder.step(np.zeros((1, 2, 640), np.float32))
 
@@ -267,7 +264,7 @@ def test_predictor_runs_only_after_a_token_that_is_not_blank(load_script):
 
 
 def test_a_duration_past_the_chunk_carries_into_the_next_one(load_script):
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     config = dict(blank_token_id=1, max_symbols_per_step=10, predictor_state_shape=[2, 1, 640])
 
     class Predictor:
@@ -283,7 +280,7 @@ def test_a_duration_past_the_chunk_carries_into_the_next_one(load_script):
             return [np.array([[[1.0, 0.0]]], np.float32), np.array([[[0.0, 0.0, 0.0, 0.0, 1.0]]], np.float32)]
 
     joiner = Joiner()
-    decoder = runtime.Decoder(Predictor(), joiner, config)
+    decoder = accuracy.Decoder(Predictor(), joiner, config)
     chunk = np.zeros((1, 2, 640), np.float32)
 
     decoder.step(chunk)
@@ -297,7 +294,7 @@ def test_a_duration_past_the_chunk_carries_into_the_next_one(load_script):
 
 
 def test_runtime_files_are_found_beside_the_encoder_or_under_resources(load_script, tmp_path):
-    runtime = load_script("benchmark_runtime")
+    accuracy = load_script("accuracy")
     compiled = tmp_path / "compiled/model"
     compiled.mkdir(parents=True)
     (compiled / "runtime_config.json").write_text("{}")
@@ -306,22 +303,22 @@ def test_runtime_files_are_found_beside_the_encoder_or_under_resources(load_scri
     (tmp_path / "resources/licenses").mkdir(parents=True)
 
     found = [
-        runtime.runtime_directory(mpk, tmp_path / "resources"),
+        accuracy.runtime_directory(mpk, tmp_path / "resources"),
         # The accuracy runner passes the profile folder, whose model/ folder holds them.
-        runtime.runtime_directory(mpk, tmp_path / "compiled"),
-        runtime.runtime_directory(mpk),
+        accuracy.runtime_directory(mpk, tmp_path / "compiled"),
+        accuracy.runtime_directory(mpk),
     ]
 
     assert found == [compiled] * 3
     (compiled / "runtime_config.json").unlink()
     with pytest.raises(FileNotFoundError, match="runtime_config.json"):
-        runtime.runtime_directory(mpk, tmp_path / "resources")
+        accuracy.runtime_directory(mpk, tmp_path / "resources")
 
 
-def test_runtime_window_arithmetic_uses_only_the_runtime_config(load_script):
-    runtime = load_script("benchmark_runtime")
+def test_the_runtime_config_gives_25_encoder_rows_per_chunk_at_the_fleurs_sample_rate(load_script):
     config = runtime_config(load_script)
     rows_per_chunk = config["chunk_seconds"] * config["sample_rate"] // (config["hop_length"] * 8)
 
     assert (rows_per_chunk, math.prod(config["outputs"][0]["shape"])) == (25, 175 * 640)
-    assert runtime.SAMPLE_RATE == config["sample_rate"]
+    # The rate of the recordings both stages read.
+    assert fleurs.SAMPLE_RATE == config["sample_rate"]

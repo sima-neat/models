@@ -8,7 +8,9 @@ these names.
 
 ## Performance metrics
 
-Every Core performance report must hold the four required metrics. A missing
+Every Core performance report must hold the four required metrics. A speech
+recognition report must hold `rtfx`, `latency_avg_ms`, and `avg_power_watts`
+instead ([speech recognition metrics](#speech-recognition-metrics)). A missing
 required metric fails the stage in CI.
 
 | Metric | Label | Unit | Better | Comes from |
@@ -27,7 +29,7 @@ required metric fails the stage in CI.
 | `avg_cpu_usage_pct`, `peak_cpu_usage_pct` | CPU usage, all cores | % | lower | CPU usage averaged over all cores |
 | `avg_cpu_core_usage_pct`, `peak_cpu_core_usage_pct` | CPU usage, busiest core | % | lower | the highest per-core average and the highest per-core peak, which can be different cores |
 | `mla_memory_avg_mib`, `mla_memory_peak_mib` | MLA memory | MiB | lower | buffers from the MLA memory pool, plus shared buffers only the MLA uses |
-| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | EV74 memory | MiB | lower | buffers EV74 holds, such as the frames it preprocesses for the MLA |
+| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | DSP memory | MiB | lower | buffers the DSP holds, such as the frames it preprocesses for the MLA |
 | `avg_linux_memory_mib`, `peak_linux_memory_mib` | Board Linux memory used | MiB | neutral | Linux `MemTotal - MemAvailable` for the whole board |
 
 How the numbers are filled:
@@ -43,32 +45,47 @@ How the numbers are filled:
   samples for a reading it did not take. Those metrics are absent from the
   report. A report without `avg_power_watts` means Sentinel gave no power
   readings.
-- MLA and EV74 memory add up to the model's accelerator memory, because
+- MLA and DSP memory add up to the model's accelerator memory, because
   Sentinel gives each buffer one owner. Linux memory covers every process on the
   board, so it is board context, not the model's memory.
-- EV74 memory needs a Sentinel that reports `ev74_mem_allocated_mb`. With an
-  older daemon the report has no EV74 memory.
+- DSP memory needs a Sentinel that reports `ev74_mem_allocated_mb`. With an
+  older daemon the report has no DSP memory.
+- Sentinel and the report's keys name the DSP `ev74`, as in
+  `ev74_mem_allocated_mb` and `ev74_memory_avg_mib`. Core's execution plan
+  writes the DSP as `EV74` and the CPU as `A65` in each step's `runs_on`.
 - Individual temperature sensors and CPU cores are not metrics. They stay in
   the report's `telemetry`.
 
 ## Speech recognition metrics
 
-A speech recognition model's performance report adds two metrics:
+A speech recognition model's performance report holds these metrics in place
+of `throughput_fps` and `energy_per_inference_joules`:
 
 | Metric | Label | Unit | Better | Comes from |
 | --- | --- | --- | --- | --- |
-| `real_time_factor` | Real-time factor | s/audio s | lower | processing seconds per second of audio, run as fast as the DevKit allows |
-| `time_to_first_text_ms` | Time to first text | ms | lower | mean time from the first audio sample to the first text, with the audio fed at its real rate |
+| `rtfx` (required) | RTFx | × | higher | seconds of audio transcribed per second, end to end, run as fast as the DevKit allows |
+| `feature_latency_ms` | Feature latency | ms | lower | mean time of one step's audio features on the CPU |
+| `encoder_latency_ms` | Encoder latency | ms | lower | mean time of one step's encoder call with its tensors |
+| `decoder_latency_ms` | Decoder latency | ms | lower | mean time of one step's token decoding and text on the CPU |
 
-Time to first text includes the audio the model must buffer before its first
-call, so it is never below that buffer.
+A step is what the model runs on one piece of audio that is ready, such as one
+window or one chunk of a streaming model. `latency_avg_ms` and its percentiles
+are the time of one step, and the three stage latencies add up to it. A
+recording's first step also sets the model up, so it counts toward `rtfx` and
+not toward the latencies.
+
+An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
+between speech models. The latency is not, because a step of one model holds a
+different amount of audio from a step of another: a 2 s window against a 560 ms
+chunk. The stage latencies show whether the encoder on the MLA or the frontend
+and decoder on the CPU bound a model.
 
 ## Accuracy metrics
 
-Accuracy scores use the metric's unit. A ratio runs from 0 to 1. `abs_rel` is a
-nonnegative ratio without an upper bound, `d1_all` is a percentage from 0 to
-100, and `epe` is in pixels. `model_report.from_accuracy()` rejects an unknown
-accuracy metric and a value outside its bounds.
+Accuracy scores use the metric's unit. A ratio runs from 0 to 1 unless its row
+says it has no upper bound, `d1_all` is a percentage from 0 to 100, and `epe` is
+in pixels. `model_report.from_accuracy()` rejects an unknown accuracy metric and
+a value outside its bounds.
 
 | Metrics | Reported by | Unit | Better |
 | --- | --- | --- | --- |
@@ -88,6 +105,7 @@ accuracy metric and a value outside its bounds.
 | `delta1` | depth estimation on NYU Depth V2 | ratio | higher |
 | `abs_rel` | depth estimation on NYU Depth V2 | ratio, no upper bound | lower |
 | `epe`, `d1_all` | stereo depth on Scene Flow | px, % | lower |
+| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS | ratio, no upper bound | lower |
 
 ## Language model metrics
 

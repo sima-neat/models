@@ -13,12 +13,11 @@ from typing import Any
 
 from .benchmark_declarations import (
     ACCURACY_REQUIREMENTS,
-    BENCHMARK_RUNTIME,
     FP32_BASELINE_SCRIPT,
     PERFORMANCE_REQUIREMENTS,
     SCRIPTS,
     benchmark_runner,
-    transcription_benchmark,
+    recognizes_speech,
 )
 from .dependencies import onnx_opset_version, resolve_benchmark_runtime, resolve_model_compiler
 from .errors import ValidationError
@@ -39,9 +38,9 @@ FIDELITY_TOOLING = "tools/model_registry/fidelity.py"
 
 _IGNORED_BUILD_PARTS = {".git", "__pycache__"}
 _IGNORED_BUILD_SUFFIXES = {".pyc", ".pyo"}
-# Conversion produces the pinned source, the benchmarks and the runtime they share consume the MPK, and the FP32
-# baseline script runs the source on a host; none changes compilation.
-NON_COMPILE_SCRIPTS = {*SCRIPTS.values(), BENCHMARK_RUNTIME, FP32_BASELINE_SCRIPT, *CONVERSION_FILES}
+# Conversion produces the pinned source, the benchmarks consume the MPK, and the FP32 baseline script runs the
+# source on a host; none changes compilation.
+NON_COMPILE_SCRIPTS = {*SCRIPTS.values(), FP32_BASELINE_SCRIPT, *CONVERSION_FILES}
 
 # Each benchmark stage's registry run type.
 BENCHMARK_RUN_TYPES = {"performance": "model_performance", "accuracy": "model_accuracy"}
@@ -75,20 +74,26 @@ ACCURACY_TOOLING = (
     "scripts/unpack_benchmark_datasets.sh",
     "scripts/run_model_accuracy.sh",
 )
-# The shared transcript scorer, hashed only for models whose accuracy datasets require a speech metric, so a
-# scoring change reruns their accuracy and no other model's. Every metric the scorer computes belongs here:
-# wer_as_written reads the same module, so leaving it out would reuse a result from an older implementation.
+# What a speech model's accuracy.py shares: the recording reader, the transcription loop and the transcript
+# scorer. Hashed only for models whose accuracy datasets require a speech metric, so a change there reruns their
+# accuracy and no other model's. Every metric the scorer computes belongs in SPEECH_METRICS: wer_as_written reads
+# the same module, so leaving it out would reuse a result from an older implementation.
 SPEECH_METRICS = {"wer", "wer_as_written", "cer"}
 SPEECH_ACCURACY_TOOLING = (
+    "tools/model_inputs/fleurs.py",
     "tools/model_report/english_normalizer.py",
     "tools/model_report/english_spelling.json",
-    "tools/model_report/speech.py",
+    "tools/model_report/speech_accuracy.py",
+    "tools/model_report/speech_error_rates.py",
+    "tools/model_report/speech_transcript.py",
 )
-# The GenAI server benchmark of native speech recognition models, hashed only into their performance fingerprints.
-TRANSCRIPTION_PERFORMANCE_TOOLING = ("tools/model_report/transcription_benchmark.py",)
-# The GenAI server scorer those models report accuracy with, hashed with the transcript scorer into their accuracy
-# fingerprints only: the other speech models score through their own scripts/accuracy.py.
-TRANSCRIPTION_ACCURACY_TOOLING = ("tools/model_report/transcription_accuracy.py",)
+# What a speech model's performance.py shares: the recording reader and the timed passes. Hashed only for models
+# that recognize speech, so a change there reruns their performance and no other model's.
+SPEECH_PERFORMANCE_TOOLING = (
+    "tools/model_inputs/fleurs.py",
+    "tools/model_report/speech_performance.py",
+    "tools/model_report/speech_transcript.py",
+)
 
 
 def _hash_files(digest: Any, root: Path, paths: set[Path] | list[Path]) -> None:
@@ -286,22 +291,13 @@ def benchmark_fingerprint(
     required = [f"{model_dir}/{SCRIPTS[stage]}", *(PERFORMANCE_TOOLING if stage == "performance" else ACCURACY_TOOLING)]
     native = model["components"][0]["interface"]["format"] == "huggingface"
     if stage == "performance":
-        if benchmark_runner(model) == "mole":
-            required.extend(LLIMA_PERFORMANCE_TOOLING)
-        elif transcription_benchmark(model):
-            # The GenAI speech server reads audio, never tools/model_inputs/frame.py.
-            required.extend(TRANSCRIPTION_PERFORMANCE_TOOLING)
-        else:
-            required.append(FRAME_TOOLING)
+        required.extend(LLIMA_PERFORMANCE_TOOLING if benchmark_runner(model) == "mole" else [FRAME_TOOLING])
+        if recognizes_speech(model):
+            required.extend(SPEECH_PERFORMANCE_TOOLING)
     if stage == "accuracy" and any(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):
         required.extend(SPEECH_ACCURACY_TOOLING)
-        if transcription_benchmark(model):
-            required.extend(TRANSCRIPTION_ACCURACY_TOOLING)
-    # Hashed only when present, so a model without a shared runtime keeps its fingerprints.
-    if (root / model_dir / BENCHMARK_RUNTIME).is_file():
-        required.append(f"{model_dir}/{BENCHMARK_RUNTIME}")
     runtime = resolve_benchmark_runtime(root)
     if not native:
         runtime.pop("llima", None)
