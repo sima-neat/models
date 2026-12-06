@@ -706,10 +706,12 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
     ))
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace())
 
-    report = runpy.run_path(str(script))["measure_alone"]("backbone", Path("backbone.tar.gz"))
+    model = ScriptModel("backbone.tar.gz", "the whole model's options")
+    report = runpy.run_path(str(script))["measure_component"]("backbone", model)
 
-    # Core's synthetic inputs on a Model without options, for as long as a single-component benchmark.
-    assert loaded == [("backbone.tar.gz",)]
+    # Core's synthetic inputs on the Model the whole model ran, with its options, for as long as a single-component
+    # benchmark; the MPK is not loaded again.
+    assert loaded == [("backbone.tar.gz", "the whole model's options")]
     assert [(r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats)
             for r in requests] == [(1000, 60000, True, True)]
     assert not hasattr(requests[0], "inputs")

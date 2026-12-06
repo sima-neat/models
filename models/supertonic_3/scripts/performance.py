@@ -63,24 +63,23 @@ def percentile_ms(seconds: list[float], percentile: float) -> float:
     return float(np.percentile(seconds, percentile) * 1000)
 
 
-def measure_alone(name: str, mpk: Path) -> model_report.Report:
-    """One component on its own, after the whole model: Core's benchmark of its MPK with Core's synthetic inputs
-    at the compiled shape, giving its latency, throughput, power and MLA stats. These never enter the whole
-    model's numbers."""
+def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
+    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
+    options and Core's synthetic inputs, giving its latency, throughput, power and MLA stats. These never enter the
+    whole model's numbers."""
     options = pyneat.BenchmarkOptions()
     options.num_samples = COMPONENT_SAMPLES
     options.min_duration_ms = MIN_DURATION_S * 1000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    model = pyneat.Model(str(mpk))
     model_report.log(f"measuring {name} alone")
     benchmark = model.benchmark(options)
     model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
     return model_report.from_performance(
         benchmark,
         {name: model},
-        workload=f"{name} alone: Core's synthetic inputs at its compiled shape, without Neat preprocessing or CPU "
-        "stages",
+        workload=f"{name} alone: Core's synthetic inputs through the options the whole model loads it with, without "
+        "the CPU work between components",
     )
 
 
@@ -369,7 +368,7 @@ def benchmark_pipeline(mpks: dict[str, Path], resources: Path, output: Path) -> 
     finally:
         pipeline.close()
     # Each component alone, once the whole model's pipeline has closed, so nothing else runs on the MLA.
-    components = {name: measure_alone(name, mpks[name]) for name in models}
+    components = {name: measure_component(name, model) for name, model in models.items()}
     benchmark = pyneat.BenchmarkReport()
     benchmark.latency_ms = float(np.mean(latencies) * 1000)
     benchmark.latency_p50_ms = percentile_ms(latencies, 50)

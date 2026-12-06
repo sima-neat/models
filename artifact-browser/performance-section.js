@@ -204,7 +204,7 @@ function mlaOnlyRows(components) {
   }).join("");
 }
 
-const PER_COMPONENT_INFO = "Per component: each compiled component on its own, in Core's benchmark with synthetic inputs at its compiled shape, after the whole-model run. It leaves out Neat preprocessing and the CPU work between components, so these readings do not add up to the whole model's.";
+const PER_COMPONENT_INFO = "Per component: each component on its own, in Core's benchmark with synthetic inputs on the route the whole model runs, after the whole-model run. It leaves out the CPU work between components, so these readings do not add up to the whole model's.";
 
 // Each component measured on its own, one row per component in run order, under the whole model's Throughput and
 // Latency rows, keyed by the label of the row they follow. A result from before components were measured on their

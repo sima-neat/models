@@ -187,9 +187,10 @@ does it in this order:
    seconds after 100 warm-up frames.
 3. One `pyneat.TelemetryMonitor` samples the board over the throughput window.
 4. Once the runners close, it measures each component alone: Core's benchmark of
-   the component's MPK on a Model without options, with Core's synthetic inputs,
-   1000 samples, a latency and a throughput pass of at least 60 seconds each, and
-   the MLA stats on.
+   the Model the whole model ran, with the same options, with Core's synthetic
+   inputs, 1000 samples, a latency and a throughput pass of at least 60 seconds
+   each, and the MLA stats on. Loading the MPK again would drop the options and
+   measure a route the model never runs.
 5. It fills a `pyneat.BenchmarkReport` with what it timed and passes it to
    `from_performance()` with the monitor's telemetry, each component's Model,
    and each component's report measured alone:
@@ -200,7 +201,6 @@ options.num_samples = 1000
 options.min_duration_ms = 60000
 options.include_mla_layer_stats = True
 options.include_mla_stage_stats = True
-alone_models = {name: pyneat.Model(str(mpk)) for name, mpk in mpks.items()}  # new Models, without options
 benchmark = pyneat.BenchmarkReport()
 benchmark.latency_ms = float(np.mean(latencies) * 1000)
 benchmark.latency_p50_ms = percentile_ms(latencies, 50)
@@ -211,12 +211,12 @@ benchmark.throughput_duration_ms = throughput.seconds * 1000
 benchmark.throughput_samples = throughput.frames
 report = model_report.from_performance(
     benchmark,
-    {"backbone": backbone_model, "decoder": decoder_model},
+    models,  # {"backbone": backbone_model, "decoder": decoder_model}, with their options
     workload=workload,
     telemetry=throughput.telemetry,
     components={
         name: model_report.from_performance(model.benchmark(options), {name: model}, workload=f"{name} alone: ...")
-        for name, model in alone_models.items()
+        for name, model in models.items()
     },
 )
 report.save(output)
@@ -224,8 +224,8 @@ report.save(output)
 
 The report's top-level scores are the whole model's. Each component's scores
 measured alone sit under `components`, and are never added together, averaged,
-or used to change the whole model's. They leave out preprocessing and the CPU
-work between components. Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where
+or used to change the whole model's. They keep each component's route, Neat
+preprocessing included, and leave out the CPU work between components. Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where
 `fps_i` is component i's throughput alone on the same board and `n_i` the inferences
 of it one output needs, counting each item of a batch, because the MLA runs one MPK
 at a time. RF-DETR needs one backbone and one decoder inference per frame; Supertonic 3

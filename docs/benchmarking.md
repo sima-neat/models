@@ -298,10 +298,11 @@ the next one's input when it finishes. One `pyneat.TelemetryMonitor` samples
 the board over the throughput window.
 
 Once the whole model's runners close, the script measures each component alone:
-Core's benchmark of the component's MPK, on a Model without options, with Core's
-synthetic inputs at the compiled input shape, 1000 samples, a latency and a
-throughput pass of at least 60 seconds each, and the MLA layer and stage stats. That run leaves out Neat preprocessing and the CPU
-work between components, so it answers how fast the compiled component is on its own.
+Core's benchmark of the Model the whole model ran, with the same options, with Core's
+synthetic inputs, 1000 samples, a latency and a throughput pass of at least 60 seconds
+each, and the MLA layer and stage stats. That run keeps the component's route, Neat
+preprocessing included for the first component, and leaves out the CPU work between
+components, so it answers how fast the component is on its own on the route the model runs.
 
 The script fills a `pyneat.BenchmarkReport` with what it timed and passes it
 to `model_report.from_performance()` with the monitor's telemetry, each component's
@@ -314,10 +315,9 @@ options.min_duration_ms = 60000
 options.include_mla_layer_stats = True
 options.include_mla_stage_stats = True
 components = {}
-for name, mpk in mpks.items():  # the compiled MPK of each component, in model.yaml order
-    alone = pyneat.Model(str(mpk))  # a new Model without the pipeline's options
+for name, model in models.items():  # the Models the whole model ran, with their options
     components[name] = model_report.from_performance(
-        alone.benchmark(options), {name: alone}, workload=f"{name} alone: ...",
+        model.benchmark(options), {name: model}, workload=f"{name} alone: ...",
     )
 report = model_report.from_performance(
     benchmark, models, workload=workload, telemetry=throughput.telemetry, components=components,
