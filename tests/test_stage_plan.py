@@ -1442,6 +1442,12 @@ def _change(repository: Path, model_id: str, relative: str) -> str:
     return _commit(repository)
 
 
+def _push_without_model_changes(repository: Path) -> str:
+    """Commit a change outside every model folder and return the new revision."""
+    (repository / "notes.txt").write_text("unrelated\n", encoding="utf-8")
+    return _commit(repository)
+
+
 def _planned_models(plan: dict) -> list[str]:
     return sorted({entry["model_id"] for stage in ("compile", "benchmark") for entry in plan[stage]["include"]})
 
@@ -1481,15 +1487,18 @@ def test_feature_branch_ignores_scope_all(scoped_repository: Path) -> None:
 def test_long_lived_branch_plans_the_models_changed_since_its_catalog(scoped_repository: Path) -> None:
     published = _git(scoped_repository, "rev-parse", "HEAD")
     catalog = _published_catalog(scoped_repository)
-    head = _change(scoped_repository, UNLISTED_MODEL, "scripts/compile.py")
+    changed = _change(scoped_repository, UNLISTED_MODEL, "scripts/compile.py")
 
     def plan(catalog_revision: str) -> dict:
         registry = FakeRegistry({"develop": catalog}, set(), revisions={"develop": catalog_revision})
         return _plan(scoped_repository, registry, branch="develop")
 
     assert _planned_models(plan(published)) == BOTH_MODELS
+    # The run moved the catalog to its own commit before it compiled, and a rerun plans the same models.
+    assert _planned_models(plan(changed)) == BOTH_MODELS
+    _push_without_model_changes(scoped_repository)
     # The next push no longer sees the change, and the model keeps its previous build until scope `all`.
-    assert _planned_models(plan(head)) == [PLAN_MODEL]
+    assert _planned_models(plan(changed)) == [PLAN_MODEL]
 
 
 @pytest.mark.parametrize(("branch", "base_branches", "planned"), [
@@ -1503,8 +1512,9 @@ def test_long_lived_branch_plans_a_model_its_catalog_has_no_build_of(
     """A compile that failed left no build, so the next push to the long-lived branch plans the model again."""
     catalog = _published_catalog(scoped_repository)
     catalog["models"] = [model for model in catalog["models"] if model["id"] != UNLISTED_MODEL]
-    head = _git(scoped_repository, "rev-parse", "HEAD")
-    registry = FakeRegistry({"develop": catalog}, set(), revisions={"develop": head})
+    published = _git(scoped_repository, "rev-parse", "HEAD")
+    _push_without_model_changes(scoped_repository)
+    registry = FakeRegistry({"develop": catalog}, set(), revisions={"develop": published})
 
     plan = _plan(scoped_repository, registry, branch=branch, base_branches=base_branches)
 

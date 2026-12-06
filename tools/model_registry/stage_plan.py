@@ -356,11 +356,12 @@ def models_planned_by_push(
 
     The production branch plans every model, so a merge takes each build the default branch made. Every
     other branch plans the representative models and the models it changed: a long-lived branch since the
-    revision of its catalog, a feature branch since it left its closest base branch. A long-lived branch
-    with a catalog also plans each model that catalog has no build of, so a new model or a failed compile
-    is built by the next push. A long-lived branch plans every model while the scope is `all`. A feature
-    branch ignores that scope, because the commit that sets it reaches the long-lived branch through a
-    pull request.
+    revision of its catalog, a feature branch since it left its closest base branch. A rerun of a commit
+    its catalog is already at compares with the parent commit, so it plans the models the first run
+    planned. A long-lived branch with a catalog also plans each model that catalog has no build of, so a
+    new model or a failed compile is built by the next push. A long-lived branch plans every model while
+    the scope is `all`. A feature branch ignores that scope, because the commit that sets it reaches the
+    long-lived branch through a pull request.
     """
     if branch == PRODUCTION_BRANCH:
         return None
@@ -368,7 +369,10 @@ def models_planned_by_push(
         return None
     planned = set(representative["models"])
     if is_long_lived(branch) and catalog_revision:
-        return planned | models_without_a_build | models_changed_since(repository, catalog_revision, models)
+        # A rerun finds the catalog at this commit already, so it compares with the parent as the first run did.
+        rerun = catalog_revision == _git(repository, "rev-parse", "HEAD")
+        since = "HEAD^" if rerun else catalog_revision
+        return planned | models_without_a_build | models_changed_since(repository, since, models)
     if base_branches:
         return planned | models_changed_since(repository, f"origin/{base_branches[0]}", models)
     return planned

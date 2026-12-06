@@ -81,7 +81,7 @@ both call it.
 | --- | --- |
 | `main` | Every model. It ignores the file. |
 | `develop`, `release-*`, `integration/*`, with scope `all` | Every model. |
-| the same branches, with scope `representative` | The listed models, plus the models changed since the commit of the branch's current catalog, plus each model with a build profile that catalog has no build of. Without a catalog, the listed models plus the models changed since the branch left its closest base branch. With neither, the listed models only. |
+| the same branches, with scope `representative` | The listed models, plus the models changed since the commit of the branch's current catalog, plus each model with a build profile that catalog has no build of. A rerun of a commit the catalog is already at compares with the parent commit. Without a catalog, the listed models plus the models changed since the branch left its closest base branch. With neither, the listed models only. |
 | feature | The listed models, plus the models changed since the branch left its closest base branch. It ignores scope `all`, because the commit that sets the scope reaches a long-lived branch through a pull request. |
 
 - A changed model has a changed file under `models/<id>/` other than `README.md`,
@@ -109,7 +109,7 @@ A long-lived branch always plans a model its catalog has no build of, so a new m
 compile that failed with no earlier build is built by the next push. Every automatic model
 therefore has a build, which may be older than the head revision.
 
-Three consequences follow:
+Four consequences follow:
 
 - A pull request that changes a model outside the list still gets that model built on its
   branch, and again on `develop` after the merge. A pull request that changes only shared
@@ -118,6 +118,12 @@ Three consequences follow:
   longer sees an earlier change. A changed model outside the list whose compile failed
   keeps its earlier build, and is planned again only when its folder changes again or
   when the scope is `all`.
+- To retry a failed or cancelled compile on a long-lived branch, re-run its run before
+  another push moves the catalog. **Re-run failed jobs** reuses the first plan.
+  **Re-run all jobs** plans again: `initialize-catalog` has moved the catalog to the run's
+  commit, so `models_planned_by_push` compares with the parent commit and plans the models
+  the first run planned. The parent is the previous push only for a push of one commit,
+  which a squash merge is.
 - A later run of a commit that already has a catalog cannot publish a build of a model
   the push did not plan, because a package cannot change within one catalog revision
   ([what is immutable](publication.md#what-is-immutable)). Building every model therefore
