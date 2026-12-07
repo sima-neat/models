@@ -175,8 +175,9 @@ Rules for changing what a stage depends on:
   list names it. Add it to the list of each stage that runs it.
 - A `compilation.source: conversion` source resolves during planning
   ([selection](publication.md#selection)). The compile fingerprint hashes only the
-  resolved file's SHA-256 (`source_identity` in `source.py`), never the run that produced
-  it. A conversion that reruns and yields the same ONNX therefore recompiles nothing.
+  SHA-256 of the resolved conversion bundle, the archive of every file in
+  `conversion.outputs` (`source_identity` in `source.py`), never the run that produced it.
+  A conversion that reruns and yields the same files therefore recompiles nothing.
 - A recompiled build has new compile run IDs, so its benchmark fingerprints change and its
   benchmarks run again.
 - No fingerprint includes a model's `tests/`, `tools/model_report/metrics.json`, the
