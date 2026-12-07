@@ -18,11 +18,14 @@ from model_registry.errors import ValidationError
 from PIL import Image
 
 OPSET = onnx_opset_version()
-# The least cosine with reference.onnx a build keeps on the 5 fidelity images, per output. CI's Model Compiler measured
-# the least output, patch_embeddings, at w16a16 0.99957 and w8a16 0.98697 (class_embedding 0.99991 and 0.99584). A floor
+# The least cosine with reference.onnx each output of a build keeps on the 5 fidelity images. CI's Model Compiler
+# measured class_embedding at w16a16 0.99991 and w8a16 0.99584, and patch_embeddings at 0.99957 and 0.98697. A floor
 # allows three times the measured loss, 1 - cosine, because it was measured on only 5 images, rounded down to three
 # decimals.
-FIDELITY_FLOORS = {"w16a16": 0.998, "w8a16": 0.960}
+FIDELITY_FLOORS = {
+    "w16a16": {"class_embedding": 0.999, "patch_embeddings": 0.998},
+    "w8a16": {"class_embedding": 0.987, "patch_embeddings": 0.960},
+}
 
 
 def _png(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
@@ -363,6 +366,7 @@ def test_build_holds_one_audited_mpk_that_follows_the_reference(
     (archive,) = sorted((compiled / "model").glob("*_mpk.tar.gz"))
     recipe.audit_mpk(archive)
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
-    assert [metric["name"] for metric in fidelity["metrics"]] == list(recipe.OUTPUTS)
-    floor = FIDELITY_FLOORS[build_profile]
-    assert all(metric["cosine_similarity"] >= floor for metric in fidelity["metrics"]), fidelity["metrics"]
+    cosines = {metric["name"]: metric["cosine_similarity"] for metric in fidelity["metrics"]}
+    assert list(cosines) == list(recipe.OUTPUTS)
+    floors = FIDELITY_FLOORS[build_profile]
+    assert all(cosines[name] >= floor for name, floor in floors.items()), cosines
