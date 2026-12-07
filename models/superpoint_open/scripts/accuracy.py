@@ -188,7 +188,7 @@ def report(dataset_id: str, metrics: dict, sequences: int, keypoints: float, sec
             "split": SPLIT,
             "evaluated_samples": sequences * len(TARGETS),
             "available_samples": SEQUENCES * len(TARGETS),
-            "details": {"keypoints_per_image": keypoints, "seconds": round(seconds, 1)},
+            "details": {"keypoints_per_image": keypoints, "inference_seconds": round(seconds, 1)},
         },
     })
 
