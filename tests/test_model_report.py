@@ -752,8 +752,12 @@ def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(script,
         assert list(normalize.stddev) == pytest.approx(calibration["STD"].tolist())
     else:
         assert options.preprocess.preset == "ImageNet"
+    # The input buffers hold the frame. EdgeTAM's also hold the model-shaped image Core's benchmark feeds its
+    # encoder alone, which is taller than the frame.
     height, width = frame.array.shape[:2]
-    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (width, height)
+    model_side = functions["IMAGE_SIZE"] if script.parents[1].name == "edgetam" else 0
+    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (
+        max(width, model_side), max(height, model_side))
 
 
 def test_model_code_uses_cores_mla_stats_names():
