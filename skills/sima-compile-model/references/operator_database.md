@@ -16,11 +16,14 @@ Read this when you interpret an `audit-model` finding or an entry that
 - A `Y` flag does not settle the attribute, shape, opset, dtype,
   constant-input, and fallback conditions. Read every field `query-op` prints
   for the operator before you rely on the entry.
-- An empty flag does not always keep an operator off the MLA. `BatchNormalization`
+- An empty flag is not by itself a reason to rewrite the graph. `BatchNormalization`
   has empty flags and the `tvm_transforms_constraints` value "Folded to conv.",
-  yet one that follows a `Relu`, where it cannot fold into the convolution before
-  it, still compiled onto the MLA: SuperPoint Open's ten such nodes compiled into
-  one MLA segment at `w8a8`, `w8a16`, and `w16a16`.
+  and SuperPoint Open's ten such nodes follow a `Relu`, so none can fold into the
+  convolution before it. The graph still compiled into one MLA segment with no
+  A65 segment at `w8a8`, `w8a16`, and `w16a16`. The segment count does not show
+  whether the compiler folded each node into the convolution after it or ran it
+  on the MLA, so compile the graph and read the segment count before you rewrite
+  such a node, and do not take the result as support for the operator elsewhere.
 
 ## Audit results
 
