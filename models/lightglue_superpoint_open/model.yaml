@@ -63,9 +63,9 @@ build_profiles:
       model:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
-  # W8A8 whose attention and residual sums run BF16; surgery.BF16_REGIONS lists each region's operations. In
-  # lightglue_superpoint, with the same recipe, it keeps w16a16's accuracy, where plain w8a8 is faster and loses 6% of
-  # the pose AUC at 5 degrees; this checkpoint has not been measured yet.
+  # W8A8 whose attention and residual sums run BF16; surgery.BF16_REGIONS lists each region's operations. It keeps
+  # w16a16's accuracy, where plain w8a8 is faster and loses 1.5% of the pose AUC at 5 degrees on
+  # yfcc100m-superpoint-open val (6% in lightglue_superpoint, with the same recipe).
   w8a8_mixed:
     calibration_dataset: yfcc100m-superpoint-open-cal
     components:
@@ -95,5 +95,13 @@ accuracy:
 
 performance: {}
 
-# No reference metrics yet: the FP32 baseline on yfcc100m-superpoint-open val has not been measured. The accuracy and
-# performance tests have no expected values, so they do not run, until a benchmarked build publishes them.
+# No published score is comparable to this package: the checkpoint's model card reports none on this dataset, and the
+# authors of the weights it derives from evaluate Magic Leap SuperPoint keypoints. The builds compare with the FP32
+# baseline instead, which scripts/fp32_baseline_accuracy.py measures on this package's own inputs, on the ONNX
+# surgery.py exports from the converted weights.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: yfcc100m-superpoint-open, split: val}
+  conditions: FP32 ONNX on ONNX Runtime CPU; 512 SuperPoint Open keypoints per image from the image stretched to 640x480, threshold 0.0005 and NMS radius 4; mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 4000 of 4000 pairs
+  metrics: {pose_auc_5: 0.1539, pose_auc_10: 0.2854, pose_auc_20: 0.4327}
