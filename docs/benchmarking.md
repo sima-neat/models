@@ -303,6 +303,9 @@ synthetic inputs, 1000 samples, a latency and a throughput pass of at least 60 s
 each, and the MLA layer and stage stats. That run keeps the component's route, Neat
 preprocessing included for the first component, and leaves out the CPU work between
 components, so it answers how fast the component is on its own on the route the model runs.
+Core's synthetic image has the model's input shape. When that is larger than the 1280x720 frame the
+Model's input buffers are sized for, as for EdgeTAM's 1024x1024 image encoder, the script passes the
+frame through `BenchmarkOptions.inputs`.
 
 The script fills a `pyneat.BenchmarkReport` with what it timed and passes it
 to `model_report.from_performance()` with the monitor's telemetry, each component's
