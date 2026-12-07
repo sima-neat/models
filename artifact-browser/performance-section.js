@@ -16,6 +16,26 @@ function metricRow({ label, text, unit }) {
 
 // The headline metrics, one number each. Two more tiles follow them: SoC power and inferences per watt.
 const KPI_METRICS = ["throughput_fps", "latency_avg_ms"];
+const KPI_INFO = {
+  throughput_fps: "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
+  latency_avg_ms: "End to end: mean time for one inference over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
+};
+// A speech recognition report holds RTFx and no throughput, and its latency is the time of one step.
+const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];
+const SPEECH_LATENCY_INFO = "Time for one step whose audio is ready, such as one chunk of a streaming model: audio features, encoder, and decoder, one after another.\nA recording's first step is left out.";
+const SPEECH_KPI_INFO = {
+  rtfx: "Seconds of audio the board transcribes in one second. An RTFx of 8 means 8 seconds of audio per second.\nMeasured in a synchronous run: audio features, encoder, and decoder run one after another, never in parallel.",
+  latency_avg_ms: `Mean of the step latency. ${SPEECH_LATENCY_INFO}`,
+};
+const LATENCY_INFO = "End to end: time for one inference over the whole execution graph, from input to result.";
+const PERCENTILE_INFO = "mean: the average time.\np50: 50% are faster.\np95: 95% are faster.\np99: 99% are faster.";
+
+function recognizesSpeech(measurements) {
+  return Boolean(measurements.rtfx);
+}
+
+const MLA_ONLY_INFO = "MLA only: mean time the MLA spends executing the compiled model, over 200 consecutive runs. It excludes preprocessing, postprocessing, and runtime overhead.";
+const MLA_ONLY_RATE_INFO = "MLA only: inferences per second calculated as batch size / MLA-only latency. It excludes preprocessing, postprocessing, and runtime overhead.";
 
 // Metrics the page shows in no tile or card and the CSV lists with a card, such as energy with power.
 const CSV_EXTRA_METRICS = { power: ["energy_per_inference_joules"] };
@@ -38,7 +58,8 @@ const RAILS = {
 };
 
 // Performance details: one row per reading, with its label, its metrics, and a short explanation shown
-// behind an (i) mark, one line per value when a row has several. A row names a rail when its colour should match that rail in the power bar,
+// behind an (i) mark, one line per value when a row has several. An explanation that depends on the report is a
+// function of its measurements. A row names a rail when its colour should match that rail in the power bar,
 // and a depth when it is part of the row above it.
 const DETAIL_CARDS = [
   ["performance", "Performance", "gauge", [], [
@@ -47,9 +68,13 @@ const DETAIL_CARDS = [
     ["Generation", ["decode_tps"], "Generated tokens per second, excluding the first token."],
     ["Draft contribution", ["draft_contribution_pct"], "Percentage of generated tokens accepted from the draft model."],
     ["Generation speedup", ["decode_speedup"], "Speculative generation rate / baseline generation rate.\nExcludes prompt processing and the first token."],
-    ["Throughput", ["throughput_fps"], "Inferences completed per second, several inputs in flight."],
-    ["Latency (mean)", ["latency_avg_ms"], "Mean time for one inference."],
-    ["Latency (p50 / p95 / p99)", ["latency_p50_ms", "latency_p95_ms", "latency_p99_ms"], "p50: 50% of inferences are faster.\np95: 95% are faster.\np99: 99% are faster."],
+    ["RTFx", ["rtfx"], "Seconds of audio transcribed in one second, measured in a synchronous run."],
+    ["Throughput", ["throughput_fps"], "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result."],
+    ["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"],
+      (measurements) => `${recognizesSpeech(measurements) ? SPEECH_LATENCY_INFO : LATENCY_INFO}\n${PERCENTILE_INFO}`],
+    ["Audio features", ["feature_latency_ms"], "Mean time of one step's audio features, on the CPU.", null, 1],
+    ["Encoder", ["encoder_latency_ms"], "Mean time of one step's encoder call, with its input and output tensors.", null, 1],
+    ["Decoder", ["decoder_latency_ms"], "Mean time of one step's token decoding and text, on the CPU.", null, 1],
   ]],
   ["heat", "Heat", "thermometer", ["Average", "Peak"], [
     ["SoC", ["avg_die_temperature_c", "peak_die_temperature_c"], "Hottest SoC die sensor."],
@@ -68,8 +93,8 @@ const DETAIL_CARDS = [
   ]],
   ["memory", "Memory", "memory", ["Average", "Peak"], [
     ["MLA", ["mla_memory_avg_mib", "mla_memory_peak_mib"], "Buffers the MLA holds: weights, working memory, and inputs only the MLA reads."],
-    ["EV74", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"], "Buffers EV74 holds, such as the frames it preprocesses for the MLA.\nMLA plus EV74 is the model's accelerator memory."],
-    ["Linux (board)", ["avg_linux_memory_mib", "peak_linux_memory_mib"], "Memory the whole board uses, every process included.\nIt includes EV74 buffers, so do not add it to the rows above."],
+    ["DSP", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"], "Buffers the DSP holds, such as the frames it preprocesses for the MLA.\nMLA plus DSP is the model's accelerator memory."],
+    ["Linux (board)", ["avg_linux_memory_mib", "peak_linux_memory_mib"], "Memory the whole board uses, every process included.\nIt includes DSP buffers, so do not add it to the rows above."],
   ]],
 ];
 
@@ -106,12 +131,17 @@ const PLACED_METRICS = new Set([
   ...DETAIL_CARDS.flatMap(([, , , , rows]) => rows.flatMap(([, keys]) => (Array.isArray(keys) ? keys : []))),
 ]);
 
-function kpiTile(key, metric) {
+function kpiTile(key, metric, info) {
   const value = measuredValue(key, metric);
-  return value ? tile(value.label, value.text, value.unit) : "";
+  return value ? tile(value.label, value.text, value.unit, "", info) : "";
 }
 
-// A label's trailing "(...)" qualifier, such as "Latency (p50 / p95 / p99)", is set in quieter text after the name.
+function kpiTiles(measurements) {
+  const [keys, info] = recognizesSpeech(measurements) ? [SPEECH_KPI_METRICS, SPEECH_KPI_INFO] : [KPI_METRICS, KPI_INFO];
+  return keys.map((key) => kpiTile(key, measurements[key], info[key])).join("");
+}
+
+// A label's trailing "(...)" qualifier, such as "Latency (mean / p50 / p95 / p99)", is set in quieter text after the name.
 function readingLabel(label) {
   const [, name, qualifier] = /^(.*?)\s*\(([^()]+)\)$/.exec(label) || [null, label, ""];
   return `${escapeHtml(name)}${qualifier ? `<span class="qualifier">(${escapeHtml(qualifier)})</span>` : ""}`;
@@ -138,13 +168,58 @@ function railReadings(measurements, key) {
 
 // Average SoC power, and the inferences per second each watt of it delivers. No metric holds either: both
 // come from the SoC rails, so a report without rail readings shows neither tile.
-function socPowerTiles(measurements) {
+// A model with one component shows its MLA-only latency in place of SoC power.
+function socPowerTiles(measurements, mlaOnly) {
+  const latency = mlaOnly ? tile("MLA-only latency", mlaOnly.ms.toFixed(2), "ms", "", MLA_ONLY_INFO) : "";
   const watts = powerRails(measurements).filter((rail) => SOC_RAILS.includes(rail.key));
-  if (watts.length !== SOC_RAILS.length) return "";
+  if (watts.length !== SOC_RAILS.length) return latency;
   const soc = watts.reduce((total, rail) => total + rail.mean, 0);
   const throughput = metricDisplay(measurements.throughput_fps, metricDefinition("throughput_fps"))?.value;
-  return tile("SoC power", soc.toFixed(2), "W")
+  return (latency || tile("SoC power", soc.toFixed(2), "W"))
     + (soc > 0 && Number.isFinite(throughput) ? tile("Inferences/Watt", (throughput / soc).toFixed(1), "", "SoC Power") : "");
+}
+
+// A reading of several components heads one row per component, in run order, "—" for one without it; a card
+// with columns gives each component's row one cell per column.
+function componentRows(label, info, components, readings) {
+  const values = components.map(readings);
+  if (!values.flat().some(Boolean)) return "";
+  const heading = `<tr><th scope="row">${readingLabel(label)}${infoMark(info)}</th>${values[0].map(() => "<td></td>").join("")}</tr>`;
+  return heading + components.map(({ id, label: name }, index) =>
+    `<tr class="depth-1"><th scope="row">${escapeHtml(name || humanize(id))}</th>${values[index].map(readingCell).join("")}</tr>`).join("");
+}
+
+function mlaOnlyRows(components) {
+  const readings = [
+    ["MLA-only latency (mean)", MLA_ONLY_INFO, ({ ms }) => ({ text: ms.toFixed(2), unit: "ms" })],
+    ["MLA-only throughput (mean)", MLA_ONLY_RATE_INFO,
+      ({ inferencesPerSecond }) => inferencesPerSecond && { text: inferencesPerSecond.toFixed(1), unit: "inferences/s" }],
+  ];
+  return readings.map(([label, info, reading]) => {
+    if (components.length > 1) {
+      return componentRows(label, info, components, ({ mlaOnlyLatency }) => [mlaOnlyLatency && reading(mlaOnlyLatency)]);
+    }
+    const value = components[0]?.mlaOnlyLatency && reading(components[0].mlaOnlyLatency);
+    return value ? `<tr><th scope="row">${readingLabel(label)}${infoMark(info)}</th>${readingCell(value)}</tr>` : "";
+  }).join("");
+}
+
+const PER_COMPONENT_INFO = "Per component: each component on its own, in Core's benchmark with synthetic inputs on the route the whole model runs, after the whole-model run. It leaves out the CPU work between components, so these readings do not add up to the whole model's.";
+
+// Each component measured on its own, one row per component in run order, under the whole model's Throughput and
+// Latency rows, keyed by the label of the row they follow. A result from before components were measured on their
+// own, or of one component, has none.
+function perComponentRows(components) {
+  if (components.length < 2 || !components.some(({ measurements }) => measurements)) return {};
+  const rows = (keys) => components.map(({ id, label, measurements = {} }) =>
+    `<tr class="depth-1"><th scope="row">${escapeHtml(label || humanize(id))}</th>${
+      joinedCell(keys.map((key) => measuredValue(key, measurements[key])))}</tr>`).join("");
+  return {
+    Throughput: { info: PER_COMPONENT_INFO, rows: rows(["throughput_fps"]) },
+    "Latency (mean / p50 / p95 / p99)": {
+      info: PER_COMPONENT_INFO, rows: rows(["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"]),
+    },
+  };
 }
 
 function railDot(key) {
@@ -195,20 +270,25 @@ function coreLoad(cores) {
   return `<p class="metric-caption core-legend"><span><b></b>Average</span><span><i></i>Peak</span></p><ul class="core-load" style="--core-rows:${Math.ceil(cores.length / 2)}">${rows}</ul>`;
 }
 
-function detailCard(measurements, [id, title, icon, columns, readings], { note, lead, extra } = {}) {
+// `after` holds rows that follow a reading's own row, and a note its explanation ends with, keyed by its label.
+function detailCard(measurements, [id, title, icon, columns, readings], { note, lead, extra, rows: extraRows = "", after = {} } = {}) {
   const rows = readings
     .map(([label, keys, info, rail, depth]) => ({
-      label, info, depth, rail: rail || (Array.isArray(keys) ? null : keys),
+      label, depth, info: typeof info === "function" ? info(measurements) : info,
+      rail: rail || (Array.isArray(keys) ? null : keys),
       values: Array.isArray(keys) ? keys.map((key) => measuredValue(key, measurements[key])) : railReadings(measurements, keys),
     }))
     .filter((row) => row.values.some(Boolean))
-    .map((row) => `<tr${row.depth ? ` class="depth-${row.depth}"` : ""}><th scope="row">${railDot(row.rail)}${readingLabel(row.label)}${infoMark(row.info)}</th>${columns.length ? row.values.map(readingCell).join("") : joinedCell(row.values)}</tr>`);
-  if (!rows.length) return null;
+    .map((row) => {
+      const { info, rows: following = "" } = after[row.label] || {};
+      return `<tr${row.depth ? ` class="depth-${row.depth}"` : ""}><th scope="row">${railDot(row.rail)}${readingLabel(row.label)}${infoMark(info ? `${row.info}\n${info}` : row.info)}</th>${columns.length ? row.values.map(readingCell).join("") : joinedCell(row.values)}</tr>${following}`;
+    });
+  if (!rows.length && !extraRows) return null;
   const head = columns.length ? `<thead><tr><td></td>${columns.map((column) => `<th scope="col">${escapeHtml(column)}</th>`).join("")}</tr></thead>` : "";
   return {
     id,
     title,
-    markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons[icon]}</i>${escapeHtml(title)}${note ? `<small>${escapeHtml(note)}</small>` : ""}</h4>${lead || ""}<table>${head}<tbody>${rows.join("")}</tbody></table>${extra || ""}</div>`,
+    markup: `<div class="detail-card"><h4><i aria-hidden="true">${icons[icon]}</i>${escapeHtml(title)}${note ? `<small>${escapeHtml(note)}</small>` : ""}</h4>${lead || ""}<table>${head}<tbody>${rows.join("")}${extraRows}</tbody></table>${extra || ""}</div>`,
   };
 }
 
@@ -230,6 +310,7 @@ const SUMMARY_METRICS = [
 function performanceDetails(performance, run) {
   const { measurements } = performance;
   const additions = {
+    performance: { rows: mlaOnlyRows(performance.components), after: perComponentRows(performance.components) },
     cpu: { note: performance.cpuCores.length > 0 && `${performance.cpuCores.length} cores`, extra: coreLoad(performance.cpuCores) },
     power: { lead: railSplit(measurements) },
   };
@@ -298,6 +379,15 @@ function performanceCsv(performance) {
     if (Number.isFinite(core.maximum)) add("CPU cores", `Core ${index}, peak`, core.maximum.toFixed(1), "%");
   });
   Object.keys(performance.measurements).filter((key) => !placed.has(key)).sort().forEach((key) => metric("Other", key));
+  // A whole-model result's components, each measured alone; an independent component's readings are the result's own.
+  if (performance.scope !== "components") {
+    performance.components.filter((component) => component.measurements).forEach(({ id, measurements }) => {
+      Object.keys(measurements).sort().forEach((key) => {
+        const shown = measuredValue(key, measurements[key]);
+        if (shown) add(`${humanize(id)} (per component)`, shown.label, shown.text, shown.unit, key, "Core benchmark of this component on its own");
+      });
+    });
+  }
   const named = performance.components.length > 1;
   performance.components.forEach(({ id, layerAnalysis }) => {
     layerAnalysis?.layers.forEach((layer) => add(
@@ -326,7 +416,8 @@ function performanceContext(performance) {
 
 // The KPI tiles, the context line, and Performance details of one performance result.
 export function performanceSummary(performance, run, modelId, componentId = "") {
-  const tiles = KPI_METRICS.map((key) => kpiTile(key, performance.measurements[key])).join("") + socPowerTiles(performance.measurements);
+  const mlaOnly = performance.components.length === 1 ? performance.components[0].mlaOnlyLatency : null;
+  const tiles = kpiTiles(performance.measurements) + socPowerTiles(performance.measurements, mlaOnly);
   const details = performanceDetails(performance, run);
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}
     <p class="performance-context">${escapeHtml(performanceContext(performance))}${measurementSource(run, modelId)}</p>

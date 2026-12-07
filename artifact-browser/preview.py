@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from model_registry.benchmark_declarations import (  # noqa: E402
     benchmarked_profiles,
     dataset_names,
+    recognizes_speech,
     reference_metrics_by_model,
 )
 from model_registry.compile_matrix import build_matrix  # noqa: E402
@@ -460,7 +461,7 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
     """A whole-model performance report: the template's DevKit readings at a latency of this build's own.
 
     A multi-component model, such as RF-DETR, reports each component's layers and execution plan in the
-    order its pipeline runs them, and names that pipeline as its workload.
+    order its pipeline runs them, names that pipeline as its workload, and adds each component measured alone.
     """
     report = copy.deepcopy(_report_template("performance"))
     # Readings vary per build profile of the whole model.
@@ -473,6 +474,12 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
     for name in ("latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"):
         metrics[name] = round(metrics[name] * scale, 3)
     metrics["energy_per_inference_joules"] = metrics["avg_power_watts"] / metrics["throughput_fps"]
+    if recognizes_speech(model):
+        # A speech report holds RTFx and the stages of one step, and no throughput or energy per inference.
+        del metrics["throughput_fps"], metrics["energy_per_inference_joules"]
+        metrics["rtfx"] = round(400 / latency, 1)
+        for stage, share in (("feature", 0.1), ("encoder", 0.7), ("decoder", 0.2)):
+            metrics[f"{stage}_latency_ms"] = round(latency * share, 3)
     memory = report["telemetry"]["mla_memory_mib"]
     memory_scale = (16.0 + _fraction("memory", *key) * 240.0) / memory["maximum"]
     memory.update({name: round(memory[name] * memory_scale, 1) for name in ("mean", "minimum", "maximum")})
@@ -504,15 +511,21 @@ def _performance_report(model: dict, profile_id: str) -> dict[str, Any]:
             "mla_layer_stats": {"status": "ok", "layers": layers},
             "mla_stage_stats": {"status": "ok", "stages": stages},
         }
-    if model.get("performance", {}).get("scope") == "components":
+    independent = model.get("performance", {}).get("scope") == "components"
+    if independent or len(components) > 1:
         for index, (name, component) in enumerate(report["components"].items(), 1):
+            # A component measured alone runs faster than the whole model whose MLA time it shares.
+            factor = index if independent else index + 1
             measured = copy.deepcopy(metrics)
-            measured["throughput_fps"] *= index
+            measured["throughput_fps"] *= factor
             for key in ("latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"):
-                measured[key] /= index
+                measured[key] /= factor
             measured["energy_per_inference_joules"] = measured["avg_power_watts"] / measured["throughput_fps"]
+            label = name.replace("_", " ")
+            workload = f"Independent {label} benchmark" if independent else f"{label} alone, synthetic inputs"
             component.update(metrics=measured, telemetry=copy.deepcopy(report["telemetry"]),
-                             workload=f"Independent {name.replace('_', ' ')} benchmark; illustrative preview data")
+                             workload=f"{workload}; illustrative preview data")
+    if independent:
         for key in ("metrics", "telemetry", "workload"):
             del report[key]
         report["scope"] = "components"

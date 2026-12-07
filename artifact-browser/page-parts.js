@@ -45,8 +45,8 @@ export function keyValue(label, value, { copy = false, mono = false } = {}) {
   return `<div class="key-value"><dt>${escapeHtml(label)}</dt><dd class="${mono ? "mono" : ""}"><span title="${safeValue}">${safeValue}</span>${copy && value ? `<button type="button" class="copy-button" data-copy="${safeValue}" aria-label="Copy ${escapeHtml(label)}">${icons.copy}</button>` : ""}</dd></div>`;
 }
 
-export function tile(label, text, unit, qualifier = "") {
-  return `<div class="kpi"><span>${escapeHtml(label)}${qualifier ? `<span class="qualifier">(${escapeHtml(qualifier)})</span>` : ""}</span><strong>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></strong></div>`;
+export function tile(label, text, unit, qualifier = "", info = "") {
+  return `<div class="kpi"><span>${escapeHtml(label)}${qualifier ? `<span class="qualifier">(${escapeHtml(qualifier)})</span>` : ""}${infoMark(info)}</span><strong>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></strong></div>`;
 }
 
 // The board a run targets, as the page names it, such as "Modalix".

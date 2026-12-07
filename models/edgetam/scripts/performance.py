@@ -9,8 +9,9 @@ that frame.
 
 Latency runs one frame at a time and reports each step's share. In the throughput pass the image encoder works ahead
 on the next frames while the tracker finishes the current one. A frame's memory attention needs the previous frame's
-memory, so the other three components run in order. The script also records each MPK's MLA layer and stage stats
-and its execution plan.
+memory, so the other three components run in order. Then it measures each component alone with Core's benchmark and
+synthetic inputs, for its own latency, throughput, power and MLA stats beside the whole model's, and records each
+MPK's execution plan.
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ NO_OBJECT_LOGIT = -1024.0
 # A 16-pointer bank is full after this many frames, so the measured frames all attend to a full bank.
 WARMUP_FRAMES = 20
 MEASURED_FRAMES = 1000
+# Core's runs of each component alone, after the whole model, measure as many samples as a single-component benchmark.
+COMPONENT_SAMPLES = 1000
 MIN_DURATION_S = 60
 TIMEOUT_MS = 10000
 # Frames the image encoder may work ahead of the tracker; more adds latency without adding throughput.
@@ -293,20 +296,24 @@ class Tracker:
         return mask
 
 
-def mla_stats(mpk: Path) -> tuple[dict[str, object], dict[str, object]]:
-    """Core's MLA layer and stage stats for one MPK, in the shape Core saves them. Their throughput is not the
-    model's, so Core's default run serves."""
+def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
+    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
+    options and Core's synthetic inputs, giving its latency, throughput, power and MLA stats. These never enter the
+    whole model's numbers."""
     options = pyneat.BenchmarkOptions()
+    options.num_samples = COMPONENT_SAMPLES
+    options.min_duration_ms = MIN_DURATION_S * 1000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    report = pyneat.Model(str(mpk)).benchmark(options)
-    layer_stats, stage_stats = report.mla_layer_stats, report.mla_stage_stats
-    layers = [
-        {"stage_index": layer.stage_index, "name": layer.name, "latency_us": layer.latency_us}
-        for layer in layer_stats.layers
-    ]
-    stages = [{"stage_index": stage.stage_index, "latency_us": stage.latency_us} for stage in stage_stats.stages]
-    return {"status": layer_stats.status, "layers": layers}, {"status": stage_stats.status, "stages": stages}
+    model_report.log(f"measuring {name} alone")
+    benchmark = model.benchmark(options)
+    model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
+    return model_report.from_performance(
+        benchmark,
+        {name: model},
+        workload=f"{name} alone: Core's synthetic inputs through the options the whole model loads it with, without "
+        "the CPU work between components",
+    )
 
 
 def frame_tensor(path: Path) -> pyneat.Tensor:
@@ -446,8 +453,7 @@ def write_report(
     latencies: list[float],
     throughput: Throughput,
     models: dict[str, pyneat.Model],
-    mla_layer_stats: dict[str, dict[str, object]],
-    mla_stage_stats: dict[str, dict[str, object]],
+    components: dict[str, model_report.Report],
 ) -> None:
     benchmark = pyneat.BenchmarkReport()
     benchmark.latency_ms = float(np.mean(latencies) * 1000)
@@ -468,16 +474,12 @@ def write_report(
             f"throughput with the image encoder up to {QUEUE_DEPTH} frames ahead"
         ),
         telemetry=throughput.telemetry,
-        mla_layer_stats=mla_layer_stats,
-        mla_stage_stats=mla_stage_stats,
+        components=components,
     )
     report.save(output)
 
 
 def benchmark_tracking(mpks: dict[str, Path], dataset_id: str, dataset: Path, output: Path) -> None:
-    mla_layer_stats, mla_stage_stats = {}, {}
-    for name, mpk in mpks.items():
-        mla_layer_stats[name], mla_stage_stats[name] = mla_stats(mpk)
     models = {name: pyneat.Model(str(mpks[name]), MODEL_OPTIONS[name]()) for name in COMPONENTS}
     image = sample_image(dataset)
     frame = frame_tensor(image)
@@ -491,8 +493,10 @@ def benchmark_tracking(mpks: dict[str, Path], dataset_id: str, dataset: Path, ou
     finally:
         for runner in tracker.runners.values():
             runner.close()
+    # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
+    components = {name: measure_component(name, model) for name, model in models.items()}
     frame_name = f"{dataset_id} {image.parent.name}/{image.name}"
-    write_report(output, frame_name, latencies, throughput, models, mla_layer_stats, mla_stage_stats)
+    write_report(output, frame_name, latencies, throughput, models, components)
     shares = ", ".join(f"{step} {steps_ms[step]:.2f} ms" for step in [*COMPONENTS, "cpu"])
     print(
         f"{throughput.fps:.2f} FPS over {throughput.frames} frames in {throughput.seconds:.1f} s; "

@@ -29,7 +29,7 @@ app.js  (routing, events)
 | `audience.js` | the list of what only the developer view shows | `audienceFacts` |
 | `state.js` | shared page state, configuration, and the audience facts of this build | `shows`, `state`, `elements` |
 | `model-view.js` | the model page: header, variants, overview, component rows, Details, license, the loading skeleton, and the error panel | `renderDetail`, `detailSkeleton`, `errorPanel` |
-| `performance-section.js` | Performance: the tiles, `DETAIL_CARDS`, power rails, the CSV, and the generative benchmark | `performanceSummary`, `generativeBenchmark` |
+| `performance-section.js` | Performance: the tiles, `DETAIL_CARDS`, power rails, the CSV, each component measured alone in the Performance card, and the generative benchmark | `performanceSummary`, `generativeBenchmark` |
 | `execution-section.js` | Execution Graph with its tooltip, Runtime Layer Analysis, and MLA Utilization | `executionGraphSection`, `layerAnalysisSection`, `renderMlaUtilization` |
 | `accuracy-section.js` | Accuracy: measured scores, coverage, published and FP32 baseline scores | `accuracyPanel`, and `accuracyHeadline`, which Compare and the catalog also use |
 | `page-parts.js` | markup and helpers that sections share | `tile`, `keyValue`, `infoMark`, `componentSwitch`, `measurementSource`, `trustedHttpsUrl` |

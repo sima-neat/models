@@ -1,13 +1,14 @@
 """Benchmark Supertonic 3 with Neat Core and save its report.
 
-Given --mpk vector_estimator=<path> --mpk vocoder=<path> and --resources <path>, the script measures a sentence
-at the longest length the model takes: the duration predictor and text encoder on the CPU, eight denoising steps
-of the vector estimator, with the classifier-free guidance and Euler update on the CPU between them, then the
-vocoder. A batch-2 vector estimator runs both guidance branches of a step in one call; a batch-1 one runs them as
-two calls. The latency pass runs one sentence at a time. A sentence's steps depend on each other, but sentences
-do not, so the throughput pass keeps several in flight with one thread per stage: the CPU front end, the vector
-estimator with the update between its steps, and the vocoder. Throughput is sentences per second. It also
-records each MPK's MLA layer and stage stats and its execution plan.
+Given --mpk vector_estimator=<path> --mpk vocoder=<path> and --resources <path>, the script measures a sentence at
+the longest length the model takes: the duration predictor and text encoder on the CPU, eight denoising steps of the
+vector estimator, with the classifier-free guidance and Euler update on the CPU between them, then the vocoder. A
+batch-2 vector estimator runs both guidance branches of a step in one call; a batch-1 one runs them as two calls.
+The latency pass runs one sentence at a time. A sentence's steps depend on each other, but sentences do not, so the
+throughput pass keeps several in flight with one thread per stage: the CPU front end, the vector estimator with the
+update between its steps, and the vocoder. Throughput is sentences per second. Then it measures each component alone
+with Core's benchmark and synthetic inputs, for its own latency, throughput, power and MLA stats beside the whole
+model's, and records each MPK's execution plan.
 """
 
 from __future__ import annotations
@@ -51,6 +52,8 @@ LATENT = (1, LATENT_LENGTH, 144)
 WARMUP_SENTENCES = 10
 MEASURED_SENTENCES = 200
 MIN_DURATION_S = 60
+# Core's runs of each component alone, after the whole model, measure as many samples as a single-component benchmark.
+COMPONENT_SAMPLES = 1000
 TIMEOUT_MS = 10000
 # Sentences the throughput pass keeps in flight; each has one step on the vector estimator at a time.
 IN_FLIGHT = 4
@@ -60,20 +63,24 @@ def percentile_ms(seconds: list[float], percentile: float) -> float:
     return float(np.percentile(seconds, percentile) * 1000)
 
 
-def mla_stats(mpk: Path) -> tuple[dict[str, object], dict[str, object]]:
-    """Core's MLA layer and stage stats for one MPK, in the shape Core saves them. Their throughput is not the
-    model's, so Core's default run serves."""
+def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
+    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
+    options and Core's synthetic inputs, giving its latency, throughput, power and MLA stats. These never enter the
+    whole model's numbers."""
     options = pyneat.BenchmarkOptions()
+    options.num_samples = COMPONENT_SAMPLES
+    options.min_duration_ms = MIN_DURATION_S * 1000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    report = pyneat.Model(str(mpk)).benchmark(options)
-    layer_stats, stage_stats = report.mla_layer_stats, report.mla_stage_stats
-    layers = [
-        {"stage_index": layer.stage_index, "name": layer.name, "latency_us": layer.latency_us}
-        for layer in layer_stats.layers
-    ]
-    stages = [{"stage_index": stage.stage_index, "latency_us": stage.latency_us} for stage in stage_stats.stages]
-    return {"status": layer_stats.status, "layers": layers}, {"status": stage_stats.status, "stages": stages}
+    model_report.log(f"measuring {name} alone")
+    benchmark = model.benchmark(options)
+    model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
+    return model_report.from_performance(
+        benchmark,
+        {name: model},
+        workload=f"{name} alone: Core's synthetic inputs through the options the whole model loads it with, without "
+        "the CPU work between components",
+    )
 
 
 def tensor(value: np.ndarray) -> pyneat.Tensor:
@@ -353,9 +360,6 @@ def measure_throughput(pipeline: Pipeline) -> Throughput:
 
 
 def benchmark_pipeline(mpks: dict[str, Path], resources: Path, output: Path) -> None:
-    mla_layer_stats, mla_stage_stats = {}, {}
-    for name, mpk in mpks.items():
-        mla_layer_stats[name], mla_stage_stats[name] = mla_stats(mpk)
     models = {name: pyneat.Model(str(mpk)) for name, mpk in mpks.items()}
     pipeline = Pipeline(models, resources)
     try:
@@ -363,6 +367,8 @@ def benchmark_pipeline(mpks: dict[str, Path], resources: Path, output: Path) -> 
         throughput = measure_throughput(pipeline)
     finally:
         pipeline.close()
+    # Each component alone, once the whole model's pipeline has closed, so nothing else runs on the MLA.
+    components = {name: measure_component(name, model) for name, model in models.items()}
     benchmark = pyneat.BenchmarkReport()
     benchmark.latency_ms = float(np.mean(latencies) * 1000)
     benchmark.latency_p50_ms = percentile_ms(latencies, 50)
@@ -382,8 +388,7 @@ def benchmark_pipeline(mpks: dict[str, Path], resources: Path, output: Path) -> 
             f"{IN_FLIGHT} sentences in flight with one thread per stage"
         ),
         telemetry=throughput.telemetry,
-        mla_layer_stats=mla_layer_stats,
-        mla_stage_stats=mla_stage_stats,
+        components=components,
     )
     report.save(output)
     print(f"{benchmark.fps:.2f} sentences/s over {throughput.sentences} sentences in {throughput.seconds:.1f} s; "

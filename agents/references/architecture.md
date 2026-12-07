@@ -62,7 +62,8 @@ taxonomies/                model-taxonomy.yaml: model categories and display lab
 tests/                     repository-wide tests, browser tests in tests/browser/, fixtures
 tools/model_registry/      the model-registry command and the shared lifecycle code
 tools/model_report/        the report writer and metric vocabulary used on the DevKit
-tools/model_inputs/        the image listing and benchmark frame that model scripts share
+tools/model_inputs/        the image listing, benchmark frame, and FLEURS recordings that
+                           model scripts share
 website/                   the Docusaurus site and the scripts that assemble the portal
 ```
 
@@ -70,6 +71,8 @@ Root files: `pyproject.toml` installs `tools/` as the `model-registry` command.
 `conftest.py` holds the fixtures of each model's tests. `naming-conventions.yaml` is an
 author reference for build profile IDs and MPK names, and no code loads it. `state.json`
 is the registry release state ([CI flow](ci-flow.md#registry-release-state)).
+`representative-models.yaml` names the models every push builds and benchmarks
+([which models a push plans](branch-catalogs.md#which-models-a-push-plans)).
 
 A model folder may hold only the entries in `MODEL_FOLDER_ENTRIES` (`model.py`), and
 `validate` rejects any other entry. A model's `tests/` may hold only `TESTS_DIR_ENTRIES`
@@ -89,7 +92,7 @@ marked CI only from the author package.
 | `model.py` | Loading and validating `model.yaml` and the model folder (`load_models`). Expanding it into components, build profiles with their one compile invocation, and the `default` package. MPK file names (`mpk_filename`). It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build: a rule that only a benchmark needs goes in `benchmark_declarations.py`. |
 | `compile_matrix.py` | The compile matrix: one entry per compile invocation, with its compile fingerprint and the benchmark stages that measure it (`build_matrix`). |
 | `fingerprints.py` | `compile_fingerprint`, `benchmark_fingerprint`, the shared files each one hashes, and each benchmark's run type. |
-| `stage_plan.py` | Which builds compile and which benchmarks run (`plan_stages`), the registry reads that decision needs, base-branch resolution, the merge of source catalogs, and the check that `main` can take a merge from `develop` without compiling, losing a result, promoting a build without results, or keeping a promoted build of an undeclared profile (`find_main_merge_blockers`). |
+| `stage_plan.py` | Which models a push plans (`load_representative_models`, `models_planned_by_push`), which builds compile and which benchmarks run (`plan_stages`), the registry reads that decision needs, base-branch resolution, the merge of source catalogs, and the check that `main` can take a merge from `develop` without compiling, losing a result, promoting a build without results, or keeping a promoted build of a profile that no longer builds on demand (`find_main_merge_blockers`). |
 | `conversion.py` | The conversion fingerprint, declared outputs, bundles, conversion publication, the saved selection a plan records, and exact downloads. |
 | `registry_http.py` | The signed HTTP transport, and registry reads that sign only the configured IAM API. |
 | `registry.py` (CI only) | Publishing compile runs, packages with their fidelity report and MLA stage simulation, model documentation, and the branch catalog. Staging a published build's receipts and file list for a benchmark (`stage-registry-build`). |
@@ -124,10 +127,15 @@ no compiler dependency.
 
 | Module | Owns |
 | --- | --- |
-| `__init__.py` | Building `model-report.json` from what Core returned: `from_performance`, `from_component_performance`, `from_accuracy`, and `from_generation` for LLiMa. Also `log`, which a benchmark script prints its progress with. |
+| `__init__.py` | Building `model-report.json` from what Core returned: `from_performance`, which also takes each component measured alone, `from_component_performance`, `from_accuracy`, and `from_generation` for LLiMa. Also `log`, which a benchmark script prints its progress with. |
 | `board_telemetry.py` | Sentinel traces around measured inference, summarized like Core's telemetry, and stopping a recording a killed benchmark left active (`stop_active_recording`). |
 | `generation_benchmark.py` | MoLE timings, dataset comparisons, and telemetry for deployed LLiMa models. |
-| `metrics.json` | The one metric vocabulary: each metric's stage, label, unit, direction, Vulcan measurement name (`registry_name`), and whether a performance report requires it. |
+| `speech_performance.py` | Timing a speech recognition model: warm-up and timed passes over the recordings with board telemetry (`measure_transcription`), and the performance report with `rtfx`, the latency of one step, and the feature, encoder, and decoder latency of that step, without throughput (`report`). `ModelWithoutExecutionPlan` stands in for a component Core can export no plan for. Hashed only into the performance fingerprints of models with the task `automatic_speech_recognition`. |
+| `speech_accuracy.py` | The loop a speech model's `accuracy.py` runs over its recordings (`transcribe_recordings`). Hashed with the scorer. |
+| `speech_transcript.py` | What the shared speech modules ask of a model: `transcribe(audio)` yields a `Step` after each step, with the text so far and the seconds of its `STAGES`. `StageClock` times the stages inside the model's `transcribe`, and `final_transcript` reads the last step's text. Hashed into both speech tooling lists. |
+| `speech_error_rates.py` | Scoring speech recognition transcripts: one text normalization per language, then corpus word and character error rates (`wer`, `wer_as_written`, `cer`), which `error_rates` returns together. Hashed only into the accuracy fingerprints of models that must report `wer`, `wer_as_written` or `cer`. |
+| `english_normalizer.py`, `english_spelling.json` | Whisper's English text normalizer and its British-American spelling map, which `speech_error_rates.py` scores English with. Hashed with it. |
+| `metrics.json` | The one metric vocabulary: each metric's stage, label, unit, direction, Vulcan measurement name (`registry_name`), and whether a performance report requires it. A speech recognition report requires `REQUIRED_SPEECH_PERFORMANCE_METRICS` in `report_publication.py` instead. |
 
 ### `tools/model_inputs`
 
@@ -135,6 +143,7 @@ no compiler dependency.
 | --- | --- |
 | `images.py` | Listing a dataset's images from its directory or tar archive (`image_names`) and reading the named ones (`read_images`). It needs only the Python standard library. It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build, including those whose `calibration.py` does not import it. |
 | `frame.py` | The 720p benchmark frame of an image model: `read_rgb`, `letterbox_to_720p`, and the frame size. It needs OpenCV and NumPy, and a performance fingerprint hashes it for a model that PyNeat measures. |
+| `fleurs.py` | The test split of a FLEURS dataset: its recordings in filename order (`recordings`), the seeded `--limit` sample (`sample`), the first recordings that hold 30 s for a performance run (`performance_recordings`), and a recording's samples from its PCM16 or float32 WAV (`read_audio`). It needs NumPy. Hashed into both speech tooling lists. |
 
 ## Stages and fingerprints
 
@@ -152,7 +161,9 @@ request.
 | accuracy | `scripts/run_model_accuracy.sh` | `scripts/accuracy.py` | `benchmark_fingerprint` | one `model_accuracy` run under the package run |
 
 A fingerprint is a SHA-256 of every input that decides a stage's result. CI runs a stage
-only when the registry holds no result for the current fingerprint
+only when the run plans the model
+([which models a push plans](branch-catalogs.md#which-models-a-push-plans)) and the
+registry holds no result for the current fingerprint
 ([branch catalogs](branch-catalogs.md#what-a-push-compiles-and-benchmarks)). The code is
 the truth for what each fingerprint hashes:
 
@@ -160,7 +171,7 @@ the truth for what each fingerprint hashes:
 | --- | --- |
 | ONNX compile | The profile's projection of `model.yaml` (sources, parameters, calibration pin, `numerical_fidelity`, `resources`), the compiler identity, the files in `COMPILE_TOOLING`, `fidelity.py` for a model that declares `numerical_fidelity`, and every `.py` and `.sh` file under the model's `scripts/` that is not in `NON_COMPILE_SCRIPTS`. |
 | LLiMa compile | Checkpoint content, target, the component's `parameters`, and the compiler identity. No script or shared file. |
-| benchmark | Each component's compile run ID, plus its MPK SHA-256 for an ONNX build. The stage's `model.yaml` declaration without `build_profiles`. For accuracy it includes the metrics each dataset's `datasets/<id>.yaml` requires for the model's tasks. The stage script and its optional requirements file. `PERFORMANCE_TOOLING` or `ACCURACY_TOOLING`. Performance adds `LLIMA_PERFORMANCE_TOOLING` for a model MoLE measures and `tools/model_inputs/frame.py` for a model PyNeat measures. The DevKit runtime pins. A performance fingerprint adds the profile's `benchmark_baseline` with that baseline's compile fingerprint. |
+| benchmark | Each component's compile run ID, plus its MPK SHA-256 for an ONNX build. The stage's `model.yaml` declaration without `build_profiles`. For accuracy it includes the metrics each dataset's `datasets/<id>.yaml` requires for the model's tasks. The stage script and its optional requirements file. `PERFORMANCE_TOOLING` or `ACCURACY_TOOLING`. Performance adds `LLIMA_PERFORMANCE_TOOLING` for a model MoLE measures, `tools/model_inputs/frame.py` for a model PyNeat measures, and `SPEECH_PERFORMANCE_TOOLING` for a model with the task `automatic_speech_recognition`. Accuracy adds `SPEECH_ACCURACY_TOOLING` for a model whose accuracy datasets require `wer`, `wer_as_written` or `cer`. The DevKit runtime pins. A performance fingerprint adds the profile's `benchmark_baseline` with that baseline's compile fingerprint. |
 | conversion | `conversion.source`, `conversion.outputs`, `FINGERPRINT_VERSION`, and the model's conversion files under `scripts/`. No shared file. |
 
 [What a change reruns](../../docs/adding-a-model.md#9-know-what-a-change-reruns) lists each
@@ -180,7 +191,8 @@ Rules for changing what a stage depends on:
 - A recompiled build has new compile run IDs, so its benchmark fingerprints change and its
   benchmarks run again.
 - No fingerprint includes a model's `tests/`, `tools/model_report/metrics.json`, the
-  license, `reference_metrics`, `build-on-demand`, or the runner class and market.
+  license, `reference_metrics`, `build-on-demand`, `representative-models.yaml`, or the
+  runner class and market.
 - Keep the conversion fingerprint free of shared files. The ONNX opset in
   `deps/manifest.json` is its one shared value. A fingerprint with no published
   conversion fails `plan-stages`, and with it the whole run, until someone runs Vulcan
