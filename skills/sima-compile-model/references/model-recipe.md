@@ -250,11 +250,12 @@ its components in one invocation named after it. The recipe does this:
   or one that compares outputs between several components.
 - The MPK audit identifies the model's outputs by their order and byte sizes,
   not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
-  that no other plugin reads, in the ONNX's output order, and the compiler
-  names them after its last plugin: `pass_through_out_0` and
-  `pass_through_out_1` in a `dino_resnet_50` build, `cast_4/assignment` in a
-  `lightglue_superpoint` `w16a16` build. A float32 output takes four bytes per
-  value.
+  that no other plugin reads, and the compiler names them after its last
+  plugin: `pass_through_out_0` and `pass_through_out_1` in a `dino_resnet_50`
+  build, `cast_4/assignment` in a `lightglue_superpoint` `w16a16` build. In
+  both `dino_resnet_50` builds they came in the ONNX's output order; check the
+  order on your own build, for example through outputs whose byte sizes
+  differ. A float32 output takes four bytes per value.
 - When a compile fails without a clear error, compile again at `DEBUG`. Run a
   Models recipe with the environment variable `GITHUB_ACTIONS=true` set, which
   `compiler_log_level` reads. In your own recipe, pass
