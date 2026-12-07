@@ -53,6 +53,7 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
+        # 2,048 bins as in yolov8m's recipe; no other bin count was measured on this model.
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   w8a16:
