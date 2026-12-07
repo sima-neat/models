@@ -75,6 +75,17 @@ def test_descriptors_sample_bilinearly_between_cells(keypoints: ModuleType) -> N
     np.testing.assert_allclose(sampled, [[2 ** -0.5, 2 ** -0.5]], atol=1e-3)
 
 
+def test_lightglue_sampling_maps_pixels_as_lightglue_does(keypoints: ModuleType) -> None:
+    dense = np.zeros((2, 60, 80), np.float32)
+    dense[0, :, :40], dense[1, :, 40:] = 1.0, 1.0
+    # LightGlue maps pixel x to cell (x - 3.5) / 635.5 * 79, so x = 321.25 lies halfway between cells 39 and 40.
+    halfway = np.array([[321.25, 100.0]], np.float32)
+
+    sampled = keypoints.sample_descriptors_lightglue(halfway, dense)
+
+    np.testing.assert_allclose(sampled, [[2 ** -0.5, 2 ** -0.5]], atol=1e-3)
+
+
 def test_descriptors_read_zeros_outside_the_grid(keypoints: ModuleType) -> None:
     dense = np.zeros((2, 60, 80), np.float32)
     dense[0, :, 0], dense[1, :, 1] = 1.0, 1.0

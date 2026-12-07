@@ -34,14 +34,14 @@ Both outputs are on an 80×60 grid, one cell per 8×8 pixels.
 
 Postprocessing:
 
-[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `SuperPoint` and profile `MagicLeapDemoV1` runs these steps for you:
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `SuperPoint`, profile `LightGlueV1`, score threshold 0.005, NMS radius 4 and border margin 4 runs these steps for you. They select the keypoints these weights' upstream code selects:
 
 1. Apply softmax over each cell's 65 values, drop the last, and place the other 64 on the cell's pixels, row by row. This gives a 640×480 score map.
-2. Keep the pixels scoring at least 0.015.
-3. Go through the kept pixels from the highest score down. Keep each one as a keypoint and remove every other pixel within 4 pixels of it.
+2. Keep each pixel that scores highest within 4 pixels in every direction. Then, twice, set every pixel within 4 pixels of a kept one to zero, and also keep each other pixel that scores highest within 4 pixels in every direction on that map.
+3. Keep the pixels scoring above 0.005.
 4. Drop keypoints within 4 pixels of an image edge.
 5. Keep the 1,000 highest-scoring keypoints.
-6. Scale each cell's descriptor to unit length, interpolate it bilinearly at each keypoint, and scale the result to unit length.
+6. Scale each cell's descriptor to unit length, interpolate it bilinearly at cell coordinates ((x − 3.5) / 635.5 × 79, (y − 3.5) / 475.5 × 59), and scale the result to unit length.
 
 ## Building applications
 

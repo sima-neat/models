@@ -3,11 +3,11 @@
 It scores the SuperPoint paper's HPatches pairs: in each sequence, image 1 is paired with images 2 to 6 and their
 dataset homographies H_1_k. The other choices are this package's, not the paper's Table 4 protocol: the 106
 hpatches-val sequences of HPatches' 116; every image resized to the 640x480 input without keeping its aspect ratio,
-and each homography rescaled with it; Neat's SuperPoint decoder with Magic Leap's demo settings, keeping at most 1000
-keypoints per image, as performance.py does; and one-way nearest-neighbour matching by descriptor. A keypoint is
-repeated when the other image has one within 3 pixels of its projection. The homography is estimated with OpenCV's
-RANSAC from each image-1 keypoint's nearest neighbour, and is correct when the image corners land within 3 pixels on
-average.
+and each homography rescaled with it; Neat's SuperPoint decoder with its LightGlueV1 profile at upstream's threshold,
+NMS radius and border, keeping at most 1000 keypoints per image, as performance.py does; and one-way nearest-neighbour
+matching by descriptor. A keypoint is repeated when the other image has one within 3 pixels of its projection. The
+homography is estimated with OpenCV's RANSAC from each image-1 keypoint's nearest neighbour, and is correct when the
+image corners land within 3 pixels on average.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import model_report
 import numpy as np
-from keypoints import HEIGHT, WIDTH, decode_image, preprocess
+from keypoints import BORDER, HEIGHT, KEYPOINT_THRESHOLD, NMS_RADIUS, WIDTH, decode_image, preprocess
 from model_report import log
 
 SPLIT = "val"
@@ -39,7 +39,7 @@ PREFETCH = 8
 
 
 def tensor_options():
-    """PyNeat options for the 640x480 grayscale input this script prepares, decoded with Magic Leap's demo settings."""
+    """PyNeat options for the 640x480 grayscale input this script prepares, decoded as Neat's LightGlueV1 profile."""
     import pyneat
 
     options = pyneat.ModelOptions()
@@ -49,8 +49,12 @@ def tensor_options():
     options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
     options.preprocess.normalize.enable = pyneat.AutoFlag.Off
     options.decode_type = pyneat.BoxDecodeType.SuperPoint
-    # Magic Leap's demo decode: threshold 0.015, NMS radius 4 and a 4-pixel border, keeping the paper's 1000 keypoints.
-    options.superpoint.profile = pyneat.SuperPointProfile.MagicLeapDemoV1
+    # LightGlueV1 selects superpoint_pytorch.py's keypoints; its threshold, NMS radius and border are upstream's
+    # defaults. The paper's 1000 keypoints.
+    options.superpoint.profile = pyneat.SuperPointProfile.LightGlueV1
+    options.score_threshold = KEYPOINT_THRESHOLD
+    options.superpoint.nms_radius = NMS_RADIUS
+    options.superpoint.border_margin = BORDER
     options.top_k = TOP_K
     return options
 

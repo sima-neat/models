@@ -485,14 +485,18 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
         assert any(f"{name} in a 1280x720" in report["workload"] for name in ("000000000001.jpg", "000000000002.jpg"))
     elif getattr(options, "decode_type", "") == "SuperPoint":
         # SuperPoint takes the frame stretched to its input, converted to GRAY8, scaled to [0, 1] without a preset,
-        # and decodes it with Magic Leap's demo settings, as the accuracy stage does.
+        # and decodes it with the profile its accuracy stage uses: Magic Leap's demo settings, or LightGlueV1 at
+        # upstream's threshold, NMS radius and border.
         assert_letterboxed_frame(frame)
         color = options.preprocess.color_convert
         assert (options.preprocess.resize.mode, color.enable, color.input_format, color.output_format) == (
             "Stretch", "On", "PreprocessColorFormat.RGB", "PreprocessColorFormat.GRAY8"
         )
         assert not hasattr(options.preprocess, "preset")
-        assert (options.superpoint.profile, options.top_k) == ("MagicLeapDemoV1", 1000)
+        assert (options.superpoint.profile, options.top_k) in {("MagicLeapDemoV1", 1000), ("LightGlueV1", 1000)}
+        if options.superpoint.profile == "LightGlueV1":
+            settings = (options.score_threshold, options.superpoint.nms_radius, options.superpoint.border_margin)
+            assert settings == (0.005, 4, 4)
         assert "v_scene/1.ppm" in report["workload"]
     elif first_accuracy_dataset(script) == "ade20k":
         # A semantic segmenter benchmarks an ADE20K validation image, stretched to its input with the ImageNet preset.

@@ -72,18 +72,11 @@ def score_map(logits: np.ndarray) -> np.ndarray:
     return simple_nms(scores.transpose(0, 2, 1, 3).reshape(cells_y * CELL, cells_x * CELL))
 
 
-def sample_descriptors(keypoints: np.ndarray, raw_descriptors: np.ndarray) -> np.ndarray:
-    """L2-normalize [256, H/8, W/8] coarse descriptors, sample them bilinearly at the keypoints, normalize again.
-
-    superpoint_pytorch.py samples with grid_sample(align_corners=False) at (x + 0.5) / (8 * width) on the -1..1 grid,
-    which is cell coordinate (x + 0.5) / 8 - 0.5, and reads zeros outside the grid.
-    """
-    dense = np.asarray(raw_descriptors, dtype=np.float32)
-    dense = dense / np.maximum(np.linalg.norm(dense, axis=0, keepdims=True), 1e-12)
+def _sample_bilinear(dense: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Bilinear samples of a [C, H, W] map at cell coordinates (x, y), reading zeros outside the grid, normalized."""
     channels, height, width = dense.shape
-    x, y = (keypoints[:, 0] + 0.5) / CELL - 0.5, (keypoints[:, 1] + 0.5) / CELL - 0.5
     x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
-    sampled = np.zeros((len(keypoints), channels), np.float32)
+    sampled = np.zeros((len(x), channels), np.float32)
     for dx in (0, 1):
         for dy in (0, 1):
             xi, yi = x0 + dx, y0 + dy
@@ -93,8 +86,36 @@ def sample_descriptors(keypoints: np.ndarray, raw_descriptors: np.ndarray) -> np
     return sampled / np.maximum(np.linalg.norm(sampled, axis=1, keepdims=True), 1e-12)
 
 
+def _unit(raw_descriptors: np.ndarray) -> np.ndarray:
+    dense = np.asarray(raw_descriptors, dtype=np.float32)
+    return dense / np.maximum(np.linalg.norm(dense, axis=0, keepdims=True), 1e-12)
+
+
+def sample_descriptors(keypoints: np.ndarray, raw_descriptors: np.ndarray) -> np.ndarray:
+    """L2-normalize [256, H/8, W/8] coarse descriptors, sample them bilinearly at the keypoints, normalize again.
+
+    superpoint_pytorch.py samples with grid_sample(align_corners=False) at (x + 0.5) / (8 * width) on the -1..1 grid,
+    which is cell coordinate (x + 0.5) / 8 - 0.5, and reads zeros outside the grid.
+    """
+    x, y = (keypoints[:, 0] + 0.5) / CELL - 0.5, (keypoints[:, 1] + 0.5) / CELL - 0.5
+    return _sample_bilinear(_unit(raw_descriptors), x, y)
+
+
+def sample_descriptors_lightglue(keypoints: np.ndarray, raw_descriptors: np.ndarray) -> np.ndarray:
+    """sample_descriptors at LightGlue's coordinates, as Neat's LightGlueV1 profile samples.
+
+    cvg/LightGlue's SuperPoint samples with grid_sample(align_corners=True) at (x - 3.5) / (8 * width - 4.5) on the
+    0..1 grid, which is cell coordinate (x - 3.5) / (8 * width - 4.5) * (width - 1).
+    """
+    unit = _unit(raw_descriptors)
+    _, height, width = unit.shape
+    x = (keypoints[:, 0] - CELL / 2 + 0.5) / (CELL * width - CELL / 2 - 0.5) * (width - 1)
+    y = (keypoints[:, 1] - CELL / 2 + 0.5) / (CELL * height - CELL / 2 - 0.5) * (height - 1)
+    return _sample_bilinear(unit, x, y)
+
+
 def select_keypoints(scores: np.ndarray, descriptors: np.ndarray, threshold: float = KEYPOINT_THRESHOLD,
-                     limit: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                     limit: int | None = None, sample=sample_descriptors) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Keypoints of an [H, W] score map after NMS: (x, y) pixels above the threshold and off the border, their scores,
     and the [256, H/8, W/8] descriptors sampled there.
 
@@ -108,13 +129,13 @@ def select_keypoints(scores: np.ndarray, descriptors: np.ndarray, threshold: flo
         order = np.argsort(-values, kind="stable")[:limit]
         ys, xs, values = ys[order], xs[order], values[order]
     keypoints = np.stack([xs, ys], axis=1).astype(np.float32)
-    return keypoints, values.astype(np.float32), sample_descriptors(keypoints, descriptors)
+    return keypoints, values.astype(np.float32), sample(keypoints, descriptors)
 
 
 def decode(logits: np.ndarray, raw_descriptors: np.ndarray, threshold: float = KEYPOINT_THRESHOLD,
-           limit: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+           limit: int | None = None, sample=sample_descriptors) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Decode one image's channels-first raw heads: (x, y) pixel keypoints, scores and unit descriptors."""
-    return select_keypoints(score_map(logits), raw_descriptors, threshold, limit)
+    return select_keypoints(score_map(logits), raw_descriptors, threshold, limit, sample)
 
 
 def synthetic_image(seed: int) -> np.ndarray:

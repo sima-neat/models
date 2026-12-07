@@ -82,13 +82,13 @@ performance: {}
 # No published score is comparable to this package. rpautrat/SuperPoint's README reports HPatches repeatability
 # (300 points, NMS 4) and homography estimation (1000 points, NMS 8) for its TensorFlow model, split into
 # illumination and viewpoint sequences, while this package scores the 106 hpatches-val sequences together with
-# Magic Leap's demo decode. scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs.
+# Neat's LightGlueV1 decode. scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: hpatches, split: val}
   conditions: >-
     FP32 ONNX on ONNX Runtime CPU; the 106 hpatches-val sequences of HPatches' 116; every image resized to 640x480
-    without keeping its aspect ratio; Magic Leap's demo decode in NumPy, at most 1000 keypoints per image; one-way
-    nearest-neighbour descriptor matching
-  metrics: {keypoint_repeatability: 0.6281, homography_accuracy: 0.7755}
+    without keeping its aspect ratio; Neat's LightGlueV1 decode in NumPy (threshold 0.005, NMS radius 4, border 4),
+    at most 1000 keypoints per image; one-way nearest-neighbour descriptor matching
+  metrics: {keypoint_repeatability: 0.6246, homography_accuracy: 0.7755}

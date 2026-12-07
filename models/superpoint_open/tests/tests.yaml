@@ -3,26 +3,8 @@ conversion:
 compile:
   run_tests: true
 accuracy:
-  run_tests: true
-  expected:
-    w16a16:
-      hpatches-val:
-        keypoint_repeatability: 0.6278
-        homography_accuracy: 0.8000
-    w8a8:
-      hpatches-val:
-        keypoint_repeatability: 0.6209
-        homography_accuracy: 0.7792
-    w8a16:
-      hpatches-val:
-        keypoint_repeatability: 0.6250
-        homography_accuracy: 0.8057
+  run_tests: false
+  skip_reason: The decode changed to Neat's LightGlueV1 profile, so no build has a published report to expect values from yet.
 performance:
-  run_tests: true
-  expected:
-    w16a16:
-      throughput_fps: 95.4
-    w8a8:
-      throughput_fps: 172.8
-    w8a16:
-      throughput_fps: 98.8
+  run_tests: false
+  skip_reason: The decode changed to Neat's LightGlueV1 profile, so no build has a published report to expect values from yet.

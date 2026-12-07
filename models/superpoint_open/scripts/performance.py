@@ -45,9 +45,13 @@ options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
 options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.GRAY8
 options.preprocess.normalize.enable = pyneat.AutoFlag.On
 options.decode_type = pyneat.BoxDecodeType.SuperPoint
-# Magic Leap's demo decode, as accuracy.py measures it: threshold 0.015, NMS radius 4, a 4-pixel border and the best
-# 1000 keypoints.
-options.superpoint.profile = pyneat.SuperPointProfile.MagicLeapDemoV1
+# The LightGlueV1 decode accuracy.py measures, at keypoints.py's upstream threshold, NMS radius and border, and the best
+# 1000 keypoints. The values are repeated here because tests/test_model_report.py runs this script without its folder
+# on the import path.
+options.superpoint.profile = pyneat.SuperPointProfile.LightGlueV1
+options.score_threshold = 0.005
+options.superpoint.nms_radius = 4
+options.superpoint.border_margin = 4
 options.top_k = TOP_K
 model = pyneat.Model(args.mpk, options)
 # Request 1000 samples and a 60 s minimum measurement duration.
@@ -65,7 +69,7 @@ report = model_report.from_performance(
     workload=(
         f"{dataset_id} {image.parent.name}/{image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, "
         f"Neat preprocessing stretched to 640x480 and kept the red channel as grayscale, "
-        f"SuperPoint decoder (MagicLeapDemoV1, top {TOP_K}), {postprocess} post-processing"
+        f"SuperPoint decoder (LightGlueV1, top {TOP_K}), {postprocess} post-processing"
     ),
 )
 report.save(args.output)
