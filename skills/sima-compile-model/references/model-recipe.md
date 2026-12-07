@@ -254,8 +254,9 @@ its components in one invocation named after it. The recipe does this:
   plugin: `pass_through_out_0` and `pass_through_out_1` in a `dino_resnet_50`
   build, `cast_4/assignment` in a `lightglue_superpoint` `w16a16` build. In
   both `dino_resnet_50` builds they came in the ONNX's output order; check the
-  order on your own build, for example through outputs whose byte sizes
-  differ. A float32 output takes four bytes per value.
+  order on your own build: by byte size when the outputs' sizes differ, and
+  otherwise by comparing each MPK output with the ONNX's outputs on one input.
+  A float32 output takes four bytes per value.
 - When a compile fails without a clear error, compile again at `DEBUG`. Run a
   Models recipe with the environment variable `GITHUB_ACTIONS=true` set, which
   `compiler_log_level` reads. In your own recipe, pass

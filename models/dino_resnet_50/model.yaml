@@ -66,10 +66,8 @@ accuracy:
 
 performance: {}
 
-# The README of facebookresearch/dino prints k-NN and linear top-1 for this checkpoint on the full ImageNet val set,
-# with a 256 bicubic shorter-side resize and 224 center crop, k-NN over the ImageNet train set.
-# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs and leave-one-out protocol
-# instead.
+# facebookresearch/dino's k-NN and linear top-1 on the full ImageNet val set, as its eval_knn.py and eval_linear.py
+# measure them; scripts/fp32_baseline_accuracy.py measures the baseline on this package's own inputs and protocol.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
