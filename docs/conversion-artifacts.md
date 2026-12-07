@@ -13,9 +13,9 @@ compilation:
   source: conversion
 ```
 
-The checkpoint is a pinned Hugging Face file or a release file of a public
-GitHub repository. [Pin every input](adding-a-model.md#3-pin-every-input)
-lists the approved forms.
+The checkpoint is a pinned Hugging Face file or, as a fallback, a file on
+another approved host, such as a release file of a public GitHub repository.
+[Pin every input](adding-a-model.md#3-pin-every-input) lists the approved forms.
 
 ## What `convert.py` exports
 
