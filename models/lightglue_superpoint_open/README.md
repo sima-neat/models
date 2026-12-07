@@ -4,7 +4,7 @@
 
 ## Overview
 
-LightGlue for SuperPoint Open finds which keypoints of two images show the same point of the scene. Use it for visual odometry on a drone, to estimate how a camera moved between two frames, and to stitch images. It returns, for every keypoint pair, the probability that the two match, and your application picks the matches on the CPU. It does not detect keypoints: run SuperPoint Open on each image first. The official LightGlue weights are trained on the descriptors of Magic Leap's SuperPoint, not SuperPoint Open's; these weights are tuned for SuperPoint Open's. It is tuned on renders from a forward camera tilted down over an airfield, and takes exactly 512 keypoints per image.
+LightGlue for SuperPoint Open finds which keypoints of two images show the same point of the scene. Use it for visual odometry on a drone, to estimate how a camera moved between two frames, and to stitch images. It returns, for every keypoint pair, the probability that the two match, and your application picks the matches on the CPU. It does not detect keypoints: run SuperPoint Open on each image first. Unlike the official LightGlue weights, trained on Magic Leap SuperPoint descriptors, these are tuned for SuperPoint Open's. It is tuned on renders from a forward camera tilted down over an airfield, and takes exactly 512 keypoints per image.
 
 ## Inputs
 
@@ -18,7 +18,7 @@ Four float tensors: a position encoding and the descriptors of 512 SuperPoint Op
 Preprocessing:
 
 1. Resize each image to 640×480 without keeping the aspect ratio, and run SuperPoint Open on it.
-2. Decode its keypoints with suppression within 4 pixels, a score threshold of 0.0005, and no keypoints within 4 pixels of an edge. These weights were tuned on keypoints decoded with suppression within 2 pixels and no score threshold.
+2. Decode its keypoints with suppression within 4 pixels, a score threshold of 0.0005, and no keypoints within 4 pixels of an edge. The weights were tuned with suppression within 2 pixels and no threshold.
 3. Keep the 512 highest-scoring keypoints, best first. Skip a pair when an image yields fewer than 512.
 4. Scale each cell's descriptor to unit length, interpolate it bilinearly at cell coordinates ((x + 0.5) / 8 − 0.5, (y + 0.5) / 8 − 0.5), and scale the result to unit length.
 5. Normalize each position as ((x − 320) / 320, (y − 240) / 320).

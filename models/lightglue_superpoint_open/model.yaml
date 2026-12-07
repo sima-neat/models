@@ -99,6 +99,10 @@ performance: {}
 # authors of the weights it derives from evaluate Magic Leap SuperPoint keypoints. The builds compare with the FP32
 # baseline instead, which scripts/fp32_baseline_accuracy.py measures on this package's own inputs, on the ONNX
 # surgery.py exports from the converted weights.
+# These weights were tuned on keypoints decoded with NMS radius 2 and no score threshold. On the same pairs in FP32,
+# that decode scores pose AUC 0.1520 / 0.2850 / 0.4352, and descriptors sampled as Neat's LightGlueV1 decode samples
+# them, at ((x - 3.5) / 635.5 * 79, (y - 3.5) / 475.5 * 59), score 0.1524 / 0.2875 / 0.4369, against the baseline's
+# 0.1539 / 0.2854 / 0.4327: neither changes the result by more than 0.005.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
