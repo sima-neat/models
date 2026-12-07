@@ -3,10 +3,10 @@
 its numerical fidelity.
 
 surgery.py exports a static ONNX: two images' 512 keypoint encodings and descriptors in, their soft assignment out.
-Calibration and numerical fidelity use one seeded order of the yfcc100m-keypoints cal pairs: the INT8-activation
-build, w8a8, calibrates on the first pairs, and fidelity compares the quantized graph's assignment with the ONNX's on
-a later span. A W8A8 build runs the operations of its bf16_regions, if it declares any, in BF16.
-A build whose matches overlap the ONNX's too little stops there, before the MLA compile.
+Calibration and numerical fidelity use one seeded order of the yfcc100m-superpoint-open cal pairs: the INT8-activation
+builds, w8a8 and w8a8_mixed, calibrate on the first pairs, and fidelity compares the quantized graph's assignment with
+the ONNX's on a later span. A W8A8 build runs the operations of its bf16_regions, if it declares any, in BF16. A build
+whose matches overlap the ONNX's too little stops there, before the MLA compile.
 """
 
 from __future__ import annotations
@@ -121,7 +121,7 @@ def _quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
 
 
 def quantize(source: Path, profile_id: str, dataset: Path | None, seed: int) -> Any:
-    """Quantize the ONNX; the INT8-activation build calibrates on the first pairs of the cal pairs' seeded order."""
+    """Quantize the ONNX; the INT8-activation builds calibrate on the first pairs of the cal pairs' seeded order."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     config = _quantization_config(parameters)
     regions = _bf16_regions(profile_id, parameters)
@@ -136,7 +136,7 @@ def quantize(source: Path, profile_id: str, dataset: Path | None, seed: int) -> 
     calibration_data = None
     if not _bf16_activations(parameters["precision"]):
         samples = calibration_inputs(dataset, seed, int(parameters["calibration_samples"]))
-        print(f"Calibrating on {int(parameters['calibration_samples'])} yfcc100m-keypoints cal pairs", flush=True)
+        print(f"Calibrating on {int(parameters['calibration_samples'])} yfcc100m-superpoint-open cal pairs", flush=True)
         data = {InputName(name): samples[name] for name in INPUT_SHAPES}
         calibration_data = convert_data_generator_to_iterable(DataGenerator(data))
     quantized = loaded.quantize(

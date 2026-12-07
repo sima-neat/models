@@ -16,7 +16,7 @@ IDENTITY = " ".join(["1 0 0 0 1 0 0 0 1"] * 2 + ["1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 
 
 
 def _write_val(root: Path, images: int) -> Path:
-    """A yfcc100m-keypoints val directory of 512-keypoint images, spread over the 640x480 input, and pairs of
+    """A yfcc100m-superpoint-open val directory of 512-keypoint images, spread over the 640x480 input, and pairs of
     consecutive images."""
     names = [f"s/{index}.jpg" for index in range(images)]
     keypoints = np.stack(np.meshgrid(np.linspace(20, 620, 32), np.linspace(20, 460, 16)), -1).reshape(512, 2)
@@ -42,7 +42,7 @@ def _diagonal() -> np.ndarray:
 
 def test_ground_truth_and_images_read_every_value(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
     script = load_script("accuracy")
-    root = _write_val(tmp_path / "yfcc100m-keypoints-val", 2)
+    root = _write_val(tmp_path / "yfcc100m-superpoint-open-val", 2)
     pairs_file = root / "annotations" / "pairs_val.txt"
 
     ((pair, truth),) = script.read_ground_truth(root).items()
@@ -143,7 +143,7 @@ def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pai
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     script = load_script("accuracy")
-    _write_val(tmp_path / "yfcc100m-keypoints-val", 3)
+    _write_val(tmp_path / "yfcc100m-superpoint-open-val", 3)
     pyneat = sys.modules["pyneat"]
     monkeypatch.setattr(pyneat.Tensor, "from_numpy", lambda array, **options: (array, options))
     runner = pyneat.Model.return_value.build.return_value
@@ -152,7 +152,7 @@ def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pai
     monkeypatch.setattr(script.model_report, "from_accuracy", lambda datasets: (
         reports.append(datasets) or SimpleNamespace(save=lambda output: None, document={"datasets": datasets})
     ))
-    dataset = f"yfcc100m-keypoints-val={tmp_path}"
+    dataset = f"yfcc100m-superpoint-open-val={tmp_path}"
 
     assert script.main(["--mpk", "model=m.tar.gz", "--dataset", dataset, "--output", "out"]) == 0
 
@@ -163,7 +163,7 @@ def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pai
     assert [array.shape for array, _ in tensors] == [(1, 1, 512, 128), (1, 1, 512, 256)] * 2
     assert all(options == {"copy": True, "memory": pyneat.TensorMemory.EV74} for _, options in tensors)
     ((dataset_id, result),) = reports[0].items()
-    assert dataset_id == "yfcc100m-keypoints-val"
+    assert dataset_id == "yfcc100m-superpoint-open-val"
     assert set(result["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
     assert (result["evaluated_samples"], result["details"]["mean_matches"]) == (2, 512)
 
@@ -172,7 +172,7 @@ def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     baseline = load_script("fp32_baseline_accuracy")
-    _write_val(tmp_path / "yfcc100m-keypoints-val", 3)
+    _write_val(tmp_path / "yfcc100m-superpoint-open-val", 3)
     feeds: list[dict[str, np.ndarray]] = []
     names = ["encoding0", "descriptors0", "encoding1", "descriptors1"]
 
@@ -189,12 +189,13 @@ def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
 
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
     output = tmp_path / "fp32-baseline.json"
-    arguments = ["--onnx", "model.onnx", "--dataset", f"yfcc100m-keypoints-val={tmp_path}", "--output", str(output)]
+    dataset = f"yfcc100m-superpoint-open-val={tmp_path}"
+    arguments = ["--onnx", "model.onnx", "--dataset", dataset, "--output", str(output)]
 
     assert baseline.main(arguments) == 0
 
     result = json.loads(output.read_text(encoding="utf-8"))
-    assert (result["dataset"], result["pairs"], result["mean_matches"]) == ("yfcc100m-keypoints-val", 2, 512)
+    assert (result["dataset"], result["pairs"], result["mean_matches"]) == ("yfcc100m-superpoint-open-val", 2, 512)
     assert set(result["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
     # The ONNX gets the matcher's inputs channels-first, not channels-last as the MPK does.
     assert [{name: value.shape for name, value in inputs.items()} for inputs in feeds] == [
@@ -209,7 +210,7 @@ def test_the_fp32_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     baseline = load_script("fp32_baseline_accuracy")
-    _write_val(tmp_path / "yfcc100m-keypoints-val", 2)
+    _write_val(tmp_path / "yfcc100m-superpoint-open-val", 2)
     assignment = np.arange(512 * 512, dtype=np.float32).reshape(512, 512)
 
     class Session:

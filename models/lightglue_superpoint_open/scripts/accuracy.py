@@ -1,11 +1,11 @@
-"""Measure LightGlue's relative pose AUC on yfcc100m-keypoints val with its MPK on a Modalix board.
+"""Measure LightGlue's relative pose AUC on yfcc100m-superpoint-open val with its MPK on a Modalix board.
 
-Each val pair's SuperPoint keypoints run through the matcher, and the CPU extracts LightGlue's matches. The relative
-pose comes from the matched keypoints, in each image's original pixels: RANSAC on the essential matrix with a 1-pixel
-threshold, then the decomposition that keeps the most matches in front of both cameras. A pair's pose error is the
-larger of the rotation and translation angle errors, infinite without a pose, and pose_auc_N is the area under the
+Each val pair's SuperPoint Open keypoints run through the matcher, and the CPU extracts LightGlue's matches. The
+relative pose comes from the matched keypoints, in each image's original pixels: RANSAC on the essential matrix with a
+1-pixel threshold, then the decomposition that keeps the most matches in front of both cameras. A pair's pose error is
+the larger of the rotation and translation angle errors, infinite without a pose, and pose_auc_N is the area under the
 recall of the pose error up to N degrees, as SuperGlue's paper evaluates YFCC100M. The matcher takes 512 real keypoints
-per image, so pairs with an image of fewer are left out: one val image has 511, in 22 of the 4,000 pairs.
+per image, so a pair with an image of fewer would be left out; every val image has 512, so all 4,000 pairs count.
 fp32_baseline_accuracy.py scores the FP32 ONNX with this script's evaluate().
 """
 
@@ -202,7 +202,7 @@ def parse_mpks(values: list[str]) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="yfcc100m-keypoints-val=<extracted directory>")
+    parser.add_argument("--dataset", required=True, help="yfcc100m-superpoint-open-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
     parser.add_argument("--limit", type=int, help="measure a seeded random sample of this many usable pairs")
     args = parser.parse_args(argv)

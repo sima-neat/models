@@ -20,7 +20,7 @@ IDENTITY = " ".join(["1 0 0 0 1 0 0 0 1"] * 2 + ["1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 
 
 
 def _write_dataset(root: Path, split: str, counts: dict[str, int]) -> Path:
-    """A yfcc100m-keypoints variant: each image's keypoints, scores and descriptors, and pairs of consecutive images."""
+    """A yfcc100m-superpoint-open variant: keypoints, scores and descriptors per image, and consecutive image pairs."""
     names = sorted(counts)
     for index, name in enumerate(names):
         directory = root / split / Path(name).with_suffix("")
@@ -40,7 +40,7 @@ def _write_dataset(root: Path, split: str, counts: dict[str, int]) -> Path:
 def test_inputs_hold_each_images_512_real_keypoints(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
     calibration = load_script("calibration")
     counts = {"a/0.jpg": 512, "a/1.jpg": 512, "a/2.jpg": 511}
-    root = _write_dataset(tmp_path / "yfcc100m-keypoints-cal", "cal", counts)
+    root = _write_dataset(tmp_path / "yfcc100m-superpoint-open-cal", "cal", counts)
 
     pair, short_pair = calibration.read_pairs(root)
     inputs = calibration.pair_inputs(root, pair)
@@ -90,7 +90,7 @@ def test_calibration_reads_the_archive_and_fidelity_follows_it_in_one_seeded_ord
 ) -> None:
     calibration = load_script("calibration")
     counts = {f"s/{index}.jpg": 512 for index in range(12)}
-    root = _write_dataset(tmp_path / "yfcc100m-keypoints-cal", "cal", counts)
+    root = _write_dataset(tmp_path / "yfcc100m-superpoint-open-cal", "cal", counts)
     archive = tmp_path / "cal.tgz"
     with tarfile.open(archive, "w:gz") as stream:
         stream.add(root, arcname=root.name)
@@ -106,7 +106,7 @@ def test_calibration_reads_the_archive_and_fidelity_follows_it_in_one_seeded_ord
         calibration.fidelity_inputs(archive, 42, 4, 8)
 
 
-def test_only_the_int8_activation_build_calibrates_before_the_fidelity_pairs(
+def test_only_the_int8_activation_builds_calibrate_before_the_fidelity_pairs(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     recipe = load_script("compile")
@@ -122,7 +122,7 @@ def test_only_the_int8_activation_build_calibrates_before_the_fidelity_pairs(
             assert binding.get("calibration") is None
             assert "calibration_samples" not in parameters
         else:
-            assert binding["calibration"] == "yfcc100m-keypoints-cal"
+            assert binding["calibration"] == "yfcc100m-superpoint-open-cal"
             assert parameters["calibration_samples"] <= selection["offset"]
     assert metadata["numerical_fidelity"]["outputs"] == [recipe.OUTPUT_NAME]
     precisions = {
@@ -143,10 +143,11 @@ def test_bf16_activations_skip_calibration_and_int8_ones_calibrate_with_histogra
                  "quantization_scheme"):
         monkeypatch.setattr(recipe, name, lambda *args, _name=name, **kwargs: (_name, args, kwargs))
 
-    bf16 = recipe._quantization_config(recipe.component_parameters(recipe.MODEL_DIR, "w16a16", recipe.COMPONENT_ID))[2]
-    # model.yaml comments out the w8a8 profiles until calibration pairs with SuperPoint Open descriptors exist, and the
-    # w8a16 profile until the simulator check passes, so their parameters are given here.
-    int8 = recipe._quantization_config({"precision": "w8a8", "calibration_bins": 2048, "calibration_samples": 20})[2]
+    (_, _, int8), (_, _, bf16) = (
+        recipe._quantization_config(recipe.component_parameters(recipe.MODEL_DIR, profile, recipe.COMPONENT_ID))
+        for profile in ("w8a8", "w16a16")
+    )
+    # model.yaml comments out the w8a16 profile until the simulator check passes, so its parameters are given here.
     (_, _, int8_weights) = recipe._quantization_config({"precision": "w8a16"})
 
     assert int8 == {
@@ -407,6 +408,7 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_inputs(
     ("arguments", "message"),
     [
         (["--compile-invocation", "model"], "a build profile compiles in one invocation named after it"),
+        (["--build-profile", "w8a8", "--compile-invocation", "w8a8"], "w8a8 calibrates; pass --dataset"),
         (["--compile-invocation", "w16a16"], "pass --fidelity-dataset"),
         (["--compile-invocation", "w16a16", "--model", "model.onnx"], "--model must be the converted weights.pth"),
     ],

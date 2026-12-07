@@ -16,7 +16,7 @@ IDENTITY = " ".join(["1 0 0 0 1 0 0 0 1"] * 2 + ["1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 
 
 
 def _write_val(root: Path, counts: dict[str, int]) -> None:
-    """A yfcc100m-keypoints val directory: each image's keypoints and descriptors, and pairs of consecutive images."""
+    """A yfcc100m-superpoint-open val directory: each image's keypoints and descriptors, and consecutive image pairs."""
     names = sorted(counts)
     for name in names:
         directory = root / "val" / Path(name).with_suffix("")
@@ -66,7 +66,8 @@ def test_inputs_go_to_neat_channels_last_in_ev74_memory(script: ModuleType) -> N
 
 
 def test_the_benchmark_measures_one_fixed_val_pair(tmp_path: Path, script: ModuleType) -> None:
-    _write_val(tmp_path / "yfcc100m-keypoints-val", {f"s/{index}.jpg": 512 for index in range(4)} | {"s/4.jpg": 300})
+    counts = {f"s/{index}.jpg": 512 for index in range(4)} | {"s/4.jpg": 300}
+    _write_val(tmp_path / "yfcc100m-superpoint-open-val", counts)
 
     (first, images), (second, _) = script.benchmark_pair(tmp_path), script.benchmark_pair(tmp_path)
 
@@ -202,7 +203,7 @@ def test_throughput_wakes_a_blocked_push_when_the_mpk_stops(
 def test_the_report_holds_the_whole_pairs_timing_and_names_its_cpu_steps(
     tmp_path: Path, script: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _write_val(tmp_path / "yfcc100m-keypoints-val", {f"s/{index}.jpg": 512 for index in range(4)})
+    _write_val(tmp_path / "yfcc100m-superpoint-open-val", {f"s/{index}.jpg": 512 for index in range(4)})
     monkeypatch.setattr(script, "mla_stats", lambda mpk, tensors: ("layers", "stages"))
     monkeypatch.setattr(script, "measure_latency", lambda runner, images: script.LatencyResult(
         [0.010, 0.012, 0.014], [0.008, 0.009, 0.010]))
@@ -213,7 +214,7 @@ def test_the_report_holds_the_whole_pairs_timing_and_names_its_cpu_steps(
     monkeypatch.setattr(script.model_report, "from_performance", lambda benchmark, models, **options: (
         saved.append((benchmark, models, options)) or SimpleNamespace(save=saved.append)
     ))
-    dataset = f"yfcc100m-keypoints-val={tmp_path}"
+    dataset = f"yfcc100m-superpoint-open-val={tmp_path}"
     monkeypatch.setattr("sys.argv", ["script.py", "--mpk", "m.tar.gz", "--dataset", dataset, "--output", "out"])
 
     script.main()
@@ -223,7 +224,7 @@ def test_the_report_holds_the_whole_pairs_timing_and_names_its_cpu_steps(
     assert (options["mla_layer_stats"], options["mla_stage_stats"]) == ({"model": "layers"}, {"model": "stages"})
     assert options["telemetry"] is telemetry
     pair, _ = script.benchmark_pair(tmp_path)
-    assert options["workload"].startswith(f"yfcc100m-keypoints-val pair {pair.name0} and {pair.name1}")
+    assert options["workload"].startswith(f"yfcc100m-superpoint-open-val pair {pair.name0} and {pair.name1}")
     assert "keypoint encoding on the CPU" in options["workload"]
     assert "mutual-match extraction on the CPU" in options["workload"]
     assert (models, output) == ({"model": script.pyneat.Model.return_value}, "out")

@@ -2,6 +2,9 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
+accuracy:
+  run_tests: false
+  skip_reason: No build has been benchmarked yet, so there is no published report to expect values from.
 performance:
   run_tests: false
   skip_reason: No build has been benchmarked yet, so there is no published report to expect values from.

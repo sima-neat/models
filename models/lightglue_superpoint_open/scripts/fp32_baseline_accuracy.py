@@ -1,14 +1,13 @@
 """Measure the FP32 baseline: LightGlue's ONNX on a host, scored exactly as accuracy.py scores the MPK.
 
 The baseline is the accuracy the package would reach without quantization, on the same 512-keypoint inputs and
-yfcc100m-keypoints val pairs. Its output is a candidate: model.yaml declares no reference metrics yet, and a baseline
-for this checkpoint needs the pairs with SuperPoint Open descriptors. Once measured on those, it becomes the
-reference_metrics entry with origin fp32_baseline. Run
+yfcc100m-superpoint-open val pairs. Its output is a candidate: model.yaml declares no reference metrics yet; once
+measured, it becomes the reference_metrics entry with origin fp32_baseline. Run
 it on the model.onnx surgery.py exports from the converted weights, on a host with numpy, opencv-python-headless and
 onnxruntime, and tools/model_report on PYTHONPATH:
 
     PYTHONPATH=tools python models/lightglue_superpoint_open/scripts/fp32_baseline_accuracy.py \\
-        --onnx model.onnx --dataset yfcc100m-keypoints-val=<directory> --output fp32-baseline.json
+        --onnx model.onnx --dataset yfcc100m-superpoint-open-val=<directory> --output fp32-baseline.json
 """
 
 from __future__ import annotations
@@ -25,7 +24,7 @@ from calibration import INPUT_SHAPES, KEYPOINTS, dataset_root, usable_pairs
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--onnx", type=Path, required=True, help="the model.onnx surgery.py exports")
-    parser.add_argument("--dataset", required=True, help="yfcc100m-keypoints-val=<extracted directory>")
+    parser.add_argument("--dataset", required=True, help="yfcc100m-superpoint-open-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
     parser.add_argument("--limit", type=int, help="score the first pairs only, for a quick check")
     args = parser.parse_args(argv)

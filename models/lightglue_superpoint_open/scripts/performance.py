@@ -1,13 +1,13 @@
 """Benchmark LightGlue with Neat Core on one keypoint pair, including its CPU steps, and save its report.
 
-LightGlue takes keypoints, not images. Given --dataset yfcc100m-keypoints-val=<extracted directory>, the benchmark
-repeats one random.Random(0) val pair whose images both have 512 keypoints, the SuperPoint keypoints accuracy.py
+LightGlue takes keypoints, not images. Given --dataset yfcc100m-superpoint-open-val=<extracted directory>, the benchmark
+repeats one random.Random(0) val pair whose images both have 512 keypoints, the SuperPoint Open keypoints accuracy.py
 matches. Each measured pair runs the application's steps, as accuracy.py does: the CPU computes both images' keypoint
 encodings and copies the inputs to EV74 memory, the MPK computes the assignment, and the CPU extracts the mutual
 matches, the pair's result. Latency runs one pair at a time and reports the MPK's and the CPU's share. The throughput
-pass runs the runner asynchronously, as SuperGlue's does: one thread encodes and pushes each pair, one pulls each
-pair's assignment, and MATCH_WORKERS threads extract the matches, so the MPK works on one pair while the CPU encodes
-the next and extracts earlier ones. Core's own benchmark of the MPK supplies only the MLA layer and stage stats.
+pass runs the runner asynchronously, as SuperGlue's does: one thread encodes and pushes each pair, one pulls each pair's
+assignment, and MATCH_WORKERS threads extract the matches, so the MPK works on one pair while the CPU encodes the next
+and extracts earlier ones. Core's own benchmark of the MPK supplies only the MLA layer and stage stats.
 """
 
 from __future__ import annotations
@@ -198,7 +198,7 @@ def measure_throughput(runner: pyneat.ModelRunner, images: tuple[ImageFeatures, 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help="yfcc100m-keypoints-val=<extracted directory>")
+    parser.add_argument("--dataset", required=True, help="yfcc100m-superpoint-open-val=<extracted directory>")
     parser.add_argument("--output", required=True, help="directory for model-report.json")
     parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
     args = parser.parse_args()
