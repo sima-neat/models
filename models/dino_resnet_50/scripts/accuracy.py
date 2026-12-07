@@ -30,6 +30,9 @@ CLASSES = 1000
 # The classes whose images are evaluated: this many, drawn with this seed.
 EVALUATED_CLASSES = 100
 CLASS_SEED = 0
+# A --limit run scores a sample drawn with this seed, so every limited run scores the same images, spread over the
+# evaluated classes rather than the first ones by name.
+LIMIT_SEED = 0
 NEIGHBOURS = 20
 TEMPERATURE = 0.07
 # Images scored at once on one thread.
@@ -134,7 +137,7 @@ def evaluate(dataset: Path, embed: Embed, limit: int | None = None) -> dict[str,
     available = sorted(labels)
     evaluated_classes = set(random.Random(CLASS_SEED).sample(range(CLASSES), EVALUATED_CLASSES))
     names = [name for name in available if labels[name] in evaluated_classes]
-    names = sorted(random.Random(0).sample(names, min(limit, len(names)))) if limit else names
+    names = sorted(random.Random(LIMIT_SEED).sample(names, min(limit, len(names)))) if limit else names
 
     embeddings = None
     started = time.monotonic()
