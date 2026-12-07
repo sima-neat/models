@@ -15,11 +15,11 @@ REVISION = "0123456789abcdef0123456789abcdef01234567"
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_RELEASE_FILE = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n-obb.pt"
 GITHUB_RELEASE_DOWNLOAD = re.compile(
-    r"github\.com/(?:repos/)?[\w.-]+/[\w.-]+/releases/(?:download|assets)/", re.IGNORECASE
+    r"github\.com(?::443)?/(?:repos/)?[\w.-]+/[\w.-]+/releases/(?:download|assets)/", re.IGNORECASE
 )
 # A GitHub release file or a Meta AI Research checkpoint: no commit or hash addresses it, so its owner can replace or
-# delete it. Hostnames match in any case, as SourceSpec.resolve_url accepts them.
-REPLACEABLE_FILE = re.compile(rf"{GITHUB_RELEASE_DOWNLOAD.pattern}|dl\.fbaipublicfiles\.com/", re.IGNORECASE)
+# delete it. Hostnames match in any case and with the explicit default port, as SourceSpec.resolve_url accepts both.
+REPLACEABLE_FILE = re.compile(rf"{GITHUB_RELEASE_DOWNLOAD.pattern}|dl\.fbaipublicfiles\.com(?::443)?/", re.IGNORECASE)
 
 
 def test_hugging_face_uri_resolves_full_commit() -> None:
@@ -207,6 +207,8 @@ def pins_replaceable_file_outside_conversion(model_yaml: str) -> bool:
         (META_RESEARCH_CHECKPOINT, "compilation", True),
         (GITHUB_RELEASE_FILE.replace("github.com", "GitHub.com"), "compilation", True),
         (META_RESEARCH_CHECKPOINT.replace("dl.fbaipublicfiles.com", "DL.FBAIPUBLICFILES.COM"), "compilation", True),
+        (GITHUB_RELEASE_FILE.replace("github.com", "github.com:443"), "compilation", True),
+        (META_RESEARCH_CHECKPOINT.replace("dl.fbaipublicfiles.com", "dl.fbaipublicfiles.com:443"), "compilation", True),
     ],
 )
 def test_replaceable_file_pin_is_found_outside_the_conversion_source(uri: str, section: str, expected: bool) -> None:
