@@ -1,11 +1,13 @@
 """Measure SuperPoint's keypoint repeatability and homography accuracy with its MPK on a Modalix board.
 
-The protocol is the SuperPoint paper's HPatches evaluation (Table 4). In each of the 106 hpatches-val sequences,
-image 1 is paired with images 2 to 6 and their dataset homographies H_1_k. Every image is resized to the 640x480 input
-and each homography rescaled with it. Neat's SuperPoint decoder keeps at most 1000 keypoints per image with Magic
-Leap's demo settings, as performance.py does. A keypoint is repeated when the other image has one within 3 pixels of
-its projection. The homography is estimated with OpenCV's RANSAC from each image-1 keypoint's nearest neighbour by
-descriptor, and is correct when the image corners land within 3 pixels on average.
+It scores the SuperPoint paper's HPatches pairs: in each sequence, image 1 is paired with images 2 to 6 and their
+dataset homographies H_1_k. The other choices are this package's, not the paper's Table 4 protocol: the 106
+hpatches-val sequences of HPatches' 116; every image resized to the 640x480 input without keeping its aspect ratio,
+and each homography rescaled with it; Neat's SuperPoint decoder with Magic Leap's demo settings, keeping at most 1000
+keypoints per image, as performance.py does; and one-way nearest-neighbour matching by descriptor. A keypoint is
+repeated when the other image has one within 3 pixels of its projection. The homography is estimated with OpenCV's
+RANSAC from each image-1 keypoint's nearest neighbour, and is correct when the image corners land within 3 pixels on
+average.
 """
 
 from __future__ import annotations

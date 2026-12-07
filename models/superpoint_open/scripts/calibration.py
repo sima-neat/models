@@ -3,32 +3,30 @@
 from __future__ import annotations
 
 import random
-import tarfile
 from pathlib import Path, PurePosixPath
 
 import numpy as np
 from keypoints import decode_image, preprocess
+from model_inputs.images import image_names, read_images
+
+IMAGE_SUFFIXES = (".ppm",)
 
 # Calibration draws only from the cal sequences, so no scored hpatches-val sequence calibrates the model.
 CALIBRATION_SPLIT = "cal"
 CALIBRATION_SEED = 20261023
 
 
-def _calibration_member(name: str) -> bool:
-    """Whether an archive member is an image of a cal sequence: hpatches/cal/<sequence>/<k>.ppm."""
-    path = PurePosixPath(name)
-    # macOS tar writes a "._<name>" companion beside a file with extended attributes; it holds no image.
-    is_image = path.suffix == ".ppm" and not path.name.startswith("._")
-    return is_image and path.parent.parent.name == CALIBRATION_SPLIT
+def calibration_names(dataset: Path, count: int) -> list[str]:
+    """Return a seeded sample of the images of the cal sequences, hpatches/cal/<sequence>/<k>.ppm, in sampling order."""
+    names = image_names(dataset, IMAGE_SUFFIXES)
+    names = [name for name in names if PurePosixPath(name).parent.parent.name == CALIBRATION_SPLIT]
+    if count < 1 or len(names) < count:
+        raise ValueError(f"cannot select {count} calibration images from {len(names)} {CALIBRATION_SPLIT} images")
+    return random.Random(CALIBRATION_SEED).sample(names, count)
 
 
 def calibration_images(dataset: Path, count: int) -> np.ndarray:
-    """Return a seeded sample of the cal images as one NHWC float32 batch of grayscale model inputs."""
-    with tarfile.open(dataset) as archive:
-        members = sorted((member for member in archive.getmembers() if member.isfile()
-                          and _calibration_member(member.name)), key=lambda member: member.name)
-        if count < 1 or len(members) < count:
-            raise ValueError(f"cannot select {count} calibration images from {len(members)} {CALIBRATION_SPLIT} images")
-        selected = random.Random(CALIBRATION_SEED).sample(members, count)
-        images = [preprocess(decode_image(archive.extractfile(member).read())) for member in selected]
-    return np.stack(images)[..., None]
+    """Return the selected cal images as one NHWC float32 batch of grayscale model inputs."""
+    names = calibration_names(dataset, count)
+    images = read_images(dataset, names)
+    return np.stack([preprocess(decode_image(images[name])) for name in names])[..., None]

@@ -10,8 +10,9 @@ modalities:
 
 architecture: superpoint
 
-# The same network and interface as models/superpoint, with weights trained independently of Magic Leap's in a
-# TensorFlow re-implementation and converted to PyTorch upstream, so the package can be redistributed.
+# SuperPoint's interface, with weights trained independently of Magic Leap's in a TensorFlow re-implementation and
+# converted to PyTorch upstream, so the package can be redistributed. The network differs from models/superpoint's in
+# one way: every convolution is followed by a batch normalization, after the ReLU where the convolution has one.
 license:
   spdx: MIT
   redistribution: allowed
@@ -62,6 +63,7 @@ build_profiles:
     calibration_dataset: hpatches-cal
     components:
       model:
+        # 2048 bins and 20 samples as in models/superpoint's recipe; neither was swept on these weights.
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   w8a16:
@@ -70,7 +72,8 @@ build_profiles:
         parameters: {precision: w8a16}
 
 accuracy:
-  # The SuperPoint paper's HPatches protocol on the 106 sequences the cal variant leaves out; see scripts/accuracy.py.
+  # The SuperPoint paper's HPatches pairs on the 106 sequences the cal variant leaves out, scored with this package's
+  # choices; see scripts/accuracy.py.
   datasets:
   - {id: hpatches, variant: val, sha256: 65861f9fcc9e5cf93b4aae23eeb8ea63b18ec4bad773ed26ebf53f2a2453e46d, size_bytes: 1166451792}
 
@@ -84,5 +87,8 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: hpatches, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU, Magic Leap's demo decode in NumPy, at most 1000 keypoints from a 640x480 image
+  conditions: >-
+    FP32 ONNX on ONNX Runtime CPU; the 106 hpatches-val sequences of HPatches' 116; every image resized to 640x480
+    without keeping its aspect ratio; Magic Leap's demo decode in NumPy, at most 1000 keypoints per image; one-way
+    nearest-neighbour descriptor matching
   metrics: {keypoint_repeatability: 0.6281, homography_accuracy: 0.7755}
