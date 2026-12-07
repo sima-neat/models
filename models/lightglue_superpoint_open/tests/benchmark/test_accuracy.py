@@ -168,6 +168,19 @@ def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pai
     assert (result["evaluated_samples"], result["details"]["mean_matches"]) == (2, 512)
 
 
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_a_non_finite_assignment_fails_the_run_instead_of_giving_matches(
+    value: float, tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    root = _write_val(tmp_path / "yfcc100m-superpoint-open-val", 2)
+    assignment = _diagonal()
+    assignment[0, 7, 3] = value
+
+    with pytest.raises(RuntimeError, match="NaN or infinite"):
+        script.evaluate(root, script.read_pairs(root), lambda inputs: assignment)
+
+
 def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:

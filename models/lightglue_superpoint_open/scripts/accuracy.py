@@ -169,7 +169,11 @@ def pair_error(root: Path, images: dict[str, Image], pair: Pair, truth: GroundTr
                assignment_of: AssignmentOf) -> tuple[float, int]:
     """One pair's pose error and match count."""
     image0, image1 = features(root, pair.name0), features(root, pair.name1)
-    matched = matches(assignment_of(matcher_inputs(image0, image1)))
+    assignment = assignment_of(matcher_inputs(image0, image1))
+    # A NaN or infinity would pass through argmax and the threshold as an arbitrary match: fail the run instead.
+    if not np.isfinite(assignment).all():
+        raise RuntimeError(f"{pair.name0} {pair.name1}: the assignment holds a NaN or infinite value")
+    matched = matches(assignment)
     first, second = images[pair.name0], images[pair.name1]
     points0 = original_pixels(image0[0][matched[:, 0]], first)
     points1 = original_pixels(image1[0][matched[:, 1]], second)

@@ -200,11 +200,37 @@ def test_throughput_wakes_a_blocked_push_when_the_mpk_stops(
     assert runner.woken
 
 
+def _assignment_returns(script: ModuleType, assignment: np.ndarray) -> None:
+    """Make the runner return this assignment for every pair."""
+    runner = script.pyneat.Model.return_value.build.return_value
+    runner.run.return_value = [SimpleNamespace(to_numpy=lambda copy: assignment)]
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_a_non_finite_assignment_fails_before_anything_is_timed(
+    value: float, tmp_path: Path, script: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_val(tmp_path / "yfcc100m-superpoint-open-val", {f"s/{index}.jpg": 512 for index in range(4)})
+    monkeypatch.setattr(script, "mla_stats", lambda mpk, tensors: ("layers", "stages"))
+    assignment = np.zeros((1, 512, 512), np.float32)
+    assignment[0, 5, 9] = value
+    _assignment_returns(script, assignment)
+    timed: list = []
+    monkeypatch.setattr(script, "measure_latency", lambda runner, images: timed.append(runner))
+    dataset = f"yfcc100m-superpoint-open-val={tmp_path}"
+    monkeypatch.setattr("sys.argv", ["script.py", "--mpk", "m.tar.gz", "--dataset", dataset, "--output", "out"])
+
+    with pytest.raises(RuntimeError, match="NaN or infinite"):
+        script.main()
+    assert timed == []
+
+
 def test_the_report_holds_the_whole_pairs_timing_and_names_its_cpu_steps(
     tmp_path: Path, script: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_val(tmp_path / "yfcc100m-superpoint-open-val", {f"s/{index}.jpg": 512 for index in range(4)})
     monkeypatch.setattr(script, "mla_stats", lambda mpk, tensors: ("layers", "stages"))
+    _assignment_returns(script, np.zeros((1, 512, 512), np.float32))
     monkeypatch.setattr(script, "measure_latency", lambda runner, images: script.LatencyResult(
         [0.010, 0.012, 0.014], [0.008, 0.009, 0.010]))
     telemetry = SimpleNamespace()

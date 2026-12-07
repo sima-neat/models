@@ -209,6 +209,9 @@ def main() -> None:
     model = pyneat.Model(args.mpk, tensor_options())
     runner = build_runner(model, pair_tensors(images))
     try:
+        (assignment,) = runner.run(pair_tensors(images), timeout_ms=TIMEOUT_MS)
+        if not np.isfinite(assignment.to_numpy(copy=False)).all():
+            raise RuntimeError(f"{pair.name0} {pair.name1}: the assignment holds a NaN or infinite value")
         latency = measure_latency(runner, images)
         throughput = measure_throughput(runner, images)
     finally:
