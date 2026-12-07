@@ -456,7 +456,7 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
         # Box decoders take a probability threshold, in [0, 1).
         assert_letterboxed_frame(frame)
         assert (options.preprocess.resize.mode, options.top_k, options.score_threshold) == ("Letterbox", 10, 0.25)
-        if options.decode_type in {"YoloV8", "YoloV8Obb"}:
+        if options.decode_type in {"YoloV8", "YoloV8Seg", "YoloV8Obb"}:
             assert options.nms_iou_threshold == 0.7
             assert "NMS IoU 0.7" in report["workload"]
         elif options.decode_type == "YoloX":
