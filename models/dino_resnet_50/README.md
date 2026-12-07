@@ -29,12 +29,12 @@ Preprocessing:
 | Output | Size | Holds |
 |---|---|---|
 | `class_embedding` | 2,048 values | the whole image, the average of the 49 rows of `patch_embeddings` |
-| `patch_embeddings` | 49 rows of 2,048 values | one 32×32-pixel patch per row |
+| `patch_embeddings` | 49 rows of 2,048 values | one location of the last stage's 7×7 feature map per row, 32 pixels apart; each sees an area of the image much larger than 32×32, overlapping its neighbours' |
 
 Postprocessing:
 
 1. To compare two images, divide each `class_embedding` by its length and take their dot product, the cosine similarity. A higher value means more similar images.
-2. Row i of `patch_embeddings` is the patch in grid row i ÷ 7, rounded down, and grid column i mod 7, counting from the top left.
+2. Row i of `patch_embeddings` is the feature-map location in grid row i ÷ 7, rounded down, and grid column i mod 7, counting from the top left.
 
 ## Building applications
 
