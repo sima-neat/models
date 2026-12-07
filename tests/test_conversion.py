@@ -37,6 +37,7 @@ def repository(tmp_path):
     doc = yaml.safe_load(path.read_text())
     doc["compilation"]["source"] = "conversion"
     path.write_text(yaml.safe_dump(doc))
+    (root / "representative-models.yaml").write_text("scope: representative\nmodels: [yolo26x]\n")
     return root
 
 
@@ -693,6 +694,7 @@ def test_on_demand_conversion_resolves_catalog_identity_without_compiling(reposi
     doc = yaml.safe_load(path.read_text())
     doc["build-on-demand"] = True
     path.write_text(yaml.safe_dump(doc))
+    (repository / "representative-models.yaml").write_text("scope: representative\nmodels: []\n")
     monkeypatch.setenv("GITHUB_RUN_ID", "42")
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     monkeypatch.setattr("model_registry.stage_plan.read_catalog_sources", lambda *args: (None, []))

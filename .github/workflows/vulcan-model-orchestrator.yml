@@ -3,12 +3,13 @@ name: Vulcan Model Orchestrator
 run-name: Vulcan Model Orchestrator (${{ vars.VULCAN_ENV }}) — ${{ github.ref_name }}
 
 on:
-  # Every push publishes its revision's catalog; unchanged fingerprints compile and benchmark nothing.
+  # Every push publishes its revision's catalog. It plans the models representative-models.yaml selects, and
+  # unchanged fingerprints compile and benchmark nothing.
   push:
   workflow_dispatch:
     inputs:
       models:
-        description: Comma-separated model IDs; leave empty to plan the entire catalog
+        description: Comma-separated model IDs; leave empty to plan the models a push plans
         required: false
         type: string
       profiles:
@@ -224,8 +225,11 @@ jobs:
       candidate_matrix: ${{ steps.plan.outputs.candidate_matrix }}
       candidate_count: ${{ steps.plan.outputs.candidate_count }}
     steps:
+      # The plan compares this revision with its base branch or its previous catalog, so it needs their commits.
       - name: Check out the trusted revision
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v6

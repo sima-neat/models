@@ -541,6 +541,8 @@ report and publishes the report.
 
 What you see after a push:
 
+- CI measures the builds of the models the push builds
+  ([which models a push builds](contributing.md#which-models-a-push-builds)).
 - CI measures a stage only when no published result matches its benchmark
   [fingerprint](concepts.md#fingerprint), a hash of every input that decides the
   result.
@@ -550,7 +552,8 @@ What you see after a push:
   fails the CI run. CI does not measure that build again until its fingerprint
   changes. [Set up `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)
   describes the tests.
-- A measurement that fails publishes nothing, and the next push measures it again.
+- A measurement that fails publishes nothing, and the next push that builds the
+  model measures it again.
 - Performance and accuracy publish separately. When one stage fails, CI still
   publishes the other's report.
 - The model browser shows "Not measured at this revision." for a build profile with

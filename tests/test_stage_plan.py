@@ -26,9 +26,12 @@ from model_registry.fingerprints import (
 from model_registry.model import load_models
 from model_registry.registry import RegistryPublicationError, build_catalog_snapshot
 from model_registry.stage_plan import (
+    REPRESENTATIVE_MODELS_FILE,
     find_main_merge_blockers,
     is_long_lived,
+    load_representative_models,
     merge_catalog_sources,
+    models_changed_since,
     plan_promoted_benchmarks,
     plan_stages,
     read_default_branch_builds,
@@ -359,8 +362,17 @@ def test_merge_requires_every_component_fingerprint_of_a_profile() -> None:
     assert [build["run_id"] for build in merged["models"][0]["builds"]] == ["develop", "develop"]
 
 
+def _write_representative_models(repository: Path, *model_ids: str, scope: str = "representative") -> None:
+    (repository / REPRESENTATIVE_MODELS_FILE).write_text(
+        yaml.safe_dump({"scope": scope, "models": list(model_ids)}), encoding="utf-8"
+    )
+
+
 def repository_without_w16a16_accuracy(tmp_path: Path) -> Path:
-    """A repository holding resnet_50 with accuracy measured on w8a8 and w8a16 only, so w16a16 measures performance."""
+    """A repository holding resnet_50 with accuracy measured on w8a8 and w8a16 only, so w16a16 measures performance.
+
+    resnet_50 is its one representative model.
+    """
     repository = tmp_path / "repository"
     for relative in ("schemas", "taxonomies", "datasets", "models/resnet_50"):
         shutil.copytree(ROOT / relative, repository / relative, ignore=shutil.ignore_patterns("__pycache__"))
@@ -372,6 +384,7 @@ def repository_without_w16a16_accuracy(tmp_path: Path) -> Path:
     tests = yaml.safe_load(tests_yaml.read_text(encoding="utf-8"))
     del tests["accuracy"]["expected"]["w16a16"]
     tests_yaml.write_text(yaml.safe_dump(tests, sort_keys=False), encoding="utf-8")
+    _write_representative_models(repository, "resnet_50")
     return repository
 
 
@@ -382,14 +395,33 @@ BRANCH = "feat/stages"
 READ_API = "https://reader.example.invalid"
 
 
+def _git(repository: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.email=models-test@example.invalid", "-c", "user.name=Models Test", *arguments],
+        cwd=repository, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _commit(repository: Path) -> str:
+    """Commit the working tree and return the new revision."""
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-qm", "change")
+    return _git(repository, "rev-parse", "HEAD")
+
+
 @pytest.fixture
 def stage_repository(tmp_path: Path) -> Path:
+    """A clone of a feature branch at the commit its base branches point to."""
     repository = repository_without_w16a16_accuracy(tmp_path)
     for relative in ("deps/manifest.json",
                      *COMPILE_TOOLING, FIDELITY_TOOLING, *PERFORMANCE_TOOLING, FRAME_TOOLING, *ACCURACY_TOOLING):
         destination = repository / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, destination)
+    _git(repository, "init", "-q", "-b", BRANCH)
+    _commit(repository)
+    for base in ("develop", "release-1.0"):
+        _git(repository, "update-ref", f"refs/remotes/origin/{base}", "HEAD")
     return repository
 
 
@@ -423,9 +455,13 @@ def _published_runs(document: dict) -> set[tuple[str, str]]:
 
 
 class FakeRegistry:
-    def __init__(self, catalogs: dict[str, dict], runs: set[tuple[str, str]]) -> None:
+    def __init__(
+        self, catalogs: dict[str, dict], runs: set[tuple[str, str]], revisions: dict[str, str] | None = None,
+    ) -> None:
         self.catalogs = catalogs
         self.runs = runs
+        # The Git revision each branch's catalog was published at, for the branches a test needs it of.
+        self.revisions = revisions or {}
         self.urls: list[str] = []
 
     def read(self, url: str) -> dict:
@@ -436,7 +472,10 @@ class FakeRegistry:
             branch = query["git_ref"][0].removeprefix("refs/heads/")
             if branch not in self.catalogs:
                 raise RegistryPublicationError("public artifact registry HTTP 404 catalog_not_found")
-            return {"catalog": {"canonical_sha256": "c" * 64, "document": self.catalogs[branch]}}
+            record = {"canonical_sha256": "c" * 64, "document": self.catalogs[branch]}
+            if branch in self.revisions:
+                record["catalog_revision"] = self.revisions[branch]
+            return {"catalog": record}
         if parsed.path.endswith("/resolve"):
             run = (query["run_type"][0], query["fingerprint"][0])
             if run not in self.runs:
@@ -1002,24 +1041,13 @@ def test_main_compiles_a_profile_develop_has_not_finished(stage_repository: Path
 
 def test_main_plans_a_second_run_of_a_revision_against_its_own_catalog(stage_repository: Path) -> None:
     """publish_catalog keeps the builds a revision's first snapshot listed, so the plan must measure those."""
-    def git(*arguments: str) -> str:
-        return subprocess.run(["git", "-c", "user.email=models-test@example.invalid", "-c", "user.name=Models Test",
-                               *arguments], cwd=stage_repository, check=True, capture_output=True, text=True).stdout
-
-    git("init", "-q")
-    git("add", ".")
-    git("commit", "-qm", "released")
     document = _published_catalog(stage_repository)
-    registry = FakeRegistry({"develop": document, "main": _rebuilt(document)}, _published_runs(document))
+    registry = FakeRegistry(
+        {"develop": document, "main": _rebuilt(document)}, _published_runs(document),
+        revisions={"main": _git(stage_repository, "rev-parse", "HEAD")},
+    )
 
-    def read(url: str) -> dict:
-        payload = registry.read(url)
-        if url.endswith("git_ref=refs%2Fheads%2Fmain"):
-            payload["catalog"]["catalog_revision"] = git("rev-parse", "HEAD").strip()
-        return payload
-
-    plan = plan_stages(stage_repository, compiler_version=COMPILER_VERSION, read=read, read_api_url=READ_API,
-                       branch="main")
+    plan = _plan(stage_repository, registry, branch="main")
 
     assert plan["compile"]["include"] == []
     assert _selected(plan, "benchmark") == [
@@ -1066,7 +1094,7 @@ def merge_repository(tmp_path: Path, monkeypatch):
     the build profiles the merge catalogs name."""
     monkeypatch.setattr("model_registry.stage_plan.load_models", lambda root: {
         "automatic": {"build_profiles": [{"id": "w8a8"}, {"id": "w16a16"}]},
-        "on_demand": {"build_profiles": [{"id": "w8a8"}, {"id": "unpromoted"}]},
+        "on_demand": {"build-on-demand": True, "build_profiles": [{"id": "w8a8"}, {"id": "unpromoted"}]},
     })
     def git(*arguments: str) -> str:
         return subprocess.run(["git", *arguments], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
@@ -1139,7 +1167,8 @@ def test_merge_check_blocks_while_develop_compiles(merge_repository) -> None:
     registry = FakeRegistry({"develop": catalog, "main": catalog}, MERGE_RUNS)
 
     assert _merge_check(repository, head, registry)["blockers"] == [
-        "automatic/w16a16 is still compiling on develop",
+        "automatic/w16a16 has no build of this commit on develop: wait for its compile, or merge a commit that "
+        "sets scope `all` in representative-models.yaml",
     ]
 
 
@@ -1209,9 +1238,22 @@ def test_merge_check_blocks_a_promoted_build_whose_profile_the_merge_no_longer_d
     registry = FakeRegistry({"develop": develop, "main": main}, MERGE_RUNS)
 
     assert _merge_check(repository, head, registry)["blockers"] == [
-        "removed/w8a8 is promoted on develop, and model.yaml no longer declares it: "
+        "removed/w8a8 is promoted on develop, and model.yaml no longer declares it as an on-demand build: "
         "withdraw the promotion on develop",
-        "on_demand/commented_out is promoted on main, and model.yaml no longer declares it: "
+        "on_demand/commented_out is promoted on main, and model.yaml no longer declares it as an on-demand build: "
+        "withdraw the promotion on main",
+    ]
+
+
+def test_merge_check_blocks_a_promoted_build_of_a_model_that_now_builds_on_every_push(merge_repository) -> None:
+    repository, head, _ = merge_repository
+    develop, main = _merge_catalog(head), _merge_catalog(head)
+    # main promoted this build while the model was on-demand. develop has since built and measured it.
+    main["models"][0].update(build_on_demand=True, approved_deployments={"w8a8": {"deployment_id": "d4"}})
+    registry = FakeRegistry({"develop": develop, "main": main}, MERGE_RUNS)
+
+    assert _merge_check(repository, head, registry)["blockers"] == [
+        "automatic/w8a8 is promoted on main, and model.yaml no longer declares it as an on-demand build: "
         "withdraw the promotion on main",
     ]
 
@@ -1241,6 +1283,8 @@ def test_offline_plan_compiles_everything(stage_repository: Path) -> None:
 def _mark_on_demand(repository: Path) -> None:
     definition = repository / "models" / PLAN_MODEL / "model.yaml"
     definition.write_text(definition.read_text(encoding="utf-8") + "\nbuild-on-demand: true\n", encoding="utf-8")
+    # An on-demand model cannot be representative.
+    _write_representative_models(repository)
 
 
 @pytest.mark.parametrize("force_rebuild_all", [False, True])
@@ -1372,6 +1416,228 @@ def test_catalog_keeps_approved_on_demand_builds_and_packages_after_input_change
     assert document["models"][0]["builds"] == approved["builds"]
     assert document["models"][0]["packages"] == approved["packages"]
     assert document["pending_builds"] == []
+
+
+
+
+UNLISTED_MODEL = "resnet_50_unlisted"
+BOTH_MODELS = [PLAN_MODEL, UNLISTED_MODEL]
+
+
+@pytest.fixture
+def scoped_repository(stage_repository: Path) -> Path:
+    """The stage repository with a second model that representative-models.yaml does not list."""
+    models = stage_repository / "models"
+    shutil.copytree(models / PLAN_MODEL, models / UNLISTED_MODEL)
+    head = _commit(stage_repository)
+    for base in ("develop", "release-1.0"):
+        _git(stage_repository, "update-ref", f"refs/remotes/origin/{base}", head)
+    return stage_repository
+
+
+def _change(repository: Path, model_id: str, relative: str) -> str:
+    """Commit a change to one file of a model folder and return the new revision."""
+    path = repository / "models" / model_id / relative
+    path.write_bytes(path.read_bytes() + b"\n# revised\n")
+    return _commit(repository)
+
+
+def _push_without_model_changes(repository: Path) -> str:
+    """Commit a change outside every model folder and return the new revision."""
+    (repository / "notes.txt").write_text("unrelated\n", encoding="utf-8")
+    return _commit(repository)
+
+
+def _planned_models(plan: dict) -> list[str]:
+    return sorted({entry["model_id"] for stage in ("compile", "benchmark") for entry in plan[stage]["include"]})
+
+
+def test_feature_branch_plans_the_representative_models(scoped_repository: Path) -> None:
+    plan = _plan(scoped_repository, FakeRegistry({}, set()), base_branches=["develop"])
+
+    assert _planned_models(plan) == [PLAN_MODEL]
+
+
+@pytest.mark.parametrize(("relative", "planned"), [
+    ("model.yaml", BOTH_MODELS),
+    ("scripts/compile.py", BOTH_MODELS),
+    ("scripts/accuracy.py", BOTH_MODELS),
+    ("README.md", [PLAN_MODEL]),
+    ("hero.png", [PLAN_MODEL]),
+    ("tests/tests.yaml", [PLAN_MODEL]),
+])
+def test_feature_branch_also_plans_a_model_whose_built_files_it_changed(
+    scoped_repository: Path, relative: str, planned: list[str],
+) -> None:
+    _change(scoped_repository, UNLISTED_MODEL, relative)
+
+    plan = _plan(scoped_repository, FakeRegistry({}, set()), base_branches=["develop"])
+
+    assert _planned_models(plan) == planned
+
+
+def test_feature_branch_ignores_scope_all(scoped_repository: Path) -> None:
+    _write_representative_models(scoped_repository, PLAN_MODEL, scope="all")
+
+    plan = _plan(scoped_repository, FakeRegistry({}, set()), base_branches=["develop"])
+
+    assert _planned_models(plan) == [PLAN_MODEL]
+
+
+def test_long_lived_branch_plans_the_models_changed_since_its_catalog(scoped_repository: Path) -> None:
+    published = _git(scoped_repository, "rev-parse", "HEAD")
+    catalog = _published_catalog(scoped_repository)
+    changed = _change(scoped_repository, UNLISTED_MODEL, "scripts/compile.py")
+
+    def plan(catalog_revision: str) -> dict:
+        registry = FakeRegistry({"develop": catalog}, set(), revisions={"develop": catalog_revision})
+        return _plan(scoped_repository, registry, branch="develop")
+
+    assert _planned_models(plan(published)) == BOTH_MODELS
+    # The run moved the catalog to its own commit before it compiled, and a rerun plans the same models.
+    assert _planned_models(plan(changed)) == BOTH_MODELS
+    _push_without_model_changes(scoped_repository)
+    # The next push no longer sees the change, and the model keeps its previous build until scope `all`.
+    assert _planned_models(plan(changed)) == [PLAN_MODEL]
+
+
+@pytest.mark.parametrize(("branch", "base_branches", "planned"), [
+    ("develop", [], BOTH_MODELS),
+    # A feature branch leaves the model to its base branch, which also measures the representative model.
+    (BRANCH, ["develop"], []),
+])
+def test_long_lived_branch_plans_a_model_its_catalog_has_no_build_of(
+    scoped_repository: Path, branch: str, base_branches: list[str], planned: list[str],
+) -> None:
+    """A compile that failed left no build, so the next push to the long-lived branch plans the model again."""
+    catalog = _published_catalog(scoped_repository)
+    catalog["models"] = [model for model in catalog["models"] if model["id"] != UNLISTED_MODEL]
+    published = _git(scoped_repository, "rev-parse", "HEAD")
+    _push_without_model_changes(scoped_repository)
+    registry = FakeRegistry({"develop": catalog}, set(), revisions={"develop": published})
+
+    plan = _plan(scoped_repository, registry, branch=branch, base_branches=base_branches)
+
+    assert _planned_models(plan) == planned
+
+
+@pytest.mark.parametrize(("branch", "scope", "planned"), [
+    ("develop", "representative", [PLAN_MODEL]),
+    ("develop", "all", BOTH_MODELS),
+    ("release-1.0", "all", BOTH_MODELS),
+    ("main", "representative", BOTH_MODELS),
+])
+def test_only_main_and_scope_all_plan_every_model(
+    scoped_repository: Path, branch: str, scope: str, planned: list[str],
+) -> None:
+    _write_representative_models(scoped_repository, PLAN_MODEL, scope=scope)
+
+    plan = _plan(scoped_repository, FakeRegistry({}, set()), branch=branch)
+
+    assert _planned_models(plan) == planned
+
+
+@pytest.mark.parametrize(("selection", "planned"), [
+    ({"model_ids": [UNLISTED_MODEL]}, [UNLISTED_MODEL]),
+    ({"force_rebuild_all": True}, BOTH_MODELS),
+])
+def test_run_that_names_its_models_or_forces_a_rebuild_plans_outside_the_list(
+    scoped_repository: Path, selection: dict, planned: list[str],
+) -> None:
+    plan = _plan(scoped_repository, FakeRegistry({}, set()), base_branches=["develop"], **selection)
+
+    assert _planned_models(plan) == planned
+
+
+def test_feature_branch_compiles_a_changed_model_its_base_branch_lists_as_pending(scoped_repository: Path) -> None:
+    """The base branch lists the stale build of a model it does not plan as pending, and never compiles it."""
+    _change(scoped_repository, UNLISTED_MODEL, "scripts/compile.py")
+    document = _published_catalog(scoped_repository)
+    develop = copy.deepcopy(document)
+    unlisted = next(model for model in develop["models"] if model["id"] == UNLISTED_MODEL)
+    develop["pending_builds"] = [
+        {"model_id": UNLISTED_MODEL, "build_profile_id": build["build_profile_id"],
+         "compile_invocation_id": build["build_profile_id"], "component_ids": [build["component_id"]],
+         "compile_fingerprint": build["compile_fingerprint"]}
+        for build in unlisted["builds"]
+    ]
+    for build in unlisted["builds"]:
+        build["compile_fingerprint"] = "0" * 64
+    registry = FakeRegistry({"develop": develop}, _published_runs(document))
+
+    plan = _plan(scoped_repository, registry, base_branches=["develop"])
+
+    assert [(entry["model_id"], entry["build_profile_id"]) for entry in plan["compile"]["include"]] == [
+        (UNLISTED_MODEL, "w16a16"), (UNLISTED_MODEL, "w8a16"), (UNLISTED_MODEL, "w8a8"),
+    ]
+
+
+def test_feature_branch_compiles_a_model_it_adds_to_the_list(scoped_repository: Path) -> None:
+    """The base branch does not list the model yet, so it never compiles the build its catalog lists as pending."""
+    document = _published_catalog(scoped_repository)
+    develop = copy.deepcopy(document)
+    unlisted = next(model for model in develop["models"] if model["id"] == UNLISTED_MODEL)
+    develop["pending_builds"] = [
+        {"model_id": UNLISTED_MODEL, "build_profile_id": build["build_profile_id"],
+         "compile_invocation_id": build["build_profile_id"], "component_ids": [build["component_id"]],
+         "compile_fingerprint": build["compile_fingerprint"]}
+        for build in unlisted["builds"]
+    ]
+    for build in unlisted["builds"]:
+        build["compile_fingerprint"] = "0" * 64
+    _write_representative_models(scoped_repository, PLAN_MODEL, UNLISTED_MODEL)
+    _commit(scoped_repository)
+    registry = FakeRegistry({"develop": develop}, _published_runs(document))
+
+    plan = _plan(scoped_repository, registry, base_branches=["develop"])
+
+    assert {entry["model_id"] for entry in plan["compile"]["include"]} == {UNLISTED_MODEL}
+
+
+def test_feature_branch_measures_a_changed_model_its_base_branch_did_not_measure(scoped_repository: Path) -> None:
+    """The base branch records the benchmark fingerprints of every build, and measures only the models it plans."""
+    _change(scoped_repository, UNLISTED_MODEL, "scripts/compile.py")
+    document = _published_catalog(scoped_repository)
+    registry = FakeRegistry({"develop": document}, set())
+
+    plan = _plan(scoped_repository, registry, base_branches=["develop"])
+
+    assert plan["compile"]["include"] == []
+    assert _planned_models(plan) == [UNLISTED_MODEL]
+
+
+def test_changed_models_are_the_declared_models_with_a_changed_file_in_their_folder(scoped_repository: Path) -> None:
+    base = _git(scoped_repository, "rev-parse", "HEAD")
+    models = scoped_repository / "models"
+    (models / "notes.txt").write_text("not a model\n", encoding="utf-8")
+    shutil.copytree(models / PLAN_MODEL, models / "removed")
+    _commit(scoped_repository)
+    shutil.rmtree(models / "removed")
+    _change(scoped_repository, UNLISTED_MODEL, "scripts/performance.py")
+
+    assert models_changed_since(scoped_repository, base, load_models(scoped_repository)) == {UNLISTED_MODEL}
+
+
+@pytest.mark.parametrize(("content", "message"), [
+    ({"models": [PLAN_MODEL]}, "must hold exactly `scope` and `models`"),
+    ({"scope": "some", "models": []}, "scope must be one of representative, all"),
+    ({"scope": "all", "models": PLAN_MODEL}, "models must be a list of model IDs"),
+    ({"scope": "all", "models": [PLAN_MODEL, PLAN_MODEL]}, f"lists a model more than once: {PLAN_MODEL}"),
+    ({"scope": "all", "models": ["missing"]}, "lists unknown model id\\(s\\): missing"),
+])
+def test_representative_models_file_is_validated(stage_repository: Path, content: dict, message: str) -> None:
+    (stage_repository / REPRESENTATIVE_MODELS_FILE).write_text(yaml.safe_dump(content), encoding="utf-8")
+
+    with pytest.raises(ValidationError, match=message):
+        load_representative_models(stage_repository, load_models(stage_repository))
+
+
+def test_representative_models_file_rejects_an_on_demand_model(stage_repository: Path) -> None:
+    _mark_on_demand(stage_repository)
+    _write_representative_models(stage_repository, PLAN_MODEL)
+
+    with pytest.raises(ValidationError, match=f"lists on-demand model\\(s\\), which no push builds: {PLAN_MODEL}"):
+        load_representative_models(stage_repository, load_models(stage_repository))
 
 
 @pytest.mark.parametrize("failing", ["/catalogs/current?", "/resolve?"])

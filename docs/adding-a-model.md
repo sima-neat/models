@@ -325,8 +325,11 @@ models](benchmarking.md#multi-component-models).
 
 Each stage has a fingerprint, a SHA-256 of every input that decides its
 result ([concepts](concepts.md)). CI runs a stage only when no published
-result carries its current fingerprint. A feature branch also reuses the
-results its base branch published. A model with `build-on-demand: true`
+result carries its current fingerprint, and only for the models a push builds:
+the models the change touched and the representative models ([which models a
+push builds](contributing.md#which-models-a-push-builds)). A feature branch
+also reuses the results its base branch published. A model with
+`build-on-demand: true`
 compiles only when someone requests the build, and its benchmarks need a
 separate request. See [on-demand builds](#on-demand-builds).
 
@@ -352,6 +355,9 @@ installation/reuse checks in `tools/model_registry/neat_core.py`,
 
 A new compile run changes the benchmark fingerprints too, so a recompiled build
 is always benchmarked again.
+
+The table names the stages whose fingerprints a change moves. A push reruns
+them for the models it builds, and for every other model when CI next builds it.
 
 | Change | Reruns |
 | --- | --- |
@@ -628,8 +634,15 @@ full loop for every build before submitting.
 
 ## On-demand builds
 
-Set top-level `build-on-demand: true` for a model whose builds are too
-expensive to run on every change. The default is `false`. On every push, CI
+Set top-level `build-on-demand: true` only for a model that LLiMa compiles
+([LLiMa models](#llima-language-and-vision-language-models)). The default is
+`false`, and every other model keeps it. A long compile is no reason for the
+flag: CI builds a model on every push only when
+[`representative-models.yaml`](../representative-models.yaml) lists it, and
+otherwise when a push changes it ([which models a push
+builds](contributing.md#which-models-a-push-builds)).
+
+On every push, CI
 still validates an on-demand model and publishes its model page. It compiles
 and benchmarks the model only on request, even when its inputs change. No
 fingerprint includes the flag, so changing it reruns nothing.

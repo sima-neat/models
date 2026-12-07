@@ -71,6 +71,8 @@ Root files: `pyproject.toml` installs `tools/` as the `model-registry` command.
 `conftest.py` holds the fixtures of each model's tests. `naming-conventions.yaml` is an
 author reference for build profile IDs and MPK names, and no code loads it. `state.json`
 is the registry release state ([CI flow](ci-flow.md#registry-release-state)).
+`representative-models.yaml` names the models every push builds and benchmarks
+([which models a push plans](branch-catalogs.md#which-models-a-push-plans)).
 
 A model folder may hold only the entries in `MODEL_FOLDER_ENTRIES` (`model.py`), and
 `validate` rejects any other entry. A model's `tests/` may hold only `TESTS_DIR_ENTRIES`
@@ -90,7 +92,7 @@ marked CI only from the author package.
 | `model.py` | Loading and validating `model.yaml` and the model folder (`load_models`). Expanding it into components, build profiles with their one compile invocation, and the `default` package. MPK file names (`mpk_filename`). It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build: a rule that only a benchmark needs goes in `benchmark_declarations.py`. |
 | `compile_matrix.py` | The compile matrix: one entry per compile invocation, with its compile fingerprint and the benchmark stages that measure it (`build_matrix`). |
 | `fingerprints.py` | `compile_fingerprint`, `benchmark_fingerprint`, the shared files each one hashes, and each benchmark's run type. |
-| `stage_plan.py` | Which builds compile and which benchmarks run (`plan_stages`), the registry reads that decision needs, base-branch resolution, the merge of source catalogs, and the check that `main` can take a merge from `develop` without compiling, losing a result, promoting a build without results, or keeping a promoted build of an undeclared profile (`find_main_merge_blockers`). |
+| `stage_plan.py` | Which models a push plans (`load_representative_models`, `models_planned_by_push`), which builds compile and which benchmarks run (`plan_stages`), the registry reads that decision needs, base-branch resolution, the merge of source catalogs, and the check that `main` can take a merge from `develop` without compiling, losing a result, promoting a build without results, or keeping a promoted build of a profile that no longer builds on demand (`find_main_merge_blockers`). |
 | `conversion.py` | The conversion fingerprint, declared outputs, bundles, conversion publication, the saved selection a plan records, and exact downloads. |
 | `registry_http.py` | The signed HTTP transport, and registry reads that sign only the configured IAM API. |
 | `registry.py` (CI only) | Publishing compile runs, packages with their fidelity report and MLA stage simulation, model documentation, and the branch catalog. Staging a published build's receipts and file list for a benchmark (`stage-registry-build`). |
@@ -159,7 +161,9 @@ request.
 | accuracy | `scripts/run_model_accuracy.sh` | `scripts/accuracy.py` | `benchmark_fingerprint` | one `model_accuracy` run under the package run |
 
 A fingerprint is a SHA-256 of every input that decides a stage's result. CI runs a stage
-only when the registry holds no result for the current fingerprint
+only when the run plans the model
+([which models a push plans](branch-catalogs.md#which-models-a-push-plans)) and the
+registry holds no result for the current fingerprint
 ([branch catalogs](branch-catalogs.md#what-a-push-compiles-and-benchmarks)). The code is
 the truth for what each fingerprint hashes:
 
@@ -187,7 +191,8 @@ Rules for changing what a stage depends on:
 - A recompiled build has new compile run IDs, so its benchmark fingerprints change and its
   benchmarks run again.
 - No fingerprint includes a model's `tests/`, `tools/model_report/metrics.json`, the
-  license, `reference_metrics`, `build-on-demand`, or the runner class and market.
+  license, `reference_metrics`, `build-on-demand`, `representative-models.yaml`, or the
+  runner class and market.
 - Keep the conversion fingerprint free of shared files. The ONNX opset in
   `deps/manifest.json` is its one shared value. A fingerprint with no published
   conversion fails `plan-stages`, and with it the whole run, until someone runs Vulcan
