@@ -92,11 +92,12 @@ A source comes from an approved host, in this form:
 | Meta AI Research | `https://dl.fbaipublicfiles.com/<project>/[<folders>/]<name>.pth`, a checkpoint released with a paper, under a lowercase project folder, for projects that publish their weights only there |
 | the registry | the ONNX files the registry converts |
 
-The owner of a repository can replace or delete a GitHub release file, so only
-`conversion.source` pins one: Convert reads the checkpoint once, and the
-registry keeps the converted model. A model whose checkpoint is not on Hugging
-Face also declares [`upstream`](metadata-schema.md#product-identity-and-provenance)
-itself. Datasets come only from the Dataset Registry.
+No commit or hash addresses a GitHub release file or a Meta AI Research
+checkpoint, so its owner can replace or delete it, and only `conversion.source`
+pins one: Convert reads the checkpoint once, and the registry keeps the
+converted model. A model whose checkpoint is not on Hugging Face also declares
+[`upstream`](metadata-schema.md#product-identity-and-provenance) itself.
+Datasets come only from the Dataset Registry.
 Mutable branches, `releases/latest`, credentials, query parameters, fragments,
 and unapproved hosts are rejected.
 

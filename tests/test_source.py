@@ -15,6 +15,9 @@ REVISION = "0123456789abcdef0123456789abcdef01234567"
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_RELEASE_FILE = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n-obb.pt"
 GITHUB_RELEASE_DOWNLOAD = re.compile(r"github\.com/(?:repos/)?[\w.-]+/[\w.-]+/releases/(?:download|assets)/")
+# A GitHub release file or a Meta AI Research checkpoint: no commit or hash addresses it, so its owner can replace or
+# delete it.
+REPLACEABLE_FILE = re.compile(rf"{GITHUB_RELEASE_DOWNLOAD.pattern}|dl\.fbaipublicfiles\.com/")
 
 
 def test_hugging_face_uri_resolves_full_commit() -> None:
@@ -187,28 +190,33 @@ def test_scripts_and_shared_tooling_download_nothing_from_github_releases() -> N
     assert offenders == []
 
 
-def pins_release_file_outside_conversion(model_yaml: str) -> bool:
+def pins_replaceable_file_outside_conversion(model_yaml: str) -> bool:
     document = yaml.safe_load(model_yaml)
     document.get("conversion", {}).pop("source", None)
-    return bool(GITHUB_RELEASE_DOWNLOAD.search(yaml.safe_dump(document, width=float("inf"))))
+    return bool(REPLACEABLE_FILE.search(yaml.safe_dump(document, width=float("inf"))))
 
 
 @pytest.mark.parametrize(
-    ("section", "expected"),
-    [("conversion", False), ("compilation", True)],
+    ("uri", "section", "expected"),
+    [
+        (GITHUB_RELEASE_FILE, "conversion", False),
+        (GITHUB_RELEASE_FILE, "compilation", True),
+        (META_RESEARCH_CHECKPOINT, "conversion", False),
+        (META_RESEARCH_CHECKPOINT, "compilation", True),
+    ],
 )
-def test_release_file_pin_is_found_outside_the_conversion_source(section: str, expected: bool) -> None:
-    model_yaml = yaml.safe_dump({section: {"source": {"uri": GITHUB_RELEASE_FILE, "sha256": DIGEST, "size_bytes": 10}}})
-    assert pins_release_file_outside_conversion(model_yaml) is expected
+def test_replaceable_file_pin_is_found_outside_the_conversion_source(uri: str, section: str, expected: bool) -> None:
+    model_yaml = yaml.safe_dump({section: {"source": {"uri": uri, "sha256": DIGEST, "size_bytes": 10}}})
+    assert pins_replaceable_file_outside_conversion(model_yaml) is expected
 
 
-def test_only_conversion_sources_pin_github_release_files() -> None:
+def test_only_conversion_sources_pin_replaceable_files() -> None:
     # A conversion reads its checkpoint once and the registry keeps the converted model. A compile source is
     # fetched on every build, so it stays on a host whose pinned files cannot be replaced or deleted.
     offenders = [
         path.relative_to(ROOT).as_posix()
         for path in sorted((ROOT / "models").glob("*/model.yaml"))
-        if pins_release_file_outside_conversion(path.read_text(encoding="utf-8"))
+        if pins_replaceable_file_outside_conversion(path.read_text(encoding="utf-8"))
     ]
     assert offenders == []
 
