@@ -7,7 +7,7 @@ modalities:
   inputs: [image]
   outputs: [embeddings]
 
-architecture: resnet
+architecture: dino
 
 license:
   spdx: Apache-2.0
