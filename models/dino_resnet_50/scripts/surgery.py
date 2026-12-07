@@ -2,8 +2,10 @@
 
 The network is torchvision's resnet50 without its classifier, with torchvision's module names so the weights load
 strictly, and the outputs of convert.py's reference.onnx: the pooled layer4 features (class_embedding) and the layer4
-features at each of the 7x7 positions (patch_embeddings). A ResNet needs no change for the compiler, so this export
-computes exactly what the reference computes; export_network still checks it in ONNX Runtime.
+features at each of the 7x7 positions (patch_embeddings). It is defined here a second time, as in the DINOv3 ConvNeXt
+recipes, so that compile.py compiles a graph exported from weights.pth and a change for the compiler is an edit to
+this module, which export_network checks against reference.onnx in ONNX Runtime. A ResNet needs no change, so this
+export computes exactly what the reference computes.
 
 compile.py calls export_network. To get the FP32 ONNX on a host, run:
 

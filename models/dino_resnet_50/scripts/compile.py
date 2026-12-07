@@ -13,7 +13,6 @@ import argparse
 import math
 import os
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -129,7 +128,7 @@ def compile_model(quantized: Any, component_dir: Path) -> Path:
     return archives[0]
 
 
-def fidelity_samples(dataset: Path) -> Iterator[np.ndarray]:
+def fidelity_samples(dataset: Path) -> np.ndarray:
     """The preprocessed cal images model.yaml declares for the fidelity comparison."""
     selection = load_metadata(MODEL_DIR)["numerical_fidelity"]["selection"]
     names = select_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
