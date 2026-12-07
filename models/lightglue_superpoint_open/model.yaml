@@ -20,7 +20,7 @@ license:
 upstream:
   repository: https://huggingface.co/onat-inak/lightglue-superpoint-open
   revision: 50b5618f013f1c6c42cde3734604d1a2be51ac82
-  derived_from: https://huggingface.co/ETH-CVG/lightglue_superpoint/tree/5f5f626efee99f37dbc9eafea879d24d297aeab8
+  derived_from: https://github.com/cvg/LightGlue/tree/5a650c444718caffc2669dc0094cde908f42dd73
 
 resources:
   license:
