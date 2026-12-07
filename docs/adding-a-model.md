@@ -137,9 +137,12 @@ that file with `pip --no-deps` after the normal requirements. Pin the dependenci
 the exporter uses in `requirements-convert.txt`.
 
 In CI, the **Vulcan Model Convert** workflow runs the same script and
-publishes the converted ONNX. Declare `compilation.source: conversion` once
-that output is published. After you edit `convert.py`, the workflow must run
-again. The model recompiles only when the converted ONNX changes. See
+publishes its outputs. Declare `compilation.source: conversion` once they are
+published. `compile.py` receives the first output in `conversion.outputs`: the
+converted ONNX in most models, or a checkpoint such as `weights.pth` when the
+model's `surgery.py` exports the graph itself. After you edit `convert.py`, the
+workflow must run again. The model recompiles only when the conversion outputs
+change. See
 [conversion artifacts](conversion-artifacts.md).
 
 ## 4. Declare the compilation

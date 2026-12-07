@@ -14,8 +14,11 @@ files that change together.
 | accuracy | DevKit | `scripts/accuracy.py` + `requirements-accuracy.txt` | `scripts/run_model_accuracy.sh` |
 
 Conversion comes before the stages when a model declares it: `scripts/convert.py`,
-run by `scripts/run_model_conversion.sh`, produces the ONNX that `compile.py`
-receives as `--model`.
+run by `scripts/run_model_conversion.sh`, produces the files in
+`conversion.outputs`, and `compile.py` receives the first as `--model`. That is
+the ONNX in most models, and the checkpoint `weights.pth` where `surgery.py`
+exports the graph itself, as in `clip_vit_b_16`, `dino_resnet_50` and the DINOv3
+models.
 
 Each stage's registry run carries its fingerprint, and CI runs a stage only
 when no completed run carries the current fingerprint. A change therefore
