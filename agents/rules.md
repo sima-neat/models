@@ -77,9 +77,10 @@ later or never. Apply them while you write.
 ### Sources
 
 - **Pin sources by content.** Prefer a Hugging Face checkpoint pinned to a full
-  repository commit. Use an official upstream GitHub release asset only as a
-  fallback, with its SHA-256 and byte count, and explain the fallback in a
-  comment in `model.yaml`.
+  repository commit. Use another [approved host's
+  form](../docs/adding-a-model.md#3-pin-every-input), such as an official
+  upstream GitHub release asset, only as a fallback, with its SHA-256 and byte
+  count, and explain the fallback in a comment in `model.yaml`.
 
 ### Conversion
 

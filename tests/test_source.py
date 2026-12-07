@@ -118,10 +118,17 @@ def test_other_openmmlab_files_are_not_sources(path: str) -> None:
 META_RESEARCH_CHECKPOINT = "https://dl.fbaipublicfiles.com/dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth"
 
 
-def test_meta_research_released_checkpoint_is_a_source() -> None:
-    source = SourceSpec(uri=META_RESEARCH_CHECKPOINT, sha256=DIGEST, size_bytes=10)
-    assert source.resolve_url() == META_RESEARCH_CHECKPOINT
-    assert source.filename == "dino_resnet50_pretrain.pth"
+@pytest.mark.parametrize(
+    ("uri", "filename"),
+    [
+        (META_RESEARCH_CHECKPOINT, "dino_resnet50_pretrain.pth"),
+        ("https://dl.fbaipublicfiles.com/dino/x.pth", "x.pth"),
+    ],
+)
+def test_meta_research_released_checkpoint_is_a_source(uri: str, filename: str) -> None:
+    source = SourceSpec(uri=uri, sha256=DIGEST, size_bytes=10)
+    assert source.resolve_url() == uri
+    assert source.filename == filename
 
 
 @pytest.mark.parametrize(

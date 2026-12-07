@@ -29,8 +29,7 @@ OPENMMLAB_CHECKPOINT_RE = re.compile(
     r"^/mm[a-z0-9]+/v[0-9]+(?:\.[0-9]+)*/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+-[a-f0-9]{8}\.pth$"
 )
 # A checkpoint Meta AI Research released with a paper: /<project>/[<folders>/]<name>.pth, for example
-# /dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth. Some of Meta's projects (facebookresearch/dino) publish
-# their weights only here, not on Hugging Face or as GitHub release files.
+# /dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth.
 META_RESEARCH_CHECKPOINT_RE = re.compile(r"^/[a-z0-9_]+/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.pth$")
 
 
