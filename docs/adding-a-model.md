@@ -78,8 +78,8 @@ sources](metadata-schema.md#compilation-and-sources). Exceptional members can
 keep explicit URIs.
 
 Prefer Hugging Face whenever the required checkpoint is available there. Only
-otherwise use an official upstream GitHub release asset, and explain the
-fallback in a source comment in `model.yaml`.
+otherwise use another approved form below, such as an official upstream GitHub
+release asset, and explain the fallback in a source comment in `model.yaml`.
 
 A source comes from an approved host, in this form:
 
@@ -89,13 +89,15 @@ A source comes from an approved host, in this form:
 | GitHub | `https://github.com/<owner>/<repository>/releases/download/<tag>/<file>`, a release file of a public repository |
 | GitHub raw files | `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<file>`, with the full 40-character commit |
 | OpenMMLab | `https://download.openmmlab.com/<project>/<version>/<config>/<name>-<hash>.pth`, a released checkpoint whose name ends with the first 8 hex digits of its SHA-256 |
+| Meta AI Research | `https://dl.fbaipublicfiles.com/<project>/[<folders>/]<name>.pth`, a checkpoint released with a paper, under a lowercase project folder, for projects that publish their weights only there |
 | the registry | the ONNX files the registry converts |
 
-The owner of a repository can replace or delete a GitHub release file, so only
-`conversion.source` pins one: Convert reads the checkpoint once, and the
-registry keeps the converted model. A model whose checkpoint is not on Hugging
-Face also declares [`upstream`](metadata-schema.md#product-identity-and-provenance)
-itself. Datasets come only from the Dataset Registry.
+No commit or hash addresses a GitHub release file or a Meta AI Research
+checkpoint, so its owner can replace or delete it, and only `conversion.source`
+pins one: Convert reads the checkpoint once, and the registry keeps the
+converted model. A model whose checkpoint is not on Hugging Face also declares
+[`upstream`](metadata-schema.md#product-identity-and-provenance) itself.
+Datasets come only from the Dataset Registry.
 Mutable branches, `releases/latest`, credentials, query parameters, fragments,
 and unapproved hosts are rejected.
 

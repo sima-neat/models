@@ -83,11 +83,12 @@ say why in a comment in `model.yaml`:
 | GitHub | `https://github.com/<owner>/<repository>/releases/download/<tag>/<file>`, a release file of a public repository |
 | GitHub raw files | `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<file>`, with the full 40-character commit |
 | OpenMMLab | `https://download.openmmlab.com/<project>/<version>/<config>/<name>-<hash>.pth`, a released checkpoint whose name ends with the first 8 hex digits of its SHA-256 |
+| Meta AI Research | `https://dl.fbaipublicfiles.com/<project>/[<folders>/]<name>.pth`, a checkpoint released with a paper, under a lowercase project folder, for projects that publish their weights only there |
 
-The owner of a repository can replace a GitHub release file, so only
-`conversion.source` pins one. Mutable branches, `releases/latest`, credentials,
-query parameters, and fragments are rejected. Record each hash from the exact
-bytes:
+No commit or hash addresses a GitHub release file or a Meta AI Research
+checkpoint, so its owner can replace or delete it, and only `conversion.source`
+pins one. Mutable branches, `releases/latest`, credentials, query parameters,
+and fragments are rejected. Record each hash from the exact bytes:
 
 ```bash
 shasum -a 256 /path/to/model.onnx
