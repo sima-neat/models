@@ -80,9 +80,11 @@ that step counts toward the latencies too.
 An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
 between speech models. It depends on the audio per request only for a model that
 transcribes one fixed window, such as Whisper's 30 s window: such a model pads
-shorter audio with silence, so it costs nearly the same for a 10 s and a 30 s
-request, and its `rtfx` rises about threefold between the two. Measure such a
-model on requests that fill its window, and give that length with the result. A
+shorter audio with silence, so its encoder costs the same for a 10 s and a 30 s
+request, and only its decoder grows with the text. Whisper's `rtfx` on a DevKit
+rose 1.3 to 1.7 times between requests of about 10 s and of about 25 s. Measure
+such a model on requests that fill its window, and give that length with the
+result. A
 model that works in chunks or sliding windows costs time in step with the audio,
 so its `rtfx` barely depends on the request length. The latency is not, because a step of one model holds a
 different amount of audio from a step of another: a 2 s window against a 560 ms
