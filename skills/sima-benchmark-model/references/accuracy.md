@@ -133,7 +133,30 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
 | Scene Flow | depth estimation | `epe` |
+| WIDER FACE | face detection | `widerface_ap_easy`, `widerface_ap_medium`, `widerface_ap_hard` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
+
+Score WIDER FACE with the official evaluation's conventions, because other
+conventions publish different values under the same three metrics. OpenCV Zoo's
+Python port of the official evaluation
+([`tools/eval/datasets/widerface.py`](https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/tools/eval/datasets/widerface.py))
+holds them:
+
+- Every detection score is rescaled to 0 to 1 by the minimum and maximum over
+  the whole split. When all scores are equal, such as a single detection or
+  only placeholders, every score becomes 1, so all detections rank at the top
+  threshold instead of dividing by zero.
+- An image without detections contributes one placeholder detection,
+  `[10, 10, 20, 20]` with score 0.002.
+- In each image, each detection in descending score order takes the
+  ground-truth face it overlaps most. At IoU 0.5 or more it recalls that face,
+  or it is ignored when that face is outside the subset scored.
+- Precision and recall are sampled at 1,000 score thresholds, and AP is the
+  area under the VOC precision envelope.
+
+A port with these conventions reproduced the YuNet-s scores OpenCV Zoo
+publishes, 0.8844, 0.8656 and 0.7503 for easy, medium and hard, with each image
+at its own size.
 
 A speech recognition model measures with the shared speech modules, so every
 model is scored the same way. `model_inputs.fleurs` reads the FLEURS recordings

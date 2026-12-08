@@ -1,0 +1,22 @@
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      wider-face-val:
+        widerface_ap_easy: 0.8713
+        widerface_ap_medium: 0.8261
+        widerface_ap_hard: 0.5766
+    w8a8:
+      wider-face-val:
+        widerface_ap_easy: 0.8727
+        widerface_ap_medium: 0.8269
+        widerface_ap_hard: 0.5742
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 235.7
+    w8a8:
+      throughput_fps: 1138.8
