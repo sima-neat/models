@@ -304,7 +304,7 @@ restrictions such as INT8-only accuracy.
 
 | Section | Measured by | Runs in |
 | --- | --- | --- |
-| `numerical_fidelity` | `compile.py`, comparing the compiled graph with the source model | compile stage |
+| `numerical_fidelity` | `compile.py`, comparing the quantized graph with the source model | compile stage |
 | `accuracy` | `accuracy.py`, running the profile's compiled MPKs | accuracy stage |
 | `performance` | the model's standalone `performance.py` | performance stage |
 

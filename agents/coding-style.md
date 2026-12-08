@@ -348,6 +348,11 @@ changes only `model.yaml`. A test alone does not reach it.
   `raise SystemExit(main())`.
 - `parse_mpks` accepts exactly the component IDs `model.yaml` declares and exits with them:
   `--mpk must name exactly backbone=<path> and decoder=<path>`.
+- It scores every sample its evaluation protocol scores, such as each image with keypoint
+  labels, or the `--limit` sample, and draws no subset of its own, such as a seeded choice of
+  classes, so `model.yaml` declares each subset a published score covers. A model whose full
+  split would keep the benchmark job past its limit sets
+  [`accuracy.samples`](../docs/metadata-schema.md#accuracy).
 - `--limit <n>` scores `random.Random(0).sample(available, n)`, a seeded sample in place of
   the first n, because CI passes `accuracy.samples` as `--limit` and the sample then decides
   the published score. Correct a script that takes the first n before setting

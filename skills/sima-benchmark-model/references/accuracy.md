@@ -5,8 +5,9 @@ for a classifier or COCO mAP for a detector. It needs the model's own decoding
 and scoring, so a model's `scripts/accuracy.py` runs every compiled MPK of a
 build on the DevKit with PyNeat. Two other measurements are not accuracy:
 
-- Numerical fidelity compares the compiled model's numbers with the source
-  model's during compilation. It is a numerical diagnostic.
+- Numerical fidelity compares the quantized model's numbers with the source
+  model's during compilation, before the MLA compile. It is a numerical
+  diagnostic.
 - Calibration data feeds quantization and proves nothing about quality.
 
 [Accuracy and fidelity](https://github.com/sima-neat/models/blob/main/docs/local-accuracy-development.md)
@@ -55,7 +56,11 @@ folders, that folder is the dataset directory to pass.
 
 Existing scripts also accept `--limit <images>` to evaluate a subset for a
 quick check. CI passes it only when `model.yaml` sets `accuracy.samples`, so
-compare a run with the same limit, or none when the field is unset. Keep the
+compare a run with the same limit, or none when the field is unset. Without
+`--limit`, a script scores every sample its evaluation protocol scores, such as
+each image that has keypoint labels. A subset drawn inside the script, such as a
+seeded choice of classes, is declared nowhere in `model.yaml`, so draw a subset
+only through `--limit`. Keep the
 limit at or below the dataset's sample count, because most scripts draw that
 many samples with a fixed seed and stop with an error when the dataset holds
 fewer. Optional `scripts/requirements-accuracy.txt` pins extra wheels, which
@@ -157,3 +162,11 @@ protocol. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
 with ONNX Runtime on a host and scores it with the model's own `accuracy.py`, so
 only the model execution differs from the DevKit measurement. Its docstring
 names the ONNX it reads.
+
+Run the baseline with the package versions `scripts/requirements-accuracy.txt`
+pins. A library that decodes or resizes images can change the pixels between
+releases. With Pillow 13.0.0 in place of 12.3.0 and every other package equal,
+the FP32 baseline of
+[DINO ResNet-50](https://github.com/sima-neat/models/tree/develop/models/dino_resnet_50)
+on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
+image's k-NN result changed.
