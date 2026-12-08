@@ -1,5 +1,5 @@
-display_name: Nemotron 3.5 ASR Streaming 0.6B
-description: Transcribes multilingual speech continuously using a cache-aware encoder and a CPU transducer decoder.
+display_name: Nemotron 3.5 ASR Streaming 0.6B 320 ms
+description: Transcribes multilingual speech continuously in 320 ms chunks using a cache-aware encoder and a CPU transducer decoder.
 model_type: audio
 tasks:
 - automatic_speech_recognition
@@ -54,7 +54,7 @@ resources:
     install_path: licenses/LICENSE
 build_profiles:
   w8a16:
-    # Spot reclaimed every recompile mid-compile; the on-demand market requires the grant in sima-neat/vulcan#527.
+    # Spot reclaimed every recompile mid-compile; the on-demand market requires the grants in sima-neat/vulcan#527 and #689.
     runner_market: on-demand
     components:
       model:

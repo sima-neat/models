@@ -34,7 +34,7 @@ from surgery import (
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
-MODEL_ID = "nemotron_3_5_asr_streaming_0_6b"
+MODEL_ID = "nemotron_3_5_asr_streaming_0_6b_320ms"
 COMPONENT_ID = "model"
 # The CPU graphs surgery.py exports, and the INT8 file each ships as.
 CPU_GRAPHS = {"predictor": "predictor_cpu_int8.onnx", "joiner": "joiner_cpu_int8.onnx"}

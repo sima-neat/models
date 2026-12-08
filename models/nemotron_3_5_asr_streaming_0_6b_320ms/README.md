@@ -1,6 +1,6 @@
-# Nemotron 3.5 ASR Streaming 0.6B
+# Nemotron 3.5 ASR Streaming 0.6B 320 ms
 
-![Nemotron 3.5 ASR Streaming 0.6B model hero](hero.png)
+![Nemotron 3.5 ASR Streaming 0.6B 320 ms model hero](hero.png)
 
 ## Overview
 
