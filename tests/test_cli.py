@@ -414,7 +414,7 @@ def test_reference_metrics_writes_each_models_published_scores(tmp_path: Path) -
     assert main(["reference-metrics", "--repository", str(ROOT), "--output", str(output)]) == 0
 
     reference = json.loads(output.read_text(encoding="utf-8"))
-    assert "whisper_small" not in reference
+    assert "gpt_oss_20b" not in reference
     assert reference["resnet_50"][0]["dataset"] == {"id": "imagenet-2012", "split": "val"}
     assert reference["resnet_50"][0]["metrics"] == {"top1_accuracy": 0.80382, "top5_accuracy": 0.94598}
 
