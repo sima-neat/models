@@ -165,3 +165,16 @@ protocol. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
 with ONNX Runtime on a host and scores it with the model's own `accuracy.py`, so
 only the model execution differs from the DevKit measurement. Its docstring
 names the ONNX it reads.
+
+A model packaged as a deployment folder has no ONNX to run on a host. Its
+`fp32_baseline_accuracy.py` runs the pinned checkpoint in FP32 with
+`transformers` and decodes it as the deployment does. For Whisper, that means
+language detection over the language tokens, greedy tokens with the same
+suppressed tokens, and one 30 s window.
+
+Before you record a speech baseline, read the transcripts with the most errors.
+Greedy decoding can repeat one token until the decoder's last position. In the
+FP32 Whisper Medium baseline, one FLEURS recording looped this way and gave 216
+of the errors. It raised the corpus WER from 0.048 to 0.062, above the quantized
+DevKit build's 0.048. Record such a baseline as measured, and give its cause
+with the result.
