@@ -66,7 +66,7 @@ resources:
 build_profiles:
   w8a16:
     # Parakeet TDT 0.6B v3's encoder plus the frame cleaner block. Parakeet's compile finished only on the expensive
-    # class, in about 60 minutes.
+    # class, and this build's took 61 minutes there.
     # The expensive class and the on-demand market need the grant in sima-neat/vulcan#680.
     runner_class: expensive
     runner_market: on-demand
@@ -96,5 +96,5 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; clean mode; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; clean mode; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; word-for-word references; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0492, wer_as_written: 0.0593, cer: 0.0203}
