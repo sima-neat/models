@@ -198,9 +198,14 @@ later or never. Apply them while you write.
   above, because two speech models compare only when both transcribe the same recordings and
   count the same errors. The model keeps what is its own: a `Transcriber` whose
   `transcribe(audio)` starts from fresh state and yields a `Step` after each step: the text so
-  far, and the seconds of the step's features, encoder, and decoder stages, which a
-  `StageClock` from `speech_transcript.py` times. A speech performance report holds `rtfx`, the
-  latency of one step, and those three stage latencies. It holds no `throughput_fps` and no
+  far, the seconds the step took, and the seconds of its features, encoder, and decoder
+  stages, which a `StageClock` from `speech_transcript.py` times. A model that cannot time
+  those stages apart, such as Whisper behind Neat's GenAI server, yields
+  `clock.step_without_stages(text)`. A model behind that server sends its requests through
+  `tools/model_inputs/genai_transcription.py`. A model whose first step sets nothing up passes
+  `first_step_includes_setup=False`, so that step counts toward the latency. A speech
+  performance report holds `rtfx`, the latency of one step, and the three stage latencies of
+  a model that times them. It holds no `throughput_fps` and no
   `energy_per_inference_joules`, because a step of one model holds a different amount of audio
   from a step of another. `REQUIRED_SPEECH_PERFORMANCE_METRICS` in `report_publication.py`
   lists what such a report must hold, and a speech model's `tests.yaml` expects `rtfx`.

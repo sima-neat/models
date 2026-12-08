@@ -8,7 +8,7 @@ from model_report.speech_transcript import STAGES, StageClock, Step, final_trans
 
 
 def step(text):
-    return Step(text, dict.fromkeys(STAGES, 0.0))
+    return Step(text, dict.fromkeys(STAGES, 0.0), 0.0)
 
 
 def test_a_transcript_is_the_text_of_the_last_step_a_transcriber_yields():
@@ -37,8 +37,8 @@ def test_a_stage_clock_gives_each_stage_the_time_since_the_stage_before(monkeypa
         steps.append(clock.step(f"{len(steps) + 1} steps"))
 
     assert steps == [
-        Step("1 steps", {"features": 1, "encoder": 2, "decoder": 4}),
-        Step("2 steps", {"features": 8, "encoder": 16, "decoder": 32}),
+        Step("1 steps", {"features": 1, "encoder": 2, "decoder": 4}, 7),
+        Step("2 steps", {"features": 8, "encoder": 16, "decoder": 32}, 56),
     ]
 
 
@@ -63,6 +63,26 @@ def test_a_step_that_did_not_mark_its_stages_in_order_is_rejected(marked):
 
     with pytest.raises(ValueError, match="marks the stages features, encoder, decoder in order"):
         clock.step("text")
+
+
+def test_a_step_without_stages_holds_the_time_since_the_step_before(monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr("model_report.speech_transcript.time.perf_counter", lambda: now[0])
+    clock = StageClock()
+    steps = []
+    for seconds in (3, 5):
+        now[0] += seconds
+        steps.append(clock.step_without_stages(f"{len(steps) + 1} steps"))
+
+    assert steps == [Step("1 steps", {}, 3), Step("2 steps", {}, 5)]
+
+
+def test_a_step_without_stages_that_marked_one_is_rejected():
+    clock = StageClock()
+    clock.mark("features")
+
+    with pytest.raises(ValueError, match=r"marks none, and this one marked \['features'\]"):
+        clock.step_without_stages("text")
 
 
 def test_recordings_are_transcribed_in_order_one_at_a_time(monkeypatch):

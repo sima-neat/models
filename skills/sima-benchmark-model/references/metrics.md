@@ -72,13 +72,25 @@ A step is what the model runs on one piece of audio that is ready, such as one
 window or one chunk of a streaming model. `latency_avg_ms` and its percentiles
 are the time of one step, and the three stage latencies add up to it. A
 recording's first step also sets the model up, so it counts toward `rtfx` and
-not toward the latencies.
+not toward the latencies. A model that cannot time its stages apart, such as
+one behind a server that takes a whole recording per request, reports no
+stage latencies. When its first step sets nothing up, its script says so, and
+that step counts toward the latencies too.
 
 An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
 between speech models. The latency is not, because a step of one model holds a
 different amount of audio from a step of another: a 2 s window against a 560 ms
 chunk. The stage latencies show whether the encoder on the MLA or the frontend
 and decoder on the CPU bound a model.
+
+A model that works in chunks or sliding windows costs time in step with the
+audio, so its `rtfx` barely depends on the request length. A model that
+transcribes one fixed window per request, such as Whisper's 30 s window, pads
+shorter audio with silence. Its encoder then costs the same for a 10 s and a
+30 s request, and only its decoder grows with the text. Whisper's `rtfx` on a
+DevKit rose 1.3 to 1.7 times between requests of about 10 s and of about 25 s.
+Measure such a model on requests that fill its window, and give that length
+with the result.
 
 ## Accuracy metrics
 

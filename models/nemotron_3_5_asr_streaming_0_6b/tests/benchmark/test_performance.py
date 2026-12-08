@@ -224,9 +224,9 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
             # Half real time.
             speech_measurement_clock.now += len(audio) / SAMPLE_RATE / 2
             # A first step, then two steps of 500 ms that spend half their time in the encoder.
-            yield Step("", dict.fromkeys(STAGES, 0.0))
+            yield Step("", dict.fromkeys(STAGES, 0.0), 0.0)
             for _ in range(2):
-                yield Step("Full transcript", {"features": 0.125, "encoder": 0.25, "decoder": 0.125})
+                yield Step("Full transcript", {"features": 0.125, "encoder": 0.25, "decoder": 0.125}, 0.5)
 
     monkeypatch.setattr(benchmark, "Transcriber", Transcriber)
     arguments = ["--mpk", str(mpk), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]

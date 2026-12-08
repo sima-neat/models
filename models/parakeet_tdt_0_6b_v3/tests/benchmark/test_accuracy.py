@@ -62,7 +62,7 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
 
         def transcribe(self, audio):
             assert len(audio) == 1600
-            yield Step(next(heard), dict.fromkeys(STAGES, 0.0))
+            yield Step(next(heard), dict.fromkeys(STAGES, 0.0), 0.0)
 
     reported = {}
 

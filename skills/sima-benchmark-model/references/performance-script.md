@@ -293,14 +293,15 @@ report.save(output)
   pass and each step, and the last pass's transcript of each recording by file
   name.
 - `transcriber.transcribe(audio)` is the model's own. It yields a `Step` after
-  each step, such as a window or a chunk: the text so far, and the seconds the
-  step's stages took. The last step's text is the transcript. A transcript
+  each step, such as a window or a chunk: the text so far, the seconds the step
+  took, and the seconds its stages took. The last step's text is the transcript. A transcript
   without visible text stops the measurement.
 - The report holds `rtfx`, the latency of one step, and the feature, encoder,
-  and decoder latency of that step. It holds no `throughput_fps`
-  ([metrics](metrics.md#speech-recognition-metrics)). The latencies leave out
-  each recording's first step, so `report` fails when the recordings give
-  fewer than two later steps.
+  and decoder latency of that step when the model times them. It holds no
+  `throughput_fps` ([metrics](metrics.md#speech-recognition-metrics)). The
+  latencies leave out each recording's first step unless the script passes
+  `first_step_includes_setup=False`. `report` fails when the recordings give
+  fewer than two steps for the latencies.
 - The MLA stats come from `Model.benchmark` on the encoder MPK. They are the
   encoder-only timing, separate from the CPU stages. `Model.benchmark` fails
   with `tensor-set envelope exceeds GStreamer's memory-slot limit` on an MPK
@@ -325,6 +326,19 @@ report.save(output)
 
   A streaming model marks `encoder` after it has fed the state outputs back as
   the next call's inputs, so that work counts as the encoder's.
+- A model the script cannot time from inside, such as a Whisper deployment
+  behind Neat's GenAI server, marks no stage and yields
+  `clock.step_without_stages(text)` once per request. Its report holds `rtfx`
+  and the latency of one step, which is one whole request, and no stage
+  latencies. A model that transcribes one fixed window per request measures
+  requests that fill it. Whisper reads its window, 30 s, from `n_samples` and
+  `sampling_rate` in the deployment's `devkit/preprocessor_config.json`, and
+  joins consecutive recordings with
+  `fleurs.window_clips(dataset, transcriber.window_seconds, count)`, because its
+  server pads each request to the window. Its script also stops for a recording
+  longer than the window, which the server would cut. Such a step sets nothing up, so the script passes
+  `first_step_includes_setup=False` to `measure_transcription`, and every step
+  counts toward the latency.
 - `performance.py` and `accuracy.py` each hold the code that runs the model, such
   as the frontend, the encoder calls, and the decoder. Keep the two copies the
   same, so the timed model is the scored one.

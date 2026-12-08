@@ -92,6 +92,37 @@ def performance_recordings(dataset: Path) -> list[Recording]:
     raise ValueError(f"{dataset} holds less than {PERFORMANCE_SECONDS} s of audio")
 
 
+def window_clips(dataset: Path, window_seconds: float, count: int) -> list[list[Recording]]:
+    """The first `count` clips in filename order, each the consecutive recordings that fit in window_seconds.
+
+    A model that transcribes one fixed window pads shorter audio with silence, so its performance measured on one
+    short recording per request is mostly the padding's. A clip fills the window as far as whole recordings fit.
+
+    Raises:
+        ValueError: a recording alone is longer than the window, or the split gives fewer than `count` clips.
+    """
+    limit = window_seconds * SAMPLE_RATE
+    clips: list[list[Recording]] = []
+    clip: list[Recording] = []
+    sample_count = 0
+    for recording in recordings(dataset):
+        if recording.sample_count > limit:
+            raise ValueError(
+                f"{recording.filename} holds {recording.sample_count / SAMPLE_RATE:.1f} s, "
+                f"more than the {window_seconds} s window"
+            )
+        if clip and sample_count + recording.sample_count > limit:
+            clips.append(clip)
+            clip, sample_count = [], 0
+        clip.append(recording)
+        sample_count += recording.sample_count
+    if clip:
+        clips.append(clip)
+    if len(clips) < count:
+        raise ValueError(f"{dataset} gives {len(clips)} clips of at most {window_seconds} s, fewer than {count}")
+    return clips[:count]
+
+
 def read_audio(dataset: Path, recording: Recording) -> np.ndarray:
     """The recording's samples as float32, with full scale at 1.
 

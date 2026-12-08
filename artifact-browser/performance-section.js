@@ -22,16 +22,30 @@ const KPI_INFO = {
 };
 // A speech recognition report holds RTFx and no throughput, and its latency is the time of one step.
 const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];
-const SPEECH_LATENCY_INFO = "Time for one step whose audio is ready, such as one chunk of a streaming model: audio features, encoder, and decoder, one after another.\nA recording's first step is left out.";
-const SPEECH_KPI_INFO = {
-  rtfx: "Seconds of audio the board transcribes in one second. An RTFx of 8 means 8 seconds of audio per second.\nMeasured in a synchronous run: audio features, encoder, and decoder run one after another, never in parallel.",
-  latency_avg_ms: `Mean of the step latency. ${SPEECH_LATENCY_INFO}`,
-};
+const SPEECH_RTFX_INFO = "Seconds of audio the board transcribes in one second. An RTFx of 8 means 8 seconds of audio per second.";
+const SPEECH_STAGES_INFO = "Measured in a synchronous run: audio features, encoder, and decoder run one after another, never in parallel.";
+const SPEECH_STAGE_METRICS = ["feature_latency_ms", "encoder_latency_ms", "decoder_latency_ms"];
 const LATENCY_INFO = "End to end: time for one inference over the whole execution graph, from input to result.";
 const PERCENTILE_INFO = "mean: the average time.\np50: 50% are faster.\np95: 95% are faster.\np99: 99% are faster.";
 
 function recognizesSpeech(measurements) {
   return Boolean(measurements.rtfx);
+}
+
+// A model that times the stages of a step leaves each recording's first step out of the latency. A model that
+// cannot time them apart, such as one behind a server, reports whole steps, and the Workload says what a step holds.
+function timesSpeechStages(measurements) {
+  return SPEECH_STAGE_METRICS.some((key) => measurements[key]);
+}
+
+function speechRtfxInfo(measurements) {
+  return timesSpeechStages(measurements) ? `${SPEECH_RTFX_INFO}\n${SPEECH_STAGES_INFO}` : SPEECH_RTFX_INFO;
+}
+
+function speechLatencyInfo(measurements) {
+  return timesSpeechStages(measurements)
+    ? "Time for one step whose audio is ready, such as one chunk of a streaming model: audio features, encoder, and decoder, one after another.\nA recording's first step is left out."
+    : "Time for one step whose audio is ready. The Workload says what one step holds.";
 }
 
 const MLA_ONLY_INFO = "MLA only: mean time the MLA spends executing the compiled model, over 200 consecutive runs. It excludes preprocessing, postprocessing, and runtime overhead.";
@@ -71,7 +85,7 @@ const DETAIL_CARDS = [
     ["RTFx", ["rtfx"], "Seconds of audio transcribed in one second, measured in a synchronous run."],
     ["Throughput", ["throughput_fps"], "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result."],
     ["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"],
-      (measurements) => `${recognizesSpeech(measurements) ? SPEECH_LATENCY_INFO : LATENCY_INFO}\n${PERCENTILE_INFO}`],
+      (measurements) => `${recognizesSpeech(measurements) ? speechLatencyInfo(measurements) : LATENCY_INFO}\n${PERCENTILE_INFO}`],
     ["Audio features", ["feature_latency_ms"], "Mean time of one step's audio features, on the CPU.", null, 1],
     ["Encoder", ["encoder_latency_ms"], "Mean time of one step's encoder call, with its input and output tensors.", null, 1],
     ["Decoder", ["decoder_latency_ms"], "Mean time of one step's token decoding and text, on the CPU.", null, 1],
@@ -137,7 +151,9 @@ function kpiTile(key, metric, info) {
 }
 
 function kpiTiles(measurements) {
-  const [keys, info] = recognizesSpeech(measurements) ? [SPEECH_KPI_METRICS, SPEECH_KPI_INFO] : [KPI_METRICS, KPI_INFO];
+  const [keys, info] = recognizesSpeech(measurements)
+    ? [SPEECH_KPI_METRICS, { rtfx: speechRtfxInfo(measurements), latency_avg_ms: `Mean of the step latency. ${speechLatencyInfo(measurements)}` }]
+    : [KPI_METRICS, KPI_INFO];
   return keys.map((key) => kpiTile(key, measurements[key], info[key])).join("");
 }
 
