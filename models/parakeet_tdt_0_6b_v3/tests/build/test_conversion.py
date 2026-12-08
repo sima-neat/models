@@ -21,10 +21,6 @@ FEATURE_EXTRACTOR = {
 }
 
 
-def declared_source(model_dir):
-    return load_model(model_dir)["conversion"]["default"]["source"]
-
-
 def write_checkpoint(directory, convert):
     """A two-tensor checkpoint with the pinned file names, and the tensors it holds."""
     torch = pytest.importorskip("torch")
@@ -46,9 +42,9 @@ def write_checkpoint(directory, convert):
         ("missing file", "Expected the checkpoint and files"),
     ],
 )
-def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, model_dir, change, error):
+def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, declared_source, change, error):
     convert = load_script("convert")
-    source = declared_source(model_dir)
+    source = declared_source
     if change == "entrypoint":
         source = {**source, "entrypoint": "tokenizer.json"}
     if change == "missing file":
@@ -113,13 +109,10 @@ def test_validate_bundle_rejects_a_changed_tensor_file_or_entry(tmp_path, load_s
 
 
 @pytest.mark.parametrize("window", ["upstream", "periodic"])
-def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, window):
+def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, parakeet_feature_extractor, window):
     torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    pytest.importorskip("librosa")
     convert = load_script("convert")
-    settings = {key: value for key, value in FEATURE_EXTRACTOR.items() if key != "feature_extractor_type"}
-    extractor = transformers.ParakeetFeatureExtractor(**settings)
+    extractor = parakeet_feature_extractor(FEATURE_EXTRACTOR)
     frontend = convert.frontend_arrays(extractor)
     if window == "periodic":
         frontend["window"] = torch.hann_window(extractor.win_length, periodic=True)
@@ -131,13 +124,13 @@ def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, w
             convert.compare_frontend(frontend, extractor)
 
 
-def test_converted_bundle_holds_the_pinned_files_and_frontend(converted, model_dir):
+def test_converted_bundle_holds_the_pinned_files_and_frontend(converted, declared_source):
     import torch
 
     bundle = torch.load(converted, map_location="cpu", weights_only=True)
 
     assert set(bundle) == {"state_dict", "assets", "frontend"}
-    pinned = {item["path"]: item for item in declared_source(model_dir)["files"] if item["path"].endswith(".json")}
+    pinned = {item["path"]: item for item in declared_source["files"] if item["path"].endswith(".json")}
     assert set(bundle["assets"]) == set(pinned)
     for name, content in bundle["assets"].items():
         data = content.encode("utf-8")

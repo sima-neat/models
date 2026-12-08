@@ -203,6 +203,21 @@ comparable with the official model.
 - Check a streaming encoder against its checkpoint over at least two
   consecutive chunks. The first chunk runs on zero caches, so it does not
   measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
+- A block that the upstream code attaches with a forward hook, such as one that
+  replaces a submodule's output, does not run in an export that calls each part's
+  own forward function. Export the block as a part of its own. Compare the joined
+  export with the upstream model run with its hook registered, on input without
+  padding, and keep that comparison in the compile so that every build runs it.
+  Fluid Speech Pro's frame cleaner is such a block. The compile's upstream check
+  finds its verbatim encoder within 9.56e-4 of the upstream encoder.
+- An export for a fixed window pads its input. A stage with a bias, such as a
+  projection, leaves nonzero values in the padded rows, where the upstream model
+  on the unpadded input has no rows. A convolution over rows after that stage,
+  such as a depthwise convolution over frames, then reads those values into the
+  last rows that hold audio. Multiply the convolution's input by the padding
+  mask, given as a model input, so the rows that hold data match the upstream
+  model. The tests of Fluid Speech Pro's `surgery.py` show that its frame cleaner
+  matches the upstream block with the mask and differs without it.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.

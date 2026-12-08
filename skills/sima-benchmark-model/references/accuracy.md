@@ -149,6 +149,14 @@ uses Whisper's English normalizer. `wer_as_written` lowercases and strips
 punctuation only, so it also counts a number written as digits against one
 written as words.
 
+FLEURS references are word for word. A model mode that edits its text, for
+example one that rewrites numbers and units and drops asides, therefore scores
+worse on them than the same model's word-for-word mode. Score an
+editing mode against references edited the same way, or report it beside the
+word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
+test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
+mode.
+
 ## FP32 baseline
 
 When no published score matches the package's setup, a model can report an FP32

@@ -1,10 +1,8 @@
 """surgery.py's window sizes and rewrites, and compile.py's quantization, package audit and outputs."""
 
-import io
 import json
 import math
 import shutil
-import tarfile
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,71 +17,6 @@ from model_registry.runtime_files import read_runtime_files
 SMALL_WINDOW = {"left_seconds": 0, "chunk_seconds": 1, "right_seconds": 1}
 # Log-mel frames that hold audio: a full window, and one that ends between two encoder rows.
 VALID_FRAMES = [200, 83]
-
-
-def small_model():
-    """A random two-block Parakeet TDT model from the upstream classes."""
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    encoder = transformers.ParakeetEncoderConfig(
-        hidden_size=32,
-        intermediate_size=64,
-        num_attention_heads=4,
-        num_hidden_layers=2,
-        num_mel_bins=16,
-        subsampling_conv_channels=8,
-    )
-    config = transformers.ParakeetTDTConfig(
-        encoder_config=encoder, decoder_hidden_size=24, num_decoder_layers=2, vocab_size=11, blank_token_id=10
-    )
-    torch.manual_seed(0)
-    model = transformers.ParakeetForTDT(config).eval()
-    # Upstream starts these biases at zero, which would leave their part of the attention untested.
-    for block in model.encoder.layers:
-        torch.nn.init.normal_(block.self_attn.bias_u)
-        torch.nn.init.normal_(block.self_attn.bias_v)
-    return torch, model
-
-
-def padded_features(torch, surgery, window, valid, bins):
-    """Seeded features with zeros after the valid frames, and the upstream and exported forms of the padding."""
-    features = torch.from_numpy(np.random.default_rng(valid).normal(size=(1, window.mel_frames, bins))).float()
-    features[:, valid:] = 0
-    masks, bias = (torch.from_numpy(value) for value in surgery.padding_inputs(window, valid))
-    return features, (torch.arange(window.mel_frames)[None] < valid).long(), masks, bias
-
-
-def mpk_manifest(window, surgery):
-    """The manifest a BF16 build of the encoder carries: a cast per input, the MLA segment, a cast back."""
-    inputs = [
-        {"name": name, "size": math.prod(shape) * 4} for name, shape in window.input_shapes.items()
-    ]
-    casts = [
-        {"processor": "EV74", "config_params": {"kernel": "cast_transform", "params": {"out_dtype": "bfloat16"}}}
-        for _ in inputs
-    ]
-    output = {"name": surgery.OUTPUT, "size": math.prod(window.output_shape) * 4}
-    return {
-        "input_nodes": inputs,
-        "plugins": [
-            *casts,
-            {"processor": "MLA", "config_params": {}},
-            {
-                "processor": "EV74",
-                "config_params": {"kernel": "cast_transform", "params": {"in_dtype": "bfloat16"}},
-                "output_nodes": [output],
-            },
-        ],
-    }
-
-
-def write_mpk(path, manifest, members=("model.elf",)):
-    with tarfile.open(path, "w:gz") as archive:
-        for name, data in [("model_mpk.json", json.dumps(manifest).encode()), *((name, b"") for name in members)]:
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
-    return path
 
 
 def test_window_sizes_follow_the_declared_build_parameters(load_script, model_dir):
@@ -131,11 +64,11 @@ def test_padding_inputs_mark_the_rows_that_hold_audio(load_script):
 
 
 @pytest.mark.parametrize("valid", VALID_FRAMES)
-def test_subsampling_rewrite_matches_upstream(load_script, valid):
-    torch, model = small_model()
+def test_subsampling_rewrite_matches_upstream(load_script, small_parakeet_tdt, padded_speech_features, valid):
+    torch, model = small_parakeet_tdt()
     surgery = load_script("surgery")
     window = surgery.Window(**SMALL_WINDOW)
-    features, attention_mask, masks, _ = padded_features(torch, surgery, window, valid, 16)
+    features, attention_mask, masks, _ = padded_speech_features(torch, surgery, window, valid, 16)
     subsampling, _, _ = surgery.encoder_parts(model, window)
 
     with torch.inference_mode():
@@ -146,11 +79,13 @@ def test_subsampling_rewrite_matches_upstream(load_script, valid):
 
 
 @pytest.mark.parametrize("valid", VALID_FRAMES)
-def test_block_rewrite_matches_upstream_on_the_rows_that_hold_audio(load_script, valid):
-    torch, model = small_model()
+def test_block_rewrite_matches_upstream_on_the_rows_that_hold_audio(
+    load_script, small_parakeet_tdt, padded_speech_features, valid
+):
+    torch, model = small_parakeet_tdt()
     surgery = load_script("surgery")
     window = surgery.Window(**SMALL_WINDOW)
-    _, _, masks, bias = padded_features(torch, surgery, window, valid, 16)
+    _, _, masks, bias = padded_speech_features(torch, surgery, window, valid, 16)
     rows = math.ceil(valid / 8)
     hidden = torch.from_numpy(np.random.default_rng(valid).normal(size=(1, window.encoded_frames, 32))).float()
     held = torch.arange(window.encoded_frames) < rows
@@ -168,11 +103,13 @@ def test_block_rewrite_matches_upstream_on_the_rows_that_hold_audio(load_script,
 
 
 @pytest.mark.parametrize("valid", VALID_FRAMES)
-def test_rewritten_encoder_matches_upstream_on_the_rows_that_hold_audio(load_script, valid):
-    torch, model = small_model()
+def test_rewritten_encoder_matches_upstream_on_the_rows_that_hold_audio(
+    load_script, small_parakeet_tdt, padded_speech_features, valid
+):
+    torch, model = small_parakeet_tdt()
     surgery = load_script("surgery")
     window = surgery.Window(**SMALL_WINDOW)
-    features, attention_mask, masks, bias = padded_features(torch, surgery, window, valid, 16)
+    features, attention_mask, masks, bias = padded_speech_features(torch, surgery, window, valid, 16)
     rows = math.ceil(valid / 8)
     subsampling, blocks, projection = surgery.encoder_parts(model, window)
 
@@ -186,8 +123,8 @@ def test_rewritten_encoder_matches_upstream_on_the_rows_that_hold_audio(load_scr
     np.testing.assert_allclose(actual[:, :rows].numpy(), expected[:, :rows].numpy(), atol=1e-4, rtol=1e-4)
 
 
-def test_predictor_and_joiner_match_the_upstream_decoder_step(load_script):
-    torch, model = small_model()
+def test_predictor_and_joiner_match_the_upstream_decoder_step(load_script, small_parakeet_tdt):
+    torch, model = small_parakeet_tdt()
     surgery = load_script("surgery")
     predictor, joiner = surgery.decoder_parts(model)
     token = torch.tensor([[3]])
@@ -293,10 +230,12 @@ def test_quantization_rejects_a_precision_no_profile_declares(load_script):
         ("output size", "MPK output interface"),
     ],
 )
-def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(tmp_path, load_script, change, error):
+def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(
+    tmp_path, load_script, encoder_mpk_manifest, write_mpk, change, error
+):
     recipe, surgery = load_script("compile"), load_script("surgery")
     window = recipe.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
-    manifest = mpk_manifest(window, surgery)
+    manifest = encoder_mpk_manifest(window, surgery)
     plugins = manifest["plugins"]
     members = ["model.elf"]
     if change == "second MLA segment":
@@ -401,7 +340,9 @@ def test_cpu_quantization_keeps_the_graph_interface(tmp_path, load_script):
 
 
 @pytest.mark.parametrize("profile_id", ["w8a16"])
-def test_recipe_writes_the_package_of_each_declared_build_profile(tmp_path, load_script, monkeypatch, profile_id):
+def test_recipe_writes_the_package_of_each_declared_build_profile(
+    tmp_path, load_script, write_mpk, monkeypatch, profile_id
+):
     from model_registry.artifact import validate_compile_outputs
 
     recipe = load_script("compile")
