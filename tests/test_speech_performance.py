@@ -216,7 +216,7 @@ def test_the_report_gives_rtfx_and_the_latency_of_a_step_with_its_stages(monitor
     # A step is no inference that models share, so a speech report holds no rate or energy per inference.
     assert "throughput_fps" not in metrics and "energy_per_inference_joules" not in metrics
     assert document["workload"].startswith(
-        "Test recordings through the test pipeline. One pass transcribes the 3 recordings, 30.000 s of audio,"
+        "Test recordings through the test pipeline. One pass transcribes all 3 of them, 30.000 s of audio,"
     )
     component = document["components"]["model"]
     assert component == {

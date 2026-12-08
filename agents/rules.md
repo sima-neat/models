@@ -185,7 +185,8 @@ later or never. Apply them while you write.
   far, the seconds the step took, and the seconds of its features, encoder, and decoder
   stages, which a `StageClock` from `speech_transcript.py` times. A model that cannot time
   those stages apart, such as Whisper behind Neat's GenAI server, yields
-  `clock.step_without_stages(text)`. A model whose first step sets nothing up passes
+  `clock.step_without_stages(text)`. A model behind that server sends its requests through
+  `tools/model_inputs/genai_transcription.py`. A model whose first step sets nothing up passes
   `first_step_includes_setup=False`, so that step counts toward the latency. A speech
   performance report holds `rtfx`, the latency of one step, and the three stage latencies of
   a model that times them. It holds no `throughput_fps` and no

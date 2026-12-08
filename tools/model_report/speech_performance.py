@@ -168,7 +168,7 @@ def report(
         benchmark,
         models,
         workload=(
-            f"{pipeline} One pass transcribes the {len(measured.transcripts)} recordings, "
+            f"{pipeline} One pass transcribes all {len(measured.transcripts)} of them, "
             f"{measured.audio_seconds:.3f} s of audio, one after another, each from fresh model state. RTFx is "
             f"seconds of audio transcribed per second. Latency is the time for one step whose audio is ready{stages}."
             f"{first_steps} The passes run unpaced with the models loaded and the audio in memory, after warm-up "

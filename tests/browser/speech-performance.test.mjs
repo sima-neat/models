@@ -33,6 +33,7 @@ test('a speech report leads with RTFx and the latency of one step, and shows no 
 
   assert.deepEqual(tiles(html), ['RTFx', 'Average latency', 'SoC power']);
   assert.match(html, /Mean of the step latency\. Time for one step whose audio is ready/);
+  assert.match(html, /audio features, encoder, and decoder run one after another, never in parallel/);
   assert.doesNotMatch(html, /Inferences\/Watt|inferences completed per second/);
 });
 
@@ -52,7 +53,7 @@ test('a speech report without stage latencies lists none and points to the workl
   assert.deepEqual(tiles(html), ['RTFx', 'Average latency', 'SoC power']);
   assert.deepEqual(rows, ['RTFx', 'Latency']);
   assert.match(html, /Mean of the step latency\. Time for one step whose audio is ready\. The Workload says what one step holds\./);
-  assert.doesNotMatch(html, /first step is left out/);
+  assert.doesNotMatch(html, /first step is left out|never in parallel/);
 });
 
 test('a report with throughput keeps its end-to-end latency explanation', () => {
