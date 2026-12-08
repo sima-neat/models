@@ -241,9 +241,15 @@ Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
 encoder call with its tensors, and its token decoding. A recording's first step
 also sets the model up, so it counts toward `rtfx` and not toward the latencies.
 A Whisper model runs behind Neat's GenAI server, which takes one whole recording
-per request. Its step is one recording, its first step counts toward the
+per request and transcribes it in one 30 s window. Shorter audio is padded with
+silence, and audio past 30 s is dropped. Its performance therefore measures
+clips: `window_clips` in `fleurs.py` joins consecutive recordings in filename
+order as far as whole recordings fit in 30 s, and the script measures the first
+10 clips. A FLEURS recording holds about 10 s, so one recording per request would
+time mostly the padding. Its step is one clip, its first step counts toward the
 latencies, and its report holds no stage latencies, because the script cannot
-time the stages apart from outside the server.
+time the stages apart from outside the server. Both Whisper scripts stop with an
+error for a recording longer than 30 s, whose transcript would miss the rest.
 The report holds no `throughput_fps` and no `energy_per_inference_joules`,
 because a step of one model holds a different amount of audio from a step of
 another. Compare speech models by `rtfx`. The script passes one sentence that names what the model

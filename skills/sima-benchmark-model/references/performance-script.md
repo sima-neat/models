@@ -305,9 +305,13 @@ report.save(output)
   the next call's inputs, so that work counts as the encoder's.
 - A model the script cannot time from inside, such as a Whisper deployment
   behind Neat's GenAI server, marks no stage and yields
-  `clock.step_without_stages(text)` once per recording. Its report holds `rtfx`
-  and the latency of one step, which is one whole recording, and no stage
-  latencies. Such a step sets nothing up, so the script passes
+  `clock.step_without_stages(text)` once per request. Its report holds `rtfx`
+  and the latency of one step, which is one whole request, and no stage
+  latencies. A model that transcribes one fixed window per request measures
+  requests that fill it: Whisper joins consecutive recordings with
+  `fleurs.window_clips(dataset, 30, count)`, because its server pads each request
+  to 30 s. Its script also stops for a recording longer than the window, which
+  the server would cut. Such a step sets nothing up, so the script passes
   `first_step_includes_setup=False` to `measure_transcription`, and every step
   counts toward the latency.
 - `performance.py` and `accuracy.py` each hold the code that runs the model, such

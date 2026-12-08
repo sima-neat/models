@@ -44,6 +44,8 @@ SERVED_NAME = "asr"
 SPOKEN_LANGUAGE = "auto"
 # How long one request may take before the run stops with an error.
 REQUEST_TIMEOUT_SECONDS = 600
+# The server pads or cuts each recording to one window of this many seconds, so it drops the audio after it.
+WINDOW_SECONDS = 30
 # The largest value of a PCM16 sample, which the samples' full scale of 1 maps to.
 PCM16_FULL_SCALE = 32767
 
@@ -108,7 +110,15 @@ class Transcriber:
 
         The server takes a recording in one request and runs the log-mel features, the encoder and the decoder
         inside it, so the step is the whole recording and its stages cannot be timed apart.
+
+        Raises:
+            ValueError: the recording is longer than WINDOW_SECONDS, so its transcript would miss the rest.
         """
+        if len(audio) > WINDOW_SECONDS * fleurs.SAMPLE_RATE:
+            raise ValueError(
+                f"a recording of {len(audio) / fleurs.SAMPLE_RATE:.1f} s is longer than the {WINDOW_SECONDS} s "
+                "window the server transcribes, which drops the rest"
+            )
         clock = StageClock()
         request = transcription_request(self.url, wav_upload(audio))
         try:

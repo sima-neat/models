@@ -78,7 +78,13 @@ stage latencies. When its first step sets nothing up, its script says so, and
 that step counts toward the latencies too.
 
 An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
-between speech models. The latency is not, because a step of one model holds a
+between speech models. It depends on the audio per request only for a model that
+transcribes one fixed window, such as Whisper's 30 s window: such a model pads
+shorter audio with silence, so it costs nearly the same for a 10 s and a 30 s
+request, and its `rtfx` rises about threefold between the two. Measure such a
+model on requests that fill its window, and give that length with the result. A
+model that works in chunks or sliding windows costs time in step with the audio,
+so its `rtfx` barely depends on the request length. The latency is not, because a step of one model holds a
 different amount of audio from a step of another: a 2 s window against a 560 ms
 chunk. The stage latencies show whether the encoder on the MLA or the frontend
 and decoder on the CPU bound a model.

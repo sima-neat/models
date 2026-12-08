@@ -120,6 +120,21 @@ def test_transcribe_yields_one_step_without_stages_per_recording(model, served, 
     assert [request.full_url for request in served.requests] == [f"{transcriber.url}/v1/audio/transcriptions"] * 2
 
 
+def test_a_recording_longer_than_the_window_stops_before_its_upload(model, served, monkeypatch, tmp_path):
+    accuracy = load_script(model, "accuracy")
+    monkeypatch.setattr(accuracy.urllib.request, "urlopen", served.urlopen)
+    served.transcripts = ["Thirty seconds."]
+    window = accuracy.WINDOW_SECONDS * 16000
+
+    with accuracy.Transcriber(tmp_path) as transcriber:
+        [step] = transcriber.transcribe(np.zeros(window, np.float32))
+        with pytest.raises(ValueError, match="30.0 s is longer than the 30 s window"):
+            list(transcriber.transcribe(np.zeros(window + 1, np.float32)))
+
+    # The server would transcribe the first 30 s and drop the rest, so the longer recording is never sent.
+    assert step.text == "Thirty seconds." and len(served.requests) == 1
+
+
 def test_a_refused_request_stops_with_the_reason_the_server_gave(model, served, monkeypatch, tmp_path):
     import urllib.error
 
@@ -146,7 +161,7 @@ def test_both_scripts_of_a_model_match_the_other_whisper_models(model):
         assert script.replace(name, "Whisper Small") == reference
 
 
-def test_performance_counts_every_recording_as_one_step_and_reports_no_stages(
+def test_performance_measures_each_window_clip_as_one_step_and_reports_no_stages(
     model, served, speech_measurement_clock, write_silent_fleurs, monkeypatch, tmp_path, capsys
 ):
     performance = load_script(model, "performance")
@@ -163,8 +178,10 @@ def test_performance_counts_every_recording_as_one_step_and_reports_no_stages(
     monkeypatch.setattr(sys.modules["pyneat"], "genai", served.genai, raising=False)
     monkeypatch.setattr(performance.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr("model_report.speech_transcript.time", speech_measurement_clock)
-    # Two warm-up passes and two measured ones over 1.wav and 2.wav, which hold 31 s.
-    served.transcripts = ["First recording.", "Second recording."] * 4
+    # 1.wav fills a clip alone, because 2.wav would take it past 30 s, and 2.wav and 3.wav fill the second.
+    monkeypatch.setattr(performance, "CLIP_COUNT", 2)
+    # Two warm-up passes and two measured ones over the two clips, which hold 40 s.
+    served.transcripts = ["First clip.", "Second clip."] * 4
     arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
     monkeypatch.setattr(sys, "argv", ["performance.py", *arguments, "--output", str(tmp_path / "results")])
 
@@ -172,16 +189,16 @@ def test_performance_counts_every_recording_as_one_step_and_reports_no_stages(
 
     report = json.loads((tmp_path / "results/model-report.json").read_text(encoding="utf-8"))
     metrics = report["metrics"]
-    # 31 s of audio in 4 s per pass, and each request is one step of 2 s.
-    assert metrics["rtfx"] == pytest.approx(7.75) and metrics["latency_avg_ms"] == pytest.approx(2000)
+    # 40 s of audio in 4 s per pass, and each request is one step of 2 s.
+    assert metrics["rtfx"] == pytest.approx(10) and metrics["latency_avg_ms"] == pytest.approx(2000)
     assert not {"feature_latency_ms", "encoder_latency_ms", "decoder_latency_ms", "throughput_fps"} & set(metrics)
-    assert "One step is one whole recording" in report["workload"]
+    assert "One step is one whole clip" in report["workload"]
     assert "first step" not in report["workload"]
     assert report["components"]["model"]["execution_plan"]["status"] == "unavailable"
     timings = json.loads((tmp_path / "results/asr-timings.json").read_text(encoding="utf-8"))
     assert timings["first_step_seconds"] == [] and timings["step_seconds"] == [2, 2, 2, 2]
-    assert timings["transcripts"] == {"1.wav": "First recording.", "2.wav": "Second recording."}
-    assert json.loads(capsys.readouterr().out)["rtfx"] == pytest.approx(7.75)
+    assert timings["transcripts"] == {"1.wav": "First clip.", "2.wav+3.wav": "Second clip."}
+    assert json.loads(capsys.readouterr().out)["rtfx"] == pytest.approx(10)
 
 
 def test_accuracy_scores_each_recording_with_the_shared_scorer(

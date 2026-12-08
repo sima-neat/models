@@ -141,7 +141,7 @@ no compiler dependency.
 | --- | --- |
 | `images.py` | Listing a dataset's images from its directory or tar archive (`image_names`) and reading the named ones (`read_images`). It needs only the Python standard library. It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build, including those whose `calibration.py` does not import it. |
 | `frame.py` | The 720p benchmark frame of an image model: `read_rgb`, `letterbox_to_720p`, and the frame size. It needs OpenCV and NumPy, and a performance fingerprint hashes it for a model that PyNeat measures. |
-| `fleurs.py` | The test split of a FLEURS dataset: its recordings in filename order (`recordings`), the seeded `--limit` sample (`sample`), the first recordings that hold 30 s for a performance run (`performance_recordings`), and a recording's samples from its PCM16 or float32 WAV (`read_audio`). It needs NumPy. Hashed into both speech tooling lists. |
+| `fleurs.py` | The test split of a FLEURS dataset: its recordings in filename order (`recordings`), the seeded `--limit` sample (`sample`), the first recordings that hold 30 s for a performance run (`performance_recordings`), the clips of consecutive recordings that fit a fixed window, for a model that transcribes one window per request (`window_clips`), and a recording's samples from its PCM16 or float32 WAV (`read_audio`). It needs NumPy. Hashed into both speech tooling lists. |
 
 ## Stages and fingerprints
 

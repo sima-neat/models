@@ -3,13 +3,15 @@
 Usage: PYTHONPATH=tools python performance.py --deployment <deployment folder> \
     --dataset fleurs-en-us-test=<extracted dataset> --output <directory>
 
-model_inputs.fleurs selects the recordings, the first of the test split that hold 30 s of speech, and
-model_report.speech_performance times them and writes the report, as for every speech model: RTFx, the seconds of
-audio transcribed per second, and the latency of one step.
+Whisper transcribes one 30 s window per request and pads shorter audio with silence, so each measured clip joins
+consecutive recordings of the test split, in filename order, as far as they fit in the window. One FLEURS
+recording holds about 10 s, and measured alone it would time mostly the padding. model_report.speech_performance
+times the clips and writes the report, as for every speech model: RTFx, the seconds of audio transcribed per second,
+and the latency of one step.
 
-Transcriber runs each recording through Neat's GenAI server as one request, so a step is a whole recording: its
-latency runs from the upload to the whole transcript, every step counts toward it, and the report holds no stage
-latencies. It is the same code as in accuracy.py, and tests/test_speech_models.py fails when the two differ.
+Transcriber runs each clip through Neat's GenAI server as one request, so a step is a whole clip: its latency runs
+from the upload to the whole transcript, every step counts toward it, and the report holds no stage latencies. It is
+the same code as in accuracy.py, and tests/test_speech_models.py fails when the two differ.
 """
 
 from __future__ import annotations
@@ -31,14 +33,17 @@ from model_report import speech_performance
 from model_report.speech_transcript import StageClock, Step
 
 DATASET = "fleurs-en-us-test"
+# Enough clips that the latency percentiles rest on more than a few requests.
+CLIP_COUNT = 10
 # The model runs inside the server, so the script holds no pyneat.Model to export a plan or MLA stats from.
 NO_EXECUTION_PLAN = "The model runs inside Neat's GenAI server, which exports no execution plan"
 MLA_LAYER_STATS = {"status": "not requested", "layers": []}
 MLA_STAGE_STATS = {"status": "not requested", "stages": []}
 PIPELINE = (
-    f"The first {DATASET} recordings in filename order, each as one PCM16 WAV upload to the transcription "
-    "endpoint of Neat's GenAI server, which detects the language and runs the log-mel features, the encoder and "
-    "the decoder. One step is one whole recording, from its upload to its whole transcript."
+    f"The first {CLIP_COUNT} clips of consecutive {DATASET} recordings in filename order, each as many recordings "
+    "as fit in Whisper's 30 s window, as one PCM16 WAV upload to the transcription endpoint of Neat's GenAI server, "
+    "which detects the language and runs the log-mel features, the encoder and the decoder. One step is one whole "
+    "clip, from its upload to its whole transcript."
 )
 
 # From here to free_port, the code that runs the model is the same as in accuracy.py.
@@ -49,6 +54,8 @@ SERVED_NAME = "asr"
 SPOKEN_LANGUAGE = "auto"
 # How long one request may take before the run stops with an error.
 REQUEST_TIMEOUT_SECONDS = 600
+# The server pads or cuts each recording to one window of this many seconds, so it drops the audio after it.
+WINDOW_SECONDS = 30
 # The largest value of a PCM16 sample, which the samples' full scale of 1 maps to.
 PCM16_FULL_SCALE = 32767
 
@@ -113,7 +120,15 @@ class Transcriber:
 
         The server takes a recording in one request and runs the log-mel features, the encoder and the decoder
         inside it, so the step is the whole recording and its stages cannot be timed apart.
+
+        Raises:
+            ValueError: the recording is longer than WINDOW_SECONDS, so its transcript would miss the rest.
         """
+        if len(audio) > WINDOW_SECONDS * fleurs.SAMPLE_RATE:
+            raise ValueError(
+                f"a recording of {len(audio) / fleurs.SAMPLE_RATE:.1f} s is longer than the {WINDOW_SECONDS} s "
+                "window the server transcribes, which drops the rest"
+            )
         clock = StageClock()
         request = transcription_request(self.url, wav_upload(audio))
         try:
@@ -144,17 +159,17 @@ def main() -> None:
         parser.error(f"--dataset must be {DATASET}=<directory>")
     dataset = Path(dataset_dir)
 
-    recordings = fleurs.performance_recordings(dataset)
-    audio = [fleurs.read_audio(dataset, recording) for recording in recordings]
+    clips = fleurs.window_clips(dataset, WINDOW_SECONDS, CLIP_COUNT)
+    audio = [np.concatenate([fleurs.read_audio(dataset, recording) for recording in clip]) for clip in clips]
     with Transcriber(args.deployment.resolve(strict=True)) as transcriber:
-        # A request sets nothing up in the loaded server, so a recording's only step counts toward the latency.
+        # A request sets nothing up in the loaded server, so a clip's only step counts toward the latency.
         measured = speech_performance.measure_transcription(
             transcriber.transcribe, audio, sample_rate=fleurs.SAMPLE_RATE, first_step_includes_setup=False
         )
     report = speech_performance.report(
         measured,
         {"model": speech_performance.ModelWithoutExecutionPlan(NO_EXECUTION_PLAN)},
-        recordings=[recording.filename for recording in recordings],
+        recordings=["+".join(recording.filename for recording in clip) for clip in clips],
         pipeline=PIPELINE,
         mla_layer_stats={"model": MLA_LAYER_STATS},
         mla_stage_stats={"model": MLA_STAGE_STATS},
