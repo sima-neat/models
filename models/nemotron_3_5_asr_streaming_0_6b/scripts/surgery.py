@@ -49,9 +49,9 @@ JOINER_OUTPUTS = ("logits",)
 
 # Sizes the fixed-shape inputs are padded to. chunk_sizes checks that the chunk profile fits each.
 FEATURE_STATE_WIDTH = 136  # sub0 holds one feature frame with its convolution padding: 131 values at 128 mel bins.
-SUBSAMPLING_MASK_ROWS = 48  # Stage 1's rows start at row 0 (28 at 560 ms) and stage 2's at STAGE_2_MASK_ROW (14).
+SUBSAMPLING_MASK_ROWS = 48  # Stage 1's rows start at row 0 (16 at 320 ms) and stage 2's at STAGE_2_MASK_ROW (8).
 STAGE_2_MASK_ROW = 32
-ATTENTION_BIAS_WIDTH = 64  # One score per cached key and per key of the chunk: 63 at 560 ms.
+ATTENTION_BIAS_WIDTH = 64  # One score per cached key and per key of the chunk: 60 at 320 ms.
 # Added to the attention scores of key slots a recording has not filled yet. Softmax gives them weight 0,
 # exp(-10000) being 0 in float32, and the value stays finite in BF16.
 MASKED_SCORE = -10000.0

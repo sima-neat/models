@@ -57,11 +57,11 @@ def test_each_declared_profile_gives_the_shipped_encoder_interface(
         sizes = surgery.chunk_sizes(parameters, config, processor_config)
 
         inputs, outputs = sizes.encoder_inputs(), sizes.encoder_outputs()
-        assert (sizes.chunk_frames, sizes.history_frames) == (7, 56)
-        assert (sizes.first_mel_frames, sizes.mel_frames) == (49, 56)
+        assert (sizes.chunk_frames, sizes.history_frames) == (4, 56)
+        assert (sizes.first_mel_frames, sizes.mel_frames) == (25, 32)
         assert sizes.first_chunk_zero_mask_rows == [0, 1, 2, 32]
         assert list(inputs.items())[:9] == [
-            ("features", (1, 56, 128)),
+            ("features", (1, 32, 128)),
             ("sub0", (1, 1, 1, 136)),
             ("sub1", (1, 256, 1, 68)),
             ("sub2", (1, 256, 1, 36)),
@@ -69,11 +69,11 @@ def test_each_declared_profile_gives_the_shipped_encoder_interface(
             ("b00/keys", (1, 128, 8, 56)),
             ("b00/values", (1, 128, 8, 56)),
             ("b00/conv", (1, 1024, 8)),
-            ("attention_bias", (1, 1, 7, 64)),
+            ("attention_bias", (1, 1, 4, 64)),
         ]
         assert list(inputs)[-2:] == ["b23/conv", "language_one_hot"] and inputs["language_one_hot"] == (1, 1, 128)
         assert (len(inputs), len(outputs)) == (79, 75)
-        assert list(outputs.items())[:2] == [("encoded", (1, 7, 640)), ("sub/next_sub1", (1, 256, 1, 68))]
+        assert list(outputs.items())[:2] == [("encoded", (1, 4, 640)), ("sub/next_sub1", (1, 256, 1, 68))]
         assert all(outputs[output] == inputs[name] for output, name in sizes.state_feedback().items())
 
 
@@ -82,10 +82,10 @@ def test_each_declared_profile_gives_the_shipped_encoder_interface(
     [
         ("valid", None),
         ("untrained lookahead", "lookahead 5 is not one of the trained lookaheads"),
-        ("chunk of another length", "chunk_ms 480 is not lookahead 6 plus one frame"),
+        ("chunk of another length", "chunk_ms 480 is not lookahead 3 plus one frame"),
         ("other subsampling", "subsampling factor, kernel and stride"),
         ("attention biases", "attention projections have biases"),
-        ("memory of a partial chunk", "58 cached frames are not a whole number of 7-frame chunks"),
+        ("memory of a partial chunk", "58 cached frames are not a whole number of 4-frame chunks"),
         ("more mel bins", "mel bins do not fit sub0"),
     ],
 )
@@ -94,7 +94,7 @@ def test_chunk_sizes_rejects_what_the_rewrites_do_not_support(
 ) -> None:
     surgery = load_script("surgery")
     config, processor_config = _checkpoint_config(model_dir)
-    parameters = {"precision": "w8a16", "chunk_ms": 560, "lookahead": 6}
+    parameters = {"precision": "w8a16", "chunk_ms": 320, "lookahead": 3}
     if case == "untrained lookahead":
         parameters.update(lookahead=5, chunk_ms=480)
     elif case == "chunk of another length":
@@ -109,7 +109,7 @@ def test_chunk_sizes_rejects_what_the_rewrites_do_not_support(
         config.encoder_config.num_mel_bins = processor_config["feature_extractor"]["feature_size"] = 160
 
     if message is None:
-        assert surgery.chunk_sizes(parameters, config, processor_config).lookahead == 6
+        assert surgery.chunk_sizes(parameters, config, processor_config).lookahead == 3
     else:
         with pytest.raises(ValueError, match=f"Unsupported Nemotron checkpoint: .*{message}"):
             surgery.chunk_sizes(parameters, config, processor_config)
@@ -475,7 +475,7 @@ def _run_fake_phases(recipe: ModuleType, seen: dict[str, Any]) -> Callable[..., 
             model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=8)
             onnx.save(model, graphs_dir / recipe.ENCODER_GRAPH)
             for filename in recipe.RUNTIME_FILES:
-                (graphs_dir / filename).write_text(json.dumps({"chunk_ms": 560, "file": filename}), encoding="utf-8")
+                (graphs_dir / filename).write_text(json.dumps({"chunk_ms": 320, "file": filename}), encoding="utf-8")
         else:
             arguments["build_dir"].mkdir()
             _mpk(arguments["build_dir"] / f"{arguments['model_name']}_mpk.tar.gz", "valid")
@@ -510,7 +510,7 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
         [archive.name, *recipe.RUNTIME_FILES]
     )
     config = json.loads((output_dir / "model" / "runtime_config.json").read_text())
-    assert config["chunk_ms"] == 560
+    assert config["chunk_ms"] == 320
     assert [port["name"] for port in config["inputs"]] == list(INTERFACE_INPUTS)
     assert [port["name"] for port in config["outputs"]] == list(INTERFACE_OUTPUTS)
     metadata = load_metadata(model_dir)

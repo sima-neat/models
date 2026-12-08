@@ -13,9 +13,9 @@ from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
 
 SAMPLE_RATE = 16000
-# Where each of a recording's first three audio windows ends at 560 ms chunks: 49 feature frames of 160 samples
-# reach sample 7880 with half a 400-sample window, and each later chunk adds 56 frames, 8960 samples.
-WINDOW_ENDS = [7880, 16944, 25904]
+# Where each of a recording's first three audio windows ends at 320 ms chunks: 25 feature frames of 160 samples
+# reach sample 4040 with half a 400-sample window, and each later chunk adds 32 frames, 5120 samples.
+WINDOW_ENDS = [4040, 9264, 14384]
 
 
 def test_performance_meets_its_expected_values(
@@ -80,7 +80,7 @@ def _transcriber(
     return transcriber
 
 
-def test_transcribe_builds_each_call_of_the_560_ms_profile(
+def test_transcribe_builds_each_call_of_the_320_ms_profile(
     model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     benchmark = load_script("performance")
@@ -103,20 +103,20 @@ def test_transcribe_builds_each_call_of_the_560_ms_profile(
     texts = [step.text for step in transcriber.transcribe(audio)]
 
     first, second, last = transcriber.calls[0], transcriber.calls[1], transcriber.calls[-1]
-    assert windows[:3] == [(0, 7880, True), (7584, 9360, False), (16544, 9360, False)]
+    assert windows[:3] == [(0, 4040, True), (3744, 5520, False), (8864, 5520, False)]
     assert [start + size for start, size, _ in windows[:3]] == WINDOW_ENDS
-    assert texts == ["Hello"] * len(transcriber.calls) and len(transcriber.calls) == len(windows) == 10
-    # The first call's 49 frames follow 7 zero frames; a later call carries 56.
-    assert first["features"].shape == second["features"].shape == (1, 56, 128)
-    assert first["features"][0, :, 0].tolist() == [0] * 7 + list(range(1, 50))
-    assert second["features"][0, :, 0].tolist() == list(range(1, 57))
+    assert texts == ["Hello"] * len(transcriber.calls) and len(transcriber.calls) == len(windows) == 18
+    # The first call's 25 frames follow 7 zero frames; a later call carries 32.
+    assert first["features"].shape == second["features"].shape == (1, 32, 128)
+    assert first["features"][0, :, 0].tolist() == [0] * 7 + list(range(1, 26))
+    assert second["features"][0, :, 0].tolist() == list(range(1, 33))
     assert first["subsampling_mask"].shape == (1, 48, 1, 1)
     assert np.flatnonzero(first["subsampling_mask"] == 0).tolist() == [0, 1, 2, 32]
     assert second["subsampling_mask"].all()
-    # Seven more key slots hold real frames after each chunk, until all 56 do.
-    assert first["attention_bias"].shape == (1, 7, 64, 1)
+    # Four more key slots hold real frames after each chunk, until all 56 do.
+    assert first["attention_bias"].shape == (1, 4, 64, 1)
     hidden_slots = [int((call["attention_bias"][0, 0, :, 0] == -10000).sum()) for call in transcriber.calls]
-    assert hidden_slots == [56, 49, 42, 35, 28, 21, 14, 7, 0, 0]
+    assert hidden_slots == [56 - 4 * index for index in range(15)] + [0] * 3
     assert all(
         (call["attention_bias"][0, :, slots:] == 0).all() for call, slots in zip(transcriber.calls, hidden_slots)
     )
@@ -128,11 +128,11 @@ def test_transcribe_builds_each_call_of_the_560_ms_profile(
         "b00/next_keys@1",
         "b23/next_conv@1",
     )
-    assert last["b00/values"] == "b00/next_values@9"
+    assert last["b00/values"] == "b00/next_values@17"
     # The first convolution's state is the previous chunk's last feature frame between 2 and 6 padding values.
     assert second["sub0"].shape == (1, 1, 136, 1)
-    assert second["sub0"].ravel().tolist() == [0, 0] + [49] * 128 + [0] * 6
-    assert last["sub0"].ravel().tolist() == [0, 0] + [56] * 128 + [0] * 6
+    assert second["sub0"].ravel().tolist() == [0, 0] + [25] * 128 + [0] * 6
+    assert last["sub0"].ravel().tolist() == [0, 0] + [32] * 128 + [0] * 6
 
 
 def test_transcribe_stops_at_the_window_the_audio_ends_in(
@@ -149,10 +149,10 @@ def test_transcribe_stops_at_the_window_the_audio_ends_in(
 
     monkeypatch.setattr(benchmark, "log_mel", log_mel)
 
-    list(transcriber.transcribe(np.ones(10000, np.float32)))
+    list(transcriber.transcribe(np.ones(6000, np.float32)))
 
-    # The second window starts at sample 7584 and holds the 2416 samples left, then zeros.
-    assert lengths == [(7880, 7880), (9360, 2416)]
+    # The second window starts at sample 3744 and holds the 2256 samples left, then zeros.
+    assert lengths == [(4040, 4040), (5520, 2256)]
     assert transcriber.calls[0]["language_one_hot"].argmax() == 101
     with pytest.raises(ValueError, match="unknown language prompt 'xx'"):
         transcriber.prompt_index("xx")
@@ -207,7 +207,7 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
     heard, languages = [], []
 
     class Transcriber:
-        config = {"chunk_ms": 560}
+        config = {"chunk_ms": 320}
         run = SimpleNamespace(json=lambda: json.dumps({"schema": "sima.neat.graph_run"}))
 
         def __init__(self, mpk: Path, package: Path, language: str) -> None:
@@ -249,7 +249,7 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
     assert component["execution_plan"]["status"] == "unavailable"
     assert component["mla_layer_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "layers": []}
     assert component["mla_stage_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "stages": []}
-    assert "en-US language prompt" in report["workload"] and "560 ms cached chunks" in report["workload"]
+    assert "en-US language prompt" in report["workload"] and "320 ms cached chunks" in report["workload"]
     encoder_run = json.loads((tmp_path / "results/encoder-run.json").read_text(encoding="utf-8"))
     assert encoder_run == {"schema": "sima.neat.graph_run"}
     assert json.loads(capsys.readouterr().out)["rtfx"] == 2

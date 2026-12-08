@@ -60,8 +60,8 @@ build_profiles:
       model:
         parameters:
           precision: w8a16
-          chunk_ms: 560
-          lookahead: 6
+          chunk_ms: 320
+          lookahead: 3
 pipeline:
 - cpu: 16 kHz audio to 128-bin log-mel features
 - component: model
@@ -79,5 +79,5 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 560 ms cached chunks; en-US language prompt; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0826, wer_as_written: 0.1081, cer: 0.0376}
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached chunks; en-US language prompt; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0826, wer_as_written: 0.1079, cer: 0.0361}
