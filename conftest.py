@@ -11,9 +11,12 @@ commented out until it builds.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
+import math
 import sys
-from collections.abc import Callable
+import tarfile
+from collections.abc import Callable, Sequence
 from functools import cache
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -232,6 +235,123 @@ def write_silent_fleurs() -> Callable[[Path, dict[str, int]], None]:
                 stream.writeframes(bytes(length * 16000 * 2))
         rows = [f"5\t{name}\tSentence.\tsentence\tx\t{length * 16000}\tMALE" for name, length in seconds.items()]
         (directory / "test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    return write
+
+
+# The fixtures below serve the tests of the Parakeet TDT family: Parakeet TDT and Fluid Speech Pro.
+
+
+@pytest.fixture
+def small_parakeet_tdt() -> Callable[..., tuple[ModuleType, Any]]:
+    """Builds a random two-block Parakeet TDT model from the upstream classes, returned with torch. Its encoder
+    scales its input unless the caller passes scale_input=False."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+
+    def build(scale_input: bool = True) -> tuple[ModuleType, Any]:
+        encoder = transformers.ParakeetEncoderConfig(
+            hidden_size=32,
+            intermediate_size=64,
+            num_attention_heads=4,
+            num_hidden_layers=2,
+            num_mel_bins=16,
+            subsampling_conv_channels=8,
+            scale_input=scale_input,
+        )
+        config = transformers.ParakeetTDTConfig(
+            encoder_config=encoder, decoder_hidden_size=24, num_decoder_layers=2, vocab_size=11, blank_token_id=10
+        )
+        torch.manual_seed(0)
+        model = transformers.ParakeetForTDT(config).eval()
+        # Upstream starts these biases at zero, which would leave their part of the attention untested.
+        for block in model.encoder.layers:
+            torch.nn.init.normal_(block.self_attn.bias_u)
+            torch.nn.init.normal_(block.self_attn.bias_v)
+        return torch, model
+
+    return build
+
+
+@pytest.fixture
+def small_frame_cleaner() -> Callable[[ModuleType, ModuleType], Any]:
+    """Builds upstream's frame cleaner block for small_parakeet_tdt's model through surgery.upstream_frame_cleaner,
+    from random tensors as the conversion bundle holds them."""
+    hidden_size, size = 32, 16
+    # The kernel reaches 7 rows to each side, past the 11 rows of audio in the tests' shorter window.
+    kernel = 15
+
+    def build(torch: ModuleType, surgery: ModuleType) -> Any:
+        shapes = {
+            "ln.weight": [hidden_size],
+            "ln.bias": [hidden_size],
+            "down.weight": [size, hidden_size],
+            "down.bias": [size],
+            "mix.weight": [size, 1, kernel],
+            "mix.bias": [size],
+            "up.weight": [hidden_size, size],
+            "up.bias": [hidden_size],
+        }
+        generator = torch.Generator().manual_seed(1)
+        weights = {name: torch.randn(shape, generator=generator) * 0.3 for name, shape in shapes.items()}
+        return surgery.upstream_frame_cleaner({"state_dict": weights, "kernel_size": kernel})
+
+    return build
+
+
+@pytest.fixture
+def padded_speech_features() -> Callable[[ModuleType, ModuleType, Any, int, int], tuple[Any, Any, Any, Any]]:
+    """Builds seeded features with zeros after the valid frames, and the upstream and exported forms of the
+    padding: the attention mask, and surgery.padding_inputs' masks and bias."""
+    import numpy as np
+
+    def build(torch: ModuleType, surgery: ModuleType, window: Any, valid: int, bins: int) -> tuple[Any, Any, Any, Any]:
+        features = torch.from_numpy(np.random.default_rng(valid).normal(size=(1, window.mel_frames, bins))).float()
+        features[:, valid:] = 0
+        masks, bias = (torch.from_numpy(value) for value in surgery.padding_inputs(window, valid))
+        return features, (torch.arange(window.mel_frames)[None] < valid).long(), masks, bias
+
+    return build
+
+
+@pytest.fixture
+def encoder_mpk_manifest() -> Callable[[Any, ModuleType], dict[str, Any]]:
+    """Builds the manifest a BF16 build of the encoder carries: a cast per input, the MLA segment, a cast back."""
+
+    def build(window: Any, surgery: ModuleType) -> dict[str, Any]:
+        inputs = [{"name": name, "size": math.prod(shape) * 4} for name, shape in window.input_shapes.items()]
+        casts = [
+            {"processor": "EV74", "config_params": {"kernel": "cast_transform", "params": {"out_dtype": "bfloat16"}}}
+            for _ in inputs
+        ]
+        output = {"name": surgery.OUTPUT, "size": math.prod(window.output_shape) * 4}
+        return {
+            "input_nodes": inputs,
+            "plugins": [
+                *casts,
+                {"processor": "MLA", "config_params": {}},
+                {
+                    "processor": "EV74",
+                    "config_params": {"kernel": "cast_transform", "params": {"in_dtype": "bfloat16"}},
+                    "output_nodes": [output],
+                },
+            ],
+        }
+
+    return build
+
+
+@pytest.fixture
+def write_mpk() -> Callable[..., Path]:
+    """Writes an MPK archive at the path: the manifest as model_mpk.json, and each named member empty."""
+
+    def write(path: Path, manifest: dict[str, Any], members: Sequence[str] = ("model.elf",)) -> Path:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, data in [("model_mpk.json", json.dumps(manifest).encode()), *((name, b"") for name in members)]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        return path
 
     return write
 
