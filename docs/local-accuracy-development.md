@@ -159,9 +159,11 @@ metrics = speech_error_rates.error_rates(references, transcripts, "en")  # wer, 
 the same class, so the stage that times the model runs it as this one does. Its
 `transcribe(audio)` takes one recording's samples, starts from fresh model state,
 and yields a `Step` after each step, such as a window or a chunk. A `Step` holds
-the text so far and the seconds the step's audio features, encoder call, and
-decoding took, which the performance stage reports. The last step's text is the
-recording's transcript.
+the text so far and the seconds the whole step took. When the model can time
+its stages apart, it also holds the seconds of the step's audio features,
+encoder call, and decoding. The performance stage reports these times. A model
+behind a server, such as Whisper, times only the whole step. The last step's
+text is the recording's transcript.
 [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) reads the
 recordings in filename order,
 [`tools/model_report/speech_accuracy.py`](../tools/model_report/speech_accuracy.py)

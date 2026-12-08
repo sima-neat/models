@@ -327,7 +327,9 @@ changes only `model.yaml`. A test alone does not reach it.
   ([the shared speech rule](rules.md#benchmark)). A `StageClock` from
   `model_report.speech_transcript` builds the `Step`: the function calls `clock.mark("features")`
   after the audio features and `clock.mark("encoder")` after the encoder call with its tensors,
-  and yields `clock.step(text)` with the text so far. It
+  and yields `clock.step(text)` with the text so far. A model that cannot time the stages
+  apart, such as one that sends each recording to a server, marks none and yields
+  `clock.step_without_stages(text)`. It
   reads each size the compile fixed, such as a window length or a tensor shape, from the
   runtime files the package ships, and restates none of them as a number.
 - A speech model's `performance.py` and `accuracy.py` each hold that class and the code it

@@ -224,11 +224,13 @@ image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
 
 A speech recognition model measures recordings of its accuracy dataset, and
-every speech model measures them the same way. Parakeet TDT 0.6B v3 and
-Nemotron 3.5 ASR Streaming 0.6B read FLEURS en-US test. `performance_recordings`
-in [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
+every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
+Nemotron 3.5 ASR Streaming 0.6B, and the Whisper models read FLEURS en-US test.
+For Parakeet and Nemotron, `performance_recordings` in
+[`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
 first recordings in filename order that together hold at least 30 s of audio,
-and each recording stays whole.
+and each recording stays whole. The Whisper models measure window clips, which
+the end of this section describes.
 [`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
 then times them. One pass transcribes each recording once, one after another,
 each from fresh model state, as fast as the model allows. Two warm-up passes run
@@ -240,12 +242,25 @@ Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
 `decoder_latency_ms` are the mean time of that step's log-mel features, its
 encoder call with its tensors, and its token decoding. A recording's first step
 also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+A Whisper model runs behind Neat's GenAI server, which takes one whole recording
+per request and transcribes it in one 30 s window. Shorter audio is padded with
+silence, and audio past 30 s is dropped. Both Whisper scripts read the window
+from `n_samples` and `sampling_rate` in the deployment's
+`devkit/preprocessor_config.json`, and send each request through
+[`tools/model_inputs/genai_transcription.py`](../tools/model_inputs/genai_transcription.py).
+Its performance measures clips: `window_clips` in `fleurs.py` joins consecutive
+recordings in filename order as far as whole recordings fit in the window, and
+the script measures the first 10 clips. A FLEURS recording holds about 10 s, so one recording per request would
+time mostly the padding. Its step is one clip, its first step counts toward the
+latencies, and its report holds no stage latencies, because the script cannot
+time the stages apart from outside the server. Both Whisper scripts stop with an
+error for a recording longer than the window, whose transcript would miss the rest.
 The report holds no `throughput_fps` and no `energy_per_inference_joules`,
 because a step of one model holds a different amount of audio from a step of
 another. Compare speech models by `rtfx`. The script passes one sentence that names what the model
 runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
 and 2 s lookahead audio, or Nemotron's 560 ms cached chunks. The workload holds
-that sentence with the number of recordings and the audio they hold.
+that sentence with the number of recordings or clips and the audio they hold.
 
 A model without an accuracy dataset builds a fixed, realistic input in its
 own script and takes no `--dataset`. An image model passes one 1280x720 RGB

@@ -163,6 +163,12 @@ with ONNX Runtime on a host and scores it with the model's own `accuracy.py`, so
 only the model execution differs from the DevKit measurement. Its docstring
 names the ONNX it reads.
 
+A model packaged as a deployment folder has no ONNX to run on a host. Its
+`fp32_baseline_accuracy.py` runs the pinned checkpoint in FP32 with
+`transformers` and decodes it as the deployment does. For Whisper, that means
+language detection over the language tokens, greedy tokens with the same
+suppressed tokens, and one 30 s window.
+
 Run the baseline with the package versions `scripts/requirements-accuracy.txt`
 pins. A library that decodes or resizes images can change the pixels between
 releases. With Pillow 13.0.0 in place of 12.3.0 and every other package equal,
@@ -170,3 +176,10 @@ the FP32 baseline of
 [DINO ResNet-50](https://github.com/sima-neat/models/tree/develop/models/dino_resnet_50)
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
+
+Before you record a speech baseline, read the transcripts with the most errors.
+Greedy decoding can repeat one token until the decoder's last position. In the
+FP32 Whisper Medium baseline, one FLEURS recording looped this way and gave 216
+of the errors. It raised the corpus WER from 0.048 to 0.062, above the quantized
+DevKit build's 0.048. Record such a baseline as measured, and give its cause
+with the result.

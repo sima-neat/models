@@ -23,6 +23,7 @@ from pathlib import Path
 from model_registry.fingerprints import (
     ACCURACY_TOOLING,
     FRAME_TOOLING,
+    GENAI_TRANSCRIPTION_TOOLING,
     LLIMA_PERFORMANCE_TOOLING,
     PERFORMANCE_TOOLING,
     SPEECH_ACCURACY_TOOLING,
@@ -32,7 +33,7 @@ from model_registry.fingerprints import (
 source = Path(sys.argv[1])
 # The speech tooling is compared for every model: the guard does not know which model it measures.
 tooling = {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *SPEECH_ACCURACY_TOOLING, *SPEECH_PERFORMANCE_TOOLING,
-           "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}
+           GENAI_TRANSCRIPTION_TOOLING, "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}
 if sys.argv[2] == "llima":
     tooling.update(LLIMA_PERFORMANCE_TOOLING)
 else:

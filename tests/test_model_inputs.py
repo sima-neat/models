@@ -1,15 +1,17 @@
-"""Tests for the image listing, image reading, 720p frame, and FLEURS recordings that model scripts share."""
+"""Tests for the image listing, image reading, 720p frame, FLEURS recordings, and GenAI server requests that model
+scripts share."""
 
 from __future__ import annotations
 
 import io
 import struct
 import tarfile
+import wave
 from pathlib import Path
 
 import numpy as np
 import pytest
-from model_inputs import fleurs
+from model_inputs import fleurs, genai_transcription
 from model_inputs.frame import FILL, FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.images import image_names, read_images
 
@@ -182,6 +184,21 @@ def test_fleurs_performance_recordings_are_the_first_that_hold_thirty_seconds(tm
         fleurs.performance_recordings(dataset)
 
 
+def test_fleurs_window_clips_join_consecutive_recordings_as_far_as_they_fit(tmp_path: Path) -> None:
+    lengths = {"1.wav": 16, "2.wav": 13, "3.wav": 2, "4.wav": 9, "5.wav": 30, "6.wav": 4}
+    dataset = _write_fleurs(tmp_path, {name: ("Sentence.", _seconds(length)) for name, length in lengths.items()})
+
+    clips = fleurs.window_clips(dataset, 30, 3)
+
+    # A clip of exactly the window keeps its last recording, and a recording past it starts the next clip.
+    filenames = [[recording.filename for recording in clip] for clip in clips]
+    assert filenames == [["1.wav", "2.wav"], ["3.wav", "4.wav"], ["5.wav"]]
+    with pytest.raises(ValueError, match="gives 4 clips of at most 30 s, fewer than 5"):
+        fleurs.window_clips(dataset, 30, 5)
+    with pytest.raises(ValueError, match="5.wav holds 30.0 s, more than the 29 s window"):
+        fleurs.window_clips(dataset, 29, 1)
+
+
 def test_fleurs_audio_reads_float32_and_pcm16_as_the_same_samples(tmp_path: Path) -> None:
     samples = np.array([0.0, 0.5, -0.5, 0.25], np.float32)
     folder = tmp_path / "audio/test"
@@ -231,3 +248,27 @@ def test_fleurs_audio_rejects_what_is_not_the_listed_recording(
 
     with pytest.raises(ValueError, match=message):
         fleurs.read_audio(tmp_path, fleurs.Recording("1.wav", "", sample_count))
+
+
+def test_genai_upload_is_a_mono_pcm16_wav_at_the_given_sample_rate() -> None:
+    upload = genai_transcription.wav_upload(np.array([0.0, 0.5, -1.0, 1.0, 2.0], np.float32), 16000)
+
+    with wave.open(io.BytesIO(upload)) as stream:
+        assert (stream.getnchannels(), stream.getsampwidth(), stream.getframerate()) == (1, 2, 16000)
+        samples = np.frombuffer(stream.readframes(5), "<i2")
+    # A sample past full scale is clipped.
+    assert samples.tolist() == [0, 16384, -32767, 32767, 32767]
+
+
+def test_genai_request_asks_the_served_model_for_the_whole_transcript_in_the_given_language() -> None:
+    request = genai_transcription.transcription_request("http://127.0.0.1:1234", b"RIFFwav", "auto")
+
+    assert request.full_url == "http://127.0.0.1:1234/v1/audio/transcriptions"
+    boundary = request.get_header("Content-type").removeprefix("multipart/form-data; boundary=")
+    parts = request.data.split(f"--{boundary}".encode())
+    fields = {
+        part.split(b'name="')[1].split(b'"')[0].decode(): part.split(b"\r\n\r\n", 1)[1].removesuffix(b"\r\n")
+        for part in parts[1:-1]
+    }
+    assert fields == {"model": b"asr", "language": b"auto", "stream": b"false", "file": b"RIFFwav"}
+    assert parts[-1] == b"--\r\n"

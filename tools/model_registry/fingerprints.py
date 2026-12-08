@@ -94,6 +94,9 @@ SPEECH_PERFORMANCE_TOOLING = (
     "tools/model_report/speech_performance.py",
     "tools/model_report/speech_transcript.py",
 )
+# The client of Neat's GenAI server, which a speech model packaged as a deployment folder transcribes through in
+# both stages. Hashed only for those models, so a change there reruns no speech model that runs its own graphs.
+GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
 
 
 def _hash_files(digest: Any, root: Path, paths: set[Path] | list[Path]) -> None:
@@ -298,6 +301,8 @@ def benchmark_fingerprint(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):
         required.extend(SPEECH_ACCURACY_TOOLING)
+    if native and recognizes_speech(model):
+        required.append(GENAI_TRANSCRIPTION_TOOLING)
     runtime = resolve_benchmark_runtime(root)
     if not native:
         runtime.pop("llima", None)
