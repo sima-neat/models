@@ -150,6 +150,12 @@ def model_dir(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.fixture
+def declared_source(model_dir: Path) -> dict[str, Any]:
+    """The source the model.yaml's default conversion declares."""
+    return load_model(model_dir)["conversion"]["default"]["source"]
+
+
+@pytest.fixture
 def load_script(model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], ModuleType]:
     """Import one of the model's scripts by its path under scripts/, such as "compile" or "calibration"."""
     for name in MISSING_MODULES:
@@ -277,26 +283,30 @@ def small_parakeet_tdt() -> Callable[..., tuple[ModuleType, Any]]:
 def small_frame_cleaner() -> Callable[[ModuleType, ModuleType], Any]:
     """Builds upstream's frame cleaner block for small_parakeet_tdt's model through surgery.upstream_frame_cleaner,
     from random tensors as the conversion bundle holds them."""
-    hidden_size, size = 32, 16
     # The kernel reaches 7 rows to each side, past the 11 rows of audio in the tests' shorter window.
     kernel = 15
 
     def build(torch: ModuleType, surgery: ModuleType) -> Any:
-        shapes = {
-            "ln.weight": [hidden_size],
-            "ln.bias": [hidden_size],
-            "down.weight": [size, hidden_size],
-            "down.bias": [size],
-            "mix.weight": [size, 1, kernel],
-            "mix.bias": [size],
-            "up.weight": [hidden_size, size],
-            "up.bias": [hidden_size],
-        }
         generator = torch.Generator().manual_seed(1)
+        shapes = _frame_cleaner_shapes(hidden_size=32, size=16, kernel=kernel)
         weights = {name: torch.randn(shape, generator=generator) * 0.3 for name, shape in shapes.items()}
         return surgery.upstream_frame_cleaner({"state_dict": weights, "kernel_size": kernel})
 
     return build
+
+
+def _frame_cleaner_shapes(hidden_size: int, size: int, kernel: int) -> dict[str, list[int]]:
+    """The shape of each frame cleaner tensor, by its name in the conversion bundle."""
+    return {
+        "ln.weight": [hidden_size],
+        "ln.bias": [hidden_size],
+        "down.weight": [size, hidden_size],
+        "down.bias": [size],
+        "mix.weight": [size, 1, kernel],
+        "mix.bias": [size],
+        "up.weight": [hidden_size, size],
+        "up.bias": [hidden_size],
+    }
 
 
 @pytest.fixture
@@ -354,6 +364,99 @@ def write_mpk() -> Callable[..., Path]:
         return path
 
     return write
+
+
+@pytest.fixture
+def small_parakeet_tdt_config() -> Callable[[int], Any]:
+    """Builds a two-block Parakeet TDT configuration of the hidden size, with a feed-forward four times as wide, no
+    input scaling and no attention bias."""
+    transformers = pytest.importorskip("transformers")
+
+    def build(hidden_size: int) -> Any:
+        encoder = transformers.ParakeetEncoderConfig(
+            hidden_size=hidden_size,
+            intermediate_size=4 * hidden_size,
+            num_attention_heads=4,
+            num_hidden_layers=2,
+            num_mel_bins=16,
+            subsampling_conv_channels=8,
+            scale_input=False,
+            attention_bias=False,
+        )
+        return transformers.ParakeetTDTConfig(
+            encoder_config=encoder, decoder_hidden_size=24, num_decoder_layers=2, vocab_size=11, blank_token_id=10
+        )
+
+    return build
+
+
+@pytest.fixture
+def parakeet_feature_extractor() -> Callable[[dict[str, Any]], Any]:
+    """Builds upstream's feature extractor from the feature_extractor entry of a processor_config.json."""
+    transformers = pytest.importorskip("transformers")
+    pytest.importorskip("librosa")
+
+    def build(settings: dict[str, Any]) -> Any:
+        return transformers.ParakeetFeatureExtractor(
+            **{key: value for key, value in settings.items() if key != "feature_extractor_type"}
+        )
+
+    return build
+
+
+@pytest.fixture
+def nemo_frontend_tensors(parakeet_feature_extractor: Callable[[dict[str, Any]], Any]) -> Callable[..., dict[str, Any]]:
+    """Builds NeMo's log-mel filters and window, as a NeMo checkpoint stores them, from convert.frontend_arrays of
+    the feature extractor the settings describe."""
+
+    def build(convert: ModuleType, settings: dict[str, Any]) -> dict[str, Any]:
+        frontend = convert.frontend_arrays(parakeet_feature_extractor(settings))
+        frontend["mel_filters"] = frontend["mel_filters"][None]
+        return {nemo: frontend[name] for nemo, name in convert.NEMO_FRONTEND_TENSORS.items()}
+
+    return build
+
+
+@pytest.fixture
+def nemo_name() -> Callable[[str], str]:
+    """Turns a transformers Parakeet TDT tensor name into the NeMo name it comes from."""
+    # transformers' names and the NeMo names they come from, in the order that turns one into the other.
+    names = (
+        ("encoder.subsampling.layers.", "encoder.pre_encode.conv."),
+        ("encoder.subsampling.linear.", "encoder.pre_encode.out."),
+        (".conv.norm.", ".conv.batch_norm."),
+        ("relative_k_proj", "linear_pos"),
+        ("q_proj", "linear_q"),
+        ("k_proj", "linear_k"),
+        ("v_proj", "linear_v"),
+        ("o_proj", "linear_out"),
+        ("bias_u", "pos_bias_u"),
+        ("bias_v", "pos_bias_v"),
+        ("decoder.embedding.", "decoder.prediction.embed."),
+        ("decoder.lstm.", "decoder.prediction.dec_rnn.lstm."),
+        ("decoder.decoder_projector.", "joint.pred."),
+        ("encoder_projector.", "joint.enc."),
+        ("joint.head.", "joint.joint_net.2."),
+    )
+
+    def rename(name: str) -> str:
+        for hf, nemo in names:
+            name = name.replace(hf, nemo)
+        return name
+
+    return rename
+
+
+@pytest.fixture
+def frame_cleaner_tensors() -> Callable[[ModuleType, int, int, int], dict[str, Any]]:
+    """Builds random frame cleaner tensors of the sizes, seeded, by their names in the conversion bundle."""
+
+    def build(torch: ModuleType, hidden_size: int, size: int, kernel: int) -> dict[str, Any]:
+        generator = torch.Generator().manual_seed(0)
+        shapes = _frame_cleaner_shapes(hidden_size, size, kernel)
+        return {name: torch.randn(shape, generator=generator) for name, shape in shapes.items()}
+
+    return build
 
 
 @pytest.fixture

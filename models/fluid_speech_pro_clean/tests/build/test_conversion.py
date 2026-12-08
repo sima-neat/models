@@ -37,24 +37,6 @@ NEMO_PREPROCESSOR = {
     "pad_to": 0,
     "pad_value": 0.0,
 }
-# transformers' tensor names and the NeMo names they come from, in the order that turns one into the other.
-NEMO_NAMES = (
-    ("encoder.subsampling.layers.", "encoder.pre_encode.conv."),
-    ("encoder.subsampling.linear.", "encoder.pre_encode.out."),
-    (".conv.norm.", ".conv.batch_norm."),
-    ("relative_k_proj", "linear_pos"),
-    ("q_proj", "linear_q"),
-    ("k_proj", "linear_k"),
-    ("v_proj", "linear_v"),
-    ("o_proj", "linear_out"),
-    ("bias_u", "pos_bias_u"),
-    ("bias_v", "pos_bias_v"),
-    ("decoder.embedding.", "decoder.prediction.embed."),
-    ("decoder.lstm.", "decoder.prediction.dec_rnn.lstm."),
-    ("decoder.decoder_projector.", "joint.pred."),
-    ("encoder_projector.", "joint.enc."),
-    ("joint.head.", "joint.joint_net.2."),
-)
 HIDDEN_SIZE, CLEANER_SIZE, CLEANER_KERNEL = 32, 16, 5
 # Clean mode's adapter rank and alpha in the small checkpoint. Their scale, alpha / rank, is 3.0, so a fold that
 # hard-codes the pinned checkpoint's 64 / 32 fails.
@@ -73,28 +55,6 @@ ADAPTED_NEMO_MODULES = (
     "conv.pointwise_conv1",
     "conv.pointwise_conv2",
 )
-
-
-def declared_source(model_dir):
-    return load_model(model_dir)["conversion"]["default"]["source"]
-
-
-def small_config():
-    """A two-block Parakeet TDT configuration, small enough to build in a test."""
-    transformers = pytest.importorskip("transformers")
-    encoder = transformers.ParakeetEncoderConfig(
-        hidden_size=HIDDEN_SIZE,
-        intermediate_size=4 * HIDDEN_SIZE,
-        num_attention_heads=4,
-        num_hidden_layers=2,
-        num_mel_bins=16,
-        subsampling_conv_channels=8,
-        scale_input=False,
-        attention_bias=False,
-    )
-    return transformers.ParakeetTDTConfig(
-        encoder_config=encoder, decoder_hidden_size=24, num_decoder_layers=2, vocab_size=11, blank_token_id=10
-    )
 
 
 def nemo_config(config):
@@ -130,42 +90,6 @@ def nemo_config(config):
     }
 
 
-def feature_extractor():
-    """A feature extractor with the pinned processor_config.json's settings."""
-    transformers = pytest.importorskip("transformers")
-    pytest.importorskip("librosa")
-    settings = {key: value for key, value in FEATURE_EXTRACTOR.items() if key != "feature_extractor_type"}
-    return transformers.ParakeetFeatureExtractor(**settings)
-
-
-def nemo_frontend_tensors(convert):
-    """NeMo's log-mel filters and window as the pinned checkpoint stores them, equal to the bundled arrays."""
-    frontend = convert.frontend_arrays(feature_extractor())
-    frontend["mel_filters"] = frontend["mel_filters"][None]
-    return {nemo: frontend[name] for nemo, name in convert.NEMO_FRONTEND_TENSORS.items()}
-
-
-def nemo_name(name):
-    for hf, nemo in NEMO_NAMES:
-        name = name.replace(hf, nemo)
-    return name
-
-
-def frame_cleaner_tensors(torch):
-    shapes = {
-        "ln.weight": [HIDDEN_SIZE],
-        "ln.bias": [HIDDEN_SIZE],
-        "down.weight": [CLEANER_SIZE, HIDDEN_SIZE],
-        "down.bias": [CLEANER_SIZE],
-        "mix.weight": [CLEANER_SIZE, 1, CLEANER_KERNEL],
-        "mix.bias": [CLEANER_SIZE],
-        "up.weight": [HIDDEN_SIZE, CLEANER_SIZE],
-        "up.bias": [HIDDEN_SIZE],
-    }
-    generator = torch.Generator().manual_seed(0)
-    return {name: torch.randn(shape, generator=generator) for name, shape in shapes.items()}
-
-
 def adapter_tensors(torch, nemo_tensors, layers):
     """Random clean mode tensors for the NeMo checkpoint `nemo_tensors`, without their name prefix."""
     generator = torch.Generator().manual_seed(1)
@@ -181,38 +105,43 @@ def adapter_tensors(torch, nemo_tensors, layers):
     return adapter
 
 
-def write_nemo_checkpoint(directory, convert):
-    """A small NeMo checkpoint with the pinned file names, and the transformers, frame cleaner and clean mode tensors
-    it holds."""
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    config = small_config()
-    torch.manual_seed(0)
-    state_dict = transformers.ParakeetForTDT(config).state_dict()
-    cleaner = frame_cleaner_tensors(torch)
-    tensors = {nemo_name(name): tensor.clone() for name, tensor in state_dict.items()}
-    adapter = adapter_tensors(torch, tensors, config.encoder_config.num_hidden_layers)
-    tensors |= {convert.FRAME_CLEANER_PREFIX + name: tensor for name, tensor in cleaner.items()}
-    tensors |= nemo_frontend_tensors(convert)
-    tensors |= {convert.CLEAN_MODE_PREFIX + name: tensor for name, tensor in adapter.items()}
-    weights = io.BytesIO()
-    torch.save(tensors, weights)
-    members = {
-        "./model_config.yaml": json.dumps(nemo_config(config)).encode(),
-        "./model_weights.ckpt": weights.getvalue(),
-        "./tokenizer.model": b"unused",
-    }
-    with tarfile.open(directory / convert.CHECKPOINT, "w") as archive:
-        for name, data in members.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
-    for name in convert.ASSETS:
-        (directory / name).write_text(json.dumps({"file": name}) + "\r\n", encoding="utf-8")
-    config.to_json_file(directory / "config.json")
-    processor = {"feature_extractor": FEATURE_EXTRACTOR, "processor_class": "ParakeetProcessor"}
-    (directory / "processor_config.json").write_text(json.dumps(processor), encoding="utf-8")
-    return state_dict, cleaner, adapter
+@pytest.fixture
+def write_nemo_checkpoint(small_parakeet_tdt_config, frame_cleaner_tensors, nemo_name, nemo_frontend_tensors):
+    """Writes a small NeMo checkpoint with the pinned file names, and returns the transformers, frame cleaner and
+    clean mode tensors it holds."""
+
+    def write(directory, convert):
+        torch = pytest.importorskip("torch")
+        transformers = pytest.importorskip("transformers")
+        config = small_parakeet_tdt_config(HIDDEN_SIZE)
+        torch.manual_seed(0)
+        state_dict = transformers.ParakeetForTDT(config).state_dict()
+        cleaner = frame_cleaner_tensors(torch, HIDDEN_SIZE, CLEANER_SIZE, CLEANER_KERNEL)
+        tensors = {nemo_name(name): tensor.clone() for name, tensor in state_dict.items()}
+        adapter = adapter_tensors(torch, tensors, config.encoder_config.num_hidden_layers)
+        tensors |= {convert.FRAME_CLEANER_PREFIX + name: tensor for name, tensor in cleaner.items()}
+        tensors |= nemo_frontend_tensors(convert, FEATURE_EXTRACTOR)
+        tensors |= {convert.CLEAN_MODE_PREFIX + name: tensor for name, tensor in adapter.items()}
+        weights = io.BytesIO()
+        torch.save(tensors, weights)
+        members = {
+            "./model_config.yaml": json.dumps(nemo_config(config)).encode(),
+            "./model_weights.ckpt": weights.getvalue(),
+            "./tokenizer.model": b"unused",
+        }
+        with tarfile.open(directory / convert.CHECKPOINT, "w") as archive:
+            for name, data in members.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        for name in convert.ASSETS:
+            (directory / name).write_text(json.dumps({"file": name}) + "\r\n", encoding="utf-8")
+        config.to_json_file(directory / "config.json")
+        processor = {"feature_extractor": FEATURE_EXTRACTOR, "processor_class": "ParakeetProcessor"}
+        (directory / "processor_config.json").write_text(json.dumps(processor), encoding="utf-8")
+        return state_dict, cleaner, adapter
+
+    return write
 
 
 @pytest.mark.parametrize(
@@ -223,9 +152,9 @@ def write_nemo_checkpoint(directory, convert):
         ("missing file", "Expected the checkpoint and files"),
     ],
 )
-def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, model_dir, change, error):
+def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, declared_source, change, error):
     convert = load_script("convert")
-    source = declared_source(model_dir)
+    source = declared_source
     if change == "entrypoint":
         source = {**source, "entrypoint": "tokenizer.json"}
     if change == "missing file":
@@ -238,7 +167,9 @@ def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, m
             convert.validate_source(source)
 
 
-def test_convert_renames_every_tensor_folds_clean_mode_and_keeps_the_frame_cleaner(tmp_path, load_script):
+def test_convert_renames_every_tensor_folds_clean_mode_and_keeps_the_frame_cleaner(
+    tmp_path, load_script, write_nemo_checkpoint, small_parakeet_tdt_config, nemo_name
+):
     torch = pytest.importorskip("torch")
     pytest.importorskip("librosa")
     convert = load_script("convert")
@@ -248,7 +179,7 @@ def test_convert_renames_every_tensor_folds_clean_mode_and_keeps_the_frame_clean
     transformers_names = {nemo_name(name): name for name in state_dict}
     scale = ADAPTER_ALPHA / ADAPTER_RANK
     folded = {}
-    for layer in range(small_config().encoder_config.num_hidden_layers):
+    for layer in range(small_parakeet_tdt_config(HIDDEN_SIZE).encoder_config.num_hidden_layers):
         for module in ADAPTED_NEMO_MODULES:
             weight = transformers_names[f"encoder.layers.{layer}.{module}.weight"]
             delta = adapter[f"layers.{layer}.{module}.B"] @ adapter[f"layers.{layer}.{module}.A"]
@@ -316,11 +247,13 @@ def test_split_checkpoint_requires_the_frame_cleaner_frontend_and_distinct_names
         ("shape", "other shapes \\['joint.head.weight'\\]"),
     ],
 )
-def test_check_state_dict_requires_exactly_the_transformers_tensors(load_script, change, error):
+def test_check_state_dict_requires_exactly_the_transformers_tensors(
+    load_script, small_parakeet_tdt_config, change, error
+):
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     convert = load_script("convert")
-    config = small_config()
+    config = small_parakeet_tdt_config(HIDDEN_SIZE)
     with torch.device("meta"):
         state_dict = dict(transformers.ParakeetForTDT(config).state_dict())
     if change == "missing":
@@ -350,9 +283,11 @@ def test_check_state_dict_requires_exactly_the_transformers_tensors(load_script,
         ("dither", None),
     ],
 )
-def test_check_config_requires_the_transformers_configuration_to_match_nemo(load_script, change, error):
+def test_check_config_requires_the_transformers_configuration_to_match_nemo(
+    load_script, small_parakeet_tdt_config, change, error
+):
     convert = load_script("convert")
-    config = small_config()
+    config = small_parakeet_tdt_config(HIDDEN_SIZE)
     declared = nemo_config(config)
     if change == "xscaling":
         declared["encoder"]["xscaling"] = True
@@ -421,12 +356,14 @@ def test_check_nemo_frontend_requires_nemo_arrays_equal_to_the_bundled_ones(load
         ("decoder vector", "shapes differ.*'joint_hidden': \\(\\[7\\]"),
     ],
 )
-def test_adapter_targets_require_a_pair_at_the_rank_for_each_adapted_weight(load_script, change, error):
+def test_adapter_targets_require_a_pair_at_the_rank_for_each_adapted_weight(
+    load_script, small_parakeet_tdt_config, nemo_name, change, error
+):
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     convert = load_script("convert")
     torch.manual_seed(0)
-    state_dict = transformers.ParakeetForTDT(small_config()).state_dict()
+    state_dict = transformers.ParakeetForTDT(small_parakeet_tdt_config(HIDDEN_SIZE)).state_dict()
     adapter = adapter_tensors(torch, {nemo_name(name): tensor for name, tensor in state_dict.items()}, 2)
     if change == "missing tensor":
         del adapter["layers.1.conv.pointwise_conv2.B"]
@@ -456,9 +393,10 @@ def test_adapter_targets_require_a_pair_at_the_rank_for_each_adapted_weight(load
     ("change", "error"),
     [(None, None), ("kernel", "Expected the frame cleaner after the subsampling"), ("insert", "found insert 'post'")],
 )
-def test_check_frame_cleaner_requires_the_declared_sizes_and_place(load_script, change, error):
+def test_check_frame_cleaner_requires_the_declared_sizes_and_place(load_script, frame_cleaner_tensors, change, error):
     torch = pytest.importorskip("torch")
     convert = load_script("convert")
+    cleaner = frame_cleaner_tensors(torch, HIDDEN_SIZE, CLEANER_SIZE, CLEANER_KERNEL)
     spec = {"insert": "pre", "insert_dim": CLEANER_SIZE, "insert_kernel": CLEANER_KERNEL}
     if change == "kernel":
         spec["insert_kernel"] = CLEANER_KERNEL + 2
@@ -466,10 +404,10 @@ def test_check_frame_cleaner_requires_the_declared_sizes_and_place(load_script, 
         spec["insert"] = "post"
 
     if error is None:
-        convert.check_frame_cleaner(frame_cleaner_tensors(torch), spec, HIDDEN_SIZE)
+        convert.check_frame_cleaner(cleaner, spec, HIDDEN_SIZE)
     else:
         with pytest.raises(ValueError, match=error):
-            convert.check_frame_cleaner(frame_cleaner_tensors(torch), spec, HIDDEN_SIZE)
+            convert.check_frame_cleaner(cleaner, spec, HIDDEN_SIZE)
 
 
 @pytest.mark.parametrize(
@@ -512,10 +450,10 @@ def test_validate_bundle_rejects_a_changed_tensor_file_or_entry(tmp_path, load_s
 
 
 @pytest.mark.parametrize("window", ["upstream", "periodic"])
-def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, window):
+def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, parakeet_feature_extractor, window):
     torch = pytest.importorskip("torch")
     convert = load_script("convert")
-    extractor = feature_extractor()
+    extractor = parakeet_feature_extractor(FEATURE_EXTRACTOR)
     frontend = convert.frontend_arrays(extractor)
     if window == "periodic":
         frontend["window"] = torch.hann_window(extractor.win_length, periodic=True)
@@ -527,13 +465,13 @@ def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, w
             convert.compare_frontend(frontend, extractor)
 
 
-def test_converted_bundle_holds_the_pinned_files_frame_cleaner_and_frontend(converted, model_dir):
+def test_converted_bundle_holds_the_pinned_files_frame_cleaner_and_frontend(converted, declared_source):
     import torch
 
     bundle = torch.load(converted, map_location="cpu", weights_only=True)
 
     assert set(bundle) == {"state_dict", "assets", "frontend", "frame_cleaner"}
-    pinned = {item["path"]: item for item in declared_source(model_dir)["files"] if item["path"].endswith(".json")}
+    pinned = {item["path"]: item for item in declared_source["files"] if item["path"].endswith(".json")}
     assert set(bundle["assets"]) == set(pinned)
     for name, content in bundle["assets"].items():
         data = content.encode("utf-8")
