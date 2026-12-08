@@ -184,3 +184,17 @@
 - **Guards:** Reject trainable or mutable tables, device-state-dependent lookups,
   or cases where transfer cost outweighs the removed graph/storage. Include the
   runtime consumer because this changes the model contract.
+
+## `output-resize-to-host`
+
+- **Match:** A dense-prediction graph, such as a segmenter, whose last node
+  resizes its output to the network input size, and whose application resizes
+  that output again to each image's own size.
+- **Rewrite:** Cut the final Resize in `surgery.py` and output the tensor before
+  it. The application then resizes once, straight to the image size, and the
+  MPK output shrinks by the square of the resize factor: a 150-class head at a
+  512x512 input outputs 150x128x128 in place of 150x512x512, 16 times smaller.
+- **Guards:** Cut only a Resize whose output is a graph output with no other
+  consumer. One host resize replaces the upstream two (to the input size, then
+  to the image size), which can change the class of some boundary pixels, so
+  name that difference beside the accuracy it affects.

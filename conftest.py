@@ -11,8 +11,10 @@ commented out until it builds.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
+import tarfile
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -20,7 +22,9 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.errors import ValidationError
 from model_registry.model import MODEL_FILE, load_model
 from model_registry.model_tests import STAGE_GROUP, TESTS_FILE, load_model_tests, skip_reason
@@ -272,3 +276,132 @@ def build_profile(request: pytest.FixtureRequest) -> str:
         outputs = json.loads((_given(request, "compiled") / "compile-outputs.json").read_text(encoding="utf-8"))
         return outputs["build_profile_id"]
     raise pytest.UsageError(f"build_profile needs --compiled, --accuracy or --performance: {request.node.nodeid}")
+
+
+@pytest.fixture
+def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    """The model's scripts/convert.py, loaded."""
+    return load_script("convert")
+
+
+@pytest.fixture
+def jpeg() -> Callable[..., bytes]:
+    """Make the JPEG bytes, at quality 100, of a solid RGB image: jpeg(width, height), red unless given a colour."""
+    # Pillow is imported here, as the DevKit test environment lacks it.
+    from PIL import Image
+
+    def make(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+        stream = io.BytesIO()
+        Image.new("RGB", (width, height), colour).save(stream, format="JPEG", quality=100)
+        return stream.getvalue()
+
+    return make
+
+
+@pytest.fixture
+def write_archive() -> Callable[[Path, dict[str, bytes]], Path]:
+    """Write a .tar.gz at a path holding each named file's bytes, and return the path."""
+
+    def write(path: Path, files: dict[str, bytes]) -> Path:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, content in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+        return path
+
+    return write
+
+
+@pytest.fixture
+def fcn_hrnet_logits() -> Callable[..., np.ndarray]:
+    """Seeded random FCN-HRNet head logits, 150 classes at 128x128: fcn_hrnet_logits(seed=0)."""
+
+    def make(seed: int = 0) -> np.ndarray:
+        return np.random.RandomState(seed).normal(0, 4, (1, 150, 128, 128)).astype(np.float32)
+
+    return make
+
+
+@pytest.fixture
+def fcn_hrnet_converted_like() -> Callable[..., Path]:
+    """Save a graph shaped like the FCN-HRNet conversion: fcn_hrnet_converted_like(path, last="Resize").
+
+    A strided Conv makes 128x128 class logits and a Resize scales them to the input; a `last` other than Resize
+    follows the Resize.
+    """
+    # onnx is imported here, as the DevKit test environment lacks it.
+    import onnx
+    from onnx import helper, numpy_helper
+
+    def save(path: Path, last: str = "Resize") -> Path:
+        weight = numpy_helper.from_array(np.full((150, 3, 4, 4), 0.01, np.float32), "weight")
+        scales = numpy_helper.from_array(np.array([1, 1, 4, 4], np.float32), "scales")
+        nodes = [helper.make_node("Conv", ["image", "weight"], ["head"], strides=[4, 4])]
+        resize = dict(mode="linear", coordinate_transformation_mode="half_pixel")
+        if last == "Resize":
+            nodes.append(helper.make_node("Resize", ["head", "", "scales"], ["logits"], **resize))
+        else:
+            nodes.append(helper.make_node("Resize", ["head", "", "scales"], ["resized"], **resize))
+            nodes.append(helper.make_node(last, ["resized"], ["logits"]))
+        graph = helper.make_graph(
+            nodes,
+            "converted",
+            [helper.make_tensor_value_info("image", onnx.TensorProto.FLOAT, [1, 3, 512, 512])],
+            [helper.make_tensor_value_info("logits", onnx.TensorProto.FLOAT, [1, 150, 512, 512])],
+            [weight, scales],
+        )
+        opset = [helper.make_opsetid("", onnx_opset_version())]
+        onnx.save(helper.make_model(graph, opset_imports=opset, ir_version=10), path)
+        return path
+
+    return save
+
+
+@pytest.fixture
+def fcn_hrnet_mpk_manifest() -> Callable[[ModuleType], dict]:
+    """The model_mpk.json of a valid FCN-HRNet MPK, from a loaded compile.py: EV74, one MLA segment, two EV74 steps."""
+
+    def make(recipe: ModuleType) -> dict:
+        (input_size,) = recipe.INPUT_BYTES.values()
+        return {
+            "input_nodes": [{"name": recipe.INPUT, "size": input_size}],
+            "plugins": [
+                {"sequence": 1, "processor": "EV74"},
+                {"sequence": 2, "processor": "MLA"},
+                {"sequence": 3, "processor": "EV74"},
+                {"sequence": 4, "processor": "EV74", "output_nodes": [{"size": size} for size in recipe.OUTPUT_BYTES]},
+            ],
+        }
+
+    return make
+
+
+@pytest.fixture
+def fcn_hrnet_ramp_logits() -> Callable[[ModuleType], np.ndarray]:
+    """FCN-HRNet logits shaped by a loaded accuracy.py: class 1 wins on the left half, class 0 on the right, the rest
+    never win."""
+
+    def make(accuracy: ModuleType) -> np.ndarray:
+        logits = np.full((accuracy.CLASS_COUNT, accuracy.LOGITS_SIZE, accuracy.LOGITS_SIZE), -1e3, np.float32)
+        column = np.arange(accuracy.LOGITS_SIZE, dtype=np.float32)
+        logits[0] = column
+        logits[1] = accuracy.LOGITS_SIZE - 1 - column
+        return logits
+
+    return make
+
+
+@pytest.fixture
+def fcn_hrnet_every_class_argmax() -> Callable[[ModuleType, np.ndarray, int, int], np.ndarray]:
+    """The argmax of all 150 FCN-HRNet classes interpolated to height x width by a loaded accuracy.py, pruning none:
+    fcn_hrnet_every_class_argmax(accuracy, logits, height, width)."""
+
+    def argmax(accuracy: ModuleType, logits: np.ndarray, height: int, width: int) -> np.ndarray:
+        left, right, across = accuracy._interpolation(accuracy.LOGITS_SIZE, width)
+        top, bottom, down = accuracy._interpolation(accuracy.LOGITS_SIZE, height)
+        columns = logits[:, :, left] * (1 - across) + logits[:, :, right] * across
+        down = down[None, :, None]
+        return (columns[:, top] * (1 - down) + columns[:, bottom] * down).argmax(axis=0)
+
+    return argmax
