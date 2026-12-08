@@ -171,8 +171,8 @@ A resource is a compile input, so adding or changing a license pin recompiles
 the model and remeasures it. LLiMa packages ship their deployment folder and
 take no resources.
 
-Optional top-level `build-on-demand` is a boolean, default `false`, for any
-model requiring explicit build selection. When `true`, pushes validate the
+Optional top-level `build-on-demand` is a boolean, default `false`. Only a
+model that LLiMa compiles sets it. When `true`, pushes validate the
 model and publish its metadata but never compile or measure it. Manual
 selection requires model and profile IDs. This field changes scheduling and
 catalog metadata only; it is excluded from compilation fingerprints. See
@@ -474,7 +474,8 @@ performance: {}
 
 The optional `build_profiles` selects the measured profiles, as for `accuracy`.
 The optional `scope` is `model` by default: one measurement of the whole model,
-including composed pipelines such as RF-DETR. Independent encoders declare:
+including composed pipelines such as RF-DETR, whose report also measures each
+component alone beside it. Independent encoders declare:
 
 ```yaml
 performance:
@@ -484,7 +485,7 @@ performance:
 Each component then has separate metrics, workload, telemetry and execution
 statistics in the report's `components` map, with no combined metrics. Both
 scopes write one report per build profile. Core reports must hold the metrics
-[`metrics.json`](../tools/model_report/metrics.json) marks `required`. Decoder selection and measurement settings stay in the script, which
+[`metrics.json`](../tools/model_report/metrics.json) marks `required`, and a speech recognition report `rtfx`, average latency, and average SoM power in their place. Decoder selection and measurement settings stay in the script, which
 customers can copy and run with PyNeat; YAML does not duplicate them.
 
 LLMs and VLMs use [MoLE workloads](benchmarking.md#llima-text-and-image-performance)

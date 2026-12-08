@@ -381,6 +381,7 @@ When this checklist passes, continue to [Submit for review](contributing.md).
 | `set up exactly the stages this model has` or `unexpected test files` | Give `tests/tests.yaml` one entry per stage the model has, and keep only `tests.yaml`, the stage test files, and `fixtures/` under `tests/` ([write the model's tests](adding-a-model.md#10-write-the-models-tests)). |
 | `tests run but tests/<group>/test_<stage>.py is missing` | Add the stage's test file, or set the stage's `run_tests: false` with a `skip_reason`. |
 | `accuracy.expected.<profile> lacks` or `performance.expected.<profile> lacks` | Add the build profile's latest published value under `expected` ([set up `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). |
+| `each component must also be measured alone` or `a single-component model is measured only as the whole model` | A model of several components measured as a whole passes each component's report measured alone to `model_report.from_performance()` as `components`; a single-component model passes none ([multi-component models](benchmarking.md#multi-component-models)). |
 | Build missing from the matrix | Check the requested model, profile, and component IDs against `model.yaml`. |
 | Unexpected MPK count | Start from an empty output directory. A build writes exactly one MPK per component. |
 

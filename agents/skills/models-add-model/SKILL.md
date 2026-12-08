@@ -92,8 +92,11 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
     description.
 11. Before a push, list the stages the change reruns, per model and build profile, with
     [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a
-    change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns). A model with
-    `build-on-demand: true` builds only on request ([on-demand
+    change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns). A push
+    builds each model the branch changed, whether or not `representative-models.yaml` lists
+    it, and builds only the listed models for a change to a shared file ([which models a push
+    plans](../../references/branch-catalogs.md#which-models-a-push-plans)). Only a LLiMa
+    model sets `build-on-demand: true`, and it builds only on request ([on-demand
     builds](../../../docs/adding-a-model.md#on-demand-builds)). When the list holds a
     model the change is not about, stop and say so as [`rules.md` "Before a
     push"](../../rules.md#before-a-push) says. The step is done when every changed file maps to

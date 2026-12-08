@@ -51,6 +51,21 @@ test('the customer report filters each independently measured component', () => 
   }
 });
 
+test('the customer report filters each component of a whole-model report measured alone', () => {
+  const {metrics, telemetry, workload} = fixture();
+  const component = {metrics, telemetry, workload, execution_plan: null,
+    mla_layer_stats: {status: 'not requested', layers: []}, mla_stage_stats: {status: 'not requested', stages: []}};
+  const report = customerPerformanceReport({schema: 'sima.model-report', schema_version: 1, stage: 'performance',
+    runtime: {pyneat: 'test'}, metrics, telemetry, workload, components: {backbone: component, decoder: component}});
+  const {measurements, components} = read(report);
+  assert.equal(measurements.peak_linux_memory_mib, undefined);
+  assert.equal(components.length, 2);
+  for (const component of components) {
+    assert.equal(component.measurements.peak_linux_memory_mib, undefined);
+    assert.equal(component.measurements.throughput_fps.value, metrics.throughput_fps);
+  }
+});
+
 test('the customer report filters generation workloads and their baselines', () => {
   const telemetry = fixture().telemetry;
   const workload = {id: 'text_128', kind: 'text', input_tokens: 128, telemetry,

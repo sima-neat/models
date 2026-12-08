@@ -332,6 +332,9 @@ def test_preview_measures_a_multi_component_model_as_one_report(preview: str) ->
     assert list(report["components"]) == ["decoder", "backbone"]
     assert all(component["mla_layer_stats"]["layers"] and component["mla_stage_stats"]["stages"]
                for component in report["components"].values())
+    # Each component also carries its readings measured alone, faster than the whole model.
+    assert all(component["metrics"]["throughput_fps"] > report["metrics"]["throughput_fps"]
+               and component["workload"] and component["telemetry"] for component in report["components"].values())
     assert report["workload"] == "Backbone, Top 300 proposals on the CPU, decoder"
     assert measured["parameters"]["builds"] == {
         build["component_id"]: {"run_id": build["run_id"], "artifact_sha256": build["artifact_sha256"]}
@@ -558,6 +561,10 @@ def test_browser_performance_metrics_match_the_model_report_metrics() -> None:
         for name, metric in _report_metrics("performance").items()
     }
     assert json.loads(definitions.stdout) == expected
+    # Core names the DSP EV74 and the CPU A65. The page and the CSV say DSP and CPU.
+    assert expected["ev74_memory_avg_mib"]["label"] == "DSP memory"
+    assert expected["ev74_memory_peak_mib"]["label"] == "Peak DSP memory"
+    assert not [m["label"] for m in expected.values() if re.search(r"\b(EV74|A65)\b", m["label"])]
 
 
 def test_browser_telemetry_readings_match_the_model_report_metrics() -> None:
@@ -1422,7 +1429,9 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "This result format is not supported by this browser." in script
     assert '<p class="muted-message">Not measured at this revision.</p>' in script
     # Each headline tile shows one number; Performance Details has three cards on the left and two on the right.
-    assert 'KPI_METRICS.map((key) => kpiTile(key, performance.measurements[key])).join("") + socPowerTiles(' in script
+    assert "const tiles = kpiTiles(performance.measurements) + socPowerTiles(" in script
+    # A speech recognition report's headline is RTFx with the latency of one step.
+    assert 'const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];' in script
     assert '"Performance Details", details.markup' in script
     for card in ['["performance", "Performance"', '["heat", "Heat"', '["cpu", "CPU"', '["power", "Power"',
                  '["memory", "Memory"']:
@@ -1437,7 +1446,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert '<p class="metric-caption core-legend"><span><b></b>Average</span><span><i></i>Peak</span></p>' in script
     assert ".core-load {" in styles
     assert '<span class="qualifier">' in script
-    assert '["Latency (p50 / p95 / p99)", ["latency_p50_ms", "latency_p95_ms", "latency_p99_ms"]' in script
+    assert '["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms",' in script
     assert "`${performance.cpuCores.length} cores`" in script
     assert 'const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];' in script
     assert 'download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV' in script
@@ -1460,7 +1469,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "repeating-linear-gradient(135deg, var(--red) 0 2px" in script
     assert ".detail-card tbody tr.depth-2 th" in styles
     assert '["SoM", ["avg_board_temperature_c", "peak_board_temperature_c"]' in script
-    assert '["EV74", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
+    assert '["DSP", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
     assert '["Linux (board)", ["avg_linux_memory_mib", "peak_linux_memory_mib"]' in script
     assert "cma_memory" not in script
     assert "power: { lead: railSplit(measurements) }" in script
@@ -1592,6 +1601,7 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     for removed in ("compare-dialog", "compare-tray", "catalog-compare", "data-compare-variant", "compareSelection"):
         assert removed not in html + browser + styles
     assert "export const MAX_COMPARED_BUILDS = 3;" in script
+    assert '["ev74_memory_peak_mib", "Peak DSP memory"]' in script
     assert 'comparePicks: ["", "", ""]' in script
     assert 'selectControl("Task", "task"' in script
     assert 'const options = taskOptions;' in script
@@ -1949,7 +1959,8 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     assert "(input) => input.sha256 || input.name" in render_detail
     assert "details.map((detail) => componentRow(detail, singleComponent))" in render_detail
     # The whole model is measured once, whatever its components; a declared pipeline adds a closed row after it.
-    assert "This model runs as ${details.length} components, measured running together." in render_detail
+    assert "This model runs as ${details.length} components, measured running together${" in render_detail
+    assert '.some((component) => component?.metrics) ? " and per component" : ""}.' in render_detail
     assert "section-note" not in script
     orchestration, performance = (render_detail.index(marker) for marker in (
         '${order ? orchestrationDetails(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",

@@ -16,7 +16,7 @@ import sys
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -174,6 +174,66 @@ def load_script(model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[s
         return module
 
     return load
+
+
+class _SavedAsJson(SimpleNamespace):
+    """A Core result whose save() writes its fields as the JSON Core would."""
+
+    def save(self, path: Path) -> None:
+        Path(path).write_text(json.dumps(vars(self)), encoding="utf-8")
+
+
+class _Clock:
+    """Stands in for the time module: a test moves `now`, so it decides how long a step takes."""
+
+    now = 0.0
+
+    def perf_counter(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def speech_measurement_clock(
+    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> _Clock:
+    """Lets a speech model's performance.py run without a DevKit.
+
+    PyNeat and the clock of model_report.speech_performance are stand-ins, and a measurement ends after two
+    measured passes. The test's transcriber moves the returned clock's `now` by what a recording takes.
+    It follows load_script, whose own stand-in for PyNeat it replaces.
+    """
+    from model_report import speech_performance
+
+    clock = _Clock()
+    monkeypatch.setattr(speech_performance, "time", clock)
+    monkeypatch.setattr(speech_performance, "MIN_PASSES", 2)
+    monkeypatch.setattr(speech_performance, "MIN_SPAN_SECONDS", 0)
+    pyneat = SimpleNamespace(
+        TelemetryMonitor=lambda: SimpleNamespace(start=lambda: None, stop=_SavedAsJson),
+        BenchmarkReport=_SavedAsJson,
+        __version__="0.6.2",
+        build_info=lambda: {"version": "0.6.2"},
+    )
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    return clock
+
+
+@pytest.fixture
+def write_silent_fleurs() -> Callable[[Path, dict[str, int]], None]:
+    """Writes a FLEURS test split of silent PCM16 recordings: each file name with its length in seconds, listed
+    in the order given."""
+    import wave
+
+    def write(directory: Path, seconds: dict[str, int]) -> None:
+        (directory / "audio/test").mkdir(parents=True)
+        for name, length in seconds.items():
+            with wave.open(str(directory / "audio/test" / name), "wb") as stream:
+                stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                stream.writeframes(bytes(length * 16000 * 2))
+        rows = [f"5\t{name}\tSentence.\tsentence\tx\t{length * 16000}\tMALE" for name, length in seconds.items()]
+        (directory / "test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    return write
 
 
 @pytest.fixture

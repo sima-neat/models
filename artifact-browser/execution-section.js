@@ -22,7 +22,7 @@ const EXECUTION_STAGE_INFO = {
   SimaBoxDecode: ["Decode output", "Converts raw model outputs into usable results."],
 };
 
-const PROCESSOR_LABELS = { EV74: "Vector Processor", MLA: "Machine Learning Accelerator", A65: "Arm CPU" };
+const PROCESSOR_LABELS = { DSP: "Vector Processor", MLA: "Machine Learning Accelerator", CPU: "Arm CPU" };
 
 function executionStageInfo(step) {
   const [title, description] = EXECUTION_STAGE_INFO[step.name] || [step.name, "Runs this processing step."];
