@@ -233,10 +233,18 @@ Dispatch **Promote model** from `develop` with the operation, the existing
 
 ### When a promoted profile leaves `model.yaml`
 
-When a change comments out or removes a profile that has a promoted build, `withdraw` each
-of its promotions, on `develop` and on `main`, with that promotion's environment and
-`target_branch`. Do it before the customer portal is deployed, because the customer view
-lists `main`'s promoted builds and nothing else takes this one out:
+A promotion belongs to a profile that `model.yaml` declares, of a model that sets
+`build-on-demand: true`. When a change comments out or removes such a profile, or makes
+its model build automatically, `withdraw` each of its promotions, on `develop` and on
+`main`, with that promotion's environment and `target_branch`.
+
+- For a model that becomes automatic, withdraw before the commit reaches the branch. The
+  registry rejects a branch's whole catalog while the branch promotes a build of a model
+  without the flag (the comment in `find_main_merge_blockers`).
+- For a profile that leaves `model.yaml`, withdraw before the customer portal is deployed,
+  because the customer view lists `main`'s promoted builds.
+
+Nothing else takes a promoted build out of a catalog:
 
 - The repository never writes or removes an approval. A catalog snapshot carries no
   `approved_deployments` or `branch_deployments` of its own (`SERVER_OWNED_SELECTIONS` in
@@ -248,7 +256,8 @@ lists `main`'s promoted builds and nothing else takes this one out:
   (`deploymentCatalog` in `artifact-browser/branch-builds.js`).
 
 `check-main-merge` fails a pull request into `main` while `develop`'s or `main`'s catalog
-still promotes such a profile, and names the branch to withdraw on
+still promotes a profile the merge result no longer builds on demand, and names the branch
+to withdraw on
 ([the merge check for main](ci-flow.md#the-merge-check-for-main)). Nothing checks a merge
 into `develop`.
 

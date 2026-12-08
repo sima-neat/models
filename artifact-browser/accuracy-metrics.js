@@ -64,6 +64,9 @@ export const ACCURACY_METRIC_LABELS = {
   widerface_ap_easy: "AP (easy)",
   widerface_ap_medium: "AP (medium)",
   widerface_ap_hard: "AP (hard)",
+  wer: "WER",
+  wer_as_written: "WER as written",
+  cer: "CER",
 };
 
 // Accuracy metrics with non-default units, directions or display settings; matches metrics.json.
@@ -71,6 +74,9 @@ export const ACCURACY_METRIC_SCALES = {
   epe: { unit: "px", direction: "lower" },
   d1_all: { unit: "%", direction: "lower" },
   abs_rel: { unit: "ratio", direction: "lower", display: {unit: "", scale: 1} },
+  wer: { unit: "ratio", direction: "lower" },
+  wer_as_written: { unit: "ratio", direction: "lower" },
+  cer: { unit: "ratio", direction: "lower" },
 };
 
 export function accuracyMetricLabel(name) {

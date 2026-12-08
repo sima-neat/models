@@ -165,8 +165,8 @@ A pull request runs `Target Branch Checks` on the merge result:
 - for a pull request into `main`, a check that `develop` has built and measured
   everything `main` will show. It reads the registry and prints each missing build
   or result. A maintainer re-runs it once those exist. It also fails while `develop`
-  or `main` still promotes a build of a profile that `model.yaml` no longer declares,
-  and it names the branch to withdraw it on
+  or `main` still promotes a build of a profile that `model.yaml` no longer declares
+  as an on-demand build, and it names the branch to withdraw it on
   ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
 
 A pull request also runs `PR Sanitization`. A pull request into `main` must come from
@@ -194,11 +194,13 @@ The merge to `develop` starts the **Vulcan Model Orchestrator** workflow on the
 merged revision. You start nothing yourself. The workflow:
 
 1. validates every model
-2. compiles each build whose compile fingerprint has no published result, and
-   runs the model's compile tests on the output
-3. runs the performance and accuracy stages of each new build on a DevKit, and
+2. selects the models your change touched and the representative models
+   ([which models a push builds](#which-models-a-push-builds))
+3. compiles each of their builds whose compile fingerprint has no published
+   result, and runs the model's compile tests on the output
+4. runs the performance and accuracy stages of each new build on a DevKit, and
    the model's benchmark tests on each report
-4. publishes the builds and reports, which the model browser then shows
+5. publishes the builds and reports, which the model browser then shows
 
 CI reuses a build whose fingerprints did not change, as [what a change
 reruns](adding-a-model.md#9-know-what-a-change-reruns) explains. CI validates a
@@ -235,6 +237,50 @@ When a stage fails:
 
 Each fix is a focused change to `model.yaml`, the recipe, or a script, with
 the local results that show it works.
+
+### Which models a push builds
+
+A push does not build every model.
+[`representative-models.yaml`](../representative-models.yaml) lists the
+representative models, one small model for each path through the shared code.
+CI builds and benchmarks them on every push, so that each push tests a change
+to shared code.
+
+| Push to | CI builds and benchmarks |
+| --- | --- |
+| your branch | the representative models, and each model the branch changed since it left its base branch |
+| `develop`, a `release-*` branch, or an `integration/*` branch | the representative models, each model changed since the revision CI last published for that branch, and each model that has no build on that branch. When the file sets `scope: all`, every model. |
+| `main` | every model, whatever the file says |
+
+- A push changes a model when it changes a file in `models/<model-id>/` other
+  than `README.md`, `hero.png`, and the files under `tests/`.
+- Among the selected models, CI compiles or measures only a build whose
+  fingerprint has no published result.
+- CI never selects a model with `build-on-demand: true` on a push.
+- A workflow run that a maintainer starts with `models` set builds those
+  models, whatever the file lists.
+
+Every other model waits, and what its page shows depends on the change:
+
+- After a change to a compile input, such as `scripts/run_model_compilation.sh`,
+  the model keeps its previous build with that build's results.
+- After a change to benchmark code only, such as `scripts/run_model_accuracy.sh`,
+  the model keeps its build, and its results are missing until CI measures it
+  again.
+
+When you change your model, CI therefore builds it on your branch and again
+after the merge, even when the file does not list it. When you change a shared
+file, CI builds only the representative models. It builds and measures the
+other models again once the file sets `scope: all`, which a maintainer sets on
+`develop` before a release into `main` and sets back to `scope: representative`
+afterwards. A pull request that must measure every model again sets
+`scope: all` itself.
+
+`model-registry validate-models` checks the file. It accepts only the keys
+`scope` and `models`, and it rejects a repeated model ID, an unknown one, and a
+model with `build-on-demand: true`. It also fails when more than 256 compile
+invocations build without a request, because CI compiles each invocation in
+its own job and GitHub Actions runs at most 256 jobs of one matrix.
 
 ## Review and merge expectations
 

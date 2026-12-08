@@ -1,0 +1,28 @@
+# The models every push builds and benchmarks, so a change to shared code is proven on each push.
+#
+# Any branch but main also plans the models it changed. Every other model keeps its previous build
+# until a run plans it. main ignores this file and plans every model.
+#
+# scope: representative  the listed and the changed models are planned.
+# scope: all             develop, a release branch, and an integration branch plan every model with
+#                        a missing build or benchmark result. Set it before a merge into main, which
+#                        needs every build and result, and set it back afterwards.
+#
+# Keep one small model for each path through the shared code, and no on-demand model.
+scope: representative
+models:
+  - resnet_18                # image classification
+  - yolo26n                  # object detection
+  - yolo26n_seg              # instance segmentation
+  - yolo26n_pose             # pose estimation
+  - yolo11n_obb              # oriented object detection
+  - yolo_world_s             # open-vocabulary detection, several components
+  - segformer_b0_ade_512     # semantic segmentation
+  - depth_anything_v2_small  # depth estimation
+  - dinov3_vit_s_16          # image embedding
+  - dinov3_vit_s_plus_16     # compiles on a runner that is not interruptible
+  - superpoint               # feature point detection
+  - superglue_outdoor        # feature matching
+  - netvlad                  # loop closure
+  - rf_detr_nano             # detection with a backbone and a decoder component
+  - nemotron_3_5_asr_streaming_0_6b  # speech recognition with a CPU decoder

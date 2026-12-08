@@ -48,7 +48,7 @@ with `sima-`, because Claude Code lets a personal skill of the same name hide a 
 | change a workflow, job, trigger, or runner | [agents/references/ci-flow.md](agents/references/ci-flow.md) |
 | change what a run publishes or how results are stored | [agents/references/publication.md](agents/references/publication.md) |
 | add or change a registry request, or ask which endpoints this repository calls | [agents/references/registry-api.md](agents/references/registry-api.md) |
-| touch branch catalogs or merge behavior | [agents/references/branch-catalogs.md](agents/references/branch-catalogs.md) |
+| touch branch catalogs, merge behavior, or which models a push plans | [agents/references/branch-catalogs.md](agents/references/branch-catalogs.md) |
 | set `build-on-demand` or publish a candidate | [agents/references/on-demand-builds.md](agents/references/on-demand-builds.md) |
 | change the LLiMa runner or deployment folder | [agents/references/llima-builds.md](agents/references/llima-builds.md) |
 | promote or withdraw a build | [agents/references/promotion-operations.md](agents/references/promotion-operations.md) |
@@ -122,9 +122,10 @@ Before a push, run `ruff check .`, `python -m pytest`, and
 publishes the results.
 
 A pull request runs only `Target Branch Checks` and `PR Sanitization`, on GitHub-hosted
-runners. Every push to a branch of this repository runs `Vulcan Model Orchestrator`, which
-compiles and benchmarks the builds whose fingerprints changed
-([CI flow](agents/references/ci-flow.md)).
+runners. Every push to a branch of this repository runs `Vulcan Model Orchestrator`. It plans
+the models `representative-models.yaml` lists and the models the branch changed, and compiles
+and benchmarks their builds whose fingerprints changed ([which models a push
+plans](agents/references/branch-catalogs.md#which-models-a-push-plans)).
 
 ## Code Review Rules
 
