@@ -70,9 +70,7 @@
   weight's shape for a 1x1 Conv. For an input vector, add `W @ v` to the bias, which is
   `bias_ih` for an LSTM. Compute each fold in float64 and cast back. A fold made in the
   checkpoint before export leaves the graph with the base model's operators. Fluid
-  Speech Pro's clean mode folds its adapter this way. Its encoder is then within 7.6e-5
-  of the official ONNX that runs the adapter at runtime, and its decoder states are
-  within 6e-7.
+  Speech Pro's clean mode folds its adapter this way.
 - **Guards:** Fold only a pure linear chain, with no activation, normalization, or
   quantization boundary between the layers. Fold an input vector only when it is added
   to the input at every step. Check the folded graph against the original

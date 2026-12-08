@@ -205,11 +205,11 @@ comparable with the official model.
   measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
 - A block that the upstream code attaches with a forward hook, such as one that
   replaces a submodule's output, does not run in an export that calls each part's
-  own forward function. Export the block as a part of its own. Check the joined
-  export against the upstream model with the hook registered, run on the input
-  without padding. Fluid Speech Pro's frame cleaner is such a block. With it, the
-  exported encoder is within 6e-5 of the official ONNX encoder. Without it, the
-  encoder is 0.64 away.
+  own forward function. Export the block as a part of its own. Compare the joined
+  export with the upstream model run with its hook registered, on input without
+  padding, and keep that comparison in the compile so that every build runs it.
+  Fluid Speech Pro's frame cleaner is such a block. The compile's upstream check
+  finds its verbatim encoder within 9.56e-4 of the upstream encoder.
 - An export for a fixed window pads its input. A stage with a bias, such as a
   projection, leaves nonzero values in the padded rows, where the upstream model
   on the unpadded input has no rows. A convolution over rows after that stage,
