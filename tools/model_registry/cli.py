@@ -1002,17 +1002,16 @@ def _devkit_accuracy_datasets(args: argparse.Namespace) -> int:
     """Print one JSON line per dataset the profile's accuracy evaluates, in model.yaml order; none without one.
 
     A line holds the dataset's name and archive pin, and ``samples`` when model.yaml caps the samples accuracy.py
-    evaluates on each dataset. It reads no archive."""
+    evaluates on it. It reads no archive."""
     model = load_and_validate_model(args.model_dir, args.schema)
     if args.build_profile not in benchmarked_profiles(model, "accuracy"):
         return 0
-    samples = model["accuracy"].get("samples")
     for name, dataset in model["accuracy"]["datasets"].items():
         print(json.dumps({
             "name": name,
             "sha256": dataset["sha256"],
             "size_bytes": dataset["size_bytes"],
-            **({"samples": samples} if samples is not None else {}),
+            **({"samples": dataset["samples"]} if "samples" in dataset else {}),
         }, sort_keys=True))
     return 0
 

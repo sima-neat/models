@@ -206,11 +206,12 @@ later or never. Apply them while you write.
   `measure` from `tools/model_report/generation_benchmark.py`, and every ordinary or every
   speculative one holds the same code, which `tests/test_llima_benchmark.py` checks. A model
   script never imports a shared module's `main`. The `accuracy.py` of every LLM
-  and VLM that MoLE scores parses its arguments and calls `score_gsm8k` or `score_realworldqa`
-  from `tools/model_report/genai_accuracy.py`, which holds the seeded question selection, the
-  prompt, and the scorer. It declares the same dataset pin and `samples` as every other model
-  that scores the dataset. `tests/test_genai_accuracy.py` fails a model whose script or
-  declaration differs from the others. Every model with the task `automatic_speech_recognition`
+  and VLM that MoLE scores holds the same code: it parses its arguments and passes the datasets
+  `model.yaml` declares to `evaluate` in `tools/model_report/genai_accuracy.py`, which holds the
+  seeded question selection, the prompts, and the scorer of each dataset. A model declares the
+  same pin and `samples` for a dataset as every other model that scores it.
+  `tests/test_genai_accuracy.py` fails a model whose script or declaration differs from the
+  others. Every model with the task `automatic_speech_recognition`
   times its recordings with `measure_transcription` and writes its report with `report` from
   `tools/model_report/speech_performance.py`, runs its accuracy recordings with
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from

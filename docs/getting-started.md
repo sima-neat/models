@@ -324,7 +324,7 @@ Other models differ here:
 - A model without `scripts/accuracy.py` has no accuracy stage. Skip this step.
 - A model without `scripts/requirements-accuracy.txt` needs no `pip` command.
 - A model with several components takes one `--mpk <component>=<archive>` per component.
-- When a model's `model.yaml` sets `accuracy.samples`, CI scores at most that many samples of each dataset. Pass the same number as `--limit` to compare with the model page.
+- When a dataset in a model's `model.yaml` sets `samples`, CI scores at most that many samples of it. Pass the same number as `--limit` to compare with the model page.
 - [Accuracy and fidelity](local-accuracy-development.md) describes the arguments of `accuracy.py`.
 
 ### 9. Compare with the model page

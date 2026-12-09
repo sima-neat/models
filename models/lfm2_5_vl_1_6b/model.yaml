@@ -42,7 +42,6 @@ build_profiles:
 
 accuracy:
   datasets:
-  - {id: realworldqa, variant: val, sha256: fa0d4cd4f63fdcd19a512a3da0199485b1a0d8e6f1e6caddf031224f8b2b420b, size_bytes: 677419984}
-  samples: 500
+  - {id: realworldqa, variant: val, sha256: fa0d4cd4f63fdcd19a512a3da0199485b1a0d8e6f1e6caddf031224f8b2b420b, size_bytes: 677419984, samples: 500}
 
 performance: {}

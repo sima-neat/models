@@ -324,10 +324,10 @@ and the dataset, without the MPKs or `--resources`.
 `run_model_accuracy.sh` takes every declared dataset from `DATASET_DIR` with the same script.
 It lists the build with `model-component-artifacts` and passes each MPK as `--mpk`, or
 `--deployment` for a build that is a deployment folder. It passes the build's `runtime_files` folder as
-`--resources` when the compile declared any, and passes `--limit` when `model.yaml` sets
-`accuracy.samples`. It installs `scripts/requirements-accuracy.txt`, runs `accuracy.py`,
+`--resources` when the compile declared any, and passes `--limit` when the datasets in
+`model.yaml` set `samples`, which must then be the same for each. It installs `scripts/requirements-accuracy.txt`, runs `accuracy.py`,
 and runs `check-report`. For the `mole` runner it runs `accuracy.py` in MoLE's Python with
-`--deployment`, the datasets and `--limit`, offline, with Hugging Face's cache and temporary
+`--deployment`, the datasets and a `--limit <name>=<samples>` for each dataset that sets `samples`, offline, with Hugging Face's cache and temporary
 files in `WORK_DIR`.
 
 ### `publish` and `check`

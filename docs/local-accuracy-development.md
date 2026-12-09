@@ -133,7 +133,7 @@ the model's tasks. Other known accuracy metrics are allowed. Existing scripts al
 The script prints progress with `log()` from `model_report`, which writes to standard
 error. It prints one JSON line with the scores as the last line of standard output.
 
-CI passes `--limit` only when `model.yaml` sets `accuracy.samples`
+CI passes `--limit` only when the datasets in `model.yaml` set `samples`
 ([accuracy](metadata-schema.md#accuracy)). The report then records how many
 samples the script evaluated. The model's reference score is still the one for
 the whole split, and the model tests compare the capped score with it.
@@ -218,7 +218,7 @@ and the MPKs it lists. The script does this:
    local run names `model-accuracy-local-1`. Set `WORK_DIR` before the command
    to use another folder.
 5. It runs `accuracy.py` with `--dataset <source id>=<directory>` for each
-   dataset, `--limit` when `model.yaml` sets `accuracy.samples`, and
+   dataset, `--limit` when the datasets in `model.yaml` set `samples`, and
    `PYTHONPATH` including `tools`. The script writes `model-report.json`, and
    the runner saves its output to `accuracy.log`.
 6. It runs `model-registry check-report`, which validates the report against
@@ -249,26 +249,26 @@ DevKit, because `accuracy.py` imports `calibration.py`, which imports
 ### LLMs and VLMs
 
 A model that LLiMa compiles and that generates text is scored with MoLE in place
-of PyNeat. Its `scripts/accuracy.py` calls `score_gsm8k` or `score_realworldqa` from
-[`genai_accuracy.py`](../tools/model_report/genai_accuracy.py), which
-start the deployment's MoLE server on the DevKit and score one dataset per
-kind of model, and writes the report with `model_report.from_accuracy`:
+of PyNeat. Every LLM and VLM has the same `scripts/accuracy.py`, which passes
+the datasets `model.yaml` declares to `evaluate` in
+[`genai_accuracy.py`](../tools/model_report/genai_accuracy.py). It scores each
+dataset in turn on the deployment's MoLE server on the DevKit and writes one
+report. It scores these datasets:
 
-| Model | Dataset | Task | Metric |
-| --- | --- | --- | --- |
-| LLM | `gsm8k-val`, the 1,319 GSM8K test questions | Zero-shot, in the model's chat template with thinking off: the question, then `Please reason step by step, and put your final answer within \boxed{}.` Up to 512 answer tokens. | `gsm8k_exact_match`: lm-eval's exact match on the last number of the answer, as its `flexible-extract` filter scores it, with a pattern that requires a digit, since lm-eval's also matches the `$$` around a boxed answer |
-| VLM | `realworldqa-val`, the 765 RealWorldQA test questions | lmms-eval's `realworldqa` task through MoLE's image accuracy | `realworldqa_accuracy`: lmms-eval's exact match |
+| Dataset | Task | Metric |
+| --- | --- | --- |
+| `gsm8k-val`, the 1,319 GSM8K test questions | Zero-shot, in the model's chat template with thinking off: the question, then `Please reason step by step, and put your final answer within \boxed{}.` Up to 512 answer tokens. | `gsm8k_exact_match`: lm-eval's exact match on the last number of the answer, as its `flexible-extract` filter scores it, with a pattern that requires a digit, since lm-eval's also matches the `$$` around a boxed answer |
+| `realworldqa-val`, the 765 RealWorldQA test questions | lmms-eval's `realworldqa` task through MoLE's image accuracy | `realworldqa_accuracy`: lmms-eval's exact match |
 
 ```yaml
 accuracy:
   datasets:
-  - {id: gsm8k, variant: val, sha256: 76827afa…, size_bytes: 365032}
-  samples: 80
+  - {id: gsm8k, variant: val, sha256: 76827afa…, size_bytes: 365032, samples: 80}
 ```
 
-`samples` keeps the stage within 45 minutes on the largest model. Every LLM that
-scores GSM8K declares the same `samples` for it, and every VLM the same for RealWorldQA,
-and the scorer draws `random.Random(0).sample` of that many questions, so every
+A dataset's `samples` keeps the stage within 45 minutes on the largest model.
+Every model that scores a dataset declares the same `samples` for it, and the
+scorer draws `random.Random(0).sample` of that many questions, so every
 model answers the same questions and scores compare across models.
 `tests/test_genai_accuracy.py` fails when two models differ. On a
 Modalix DevKit at 1 GHz, a GSM8K answer takes about 3 seconds on Qwen3-0.6B
@@ -283,12 +283,13 @@ does and unpack the dataset archive:
 ```bash
 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 PYTHONPATH=tools /media/nvme/llima/mole-venv/bin/python \
   models/qwen3_0_6b/scripts/accuracy.py --deployment <deployment folder> \
-  --dataset gsm8k-val=<extracted dataset> --limit 80 --output /media/nvme/neat-tests/qwen3-accuracy
+  --dataset gsm8k-val=<extracted dataset> --limit gsm8k-val=80 --output /media/nvme/neat-tests/qwen3-accuracy
 ```
 
-The report names LLiMa and MoLE in place of PyNeat. Beside it, the script saves
-each GSM8K prompt, answer and extracted number to `gsm8k-answers.jsonl`, and
-MoLE saves each RealWorldQA answer to `accuracy-answers.jsonl`. Speculative
+The report names LLiMa and MoLE in place of PyNeat. Beside it, each dataset gets
+a folder named after it with MoLE's server log: the script saves each GSM8K
+prompt, answer and extracted number to `gsm8k-val/gsm8k-answers.jsonl`, and MoLE
+saves each RealWorldQA answer to `realworldqa-val/accuracy-answers.jsonl`. Speculative
 builds have no accuracy stage: MoLE scores no image task on a speculative build,
 and their answers match their ordinary model's.
 

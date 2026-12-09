@@ -1,16 +1,16 @@
 """Accuracy of a deployed LLM or VLM, scored with MoLE on a Modalix DevKit.
 
-A language model's accuracy.py calls score_gsm8k: the model answers GSM8K word problems zero-shot in its own chat
-template, reasoning step by step, and lm-eval scores the last number of each answer. A vision-language model's calls
-score_realworldqa: lmms-eval's realworldqa task scores its answers to RealWorldQA. With a limit, every model scores
-the same seeded random subset, so scores compare across models. runtime() gives the report's runtime for
-model_report.from_accuracy.
+Every LLM's and VLM's accuracy.py calls evaluate with the datasets model.yaml declares. On GSM8K the model answers
+word problems zero-shot in its own chat template, reasoning step by step, and lm-eval scores the last number of each
+answer. On RealWorldQA, lmms-eval's realworldqa task scores its answers to questions about images. With a limit,
+every model scores the same seeded random subset of a dataset, so scores compare across models.
 
 Runs in MoLE's Python on the DevKit.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import random
 import signal
@@ -24,9 +24,9 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-from . import log
+from . import Report, from_accuracy, log
 
-# A limit scores random.Random(SAMPLE_SEED).sample(rows, limit), so models that declare the same accuracy.samples
+# A limit scores random.Random(SAMPLE_SEED).sample(rows, limit), so models that declare the same samples for a dataset
 # score the same questions.
 SAMPLE_SEED = 0
 # Exact match on the last number of the answer, as the flexible-extract filter of lm-eval's GSM8K tasks scores it.
@@ -94,31 +94,51 @@ def _gsm8k_task(questions: Path):
         **GSM8K_TASK, "dataset_path": "parquet", "dataset_kwargs": {"data_files": {"test": str(questions)}}})
 
 
-def score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Path) -> dict[str, Any]:
-    """Score the deployment on GSM8K's test questions, all or a seeded ``limit`` of them.
+def evaluate(deployment: Path, datasets: dict[str, Path], limits: dict[str, int], output: Path) -> Report:
+    """Score the deployment on each dataset, all of its questions or the seeded number ``limits`` gives, and save
+    the report to ``output``.
 
-    Returns the dataset's result for model_report.from_accuracy, and writes each prompt, answer, and extracted
-    number to ``output``/gsm8k-answers.jsonl and MoLE's server log beside it.
+    ``datasets`` maps each dataset name model.yaml declares, such as gsm8k-val, to its extracted directory. Each
+    dataset's answers and MoLE's server log go to ``output``/<name>.
     """
-    log("Scoring GSM8K")
-    output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="genai-accuracy-") as work:
-        return _score_gsm8k(deployment, dataset, limit, output, Path(work))
+    unknown = sorted(set(datasets) - set(SCORERS))
+    if unknown:
+        raise ValueError(f"no scorer for {', '.join(unknown)}; genai_accuracy scores {', '.join(SCORERS)}")
+    results = {}
+    for name, directory in datasets.items():
+        log(f"Scoring {name}")
+        scored = output / name
+        scored.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="genai-accuracy-") as work:
+            results[name] = SCORERS[name](deployment, directory, limits.get(name), scored, Path(work))
+        log(f"{name}: {json.dumps(results[name]['metrics'])}")
+    report = from_accuracy(results, runtime=_runtime())
+    report.save(output)
+    return report
 
 
-def score_realworldqa(deployment: Path, dataset: Path, limit: int | None, output: Path) -> dict[str, Any]:
-    """Score the deployment on RealWorldQA's test questions, all or a seeded ``limit`` of them.
-
-    Returns the dataset's result for model_report.from_accuracy. MoLE writes each answer to
-    ``output``/accuracy-answers.jsonl, and its server log goes beside it.
-    """
-    log("Scoring RealWorldQA")
-    output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="genai-accuracy-") as work:
-        return _score_realworldqa(deployment, dataset, limit, output, Path(work))
+def dataset_path(argument: str) -> tuple[str, Path]:
+    """An accuracy.py --dataset argument, <dataset name>=<extracted directory>, as argparse's type."""
+    name, directory = _named(argument)
+    return name, Path(directory)
 
 
-def runtime() -> dict[str, Any]:
+def dataset_limit(argument: str) -> tuple[str, int]:
+    """An accuracy.py --limit argument, <dataset name>=<seeded samples to score>, as argparse's type."""
+    name, count = _named(argument)
+    if not count.isdigit() or int(count) < 1:
+        raise argparse.ArgumentTypeError(f"the samples of {name} must be a positive whole number, not {count!r}")
+    return name, int(count)
+
+
+def _named(argument: str) -> tuple[str, str]:
+    name, separator, value = argument.partition("=")
+    if not separator or not name or not value:
+        raise argparse.ArgumentTypeError(f"expected <dataset name>=<value>, not {argument!r}")
+    return name, value
+
+
+def _runtime() -> dict[str, Any]:
     """The LLiMa and MoLE versions on the DevKit, which the report names in place of PyNeat's."""
     llima = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "sima-lmm-core"], text=True).strip()
     return {"llima": llima, "mole": version("sima-lmm"), "build": {}}
@@ -213,3 +233,6 @@ def _score_realworldqa(deployment: Path, dataset: Path, limit: int | None, outpu
         },
     }
 
+
+# The datasets model.yaml can declare for an LLM or VLM, by name, and the function that scores each.
+SCORERS = {"gsm8k-val": _score_gsm8k, "realworldqa-val": _score_realworldqa}

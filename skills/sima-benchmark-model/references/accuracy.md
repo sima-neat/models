@@ -57,7 +57,7 @@ folders, that folder is the dataset directory to pass.
 | `--output <directory>` | where the report goes |
 
 Existing scripts also accept `--limit <images>` to evaluate a subset for a
-quick check. CI passes it only when `model.yaml` sets `accuracy.samples`, so
+quick check. CI passes it only when the datasets in `model.yaml` set `samples`, so
 compare a run with the same limit, or none when the field is unset. Without
 `--limit`, a script scores every sample its evaluation protocol scores, such as
 each image that has keypoint labels. A subset drawn inside the script, such as a

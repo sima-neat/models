@@ -1419,7 +1419,8 @@ def test_accuracy_runner_scores_an_llm_offline_in_moles_python(tmp_path):
     assert invocation == {"python": "mole-python", "environment": {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1"}}
     deployment = tmp_path / "compiled with spaces/qwen3_0_6b/w4a16/deployment"
     assert arguments[arguments.index("--deployment") + 1] == str(deployment)
-    assert arguments[arguments.index("--limit") + 1] == "80"
+    # MoLE's scorer takes each dataset's samples by the dataset's name.
+    assert arguments[arguments.index("--limit") + 1] == "imagenet-2012-val=80"
     assert "--resources" not in arguments
 
 
@@ -1434,7 +1435,7 @@ def test_accuracy_runner_passes_a_deployment_folder_in_place_of_mpks(tmp_path):
 @pytest.mark.parametrize("samples", [None, 500])
 def test_accuracy_runner_caps_samples_only_when_model_yaml_does(tmp_path, samples):
     arguments = accuracy_runner(tmp_path, samples=samples)
-    # accuracy.samples reaches accuracy.py as --limit; without it the script evaluates every sample.
+    # A dataset's samples reach a PyNeat accuracy.py as --limit; without them the script evaluates every sample.
     assert ("--limit" in arguments) == (samples is not None)
     if samples is not None:
         assert arguments[arguments.index("--limit") + 1] == str(samples)

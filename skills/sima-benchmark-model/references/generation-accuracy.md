@@ -1,16 +1,16 @@
 # Accuracy of an LLM or VLM
 
 A language or vision-language model that LLiMa compiles is scored with MoLE,
-LLiMa's benchmark tool, on the DevKit, in place of PyNeat. The Models
-repository scores an LLM on GSM8K and a VLM on RealWorldQA;
+LLiMa's benchmark tool, on the DevKit, in place of PyNeat. A model's
+`model.yaml` declares the datasets it is scored on;
 [LLMs and VLMs](https://github.com/sima-neat/models/blob/main/docs/local-accuracy-development.md#llms-and-vlms)
-gives the prompt, the metric, and the command. These lessons come from running
-it on a Modalix DevKit.
+gives each dataset's prompt and metric, and the command. These lessons come
+from running it on a Modalix DevKit.
 
 ## Ask the model to reason
 
 The prompt decides the score more than any other setting. On the same 100
-seeded GSM8K questions, Qwen3-0.6B W4A16 in its chat template with thinking off
+seeded GSM8K questions, a 0.6B W4A16 model in its chat template with thinking off
 scored:
 
 | Prompt | Exact match on the last number | Median answer |
@@ -26,7 +26,7 @@ answers 512 new tokens, since many run past lm-eval's default of 256.
 
 lm-eval's GSM8K `flexible-extract` filter takes the last match of
 `(-?[$0-9.,]{2,})|(-?[0-9]+)`. A model that closes its boxed answer with the
-LaTeX `$$` gets `$$` as its answer. On 40 questions, Qwen3-8B scored 15% with
+LaTeX `$$` gets `$$` as its answer. On 40 questions, an 8B model scored 15% with
 that pattern and 85% with `(-?[$0-9.,]*[0-9][0-9.,]*)`, which requires a digit,
 from the same answers.
 
@@ -46,15 +46,11 @@ first image task fails with `No module named 'filelock._api'`. Install
 
 ## Plan the time
 
-One question takes, on a Modalix DevKit at 1 GHz with W4A16 builds:
-
-| Model | Dataset | Seconds per question |
-| --- | --- | --- |
-| Qwen3-0.6B | GSM8K | about 3 |
-| Qwen3-8B | GSM8K | about 24 |
-| Qwen3.5-0.8B | RealWorldQA | about 0.4 of inference |
-| Qwen3.5-9B | RealWorldQA | about 1 of inference, about 4 with image preparation and scoring |
-
+Time a few questions before you choose a subset. The time per question grows
+with the model's size and with the answer's length: on a Modalix DevKit at
+1 GHz with W4A16 builds, a step-by-step GSM8K answer took about 3 seconds on a
+0.6B model and about 24 on an 8B one, while a short RealWorldQA answer took
+about 4 seconds on a 9B model, most of it image preparation and scoring.
 Loading an 8B model before the first question adds about a minute. To fit a
 time limit, score a seeded subset, the same for every model you compare.
 

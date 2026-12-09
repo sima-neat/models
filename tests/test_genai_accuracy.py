@@ -17,11 +17,14 @@ from tests.test_report_publication import publish, registered_build
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = {"llima": "0.7.0+test", "mole": "0.6.0+test", "build": {}}
-SCORERS = {"gsm8k-val": "score_gsm8k", "realworldqa-val": "score_realworldqa"}
 
 
 def genai_models() -> list[dict]:
-    return [model for model in load_models(ROOT) if "accuracy" in model and benchmark_runner(model) == "mole"]
+    models = [
+        model for model in load_models(ROOT).values() if "accuracy" in model and benchmark_runner(model) == "mole"
+    ]
+    assert models
+    return models
 
 
 def script(model_id: str) -> Path:
@@ -37,22 +40,17 @@ def test_every_model_scores_the_same_questions_of_each_dataset():
     """One archive and one sample count per dataset, so the seeded subset is the same for every model."""
     declared = defaultdict(set)
     for model in genai_models():
-        samples = model["accuracy"].get("samples")
         for name, dataset in model["accuracy"]["datasets"].items():
-            declared[name].add((dataset["sha256"], dataset["size_bytes"], samples))
-    assert set(declared) <= set(SCORERS)
+            declared[name].add((dataset["sha256"], dataset["size_bytes"], dataset.get("samples")))
+    assert set(declared) <= set(genai_accuracy.SCORERS)
     assert all(len(pins) == 1 for pins in declared.values()), dict(declared)
 
 
-def test_every_model_scores_its_dataset_with_the_same_script():
-    """Each script scores the dataset model.yaml declares, with the same code as every model scoring that dataset."""
-    code = defaultdict(set)
-    for model in genai_models():
-        (name,) = model["accuracy"]["datasets"]
-        source = script(model["id"]).read_text(encoding="utf-8")
-        assert f'DATASET = "{name}"' in source and f"genai_accuracy.{SCORERS[name]}(" in source, model["id"]
-        code[name].add(code_without_docstring(script(model["id"])))
-    assert all(len(scripts) == 1 for scripts in code.values())
+def test_every_model_runs_the_same_script():
+    """Every LLM's and VLM's accuracy.py passes model.yaml's datasets to genai_accuracy.evaluate with the same code."""
+    code = {code_without_docstring(script(model["id"])) for model in genai_models()}
+    assert len(code) == 1
+    assert "evaluate" in next(iter(code))
 
 
 def test_accuracy_scores_the_archive_performance_measures():
@@ -70,13 +68,19 @@ def test_the_subset_is_seeded_and_a_full_limit_keeps_the_upstream_order():
     assert genai_accuracy.sample(765, None) == genai_accuracy.sample(765, 765) == list(range(765))
 
 
-def test_a_script_rejects_another_dataset(tmp_path):
+def test_evaluate_rejects_a_dataset_it_has_no_scorer_for(tmp_path):
+    with pytest.raises(ValueError, match="no scorer for imagenet-2012-val"):
+        genai_accuracy.evaluate(tmp_path, {"imagenet-2012-val": tmp_path}, {}, tmp_path / "out")
+
+
+@pytest.mark.parametrize("limit", ["gsm8k-val", "gsm8k-val=0", "gsm8k-val=all", "=80"])
+def test_a_script_rejects_a_limit_that_names_no_dataset_and_count(tmp_path, limit):
     spec = importlib.util.spec_from_file_location("accuracy", script("qwen3_0_6b"))
     accuracy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(accuracy)
     with pytest.raises(SystemExit):
-        accuracy.main(["--deployment", str(tmp_path), "--dataset", f"realworldqa-val={tmp_path}",
-                       "--output", str(tmp_path / "out")])
+        accuracy.main(["--deployment", str(tmp_path), "--dataset", f"gsm8k-val={tmp_path}",
+                       "--output", str(tmp_path / "out"), "--limit", limit])
 
 
 def mole_report() -> dict:

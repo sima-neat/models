@@ -138,11 +138,7 @@
       "description": "The datasets scripts/accuracy.py evaluates the whole model on, on a DevKit. datasets/<id>.yaml says which metrics each dataset requires for the model's tasks.",
       "type": "object", "additionalProperties": false, "required": ["datasets"],
       "properties": {
-        "datasets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/dataset"}},
-        "samples": {
-          "description": "Optional cap on the samples scripts/accuracy.py evaluates on each dataset, passed as --limit. Omitted, it evaluates every sample.",
-          "type": "integer", "minimum": 1
-        },
+        "datasets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/accuracyDataset"}},
         "build_profiles": {"$ref": "#/$defs/profileIds"}
       }
     },
@@ -251,6 +247,17 @@
       "properties": {
         "id": {"$ref": "#/$defs/datasetId"}, "variant": {"$ref": "#/$defs/datasetId"},
         "sha256": {"$ref": "#/$defs/sha256"}, "size_bytes": {"type": "integer", "minimum": 1}
+      }
+    },
+    "accuracyDataset": {
+      "type": "object", "additionalProperties": false, "required": ["id", "variant", "sha256", "size_bytes"],
+      "properties": {
+        "id": {"$ref": "#/$defs/datasetId"}, "variant": {"$ref": "#/$defs/datasetId"},
+        "sha256": {"$ref": "#/$defs/sha256"}, "size_bytes": {"type": "integer", "minimum": 1},
+        "samples": {
+          "description": "Optional cap on the samples scripts/accuracy.py evaluates on this dataset, passed as --limit. Omitted, it evaluates every sample.",
+          "type": "integer", "minimum": 1
+        }
       }
     }
   }

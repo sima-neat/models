@@ -130,7 +130,7 @@ introduction says, and check the change against each requirement they state.
   `normalize.enable = AutoFlag.Off`, because Neat then does not normalize. Either way the result
   measures input the model may not expect.
   `accuracy.py` scores every sample its evaluation protocol scores, or the `--limit` sample CI
-  passes from `accuracy.samples`. In an `accuracy.py` the change adds or edits, report a
+  passes from the datasets' `samples`. In an `accuracy.py` the change adds or edits, report a
   constant or branch that draws a subset of its own ([`coding-style.md`
   "accuracy.py"](../../coding-style.md#accuracypy)), also when it was copied from another
   model.

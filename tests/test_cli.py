@@ -477,7 +477,7 @@ def test_devkit_accuracy_datasets_passes_the_declared_sample_cap(tmp_path: Path,
     model_dir = repository_without_w16a16_accuracy(tmp_path) / "models" / "resnet_50"
     model_yaml = model_dir / "model.yaml"
     model = yaml.safe_load(model_yaml.read_text(encoding="utf-8"))
-    model["accuracy"]["samples"] = 500
+    model["accuracy"]["datasets"][0]["samples"] = 500
     model_yaml.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
 
     assert main(["devkit-accuracy-datasets", str(model_dir), "--build-profile", "w8a8"]) == 0
