@@ -44,6 +44,16 @@ which filelock 4 removed. A new MoLE environment installs filelock 4, and the
 first image task fails with `No module named 'filelock._api'`. Install
 `filelock<4` into MoLE's environment after MoLE.
 
+## Write MMStar's multi-image tags as text
+
+MMStar took some questions from MMMU and kept their `<image 1>` to `<image 5>`
+tags, though it joins their images into one. MoLE's image accuracy reads each
+tag as a slot for a separate image. On the six questions with several tags it
+raises `Image placeholder count does not match image inputs` and stops the
+whole run ([sima-neat/llima#422](https://github.com/sima-neat/llima/issues/422)).
+Before MoLE sees such a question, rewrite each tag as plain text, such as
+`image 2`. MoLE then puts the one image first.
+
 ## Plan the time
 
 Time a few questions before you choose a subset. The time per question grows
@@ -51,7 +61,10 @@ with the model's size and with the answer's length: on a Modalix DevKit at
 1 GHz with W4A16 builds, a step-by-step GSM8K answer took about 3 seconds on a
 0.6B model and about 24 on an 8B one, while a short RealWorldQA answer took
 about 4 seconds on a 9B model, most of it image preparation and scoring.
-Loading an 8B model before the first question adds about a minute. To fit a
+Loading an 8B model before the first question adds about a minute. IFEval
+answers run as long as GSM8K's: in CI, at a clock the run did not record, a 4B
+VLM took about 16 seconds for each GSM8K or IFEval question and about 3 for
+each RealWorldQA or OCRBench question. To fit a
 time limit, score a seeded subset, the same for every model you compare.
 
 ## Compare with published scores

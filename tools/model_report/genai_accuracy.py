@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import signal
 import socket
 import subprocess
@@ -59,6 +60,10 @@ GSM8K_TASK = {
 IFEVAL_TASK = "ifeval"
 OCRBENCH_TASK = "ocrbench"
 OCRBENCH_QUESTIONS = 1000
+MMSTAR_TASK = "mmstar"
+# MMStar keeps the <image N> tags of the MMMU questions it took, though it joins their images into one. MoLE reads each
+# tag as a slot for a separate image and stops the whole run on a question with several tags (sima-neat/llima#422).
+IMAGE_TAG = re.compile(r"<image(?:\s+\d+)?>")
 
 
 def sample(available: int, limit: int | None) -> list[int]:
@@ -66,6 +71,15 @@ def sample(available: int, limit: int | None) -> list[int]:
     if limit is None or limit >= available:
         return list(range(available))
     return random.Random(SAMPLE_SEED).sample(range(available), limit)
+
+
+def image_tags_as_text(row: dict[str, Any]) -> dict[str, str]:
+    """The question with its <image N> tags written as plain text when it names several images, so MoLE puts the one
+    image first, as lmms-eval's other backends do."""
+    question = row["question"]
+    if len(IMAGE_TAG.findall(question)) > 1:
+        question = IMAGE_TAG.sub(lambda tag: tag.group()[1:-1], question)
+    return {"question": question}
 
 
 def _context(deployment: Path) -> int:
@@ -260,8 +274,11 @@ def _score_image_task(task: str, metric: str, score: str, deployment: Path, data
     split = source["split"]
     questions = load_from_disk(str(dataset / source["prepared"]))[split]
     chosen = sample(len(questions), limit)
+    subset = questions.select(chosen)
+    if task == MMSTAR_TASK:
+        subset = subset.map(image_tags_as_text, keep_in_memory=True)
     prepared = work / task
-    DatasetDict({split: questions.select(chosen)}).save_to_disk(str(prepared))
+    DatasetDict({split: subset}).save_to_disk(str(prepared))
     manifest = work / f"{task}.json"
     manifest.write_text(json.dumps({"schema_version": 1, "tasks": {
         task: {"revision": source["revision"], "local_path": str(prepared)}}}))
@@ -300,5 +317,5 @@ SCORERS = {
     "realworldqa-val": partial(_score_image_task, "realworldqa", "realworldqa_accuracy", "exact_match,none"),
     "ocrbench-val": partial(_score_image_task, OCRBENCH_TASK, "ocrbench_accuracy", "ocrbench_accuracy,none"),
     # The mean of MMStar's six categories' accuracies.
-    "mmstar-val": partial(_score_image_task, "mmstar", "mmstar_accuracy", "average,none"),
+    "mmstar-val": partial(_score_image_task, MMSTAR_TASK, "mmstar_accuracy", "average,none"),
 }

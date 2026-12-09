@@ -261,7 +261,7 @@ report. It scores these datasets:
 | `realworldqa-val`, the 765 RealWorldQA test questions | lmms-eval's `realworldqa` task through MoLE's image accuracy | `realworldqa_accuracy`: lmms-eval's exact match |
 | `ifeval-val`, the 541 IFEval prompts | lm-eval's `ifeval` task, in the model's chat template with thinking off, up to 1,280 answer tokens | `ifeval_prompt_strict_accuracy`: the share of prompts whose every instruction lm-eval's strict checks pass |
 | `ocrbench-val`, the 1,000 OCRBench questions | lmms-eval's `ocrbench` task through MoLE's image accuracy | `ocrbench_accuracy`: OCRBench's points over the questions scored. lmms-eval divides by all 1,000, so the scorer rescales a subset's score |
-| `mmstar-val`, the 1,500 MMStar questions | lmms-eval's `mmstar` task through MoLE's image accuracy | `mmstar_accuracy`: the mean of MMStar's six category accuracies |
+| `mmstar-val`, the 1,500 MMStar questions | lmms-eval's `mmstar` task through MoLE's image accuracy | `mmstar_accuracy`: the mean of MMStar's six category accuracies. Six questions name several images, which MMStar joins into one, so the scorer writes their `<image N>` tags as plain text: MoLE reads each tag as a separate image and stops the run otherwise |
 
 ```yaml
 accuracy:

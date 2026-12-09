@@ -78,6 +78,16 @@ def test_the_subset_is_seeded_and_a_full_limit_keeps_the_upstream_order():
     assert genai_accuracy.sample(765, None) == genai_accuracy.sample(765, 765) == list(range(765))
 
 
+def test_a_question_naming_several_images_keeps_its_tags_as_plain_text():
+    """MMStar row 1305 names two images MMStar joins into one, and a question with one tag keeps it for MoLE."""
+    several = {"question": "Given the data.<image 1>With L1 regularization.<image 2>Which option is correct?"}
+    one = {"question": "<image 1> Which statement is most accurate?"}
+    assert genai_accuracy.image_tags_as_text(several) == {
+        "question": "Given the data.image 1With L1 regularization.image 2Which option is correct?"
+    }
+    assert genai_accuracy.image_tags_as_text(one) == one
+
+
 def test_evaluate_rejects_a_dataset_it_has_no_scorer_for(tmp_path):
     with pytest.raises(ValueError, match="no scorer for imagenet-2012-val"):
         genai_accuracy.evaluate(tmp_path, {"imagenet-2012-val": tmp_path}, {}, tmp_path / "out")
