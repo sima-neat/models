@@ -223,9 +223,10 @@ dataset-image test in `tests/test_model_report.py` skips a model without an
 image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
 
-A speech recognition model measures recordings of its accuracy dataset, and
+A speech recognition model measures recordings of its first accuracy dataset, and
 every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
-Nemotron 3.5 ASR Streaming 0.6B, and the Whisper models read FLEURS en-US test.
+Nemotron 3.5 ASR Streaming 0.6B, and the Whisper models read FLEURS en-US test
+here, and their accuracy also scores LibriSpeech test-other.
 For Parakeet and Nemotron, `performance_recordings` in
 [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
 first recordings in filename order that together hold at least 30 s of audio,

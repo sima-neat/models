@@ -245,6 +245,28 @@ def write_silent_fleurs() -> Callable[[Path, dict[str, int]], None]:
     return write
 
 
+@pytest.fixture
+def write_librispeech() -> Callable[[Path, dict[str, tuple[str, Any]]], None]:
+    """Writes a LibriSpeech test-other split: each <speaker>-<chapter>-<utterance>.wav with its transcript and its
+    PCM16 samples, listed in its chapter's transcript file in the order given."""
+    import wave
+
+    import numpy as np
+
+    def write(directory: Path, recordings: dict[str, tuple[str, Any]]) -> None:
+        for name, (transcript, audio) in recordings.items():
+            speaker, chapter, _ = name.split("-")
+            folder = directory / "test-other" / speaker / chapter
+            folder.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(folder / name), "wb") as stream:
+                stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                stream.writeframes(np.asarray(audio, "<i2").tobytes())
+            with (folder / f"{speaker}-{chapter}.trans.txt").open("a", encoding="utf-8") as listing:
+                listing.write(f"{name.removesuffix('.wav')} {transcript}\n")
+
+    return write
+
+
 # The fixtures below serve the tests of the Parakeet TDT family: Parakeet TDT and Fluid Speech Pro.
 
 

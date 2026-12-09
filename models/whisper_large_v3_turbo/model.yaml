@@ -45,6 +45,7 @@ build_profiles:
 accuracy:
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+  - {id: librispeech, variant: test-other, sha256: 29b11d053a40687f6edb36c0d42420a17c636cbd2c7ca866a3708831a5da05cf, size_bytes: 489990639}
 
 performance: {}
 

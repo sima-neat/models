@@ -10,6 +10,9 @@ accuracy:
         wer: 0.0558
         wer_as_written: 0.0677
         cer: 0.0277
+      # Provisional: the first published run replaces it.
+      librispeech-test-other:
+        wer: 0.0359
 performance:
   run_tests: true
   expected:

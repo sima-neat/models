@@ -139,19 +139,25 @@ A speech recognition model reads, transcribes, and scores its recordings with
 the shared speech modules, so every model is measured the same way:
 
 ```python
-from model_inputs import fleurs
+from model_inputs import fleurs, librispeech
 from model_report import speech_accuracy, speech_error_rates
 
-available = fleurs.recordings(dataset)
-recordings = fleurs.sample(available, args.limit)
-audio = (fleurs.read_audio(dataset, recording) for recording in recordings)
-with Transcriber(mpk, package) as transcriber:
-    transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
-        transcriber.transcribe, audio, total=len(recordings)
-    )
-references = [recording.transcription for recording in recordings]  # FLEURS raw transcriptions
+DATASETS = {"fleurs-en-us-test": fleurs, "librispeech-test-other": librispeech}  # as model.yaml names them
+
+reader = DATASETS[name]
+available = reader.recordings(dataset)
+# --limit caps each dataset, and one with fewer recordings is scored whole.
+recordings = reader.sample(available, None if limit is None else min(limit, len(available)))
+audio = (reader.read_audio(dataset, recording) for recording in recordings)
+transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
+    transcriber.transcribe, audio, total=len(recordings)
+)
+references = [recording.transcription for recording in recordings]  # the dataset's own transcriptions
 metrics = speech_error_rates.error_rates(references, transcripts, "en")  # wer, wer_as_written, cer
 ```
+
+The script runs this once per `--dataset <name>=<directory>` with one open
+`Transcriber`, and puts each dataset's entry in the report under its name.
 
 `Transcriber` is the model's own class in `accuracy.py`, and `performance.py` holds
 the same class, so the stage that times the model runs it as this one does. Its
@@ -162,8 +168,9 @@ its stages apart, it also holds the seconds of the step's audio features,
 encoder call, and decoding. The performance stage reports these times. A model
 behind a server, such as Whisper, times only the whole step. The last step's
 text is the recording's transcript.
-[`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) reads the
-recordings in filename order,
+[`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) and
+[`tools/model_inputs/librispeech.py`](../tools/model_inputs/librispeech.py) read
+the recordings in filename order,
 [`tools/model_report/speech_accuracy.py`](../tools/model_report/speech_accuracy.py)
 runs them, and
 [`tools/model_report/speech_error_rates.py`](../tools/model_report/speech_error_rates.py)
@@ -173,7 +180,9 @@ scores the transcripts.
 uses Whisper's normalizer, the one published English error rates are commonly
 scored with: "15" matches "fifteen", "it's" matches "it is", and "travellers"
 matches "travelers". Unlike Whisper's, it keeps the words inside brackets, which
-FLEURS speakers read aloud. Any other language uses a plain rule: Unicode NFKC,
+FLEURS speakers read aloud. LibriSpeech's references are upper case without
+punctuation and with numbers written as words, so they match a model's text
+after the same normalization. Any other language uses a plain rule: Unicode NFKC,
 lowercase, punctuation and symbols replaced by spaces, and whitespace collapsed.
 `wer_as_written` applies the plain rule in every language, so "15" and "fifteen"
 count as an error there. A published score is comparable only when its source

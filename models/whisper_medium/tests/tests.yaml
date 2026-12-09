@@ -9,6 +9,9 @@ accuracy:
         wer: 0.0477
         wer_as_written: 0.0526
         cer: 0.0202
+      # Provisional, from the model card: the first published run replaces it.
+      librispeech-test-other:
+        wer: 0.059
 performance:
   run_tests: true
   expected:

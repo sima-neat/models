@@ -94,8 +94,9 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
         assert "model_report/metrics.json" in names
         assert {"model_inputs/images.py", "model_inputs/frame.py", "model_registry/fidelity.py"} <= names
         assert {
-            "model_inputs/fleurs.py", "model_report/speech_accuracy.py", "model_report/speech_error_rates.py",
-            "model_report/speech_performance.py", "model_report/speech_transcript.py",
+            "model_inputs/fleurs.py", "model_inputs/librispeech.py", "model_report/speech_accuracy.py",
+            "model_report/speech_error_rates.py", "model_report/speech_performance.py",
+            "model_report/speech_transcript.py",
         } <= names
         ci_modules = ("report_publication", "registry", "candidates", "promotions", "neat_core", "catalog_selection")
         for ci_module in ci_modules:

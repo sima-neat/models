@@ -46,6 +46,7 @@ build_profiles:
 accuracy:
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+  - {id: librispeech, variant: test-other, sha256: 29b11d053a40687f6edb36c0d42420a17c636cbd2c7ca866a3708831a5da05cf, size_bytes: 489990639}
 
 performance: {}
 
@@ -55,3 +56,10 @@ reference_metrics:
   dataset: {id: fleurs, split: test}
   conditions: FP32 checkpoint on PyTorch CPU through transformers; greedy decoding with the deployment's language detection and suppressed tokens; one 30-second window per recording; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0659, wer_as_written: 0.0710, cer: 0.0295}
+# The model card's model-index reports LibriSpeech test-other, scored by its authors with no decoding or
+# normalization stated. The 7 recordings longer than 30 s are left out of this package's evaluation.
+- source: https://huggingface.co/openai/whisper-small/blob/973afd24965f72e36ca33b3055d56a652f456b4d/README.md
+  dataset: {id: librispeech, split: test-other}
+  conditions: Self-reported in the model card's model-index; LibriSpeech test-other WER 7.628 as a percentage, decoding and normalization not stated
+  note: The package scores the 2,932 recordings that fit the 30-second window, so the two sets differ by 7 recordings.
+  metrics: {wer: 0.07628}

@@ -1,5 +1,5 @@
-"""Tests for the image listing, image reading, 720p frame, FLEURS recordings, and GenAI server requests that model
-scripts share."""
+"""Tests for the image listing, image reading, 720p frame, FLEURS and LibriSpeech recordings, and GenAI server
+requests that model scripts share."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from model_inputs import fleurs, genai_transcription
+from model_inputs import fleurs, genai_transcription, librispeech
 from model_inputs.frame import FILL, FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.images import image_names, read_images
 
@@ -248,6 +248,143 @@ def test_fleurs_audio_rejects_what_is_not_the_listed_recording(
 
     with pytest.raises(ValueError, match=message):
         fleurs.read_audio(tmp_path, fleurs.Recording("1.wav", "", sample_count))
+
+
+def _write_librispeech(directory: Path, chapters: dict[str, dict[str, tuple[str, int]]]) -> Path:
+    """A LibriSpeech test-other split: each chapter's transcript file lists its recordings in reverse order, and
+    each recording is a PCM16 WAV of that many samples whose value is its position in the chapter."""
+    for chapter, recordings in chapters.items():
+        speaker, book = chapter.split("-")
+        folder = directory / librispeech.SPLIT / speaker / book
+        folder.mkdir(parents=True)
+        lines = []
+        for position, (utterance, (text, samples)) in enumerate(recordings.items(), start=1):
+            with wave.open(str(folder / f"{utterance}.wav"), "wb") as stream:
+                stream.setparams((1, 2, librispeech.SAMPLE_RATE, 0, "NONE", "not compressed"))
+                stream.writeframes(np.full(samples, position, "<i2").tobytes())
+            lines.append(f"{utterance} {text}")
+        (folder / f"{chapter}.trans.txt").write_text("\n".join(reversed(lines)) + "\n", encoding="utf-8")
+    return directory
+
+
+def test_librispeech_recordings_come_in_filename_order_with_their_transcripts(tmp_path: Path) -> None:
+    dataset = _write_librispeech(tmp_path, {
+        "7902-96591": {"7902-96591-0000": ("FIRST SENTENCE", 16000), "7902-96591-0001": ("IT'S SECOND", 8000)},
+        "367-130732": {"367-130732-0000": ("THIRD", 4000)},
+    })
+
+    assert librispeech.recordings(dataset) == [
+        librispeech.Recording("367-130732-0000.wav", "THIRD", 4000),
+        librispeech.Recording("7902-96591-0000.wav", "FIRST SENTENCE", 16000),
+        librispeech.Recording("7902-96591-0001.wav", "IT'S SECOND", 8000),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lines", "message"),
+    [
+        ("7902-96591-0000\n", "expected '<utterance ID> <TEXT>' in line 1 of .*: '7902-96591-0000'"),
+        ("7902-96591-0000  \n", "expected '<utterance ID> <TEXT>' in line 1"),
+        ("7902-96592-0000 TEXT\n", "line 1 of .* names '7902-96592-0000', not a recording of 7902-96591"),
+        ("7902-96591-0000 TEXT\n7902-96591-0000 AGAIN\n", "7902-96591-0000 is listed twice, and line 2 of .* is the"),
+        ("7902-96591-0001 TEXT\n", "lists 7902-96591-0001, and .*7902-96591-0001.wav is missing"),
+    ],
+)
+def test_librispeech_rejects_a_listing_that_is_not_a_chapter_transcript(
+    tmp_path: Path, lines: str, message: str
+) -> None:
+    dataset = _write_librispeech(tmp_path, {"7902-96591": {"7902-96591-0000": ("TEXT", 160)}})
+    (dataset / librispeech.SPLIT / "7902/96591/7902-96591.trans.txt").write_text(lines, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        librispeech.recordings(dataset)
+
+
+def test_librispeech_requires_a_transcript_file(tmp_path: Path) -> None:
+    (tmp_path / librispeech.SPLIT).mkdir()
+
+    with pytest.raises(ValueError, match="holds no .trans.txt file"):
+        librispeech.recordings(tmp_path)
+
+
+def test_librispeech_sample_is_the_same_seeded_recordings_as_fleurs_draws() -> None:
+    available = [librispeech.Recording(f"1-2-{index:04}.wav", "", 1) for index in range(100)]
+
+    sampled = librispeech.sample(available, 10)
+
+    assert sampled == librispeech.sample(available, 10) and len(set(sampled)) == 10
+    assert sampled == sorted(sampled, key=lambda recording: recording.filename)
+    # The same draw as fleurs.sample, so a model's sample of one dataset is chosen like its sample of the other.
+    assert [recording.filename for recording in sampled] == [
+        recording.filename for recording in fleurs.sample([fleurs.Recording(r.filename, "", 1) for r in available], 10)
+    ]
+    assert librispeech.sample(available, None) == available
+
+
+def test_librispeech_audio_reads_pcm16_as_float32_at_full_scale(tmp_path: Path) -> None:
+    dataset = _write_librispeech(tmp_path, {"1-2": {"1-2-0000": ("A", 3), "1-2-0001": ("B", 2)}})
+    # An unknown chunk of odd size, with its padding byte, sits between the format and the audio.
+    path = dataset / librispeech.SPLIT / "1/2/1-2-0001.wav"
+    samples = np.array([0, 16384, -32768], "<i2")
+    data = b"data" + struct.pack("<I", 6) + samples.tobytes()
+    fmt = b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16)
+    chunks = fmt + b"LIST" + struct.pack("<I", 3) + b"abc\x00" + data
+    path.write_bytes(b"RIFF" + struct.pack("<I", 4 + len(chunks)) + b"WAVE" + chunks)
+    first, second = librispeech.recordings(dataset)
+
+    audio = librispeech.read_audio(dataset, second)
+
+    assert second.sample_count == 3 and audio.dtype == np.float32
+    assert audio.tolist() == [0.0, 0.5, -1.0]
+    assert librispeech.read_audio(dataset, first).tolist() == [1 / 32768] * 3
+
+
+def _format(encoding: int, channels: int, rate: int, bits: int) -> bytes:
+    """A WAV header with this format chunk and no audio chunk."""
+    block = channels * bits // 8
+    chunk = struct.pack("<IHHIIHH", 16, encoding, channels, rate, rate * block, block, bits)
+    return b"RIFF\x00\x00\x00\x00WAVEfmt " + chunk
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"fLaC not a wave file", "is not a WAV file"),
+        (b"RIFF\x04\x00\x00\x00WAVE", "no format or no audio chunk"),
+        (b"RIFF\x00\x00\x00\x00WAVEfmt \x02\x00\x00\x00\x01\x00data\x00\x00\x00\x00", "format chunk of 2 bytes"),
+        (b"RIFF\x00\x00\x00\x00WAVEdata\x00\x00\x00\x00", "audio chunk before its format chunk"),
+        (b"RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00", "ends inside its format chunk"),
+        (_format(1, 2, 16000, 16), "found 16000 Hz with 2 channels"),
+        (_format(1, 1, 8000, 16), "found 8000 Hz"),
+        (_format(3, 1, 16000, 32), "expected PCM16 samples, found format 3 with 32 bits"),
+        (_format(1, 1, 16000, 16) + b"data\x03\x00\x00\x00abc", "ends inside a sample: its audio chunk holds 3 bytes"),
+        (_format(1, 1, 16000, 16) + b"data\x00\x00\x00\x00", "expected nonempty audio"),
+    ],
+)
+def test_librispeech_rejects_a_file_that_is_not_a_pcm16_recording(
+    tmp_path: Path, content: bytes, message: str
+) -> None:
+    dataset = _write_librispeech(tmp_path, {"1-2": {"1-2-0000": ("A", 4)}})
+    (dataset / librispeech.SPLIT / "1/2/1-2-0000.wav").write_bytes(content)
+
+    with pytest.raises(ValueError, match=message):
+        librispeech.recordings(dataset)
+
+
+def test_librispeech_audio_rejects_a_recording_that_changed_since_it_was_listed(tmp_path: Path) -> None:
+    dataset = _write_librispeech(tmp_path, {"1-2": {"1-2-0000": ("A", 4), "1-2-0001": ("B", 4)}})
+    replaced, truncated = librispeech.recordings(dataset)
+    folder = dataset / librispeech.SPLIT / "1/2"
+    with wave.open(str(folder / "1-2-0000.wav"), "wb") as stream:
+        stream.setparams((1, 2, librispeech.SAMPLE_RATE, 0, "NONE", "not compressed"))
+        stream.writeframes(bytes(2))
+    content = (folder / "1-2-0001.wav").read_bytes()
+    (folder / "1-2-0001.wav").write_bytes(content[:-2])
+
+    with pytest.raises(ValueError, match="holds 1 samples, and its listing gave 4"):
+        librispeech.read_audio(dataset, replaced)
+    with pytest.raises(ValueError, match="ends inside its audio chunk: it holds 6 of 8 bytes"):
+        librispeech.read_audio(dataset, truncated)
 
 
 def test_genai_upload_is_a_mono_pcm16_wav_at_the_given_sample_rate() -> None:

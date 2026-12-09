@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import yaml
 from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
 
@@ -22,6 +23,13 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
 def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> None:
     fleurs = accuracy["datasets"]["fleurs-en-us-test"]
     assert fleurs["evaluated_samples"] == fleurs["available_samples"]
+
+
+def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], model_dir: Path) -> None:
+    declared = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["accuracy"]["samples"]
+    librispeech = accuracy["datasets"]["librispeech-test-other"]
+    assert librispeech["evaluated_samples"] == min(declared, librispeech["available_samples"])
+    assert librispeech["available_samples"] == 2939
 
 
 def _write_dataset(directory: Path, sentences: dict[str, str]) -> None:
@@ -43,14 +51,21 @@ def _write_dataset(directory: Path, sentences: dict[str, str]) -> None:
 def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     tmp_path: Path,
     load_script: Callable[[str], ModuleType],
+    write_librispeech: Callable[[Path, dict[str, tuple[str, Any]]], None],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     accuracy = load_script("accuracy")
     sentences = {"1.wav": "The colour is grey.", "2.wav": "A dog ran home.", "3.wav": "Birds sing."}
     # The first transcript differs only in case, punctuation and spelling; the second lacks a word.
-    heard = ["the color is gray", "A dog ran", "Birds sing."]
+    heard = ["the color is gray", "A dog ran", "Birds sing.", "they are here", "no"]
     _write_dataset(tmp_path / "dataset", sentences)
+    # LibriSpeech's references are upper case without punctuation. Each recording's samples hold its position in
+    # `heard`, numbered on from FLEURS's, as hundredths of full scale.
+    write_librispeech(tmp_path / "librispeech", {
+        "1-2-0000.wav": ("THEY'RE HERE", np.full(SAMPLE_RATE, round(4 / 100 * 32768), "<i2")),
+        "1-2-0001.wav": ("NO", np.full(SAMPLE_RATE, round(5 / 100 * 32768), "<i2")),
+    })
     package = tmp_path / "package"
     package.mkdir()
     (package / "runtime_config.json").write_text("{}", encoding="utf-8")
@@ -81,6 +96,8 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
         f"model={package / 'encoder_mpk.tar.gz'}",
         "--dataset",
         f"fleurs-en-us-test={tmp_path / 'dataset'}",
+        "--dataset",
+        f"librispeech-test-other={tmp_path / 'librispeech'}",
     ]
 
     assert accuracy.main([*arguments, "--output", str(tmp_path / "results")]) == 0
@@ -97,12 +114,20 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     # The missing word is 4 of the 34 characters the normalized references hold.
     assert fleurs["metrics"]["cer"] == pytest.approx(4 / 34)
     last_line = capsys.readouterr().out.splitlines()[-1]
-    assert json.loads(last_line) == {name: round(value, 4) for name, value in fleurs["metrics"].items()}
+    librispeech = report["datasets"]["librispeech-test-other"]
+    assert (librispeech["evaluated_samples"], librispeech["available_samples"]) == (2, 2)
+    assert (librispeech["split"], librispeech["details"]["language"]) == ("test-other", "en-US")
+    # The normalization expands the contraction, so the words match as spoken and differ only as written.
+    assert librispeech["metrics"]["wer"] == 0 and librispeech["metrics"]["wer_as_written"] > 0
+    rounded = {name: round(value, 4) for name, value in fleurs["metrics"].items()}
+    assert json.loads(last_line)["fleurs-en-us-test"] == rounded
 
+    # The cap applies to each dataset, and one with fewer recordings is scored whole.
     assert accuracy.main([*arguments, "--output", str(tmp_path / "sampled"), "--limit", "2"]) == 0
     sampled = json.loads((tmp_path / "sampled/model-report.json").read_text(encoding="utf-8"))
     assert sampled["datasets"]["fleurs-en-us-test"]["evaluated_samples"] == 2
     assert sampled["datasets"]["fleurs-en-us-test"]["available_samples"] == 3
+    assert sampled["datasets"]["librispeech-test-other"]["evaluated_samples"] == 2
 
 
 @pytest.mark.parametrize("values", [["encoder.tar.gz"], ["encoder=encoder.tar.gz"], ["model=a", "decoder=b"]])

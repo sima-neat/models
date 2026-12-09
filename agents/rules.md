@@ -194,9 +194,15 @@ later or never. Apply them while you write.
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
   `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
-  `tools/model_inputs/fleurs.py`. The sample selection and the scorer are shared here, unlike the rule
+  `tools/model_inputs/fleurs.py`, and one that measures LibriSpeech with
+  `tools/model_inputs/librispeech.py`. The sample selection and the scorer are shared here, unlike the rule
   above, because two speech models compare only when both transcribe the same recordings and
-  count the same errors. The model keeps what is its own: a `Transcriber` whose
+  count the same errors. `fleurs.py` is an input of both speech stages of every speech model.
+  `librispeech.py` is an input of the accuracy stage of a model whose accuracy datasets include
+  `librispeech` only (`DATASET_READER_TOOLING` in `fingerprints.py`), so a change to it reruns
+  no other model. A model that scores several datasets takes one `--dataset <name>=<directory>`
+  per dataset and applies `--limit` to each, clamped to the dataset's size, so FLEURS stays
+  whole beside a capped LibriSpeech sample. The model keeps what is its own: a `Transcriber` whose
   `transcribe(audio)` starts from fresh state and yields a `Step` after each step: the text so
   far, the seconds the step took, and the seconds of its features, encoder, and decoder
   stages, which a `StageClock` from `speech_transcript.py` times. A model that cannot time

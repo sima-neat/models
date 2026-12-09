@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import yaml
 from model_inputs import fleurs
 from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
@@ -36,7 +37,16 @@ def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> Non
     assert fleurs["evaluated_samples"] == fleurs["available_samples"]
 
 
-def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_path, monkeypatch, capsys):
+def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], model_dir: Path) -> None:
+    declared = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["accuracy"]["samples"]
+    librispeech = accuracy["datasets"]["librispeech-test-other"]
+    assert librispeech["evaluated_samples"] == min(declared, librispeech["available_samples"])
+    assert librispeech["available_samples"] == 2939
+
+
+def test_accuracy_scores_each_recording_with_the_shared_scorer(
+    load_script, write_librispeech, tmp_path, monkeypatch, capsys
+):
     accuracy = load_script("accuracy")
     folder = tmp_path / "audio/test"
     folder.mkdir(parents=True)
@@ -47,8 +57,9 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
             stream.writeframes(bytes(1600 * 2))
         rows.append(f"{index}\t{name}\t{text}\t{text.lower()}\tx\t1600\tMALE")
     (tmp_path / "test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    # a.wav comes first: the recordings run in filename order.
-    heard = iter(["good morning", "hello there world"])
+    write_librispeech(tmp_path / "librispeech", {"1-2-0000.wav": ("IT'S DONE", np.zeros(1600, "<i2"))})
+    # a.wav comes first: the recordings run in filename order, and LibriSpeech's after FLEURS's.
+    heard = iter(["good morning", "hello there world", "it is done"])
 
     class Transcriber:
         def __init__(self, *_):
@@ -76,7 +87,10 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     mpk = tmp_path / "encoder_mpk.tar.gz"
     mpk.write_bytes(b"encoder")
     (tmp_path / "runtime_config.json").write_text("{}")
-    arguments = ["--mpk", f"model={mpk}", "--dataset", f"fleurs-en-us-test={tmp_path}", "--output", str(tmp_path)]
+    arguments = [
+        "--mpk", f"model={mpk}", "--dataset", f"fleurs-en-us-test={tmp_path}",
+        "--dataset", f"librispeech-test-other={tmp_path / 'librispeech'}", "--output", str(tmp_path),
+    ]
 
     status = accuracy.main(arguments)
 
@@ -86,13 +100,22 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
     assert result["details"]["inference_seconds"] >= 0
+    # The normalization expands the contraction, so the LibriSpeech transcript matches as spoken.
+    librispeech = reported["librispeech-test-other"]
+    assert librispeech["metrics"]["wer"] == 0 and librispeech["metrics"]["wer_as_written"] > 0
+    assert (librispeech["split"], librispeech["evaluated_samples"]) == ("test-other", 1)
+    assert librispeech["available_samples"] == 1
     assert status == 0
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["wer"] == 0.25
+    printed = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert printed["fleurs-en-us-test"] == {name: round(value, 4) for name, value in result["metrics"].items()}
+    assert printed["librispeech-test-other"]["wer"] == 0
 
-    heard = iter(["good morning"])
+    # The cap applies to each dataset, and one with fewer recordings is scored whole.
+    heard = iter(["good morning", "it is done"])
     assert accuracy.main([*arguments, "--limit", "1"]) == 0
     sampled = reported["fleurs-en-us-test"]
     assert (sampled["evaluated_samples"], sampled["available_samples"]) == (1, 2)
+    assert reported["librispeech-test-other"]["evaluated_samples"] == 1
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,7 @@ import pytest
 import yaml
 from model_registry.fingerprints import (
     ACCURACY_TOOLING,
+    DATASET_READER_TOOLING,
     FRAME_TOOLING,
     GENAI_TRANSCRIPTION_TOOLING,
     LLIMA_PERFORMANCE_TOOLING,
@@ -1219,6 +1220,7 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     ("tools/model_report/speech_error_rates.py", "core", True),
     ("tools/model_report/speech_performance.py", "core", True),
     ("tools/model_inputs/fleurs.py", "core", True),
+    ("tools/model_inputs/librispeech.py", "core", True),
     ("tools/model_inputs/genai_transcription.py", "core", True),
 ])
 def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, backend, rejected) -> None:
@@ -1228,7 +1230,8 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
     assert stage["steps"].index(step(stage["steps"], "Resolve benchmark job settings")) < stage["steps"].index(guard)
     source = tmp_path / "_source"
     for item in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *LLIMA_PERFORMANCE_TOOLING, *SPEECH_ACCURACY_TOOLING,
-                 *SPEECH_PERFORMANCE_TOOLING, FRAME_TOOLING, GENAI_TRANSCRIPTION_TOOLING,
+                 *SPEECH_PERFORMANCE_TOOLING, *DATASET_READER_TOOLING.values(), FRAME_TOOLING,
+                 GENAI_TRANSCRIPTION_TOOLING,
                  "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}:
         (source / item).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / item, source / item)
