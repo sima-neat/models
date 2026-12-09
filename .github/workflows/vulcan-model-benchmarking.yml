@@ -448,7 +448,8 @@ jobs:
         id: performance
         if: >-
           ${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' &&
-          (steps.dataset-cache.outcome == 'success' || steps.mole.outcome == 'success') &&
+          (env.BENCHMARK_RUNNER == 'mole' && steps.mole.outcome == 'success' ||
+          env.BENCHMARK_RUNNER != 'mole' && steps.dataset-cache.outcome == 'success') &&
           steps.stages.outputs.performance == 'true' }}
         run: scripts/run_model_performance.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _performance
 

@@ -514,7 +514,9 @@ def test_benchmarks_run_only_when_requested() -> None:
     performance = step(steps, "Measure performance on DevKit")
     assert performance["if"] == (
         "${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' && "
-        "(steps.dataset-cache.outcome == 'success' || steps.mole.outcome == 'success') && "
+        # A MoLE model is measured only with the MoLE the pin installs, even when its accuracy dataset was cached.
+        "(env.BENCHMARK_RUNNER == 'mole' && steps.mole.outcome == 'success' || "
+        "env.BENCHMARK_RUNNER != 'mole' && steps.dataset-cache.outcome == 'success') && "
         "steps.stages.outputs.performance == 'true' }}"
     )
     assert performance["run"] == (
