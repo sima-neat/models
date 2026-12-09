@@ -1,4 +1,5 @@
 import json
+import re
 import runpy
 import shutil
 import subprocess
@@ -356,13 +357,37 @@ class BenchmarkOptions:
     )
 
 
+ANY = object()
+
+
+class PreprocessSettings(types.SimpleNamespace):
+    """A PyNeat preprocessing struct that rejects each legacy setting.
+
+    A step turns on from the settings that describe it: a color format, a preset, explicit statistics, a resize
+    mode. `Off` stays allowed, because a script on the tensor route turns the image steps off.
+    """
+
+    def __init__(self, **rejected):
+        super().__init__()
+        object.__setattr__(self, "_rejected", rejected)  # field: the value it may not take, or ANY
+
+    def __setattr__(self, name, value):
+        if name in self._rejected and self._rejected[name] in (ANY, value):
+            raise AttributeError(
+                f"{name} = {value!r} is a legacy preprocessing setting; set the step's own settings: "
+                "a color format, a preset or normalize.has_explicit_stats, and resize.mode with resize.enable = On"
+            )
+        super().__setattr__(name, value)
+
+
 class ModelOptions:
     """PyNeat's ModelOptions, with the preprocessing and execution fields the scripts set."""
 
     def __init__(self):
-        self.preprocess = types.SimpleNamespace(
-            resize=types.SimpleNamespace(), normalize=types.SimpleNamespace(), color_convert=types.SimpleNamespace()
-        )
+        self.preprocess = PreprocessSettings(enable=ANY)
+        self.preprocess.resize = PreprocessSettings(width=ANY, height=ANY, scaling_type=ANY)
+        self.preprocess.normalize = PreprocessSettings(enable="On")
+        self.preprocess.color_convert = PreprocessSettings(enable="On")
         self.advanced_execution = types.SimpleNamespace()
         self.processcvu = types.SimpleNamespace()
         self.superpoint = types.SimpleNamespace()
@@ -408,6 +433,15 @@ IMAGENET_SAMPLES = {"mini": "n01440764/ILSVRC2012_val_00000001.webp", "val": "va
 # A Scene Flow view is 960x540; a stereo script joins the pair side by side, left then right, unletterboxed.
 STEREO_VIEW, STEREO_LEFT, STEREO_RIGHT = (540, 960), 60, 90
 STEREO_PAIR = "FlyingThings3D/frames_finalpass/TEST/A/0000/{view}/0006.png"
+
+
+def assert_turns_each_step_on(options):
+    """The resize runs with the script's mode only when resize.enable is On, and normalization stays off without a
+    preset or explicit statistics, so only an explicit Off may leave it out."""
+    preprocess, normalize = options.preprocess, options.preprocess.normalize
+    assert preprocess.resize.enable == "On"
+    assert (hasattr(preprocess, "preset") or getattr(normalize, "has_explicit_stats", False)
+            or getattr(normalize, "enable", None) == "Off")
 
 
 def write_image(path, value, size=SOURCE_SIZE):
@@ -534,9 +568,7 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
     # Neat preprocesses the frame inside the measured pipeline.
     options = loaded[0][1]
     assert options.preprocess.kind == "Image"
-    assert (options.preprocess.enable, options.preprocess.resize.enable, options.preprocess.normalize.enable) == (
-        "On", "On", "On"
-    )
+    assert_turns_each_step_on(options)
     (frame,) = requests[0].inputs
     # Neat sizes its input buffers, which the execution plan shows as its input, for the benchmark frame.
     height, width = frame.array.shape[:2]
@@ -563,8 +595,8 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
             assert "NMS IoU 0.7" in report["workload"]
         elif options.decode_type == "YoloX":
             color, normalize = options.preprocess.color_convert, options.preprocess.normalize
-            assert (color.enable, color.input_format, color.output_format) == (
-                "On", "PreprocessColorFormat.RGB", "PreprocessColorFormat.BGR"
+            assert (color.input_format, color.output_format) == (
+                "PreprocessColorFormat.RGB", "PreprocessColorFormat.BGR"
             )
             assert options.decode_type_option == "Split3Interleaved"
             assert options.preprocess.resize.pad_value == 114
@@ -572,6 +604,11 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
             assert normalize.has_explicit_stats
             assert options.nms_iou_threshold == 0.65
             assert "NMS IoU 0.65" in report["workload"]
+        if options.decode_type != "YoloX":
+            # Pixels / 255: the default mean 0 and stddev 1, marked explicit, and no preset.
+            normalize = options.preprocess.normalize
+            assert not hasattr(normalize, "mean") and not hasattr(normalize, "stddev")
+            assert not hasattr(options.preprocess, "preset")
         # Pose accuracy scores only images with a labelled person; oriented boxes measure DOTA's aerial images.
         expected = {
             "YoloV26Pose": "000000000002.jpg", "YoloV8Obb": "P0003.jpg", "YoloV26Obb": "P0003.jpg",
@@ -591,10 +628,11 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
         # and decodes it with Magic Leap's demo settings, as the accuracy stage does.
         assert_letterboxed_frame(frame)
         color = options.preprocess.color_convert
-        assert (options.preprocess.resize.mode, color.enable, color.input_format, color.output_format) == (
-            "Stretch", "On", "PreprocessColorFormat.RGB", "PreprocessColorFormat.GRAY8"
+        assert (options.preprocess.resize.mode, color.input_format, color.output_format) == (
+            "Stretch", "PreprocessColorFormat.RGB", "PreprocessColorFormat.GRAY8"
         )
         assert not hasattr(options.preprocess, "preset")
+        assert not hasattr(options.preprocess.normalize, "mean") and not hasattr(options.preprocess.normalize, "stddev")
         assert (options.superpoint.profile, options.top_k) == ("MagicLeapDemoV1", 1000)
         assert "v_scene/1.ppm" in report["workload"]
     elif first_accuracy_dataset(script) == "ade20k":
@@ -663,9 +701,7 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
     # Neat preprocesses the frame inside the measured pipeline.
     options = loaded[0][1]
     assert options.preprocess.kind == "Image"
-    assert (options.preprocess.enable, options.preprocess.resize.enable, options.preprocess.normalize.enable) == (
-        "On", "On", "On"
-    )
+    assert_turns_each_step_on(options)
     # Every run measures the same 720p frame, and not a blank one.
     (first,), (second,) = (request.inputs for request in requests)
     assert (first.array.shape, str(first.array.dtype), first.options["image_format"]) == (
@@ -744,6 +780,7 @@ def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(script,
     assert frame.options["memory"] == "EV74"
     options = functions["image_options"]()
     assert (options.preprocess.kind, options.preprocess.resize.mode) == ("Image", "Stretch")
+    assert_turns_each_step_on(options)
     # The first component normalizes with the ImageNet preset, or with the mean and std of its own preprocessing.
     normalize = options.preprocess.normalize
     if getattr(normalize, "has_explicit_stats", False):
@@ -766,6 +803,57 @@ def test_model_code_uses_cores_mla_stats_names():
         if name in path.read_text(encoding="utf-8")
     ]
     assert uses == []
+
+
+def test_model_code_sets_no_legacy_preprocessing_setting():
+    """No model script sets the model-wide enable flag, the color or normalize enable flag On, scaling_type or a
+    resize size. Each step turns on from the settings that describe it, and Neat takes the size from the MPK. The
+    fake ModelOptions rejects them only in the scripts the tests run; this covers every script."""
+    legacy = re.compile(
+        r"\.preprocess\.(enable\s*=(?!=)|(color_convert|normalize)\.enable\s*=\s*\w+\.AutoFlag\.On\b"
+        r"|resize\.(width|height|scaling_type)\s*=(?!=))"
+    )
+    uses = [
+        f"{path.relative_to(REPOSITORY)}:{number}: {line.strip()}"
+        for path in sorted(REPOSITORY.glob("models/**/*.py"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if legacy.search(line)
+    ]
+    assert uses == []
+
+
+def image_route_settings(path):
+    """Each image-route ModelOptions a script builds, as its preprocessing settings by field, per function or module."""
+    import ast
+
+    def scopes(tree):
+        yield [node for node in tree.body if not isinstance(node, (ast.FunctionDef, ast.ClassDef))]
+        yield from (node.body for node in ast.walk(tree) if isinstance(node, ast.FunctionDef))
+
+    for body in scopes(ast.parse(path.read_text(encoding="utf-8"))):
+        settings = {}
+        for node in (child for statement in body for child in ast.walk(statement)):
+            if isinstance(node, ast.FunctionDef) and node not in body:
+                continue
+            for target in getattr(node, "targets", []) if isinstance(node, ast.Assign) else []:
+                name, _, field = ast.unparse(target).partition(".preprocess.")
+                if field:
+                    settings.setdefault(name, {})[field] = ast.unparse(node.value)
+        yield from (fields for fields in settings.values() if fields.get("kind") == "pyneat.InputKind.Image")
+
+
+def test_every_image_route_script_turns_its_resize_and_normalization_on():
+    """The source-level form of assert_turns_each_step_on, for the scripts no test runs, such as accuracy.py and a
+    multi-component model's options."""
+    missing = [
+        f"{path.relative_to(REPOSITORY)}: {fields}"
+        for path in sorted(REPOSITORY.glob("models/*/scripts/*.py"))
+        for fields in image_route_settings(path)
+        if fields.get("resize.enable") != "pyneat.AutoFlag.On"
+        or not ("preset" in fields or fields.get("normalize.has_explicit_stats") == "True"
+                or fields.get("normalize.enable") == "pyneat.AutoFlag.Off")
+    ]
+    assert missing == []
 
 
 def test_independent_components_keep_their_own_metrics_telemetry_and_evidence(tmp_path):

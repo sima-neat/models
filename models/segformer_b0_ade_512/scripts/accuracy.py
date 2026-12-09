@@ -205,12 +205,10 @@ def model_logits(path: Path, images: Sequence[Path]) -> Iterator[np.ndarray]:
             sizes.append(source.size)
     options = pyneat.ModelOptions()
     options.preprocess.kind = pyneat.InputKind.Image
-    options.preprocess.enable = pyneat.AutoFlag.On
     options.preprocess.input_max_width = max(width for width, _ in sizes)
     options.preprocess.input_max_height = max(height for _, height in sizes)
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-    options.preprocess.normalize.enable = pyneat.AutoFlag.On
+    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.preset = pyneat.NormalizePreset.ImageNet
     run_options = pyneat.RunOptions()
     run_options.queue_depth = QUEUE_DEPTH
