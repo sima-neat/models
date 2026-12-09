@@ -21,6 +21,7 @@ COMPILED_DIR="$3"
 OUTPUT_DIR="$4"
 REGISTRY_PYTHON="${REGISTRY_PYTHON:-python3}"
 PYNEAT_PYTHON="${PYNEAT_PYTHON:-$HOME/pyneat/bin/python}"
+LLIMA_MOLE_PYTHON="${LLIMA_MOLE_PYTHON:-${SIMA_MOLE_VENV_PATH:-/media/nvme/llima/mole-venv}/bin/python}"
 # Scratch space for accuracy wheels; removed on exit. NVMe keeps it off the root filesystem.
 WORK_DIR="${WORK_DIR:-/media/nvme/neat-tests/model-accuracy-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}}"
 # The unpacked datasets, inside WORK_DIR unless the caller shares them between steps.
@@ -78,14 +79,28 @@ if [[ -n "$samples" ]]; then
   limit=(--limit "$samples")
 fi
 
-# Accuracy packages go in a folder beside PyNeat's environment, never into it, so its numpy stays in place.
-site="$WORK_DIR/site-packages"
-if [[ -f "$REQUIREMENTS" ]]; then
-  "$PYNEAT_PYTHON" -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
-    --target "$site" -r "$REQUIREMENTS"
+# MoLE's Python scores a deployment that generates text, offline, from the unpacked datasets; PyNeat's scores
+# every other model.
+runner="$("$REGISTRY_PYTHON" -c '
+import sys
+from model_registry.benchmark_declarations import benchmark_runner
+from model_registry.model import load_model
+print(benchmark_runner(load_model(sys.argv[1])))
+' "$MODEL_DIR")"
+if [[ "$runner" == mole ]]; then
+  mkdir -p "$WORK_DIR"
+  TMPDIR="$WORK_DIR" HF_HOME="$WORK_DIR/huggingface" HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
+    PYTHONPATH="$REPOSITORY/tools" PYTHONDONTWRITEBYTECODE=1 "$LLIMA_MOLE_PYTHON" "$SCRIPT" "${build[@]}" \
+    "${datasets[@]}" "${limit[@]}" --output "$OUTPUT_DIR" 2>&1 | tee "$OUTPUT_DIR/accuracy.log"
+else
+  # Accuracy packages go in a folder beside PyNeat's environment, never into it, so its numpy stays in place.
+  site="$WORK_DIR/site-packages"
+  if [[ -f "$REQUIREMENTS" ]]; then
+    "$PYNEAT_PYTHON" -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
+      --target "$site" -r "$REQUIREMENTS"
+  fi
+  PYTHONPATH="$REPOSITORY/tools:$site" PYTHONDONTWRITEBYTECODE=1 "$PYNEAT_PYTHON" "$SCRIPT" "${build[@]}" \
+    "${datasets[@]}" "${resources[@]}" "${limit[@]}" --output "$OUTPUT_DIR" 2>&1 | tee "$OUTPUT_DIR/accuracy.log"
 fi
-
-PYTHONPATH="$REPOSITORY/tools:$site" PYTHONDONTWRITEBYTECODE=1 "$PYNEAT_PYTHON" "$SCRIPT" "${build[@]}" \
-  "${datasets[@]}" "${resources[@]}" "${limit[@]}" --output "$OUTPUT_DIR" 2>&1 | tee "$OUTPUT_DIR/accuracy.log"
 "$REGISTRY_PYTHON" -m model_registry check-report "$OUTPUT_DIR" --repository "$REPOSITORY" \
   --stage accuracy --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID"

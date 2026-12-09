@@ -169,17 +169,20 @@ def from_component_performance(reports: dict[str, Report]) -> Report:
     return Report({**header, "scope": "components", "components": components}, evidence)
 
 
-def from_accuracy(datasets: dict[str, dict[str, Any]]) -> Report:
+def from_accuracy(datasets: dict[str, dict[str, Any]], runtime: dict[str, Any] | None = None) -> Report:
     """An accuracy report: per dataset, each metric's score over its evaluated part, in the metric's unit.
 
     ``datasets`` maps each dataset name model.yaml's accuracy lists to its result: the ``metrics``, the
-    ``split`` evaluated, ``evaluated_samples``, ``available_samples``, and optional ``details``.
+    ``split`` evaluated, ``evaluated_samples``, ``available_samples``, and optional ``details``. ``runtime``
+    names what measured it when PyNeat did not, such as LLiMa and MoLE for a deployment that generates text.
     """
     if not datasets:
         raise ValueError("datasets must name at least one dataset")
+    header = _header("accuracy") if runtime is None else {
+        "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "stage": "accuracy", "runtime": runtime}
     return Report(
         {
-            **_header("accuracy"),
+            **header,
             "datasets": {name: _dataset_result(name, result) for name, result in datasets.items()},
         }
     )

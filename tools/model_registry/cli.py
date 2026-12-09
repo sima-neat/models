@@ -831,10 +831,16 @@ def _benchmark_job(args: argparse.Namespace) -> int:
         "performance" in args.stages.split(",") and args.build_profile in benchmarked_profiles(model, "performance")
     )
     baseline = performance and bool(profile.get("benchmark_baseline"))
+    runner = benchmark_runner(model)
+    generation_accuracy = runner == "mole" and "accuracy" in args.stages.split(",") and (
+        args.build_profile in benchmarked_profiles(model, "accuracy"))
+    # A speculative performance run takes days. A LLiMa run gets 90 minutes for performance and 60 for accuracy,
+    # whose scoring declares at most 45; every other run gets 45.
+    minutes = 4320 if native and baseline else 90 * (native and performance) + 60 * generation_accuracy
     print(f"backend={'llima' if native else 'core'}")
-    print(f"runner={benchmark_runner(model)}")
+    print(f"runner={runner}")
     print(f"needs_baseline={str(baseline).lower()}")
-    print(f"timeout_minutes={4320 if native and baseline else 90 if native and performance else 45}")
+    print(f"timeout_minutes={minutes or 45}")
     return 0
 
 
@@ -1023,7 +1029,7 @@ def _check_report(args: argparse.Namespace) -> int:
 
     report = check_report(args.output_dir / REPORT_FILE, args.repository, args.model, args.build_profile, args.stage)
     (args.output_dir / ENVIRONMENT_FILE).write_text(
-        json.dumps(runner_environment(native=True) if "generation" in report else runner_environment(),
+        json.dumps(runner_environment(native=True) if "llima" in report.get("runtime", {}) else runner_environment(),
                    indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     if args.stage == "accuracy":

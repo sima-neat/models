@@ -64,6 +64,12 @@ LLIMA_PERFORMANCE_TOOLING = (
     "scripts/install_mole_benchmark_runtime.sh",
     "scripts/stage_benchmark_inputs.sh",
 )
+# What the accuracy.py of a deployment that generates text shares: the MoLE scorer and the MoLE it installs.
+# Hashed only for those models, so a change there reruns their accuracy and no other model's.
+LLIMA_ACCURACY_TOOLING = (
+    "tools/model_report/generation_accuracy.py",
+    "scripts/install_mole_benchmark_runtime.sh",
+)
 # The 720p benchmark frame, which the performance.py of a model that PyNeat measures builds.
 FRAME_TOOLING = "tools/model_inputs/frame.py"
 ACCURACY_TOOLING = (
@@ -297,6 +303,8 @@ def benchmark_fingerprint(
         required.extend(LLIMA_PERFORMANCE_TOOLING if benchmark_runner(model) == "mole" else [FRAME_TOOLING])
         if recognizes_speech(model):
             required.extend(SPEECH_PERFORMANCE_TOOLING)
+    if stage == "accuracy" and benchmark_runner(model) == "mole":
+        required.extend(LLIMA_ACCURACY_TOOLING)
     if stage == "accuracy" and any(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):

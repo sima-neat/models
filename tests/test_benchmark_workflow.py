@@ -14,6 +14,7 @@ from model_registry.fingerprints import (
     ACCURACY_TOOLING,
     FRAME_TOOLING,
     GENAI_TRANSCRIPTION_TOOLING,
+    LLIMA_ACCURACY_TOOLING,
     LLIMA_PERFORMANCE_TOOLING,
     PERFORMANCE_TOOLING,
     SPEECH_ACCURACY_TOOLING,
@@ -527,7 +528,9 @@ def test_benchmarks_run_only_when_requested() -> None:
     accuracy = step(steps, "Measure accuracy on DevKit")
     assert accuracy["if"] == (
         "${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' && "
-        "steps.dataset-cache.outcome == 'success' && steps.stages.outputs.accuracy == 'true' }}"
+        "steps.dataset-cache.outcome == 'success' && "
+        "(env.BENCHMARK_RUNNER != 'mole' || steps.mole.outcome == 'success') && "
+        "steps.stages.outputs.accuracy == 'true' }}"
     )
     assert accuracy["run"] == (
         'scripts/run_model_accuracy.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _accuracy'
@@ -539,7 +542,7 @@ def test_benchmarks_run_only_when_requested() -> None:
     for name in ("Install trusted dataset tooling", "Configure dataset reader credentials",
                  "Cache the accuracy dataset on NVMe"):
         assert step(steps, name)["if"] == (
-            "env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || "
+            "steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && "
             "steps.stages.outputs.performance == 'true')"
         ), name
 
@@ -1214,6 +1217,9 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     ("tools/model_registry/model.py", "core", True),
     ("tools/model_report/generation_benchmark.py", "core", False),
     ("tools/model_report/generation_benchmark.py", "llima", True),
+    ("tools/model_report/generation_accuracy.py", "core", False),
+    ("tools/model_report/generation_accuracy.py", "llima", True),
+    ("scripts/install_mole_benchmark_runtime.sh", "llima", True),
     ("tools/model_inputs/frame.py", "core", True),
     ("tools/model_inputs/frame.py", "llima", False),
     ("tools/model_report/speech_error_rates.py", "core", True),
@@ -1227,7 +1233,8 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
     assert guard["run"] == 'scripts/require_source_board_tooling.sh _source "${{ steps.settings.outputs.backend }}"'
     assert stage["steps"].index(step(stage["steps"], "Resolve benchmark job settings")) < stage["steps"].index(guard)
     source = tmp_path / "_source"
-    for item in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *LLIMA_PERFORMANCE_TOOLING, *SPEECH_ACCURACY_TOOLING,
+    for item in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *LLIMA_PERFORMANCE_TOOLING, *LLIMA_ACCURACY_TOOLING,
+                 *SPEECH_ACCURACY_TOOLING,
                  *SPEECH_PERFORMANCE_TOOLING, FRAME_TOOLING, GENAI_TRANSCRIPTION_TOOLING,
                  "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}:
         (source / item).parent.mkdir(parents=True, exist_ok=True)
