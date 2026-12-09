@@ -23,6 +23,7 @@ from pathlib import Path
 
 import model_report
 import numpy as np
+from model_inputs import subset
 from model_report import log
 
 DATASET = "yfcc100m-keypoints-val"
@@ -267,6 +268,11 @@ def load_dataset(directory: Path) -> Dataset:
     return Dataset(images, pairs)
 
 
+def usable_pairs(dataset: Dataset) -> list[int]:
+    """The pairs the evaluation scores: those whose images both have KEYPOINTS keypoints."""
+    return [pair for pair in range(PAIRS) if dataset.pairs.usable[pair]]
+
+
 def matcher_inputs(images: Images, pair_images: Sequence[int]) -> list[np.ndarray]:
     """One pair's MPK inputs, channels-last in the declared order, with keypoints normalized by the input size."""
     values = {}
@@ -398,14 +404,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first pairs only")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
     if dataset_id != DATASET:
         raise SystemExit(f"--dataset must be {DATASET}, got {dataset_id}")
     dataset = load_dataset(Path(directory))
-    usable = dataset.pairs.usable
-    pairs = [pair for pair in range(min(args.limit, PAIRS) if args.limit else PAIRS) if usable[pair]]
+    usable = usable_pairs(dataset)
+    pairs = subset.sample(usable, args.limit)
 
     import pyneat
 
@@ -430,10 +436,10 @@ def main(argv: list[str] | None = None) -> int:
     metrics, totals = evaluate(dataset, pairs, couplings_of)
     result = {
         "metrics": metrics,
-        "split": SPLIT, "evaluated_samples": len(pairs), "available_samples": PAIRS,
+        "split": SPLIT, "evaluated_samples": len(pairs), "available_samples": len(usable),
         "details": {
             "keypoints": f"SuperPoint FP32 at {SUPERPOINT_WIDTH}x{SUPERPOINT_HEIGHT}, best {KEYPOINTS}",
-            "skipped_pairs": int((~usable).sum()), "matches_per_pair": totals["matches"],
+            "skipped_pairs": PAIRS - len(usable), "matches_per_pair": totals["matches"],
             "seconds": round(time.monotonic() - started, 1),
         },
     }
