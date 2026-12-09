@@ -198,7 +198,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str) -> Path:
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     quantization = _quantization(str(parameters["precision"]))
     name = f"{MODEL_ID}_{profile_id}"
-    # Limit simulator memory on the default 32 GB compile runner.
+    # Limit simulator memory on the compile runner.
     simulator_threads = os.environ.setdefault("SIMA_MLA_SIM_PARALLEL", "1")
     logging.info("MLA simulator threads: %s", simulator_threads)
 

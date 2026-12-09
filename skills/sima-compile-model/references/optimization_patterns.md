@@ -207,22 +207,3 @@
 - **Guards:** The decoder must read the keys and values unchanged for every token of the
   clip. Check that the output width, layers × 2 × decoder width, fits the transfer per
   clip, and mask padded encoder rows in the decoder's cross-attention bias.
-
-## `cpu-decoder-step-layout`
-
-- **Match:** A token-by-token decoder step that runs on ONNX Runtime on the
-  DevKit's CPU, with attention written as `Einsum`, a cache concatenated with
-  the new token's key and value, or per-layer slices of one stacked input.
-- **Rewrite:** Write each attention product as a `MatMul` whose inputs need no
-  transpose: give the cached and cross-attention keys transposed, as `(head,
-  head size, slot)`, and the values as `(head, slot, head size)`. Score the new
-  token against itself with a `Mul` and `ReduceSum` beside the cached scores,
-  so no step concatenates or copies the cache. Fold the attention scaling into
-  the query norm's weight.
-- **Guards:** Check the step's logits against the source model token by token.
-  On a Modalix DevKit with ONNX Runtime 1.32, a `(8, 1, 128) × (8, 128, 438)`
-  `MatMul` took 0.47 ms, and 1.81 ms once ONNX Runtime fused a following
-  scaling `Mul` into it. Each per-layer slice of a stacked input copies the
-  whole input every step; give the layers separate inputs when that copy shows
-  in a profile.
-

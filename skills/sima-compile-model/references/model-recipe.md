@@ -192,6 +192,12 @@ comparable with the official model.
   A value that needs a package the compiler lacks, such as mel filters built with
   `librosa`, is computed in `convert.py`, whose environment comes from
   `requirements-convert.txt`, and saved in `weights.pth`.
+- When the compiler's `transformers` lacks the model's class, `surgery.py`
+  rebuilds the modules in plain PyTorch from the checkpoint's tensors. `convert.py`,
+  which installs the newer `transformers`, then also runs the upstream model on
+  seeded inputs and saves its outputs in `weights.pth`, and `surgery.py` checks
+  its exported graphs against those outputs. Cohere Transcribe 2.0 Nano works
+  this way.
 - Run a PyTorch export in a process started with
   `multiprocessing.get_context("spawn")`, so its memory is free before the
   compiler starts on a large graph.
@@ -218,6 +224,19 @@ comparable with the official model.
   mask, given as a model input, so the rows that hold data match the upstream
   model. The tests of Fluid Speech Pro's `surgery.py` show that its frame cleaner
   matches the upstream block with the mask and differs without it.
+
+- A token-by-token decoder that `surgery.py` exports for ONNX Runtime on the
+  DevKit's CPU runs fastest as plain `MatMul`s whose inputs need no transpose.
+  Give the cached and cross-attention keys transposed, as `(head, head size,
+  slot)`, and the values as `(head, slot, head size)`, with each layer's cache
+  as its own input: one slice of a stacked input copies the whole input every
+  step. Score the new token against itself with a `Mul` and `ReduceSum` beside
+  the cached scores, so no step concatenates the cache, and fold the attention
+  scaling into the query norm's weight. On a Modalix DevKit with ONNX Runtime
+  1.32, a `(8, 1, 128) × (8, 128, 438)` `MatMul` took 0.47 ms, and 1.81 ms once
+  ONNX Runtime fused a following scaling `Mul` into it. This layout made
+  Cohere Transcribe 2.0 Nano's decoder three times faster than its `Einsum`
+  form. Check the step's logits against the source model token by token.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.

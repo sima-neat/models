@@ -99,7 +99,8 @@ def reference_outputs(model, tokenizer, processor, mel_bins):
     masks = (torch.arange(clip_frames)[None] < torch.tensor(valid_frames)[:, None]).long()
 
     rng = np.random.default_rng(SEEDS.start)
-    text = rng.integers(0, len(tokenizer) - 1024, size=REFERENCE_TEXT_TOKENS).tolist()
+    # Any token IDs exercise the decoder, because the check compares logits, not text.
+    text = rng.integers(0, len(tokenizer), size=REFERENCE_TEXT_TOKENS).tolist()
     tokens = torch.tensor([prompt_tokens(tokenizer, processor) + text])
     decoder_clip = 1
     with torch.inference_mode():

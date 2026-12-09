@@ -3,9 +3,11 @@
 Usage: PYTHONPATH=tools python performance.py --mpk <encoder archive> \
     --dataset fleurs-en-us-test=<extracted dataset> --output <directory>
 
-model_inputs.fleurs selects the recordings, the first of the test split that hold 30 s of speech, and
-model_report.speech_performance times them and writes the report, as for every speech model: RTFx, the seconds of audio
-transcribed per second, and the latency of one clip with the share of its features, encoder call and decoding.
+The encoder takes one fixed 35 s clip and pads shorter audio with silence. Each measured request therefore joins
+consecutive recordings of the test split, in filename order, as far as they fit in the clip. One FLEURS recording
+holds about 10 s, and measured alone it would time mostly the padding. model_report.speech_performance times the
+requests and writes the report, as for every speech model: RTFx, the seconds of audio transcribed per second, and the
+latency of one clip with the share of its features, encoder call and decoding.
 
 Transcriber runs each recording: the log-mel frontend, one encoder call per clip through the Model API, and the INT8
 decoder step on the CPU once per token. It is the same code as in accuracy.py, and tests/test_speech_models.py fails
@@ -27,6 +29,8 @@ from model_report import speech_performance
 from model_report.speech_transcript import StageClock, Step
 
 DATASET = "fleurs-en-us-test"
+# Enough requests that the latency percentiles rest on more than a few clips.
+CLIP_COUNT = 10
 # The language of the speech, which the decoder prompt takes.
 TRANSCRIPT_LANGUAGE = "en"
 
@@ -307,13 +311,18 @@ def measure_mla_stats(mpk: Path) -> tuple[dict, dict]:
     return {"status": layer_stats.status, "layers": layers}, {"status": stage_stats.status, "stages": stages}
 
 
+def clip_seconds(config: dict) -> float:
+    """The seconds of audio the encoder's fixed clip holds, from runtime_config.json."""
+    return config["mel_frames"] * config["hop_length"] / config["sample_rate"]
+
+
 def pipeline_description(config: dict) -> str:
-    """What the package runs on each recording, with the clip runtime_config.json gives."""
-    seconds = config["mel_frames"] * config["hop_length"] / config["sample_rate"]
+    """What the package runs on each request, with the clip runtime_config.json gives."""
+    seconds = clip_seconds(config)
     return (
-        f"The first {DATASET} recordings in filename order through the log-mel frontend, the encoder through the "
-        f"Model API on one {seconds:g} s clip per recording, and the INT8 decoder step on the CPU once per token, "
-        f"prompted for {TRANSCRIPT_LANGUAGE}."
+        f"{CLIP_COUNT} requests, each the consecutive {DATASET} recordings in filename order that fit in one "
+        f"{seconds:g} s clip, through the log-mel frontend, the encoder through the Model API, and the INT8 decoder "
+        f"step on the CPU once per token, prompted for {TRANSCRIPT_LANGUAGE}."
     )
 
 
@@ -331,10 +340,10 @@ def main() -> None:
         parser.error(f"--dataset must be {DATASET}=<directory>")
     dataset = Path(dataset_dir)
 
-    recordings = fleurs.performance_recordings(dataset)
-    audio = [fleurs.read_audio(dataset, recording) for recording in recordings]
     layer_stats, stage_stats = measure_mla_stats(mpk)
     with Transcriber(mpk, package, TRANSCRIPT_LANGUAGE) as transcriber:
+        clips = fleurs.window_clips(dataset, clip_seconds(transcriber.config), CLIP_COUNT)
+        audio = [np.concatenate([fleurs.read_audio(dataset, recording) for recording in clip]) for clip in clips]
         # Each clip starts the decoder afresh, so a recording's first step does the same work as the others.
         measured = speech_performance.measure_transcription(
             transcriber.transcribe, audio, sample_rate=fleurs.SAMPLE_RATE, first_step_includes_setup=False
@@ -342,7 +351,7 @@ def main() -> None:
         report = speech_performance.report(
             measured,
             {"model": transcriber.model},
-            recordings=[recording.filename for recording in recordings],
+            recordings=["+".join(recording.filename for recording in clip) for clip in clips],
             pipeline=pipeline_description(transcriber.config),
             mla_layer_stats={"model": layer_stats},
             mla_stage_stats={"model": stage_stats},

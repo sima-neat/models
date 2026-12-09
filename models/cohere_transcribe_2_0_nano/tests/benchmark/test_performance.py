@@ -40,7 +40,7 @@ def test_mla_stats_collected(performance: dict[str, Any]) -> None:
     assert stage_stats["stages"]
 
 
-def test_performance_times_the_first_recordings_with_the_shared_speech_measurement(
+def test_performance_times_requests_that_fill_the_clip_with_the_shared_speech_measurement(
     load_script, speech_measurement_clock, write_silent_fleurs, monkeypatch, tmp_path, capsys
 ):
     benchmark = load_script("performance")
@@ -74,28 +74,30 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
 
     monkeypatch.setattr(benchmark, "Transcriber", Transcriber)
     monkeypatch.setattr(benchmark, "measure_mla_stats", lambda _: stats)
+    monkeypatch.setattr(benchmark, "CLIP_COUNT", 2)
     arguments = ["--mpk", str(mpk), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
     monkeypatch.setattr(sys, "argv", ["performance.py", *arguments, "--output", str(tmp_path / "results")])
 
     benchmark.main()
 
-    # 1.wav and 2.wav hold 31 s, so 3.wav is left out: two warm-up passes and two measured ones.
-    assert heard == [16, 15] * 4
+    # 1.wav and 2.wav fill one 35 s clip, and 3.wav would pass it, so it starts the second: two warm-up passes and
+    # two measured ones.
+    assert heard == [31, 9] * 4
     report = json.loads((tmp_path / "results/model-report.json").read_text(encoding="utf-8"))
     metrics = report["metrics"]
-    # Each recording's one clip counts toward the latencies: 8 s and 7.5 s.
-    assert metrics["rtfx"] == 2 and metrics["latency_avg_ms"] == 7750
-    assert [metrics[f"{stage}_latency_ms"] for stage in ("feature", "encoder", "decoder")] == [0, 1937.5, 5812.5]
+    # Each request's one clip counts toward the latencies: 15.5 s and 4.5 s.
+    assert metrics["rtfx"] == 2 and metrics["latency_avg_ms"] == 10000
+    assert [metrics[f"{stage}_latency_ms"] for stage in ("feature", "encoder", "decoder")] == [0, 2500, 7500]
     assert "throughput_fps" not in metrics
-    assert "fleurs-en-us-test recordings" in report["workload"]
-    assert "one 35 s clip per recording" in report["workload"] and "prompted for en" in report["workload"]
+    assert "2 requests, each the consecutive fleurs-en-us-test recordings" in report["workload"]
+    assert "fit in one 35 s clip" in report["workload"] and "prompted for en" in report["workload"]
     assert report["components"]["model"] == {
         "execution_plan": plan,
         "mla_layer_stats": stats[0],
         "mla_stage_stats": stats[1],
     }
     timings = json.loads((tmp_path / "results/asr-timings.json").read_text(encoding="utf-8"))
-    assert timings["transcripts"] == {"1.wav": "Full transcript", "2.wav": "Full transcript"}
+    assert timings["transcripts"] == {"1.wav+2.wav": "Full transcript", "3.wav": "Full transcript"}
     assert json.loads(capsys.readouterr().out)["rtfx"] == 2
 
 

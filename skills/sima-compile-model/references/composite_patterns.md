@@ -8,23 +8,29 @@ nodes individually and cannot verify that a multi-node pattern will be fused.
 AFE recognizes this normalized pattern and lowers it to MLA `RMSNormOp`:
 
 ```text
-x * Rsqrt(ReduceMean(x * x, axis=-1, keepdims=1) + epsilon) * scale
+x * Rsqrt(ReduceMean(x * x, axis, keepdims=1) + epsilon) * scale
 ```
 
 Requirements:
 
-- Static 4D input; last/channel-axis reduction with `keepdims=1`.
+- Static input, reduced on its channel axis with `keepdims=1`: axis 1 of a 4D
+  `[1, channels, height, width]` tensor, or the last axis of a 3D
+  `[1, rows, channels]` tensor.
 - Constant scalar epsilon and constant channel scale.
 - The complete pattern must remain recognizable after import. The scale may be
   converted to a depth-wise 1x1 convolution.
 - INT8 support; BF16 support on Modalix.
-- On a 4D tensor, reduce on axis 1. A `ReduceMean` on the last axis of a 4D
-  tensor, such as keys split into heads as `[1, rows, heads, head size]`, stays
-  off the MLA: the AFE log reports `Cannot assign node mean_<n>` for it.
-- A 3D `[1, rows × heads, head size]` reshape of the same keys stays on the MLA,
-  but with `SkipCalibration` quantization stops at its `Sqrt` with `Cannot
-  quantize due to missing calibration information`. The per-head form
-  `[1, head size, heads, rows]` reduced on axis 1 quantizes and compiles.
+
+Layouts measured with Model Compiler 3.0.1.0 and `SkipCalibration` on one model:
+
+| Input | Axis | Result |
+| --- | --- | --- |
+| 3D `[1, rows, width]` hidden states | last | quantized and compiled |
+| 4D `[1, head size, heads, rows]` per-head norm | 1 | quantized and compiled |
+| 4D `[1, rows, heads, head size]` per-head norm | last | `Cannot assign node mean_<n>`: off the MLA |
+| 3D `[1, rows × heads, head size]` reshape of the same keys | last | on the MLA, but quantization stops at its `Sqrt` with `Cannot quantize due to missing calibration information` |
+
+Normalize per head in the 4D channel-first form on axis 1.
 
 Verify that AFE produces `RMSNormOp`, assigns it to MLA without fallback, and
 matches source-model outputs on representative inputs.
