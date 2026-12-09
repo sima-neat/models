@@ -1320,18 +1320,21 @@ def test_report_command_publishes_both_stages_to_selected_registry(tmp_path, env
 
 
 def accuracy_runner(
-    tmp_path: Path, *, supporting_files: bool = False, samples: int | None = None, deployment: bool = False
+    tmp_path: Path, *, supporting_files: bool = False, samples: int | None = None, deployment: bool = False,
+    model: tuple[str, str] = ("clip_vit_b_16", "w8a16"),
 ) -> list[str]:
-    """Run run_model_accuracy.sh on clip_vit_b_16/w8a16 with stand-in tools; return accuracy.py's arguments.
+    """Run run_model_accuracy.sh on a model and profile, clip_vit_b_16/w8a16 by default, with stand-in tools; return
+    accuracy.py's arguments. tmp_path/invocation.json records which Python ran it and its Hugging Face settings.
 
-    With deployment, the build is a deployment folder beside its manifest, as a speech model is packaged.
+    With deployment, the build is a deployment folder beside its manifest, as a speech or LLiMa model is packaged.
     """
+    model_id, profile_id = model
     import hashlib
     import io
     import tarfile
 
     compiled = tmp_path / "compiled with spaces"
-    profile = compiled / "clip_vit_b_16/w8a16"
+    profile = compiled / model_id / profile_id
     profile.mkdir(parents=True)
     manifest = {}
     if supporting_files:
@@ -1369,19 +1372,26 @@ elif command != 'check-report':
     board = tmp_path / "board-python"
     captured = tmp_path / "arguments.json"
     board.write_text(f'''#!{sys.executable}
-import json, sys
+import json, os, sys
 from pathlib import Path
 if sys.argv[1:3] != ['-m', 'pip']:
     Path({str(captured)!r}).write_text(json.dumps(sys.argv[2:]))
+    Path({str(tmp_path / "invocation.json")!r}).write_text(json.dumps({{
+        "python": Path(sys.argv[0]).name,
+        "environment": {{key: os.environ.get(key) for key in ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE")}},
+    }}))
 ''')
-    registry.chmod(0o755)
-    board.chmod(0o755)
+    mole = tmp_path / "mole-python"
+    mole.write_text(board.read_text())
+    for script in (registry, board, mole):
+        script.chmod(0o755)
     environment = {
         **os.environ, "PYTHONPATH": str(ROOT / "tools"), "REGISTRY_PYTHON": str(registry),
-        "PYNEAT_PYTHON": str(board), "WORK_DIR": str(tmp_path / "scratch"), **_board_paths(tmp_path),
+        "PYNEAT_PYTHON": str(board), "LLIMA_MOLE_PYTHON": str(mole), "WORK_DIR": str(tmp_path / "scratch"),
+        **_board_paths(tmp_path),
     }
     run = subprocess.run(
-        [ROOT / "scripts/run_model_accuracy.sh", ROOT / "models/clip_vit_b_16", "w8a16", compiled, tmp_path / "report"],
+        [ROOT / "scripts/run_model_accuracy.sh", ROOT / "models" / model_id, profile_id, compiled, tmp_path / "report"],
         cwd=ROOT, env=environment, capture_output=True, text=True,
     )
     assert run.returncode == 0, run.stderr
@@ -1400,6 +1410,17 @@ def test_accuracy_runner_passes_only_verified_local_resources(tmp_path, supporti
     # Unpacked under the runner's scratch folder, looking through the archive's single top-level directory.
     dataset = tmp_path / "scratch/datasets/imagenet-2012-val/val2012"
     assert arguments[arguments.index("--dataset") + 1] == f"imagenet-2012-val={dataset}"
+
+
+def test_accuracy_runner_scores_an_llm_offline_in_moles_python(tmp_path):
+    arguments = accuracy_runner(tmp_path, deployment=True, samples=80, model=("qwen3_0_6b", "w4a16"))
+
+    invocation = json.loads((tmp_path / "invocation.json").read_text())
+    assert invocation == {"python": "mole-python", "environment": {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1"}}
+    deployment = tmp_path / "compiled with spaces/qwen3_0_6b/w4a16/deployment"
+    assert arguments[arguments.index("--deployment") + 1] == str(deployment)
+    assert arguments[arguments.index("--limit") + 1] == "80"
+    assert "--resources" not in arguments
 
 
 def test_accuracy_runner_passes_a_deployment_folder_in_place_of_mpks(tmp_path):

@@ -266,8 +266,8 @@ accuracy:
   samples: 80
 ```
 
-`samples` keeps the stage within 45 minutes on the largest model. Every LLM
-declares the same `samples` for GSM8K and every VLM the same for RealWorldQA,
+`samples` keeps the stage within 45 minutes on the largest model. Every LLM that
+scores GSM8K declares the same `samples` for it, and every VLM the same for RealWorldQA,
 and the scorer draws `random.Random(0).sample` of that many questions, so every
 model answers the same questions and scores compare across models.
 `tests/test_generation_accuracy.py` fails when two models differ. On a

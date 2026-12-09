@@ -201,7 +201,11 @@ later or never. Apply them while you write.
   models already hold only in a change that remeasures every model, because an edit to
   `accuracy.py` or `performance.py` reruns that model's stage.
 - **A task whose models must compare measures through one shared module per stage.** Speech
-  recognition is that task today. Every model with the task `automatic_speech_recognition`
+  recognition and LLM and VLM accuracy are those tasks today. Every LLM and VLM that MoLE
+  scores runs `main` from `tools/model_report/generation_accuracy.py` as its whole `accuracy.py`,
+  which holds the seeded question selection, the prompt, and the scorer, and declares the same
+  dataset pin and `samples` as every other model that scores the dataset;
+  `tests/test_generation_accuracy.py` fails a model that differs. Every model with the task `automatic_speech_recognition`
   times its recordings with `measure_transcription` and writes its report with `report` from
   `tools/model_report/speech_performance.py`, runs its accuracy recordings with
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from

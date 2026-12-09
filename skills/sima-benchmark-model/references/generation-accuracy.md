@@ -62,7 +62,8 @@ time limit, score a seeded subset, the same for every model you compare.
 
 Published GSM8K scores are often 4-shot or 8-shot with chain-of-thought
 examples, or come from the base model before instruction tuning. Published
-RealWorldQA scores may use thinking mode. A zero-shot, thinking-off score on a
-subset of 80 questions varies by about 8 points either way at 95% confidence, so
-compare models on the same questions and settings, and read a gap to a published
-score as an estimate.
+RealWorldQA scores may use thinking mode. At 95% confidence, a score on 80
+questions varies by up to 11 points either way, near 50%, and by about 8 near
+85%; on 500 questions, by up to 4.4. Compare models on the same questions and
+settings, and read a gap to a published score, or between two models, smaller
+than that as noise.

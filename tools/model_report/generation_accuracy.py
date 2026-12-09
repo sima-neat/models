@@ -77,8 +77,8 @@ def _server(deployment: Path, output: Path):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     board = ModalixBoard(address=None, port=port, model=str(deployment))
-    board.start_server(output / "mole-server.log")
     try:
+        board.start_server(output / "mole-server.log")
         yield board
     finally:
         board.stop_server()

@@ -736,4 +736,8 @@ README and hero changes remain outside compile identities.
 Enable LLM/VLM performance with `performance: {}` and a `scripts/performance.py`
 entry point. Speculative profiles also declare an ordinary `benchmark_baseline`.
 See [LLiMa performance](benchmarking.md#llima-text-and-image-performance).
-Omit stages that are not implemented.
+Enable accuracy with the `accuracy` block every other LLM or VLM declares, the same
+`gsm8k` or `realworldqa` pin and `samples`, and a `scripts/accuracy.py` that calls `main`
+from `tools/model_report/generation_accuracy.py`
+([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). A speculative profile declares
+no accuracy. Omit stages that are not implemented.
