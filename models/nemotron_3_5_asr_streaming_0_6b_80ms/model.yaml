@@ -70,7 +70,8 @@ pipeline:
 accuracy:
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
-  # 80 ms chunks took about 3.7 s per recording on a DevKit, so all 647 take 40 minutes: a seeded 200 take 12.
+  # 80 ms chunks took about 3.7 s per recording on a DevKit, so all 647 would take 40 of the benchmark job's 45 minutes.
+  # A seeded 200 take about 12.
   samples: 200
 
 performance: {}
@@ -81,5 +82,5 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 80 ms cached chunks; en-US language prompt; a seeded 200 of the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0927, wer_as_written: 0.1185, cer: 0.0428}
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 80 ms cached chunks; en-US language prompt; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0951, wer_as_written: 0.1201, cer: 0.0443}
