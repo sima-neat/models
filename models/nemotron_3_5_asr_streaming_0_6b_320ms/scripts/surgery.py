@@ -68,9 +68,9 @@ PARITY_SEED = 440
 # The second chunk runs on the memory the first one returned, so the check covers non-zero states.
 PARITY_CHUNKS = 2
 # Largest allowed difference between the exported encoder and upstream's streaming encoder on any `encoded` value.
-# Measured 9.0e-6 on chunk 1 and 1.3e-5 on chunk 2 in the Model Compiler environment, and up to 3.7e-4 on an
-# Apple M4 Pro host with ONNX Runtime 1.21.1 against PyTorch 2.8.0, so the limit covers another machine's arithmetic.
-PARITY_TOLERANCE = 5e-4
+# Measured from 1.3e-5 to 5.3e-4 on chunk 2 across Model Compiler machines, with ONNX Runtime 1.21.1 against PyTorch
+# 2.8.0, on encoded values up to about 0.6; the limit leaves about twice the largest for another machine's arithmetic.
+PARITY_TOLERANCE = 1e-3
 
 
 def _require(condition: bool, message: str) -> None:
