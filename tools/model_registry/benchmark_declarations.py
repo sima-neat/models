@@ -25,6 +25,7 @@ ACCURACY_REQUIREMENTS = "scripts/requirements-accuracy.txt"
 PERFORMANCE_REQUIREMENTS = "scripts/requirements-performance.txt"
 DATASET_REQUIREMENTS_DIR = "datasets"
 DATASET_REQUIREMENTS_SCHEMA = "schemas/dataset-requirements.schema.json"
+SPEECH_RECOGNITION_TASK = "automatic_speech_recognition"
 
 
 def benchmarked_profiles(model: dict[str, Any], stage: str) -> list[str]:
@@ -42,6 +43,11 @@ def benchmark_runner(model: dict[str, Any]) -> str:
     """
     deployment = model["components"][0]["interface"]["format"] == "huggingface"
     return "mole" if deployment and model["compositions"][0].get("entrypoint") == "generate" else "pyneat"
+
+
+def recognizes_speech(model: dict[str, Any]) -> bool:
+    """Whether the model transcribes speech, so the shared speech measurement runs its performance."""
+    return SPEECH_RECOGNITION_TASK in model["tasks"]
 
 
 def resolve_accuracy_requirements(model: dict[str, Any], repository: Path, directory: Path) -> None:

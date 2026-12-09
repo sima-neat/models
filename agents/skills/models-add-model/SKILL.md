@@ -9,7 +9,8 @@ The references are [`models/yolo26n`](../../../models/yolo26n) for one component
 [`models/rf_detr_nano`](../../../models/rf_detr_nano) for two components with a host step
 between them. Before step 1, read [`rules.md`](../../rules.md),
 [`coding-style.md`](../../coding-style.md), and the [`change-map.md`](../../change-map.md) rows
-of every file the change will touch.
+of every file the change will touch. For a bug fix, first write the test that fails for the
+reported reason, and run it to confirm it fails.
 
 Keep the change inside the model's folder. A shared file such as
 `scripts/run_model_compilation.sh` is an input of every model, so an edit to it reruns models
@@ -41,8 +42,10 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    `model_inputs.images`, and both keep the recipe, and each component calibrates on at most 20 samples, as [`rules.md`
    "Compile"](../../rules.md#compile) says. Judge each rewrite and each quantization choice with
    [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md). The step is done when
-   each rewrite has a purpose the description can state under `Surgery`, and each choice away
-   from the compiler default has its comment. An LLM or VLM writes `compile.sh` as [LLiMa
+   each rewrite has a purpose the description can state under `Surgery`, each choice away
+   from the compiler default has its comment, and the profiles declare each precision that
+   [`rules.md` "Compile"](../../rules.md#compile) asks for until a measurement of this model
+   rules one out. An LLM or VLM writes `compile.sh` as [LLiMa
    models](../../../docs/adding-a-model.md#llima-language-and-vision-language-models)
    describes instead.
 5. Write `performance.py`, and `accuracy.py` when `model.yaml` declares accuracy, following
@@ -50,7 +53,9 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    fidelity](../../../docs/local-accuracy-development.md). Judge the workload and the
    measurement settings with
    [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). The step is done
-   when each script runs with only the arguments those pages name.
+   when each script runs with only the arguments those pages name, `accuracy.py` draws no
+   subset of its own, and each output is checked as [`rules.md`
+   "Benchmark"](../../rules.md#benchmark) says.
 6. Write the tests and `tests/tests.yaml` as [the tests
    step](../../../docs/adding-a-model.md#10-write-the-models-tests) and `coding-style.md`
    "Tests" describe. A measurement stage with no published report to take values from sets
@@ -88,11 +93,14 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
     `--output`, and `--dataset` for a model with an accuracy dataset, beside `--mpk`. The
     step is done when each declared stage wrote
     `model-report.json` and passed its stage test, or its failure is recorded for the
-    description.
+    description, and each precision step 4 left out has the measurement that rules it out.
 11. Before a push, list the stages the change reruns, per model and build profile, with
     [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a
-    change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns). A model with
-    `build-on-demand: true` builds only on request ([on-demand
+    change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns). A push
+    builds each model the branch changed, whether or not `representative-models.yaml` lists
+    it, and builds only the listed models for a change to a shared file ([which models a push
+    plans](../../references/branch-catalogs.md#which-models-a-push-plans)). Only a LLiMa
+    model sets `build-on-demand: true`, and it builds only on request ([on-demand
     builds](../../../docs/adding-a-model.md#on-demand-builds)). When the list holds a
     model the change is not about, stop and say so as [`rules.md` "Before a
     push"](../../rules.md#before-a-push) says. The step is done when every changed file maps to
@@ -110,3 +118,6 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
     reports which stages ran and where. CI publishes the results. The step is done when every
     local run appears in the description labelled local, and every stage not run is under
     `Not verified`.
+14. Run [`models-review-pr`](../models-review-pr/SKILL.md) in a fresh session or subagent, and give
+    it the issue, the target branch, and the description. The step is done when each blocker is
+    fixed, and each other finding is fixed or reported to the user.
