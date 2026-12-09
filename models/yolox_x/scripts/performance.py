@@ -34,16 +34,12 @@ def main(argv=None):
     options.preprocess.kind = pyneat.InputKind.Image
     options.preprocess.input_max_width = FRAME_WIDTH
     options.preprocess.input_max_height = FRAME_HEIGHT
-    options.preprocess.enable = pyneat.AutoFlag.On
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.On
+    options.preprocess.resize.pad_value = FILL
+    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
     options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.BGR
-    options.preprocess.resize.width = options.preprocess.resize.height = 640
-    options.preprocess.resize.pad_value = FILL
     # GenericPreproc normalizes (pixel / 255 - mean) / std; preserve YOLOX's raw pixel domain.
-    options.preprocess.normalize.enable = pyneat.AutoFlag.On
     options.preprocess.normalize.mean = [0.0, 0.0, 0.0]
     options.preprocess.normalize.stddev = [1.0 / 255] * 3
     options.preprocess.normalize.has_explicit_stats = True

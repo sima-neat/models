@@ -187,14 +187,19 @@ not the MPK alone:
    It sets `preprocess.input_max_width` and `input_max_height` to the frame
    size. Otherwise Neat sizes its input buffers for 1920x1080, and the
    execution plan shows that size as the model's input.
-   YOLO26 resizes with `ResizeMode.Letterbox` and keeps Neat's default
-   scaling of pixels to [0, 1]. ResNet-50 and RF-DETR's backbone resize with
-   `ResizeMode.Stretch` and set `preprocess.preset =
+   YOLO26 resizes with `ResizeMode.Letterbox` and scales pixels to [0, 1]
+   with `normalize.has_explicit_stats = True`, which marks the default mean 0
+   and standard deviation 1 as explicit. ResNet-50 and RF-DETR's backbone
+   resize with `ResizeMode.Stretch` and set `preprocess.preset =
    NormalizePreset.ImageNet`. ViT-B/16, CLIP ViT-B/16 and SigLIP 2 ViT-B/16
    also stretch, and set their own mean and standard deviation (0.5 for
    ViT-B/16) in `preprocess.normalize.mean` and `stddev` with
    `normalize.has_explicit_stats = True`. Without a preset or explicit
-   statistics, Neat applies no mean or standard deviation.
+   statistics, Neat does not normalize the frame.
+   Each script sets `resize.enable = AutoFlag.On` beside the resize mode, so
+   the resize runs with that mode. It leaves the other `enable` switches at `Auto` and the resize
+   size unset: the formats, the preset and the statistics turn their steps
+   on, and Neat takes the size from the MPK.
 
 The report's `workload` names the dataset, the image, the frame, and the
 decoder settings. Preprocessing is part of the measurement and can bound

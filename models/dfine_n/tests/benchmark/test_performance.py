@@ -30,10 +30,10 @@ def test_native_normalization_declares_rgb_over_255_and_the_benchmark_frame(perf
     assert actual is options
     assert actual.advanced_execution.postprocess_target == "EV74"
     assert actual.preprocess.kind == "Image"
-    assert actual.preprocess.resize.mode == "Stretch"
+    assert (actual.preprocess.resize.mode, actual.preprocess.resize.enable) == ("Stretch", "On")
     assert (actual.preprocess.input_max_width, actual.preprocess.input_max_height) == (1280, 720)
     norm = actual.preprocess.normalize
-    assert norm.enable == "On" and norm.has_explicit_stats is True
+    assert norm.has_explicit_stats is True and not hasattr(norm, "enable")
     assert norm.mean == [0.0, 0.0, 0.0] and norm.stddev == [1.0, 1.0, 1.0]
 
 
