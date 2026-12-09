@@ -217,12 +217,14 @@ so a speculative profile is measured against normal decoding.
 Only declared stages run. No push benchmarks an on-demand LLiMa build. Dispatch
 **Vulcan Model Benchmarking** for the model and profile
 ([manual dispatch](ci-flow.md#manual-dispatch)). The workloads and report fields are in
-[LLiMa text and image performance](../../docs/benchmarking.md#llima-text-and-image-performance).
-A LLiMa benchmark fingerprint holds each component's compile run ID and no file digest.
+[LLiMa text and image performance](../../docs/benchmarking.md#llima-text-and-image-performance), and
+the accuracy datasets, prompt and shared sample count in
+[LLMs and VLMs](../../docs/local-accuracy-development.md#llms-and-vlms). A speculative profile
+declares no accuracy. A LLiMa benchmark fingerprint holds each component's compile run ID and no file digest.
 
 MoLE measures only a deployment that generates text. PyNeat measures a speech deployment:
 `benchmark_runner` in `benchmark_declarations.py` returns `pyneat` for it, so the job
 unpacks its dataset, `check_report` holds its report to the speech recognition requirements
 ([publication](publication.md)), and
 its performance fingerprint hashes `FRAME_TOOLING` and `SPEECH_PERFORMANCE_TOOLING` in place of
-`LLIMA_PERFORMANCE_TOOLING`.
+`LLIMA_PERFORMANCE_TOOLING`, and its accuracy fingerprint leaves out `LLIMA_ACCURACY_TOOLING`.

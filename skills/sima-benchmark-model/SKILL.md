@@ -15,7 +15,8 @@ It needs only the Python standard library, so it runs in PyNeat's environment.
 This skill measures MPKs. Compiling a model belongs to the `sima-compile-model`
 skill. Language and vision-language models run MoLE workloads instead, which
 [DevKit performance](https://github.com/sima-neat/models/blob/main/docs/benchmarking.md#llima-text-and-image-performance)
-describes.
+describes, and [their accuracy](references/generation-accuracy.md) is scored
+with MoLE too.
 
 ## Steps
 

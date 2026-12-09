@@ -57,11 +57,12 @@ fingerprint inputs of every model: `scripts/run_model_compilation.sh`, the compi
 `tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
 `scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
 `BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, and `ACCURACY_TOOLING` in `fingerprints.py`, the
-compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Five
+compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Six
 more lists there each cover part of the models: `FIDELITY_TOOLING` recompiles each model that
 declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 `tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
-`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
+`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `LLIMA_ACCURACY_TOOLING` the accuracy
+of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
 shared speech timing and recording reader, that of each model with the task
 `automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
 transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy

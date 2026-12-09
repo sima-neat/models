@@ -53,7 +53,8 @@ does not. CI rejects the package otherwise.
 Use DevKit accuracy when a task metric needs the model's own decoding and
 scoring, such as top-1 accuracy for a classifier or COCO mAP for a detector.
 The model's `scripts/accuracy.py` runs every compiled MPK of a build profile
-on a DevKit with PyNeat, on each dataset `accuracy` names:
+on a DevKit with PyNeat, on each dataset `accuracy` names. An LLM or VLM runs
+with MoLE instead ([LLMs and VLMs](#llms-and-vlms)):
 
 ```yaml
 accuracy:
@@ -245,6 +246,52 @@ DevKit, because `accuracy.py` imports `calibration.py`, which imports
 `model_inputs.images`. Install `requirements-accuracy.txt` first, as
 [step 8 of Getting started](getting-started.md#8-measure-accuracy) does.
 
+### LLMs and VLMs
+
+A model that LLiMa compiles and that generates text is scored with MoLE in place
+of PyNeat. Its `scripts/accuracy.py` calls
+[`generation_accuracy.py`](../tools/model_report/generation_accuracy.py), which
+starts the deployment's MoLE server on the DevKit and scores one dataset per
+kind of model:
+
+| Model | Dataset | Task | Metric |
+| --- | --- | --- | --- |
+| LLM | `gsm8k-val`, the 1,319 GSM8K test questions | Zero-shot, in the model's chat template with thinking off: the question, then `Please reason step by step, and put your final answer within \boxed{}.` Up to 512 answer tokens. | `gsm8k_exact_match`: lm-eval's exact match on the last number of the answer, as its `flexible-extract` filter scores it, with a pattern that requires a digit, since lm-eval's also matches the `$$` around a boxed answer |
+| VLM | `realworldqa-val`, the 765 RealWorldQA test questions | lmms-eval's `realworldqa` task through MoLE's image accuracy | `realworldqa_accuracy`: lmms-eval's exact match |
+
+```yaml
+accuracy:
+  datasets:
+  - {id: gsm8k, variant: val, sha256: 76827afa…, size_bytes: 365032}
+  samples: 80
+```
+
+`samples` keeps the stage within 45 minutes on the largest model. Every LLM
+declares the same `samples` for GSM8K and every VLM the same for RealWorldQA,
+and the scorer draws `random.Random(0).sample` of that many questions, so every
+model answers the same questions and scores compare across models.
+`tests/test_generation_accuracy.py` fails when two models differ. On a
+Modalix DevKit at 1 GHz, a GSM8K answer takes about 3 seconds on Qwen3-0.6B
+and 24 on Qwen3-8B, and a RealWorldQA question about 4 seconds on Qwen3.5-9B.
+
+`run_model_accuracy.sh` runs the script in MoLE's Python, with `--deployment`
+in place of `--mpk`, offline, and with Hugging Face's cache in `WORK_DIR`. To run
+it by hand, install MoLE as
+[`install_mole_benchmark_runtime.sh`](../scripts/install_mole_benchmark_runtime.sh)
+does and unpack the dataset archive:
+
+```bash
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 PYTHONPATH=tools /media/nvme/llima/mole-venv/bin/python \
+  models/qwen3_0_6b/scripts/accuracy.py --deployment <deployment folder> \
+  --dataset gsm8k-val=<extracted dataset> --limit 80 --output /media/nvme/neat-tests/qwen3-accuracy
+```
+
+The report names LLiMa and MoLE in place of PyNeat. Beside it, the script saves
+each GSM8K prompt, answer and extracted number to `gsm8k-answers.jsonl`, and
+MoLE saves each RealWorldQA answer to `accuracy-answers.jsonl`. Speculative
+builds have no accuracy stage: MoLE scores no image task on a speculative build,
+and their answers match their ordinary model's.
+
 ### FP32 baseline
 
 When no published score matches the package's setup, such as SuperGlue's 512
@@ -275,7 +322,7 @@ the sha256 of the file Vulcan Model Convert published.
 
 `model-report.json` follows
 [`model-report.schema.json`](../schemas/model-report.schema.json): the stage,
-the PyNeat version and build, and `datasets`, which gives for each dataset source
+the PyNeat version and build, or the LLiMa and MoLE versions for an LLM or VLM, and `datasets`, which gives for each dataset source
 ID its evaluated split and sample counts, one number per metric, and free-form
 `details`. The model, build profile, MPK digests, and board are not report
 fields. CI records them when it publishes the report.

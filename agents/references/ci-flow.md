@@ -229,8 +229,8 @@ Runs on a GitHub-hosted runner.
    as data.
 3. `model-registry benchmark-job` prints the backend (`core` for MPKs or `llima` for a
    deployment folder), the runner (`mole` for a deployment that generates text, `pyneat` for
-   every other model, a speech deployment included), and the DevKit job's timeout: 45 minutes, 90 for LLiMa performance, and 4320 for a speculative profile
-   with a `benchmark_baseline`.
+   every other model, a speech deployment included), and the DevKit job's timeout: 45 minutes, 90 for LLiMa performance plus 60 for accuracy of a model
+   MoLE measures, and 4320 for a speculative profile with a `benchmark_baseline`.
 4. `scripts/require_source_board_tooling.sh` fails when the workflow revision and the
    source revision differ in a file the benchmark fingerprints hash. The newer push then
    benchmarks the build.
@@ -258,8 +258,8 @@ with `-datasets` appended, `DATASET_DIR` ([benchmark input](../../docs/benchmark
    credentials. It verifies each file against the staged SHA-256 and size, retries a failed
    or cut-off transfer through a fresh link, and restores runtime files from the package
    archive ([staging a published build](publication.md#staging-a-published-build)).
-5. For the `pyneat` runner it installs the Dataset Registry wheel, assumes the dataset
-   reader role, and runs `scripts/cache_accuracy_dataset.sh`, which refuses to run when the
+5. For an accuracy stage, and for the performance stage of the `pyneat` runner, it installs
+   the Dataset Registry wheel, assumes the dataset reader role, and runs `scripts/cache_accuracy_dataset.sh`, which refuses to run when the
    NVMe is not mounted. The script unpacks every dataset into `DATASET_DIR` through
    `scripts/unpack_benchmark_datasets.sh`, so the stages later need no credentials and read
    no archive. A Dataset Registry resolution holds a board-wide lock, so concurrent jobs
@@ -269,10 +269,13 @@ with `-datasets` appended, `DATASET_DIR` ([benchmark input](../../docs/benchmark
 6. `model-registry ensure-neat-core --repository _source --environment production`
    prepares Core.
 7. For the `mole` runner, `scripts/install_mole_benchmark_runtime.sh` installs MoLE from
-   the LLiMa pin and reuses a matching installation on the NVMe.
+   the LLiMa pin and reuses a matching installation on the NVMe. It then pins `filelock`
+   below 4, because lmms-eval 0.7.3, which scores image accuracy, imports a module
+   filelock 4 removed.
 8. `scripts/run_model_performance.sh` measures performance. It needs steps 4 and 6, and
    step 5 or step 7.
-9. `scripts/run_model_accuracy.sh` measures accuracy. It needs steps 4, 5, and 6.
+9. `scripts/run_model_accuracy.sh` measures accuracy. It needs steps 4, 5, and 6, and step 7
+   for the `mole` runner.
 10. After each measurement, `scripts/run_model_tests.sh` runs the model's test of that
     stage on `model-report.json` and writes `passed`, `failed`, or `skipped` to
     `test-status.txt`.
@@ -323,7 +326,9 @@ It lists the build with `model-component-artifacts` and passes each MPK as `--mp
 `--deployment` for a build that is a deployment folder. It passes the build's `runtime_files` folder as
 `--resources` when the compile declared any, and passes `--limit` when `model.yaml` sets
 `accuracy.samples`. It installs `scripts/requirements-accuracy.txt`, runs `accuracy.py`,
-and runs `check-report`.
+and runs `check-report`. For the `mole` runner it runs `accuracy.py` in MoLE's Python with
+`--deployment`, the datasets and `--limit`, offline, with Hugging Face's cache and temporary
+files in `WORK_DIR`.
 
 ### `publish` and `check`
 

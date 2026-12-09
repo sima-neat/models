@@ -3,7 +3,9 @@
 Accuracy asks how well the compiled model does its task, such as top-1 accuracy
 for a classifier or COCO mAP for a detector. It needs the model's own decoding
 and scoring, so a model's `scripts/accuracy.py` runs every compiled MPK of a
-build on the DevKit with PyNeat. Two other measurements are not accuracy:
+build on the DevKit with PyNeat. A language or vision-language model is scored
+with MoLE instead ([accuracy of an LLM or VLM](generation-accuracy.md)). Two
+other measurements are not accuracy:
 
 - Numerical fidelity compares the quantized model's numbers with the source
   model's during compilation, before the MLA compile. It is a numerical
