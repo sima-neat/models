@@ -79,7 +79,7 @@ that step counts toward the latencies too.
 
 An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
 between speech models. The latency is not, because a step of one model holds a
-different amount of audio from a step of another: a 2 s window against a 560 ms
+different amount of audio from a step of another: a 2 s window against a 320 ms
 chunk. The stage latencies show whether the encoder on the MLA or the frontend
 and decoder on the CPU bound a model.
 

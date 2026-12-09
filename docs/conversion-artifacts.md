@@ -127,6 +127,9 @@ converted files:
 - any file in a subfolder of `scripts/`
 - the ONNX opset, `onnx.opset` in `deps/manifest.json`, which changes every
   conversion-backed model at once
+- the model ID, which is its folder name: a renamed or copied model folder has
+  no conversion until Convert runs for it, and the orchestrator cannot plan the
+  branch before that
 
 Three files never count, wherever they sit: `requirements-compile.txt`,
 `requirements-accuracy.txt`, and `requirements-performance.txt`.

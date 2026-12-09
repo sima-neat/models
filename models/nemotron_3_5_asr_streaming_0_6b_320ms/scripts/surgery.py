@@ -49,9 +49,9 @@ JOINER_OUTPUTS = ("logits",)
 
 # Sizes the fixed-shape inputs are padded to. chunk_sizes checks that the chunk profile fits each.
 FEATURE_STATE_WIDTH = 136  # sub0 holds one feature frame with its convolution padding: 131 values at 128 mel bins.
-SUBSAMPLING_MASK_ROWS = 48  # Stage 1's rows start at row 0 (28 at 560 ms) and stage 2's at STAGE_2_MASK_ROW (14).
+SUBSAMPLING_MASK_ROWS = 48  # Stage 1's rows start at row 0 (16 at 320 ms) and stage 2's at STAGE_2_MASK_ROW (8).
 STAGE_2_MASK_ROW = 32
-ATTENTION_BIAS_WIDTH = 64  # One score per cached key and per key of the chunk: 63 at 560 ms.
+ATTENTION_BIAS_WIDTH = 64  # One score per cached key and per key of the chunk: 60 at 320 ms.
 # Added to the attention scores of key slots a recording has not filled yet. Softmax gives them weight 0,
 # exp(-10000) being 0 in float32, and the value stays finite in BF16.
 MASKED_SCORE = -10000.0
@@ -68,9 +68,9 @@ PARITY_SEED = 440
 # The second chunk runs on the memory the first one returned, so the check covers non-zero states.
 PARITY_CHUNKS = 2
 # Largest allowed difference between the exported encoder and upstream's streaming encoder on any `encoded` value.
-# Measured 6.4e-5 on chunk 1 and 1.3e-4 on chunk 2 with ONNX Runtime 1.21.1 against PyTorch 2.8.0 in the SDK's
-# Model Compiler environment, so the limit leaves about four times that for another machine's arithmetic.
-PARITY_TOLERANCE = 5e-4
+# Measured from 1.3e-5 to 5.3e-4 on chunk 2 across Model Compiler machines, with ONNX Runtime 1.21.1 against PyTorch
+# 2.8.0, on encoded values up to about 0.6; the limit leaves about twice the largest for another machine's arithmetic.
+PARITY_TOLERANCE = 1e-3
 
 
 def _require(condition: bool, message: str) -> None:

@@ -12,8 +12,6 @@ import pytest
 from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
 
-SAMPLE_RATE = 16000
-
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
@@ -24,33 +22,18 @@ def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> Non
     assert fleurs["evaluated_samples"] == fleurs["available_samples"]
 
 
-def _write_dataset(directory: Path, sentences: dict[str, str]) -> None:
-    """A FLEURS test split with one second of PCM16 sound per sentence, listed in reverse filename order."""
-    import wave
-
-    (directory / "audio/test").mkdir(parents=True)
-    rows = []
-    for position, (name, sentence) in enumerate(sentences.items(), start=1):
-        # Each sample holds the recording's position as hundredths of full scale.
-        audio = np.full(SAMPLE_RATE, round(position / 100 * 32768), "<i2")
-        with wave.open(str(directory / "audio/test" / name), "wb") as stream:
-            stream.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
-            stream.writeframes(audio.tobytes())
-        rows.append(f"{position}\t{name}\t{sentence}\t{sentence.lower()}\tx\t{len(audio)}\tFEMALE")
-    (directory / "test.tsv").write_text("\n".join(reversed(rows)) + "\n", encoding="utf-8")
-
-
 def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     tmp_path: Path,
     load_script: Callable[[str], ModuleType],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    write_marked_fleurs: Callable[[Path, dict[str, str]], None],
 ) -> None:
     accuracy = load_script("accuracy")
     sentences = {"1.wav": "The colour is grey.", "2.wav": "A dog ran home.", "3.wav": "Birds sing."}
     # The first transcript differs only in case, punctuation and spelling; the second lacks a word.
     heard = ["the color is gray", "A dog ran", "Birds sing."]
-    _write_dataset(tmp_path / "dataset", sentences)
+    write_marked_fleurs(tmp_path / "dataset", sentences)
     package = tmp_path / "package"
     package.mkdir()
     (package / "runtime_config.json").write_text("{}", encoding="utf-8")

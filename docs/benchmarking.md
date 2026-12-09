@@ -259,7 +259,7 @@ The report holds no `throughput_fps` and no `energy_per_inference_joules`,
 because a step of one model holds a different amount of audio from a step of
 another. Compare speech models by `rtfx`. The script passes one sentence that names what the model
 runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
-and 2 s lookahead audio, or Nemotron's 560 ms cached chunks. The workload holds
+and 2 s lookahead audio, or Nemotron's 320 ms cached chunks. The workload holds
 that sentence with the number of recordings or clips and the audio they hold.
 
 A model without an accuracy dataset builds a fixed, realistic input in its

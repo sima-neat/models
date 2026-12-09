@@ -28,7 +28,7 @@ model
 ├── calibrations ─────────── optional: Dataset Registry archives build profiles calibrate on
 ├── build_profiles ───────── each variant's per-component build parameters
 ├── pipeline ─────────────── optional: run order, for the model browser
-├── numerical_fidelity ───── optional: compiled outputs compared during compilation
+├── numerical_fidelity ───── optional: quantized outputs compared during compilation
 ├── accuracy ─────────────── optional: whole-model DevKit accuracy
 ├── performance ──────────── optional: whole-model or independent-component DevKit performance
 └── reference_metrics ────── optional: reference scores shown beside the measured accuracy

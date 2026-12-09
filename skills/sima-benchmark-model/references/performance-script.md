@@ -350,6 +350,12 @@ report.save(output)
   layout in the `sima-compile-model` skill's model recipe took its RTFx on single
   FLEURS recordings from 3.3 to 9.3. Name the thread count the script uses beside
   the step times that chose it.
+- A streaming model's second audio window reaches back before the recording
+  when the first call's mel frames times the hop are fewer samples than half
+  the FFT size. Nemotron 3.5 ASR Streaming at 80 ms reads 1 frame of 160
+  samples against an FFT of 512, so its second window starts 96 samples before
+  sample 0. Fill those samples with zeros, as the centered STFT does. A Python
+  slice from a negative start reads from the end of the recording instead.
 - Run the MPK through `pyneat.Model`, so the report holds its execution plan.
   Core exports no execution plan for a hand-built `Graph`. Nemotron 3.5 ASR
   Streaming runs a hand-built `Graph` anyway, because its state tensors go back

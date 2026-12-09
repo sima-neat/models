@@ -13,17 +13,12 @@ from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
 from model_registry.model import load_model
 
 
-def _declared_source(convert: ModuleType) -> dict:
-    files = [{"path": name} for name in (convert.CHECKPOINT, *convert.ASSETS)]
-    return {"type": "file_set", "entrypoint": convert.CHECKPOINT, "files": files}
-
-
 @pytest.mark.parametrize("case", ["valid", "single file", "other entrypoint", "missing asset", "extra file"])
 def test_validate_source_requires_the_checkpoint_and_its_processor_files(
-    load_script: Callable[[str], ModuleType], case: str
+    load_script: Callable[[str], ModuleType], case: str, hugging_face_file_set: Callable[[ModuleType], dict]
 ) -> None:
     convert = load_script("convert")
-    source = _declared_source(convert)
+    source = hugging_face_file_set(convert)
     if case == "single file":
         source["type"] = "file"
     elif case == "other entrypoint":
@@ -40,22 +35,11 @@ def test_validate_source_requires_the_checkpoint_and_its_processor_files(
             convert.validate_source(source)
 
 
-def _write_source(directory: Path, convert: ModuleType) -> tuple[Path, dict, dict]:
-    """A two-tensor checkpoint with one asset per name convert.py bundles, and stand-in frontend arrays."""
-    torch = pytest.importorskip("torch")
-    safetensors = pytest.importorskip("safetensors.torch")
-    tensors = {"weight": torch.arange(12, dtype=torch.float32).reshape(3, 4), "count": torch.tensor([3])}
-    source = directory / convert.CHECKPOINT
-    safetensors.save_file(tensors, source)
-    for name in convert.ASSETS:
-        # Windows line ends must survive: the processor files are bundled as they are.
-        (directory / name).write_bytes(f'{{"file": "{name}"}}\r\n'.encode())
-    frontend = {"mel_filters": torch.rand(4, 9), "window": torch.hann_window(8, periodic=False)}
-    return source, tensors, frontend
-
-
 def test_convert_bundles_tensors_processor_files_and_frontend_unchanged(
-    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    write_small_safetensors_source: Callable[[Path, ModuleType], tuple[Path, dict, dict]],
 ) -> None:
     import numpy as np
 
@@ -63,7 +47,7 @@ def test_convert_bundles_tensors_processor_files_and_frontend_unchanged(
     torch = pytest.importorskip("torch")
     safetensors = pytest.importorskip("safetensors.torch")
     (tmp_path / "source").mkdir()
-    source, tensors, frontend = _write_source(tmp_path / "source", convert)
+    source, tensors, frontend = write_small_safetensors_source(tmp_path / "source", convert)
     # The real arrays need transformers and librosa; the bundle only has to carry them.
     monkeypatch.setattr(convert, "frontend_arrays", lambda directory: frontend)
 
@@ -84,11 +68,14 @@ def test_convert_bundles_tensors_processor_files_and_frontend_unchanged(
 
 @pytest.mark.parametrize("case", ["valid", "changed tensor", "missing tensor", "changed asset", "changed frontend"])
 def test_validate_bundle_requires_every_source_value_unchanged(
-    tmp_path: Path, load_script: Callable[[str], ModuleType], case: str
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
+    case: str,
+    write_small_safetensors_source: Callable[[Path, ModuleType], tuple[Path, dict, dict]],
 ) -> None:
     convert = load_script("convert")
     torch = pytest.importorskip("torch")
-    source, tensors, frontend = _write_source(tmp_path, convert)
+    source, tensors, frontend = write_small_safetensors_source(tmp_path, convert)
     assets = {name: (tmp_path / name).read_bytes().decode("utf-8") for name in convert.ASSETS}
     saved_frontend = dict(frontend)
     if case == "changed tensor":
