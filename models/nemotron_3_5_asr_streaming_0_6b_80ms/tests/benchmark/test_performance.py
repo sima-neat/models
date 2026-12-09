@@ -13,9 +13,12 @@ from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
 
 SAMPLE_RATE = 16000
-# Where each of a recording's first three audio windows ends at 560 ms chunks: 49 feature frames of 160 samples
-# reach sample 7880 with half a 400-sample window, and each later chunk adds 56 frames, 8960 samples.
-WINDOW_ENDS = [7880, 16944, 25904]
+# Where each of a recording's first three audio windows ends at 80 ms chunks: 1 feature frame reaches sample 200
+# with half a 400-sample window, and each later chunk adds 8 frames of 160 samples, 1280 samples.
+WINDOW_ENDS = [200, 1584, 2864]
+# The second window starts this many samples before the recording: its first frame at sample 160 less half a
+# 512-point transform.
+SECOND_WINDOW_LEADING_ZEROS = 96
 
 
 def test_performance_meets_its_expected_values(
@@ -41,82 +44,49 @@ def test_performance_records_that_the_graph_route_has_no_execution_plan(performa
     assert plan["status"] == "unavailable" and "Graph route" in plan["reason"]
 
 
-def _runtime_config(model_dir: Path, load_script: Callable[[str], ModuleType]) -> dict[str, Any]:
-    """runtime_config.json as surgery.py writes it for the pinned checkpoint and the declared build profile."""
-    pytest.importorskip("onnx")
-    yaml = pytest.importorskip("yaml")
-    surgery = load_script("surgery")
-    document = json.loads((model_dir / "tests/fixtures/checkpoint_config.json").read_text(encoding="utf-8"))
-    encoder = SimpleNamespace(**document["config"]["encoder_config"])
-    config = SimpleNamespace(**{**document["config"], "encoder_config": encoder})
-    profiles = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["build_profiles"]
-    (profile,) = profiles.values()
-    sizes = surgery.chunk_sizes(profile["components"]["model"]["parameters"], config, document["processor_config"])
-    return surgery.runtime_config(sizes, config, document["processor_config"])
-
-
-def _transcriber(
-    benchmark: ModuleType, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, language: str = "en-US"
-) -> Any:
-    """A Transcriber without a DevKit: tensors stay NumPy arrays and the encoder returns marked state outputs."""
-    transcriber = benchmark.Transcriber.__new__(benchmark.Transcriber)
-    transcriber.config = config
-    transcriber.prompts = {"auto": 101, "en-US": 0}
-    transcriber.language_prompt = transcriber.prompt_index(language)
-    transcriber.filters = transcriber.window = transcriber.predictor = transcriber.joiner = None
-    transcriber.zero_states = {name: "zero" for name in config["state_feedback"].values()}
-    transcriber.zero_states[config["feature_state"]["input"]] = "zero"
-    transcriber.tokenizer = SimpleNamespace(decode=lambda tokens, **_: "Hello")
-    transcriber.tensor = lambda value: value
-    transcriber.calls = []
-
-    def encode(inputs: dict[str, Any]) -> tuple[np.ndarray, dict[str, str]]:
-        transcriber.calls.append(dict(inputs))
-        outputs = {output: f"{output}@{len(transcriber.calls)}" for output in config["state_feedback"]}
-        return np.zeros((1, config["chunk_frames"], config["decoder_hidden_size"]), np.float32), outputs
-
-    transcriber.encode = encode
-    monkeypatch.setattr(benchmark, "Decoder", lambda *_: SimpleNamespace(tokens=[1], step=lambda encoded: None))
-    return transcriber
-
-
-def test_transcribe_builds_each_call_of_the_560_ms_profile(
-    model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+def test_transcribe_builds_each_call_of_the_80_ms_profile(
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    nemotron_runtime_config: Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]],
+    nemotron_transcriber: Callable[..., Any],
 ) -> None:
     benchmark = load_script("performance")
-    config = _runtime_config(model_dir, load_script)
-    transcriber = _transcriber(benchmark, config, monkeypatch)
+    config = nemotron_runtime_config(model_dir, load_script)
+    transcriber = nemotron_transcriber(benchmark, config, monkeypatch)
     windows = []
 
     def log_mel(
         samples: np.ndarray, filters: Any, window: Any, frontend: dict[str, Any], *, center: bool
     ) -> np.ndarray:
         """Features whose every frame holds its 1-based number, with a few spare frames to cut."""
-        windows.append((int(samples[0]), len(samples), center))
+        # Zeros before the first audio sample stand for samples before the recording.
+        first_audio = int(np.flatnonzero(samples)[0])
+        windows.append((int(samples[first_audio]) - 1 - first_audio, len(samples), center))
         frames = np.arange(1, 61, dtype=np.float32)
         return np.repeat(frames[None, :, None], config["mel_bins"], axis=2)
 
     monkeypatch.setattr(benchmark, "log_mel", log_mel)
-    # Each sample holds its own index, so a window shows where it starts.
-    audio = np.arange(88000, dtype=np.float32)
+    # Each sample holds its own index plus 1, so a window shows where it starts and 0 marks padding.
+    audio = np.arange(1, 88001, dtype=np.float32)
 
     texts = [step.text for step in transcriber.transcribe(audio)]
 
     first, second, last = transcriber.calls[0], transcriber.calls[1], transcriber.calls[-1]
-    assert windows[:3] == [(0, 7880, True), (7584, 9360, False), (16544, 9360, False)]
+    assert windows[:3] == [(0, 200, True), (-96, 1680, False), (1184, 1680, False)]
     assert [start + size for start, size, _ in windows[:3]] == WINDOW_ENDS
-    assert texts == ["Hello"] * len(transcriber.calls) and len(transcriber.calls) == len(windows) == 10
-    # The first call's 49 frames follow 7 zero frames; a later call carries 56.
-    assert first["features"].shape == second["features"].shape == (1, 56, 128)
-    assert first["features"][0, :, 0].tolist() == [0] * 7 + list(range(1, 50))
-    assert second["features"][0, :, 0].tolist() == list(range(1, 57))
+    assert texts == ["Hello"] * len(transcriber.calls) and len(transcriber.calls) == len(windows) == 70
+    # The first call's 1 frame follows 7 zero frames; a later call carries 8.
+    assert first["features"].shape == second["features"].shape == (1, 8, 128)
+    assert first["features"][0, :, 0].tolist() == [0] * 7 + [1]
+    assert second["features"][0, :, 0].tolist() == list(range(1, 9))
     assert first["subsampling_mask"].shape == (1, 48, 1, 1)
     assert np.flatnonzero(first["subsampling_mask"] == 0).tolist() == [0, 1, 2, 32]
     assert second["subsampling_mask"].all()
-    # Seven more key slots hold real frames after each chunk, until all 56 do.
-    assert first["attention_bias"].shape == (1, 7, 64, 1)
+    # One more key slot holds a real frame after each chunk, until all 56 do.
+    assert first["attention_bias"].shape == (1, 1, 64, 1)
     hidden_slots = [int((call["attention_bias"][0, 0, :, 0] == -10000).sum()) for call in transcriber.calls]
-    assert hidden_slots == [56, 49, 42, 35, 28, 21, 14, 7, 0, 0]
+    assert hidden_slots == [56 - index for index in range(57)] + [0] * 13
     assert all(
         (call["attention_bias"][0, :, slots:] == 0).all() for call, slots in zip(transcriber.calls, hidden_slots)
     )
@@ -128,19 +98,23 @@ def test_transcribe_builds_each_call_of_the_560_ms_profile(
         "b00/next_keys@1",
         "b23/next_conv@1",
     )
-    assert last["b00/values"] == "b00/next_values@9"
+    assert last["b00/values"] == "b00/next_values@69"
     # The first convolution's state is the previous chunk's last feature frame between 2 and 6 padding values.
     assert second["sub0"].shape == (1, 1, 136, 1)
-    assert second["sub0"].ravel().tolist() == [0, 0] + [49] * 128 + [0] * 6
-    assert last["sub0"].ravel().tolist() == [0, 0] + [56] * 128 + [0] * 6
+    assert second["sub0"].ravel().tolist() == [0, 0] + [1] * 128 + [0] * 6
+    assert last["sub0"].ravel().tolist() == [0, 0] + [8] * 128 + [0] * 6
 
 
 def test_transcribe_stops_at_the_window_the_audio_ends_in(
-    model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    nemotron_runtime_config: Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]],
+    nemotron_transcriber: Callable[..., Any],
 ) -> None:
     benchmark = load_script("performance")
-    config = _runtime_config(model_dir, load_script)
-    transcriber = _transcriber(benchmark, config, monkeypatch, language="auto")
+    config = nemotron_runtime_config(model_dir, load_script)
+    transcriber = nemotron_transcriber(benchmark, config, monkeypatch, language="auto")
     lengths = []
 
     def log_mel(samples: np.ndarray, *_: Any, **__: Any) -> np.ndarray:
@@ -149,21 +123,52 @@ def test_transcribe_stops_at_the_window_the_audio_ends_in(
 
     monkeypatch.setattr(benchmark, "log_mel", log_mel)
 
-    list(transcriber.transcribe(np.ones(10000, np.float32)))
+    list(transcriber.transcribe(np.ones(2000, np.float32)))
 
-    # The second window starts at sample 7584 and holds the 2416 samples left, then zeros.
-    assert lengths == [(7880, 7880), (9360, 2416)]
+    # The second window holds 96 zeros before the recording; the third starts at sample 1184 and holds the 816
+    # samples left, then zeros.
+    assert lengths == [(200, 200), (1680, 1584), (1680, 816)]
     assert transcriber.calls[0]["language_one_hot"].argmax() == 101
     with pytest.raises(ValueError, match="unknown language prompt 'xx'"):
         transcriber.prompt_index("xx")
 
 
+def test_transcribe_pads_the_second_window_with_zeros_before_the_recording(
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    nemotron_runtime_config: Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]],
+    nemotron_transcriber: Callable[..., Any],
+) -> None:
+    benchmark = load_script("performance")
+    config = nemotron_runtime_config(model_dir, load_script)
+    transcriber = nemotron_transcriber(benchmark, config, monkeypatch)
+    windows = []
+
+    def log_mel(samples: np.ndarray, *_: Any, **__: Any) -> np.ndarray:
+        windows.append(samples)
+        return np.ones((1, 60, config["mel_bins"]), np.float32)
+
+    monkeypatch.setattr(benchmark, "log_mel", log_mel)
+    audio = np.arange(1, 4001, dtype=np.float32)
+
+    list(transcriber.transcribe(audio))
+
+    # A slice from a negative start would read the recording's end, or nothing, in place of these zeros.
+    second = windows[1]
+    assert len(second) == 1680
+    assert not second[:SECOND_WINDOW_LEADING_ZEROS].any()
+    assert second[SECOND_WINDOW_LEADING_ZEROS:].tolist() == audio[: 1680 - SECOND_WINDOW_LEADING_ZEROS].tolist()
+
+
 def test_log_mel_matches_a_direct_transform_of_each_frame(
-    model_dir: Path, load_script: Callable[[str], ModuleType]
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    nemotron_runtime_config: Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]],
 ) -> None:
     pytest.importorskip("scipy")
     benchmark = load_script("performance")
-    frontend = _runtime_config(model_dir, load_script)["frontend"]
+    frontend = nemotron_runtime_config(model_dir, load_script)["frontend"]
     rng = np.random.default_rng(0)
     audio = rng.normal(size=4000).astype(np.float32)
     filters = rng.uniform(size=(128, 257)).astype(np.float32)
@@ -207,7 +212,7 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
     heard, languages = [], []
 
     class Transcriber:
-        config = {"chunk_ms": 560}
+        config = {"chunk_ms": 80}
         run = SimpleNamespace(json=lambda: json.dumps({"schema": "sima.neat.graph_run"}))
 
         def __init__(self, mpk: Path, package: Path, language: str) -> None:
@@ -249,7 +254,7 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
     assert component["execution_plan"]["status"] == "unavailable"
     assert component["mla_layer_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "layers": []}
     assert component["mla_stage_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "stages": []}
-    assert "en-US language prompt" in report["workload"] and "560 ms cached chunks" in report["workload"]
+    assert "en-US language prompt" in report["workload"] and "80 ms cached chunks" in report["workload"]
     encoder_run = json.loads((tmp_path / "results/encoder-run.json").read_text(encoding="utf-8"))
     assert encoder_run == {"schema": "sima.neat.graph_run"}
     assert json.loads(capsys.readouterr().out)["rtfx"] == 2

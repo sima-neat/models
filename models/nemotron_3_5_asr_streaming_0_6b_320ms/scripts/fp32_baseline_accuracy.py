@@ -2,7 +2,7 @@
 
 Run it from the repository root, on a host with PyTorch, transformers, onnxsim and the accuracy requirements:
 
-    PYTHONPATH=tools python models/nemotron_3_5_asr_streaming_0_6b/scripts/fp32_baseline_accuracy.py \\
+    PYTHONPATH=tools python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/fp32_baseline_accuracy.py \\
         --weights <weights.pth from convert.py> --graphs <export directory> \\
         --dataset fleurs-en-us-test=<extracted dataset> --output fp32-baseline.json
 
