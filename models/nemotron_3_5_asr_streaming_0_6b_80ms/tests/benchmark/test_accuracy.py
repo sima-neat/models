@@ -19,9 +19,10 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
 
 
-def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> None:
+def test_accuracy_scores_the_seeded_200_of_the_647_fleurs_recordings(accuracy: dict[str, Any]) -> None:
     fleurs = accuracy["datasets"]["fleurs-en-us-test"]
-    assert fleurs["evaluated_samples"] == fleurs["available_samples"]
+    # model.yaml caps accuracy.samples at 200.
+    assert (fleurs["evaluated_samples"], fleurs["available_samples"]) == (200, 647)
 
 
 def _write_dataset(directory: Path, sentences: dict[str, str]) -> None:
