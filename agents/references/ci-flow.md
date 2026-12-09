@@ -328,7 +328,8 @@ It lists the build with `model-component-artifacts` and passes each MPK as `--mp
 `model.yaml` set `samples`, which must then be the same for each. It installs `scripts/requirements-accuracy.txt`, runs `accuracy.py`,
 and runs `check-report`. For the `mole` runner it runs `accuracy.py` in MoLE's Python with
 `--deployment`, the datasets and a `--limit <name>=<samples>` for each dataset that sets `samples`, offline, with Hugging Face's cache and temporary
-files in `WORK_DIR`.
+files in `WORK_DIR`. It then runs `check-accuracy-samples`, which fails the run when a dataset that sets no
+`samples` has an `evaluated_samples` below its `available_samples`.
 
 ### `publish` and `check`
 

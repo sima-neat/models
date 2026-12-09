@@ -53,9 +53,11 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    fidelity](../../../docs/local-accuracy-development.md). Judge the workload and the
    measurement settings with
    [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). The step is done
-   when each script runs with only the arguments those pages name, `accuracy.py` draws no
-   subset of its own, and each output is checked as [`rules.md`
-   "Benchmark"](../../rules.md#benchmark) says. The accuracy datasets and each one's
+   when each script runs with only the arguments those pages name, `accuracy.py` draws its
+   sample through `subset.sample`, `fleurs.sample` for a speech model, or `genai_accuracy.evaluate`
+   for an LLM or VLM ([`coding-style.md`
+   "accuracy.py"](../../coding-style.md#accuracypy)), and each output is checked as
+   [`rules.md` "Benchmark"](../../rules.md#benchmark) says. The accuracy datasets and each one's
    `samples` live only in `model.yaml`'s `accuracy` block: `accuracy.py` scores the datasets
    it receives as `--dataset` and `--limit`, and names no dataset, split, or sample count
    of its own.

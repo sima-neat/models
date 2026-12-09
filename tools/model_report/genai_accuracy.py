@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 import re
 import signal
 import socket
@@ -27,11 +26,12 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+from model_inputs import subset
+
 from . import Report, from_accuracy, log
 
-# A limit scores random.Random(SAMPLE_SEED).sample(rows, limit), so models that declare the same samples for a dataset
-# score the same questions, and tests/test_genai_accuracy.py checks that a smaller limit's questions fall inside a
-# larger one's.
+# A limit scores the rows subset.sample draws, so models that declare the same samples for a dataset score the same
+# questions, and tests/test_genai_accuracy.py checks that a smaller limit's questions fall inside a larger one's.
 SAMPLE_SEED = 0
 # Exact match on the last number of the answer, as the flexible-extract filter of lm-eval's GSM8K tasks scores it.
 GSM8K_FILTER = "flexible-extract"
@@ -67,10 +67,8 @@ IMAGE_TAG = re.compile(r"<image(?:\s+\d+)?>")
 
 
 def sample(available: int, limit: int | None) -> list[int]:
-    """Every row in its upstream order, or the same seeded random rows for every model."""
-    if limit is None or limit >= available:
-        return list(range(available))
-    return random.Random(SAMPLE_SEED).sample(range(available), limit)
+    """Every row, or the seeded draw of rows every model shares, in upstream order."""
+    return subset.sample(range(available), None if limit is None or limit >= available else limit)
 
 
 def image_tags_as_text(row: dict[str, Any]) -> dict[str, str]:

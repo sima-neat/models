@@ -14,6 +14,7 @@ import yaml
 from model_registry.errors import ValidationError
 from model_registry.model_tests import (
     TEST_GROUPS,
+    accuracy_sample_shortfalls,
     load_model_tests,
     measured_shortfalls,
     require_reference_accuracy,
@@ -267,6 +268,37 @@ def test_measured_shortfalls_allow_performance_its_own_drop_and_rise(tmp_path: P
         "throughput_fps 89 is below 100 by more than 10%",
         "latency_avg_ms 2.21 is above 2 by more than 10%",
     ]
+
+
+@pytest.mark.parametrize(
+    ("samples", "counts", "shortfalls"),
+    [
+        (None, {"imagenet-val": (50000, 50000), "coco-val": (5000, 5000)}, []),
+        (
+            None,
+            {"imagenet-val": (5000, 50000), "coco-val": (5000, 5000)},
+            ["imagenet-val: evaluated 5000 of 50000 samples; its samples in model.yaml must declare a subset"],
+        ),
+        (5000, {"imagenet-val": (5000, 50000), "coco-val": (5000, 5000)}, []),
+    ],
+    ids=["every sample", "undeclared subset of one dataset", "declared subset"],
+)
+def test_accuracy_sample_shortfalls_need_a_declared_subset(
+    tmp_path: Path, samples: int | None, counts: dict[str, tuple[int, int]], shortfalls: list[str]
+) -> None:
+    model_dir = accuracy_model_dir(tmp_path, {})
+    if samples is not None:
+        model = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))
+        model["accuracy"]["datasets"][0]["samples"] = samples
+        (model_dir / "model.yaml").write_text(yaml.safe_dump(model), encoding="utf-8")
+    report = {
+        "datasets": {
+            name: {"evaluated_samples": evaluated, "available_samples": available}
+            for name, (evaluated, available) in counts.items()
+        }
+    }
+
+    assert accuracy_sample_shortfalls(model_dir, report) == shortfalls
 
 
 ACCURACY_MODEL = {

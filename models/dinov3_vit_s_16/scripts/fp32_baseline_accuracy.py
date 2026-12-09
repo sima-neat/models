@@ -1,13 +1,13 @@
 """Measure the FP32 baseline: timm's DINOv3 ViT-S/16 as reference.onnx on a host, scored exactly as accuracy.py
 scores the MPK.
 
-The baseline is the accuracy the package would reach without compilation or quantization, on the same 5,000
+The baseline is the accuracy the package would reach without compilation or quantization, on the same
 imagenet-2012 val images, preprocessing and k-NN scoring. model.yaml publishes the result as the reference_metrics
-entry with origin fp32_baseline. Run it on a host with the packages in requirements-accuracy.txt, onnxruntime, and
-tools/model_report on PYTHONPATH:
+entry with origin fp32_baseline, scored with --limit 5000 as its model.yaml sets. Run it on a host with the
+packages in requirements-accuracy.txt, onnxruntime, and tools on PYTHONPATH:
 
     PYTHONPATH=tools python models/dinov3_vit_s_16/scripts/fp32_baseline_accuracy.py \\
-        --onnx reference.onnx --dataset imagenet-2012-val=<directory> --output fp32-baseline.json
+        --onnx reference.onnx --dataset imagenet-2012-val=<directory> --limit 5000 --output fp32-baseline.json
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--onnx", type=Path, required=True, help="the converted reference.onnx")
     parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score the first images only, for a quick check")
+    parser.add_argument("--limit", type=int, help="score every image of a seeded sample of classes, this many images")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
 

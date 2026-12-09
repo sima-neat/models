@@ -74,6 +74,8 @@ LLIMA_ACCURACY_TOOLING = (
 FRAME_TOOLING = "tools/model_inputs/frame.py"
 ACCURACY_TOOLING = (
     *BOARD_STAGE_TOOLING,
+    # The seeded draw every accuracy.py takes its --limit sample from.
+    "tools/model_inputs/subset.py",
     "tools/model_registry/runtime_files.py",
     "scripts/install_dataset_registry.sh",
     "scripts/cache_accuracy_dataset.sh",

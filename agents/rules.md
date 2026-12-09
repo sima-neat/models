@@ -179,8 +179,8 @@ later or never. Apply them while you write.
   two packages from it, without `model_registry` imports, YAML configuration, registry
   credentials, or downloads. They take verified local paths: `--mpk`, or `--deployment` for
   a build packaged as a deployment folder, `--dataset`, `--output`, and `--resources` when
-  the model declares supporting files. `accuracy.py` also takes `--limit`, the number of
-  samples to score. `model_report` needs only the Python standard library,
+  the model declares supporting files. `accuracy.py` also takes `--limit`, the size of
+  the seeded sample to score. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
 - **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each
@@ -196,10 +196,14 @@ later or never. Apply them while you write.
 - **Benchmark code that chooses nothing about the measurement is written once, in a new module
   under `tools/model_inputs`.** List the module in its stage's tooling list in
   `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
-  are inputs of every model. Preprocessing, the sample selection, the decode, and the scorer
-  stay in the model's script, because they show how the number was measured. Move a copy that
-  models already hold only in a change that remeasures every model, because an edit to
-  `accuracy.py` or `performance.py` reruns that model's stage.
+  are inputs of every model. Preprocessing, the decode, and the scorer stay in the model's
+  script, because they show how the number was measured. The sample selection is the
+  exception. Each `accuracy.py` builds the population its protocol scores and draws from it with
+  `sample` from `tools/model_inputs/subset.py`, because a subset decides the published score and
+  every model must draw it the same declared way ([`coding-style.md`
+  "accuracy.py"](coding-style.md#accuracypy)). Move a copy that models already hold only in a
+  change that remeasures every model, because an edit to `accuracy.py` or `performance.py`
+  reruns that model's stage.
 - **A task whose models must compare measures through one shared module per stage.** Speech
   recognition and LLM and VLM performance and accuracy are those tasks today. The
   `performance.py` of every LLM and VLM that MoLE measures parses its arguments and calls
@@ -217,9 +221,10 @@ later or never. Apply them while you write.
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
   `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
-  `tools/model_inputs/fleurs.py`. The sample selection and the scorer are shared here, unlike the rule
-  above, because two speech models compare only when both transcribe the same recordings and
-  count the same errors. The model keeps what is its own: a `Transcriber` whose
+  `tools/model_inputs/fleurs.py`, whose `sample` is the speech form of the shared seeded draw.
+  The scorer is shared here, unlike the rule above, because two speech models compare only when
+  both transcribe the same recordings and count the same errors. The model keeps what is its
+  own: a `Transcriber` whose
   `transcribe(audio)` starts from fresh state and yields a `Step` after each step: the text so
   far, the seconds the step took, and the seconds of its features, encoder, and decoder
   stages, which a `StageClock` from `speech_transcript.py` times. A model that cannot time

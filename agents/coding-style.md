@@ -14,10 +14,9 @@ or fallback only when you can name the build, stage, or reader that breaks witho
 
 Read both before writing or reviewing a model script. Where a reference script or another
 model's script differs from a rule on this page, the rule wins, because some older recipes
-predate the rules: a `compile.py` without a temporary directory or an `audit_mpk`, or an
-`accuracy.py` that takes the first `--limit` images. These rules cover ONNX models. An LLM or
-VLM recipe follows [LLiMa language and vision-language
-models](../docs/adding-a-model.md#llima-language-and-vision-language-models).
+predate the rules, such as a `compile.py` without a temporary directory or an `audit_mpk`.
+These rules cover ONNX models. An LLM or VLM recipe follows [LLiMa language and
+vision-language models](../docs/adding-a-model.md#llima-language-and-vision-language-models).
 [`rules.md` "Rules no check catches"](rules.md#rules-no-check-catches) owns what `convert.py`
 exports and what `surgery.py` rewrites, what a shared helper may hold and what stays in
 the recipe, the calibration sample limit, where board-only code lives, what the benchmark scripts
@@ -360,22 +359,31 @@ changes only `model.yaml`. A test alone does not reach it.
   `raise SystemExit(main())`.
 - `parse_mpks` accepts exactly the component IDs `model.yaml` declares and exits with them:
   `--mpk must name exactly backbone=<path> and decoder=<path>`.
-- It scores every sample its evaluation protocol scores, such as each image with keypoint
-  labels, or the `--limit` sample, and draws no subset of its own, such as a seeded choice of
-  classes, so `model.yaml` declares each subset a published score covers. A model whose full
-  split would keep the benchmark job past its limit sets `samples` on its
-  [accuracy datasets](../docs/metadata-schema.md#accuracy).
-- `--limit <n>` scores `random.Random(0).sample(available, n)`, a seeded sample in place of
-  the first n, because CI passes the datasets' `samples` as `--limit` and the sample then
-  decides the published score. Correct a script that takes the first n before setting
-  `samples` on its model's datasets.
+- It builds the population its evaluation protocol scores, such as each image with keypoint
+  labels, in a fixed order, and scores `subset.sample(population, args.limit)` from
+  `model_inputs`. Without `--limit` that is the whole population. With `--limit <n>` it is the
+  seeded draw of n that every model shares, because CI passes the datasets' `samples` as `--limit`
+  and the sample then decides the published score. `tests/test_accuracy_selection.py` fails an
+  `accuracy.py` or `fp32_baseline_accuracy.py` that slices the first n or seeds its own
+  `random.Random`. A constant such as a fixed number of classes also hides a subset from
+  `model.yaml`, so the population is every sample the protocol scores.
+- A protocol that counts larger units than single samples passes those units to
+  `subset.sample` and scores each drawn unit whole. DINO draws ImageNet classes, so
+  `samples: 5000` on its ImageNet dataset scores 100 classes of 50 images. A pair matcher draws from its usable
+  pairs.
+- `available_samples` counts the population and `evaluated_samples` what it scored. A model
+  whose full split would keep the benchmark job past its limit sets `samples` on its
+  [accuracy datasets](../docs/metadata-schema.md#accuracy). Without it,
+  `model-registry check-accuracy-samples` fails the accuracy run when that dataset's
+  `evaluated_samples` is below its `available_samples`.
 - `decode` turns one sample's MPK outputs into the scorer's rows. It first checks the output
   shapes and that every value is finite.
 - Progress and scorer messages go to stderr through `log()` from `model_report`. The last line on stdout is the
   rounded metrics as one JSON object.
 - Each dataset's report entry holds `metrics`, `split`, `evaluated_samples`,
   `available_samples`, and `details` with `inference_seconds`.
-- A speech recognition model takes the `--limit` sample from `fleurs.sample`, transcribes
+- A speech recognition model takes the `--limit` sample from `fleurs.sample`, the speech form
+  of `subset.sample`, transcribes
   with `speech_accuracy.transcribe_recordings`, and scores with
   `speech_error_rates.error_rates`, in place of its own `decode` and scorer. It holds the
   same `Transcriber` as `performance.py`.

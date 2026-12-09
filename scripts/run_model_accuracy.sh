@@ -8,7 +8,8 @@
 # the job unpacked there. The script takes them all in one run, with --limit for each dataset that sets samples in
 # model.yaml.
 # It writes model-report.json into <output_dir> with tools/model_report; check-report then holds it to model.yaml
-# and records the board in environment.json.
+# and records the board in environment.json, and check-accuracy-samples fails a run that scored fewer samples than
+# a dataset holds while the dataset sets no samples in model.yaml.
 
 set -euo pipefail
 
@@ -116,3 +117,5 @@ PYTHONPATH="$pythonpath" PYTHONDONTWRITEBYTECODE=1 "$python" "$SCRIPT" "${build[
   "${datasets[@]}" "${resources[@]}" "${limit[@]}" --output "$OUTPUT_DIR" 2>&1 | tee "$OUTPUT_DIR/accuracy.log"
 "$REGISTRY_PYTHON" -m model_registry check-report "$OUTPUT_DIR" --repository "$REPOSITORY" \
   --stage accuracy --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID"
+"$REGISTRY_PYTHON" -m model_registry check-accuracy-samples "$OUTPUT_DIR" --repository "$REPOSITORY" \
+  --model "$MODEL_ID"
