@@ -15,6 +15,6 @@
     "revision": "b1f9556caec1897cbc4bfc7df5cdc699cad370ec"
   },
   "llima": {
-    "install_target": "llima@v0.6.2:a5aa79a33322"
+    "install_target": "llima@v0.6.2"
   }
 }

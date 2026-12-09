@@ -481,7 +481,7 @@ else:
         command = binaries / name
         command.write_text(f"#!{sys.executable}\n{body}\n")
         command.chmod(0o755)
-    runtime = {"llima": {"install_target": "llima@develop:abcfe372a575"}}
+    runtime = {"llima": {"install_target": "llima@v0.6.2"}}
     env = {**os.environ, "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
            "REGISTRY_PYTHON": sys.executable, "SIMA_MOLE_VENV_PATH": str(venv),
            "PIP_CACHE_DIR": str(tmp_path / "nvme/pip-cache"), "TMPDIR": str(tmp_path / "nvme/tmp"),
@@ -497,7 +497,7 @@ else:
         assert "Skipping install" in result.stdout
     else:
         assert json.loads(calls.read_text()) == {
-            "args": ["neat", "install", "--env", "production", "llima/mole@develop:abcfe372a575",
+            "args": ["neat", "install", "--env", "production", "llima/mole@v0.6.2",
                      "--install-dir", str(tmp_path / "nvme/work/mole")],
             "venv": str(venv), "cache": env["PIP_CACHE_DIR"], "tmp": env["TMPDIR"],
         }

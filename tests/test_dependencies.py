@@ -48,6 +48,27 @@ def repository_with_core(directory: Path, **neat_core: object) -> Path:
     return directory
 
 
+def repository_with_llima(directory: Path, install_target: str) -> Path:
+    manifest = json.loads((ROOT / "deps" / "manifest.json").read_text(encoding="utf-8"))
+    manifest["llima"] = {"install_target": install_target}
+    path = directory / "deps" / "manifest.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return directory
+
+
+@pytest.mark.parametrize("install_target", ["llima@develop:abcfe372a575", "llima@v0.6.2:a5aa79a33322", "llima@develop"])
+def test_benchmark_runtime_requires_a_llima_release(tmp_path: Path, install_target: str) -> None:
+    with pytest.raises(ValidationError, match="must name a LLiMa release"):
+        resolve_benchmark_runtime(repository_with_llima(tmp_path, install_target))
+
+
+def test_benchmark_runtime_requires_the_llima_release_of_cores_version(tmp_path: Path) -> None:
+    core = json.loads((ROOT / "deps" / "manifest.json").read_text(encoding="utf-8"))["neat-core"]["install_target"]
+    with pytest.raises(ValidationError, match=f"llima@{core.removeprefix('core@')}"):
+        resolve_benchmark_runtime(repository_with_llima(tmp_path, "llima@v0.0.1"))
+
+
 def test_catalog_inputs_name_the_pinned_platform_and_core_release() -> None:
     manifest = json.loads((ROOT / "deps" / "manifest.json").read_text(encoding="utf-8"))
 

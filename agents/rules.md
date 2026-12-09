@@ -263,9 +263,11 @@ later or never. Apply them while you write.
 - **Pin only stable releases.** Each pin in `deps/manifest.json`, the platform, Model
   Compiler, Neat Core, and LLiMa, names a published release, never a branch build such as
   `develop`, because a customer reproduces the published results with released packages.
-- **Pin the LLiMa release of the Core release's version,** such as `llima@v0.6.2:<revision>`
-  beside `core@v0.6.2`. Core installs that LLiMa runtime on the DevKit, and the MoLE the LLiMa
-  pin installs talks to it. Move both pins in one change.
+- **Pin the LLiMa release of the Core release's version,** such as `llima@v0.6.2` beside
+  `core@v0.6.2`. Installing Core puts LLiMa's runtime packages of Core's version
+  (`sima-lmm-core`, `sima-lmm-cli`) on the DevKit, but not MoLE. The LLiMa pin installs MoLE
+  separately, and MoLE drives that runtime. Move both pins in one change.
+  `resolve-benchmark-runtime` in `dependencies.py` rejects any other LLiMa pin.
 
 ### Machine-specific values
 
