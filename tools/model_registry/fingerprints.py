@@ -67,7 +67,7 @@ LLIMA_PERFORMANCE_TOOLING = (
 # What the accuracy.py of a deployment that generates text shares: the MoLE scorer and the MoLE it installs.
 # Hashed only for those models, so a change there reruns their accuracy and no other model's.
 LLIMA_ACCURACY_TOOLING = (
-    "tools/model_report/generation_accuracy.py",
+    "tools/model_report/genai_accuracy.py",
     "scripts/install_mole_benchmark_runtime.sh",
 )
 # The 720p benchmark frame, which the performance.py of a model that PyNeat measures builds.

@@ -385,7 +385,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | the Core runtime target, the benchmarking workflow, `tools/model_registry/neat_core.py`, `tools/model_report/__init__.py`, `schemas/model-report.schema.json`, or `report_publication.py` | every performance and accuracy stage |
 | the MoLE revision (`llima.install_target`) | native LLM/VLM performance and accuracy stages |
 | `LLIMA_PERFORMANCE_TOOLING` in `fingerprints.py` | native LLM/VLM performance stages |
-| `LLIMA_ACCURACY_TOOLING` in `fingerprints.py`: `tools/model_report/generation_accuracy.py` or `scripts/install_mole_benchmark_runtime.sh` | native LLM/VLM accuracy stages |
+| `LLIMA_ACCURACY_TOOLING` in `fingerprints.py`: `tools/model_report/genai_accuracy.py` or `scripts/install_mole_benchmark_runtime.sh` | native LLM/VLM accuracy stages |
 | the shared speech accuracy code: `speech_accuracy.py`, `speech_error_rates.py`, `speech_transcript.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/`, or `tools/model_inputs/fleurs.py` (`SPEECH_ACCURACY_TOOLING` in `fingerprints.py`) | the accuracy stages of models whose accuracy datasets require `wer`, `wer_as_written` or `cer` |
 | the shared speech performance code: `speech_performance.py` or `speech_transcript.py` under `tools/model_report/`, or `tools/model_inputs/fleurs.py` (`SPEECH_PERFORMANCE_TOOLING` in `fingerprints.py`) | the performance stages of models with the task `automatic_speech_recognition` |
 | the GenAI server client `tools/model_inputs/genai_transcription.py` (`GENAI_TRANSCRIPTION_TOOLING` in `fingerprints.py`) | the performance and accuracy stages of models with the task `automatic_speech_recognition` packaged as a deployment folder, such as the Whisper models |
@@ -737,7 +737,8 @@ Enable LLM/VLM performance with `performance: {}` and a `scripts/performance.py`
 entry point. Speculative profiles also declare an ordinary `benchmark_baseline`.
 See [LLiMa performance](benchmarking.md#llima-text-and-image-performance).
 Enable accuracy with the `accuracy` block every other LLM or VLM declares, the same
-`gsm8k` or `realworldqa` pin and `samples`, and a `scripts/accuracy.py` that calls `main`
-from `tools/model_report/generation_accuracy.py`
+`gsm8k` or `realworldqa` pin and `samples`, and a `scripts/accuracy.py` copied from another
+LLM or VLM, which calls `score_gsm8k` or `score_realworldqa` from
+`tools/model_report/genai_accuracy.py`
 ([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). A speculative profile declares
 no accuracy. Omit stages that are not implemented.

@@ -58,12 +58,6 @@ else
   while IFS= read -r input; do build+=(--mpk "$input"); done <<< "$listed"
 fi
 
-# Supporting files travel with the compiled package and are verified before the model script reads them.
-resources=()
-runtime_dir="$("$REGISTRY_PYTHON" -m model_registry model-runtime-directory "$COMPILED_DIR" \
-  --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID")"
-if [[ -n "$runtime_dir" ]]; then resources+=(--resources "$runtime_dir"); fi
-
 # The script takes each dataset as <name>=<path>, named as in model.yaml.
 mkdir -p "$OUTPUT_DIR"
 datasets=()
@@ -79,28 +73,36 @@ if [[ -n "$samples" ]]; then
   limit=(--limit "$samples")
 fi
 
-# MoLE's Python scores a deployment that generates text, offline, from the unpacked datasets; PyNeat's scores
-# every other model.
+# runner is the Python that scores the model: "mole" for a deployment that generates text, "pyneat" for every other
+# model. MoLE's reads its datasets offline, from the unpacked folders.
 runner="$("$REGISTRY_PYTHON" -c '
 import sys
 from model_registry.benchmark_declarations import benchmark_runner
 from model_registry.model import load_model
 print(benchmark_runner(load_model(sys.argv[1])))
 ' "$MODEL_DIR")"
+pythonpath="$REPOSITORY/tools"
+resources=()
 if [[ "$runner" == mole ]]; then
+  python="$LLIMA_MOLE_PYTHON"
   mkdir -p "$WORK_DIR"
-  TMPDIR="$WORK_DIR" HF_HOME="$WORK_DIR/huggingface" HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
-    PYTHONPATH="$REPOSITORY/tools" PYTHONDONTWRITEBYTECODE=1 "$LLIMA_MOLE_PYTHON" "$SCRIPT" "${build[@]}" \
-    "${datasets[@]}" "${limit[@]}" --output "$OUTPUT_DIR" 2>&1 | tee "$OUTPUT_DIR/accuracy.log"
+  export TMPDIR="$WORK_DIR" HF_HOME="$WORK_DIR/huggingface" HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
 else
+  python="$PYNEAT_PYTHON"
+  # Supporting files travel with the compiled package and are verified before the model script reads them.
+  runtime_dir="$("$REGISTRY_PYTHON" -m model_registry model-runtime-directory "$COMPILED_DIR" \
+    --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID")"
+  if [[ -n "$runtime_dir" ]]; then resources+=(--resources "$runtime_dir"); fi
   # Accuracy packages go in a folder beside PyNeat's environment, never into it, so its numpy stays in place.
   site="$WORK_DIR/site-packages"
+  pythonpath+=":$site"
   if [[ -f "$REQUIREMENTS" ]]; then
-    "$PYNEAT_PYTHON" -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
+    "$python" -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
       --target "$site" -r "$REQUIREMENTS"
   fi
-  PYTHONPATH="$REPOSITORY/tools:$site" PYTHONDONTWRITEBYTECODE=1 "$PYNEAT_PYTHON" "$SCRIPT" "${build[@]}" \
-    "${datasets[@]}" "${resources[@]}" "${limit[@]}" --output "$OUTPUT_DIR" 2>&1 | tee "$OUTPUT_DIR/accuracy.log"
 fi
+
+PYTHONPATH="$pythonpath" PYTHONDONTWRITEBYTECODE=1 "$python" "$SCRIPT" "${build[@]}" \
+  "${datasets[@]}" "${resources[@]}" "${limit[@]}" --output "$OUTPUT_DIR" 2>&1 | tee "$OUTPUT_DIR/accuracy.log"
 "$REGISTRY_PYTHON" -m model_registry check-report "$OUTPUT_DIR" --repository "$REPOSITORY" \
   --stage accuracy --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID"

@@ -832,11 +832,11 @@ def _benchmark_job(args: argparse.Namespace) -> int:
     )
     baseline = performance and bool(profile.get("benchmark_baseline"))
     runner = benchmark_runner(model)
-    generation_accuracy = runner == "mole" and "accuracy" in args.stages.split(",") and (
+    genai_accuracy = runner == "mole" and "accuracy" in args.stages.split(",") and (
         args.build_profile in benchmarked_profiles(model, "accuracy"))
     # A speculative performance run takes days. A LLiMa run gets 90 minutes for performance and 60 for accuracy,
     # whose scoring declares at most 45; every other run gets 45.
-    minutes = 4320 if native and baseline else 90 * (native and performance) + 60 * generation_accuracy
+    minutes = 4320 if native and baseline else 90 * (native and performance) + 60 * genai_accuracy
     print(f"backend={'llima' if native else 'core'}")
     print(f"runner={runner}")
     print(f"needs_baseline={str(baseline).lower()}")

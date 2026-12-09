@@ -1,17 +1,16 @@
-"""Score a deployed LLM or VLM on its accuracy dataset with MoLE on a Modalix DevKit.
+"""Accuracy of a deployed LLM or VLM, scored with MoLE on a Modalix DevKit.
 
-A language model answers GSM8K word problems zero-shot in its own chat template, reasoning step by step, and
-lm-eval scores the last number of each answer. A vision-language model answers RealWorldQA questions, and lmms-eval's
-realworldqa task scores them. With --limit, every model scores the same seeded random subset of the dataset.
+A language model's accuracy.py calls score_gsm8k: the model answers GSM8K word problems zero-shot in its own chat
+template, reasoning step by step, and lm-eval scores the last number of each answer. A vision-language model's calls
+score_realworldqa: lmms-eval's realworldqa task scores its answers to RealWorldQA. With a limit, every model scores
+the same seeded random subset, so scores compare across models. runtime() gives the report's runtime for
+model_report.from_accuracy.
 
-Runs in MoLE's Python on the DevKit, from a model's accuracy.py:
-``PYTHONPATH=tools <mole-venv>/bin/python models/<model>/scripts/accuracy.py --deployment <dir>
---dataset gsm8k-val=<dir> --limit 80 --output out``.
+Runs in MoLE's Python on the DevKit.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import random
 import signal
@@ -25,10 +24,10 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-from . import from_accuracy, log
+from . import log
 
-# --limit scores random.Random(SAMPLE_SEED).sample(rows, limit), as every model's accuracy.py does, so models that
-# declare the same accuracy.samples score the same questions.
+# A limit scores random.Random(SAMPLE_SEED).sample(rows, limit), so models that declare the same accuracy.samples
+# score the same questions.
 SAMPLE_SEED = 0
 # Exact match on the last number of the answer, as the flexible-extract filter of lm-eval's GSM8K tasks scores it.
 GSM8K_FILTER = "flexible-extract"
@@ -56,7 +55,7 @@ GSM8K_TASK = {
 REALWORLDQA_TASK = "realworldqa"
 
 
-def _sample(available: int, limit: int | None) -> list[int]:
+def sample(available: int, limit: int | None) -> list[int]:
     """Every row in its upstream order, or the same seeded random rows for every model."""
     if limit is None or limit >= available:
         return list(range(available))
@@ -77,11 +76,14 @@ def _server(deployment: Path, output: Path):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     board = ModalixBoard(address=None, port=port, model=str(deployment))
+    # A cancelled job terminates the run. Exit through the finally block, which stops the server.
+    terminate = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     try:
         board.start_server(output / "mole-server.log")
         yield board
     finally:
         board.stop_server()
+        signal.signal(signal.SIGTERM, terminate)
 
 
 def _gsm8k_task(questions: Path):
@@ -92,6 +94,36 @@ def _gsm8k_task(questions: Path):
         **GSM8K_TASK, "dataset_path": "parquet", "dataset_kwargs": {"data_files": {"test": str(questions)}}})
 
 
+def score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Path) -> dict[str, Any]:
+    """Score the deployment on GSM8K's test questions, all or a seeded ``limit`` of them.
+
+    Returns the dataset's result for model_report.from_accuracy, and writes each prompt, answer, and extracted
+    number to ``output``/gsm8k-answers.jsonl and MoLE's server log beside it.
+    """
+    log("Scoring GSM8K")
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="genai-accuracy-") as work:
+        return _score_gsm8k(deployment, dataset, limit, output, Path(work))
+
+
+def score_realworldqa(deployment: Path, dataset: Path, limit: int | None, output: Path) -> dict[str, Any]:
+    """Score the deployment on RealWorldQA's test questions, all or a seeded ``limit`` of them.
+
+    Returns the dataset's result for model_report.from_accuracy. MoLE writes each answer to
+    ``output``/accuracy-answers.jsonl, and its server log goes beside it.
+    """
+    log("Scoring RealWorldQA")
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="genai-accuracy-") as work:
+        return _score_realworldqa(deployment, dataset, limit, output, Path(work))
+
+
+def runtime() -> dict[str, Any]:
+    """The LLiMa and MoLE versions on the DevKit, which the report names in place of PyNeat's."""
+    llima = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "sima-lmm-core"], text=True).strip()
+    return {"llima": llima, "mole": version("sima-lmm"), "build": {}}
+
+
 def _score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Path, work: Path) -> dict[str, Any]:
     import lm_eval.evaluator
     import pyarrow.parquet as parquet
@@ -99,7 +131,7 @@ def _score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Pat
 
     source = json.loads((dataset / "source.json").read_text())
     questions = parquet.read_table(dataset / source["files"][0]["file"])
-    chosen = _sample(questions.num_rows, limit)
+    chosen = sample(questions.num_rows, limit)
     subset = work / "gsm8k-test.parquet"
     parquet.write_table(questions.take(chosen), subset)
     task = _gsm8k_task(subset)
@@ -119,14 +151,14 @@ def _score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Pat
     seconds = time.monotonic() - started
     name = task.config.task
     # lm-eval logs each question once per filter.
-    samples = [sample for sample in results["samples"][name] if sample["filter"] == GSM8K_FILTER]
-    if len(samples) != len(chosen):
-        raise RuntimeError(f"lm-eval scored {len(samples)} of the {len(chosen)} selected GSM8K questions")
+    logged = [entry for entry in results["samples"][name] if entry["filter"] == GSM8K_FILTER]
+    if len(logged) != len(chosen):
+        raise RuntimeError(f"lm-eval scored {len(logged)} of the {len(chosen)} selected GSM8K questions")
     with (output / "gsm8k-answers.jsonl").open("w") as answers:
-        for sample in samples:
-            answers.write(json.dumps({"doc_id": sample["doc_id"], "prompt": sample["arguments"][0][0],
-                                      "target": sample["target"], "response": sample["resps"][0][0],
-                                      "filtered": sample["filtered_resps"]}, default=str) + "\n")
+        for entry in logged:
+            answers.write(json.dumps({"doc_id": entry["doc_id"], "prompt": entry["arguments"][0][0],
+                                      "target": entry["target"], "response": entry["resps"][0][0],
+                                      "filtered": entry["filtered_resps"]}, default=str) + "\n")
     scores = results["results"][name]
     return {
         "metrics": {"gsm8k_exact_match": scores[f"exact_match,{GSM8K_FILTER}"]},
@@ -152,7 +184,7 @@ def _score_realworldqa(deployment: Path, dataset: Path, limit: int | None, outpu
     source = json.loads((dataset / "source.json").read_text())
     split = source["split"]
     questions = load_from_disk(str(dataset / source["prepared"]))[split]
-    chosen = _sample(len(questions), limit)
+    chosen = sample(len(questions), limit)
     prepared = work / "realworldqa"
     DatasetDict({split: questions.select(chosen)}).save_to_disk(str(prepared))
     manifest = work / "realworldqa.json"
@@ -181,30 +213,3 @@ def _score_realworldqa(deployment: Path, dataset: Path, limit: int | None, outpu
         },
     }
 
-
-SCORERS = {"gsm8k-val": _score_gsm8k, "realworldqa-val": _score_realworldqa}
-
-
-def main() -> None:
-    """Score the model whose accuracy.py calls this on each --dataset, and write its accuracy report."""
-    parser = argparse.ArgumentParser(description="Score a compiled LLM/VLM on its accuracy dataset with MoLE.")
-    parser.add_argument("--deployment", required=True, type=Path)
-    parser.add_argument("--dataset", required=True, action="append", metavar="NAME=DIR")
-    parser.add_argument("--limit", type=int, help="score this many seeded random questions of each dataset")
-    parser.add_argument("--output", required=True, type=Path)
-    args = parser.parse_args()
-    datasets = dict(item.split("=", 1) for item in args.dataset)
-    unknown = sorted(set(datasets) - set(SCORERS))
-    if unknown:
-        parser.error(f"no GenAI accuracy scorer for {', '.join(unknown)}; expected one of {', '.join(SCORERS)}")
-    # A cancelled job terminates the run. Exit through the finally blocks, which stop the MoLE server.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
-    args.output.mkdir(parents=True, exist_ok=True)
-    results = {}
-    for name, directory in datasets.items():
-        log(f"Scoring {name}")
-        with tempfile.TemporaryDirectory(prefix="genai-accuracy-") as work:
-            results[name] = SCORERS[name](args.deployment, Path(directory), args.limit, args.output, Path(work))
-    installed = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "sima-lmm-core"], text=True).strip()
-    from_accuracy(results, runtime={"llima": installed, "mole": version("sima-lmm"), "build": {}}).save(args.output)
-    print(json.dumps({name: result["metrics"] for name, result in results.items()}))

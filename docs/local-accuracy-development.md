@@ -249,10 +249,10 @@ DevKit, because `accuracy.py` imports `calibration.py`, which imports
 ### LLMs and VLMs
 
 A model that LLiMa compiles and that generates text is scored with MoLE in place
-of PyNeat. Its `scripts/accuracy.py` calls
-[`generation_accuracy.py`](../tools/model_report/generation_accuracy.py), which
-starts the deployment's MoLE server on the DevKit and scores one dataset per
-kind of model:
+of PyNeat. Its `scripts/accuracy.py` calls `score_gsm8k` or `score_realworldqa` from
+[`genai_accuracy.py`](../tools/model_report/genai_accuracy.py), which
+start the deployment's MoLE server on the DevKit and score one dataset per
+kind of model, and writes the report with `model_report.from_accuracy`:
 
 | Model | Dataset | Task | Metric |
 | --- | --- | --- | --- |
@@ -270,7 +270,7 @@ accuracy:
 scores GSM8K declares the same `samples` for it, and every VLM the same for RealWorldQA,
 and the scorer draws `random.Random(0).sample` of that many questions, so every
 model answers the same questions and scores compare across models.
-`tests/test_generation_accuracy.py` fails when two models differ. On a
+`tests/test_genai_accuracy.py` fails when two models differ. On a
 Modalix DevKit at 1 GHz, a GSM8K answer takes about 3 seconds on Qwen3-0.6B
 and 24 on Qwen3-8B, and a RealWorldQA question about 4 seconds on Qwen3.5-9B.
 

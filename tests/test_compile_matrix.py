@@ -504,7 +504,7 @@ def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
 
 
 @pytest.mark.parametrize("scorer", LLIMA_ACCURACY_TOOLING)
-def test_only_generation_accuracy_reruns_when_the_mole_scorer_changes(tmp_path: Path, scorer: str) -> None:
+def test_only_genai_accuracy_reruns_when_the_mole_scorer_changes(tmp_path: Path, scorer: str) -> None:
     """A change to the MoLE scorer or to the MoLE it installs reruns the accuracy of a model that MoLE measures,
     and no other model's."""
     _copy_repository(tmp_path, "qwen3_0_6b")

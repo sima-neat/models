@@ -33,7 +33,7 @@ Three rules follow from these boundaries:
   `tools/model_inputs`, and never `model_registry`. The report writer in
   `model_report/__init__.py` needs only the Python standard library and PyNeat, and
   `model_inputs` only what PyNeat's environment has, so both run inside it.
-  `generation_benchmark.py` and `generation_accuracy.py` also import the MoLE environment's
+  `generation_benchmark.py` and `genai_accuracy.py` also import the MoLE environment's
   packages, and run in it.
 
 The product name is Model Browser. Commands, code, and paths keep `model-registry` and
@@ -131,7 +131,7 @@ no compiler dependency.
 | `__init__.py` | Building `model-report.json` from what Core returned: `from_performance`, which also takes each component measured alone, `from_component_performance`, `from_accuracy`, which takes the runtime MoLE reports for an LLM or VLM, and `from_generation` for LLiMa. Also `log`, which a benchmark script prints its progress with. |
 | `board_telemetry.py` | Sentinel traces around measured inference, summarized like Core's telemetry, and stopping a recording a killed benchmark left active (`stop_active_recording`). |
 | `generation_benchmark.py` | MoLE timings, dataset comparisons, and telemetry for deployed LLiMa models. |
-| `generation_accuracy.py` | Accuracy of a deployed LLM on GSM8K and of a VLM on RealWorldQA, through MoLE: the seeded subset every model scores, the zero-shot chat-template GSM8K task, and the report. Runs in MoLE's Python. Hashed only into the accuracy fingerprints of models MoLE measures. |
+| `genai_accuracy.py` | Accuracy of a deployed LLM or VLM through MoLE, which a model's `accuracy.py` calls: `score_gsm8k` (zero-shot GSM8K in the chat template) and `score_realworldqa`, each on the seeded subset every model scores, and `runtime` for the report. Runs in MoLE's Python. Hashed only into the accuracy fingerprints of models MoLE measures. |
 | `speech_performance.py` | Timing a speech recognition model: warm-up and timed passes over the recordings with board telemetry (`measure_transcription`), and the performance report with `rtfx`, the latency of one step, and the feature, encoder, and decoder latency of that step when the model times them, without throughput (`report`). `ModelWithoutExecutionPlan` stands in for a component Core can export no plan for. Hashed only into the performance fingerprints of models with the task `automatic_speech_recognition`. |
 | `speech_accuracy.py` | The loop a speech model's `accuracy.py` runs over its recordings (`transcribe_recordings`). Hashed with the scorer. |
 | `speech_transcript.py` | What the shared speech modules ask of a model: `transcribe(audio)` yields a `Step` after each step, with the text so far, the seconds it took, and the seconds of its `STAGES`. `StageClock` times the stages inside the model's `transcribe`, or the whole step for a model that cannot time them apart (`step_without_stages`), and `final_transcript` reads the last step's text. Hashed into both speech tooling lists. |
