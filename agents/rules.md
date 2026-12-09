@@ -258,6 +258,15 @@ later or never. Apply them while you write.
 - **Approval comes from the server.** Read `approved_deployments` and
   `branch_deployments` as Vulcan returns them. Never write or infer one.
 
+### Dependency pins
+
+- **Pin only stable releases.** Each pin in `deps/manifest.json`, the platform, Model
+  Compiler, Neat Core, and LLiMa, names a published release, never a branch build such as
+  `develop`, because a customer reproduces the published results with released packages.
+- **Pin the LLiMa release of the Core release's version,** such as `llima@v0.6.2:<revision>`
+  beside `core@v0.6.2`. Core installs that LLiMa runtime on the DevKit, and the MoLE the LLiMa
+  pin installs talks to it. Move both pins in one change, which reruns every benchmark.
+
 ### Machine-specific values
 
 - **Name no specific machine.** Files, pull request text, and review comments hold no DevKit
