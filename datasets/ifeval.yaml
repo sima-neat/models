@@ -1,0 +1,4 @@
+# What every model evaluating its accuracy on IFEval must report, by the model's task.
+name: IFEval
+required_metrics:
+  text_generation: [ifeval_prompt_strict_accuracy]

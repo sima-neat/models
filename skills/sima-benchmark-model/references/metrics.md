@@ -120,6 +120,9 @@ a value outside its bounds.
 | `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS | ratio, no upper bound | lower |
 | `gsm8k_exact_match` | text generation on GSM8K, by a language model | ratio | higher |
 | `realworldqa_accuracy` | visual question answering on RealWorldQA, by a vision-language model | ratio | higher |
+| `ifeval_prompt_strict_accuracy` | instruction following on IFEval, by a language model | ratio | higher |
+| `ocrbench_accuracy` | text recognition and text questions on OCRBench, by a vision-language model | ratio | higher |
+| `mmstar_accuracy` | multiple-choice questions about images on MMStar, by a vision-language model | ratio | higher |
 
 ## Language model metrics
 

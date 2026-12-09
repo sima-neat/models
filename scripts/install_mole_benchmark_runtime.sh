@@ -32,5 +32,9 @@ else
 fi
 # lmms-eval 0.7.3, which scores MoLE's image accuracy, imports filelock._api, which filelock 4 removed.
 "$mole_python" -m pip install --quiet --disable-pip-version-check 'filelock<4'
+# lm-eval's IFEval checks need langdetect and immutabledict, which MoLE does not install, and NLTK's punkt_tab, which
+# goes into MoLE's environment, where NLTK looks, so the scorer never downloads it into the home folder.
+"$mole_python" -m pip install --quiet --disable-pip-version-check 'langdetect==1.0.9' 'immutabledict==4.2.1'
+"$mole_python" -m nltk.downloader -q -d "$("$mole_python" -c 'import sys; print(sys.prefix)')/nltk_data" punkt_tab
 "$mole_python" -c 'from sima_lmm.mole.modalixlm import ModalixLM; print("MoLE ready")'
 dpkg-query -W 'sima-lmm-*'

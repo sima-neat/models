@@ -259,6 +259,9 @@ report. It scores these datasets:
 | --- | --- | --- |
 | `gsm8k-val`, the 1,319 GSM8K test questions | Zero-shot, in the model's chat template with thinking off: the question, then `Please reason step by step, and put your final answer within \boxed{}.` Up to 512 answer tokens. | `gsm8k_exact_match`: lm-eval's exact match on the last number of the answer, as its `flexible-extract` filter scores it, with a pattern that requires a digit, since lm-eval's also matches the `$$` around a boxed answer |
 | `realworldqa-val`, the 765 RealWorldQA test questions | lmms-eval's `realworldqa` task through MoLE's image accuracy | `realworldqa_accuracy`: lmms-eval's exact match |
+| `ifeval-val`, the 541 IFEval prompts | lm-eval's `ifeval` task, in the model's chat template with thinking off, up to 1,280 answer tokens | `ifeval_prompt_strict_accuracy`: the share of prompts whose every instruction lm-eval's strict checks pass |
+| `ocrbench-val`, the 1,000 OCRBench questions | lmms-eval's `ocrbench` task through MoLE's image accuracy | `ocrbench_accuracy`: OCRBench's points over the questions scored. lmms-eval divides by all 1,000, so the scorer rescales a subset's score |
+| `mmstar-val`, the 1,500 MMStar questions | lmms-eval's `mmstar` task through MoLE's image accuracy | `mmstar_accuracy`: the mean of MMStar's six category accuracies |
 
 ```yaml
 accuracy:
@@ -266,11 +269,13 @@ accuracy:
   - {id: gsm8k, variant: val, sha256: 76827afa…, size_bytes: 365032, samples: 80}
 ```
 
-A dataset's `samples` keeps the stage within 45 minutes on the largest model.
-Every model that scores a dataset declares the same `samples` for it, and the
-scorer draws `random.Random(0).sample` of that many questions, so every
-model answers the same questions and scores compare across models.
-`tests/test_genai_accuracy.py` fails when two models differ. On a
+The DevKit job gives an LLM or VLM 4 hours for each accuracy dataset, enough to
+score a full split. A dataset's `samples` makes a smaller seeded subset.
+The scorer draws `random.Random(0).sample` of that many questions, so models
+that declare the same `samples` answer the same questions. Models may declare
+different `samples` when the smaller subset falls inside the larger one, so
+their scores share those questions. `tests/test_genai_accuracy.py` fails when
+they do not. On a
 Modalix DevKit at 1 GHz, a GSM8K answer takes about 3 seconds on Qwen3-0.6B
 and 24 on Qwen3-8B, and a RealWorldQA question about 4 seconds on Qwen3.5-9B.
 

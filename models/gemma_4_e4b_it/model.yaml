@@ -47,6 +47,12 @@ build_profiles:
 
 accuracy:
   datasets:
-  - {id: realworldqa, variant: val, sha256: fa0d4cd4f63fdcd19a512a3da0199485b1a0d8e6f1e6caddf031224f8b2b420b, size_bytes: 677419984, samples: 500}
+  # The full suite, each dataset capped at the seeded subset that scores within 5 points of its full split at
+  # 95% confidence.
+  - {id: gsm8k, variant: val, sha256: 76827afa392693d4e0461d7cd8017492a7f6da91e84610ada5079d311e384729, size_bytes: 365032, samples: 300}
+  - {id: ifeval, variant: val, sha256: ef4b986f5628bd9c4927f642567e1f8f24941d8fe5778c2eb68e756a2e451b2b, size_bytes: 46327, samples: 230}
+  - {id: realworldqa, variant: val, sha256: fa0d4cd4f63fdcd19a512a3da0199485b1a0d8e6f1e6caddf031224f8b2b420b, size_bytes: 677419984, samples: 260}
+  - {id: ocrbench, variant: val, sha256: 0a594bb0447cedeef35c47ed8931bbe8cac25d4436e1b3fab578a9f4906619e1, size_bytes: 135894369, samples: 280}
+  - {id: mmstar, variant: val, sha256: 41c957b1d35669aa9217256f89a0d72efec41a1a6fff7929ac3e750b52dd15e0, size_bytes: 79930925, samples: 310}
 
 performance: {}

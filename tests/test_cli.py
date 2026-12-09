@@ -30,8 +30,10 @@ def test_author_parser_exposes_only_supported_model_contributor_commands() -> No
 @pytest.mark.parametrize("model,profile,stages,backend,runner,baseline,timeout", [
     ("resnet_50", "w8a8", "performance,accuracy", "core", "pyneat", "false", "45"),
     ("qwen3_5_0_8b", "w4a16", "performance", "llima", "mole", "false", "90"),
-    ("qwen3_5_0_8b", "w4a16", "accuracy", "llima", "mole", "false", "60"),
-    ("qwen3_5_0_8b", "w4a16", "performance,accuracy", "llima", "mole", "false", "150"),
+    ("qwen3_5_0_8b", "w4a16", "accuracy", "llima", "mole", "false", "240"),
+    ("qwen3_5_0_8b", "w4a16", "performance,accuracy", "llima", "mole", "false", "330"),
+    # Each accuracy dataset of an LLM or VLM adds 4 hours.
+    ("qwen3_5_4b", "w4a16", "accuracy", "llima", "mole", "false", "1200"),
     ("gemma_4_e2b_it_mtp", "w4a16", "performance", "llima", "mole", "true", "4320"),
     ("gemma_4_e2b_it_mtp", "w4a16", "accuracy", "llima", "mole", "false", "45"),
     # A speech model is packaged as a deployment folder, and PyNeat measures it.

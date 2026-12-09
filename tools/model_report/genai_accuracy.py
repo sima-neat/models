@@ -1,9 +1,10 @@
 """Accuracy of a deployed LLM or VLM, scored with MoLE on a Modalix DevKit.
 
-Every LLM's and VLM's accuracy.py calls evaluate with the datasets model.yaml declares. On GSM8K the model answers
-word problems zero-shot in its own chat template, reasoning step by step, and lm-eval scores the last number of each
-answer. On RealWorldQA, lmms-eval's realworldqa task scores its answers to questions about images. With a limit,
-every model scores the same seeded random subset of a dataset, so scores compare across models.
+Every LLM's and VLM's accuracy.py calls evaluate with the datasets model.yaml declares, and SCORERS names the
+datasets it scores. Text datasets run through lm-eval in the model's chat template with thinking off: on GSM8K the
+model reasons step by step and lm-eval scores the last number of each answer, and on IFEval lm-eval checks each
+instruction of a prompt. Image datasets run lmms-eval's task of the same name through MoLE's image accuracy. With a
+limit, a model scores a seeded random subset of a dataset, the same for every model with that limit.
 
 Runs in MoLE's Python on the DevKit.
 """
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -27,7 +29,8 @@ from typing import Any
 from . import Report, from_accuracy, log
 
 # A limit scores random.Random(SAMPLE_SEED).sample(rows, limit), so models that declare the same samples for a dataset
-# score the same questions.
+# score the same questions, and tests/test_genai_accuracy.py checks that a smaller limit's questions fall inside a
+# larger one's.
 SAMPLE_SEED = 0
 # Exact match on the last number of the answer, as the flexible-extract filter of lm-eval's GSM8K tasks scores it.
 GSM8K_FILTER = "flexible-extract"
@@ -52,7 +55,10 @@ GSM8K_TASK = {
     "metric_list": [{"metric": "exact_match", "aggregation": "mean", "higher_is_better": True, "ignore_case": True,
                      "ignore_punctuation": False, "regexes_to_ignore": [",", "\\$", "(?s).*#### ", "\\.$"]}],
 }
-REALWORLDQA_TASK = "realworldqa"
+# lm-eval's IFEval task: the model answers each prompt in its chat template, and the task checks every instruction.
+IFEVAL_TASK = "ifeval"
+OCRBENCH_TASK = "ocrbench"
+OCRBENCH_QUESTIONS = 1000
 
 
 def sample(available: int, limit: int | None) -> list[int]:
@@ -144,17 +150,12 @@ def _runtime() -> dict[str, Any]:
     return {"llima": llima, "mole": version("sima-lmm"), "build": {}}
 
 
-def _score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Path, work: Path) -> dict[str, Any]:
+def _lm_eval(deployment: Path, task, output: Path) -> tuple[dict[str, Any], float]:
+    """Run one lm-eval task on the deployment, in its chat template with thinking off. Returns lm-eval's results,
+    with every logged question, and the seconds it took."""
     import lm_eval.evaluator
-    import pyarrow.parquet as parquet
     from sima_lmm.mole.modalixlm import ModalixLM
 
-    source = json.loads((dataset / "source.json").read_text())
-    questions = parquet.read_table(dataset / source["files"][0]["file"])
-    chosen = sample(questions.num_rows, limit)
-    subset = work / "gsm8k-test.parquet"
-    parquet.write_table(questions.take(chosen), subset)
-    task = _gsm8k_task(subset)
     started = time.monotonic()
     with _server(deployment, output) as board:
         lm = ModalixLM(board=board, pretrained=str(deployment / "devkit"), device="cpu",
@@ -168,17 +169,34 @@ def _score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Pat
         finally:
             lm.zmq_socket.close(linger=0)
             lm.zmq_context.term()
-    seconds = time.monotonic() - started
+    return results, time.monotonic() - started
+
+
+def _save_answers(path: Path, logged: list[dict]) -> None:
+    """Each question's prompt, target, answer and what the filters kept of it, as lm-eval logged them."""
+    with path.open("w") as answers:
+        for entry in logged:
+            answers.write(json.dumps({"doc_id": entry["doc_id"], "prompt": entry["arguments"][0][0],
+                                      "target": entry["target"], "response": entry["resps"][0][0],
+                                      "filtered": entry["filtered_resps"]}, default=str) + "\n")
+
+
+def _score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Path, work: Path) -> dict[str, Any]:
+    import pyarrow.parquet as parquet
+
+    source = json.loads((dataset / "source.json").read_text())
+    questions = parquet.read_table(dataset / source["files"][0]["file"])
+    chosen = sample(questions.num_rows, limit)
+    subset = work / "gsm8k-test.parquet"
+    parquet.write_table(questions.take(chosen), subset)
+    task = _gsm8k_task(subset)
+    results, seconds = _lm_eval(deployment, task, output)
     name = task.config.task
     # lm-eval logs each question once per filter.
     logged = [entry for entry in results["samples"][name] if entry["filter"] == GSM8K_FILTER]
     if len(logged) != len(chosen):
         raise RuntimeError(f"lm-eval scored {len(logged)} of the {len(chosen)} selected GSM8K questions")
-    with (output / "gsm8k-answers.jsonl").open("w") as answers:
-        for entry in logged:
-            answers.write(json.dumps({"doc_id": entry["doc_id"], "prompt": entry["arguments"][0][0],
-                                      "target": entry["target"], "response": entry["resps"][0][0],
-                                      "filtered": entry["filtered_resps"]}, default=str) + "\n")
+    _save_answers(output / "gsm8k-answers.jsonl", logged)
     scores = results["results"][name]
     return {
         "metrics": {"gsm8k_exact_match": scores[f"exact_match,{GSM8K_FILTER}"]},
@@ -194,8 +212,45 @@ def _score_gsm8k(deployment: Path, dataset: Path, limit: int | None, output: Pat
     }
 
 
-def _score_realworldqa(deployment: Path, dataset: Path, limit: int | None, output: Path,
-                       work: Path) -> dict[str, Any]:
+def _score_ifeval(deployment: Path, dataset: Path, limit: int | None, output: Path, work: Path) -> dict[str, Any]:
+    import lm_eval.tasks
+    from lm_eval.tasks import TaskManager
+    from lm_eval.tasks._yaml_loader import load_yaml
+
+    source = json.loads((dataset / "source.json").read_text())
+    prompts = (dataset / source["files"][0]["file"]).read_text().splitlines()
+    prompts = [line for line in prompts if line.strip()]
+    chosen = sample(len(prompts), limit)
+    subset = work / "ifeval.jsonl"
+    subset.write_text("".join(prompts[index] + "\n" for index in chosen))
+    # lm-eval's own IFEval task and checks, reading the selected prompts from the archive. A task name with
+    # overrides would replace the task's config, so its YAML is read and changed here.
+    config = load_yaml(Path(lm_eval.tasks.__file__).parent / IFEVAL_TASK / f"{IFEVAL_TASK}.yaml")
+    config.update(dataset_path="json", dataset_name=None, dataset_kwargs={"data_files": {source["split"]: str(subset)}})
+    task = TaskManager().load(config)["tasks"][IFEVAL_TASK]
+    results, seconds = _lm_eval(deployment, task, output)
+    logged = results["samples"][IFEVAL_TASK]
+    if len(logged) != len(chosen):
+        raise RuntimeError(f"lm-eval scored {len(logged)} of the {len(chosen)} selected IFEval prompts")
+    _save_answers(output / "ifeval-answers.jsonl", logged)
+    scores = results["results"][IFEVAL_TASK]
+    return {
+        "metrics": {"ifeval_prompt_strict_accuracy": scores["prompt_level_strict_acc,none"]},
+        "split": source["split"],
+        "evaluated_samples": len(chosen),
+        "available_samples": len(prompts),
+        "details": {
+            "inference_seconds": seconds, "seed": SAMPLE_SEED, "task": IFEVAL_TASK, "chat_template": True,
+            "enable_thinking": False, "max_gen_toks": config["generation_kwargs"]["max_gen_toks"],
+            "instruction_strict_accuracy": scores["inst_level_strict_acc,none"],
+            "lm_eval": version("lm-eval"), "revision": source["revision"],
+        },
+    }
+
+
+def _score_image_task(task: str, metric: str, score: str, deployment: Path, dataset: Path, limit: int | None,
+                      output: Path, work: Path) -> dict[str, Any]:
+    """Score lmms-eval's ``task`` through MoLE's image accuracy, reporting lmms-eval's ``score`` as ``metric``."""
     from sima_lmm.mole.mole import prepare_mole
     from sima_lmm.mole.vlm_accuracy import AccuracyOptions, run_vlm_accuracy
 
@@ -205,34 +260,45 @@ def _score_realworldqa(deployment: Path, dataset: Path, limit: int | None, outpu
     split = source["split"]
     questions = load_from_disk(str(dataset / source["prepared"]))[split]
     chosen = sample(len(questions), limit)
-    prepared = work / "realworldqa"
+    prepared = work / task
     DatasetDict({split: questions.select(chosen)}).save_to_disk(str(prepared))
-    manifest = work / "realworldqa.json"
+    manifest = work / f"{task}.json"
     manifest.write_text(json.dumps({"schema_version": 1, "tasks": {
-        REALWORLDQA_TASK: {"revision": source["revision"], "local_path": str(prepared)}}}))
+        task: {"revision": source["revision"], "local_path": str(prepared)}}}))
     started = time.monotonic()
     with _server(deployment, output) as board:
-        config = prepare_mole(deployment.name, "modalix", tasks=[REALWORLDQA_TASK], output_path=output, board=board,
+        config = prepare_mole(deployment.name, "modalix", tasks=[task], output_path=output, board=board,
                               max_num_tokens=_context(deployment), accuracy=AccuracyOptions(manifest=manifest))
         if config is None:
-            raise RuntimeError("MoLE rejected the RealWorldQA accuracy settings; see the log above")
+            raise RuntimeError(f"MoLE rejected the {task} accuracy settings; see the log above")
         report = run_vlm_accuracy(config)
     seconds = time.monotonic() - started
-    counts = report["counts"][REALWORLDQA_TASK]
+    counts = report["counts"][task]
     if counts["scored"] != len(chosen):
-        raise RuntimeError(f"lmms-eval scored {counts['scored']} of the {len(chosen)} selected RealWorldQA questions")
-    scores = report["results"]["results"][REALWORLDQA_TASK]
+        raise RuntimeError(f"lmms-eval scored {counts['scored']} of the {len(chosen)} selected {task} questions")
+    value = report["results"]["results"][task][score]
+    if task == OCRBENCH_TASK:
+        # lmms-eval divides OCRBench's points by the 1,000 questions of the whole benchmark, so a subset's score is
+        # its points over the questions it answered.
+        value = value * OCRBENCH_QUESTIONS / len(chosen)
     return {
-        "metrics": {"realworldqa_accuracy": scores["exact_match,none"]},
+        "metrics": {metric: value},
         "split": split,
         "evaluated_samples": len(chosen),
         "available_samples": len(questions),
         "details": {
-            "inference_seconds": seconds, "seed": SAMPLE_SEED, "task": REALWORLDQA_TASK, "counts": counts,
+            "inference_seconds": seconds, "seed": SAMPLE_SEED, "task": task, "counts": counts,
             "lmms_eval": version("lmms-eval"), "revision": source["revision"],
         },
     }
 
 
 # The datasets model.yaml can declare for an LLM or VLM, by name, and the function that scores each.
-SCORERS = {"gsm8k-val": _score_gsm8k, "realworldqa-val": _score_realworldqa}
+SCORERS = {
+    "gsm8k-val": _score_gsm8k,
+    "ifeval-val": _score_ifeval,
+    "realworldqa-val": partial(_score_image_task, "realworldqa", "realworldqa_accuracy", "exact_match,none"),
+    "ocrbench-val": partial(_score_image_task, OCRBENCH_TASK, "ocrbench_accuracy", "ocrbench_accuracy,none"),
+    # The mean of MMStar's six categories' accuracies.
+    "mmstar-val": partial(_score_image_task, "mmstar", "mmstar_accuracy", "average,none"),
+}

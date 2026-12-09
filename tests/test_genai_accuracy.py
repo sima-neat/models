@@ -1,4 +1,4 @@
-"""Accuracy of the models MoLE measures: the same seeded questions for every model, and reports LLiMa publishes."""
+"""Accuracy of the models MoLE measures: nested seeded questions across models, and reports LLiMa publishes."""
 
 import ast
 import hashlib
@@ -17,6 +17,8 @@ from tests.test_report_publication import publish, registered_build
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = {"llima": "0.7.0+test", "mole": "0.6.0+test", "build": {}}
+# The rows of each archive, as its source.json records them.
+QUESTIONS = {"gsm8k-val": 1319, "ifeval-val": 541, "realworldqa-val": 765, "ocrbench-val": 1000, "mmstar-val": 1500}
 
 
 def genai_models() -> list[dict]:
@@ -36,14 +38,20 @@ def code_without_docstring(path: Path) -> str:
     return ast.dump(ast.Module(body=module.body[1:], type_ignores=[]))
 
 
-def test_every_model_scores_the_same_questions_of_each_dataset():
-    """One archive and one sample count per dataset, so the seeded subset is the same for every model."""
-    declared = defaultdict(set)
+def test_every_model_scores_one_archive_and_nested_questions_of_each_dataset():
+    """One archive per dataset, and a model with fewer samples answers a subset of another model's questions."""
+    pins = defaultdict(set)
+    limits = defaultdict(set)
     for model in genai_models():
         for name, dataset in model["accuracy"]["datasets"].items():
-            declared[name].add((dataset["sha256"], dataset["size_bytes"], dataset.get("samples")))
-    assert set(declared) <= set(genai_accuracy.SCORERS)
-    assert all(len(pins) == 1 for pins in declared.values()), dict(declared)
+            pins[name].add((dataset["sha256"], dataset["size_bytes"]))
+            limits[name].add(dataset.get("samples"))
+    assert set(pins) <= set(genai_accuracy.SCORERS)
+    assert all(len(pin) == 1 for pin in pins.values()), dict(pins)
+    for name, counts in limits.items():
+        subsets = sorted((genai_accuracy.sample(QUESTIONS[name], count) for count in counts), key=len)
+        for smaller, larger in zip(subsets, subsets[1:]):
+            assert set(smaller) <= set(larger), (name, len(smaller), len(larger))
 
 
 def test_every_model_runs_the_same_script():
@@ -57,6 +65,8 @@ def test_accuracy_scores_the_archive_performance_measures():
     """A model's accuracy and its performance dataset workloads read the same Dataset Registry archive."""
     for model in genai_models():
         for dataset in model["accuracy"]["datasets"].values():
+            if dataset["id"] not in DATASET_ARCHIVES:
+                continue
             _, sha256, size = DATASET_ARCHIVES[dataset["id"]]
             assert (dataset["sha256"], dataset["size_bytes"]) == (sha256, size), model["id"]
 

@@ -229,8 +229,8 @@ Runs on a GitHub-hosted runner.
    as data.
 3. `model-registry benchmark-job` prints the backend (`core` for MPKs or `llima` for a
    deployment folder), the runner (`mole` for a deployment that generates text, `pyneat` for
-   every other model, a speech deployment included), and the DevKit job's timeout: 45 minutes, 90 for LLiMa performance plus 60 for accuracy of a model
-   MoLE measures, and 4320 for a speculative profile with a `benchmark_baseline`.
+   every other model, a speech deployment included), and the DevKit job's timeout: 45 minutes, 90 for LLiMa performance plus 240 for each accuracy dataset of a
+   model MoLE measures, and 4320 for a speculative profile with a `benchmark_baseline`.
 4. `scripts/require_source_board_tooling.sh` fails when the workflow revision and the
    source revision differ in a file the benchmark fingerprints hash. The newer push then
    benchmarks the build.
