@@ -113,8 +113,7 @@ Set the model's own resize and normalization:
 | ResNet-50, RF-DETR's backbone | `ResizeMode.Stretch` | `preprocess.preset = NormalizePreset.ImageNet` |
 | ViT-B/16, CLIP ViT-B/16, SigLIP 2 ViT-B/16 | `ResizeMode.Stretch` | their own `preprocess.normalize.mean` and `stddev` (0.5 for ViT-B/16), with `normalize.has_explicit_stats = True` |
 
-Ask for each step with the settings that describe it, as Neat Core 0.6.2
-resolves them:
+Ask for each step with the settings that describe it:
 
 - Normalization turns on only from a preset or from
   `normalize.has_explicit_stats = True`. Without either, Neat does not
@@ -122,9 +121,7 @@ resolves them:
 - Color conversion turns on from `color_convert.input_format` or
   `output_format`.
 - Set `resize.enable = AutoFlag.On` beside `resize.mode` or
-  `resize.pad_value`. Without it, Neat ignores the mode and letterboxes the
-  frame ([sima-neat/core#1721](https://github.com/sima-neat/core/issues/1721)).
-  Leave `resize.width` and `height` unset, so Neat takes the size from the MPK.
+  `resize.pad_value`, so the resize runs with that mode. Leave `resize.width` and `height` unset, so Neat takes the size from the MPK.
 - Leave `preprocess.enable` unset, and `color_convert.enable` and
   `normalize.enable` at their default, `Auto`: the settings above already turn
   each step on. Set one of them to `AutoFlag.Off` only to turn its step off, as

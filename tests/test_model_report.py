@@ -436,9 +436,8 @@ STEREO_PAIR = "FlyingThings3D/frames_finalpass/TEST/A/0000/{view}/0006.png"
 
 
 def assert_turns_each_step_on(options):
-    """On Core 0.6.2 Neat ignores a resize mode without resize.enable On and letterboxes the frame
-    (sima-neat/core#1721), and normalization stays off without a preset or explicit statistics, so only an explicit
-    Off may leave it out."""
+    """The resize runs with the script's mode only when resize.enable is On, and normalization stays off without a
+    preset or explicit statistics, so only an explicit Off may leave it out."""
     preprocess, normalize = options.preprocess, options.preprocess.normalize
     assert preprocess.resize.enable == "On"
     assert (hasattr(preprocess, "preset") or getattr(normalize, "has_explicit_stats", False)

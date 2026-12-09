@@ -196,9 +196,8 @@ not the MPK alone:
    ViT-B/16) in `preprocess.normalize.mean` and `stddev` with
    `normalize.has_explicit_stats = True`. Without a preset or explicit
    statistics, Neat does not normalize the frame.
-   Each script sets `resize.enable = AutoFlag.On` beside the resize mode,
-   because on Neat Core 0.6.2 Neat ignores a mode without it and letterboxes
-   the frame. It leaves the other `enable` switches at `Auto` and the resize
+   Each script sets `resize.enable = AutoFlag.On` beside the resize mode, so
+   the resize runs with that mode. It leaves the other `enable` switches at `Auto` and the resize
    size unset: the formats, the preset and the statistics turn their steps
    on, and Neat takes the size from the MPK.
 

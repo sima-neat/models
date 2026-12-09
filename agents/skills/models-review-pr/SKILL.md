@@ -125,7 +125,7 @@ introduction says, and check the change against each requirement they state.
   Neat options ask for each preprocessing step as `coding-style.md` "performance.py" says. Report
   `preprocess.enable`, a `color_convert.enable` or `normalize.enable` set On, `scaling_type`, or
   a resize size. Report as a blocker a resize mode or pad without `resize.enable =
-  AutoFlag.On`, because Neat then letterboxes whatever the mode, and an image-route
+  AutoFlag.On`, because the mode alone does not turn the resize on, and an image-route
   `ModelOptions` that sets neither a preset nor `normalize.has_explicit_stats` nor
   `normalize.enable = AutoFlag.Off`, because Neat then does not normalize. Either way the result
   measures input the model may not expect.
