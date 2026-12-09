@@ -201,7 +201,11 @@ later or never. Apply them while you write.
   models already hold only in a change that remeasures every model, because an edit to
   `accuracy.py` or `performance.py` reruns that model's stage.
 - **A task whose models must compare measures through one shared module per stage.** Speech
-  recognition and LLM and VLM accuracy are those tasks today. The `accuracy.py` of every LLM
+  recognition and LLM and VLM performance and accuracy are those tasks today. The
+  `performance.py` of every LLM and VLM that MoLE measures parses its arguments and calls
+  `measure` from `tools/model_report/generation_benchmark.py`, and every ordinary or every
+  speculative one holds the same code, which `tests/test_llima_benchmark.py` checks. A model
+  script never imports a shared module's `main`. The `accuracy.py` of every LLM
   and VLM that MoLE scores parses its arguments and calls `score_gsm8k` or `score_realworldqa`
   from `tools/model_report/genai_accuracy.py`, which holds the seeded question selection, the
   prompt, and the scorer. It declares the same dataset pin and `samples` as every other model

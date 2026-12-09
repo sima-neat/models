@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import math
@@ -550,24 +549,18 @@ def run_benchmark(deployment: Path, output: Path, baseline: Path | None = None, 
     return report
 
 
-def main() -> None:
-    """Run the benchmark for the model whose performance.py calls this. A speculative run reads the
-    performance.samples to measure from the staged baseline receipt."""
-    parser = argparse.ArgumentParser(description="Measure a compiled LLM/VLM with MoLE performance workloads.")
-    parser.add_argument("--deployment", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--baseline", type=Path, help="staged ordinary benchmark baseline receipt")
-    args = parser.parse_args()
+def measure(deployment: Path, output: Path, baseline: Path | None = None) -> dict[str, Any]:
+    """Measure a deployment and write its report to output. A speculative deployment needs the staged
+    benchmark-baseline.json of its ordinary deployment, whose performance.samples selects the dataset prompts."""
     # A cancelled job terminates the benchmark. Exit through the finally blocks, which stop the Sentinel recording.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
-    if args.baseline is None:
-        run_benchmark(args.deployment, args.output)
-        return
+    if baseline is None:
+        return run_benchmark(deployment, output)
     # The datasets go under the job's dataset folder, never into the uploaded output. MoLE reads its text datasets
     # through Hugging Face, so the cache must be set before any import reads it, and offline mode keeps it off the Hub.
-    samples = json.loads(args.baseline.read_text()).get("samples")
-    root = Path(os.environ.get("DATASET_DIR") or args.output)
+    samples = json.loads(baseline.read_text()).get("samples")
+    root = Path(os.environ.get("DATASET_DIR") or output)
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root, prefix="speculative-datasets-") as work:
         os.environ.update(HF_HOME=str(Path(work) / "huggingface"), HF_HUB_OFFLINE="1")
-        run_benchmark(args.deployment, args.output, args.baseline, Path(work), samples)
+        return run_benchmark(deployment, output, baseline, Path(work), samples)
