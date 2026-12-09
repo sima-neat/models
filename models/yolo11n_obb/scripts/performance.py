@@ -31,10 +31,10 @@ image = sample_image(Path(dataset_dir))
 options = pyneat.ModelOptions()
 # Neat letterboxes, normalizes, quantizes and tessellates the frame inside the measured pipeline.
 options.preprocess.kind = pyneat.InputKind.Image
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
+options.preprocess.resize.enable = pyneat.AutoFlag.On
+# The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
+options.preprocess.normalize.has_explicit_stats = True
 # Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
 options.preprocess.input_max_width = FRAME_WIDTH
 options.preprocess.input_max_height = FRAME_HEIGHT

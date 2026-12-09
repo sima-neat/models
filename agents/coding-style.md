@@ -312,6 +312,17 @@ changes only `model.yaml`. A test alone does not reach it.
   keeps `sample_image`, which says which image the model is measured on.
 - `workload` is one line that names the dataset, the image, the frame, the preprocessing, and
   the decoder settings the script chose.
+- Its Neat options, and those of `accuracy.py`, ask for each preprocessing step with the
+  settings that describe it: a color format, a preset or `normalize.has_explicit_stats = True`,
+  and `resize.mode` or `pad_value` with `resize.enable = AutoFlag.On`, because on Neat Core
+  0.6.2 a mode without it is ignored and the frame is letterboxed. They set no
+  `preprocess.enable` and no `color_convert.enable` or `normalize.enable` On, because those
+  settings already turn each step on, no resize size, because Neat takes it from the MPK, and no
+  `scaling_type`, Core's legacy spelling of `resize.interpolation`
+  ([performance-script.md](../skills/sima-benchmark-model/references/performance-script.md)).
+  On the image route, normalization with neither a preset nor explicit statistics stays off on
+  Neat Core 0.6.2. A model that takes raw pixels says so with `normalize.enable =
+  AutoFlag.Off`. `tests/test_model_report.py` fails each of these in every model script.
 - It runs at module level, as the canonical script does, or under
   `if __name__ == "__main__":`, and it ends without `raise SystemExit(main())`, because
   `tests/test_model_report.py` runs each single-component script with `runpy` and checks

@@ -121,7 +121,14 @@ introduction says, and check the change against each requirement they state.
   resources](../../../docs/contributing.md#request-additional-compile-resources)).
 - **Benchmark scripts.** They import only `model_report` and `model_inputs` as `rules.md` says, follow the [canonical
   script](../../../docs/benchmarking.md#the-performance-script), and name what ran in
-  `workload`. Each accuracy report holds the metrics its `datasets/<id>.yaml` requires.
+  `workload`. Each accuracy report holds the metrics its `datasets/<id>.yaml` requires. Their
+  Neat options ask for each preprocessing step as `coding-style.md` "performance.py" says. Report
+  `preprocess.enable`, a `color_convert.enable` or `normalize.enable` set On, `scaling_type`, or
+  a resize size. Report as a blocker a resize mode or pad without `resize.enable =
+  AutoFlag.On`, because Neat then letterboxes whatever the mode, and an image-route
+  `ModelOptions` that sets neither a preset nor `normalize.has_explicit_stats` nor
+  `normalize.enable = AutoFlag.Off`, because Neat then does not normalize. Either way the result
+  measures input the model may not expect.
   `accuracy.py` scores every sample its evaluation protocol scores, or the `--limit` sample CI
   passes from `accuracy.samples`. In an `accuracy.py` the change adds or edits, report a
   constant or branch that draws a subset of its own ([`coding-style.md`

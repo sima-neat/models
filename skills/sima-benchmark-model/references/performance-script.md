@@ -53,10 +53,8 @@ options = pyneat.ModelOptions()
 options.preprocess.kind = pyneat.InputKind.Image
 options.preprocess.input_max_width = FRAME_WIDTH
 options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
+options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 model = pyneat.Model(args.mpk, options)
 
@@ -111,13 +109,29 @@ Set the model's own resize and normalization:
 
 | Model | Resize | Normalization |
 | --- | --- | --- |
-| YOLO26 | `ResizeMode.Letterbox` | Neat's default scaling of pixels to [0, 1] |
+| YOLO26 | `ResizeMode.Letterbox` | `normalize.has_explicit_stats = True`, which marks the default mean 0 and standard deviation 1 as explicit: pixels / 255 |
 | ResNet-50, RF-DETR's backbone | `ResizeMode.Stretch` | `preprocess.preset = NormalizePreset.ImageNet` |
 | ViT-B/16, CLIP ViT-B/16, SigLIP 2 ViT-B/16 | `ResizeMode.Stretch` | their own `preprocess.normalize.mean` and `stddev` (0.5 for ViT-B/16), with `normalize.has_explicit_stats = True` |
 
-Without a preset or explicit statistics, Neat applies no mean or standard
-deviation. Give a Model one frame size only, because Core builds the benchmark
-runner for the frame it receives.
+Ask for each step with the settings that describe it, as Neat Core 0.6.2
+resolves them:
+
+- Normalization turns on only from a preset or from
+  `normalize.has_explicit_stats = True`. Without either, Neat does not
+  normalize the frame.
+- Color conversion turns on from `color_convert.input_format` or
+  `output_format`.
+- Set `resize.enable = AutoFlag.On` beside `resize.mode` or
+  `resize.pad_value`. Without it, Neat ignores the mode and letterboxes the
+  frame ([sima-neat/core#1721](https://github.com/sima-neat/core/issues/1721)).
+  Leave `resize.width` and `height` unset, so Neat takes the size from the MPK.
+- Leave `preprocess.enable` unset, and `color_convert.enable` and
+  `normalize.enable` at their default, `Auto`: the settings above already turn
+  each step on. Set one of them to `AutoFlag.Off` only to turn its step off, as
+  the tensor route below does.
+
+Give a Model one frame size only, because Core builds the benchmark runner for
+the frame it receives.
 
 Other inputs:
 

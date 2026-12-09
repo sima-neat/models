@@ -65,10 +65,8 @@ def image_options(max_width: int, max_height: int) -> pyneat.ModelOptions:
     """The backbone's: Neat stretches each original-size image to 640x640 and scales it to [0, 1]."""
     options = pyneat.ModelOptions()
     options.preprocess.kind = pyneat.InputKind.Image
-    options.preprocess.enable = pyneat.AutoFlag.On
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-    options.preprocess.normalize.enable = pyneat.AutoFlag.On
+    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.normalize.mean = [0.0, 0.0, 0.0]
     options.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
     options.preprocess.normalize.has_explicit_stats = True

@@ -37,14 +37,12 @@ image = sample_image(Path(dataset_dir))
 options = pyneat.ModelOptions()
 # Neat stretches the frame to 512x512, normalizes, quantizes and tessellates it inside the measured pipeline.
 options.preprocess.kind = pyneat.InputKind.Image
-options.preprocess.enable = pyneat.AutoFlag.On
 # Size Neat's input buffers for the benchmark frame; otherwise the execution plan shows its 1920x1080 default.
 options.preprocess.input_max_width = FRAME_WIDTH
 options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
-# Without a preset Neat only scales pixels to [0, 1]; the model expects ImageNet mean and std.
+options.preprocess.resize.enable = pyneat.AutoFlag.On
+# The model expects ImageNet mean and std, which the preset sets and turns on.
 options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 # Neat replaces the logits' dequantize or cast with the class-map decode: it reads the 128x128 scores in place,
 # resizes them bilinearly to the frame and returns a 1x720x1280 UINT8 map with one ADE20K class index per pixel.
