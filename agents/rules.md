@@ -265,7 +265,7 @@ later or never. Apply them while you write.
   `develop`, because a customer reproduces the published results with released packages.
 - **Pin the LLiMa release of the Core release's version,** such as `llima@v0.6.2:<revision>`
   beside `core@v0.6.2`. Core installs that LLiMa runtime on the DevKit, and the MoLE the LLiMa
-  pin installs talks to it. Move both pins in one change, which reruns every benchmark.
+  pin installs talks to it. Move both pins in one change.
 
 ### Machine-specific values
 
