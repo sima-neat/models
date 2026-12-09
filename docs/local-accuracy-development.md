@@ -117,7 +117,9 @@ The example is ResNet-50's script. It builds the runner once, from the first ten
 `image` is one preprocessed float32 array in height, width, channel order, without a
 batch axis.
 
-How the script evaluates each dataset is up to the model. Every score is
+How the script evaluates each dataset is up to the model. It scores every
+sample its evaluation protocol scores and draws a subset only through `--limit`,
+so `model.yaml` declares each subset a published score covers. Every score is
 named as an accuracy metric in
 [`tools/model_report/metrics.json`](../tools/model_report/metrics.json) and
 given in that metric's unit: a ratio from 0 to 1 for most metrics, a
@@ -259,6 +261,9 @@ PYTHONPATH=tools python models/superglue_outdoor/scripts/fp32_baseline_accuracy.
   --onnx <model.onnx from surgery.py> --dataset yfcc100m-keypoints-val=<extracted dataset> \
   --output fp32-baseline.json
 ```
+
+Run it with the package versions `scripts/requirements-accuracy.txt` pins, because a new
+release of an image library can change the resized pixels and move the score.
 
 Copy its metrics into a `reference_metrics` entry with `origin: fp32_baseline`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and

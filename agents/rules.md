@@ -126,6 +126,13 @@ later or never. Apply them while you write.
   longer declares, so a maintainer first withdraws it on each of those branches
   ([when a promoted profile leaves
   `model.yaml`](references/promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
+- **Back a recipe choice taken from another model with a measurement of this one.** A
+  precision another model leaves out or an option it sets holds for this model only with a
+  measurement of this model behind it, because quantization error depends on the network's
+  operators and value ranges. When another model in `models/` has the same backbone
+  architecture at the same size, whatever its task or head, declare each weight and
+  activation precision it ships. Leave one out as a commented-out profile, as the bullet above
+  says, whose comment gives the measurement that rules it out.
 - **Calibrate on at most 20 samples.** Keep each component's `calibration_samples` at 20 or
   fewer, because each sample adds compile time to every build and nothing validates the
   parameter.
@@ -175,6 +182,11 @@ later or never. Apply them while you write.
   samples to score. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
+- **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each
+  output the README's Outputs table lists is scored on the DevKit by `accuracy.py` or compared
+  with the source model by `numerical_fidelity`. Fidelity runs on the quantized graph before
+  the MLA compile, so only the DevKit score covers what the compiled MPK returns. The
+  description lists each output that only fidelity checks under `Not verified`.
 - **The benchmark tooling asks who measures a model, not how it is packaged.** A deployment
   folder that transcribes speech is packaged like a language model, and PyNeat measures it
   like a vision model. Shared benchmark code that must tell them apart calls

@@ -66,7 +66,7 @@ helper therefore recompiles the model, even when only `accuracy.py` imports it.
 | `compilation` | the source's `format` (`onnx` or `huggingface`), its pinned `source` (or `conversion`), and the `components` in run order |
 | `calibrations` | the dataset archives build profiles calibrate on |
 | `build_profiles` | the variants you can build, with each component's compiler `parameters` |
-| `numerical_fidelity` | optional compiled-versus-source comparison during compilation |
+| `numerical_fidelity` | optional quantized-versus-source comparison during compilation, before the MLA compile |
 | `accuracy`, `performance` | the DevKit stages the model declares |
 | `reference_metrics` | the scores the official model publishes |
 

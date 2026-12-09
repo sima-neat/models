@@ -111,7 +111,9 @@ which job publishes each result and what a run records.
 The existing description is a claim to check, never a source. A value taken from it is checked
 against a file or a run, or goes under `Not verified`. When the Actions runs of a build can no
 longer be read, take the runner from the package manifest's `provenance`, and write `unknown`
-for what no source gives.
+for what no source gives. `Not verified` also names each model output that only
+`numerical_fidelity` checks, because no DevKit score covers it ([`rules.md`
+"Benchmark"](../../rules.md#benchmark)).
 
 ## Cells
 
