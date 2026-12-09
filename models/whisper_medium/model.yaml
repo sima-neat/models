@@ -55,6 +55,11 @@ reference_metrics:
   dataset: {id: fleurs, split: test}
   conditions: FP32 checkpoint on PyTorch CPU through transformers; greedy decoding with the deployment's language detection and suppressed tokens; one 30-second window per recording; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0622, wer_as_written: 0.0671, cer: 0.0239}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: librispeech, split: test-other}
+  conditions: FP32 checkpoint on PyTorch CPU through transformers; greedy decoding with the deployment's language detection and suppressed tokens; one 30-second window per recording; the 2,932 recordings of the librispeech-test-other dataset that fit the window, leaving out the 7 longer ones; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0816, wer_as_written: 0.0893, cer: 0.0475}
 # The model card's model-index reports LibriSpeech test-other, scored by its authors with no decoding or
 # normalization stated. The 7 recordings longer than 30 s are left out of this package's evaluation.
 - source: https://huggingface.co/openai/whisper-medium/blob/abdf7c39ab9d0397620ccaea8974cc764cd0953e/README.md

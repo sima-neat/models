@@ -9,9 +9,11 @@ accuracy:
         wer: 0.0653
         wer_as_written: 0.0703
         cer: 0.0282
-      # Provisional, from the model card: the first published run replaces it.
+      # Provisional, from the FP32 baseline: the first published run replaces it.
       librispeech-test-other:
-        wer: 0.0763
+        wer: 0.1148
+        wer_as_written: 0.1226
+        cer: 0.0713
 performance:
   run_tests: true
   expected:

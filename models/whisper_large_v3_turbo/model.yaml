@@ -55,3 +55,8 @@ reference_metrics:
   dataset: {id: fleurs, split: test}
   conditions: FP32 checkpoint on PyTorch CPU through transformers; greedy decoding with the deployment's language detection and suppressed tokens; one 30-second window per recording; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0444, wer_as_written: 0.0492, cer: 0.0186}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: librispeech, split: test-other}
+  conditions: FP32 checkpoint on PyTorch CPU through transformers; greedy decoding with the deployment's language detection and suppressed tokens; one 30-second window per recording; the 2,932 recordings of the librispeech-test-other dataset that fit the window, leaving out the 7 longer ones; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0398, wer_as_written: 0.0458, cer: 0.0164}
