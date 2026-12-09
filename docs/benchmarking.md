@@ -591,7 +591,11 @@ without recompiling. See
 ## LLiMa text and image performance
 
 LLMs and VLMs declare `performance: {}`. The stage uses Core's LLiMa runtime and
-MoLE from the LLiMa revision that `deps/manifest.json` pins.
+MoLE from the LLiMa release that `deps/manifest.json` pins. It is the release of the
+same version as the Core release, such as `llima@v0.6.2` beside `core@v0.6.2`. Installing
+Core puts LLiMa's runtime packages of its version on the DevKit, but not MoLE, which the
+LLiMa pin installs and which drives that runtime. `resolve-benchmark-runtime`
+rejects any other LLiMa pin.
 
 | Deployment | Workloads |
 | --- | --- |
