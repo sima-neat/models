@@ -44,4 +44,9 @@ build_profiles:
       model:
         parameters: {precision: a16w4, max_num_tokens: 4096, language_group_size: 128}
 
+accuracy:
+  datasets:
+  - {id: gsm8k, variant: val, sha256: 76827afa392693d4e0461d7cd8017492a7f6da91e84610ada5079d311e384729, size_bytes: 365032}
+  samples: 80
+
 performance: {}
