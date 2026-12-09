@@ -36,6 +36,9 @@ def test_repository_benchmark_runtime_uses_source_revision_package() -> None:
     # The Core commit is not a benchmark fingerprint input, so pinning it reruns no benchmark.
     assert runtime["neat_core"] == {"install_target": manifest["neat-core"]["install_target"]}
     assert runtime["llima"] == manifest["llima"]
+    # Core installs LLiMa's runtime packages of its own version, so the LLiMa pin names the same release.
+    assert manifest["llima"]["install_target"].removeprefix("llima@") == (
+        manifest["neat-core"]["install_target"].removeprefix("core@"))
     assert "benchmarker" not in runtime
 
 
