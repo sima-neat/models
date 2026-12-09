@@ -342,6 +342,14 @@ report.save(output)
 - `performance.py` and `accuracy.py` each hold the code that runs the model, such
   as the frontend, the encoder calls, and the decoder. Keep the two copies the
   same, so the timed model is the scored one.
+- When the decoder stage dominates the latency, profile one decoder step on the
+  DevKit before changing the graph: time the ONNX Runtime session alone at 1, 2,
+  4 and 8 intra-op threads, then run it with `SessionOptions.enable_profiling`
+  and sum each node's `kernel_time` by `op_name`. Cohere Transcribe 2.0 Nano's
+  step spent 55% of its time in `Einsum` and 9% in `Split`; the
+  `cpu-decoder-step-layout` rewrite in the `sima-compile-model` skill took its
+  RTFx from 3.3 to 9.3. Name the thread count the script uses beside
+  the step times that chose it.
 - Run the MPK through `pyneat.Model`, so the report holds its execution plan.
   Core exports no execution plan for a hand-built `Graph`. Nemotron 3.5 ASR
   Streaming runs a hand-built `Graph` anyway, because its state tensors go back

@@ -245,6 +245,11 @@ architectures:
     description: Matches image keypoints using their locations and descriptors.
     paradigm: transformer
     allowed_model_types: [vision]
+  cohere_asr:
+    display_name: Cohere ASR
+    description: Transcribes recorded speech with a Conformer encoder and an attention decoder that writes text token by token.
+    paradigm: transformer
+    allowed_model_types: [audio]
   nemotron_asr:
     display_name: Nemotron ASR
     description: Transcribes multilingual speech continuously with a streaming speech encoder.

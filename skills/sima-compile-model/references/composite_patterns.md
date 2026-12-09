@@ -18,6 +18,13 @@ Requirements:
 - The complete pattern must remain recognizable after import. The scale may be
   converted to a depth-wise 1x1 convolution.
 - INT8 support; BF16 support on Modalix.
+- On a 4D tensor, reduce on axis 1. A `ReduceMean` on the last axis of a 4D
+  tensor, such as keys split into heads as `[1, rows, heads, head size]`, stays
+  off the MLA: the AFE log reports `Cannot assign node mean_<n>` for it.
+- A 3D `[1, rows × heads, head size]` reshape of the same keys stays on the MLA,
+  but with `SkipCalibration` quantization stops at its `Sqrt` with `Cannot
+  quantize due to missing calibration information`. The per-head form
+  `[1, head size, heads, rows]` reduced on axis 1 quantizes and compiles.
 
 Verify that AFE produces `RMSNormOp`, assigns it to MLA without fallback, and
 matches source-model outputs on representative inputs.
