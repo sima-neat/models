@@ -540,4 +540,9 @@ def test_compiled_package_holds_the_encoder_and_its_runtime_files(compiled):
     graph = onnx.load(component / "decoder_cpu_int8.onnx").graph
     operators = {node.op_type for node in graph.node}
     assert any(tensor.data_type == onnx.TensorProto.INT8 for tensor in graph.initializer)
-    assert not {"MatMul", "Gemm"} & operators and "MatMulInteger" in operators
+    # Attention multiplies runtime inputs, which stay float; every product with a constant weight is quantized.
+    constants = {tensor.name for tensor in graph.initializer}
+    constants |= {output for node in graph.node if node.op_type == "Constant" for output in node.output}
+    products = (node for node in graph.node if node.op_type in {"MatMul", "Gemm"})
+    float_weights = [node.name for node in products if constants & {*node.input}]
+    assert float_weights == [] and "MatMulInteger" in operators
