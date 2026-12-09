@@ -54,26 +54,42 @@ folders, that folder is the dataset directory to pass.
 | `--resources <directory>` | when the compile declared supporting `runtime_files`, the profile's output folder with the same relative paths as the package |
 | `--output <directory>` | where the report goes |
 
-Existing scripts also accept `--limit <images>` to evaluate a subset for a
+Every script also accepts `--limit <samples>` to score a subset, such as for a
 quick check. CI passes it only when `model.yaml` sets `accuracy.samples`, so
-compare a run with the same limit, or none when the field is unset. Without
-`--limit`, a script scores every sample its evaluation protocol scores, such as
-each image that has keypoint labels. A subset drawn inside the script, such as a
-seeded choice of classes, is declared nowhere in `model.yaml`, so draw a subset
-only through `--limit`. Keep the
-limit at or below the dataset's sample count, because most scripts draw that
-many samples with a fixed seed and stop with an error when the dataset holds
-fewer. Optional `scripts/requirements-accuracy.txt` pins extra wheels, which
+compare a run with the same limit, or none when the field is unset.
+
+The script lists the population its evaluation protocol scores, such as each
+image that has keypoint labels, in a fixed order. It passes the population and
+the limit to `sample` from `model_inputs.subset`. Without a limit, `sample`
+returns the whole population. With one, it returns that many, drawn with
+`random.Random(0)` and kept in the population's order, the same draw in every
+model. A speech model draws its recordings with `fleurs.sample`, which selects
+the same way. A protocol that counts classes or pairs passes those to `sample`
+and scores each drawn one whole, so a DINO model's limit is a multiple of the
+50 images in an ImageNet class. Draw no subset any other way, such as the first
+n samples or a fixed number of classes, because `model.yaml` then no longer
+declares what the published score covers. Without `accuracy.samples`, CI fails
+an accuracy run when a dataset's `evaluated_samples` is below its
+`available_samples`, so count in `available_samples` the population the script
+draws from. Keep the limit at or below the dataset's sample count, because
+`sample` stops with an error when the dataset holds fewer.
+
+Optional `scripts/requirements-accuracy.txt` pins extra wheels, which
 install into a separate folder beside PyNeat's environment and never into it.
 A script that imports another file under `scripts/`, such as ResNet-50's
-`calibration.py`, needs that file beside it. `calibration.py` imports
-`model_inputs`, so such a run also needs `tools/model_inputs` on `PYTHONPATH`.
+`calibration.py`, needs that file beside it. Every script imports
+`model_inputs`, so a run needs `tools/model_inputs` on `PYTHONPATH`.
 
 The script scores the whole model on each dataset and hands the scores to
 `model_report.from_accuracy()`, keyed by the dataset source IDs:
 
 ```python
+from model_inputs import subset
+...
 dataset_id, dataset_dir = args.dataset.split("=", 1)  # imagenet-2012-val, <directory>
+labels = validation_labels(Path(dataset_dir))
+available = sorted(labels)
+names = subset.sample(available, args.limit)  # every image, or the seeded --limit sample
 ...
 report = model_report.from_accuracy({
     dataset_id: {

@@ -82,15 +82,21 @@ into a separate folder beside PyNeat's environment, never into it.
 - `--dataset <source id>=<directory>` for each dataset `accuracy` pins, the
   extracted archive;
 - `--resources <directory>` when the compile declares supporting `runtime_files`,
-  the verified profile root with the same relative asset paths as the package; and
-- `--output <directory>`.
+  the verified profile root with the same relative asset paths as the package;
+- `--output <directory>`; and
+- `--limit <samples>`, optional, the number of samples to score.
 
 It scores the whole model on each dataset and hands the scores to
 `tools/model_report`, keyed by the dataset source IDs. `model_report` writes
 `model-report.json` into the output directory:
 
 ```python
+from model_inputs import subset
+...
 dataset_id, dataset_dir = args.dataset.split("=", 1)  # imagenet-2012-val, <directory>
+labels = validation_labels(Path(dataset_dir))
+available = sorted(labels)
+names = subset.sample(available, args.limit)  # every image, or the seeded --limit sample
 ...
 model = pyneat.Model(str(parse_mpks(args.mpk)))
 runner = None
@@ -117,17 +123,22 @@ The example is ResNet-50's script. It builds the runner once, from the first ten
 `image` is one preprocessed float32 array in height, width, channel order, without a
 batch axis.
 
-How the script evaluates each dataset is up to the model. It scores every
-sample its evaluation protocol scores and draws a subset only through `--limit`,
-so `model.yaml` declares each subset a published score covers. Every score is
+How the script evaluates each dataset is up to the model. It lists the
+population its evaluation protocol scores in a fixed order and passes it to
+`sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py)
+with `--limit`. Without a limit, `sample` returns the whole population. With
+one, it returns that many, drawn with the same fixed seed for every model, so
+`model.yaml` declares each subset a published score covers. A protocol that
+counts classes or pairs passes those to `sample` and scores each drawn one
+whole. Every score is
 named as an accuracy metric in
 [`tools/model_report/metrics.json`](../tools/model_report/metrics.json) and
 given in that metric's unit: a ratio from 0 to 1 for most metrics, a
 nonnegative ratio without an upper bound for `abs_rel`, `wer`, `wer_as_written` and `cer`, a percentage from 0 to 100
 for `d1_all`, and pixels for `epe`. Each dataset's
 result must hold every metric its requirements file lists for
-the model's tasks. Other known accuracy metrics are allowed. Existing scripts also accept
-`--limit <images>` to evaluate a subset for a quick local check.
+the model's tasks. Other known accuracy metrics are allowed. Pass `--limit`
+yourself for a quick local check on a subset.
 
 The script prints progress with `log()` from `model_report`, which writes to standard
 error. It prints one JSON line with the scores as the last line of standard output.
@@ -135,7 +146,11 @@ error. It prints one JSON line with the scores as the last line of standard outp
 CI passes `--limit` only when `model.yaml` sets `accuracy.samples`
 ([accuracy](metadata-schema.md#accuracy)). The report then records how many
 samples the script evaluated. The model's reference score is still the one for
-the whole split, and the model tests compare the capped score with it.
+the whole split, and the model tests compare the capped score with it. Without
+`accuracy.samples`, CI fails an accuracy run when a dataset's
+`evaluated_samples` is below its `available_samples`. Count in
+`available_samples` the population the script draws from, so a full run
+passes.
 
 A speech recognition model reads, transcribes, and scores its recordings with
 the shared speech modules, so every model is measured the same way:
@@ -165,7 +180,7 @@ encoder call, and decoding. The performance stage reports these times. A model
 behind a server, such as Whisper, times only the whole step. The last step's
 text is the recording's transcript.
 [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) reads the
-recordings in filename order,
+recordings in filename order and draws the `--limit` sample as `subset.sample` does,
 [`tools/model_report/speech_accuracy.py`](../tools/model_report/speech_accuracy.py)
 runs them, and
 [`tools/model_report/speech_error_rates.py`](../tools/model_report/speech_error_rates.py)
@@ -224,6 +239,9 @@ and the MPKs it lists. The script does this:
    [`model-report.schema.json`](../schemas/model-report.schema.json), requires
    a result for exactly the declared datasets, each with its required metrics,
    and writes the board's installation to `environment.json`.
+7. It runs `model-registry check-accuracy-samples`, which fails a run that
+   scored part of a dataset without `accuracy.samples`, as [the accuracy
+   script](#the-accuracy-script) describes.
 
 `REGISTRY_PYTHON` needs the full `model-registry` tooling from this checkout
 (`python -m pip install .`) and Dataset Registry, because the dataset
@@ -241,8 +259,8 @@ PYTHONPATH=tools ~/pyneat/bin/python models/resnet_50/scripts/accuracy.py \
 ```
 
 Copy the whole model folder, `tools/model_report`, and `tools/model_inputs` to the
-DevKit, because `accuracy.py` imports `calibration.py`, which imports
-`model_inputs.images`. Install `requirements-accuracy.txt` first, as
+DevKit, because `accuracy.py` imports `model_inputs.subset` and
+`calibration.py`, which imports `model_inputs.images`. Install `requirements-accuracy.txt` first, as
 [step 8 of Getting started](getting-started.md#8-measure-accuracy) does.
 
 ### FP32 baseline

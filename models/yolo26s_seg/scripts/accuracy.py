@@ -7,7 +7,6 @@ import contextlib
 import io
 import json
 import multiprocessing
-import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -21,6 +20,7 @@ import pyneat
 from calibration import IMAGE_SIZE, letterbox_geometry, preprocess_image
 from faster_coco_eval import COCO, COCOeval_faster
 from faster_coco_eval.core import mask as mask_util
+from model_inputs import subset
 from model_report import log
 
 ANNOTATIONS = "annotations/instances_val2017.json"
@@ -274,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of images")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     dataset = Path(dataset_dir)
@@ -285,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     available = sorted(ground_truth.getImgIds())
     if len(available) != VAL2017_IMAGES:
         raise SystemExit(f"expected {VAL2017_IMAGES} val2017 images, found {len(available)}")
-    image_ids = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
+    image_ids = subset.sample(available, args.limit)
     records = ground_truth.loadImgs(image_ids)
     # Ultralytics numbers the 80 COCO classes in category-id order.
     categories = np.array(sorted(ground_truth.getCatIds()))

@@ -323,7 +323,9 @@ It lists the build with `model-component-artifacts` and passes each MPK as `--mp
 `--deployment` for a build that is a deployment folder. It passes the build's `runtime_files` folder as
 `--resources` when the compile declared any, and passes `--limit` when `model.yaml` sets
 `accuracy.samples`. It installs `scripts/requirements-accuracy.txt`, runs `accuracy.py`,
-and runs `check-report`.
+and runs `check-report`. It then runs `check-accuracy-samples`, which fails the run when
+`model.yaml` sets no `accuracy.samples` and a dataset's `evaluated_samples` is below its
+`available_samples`.
 
 ### `publish` and `check`
 
