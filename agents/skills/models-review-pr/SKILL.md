@@ -19,7 +19,7 @@ finding against the current diff. Take the rules from the merge base, this skill
 when the change edits `AGENTS.md`, `naming-conventions.yaml`, or a file under `agents/`,
 `docs/`, or `skills/`, read that file with
 `git show <merge-base>:<path>` and judge the rest of the change by it, so a change cannot
-permit its own exception. Judge each rule edit itself in step 8, on its evidence.
+permit its own exception. Judge each rule edit itself in step 7, on its evidence.
 
 ## Steps
 
@@ -28,50 +28,40 @@ permit its own exception. Judge each rule edit itself in step 8, on its evidence
    local run. Check the description against
    [`models-write-pr-description`](../models-write-pr-description/SKILL.md), and report each block, graph,
    table row, or closing line it lacks.
-2. Before you read the code, list the results. For each build profile each changed model
-   declares, give its compile, performance, and accuracy result for the head commit. Take each
-   result's run and commit from the branch in the model browser's developer view: a stage
-   whose inputs did not change reuses an earlier run, so its result can come from an earlier
-   commit. When no model folder changed, list the models the push planned instead. When the
-   change is not pushed yet, say so and mark each stage `not run`. Under the
-   list, name each stage the branch shows as missing, running, or failed, and each
-   `tests/tests.yaml` value the published results do not support. The step is done when every
-   declared build has a row and each model has its missing items or `nothing missing`.
-3. Read [`AGENTS.md`](../../../AGENTS.md), `rules.md`, `coding-style.md`, and the `change-map.md`
+2. Read [`AGENTS.md`](../../../AGENTS.md), `rules.md`, `coding-style.md`, and the `change-map.md`
    rows of every changed file. Then read the owners of each changed file in
    [Owners](#owners). The step is done when each changed file maps to its rows and owners, you
    have listed the files each row requires, and each requirement the owners state for what the
    change adds or edits is met or reported.
-4. For each changed model, trace source pin, conversion, surgery, compile recipe, benchmark
+3. For each changed model, trace source pin, conversion, surgery, compile recipe, benchmark
    scripts, tests, and README, in that order. Judge the graph and recipe choices with
    [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md), and the measurement
    with [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). Read each
    build's compile log and performance report from the run that produced its result: they show
    whether every operator runs on the MLA and whether the MLA or the CPU bounds throughput.
    When the change holds several recipe families, give each family its own subagent with the
-   merge base, the head, and its rows from step 2, and take back its findings in the form
-   [Findings](#findings) sets. The step is done when every claim maps to code you read, or is
-   reported missing.
-5. For each changed file outside `models/`, read the reference that [`AGENTS.md`
+   merge base and the head, and take back its findings in the form [Findings](#findings) sets.
+   The step is done when every claim maps to code you read, or is reported missing.
+4. For each changed file outside `models/`, read the reference that [`AGENTS.md`
    "References"](../../../AGENTS.md#references) names for it. Trace each changed function,
    command, script, and workflow step to every caller. The step is done when each caller is
    named with the test that covers the changed behavior, or the test is reported missing.
-6. Work out which stages the change reruns with [`rules.md` "Stages and
+5. Work out which stages the change reruns with [`rules.md` "Stages and
    fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change
    reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), and compare the result
    with the description's `Reruns` line. Report a stage that reruns without a stated reason, and
    a change meant to move a result that reruns nothing. A push reruns a stage only for the
    models it plans ([which models a push
    plans](../../references/branch-catalogs.md#which-models-a-push-plans)).
-7. Check every item under Shape and under Evidence, and report each one that fails.
-8. Compare the change with [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes).
+6. Check every item under Shape and under Evidence, and report each one that fails.
+7. Compare the change with [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes).
    Name each lesson the work established that no file holds, and each statement in `agents/`,
    `skills/`, or `docs/` the change proves wrong, with the file and the text to add or correct.
    A comment that names a Model Compiler limit is such a lesson when
    `skills/sima-compile-model/references/` does not hold it. So is a measurement that shows
    how a package version, option, or setting moves a result. For each rule the change edits,
    name the evidence for the new text, or report it as unsupported.
-9. Report the two verdicts, then the results of step 2, then the findings:
+8. Report the two verdicts, then the findings:
    - **Shape:** whether the change follows `rules.md`, `coding-style.md`, and `change-map.md`.
    - **Rule, skill, and knowledge updates:** the file and the text to add or correct, or
      `none` with the reason.
