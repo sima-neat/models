@@ -41,51 +41,16 @@ def test_performance_records_that_the_graph_route_has_no_execution_plan(performa
     assert plan["status"] == "unavailable" and "Graph route" in plan["reason"]
 
 
-def _runtime_config(model_dir: Path, load_script: Callable[[str], ModuleType]) -> dict[str, Any]:
-    """runtime_config.json as surgery.py writes it for the pinned checkpoint and the declared build profile."""
-    pytest.importorskip("onnx")
-    yaml = pytest.importorskip("yaml")
-    surgery = load_script("surgery")
-    document = json.loads((model_dir / "tests/fixtures/checkpoint_config.json").read_text(encoding="utf-8"))
-    encoder = SimpleNamespace(**document["config"]["encoder_config"])
-    config = SimpleNamespace(**{**document["config"], "encoder_config": encoder})
-    profiles = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["build_profiles"]
-    (profile,) = profiles.values()
-    sizes = surgery.chunk_sizes(profile["components"]["model"]["parameters"], config, document["processor_config"])
-    return surgery.runtime_config(sizes, config, document["processor_config"])
-
-
-def _transcriber(
-    benchmark: ModuleType, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, language: str = "en-US"
-) -> Any:
-    """A Transcriber without a DevKit: tensors stay NumPy arrays and the encoder returns marked state outputs."""
-    transcriber = benchmark.Transcriber.__new__(benchmark.Transcriber)
-    transcriber.config = config
-    transcriber.prompts = {"auto": 101, "en-US": 0}
-    transcriber.language_prompt = transcriber.prompt_index(language)
-    transcriber.filters = transcriber.window = transcriber.predictor = transcriber.joiner = None
-    transcriber.zero_states = {name: "zero" for name in config["state_feedback"].values()}
-    transcriber.zero_states[config["feature_state"]["input"]] = "zero"
-    transcriber.tokenizer = SimpleNamespace(decode=lambda tokens, **_: "Hello")
-    transcriber.tensor = lambda value: value
-    transcriber.calls = []
-
-    def encode(inputs: dict[str, Any]) -> tuple[np.ndarray, dict[str, str]]:
-        transcriber.calls.append(dict(inputs))
-        outputs = {output: f"{output}@{len(transcriber.calls)}" for output in config["state_feedback"]}
-        return np.zeros((1, config["chunk_frames"], config["decoder_hidden_size"]), np.float32), outputs
-
-    transcriber.encode = encode
-    monkeypatch.setattr(benchmark, "Decoder", lambda *_: SimpleNamespace(tokens=[1], step=lambda encoded: None))
-    return transcriber
-
-
 def test_transcribe_builds_each_call_of_the_320_ms_profile(
-    model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    nemotron_runtime_config: Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]],
+    nemotron_transcriber: Callable[..., Any],
 ) -> None:
     benchmark = load_script("performance")
-    config = _runtime_config(model_dir, load_script)
-    transcriber = _transcriber(benchmark, config, monkeypatch)
+    config = nemotron_runtime_config(model_dir, load_script)
+    transcriber = nemotron_transcriber(benchmark, config, monkeypatch)
     windows = []
 
     def log_mel(
@@ -136,11 +101,15 @@ def test_transcribe_builds_each_call_of_the_320_ms_profile(
 
 
 def test_transcribe_stops_at_the_window_the_audio_ends_in(
-    model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    nemotron_runtime_config: Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]],
+    nemotron_transcriber: Callable[..., Any],
 ) -> None:
     benchmark = load_script("performance")
-    config = _runtime_config(model_dir, load_script)
-    transcriber = _transcriber(benchmark, config, monkeypatch, language="auto")
+    config = nemotron_runtime_config(model_dir, load_script)
+    transcriber = nemotron_transcriber(benchmark, config, monkeypatch, language="auto")
     lengths = []
 
     def log_mel(samples: np.ndarray, *_: Any, **__: Any) -> np.ndarray:
@@ -159,11 +128,13 @@ def test_transcribe_stops_at_the_window_the_audio_ends_in(
 
 
 def test_log_mel_matches_a_direct_transform_of_each_frame(
-    model_dir: Path, load_script: Callable[[str], ModuleType]
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    nemotron_runtime_config: Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]],
 ) -> None:
     pytest.importorskip("scipy")
     benchmark = load_script("performance")
-    frontend = _runtime_config(model_dir, load_script)["frontend"]
+    frontend = nemotron_runtime_config(model_dir, load_script)["frontend"]
     rng = np.random.default_rng(0)
     audio = rng.normal(size=4000).astype(np.float32)
     filters = rng.uniform(size=(128, 257)).astype(np.float32)

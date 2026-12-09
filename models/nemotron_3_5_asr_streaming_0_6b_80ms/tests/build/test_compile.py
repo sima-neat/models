@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import io
 import json
-import math
-import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -43,18 +40,13 @@ TINY_PROCESSOR = {
 TOLERANCE = 1e-5
 
 
-def _checkpoint_config(model_dir: Path) -> tuple[SimpleNamespace, dict[str, Any]]:
-    """The pinned checkpoint's configuration, as surgery.chunk_sizes reads it from transformers."""
-    document = json.loads((model_dir / "tests/fixtures/checkpoint_config.json").read_text(encoding="utf-8"))
-    encoder = SimpleNamespace(**document["config"]["encoder_config"])
-    return SimpleNamespace(**{**document["config"], "encoder_config": encoder}), document["processor_config"]
-
-
 def test_each_declared_profile_gives_the_shipped_encoder_interface(
-    model_dir: Path, load_script: Callable[[str], ModuleType]
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
 ) -> None:
     surgery = load_script("surgery")
-    config, processor_config = _checkpoint_config(model_dir)
+    config, processor_config = nemotron_checkpoint_config(model_dir)
 
     for profile in load_metadata(model_dir)["build_profiles"]:
         parameters = component_parameters(model_dir, profile["id"], "model")
@@ -94,10 +86,14 @@ def test_each_declared_profile_gives_the_shipped_encoder_interface(
     ],
 )
 def test_chunk_sizes_rejects_what_the_rewrites_do_not_support(
-    model_dir: Path, load_script: Callable[[str], ModuleType], case: str, message: str | None
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    case: str,
+    message: str | None,
+    nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
 ) -> None:
     surgery = load_script("surgery")
-    config, processor_config = _checkpoint_config(model_dir)
+    config, processor_config = nemotron_checkpoint_config(model_dir)
     parameters = {"precision": "w8a16", "chunk_ms": 80, "lookahead": 0}
     if case == "untrained lookahead":
         parameters.update(lookahead=5, chunk_ms=480)
@@ -121,74 +117,19 @@ def test_chunk_sizes_rejects_what_the_rewrites_do_not_support(
             surgery.chunk_sizes(parameters, config, processor_config)
 
 
-def _tiny_model() -> Any:
-    """A randomly initialized upstream model with two blocks, small enough to trace in seconds."""
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    torch.manual_seed(0)
-    config = transformers.Nemotron3_5AsrConfig(
-        encoder_config={
-            "model_type": "nemotron_asr_streaming_encoder",
-            "hidden_size": 16,
-            "num_hidden_layers": 2,
-            "num_attention_heads": 2,
-            "intermediate_size": 32,
-            "num_mel_bins": 16,
-            "subsampling_conv_channels": 4,
-            "sliding_window": 5,
-            "attention_bias": False,
-            "convolution_bias": True,
-            "scale_input": True,
-        },
-        decoder_hidden_size=8,
-        num_decoder_layers=2,
-        vocab_size=11,
-        blank_token_id=10,
-        num_prompts=4,
-        prompt_intermediate_size=12,
-        default_prompt_id=1,
-    )
-    model = transformers.Nemotron3_5AsrForRNNT(config).eval()
-    # The default initialization leaves biases at zero, which would hide a bias a rewrite drops.
-    for parameter in model.parameters():
-        torch.nn.init.normal_(parameter, std=0.3)
-    return model
-
-
-def _upstream_trace(surgery: ModuleType, model: Any, sizes: Any, features: list[np.ndarray]) -> dict[str, Any]:
-    """Upstream's streaming run over consecutive chunks: what each replaced module took and returned per chunk."""
-    trace: dict[str, Any] = {"subsampling": [], "blocks": [[] for _ in model.encoder.layers]}
-    scale = model.encoder.input_scale
-    hooks = [
-        model.encoder.subsampling.register_forward_hook(
-            # The encoder scales this tensor in place afterwards, so the hook keeps a scaled copy.
-            lambda module, arguments, output: trace["subsampling"].append(output.clone() * scale)
-        )
-    ]
-    for index, layer in enumerate(model.encoder.layers):
-        hooks.append(
-            layer.register_forward_hook(
-                lambda module, arguments, output, index=index: trace["blocks"][index].append(
-                    (arguments[0].clone(), output.clone())
-                )
-            )
-        )
-    trace["encoded"] = surgery.upstream_chunks(model, sizes, features)
-    for hook in hooks:
-        hook.remove()
-    return trace
-
-
 @pytest.mark.parametrize("parameters", TINY_PARAMETERS)
 def test_subsampling_step_matches_upstream_on_consecutive_chunks(
-    load_script: Callable[[str], ModuleType], parameters: dict[str, Any]
+    load_script: Callable[[str], ModuleType],
+    parameters: dict[str, Any],
+    small_nemotron_asr: Callable[[], Any],
+    nemotron_upstream_trace: Callable[..., dict[str, Any]],
 ) -> None:
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
-    model = _tiny_model()
+    model = small_nemotron_asr()
     sizes = surgery.chunk_sizes(parameters, model.config, TINY_PROCESSOR)
     features = surgery.parity_features(sizes, chunks=3)
-    trace = _upstream_trace(surgery, model, sizes, features)
+    trace = nemotron_upstream_trace(surgery, model, sizes, features)
     shapes = sizes.encoder_inputs()
     state_names = (surgery.FEATURE_STATE, *surgery.SUBSAMPLING_STATES)
     states = [torch.zeros(shapes[name]) for name in state_names]
@@ -205,15 +146,18 @@ def test_subsampling_step_matches_upstream_on_consecutive_chunks(
 
 @pytest.mark.parametrize("parameters", TINY_PARAMETERS)
 def test_block_step_matches_upstream_while_its_memory_fills_and_slides(
-    load_script: Callable[[str], ModuleType], parameters: dict[str, Any]
+    load_script: Callable[[str], ModuleType],
+    parameters: dict[str, Any],
+    small_nemotron_asr: Callable[[], Any],
+    nemotron_upstream_trace: Callable[..., dict[str, Any]],
 ) -> None:
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
-    model = _tiny_model()
+    model = small_nemotron_asr()
     sizes = surgery.chunk_sizes(parameters, model.config, TINY_PROCESSOR)
     # The 4-frame memory is full after the chunks that fill it, so the last two chunks drop its oldest frames.
     features = surgery.parity_features(sizes, chunks=sizes.history_frames // sizes.chunk_frames + 2)
-    trace = _upstream_trace(surgery, model, sizes, features)
+    trace = nemotron_upstream_trace(surgery, model, sizes, features)
 
     _, blocks, _ = surgery.encoder_parts(model, sizes)
     for layer, step in enumerate(blocks):
@@ -229,11 +173,11 @@ def test_block_step_matches_upstream_while_its_memory_fills_and_slides(
 
 @pytest.mark.parametrize("parameters", TINY_PARAMETERS)
 def test_projection_step_matches_the_upstream_projectors(
-    load_script: Callable[[str], ModuleType], parameters: dict[str, Any]
+    load_script: Callable[[str], ModuleType], parameters: dict[str, Any], small_nemotron_asr: Callable[[], Any]
 ) -> None:
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
-    model = _tiny_model()
+    model = small_nemotron_asr()
     sizes = surgery.chunk_sizes(parameters, model.config, TINY_PROCESSOR)
     hidden = torch.randn(1, sizes.chunk_frames, sizes.hidden_size)
     prompt = torch.nn.functional.one_hot(torch.tensor([[2]]), sizes.language_prompts).float()
@@ -249,13 +193,16 @@ def test_projection_step_matches_the_upstream_projectors(
 
 @pytest.mark.parametrize("parameters", TINY_PARAMETERS)
 def test_exported_graphs_match_upstream_on_consecutive_chunks(
-    tmp_path: Path, load_script: Callable[[str], ModuleType], parameters: dict[str, Any]
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
+    parameters: dict[str, Any],
+    small_nemotron_asr: Callable[[], Any],
 ) -> None:
     torch = pytest.importorskip("torch")
     pytest.importorskip("onnxsim")
     ort = pytest.importorskip("onnxruntime")
     surgery = load_script("surgery")
-    model = _tiny_model()
+    model = small_nemotron_asr()
     sizes = surgery.chunk_sizes(parameters, model.config, TINY_PROCESSOR)
     features = surgery.parity_features(sizes, chunks=4)
     (tmp_path / "graphs").mkdir()
@@ -288,33 +235,12 @@ def _value(name: str, shape: tuple[int, ...]) -> onnx.ValueInfoProto:
     return helper.make_tensor_value_info(name, TensorProto.FLOAT, list(shape))
 
 
-def _blocks_with_their_own_bias_preparation(surgery: ModuleType, key_counts: tuple[int, ...]) -> onnx.ModelProto:
-    """One Slice, Transpose and Add per block on the shared attention_bias input, as separate exports leave them."""
-    nodes, initializers = [], []
-    scores = "scores"
-    for block, key_count in enumerate(key_counts):
-        prefix = f"b{block:02d}/"
-        for name, value in (("starts", [0]), ("ends", [key_count]), ("axes", [3])):
-            initializers.append(numpy_helper.from_array(np.array(value, np.int64), prefix + name))
-        slice_inputs = [surgery.ATTENTION_BIAS, prefix + "starts", prefix + "ends", prefix + "axes"]
-        nodes.append(helper.make_node("Slice", slice_inputs, [prefix + "sliced"]))
-        nodes.append(helper.make_node("Transpose", [prefix + "sliced"], [prefix + "bias"], perm=[0, 3, 1, 2]))
-        nodes.append(helper.make_node("Add", [scores, prefix + "bias"], [prefix + "scores"]))
-        scores = prefix + "scores"
-    graph = helper.make_graph(
-        nodes,
-        "fixture",
-        [_value("scores", (1, 3, 1, 2)), _value(surgery.ATTENTION_BIAS, (1, 1, 2, 4))],
-        [_value(scores, (1, 3, 1, 2))],
-        initializers,
-    )
-    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=8)
-
-
-def test_blocks_share_one_equal_attention_bias_preparation(load_script: Callable[[str], ModuleType]) -> None:
+def test_blocks_share_one_equal_attention_bias_preparation(
+    load_script: Callable[[str], ModuleType], blocks_with_their_own_bias_preparation: Callable[..., onnx.ModelProto]
+) -> None:
     surgery = load_script("surgery")
     # The third block slices another width, so its preparation is not a copy of the first.
-    encoder = _blocks_with_their_own_bias_preparation(surgery, key_counts=(3, 3, 2, 3))
+    encoder = blocks_with_their_own_bias_preparation(surgery, key_counts=(3, 3, 2, 3))
     reference = onnx.ModelProto()
     reference.CopyFrom(encoder)
 
@@ -373,86 +299,14 @@ INTERFACE_INPUTS = {"features": (1, 4, 8), "b00/keys": (1, 2, 2, 4)}
 INTERFACE_OUTPUTS = {"encoded": (1, 2, 8), "b00/next_keys": (1, 2, 2, 4)}
 
 
-def _mpk(path: Path, case: str) -> Path:
-    """An MPK whose manifest casts each interface tensor to and from BF16 around one MLA plugin."""
-
-    def cast(name: str, shape: tuple[int, ...], source: str, to_bf16: bool) -> dict[str, Any]:
-        sizes = [math.prod(shape) * 4, math.prod(shape) * 2]
-        dtypes = ["float32", "bfloat16"]
-        if not to_bf16:
-            sizes, dtypes = sizes[::-1], dtypes[::-1]
-        layout = [shape[0], *shape[2:], shape[1]]
-        return {
-            "name": name,
-            "processor": "EV74",
-            "config_params": {
-                "kernel": "cast_transform",
-                "params": {
-                    "in_dtype": dtypes[0],
-                    "out_dtype": dtypes[1],
-                    "input_shapes": [layout],
-                    "output_shapes": [layout],
-                },
-            },
-            "input_nodes": [{"name": source, "size": sizes[0]}],
-            "output_nodes": [{"name": name, "size": sizes[1]}],
-        }
-
-    input_casts = [cast(f"cast_{i}", shape, name, True) for i, (name, shape) in enumerate(INTERFACE_INPUTS.items())]
-    output_casts = [
-        cast(f"cast_out_{i}", shape, f"MLA_0_{i}", False) for i, shape in enumerate(INTERFACE_OUTPUTS.values())
-    ]
-    mla = {
-        "name": "MLA_0",
-        "processor": "MLA",
-        "config_params": {},
-        "input_nodes": [plugin["output_nodes"][0] for plugin in input_casts],
-        "output_nodes": [plugin["input_nodes"][0] for plugin in output_casts],
-    }
-    final = {
-        "name": "PassThrough",
-        "processor": "EV74",
-        "config_params": {"kernel": "pass_through"},
-        "input_nodes": [plugin["output_nodes"][0] for plugin in output_casts],
-        "output_nodes": [],
-    }
-    plugins = [*input_casts, mla, *output_casts, final]
-    members = ["encoder_mpk.json", "encoder_stage1_mla.elf"]
-    if case == "host stage":
-        plugins.append({"name": "slice", "processor": "EV74", "config_params": {"kernel": "slice_transform"}})
-    elif case == "float32 input":
-        input_casts[0]["config_params"]["params"]["out_dtype"] = "float32"
-    elif case == "padded output":
-        mla["output_nodes"][0] = {**mla["output_nodes"][0], "size": mla["output_nodes"][0]["size"] * 2}
-    elif case == "second ELF":
-        members.append("encoder_stage2_mla.elf")
-    elif case == "shared object":
-        members.append("libhost.so")
-    manifest = {
-        "input_nodes": [
-            {"name": name, "size": math.prod(shape) * 4}
-            for name, shape in INTERFACE_INPUTS.items()
-            if not (case == "missing input" and name == "b00/keys")
-        ],
-        "plugins": plugins,
-    }
-    with tarfile.open(path, "w:gz") as archive:
-        for member in members:
-            data = json.dumps(manifest).encode() if member.endswith(".json") else b"x"
-            info = tarfile.TarInfo(member)
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
-    return path
-
-
 @pytest.mark.parametrize(
     "case", ["valid", "host stage", "float32 input", "padded output", "second ELF", "shared object", "missing input"]
 )
 def test_audit_mpk_requires_one_mla_plugin_between_bf16_casts(
-    tmp_path: Path, load_script: Callable[[str], ModuleType], case: str
+    tmp_path: Path, load_script: Callable[[str], ModuleType], case: str, write_nemotron_encoder_mpk: Callable[..., Path]
 ) -> None:
     recipe = load_script("compile")
-    archive = _mpk(tmp_path / "encoder_mpk.tar.gz", case)
+    archive = write_nemotron_encoder_mpk(tmp_path / "encoder_mpk.tar.gz", case, INTERFACE_INPUTS, INTERFACE_OUTPUTS)
 
     if case == "valid":
         ports = recipe.audit_mpk(archive, INTERFACE_INPUTS, INTERFACE_OUTPUTS)
@@ -469,7 +323,9 @@ def test_audit_mpk_requires_one_mla_plugin_between_bf16_casts(
             recipe.audit_mpk(archive, INTERFACE_INPUTS, INTERFACE_OUTPUTS)
 
 
-def _run_fake_phases(recipe: ModuleType, seen: dict[str, Any]) -> Callable[..., None]:
+def _run_fake_phases(
+    recipe: ModuleType, seen: dict[str, Any], write_encoder_mpk: Callable[..., Path]
+) -> Callable[..., None]:
     """Stand in for the two compile phases: write what surgery and the Model Compiler leave behind."""
 
     def run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None:
@@ -492,17 +348,22 @@ def _run_fake_phases(recipe: ModuleType, seen: dict[str, Any]) -> Callable[..., 
                 (graphs_dir / filename).write_text(json.dumps({"chunk_ms": 80, "file": filename}), encoding="utf-8")
         else:
             arguments["build_dir"].mkdir()
-            _mpk(arguments["build_dir"] / f"{arguments['model_name']}_mpk.tar.gz", "valid")
+            archive = arguments["build_dir"] / f"{arguments['model_name']}_mpk.tar.gz"
+            write_encoder_mpk(archive, "valid", INTERFACE_INPUTS, INTERFACE_OUTPUTS)
 
     return run_phase
 
 
 def test_compile_model_ships_the_mpk_with_its_runtime_files(
-    tmp_path: Path, model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    model_dir: Path,
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    write_nemotron_encoder_mpk: Callable[..., Path],
 ) -> None:
     recipe = load_script("compile")
     seen: dict[str, Any] = {}
-    monkeypatch.setattr(recipe, "_run_phase", _run_fake_phases(recipe, seen))
+    monkeypatch.setattr(recipe, "_run_phase", _run_fake_phases(recipe, seen, write_nemotron_encoder_mpk))
     source, output_dir = tmp_path / "weights.pth", tmp_path / "out"
 
     archive = recipe.compile_model(source, "w8a16", output_dir)
