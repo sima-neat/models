@@ -163,13 +163,23 @@ Example: `resnet_50` records a published top-1 accuracy of 0.80382 on the ImageN
 validation split. Its `w8a8` build expects 0.7754, which is 3.5% below that reference
 score.
 
+## Representative model
+
+A representative model is a model that
+[`representative-models.yaml`](../representative-models.yaml) lists. CI builds and
+benchmarks the representative models on every push, and every other model when a change
+touches it ([which models a push builds](contributing.md#which-models-a-push-builds)).
+
+Example: the file lists `resnet_18` and not `resnet_50`. A push to your branch that changes
+only shared code therefore builds `resnet_18`, and `resnet_50` keeps its previous build.
+
 ## On-demand build
 
 An on-demand build belongs to a model that sets `build-on-demand: true` in `model.yaml`.
 CI checks such a model on every push, but compiles and benchmarks it only when a
-maintainer starts the build for chosen build profiles. Models that are expensive to
-compile use this setting. [Promote a model](model-promotion.md) describes how such a
-build becomes available for download.
+maintainer starts the build for chosen build profiles. Only a model that LLiMa compiles
+sets it: an LLM, a VLM, or Whisper. [Promote a model](model-promotion.md) describes how
+such a build becomes available for download.
 
 Example: `resnet_50` does not set the field, and its default is `false`. CI therefore
-compiles and benchmarks its builds after each change that affects them.
+compiles and benchmarks its builds without a request, when a push builds the model.

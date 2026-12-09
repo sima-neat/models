@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: RF-DETR Small
 description: A compact RF-DETR transformer detector for COCO objects.
 example_app: https://developer.sima.ai/examples/app/object-detection%2Frfdetr-detection-segmentation

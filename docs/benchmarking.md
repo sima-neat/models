@@ -9,8 +9,9 @@ its input: one image from the model's accuracy dataset in a 1280x720 frame,
 which Neat preprocesses inside the measurement, or one sample as tensors for a
 model whose inputs are not images (see [Benchmark input](#benchmark-input)).
 Scripts of single-component models load the MPK
-with `pyneat.Model` and call Neat Core's benchmark API; RF-DETR, a
-multi-component model, times its pipeline itself in its script. Core owns
+with `pyneat.Model` and call Neat Core's benchmark API; a multi-component model
+such as RF-DETR times its pipeline itself in its script, then calls Core's
+benchmark on each component alone. Core owns
 warmup, latency and throughput measurement, board telemetry, and runner
 lifetime. The scripts hand Core's results to `tools/model_report`, which
 writes the one report the registry publishes.
@@ -112,22 +113,25 @@ performance: {}
 Without `build_profiles`, every build profile is measured. Every Core report must
 hold the metrics [`metrics.json`](../tools/model_report/metrics.json) marks
 `required`: average latency, throughput, average SoM power, and energy per
-inference. An LLM or VLM report is checked per workload instead. Each workload must
+inference. A speech recognition report must hold `rtfx`, average latency, and
+average SoM power instead, and holds no throughput
+([speech recognition](#benchmark-input)). An LLM or VLM report is checked per workload instead. Each workload must
 hold `ttft_ms` and `decode_tps`, a text workload also `prefill_tps`, and each
 workload's telemetry must give `avg_power_watts`. Decoder and
 measurement settings have one source of truth in `performance.py`; they are
 not repeated in YAML.
 
-Scripts measure 1000 samples rather than Core's default of 100, which sizes
-the latency pass. Scripts also keep the throughput pass running for at least
-60 seconds (`BenchmarkOptions.min_duration_ms`) rather than Core's default of
-30, so Sentinel, which samples every 2 seconds, records about 30 readings of
-the loaded board instead of about 15.
+Scripts measure at least 1000 samples per pass rather than Core's default of
+100, and keep each pass, latency and throughput, running for at least 60 seconds (`BenchmarkOptions.min_duration_ms`) rather than Core's
+default of 10, so Sentinel, which samples every 2 seconds, records about 30
+readings of the loaded board instead of about 5.
 
 The report records each component's execution plan: each step, the processor
 it runs on, and the tensors between steps. The plan comes from the same Model
 the script benchmarks, so it reflects that script's options, such as a box
 decoder. The model page draws it as the component's execution graph.
+Core writes each step's processor as `MLA`, `EV74`, or `A65`, and the model
+page shows `EV74` as DSP and `A65` as CPU.
 
 A failed call exits unsuccessfully. Keep the log: a missing report is not a
 successful benchmark. Keep archives and results outside Git.
@@ -183,14 +187,19 @@ not the MPK alone:
    It sets `preprocess.input_max_width` and `input_max_height` to the frame
    size. Otherwise Neat sizes its input buffers for 1920x1080, and the
    execution plan shows that size as the model's input.
-   YOLO26 resizes with `ResizeMode.Letterbox` and keeps Neat's default
-   scaling of pixels to [0, 1]. ResNet-50 and RF-DETR's backbone resize with
-   `ResizeMode.Stretch` and set `preprocess.preset =
+   YOLO26 resizes with `ResizeMode.Letterbox` and scales pixels to [0, 1]
+   with `normalize.has_explicit_stats = True`, which marks the default mean 0
+   and standard deviation 1 as explicit. ResNet-50 and RF-DETR's backbone
+   resize with `ResizeMode.Stretch` and set `preprocess.preset =
    NormalizePreset.ImageNet`. ViT-B/16, CLIP ViT-B/16 and SigLIP 2 ViT-B/16
    also stretch, and set their own mean and standard deviation (0.5 for
    ViT-B/16) in `preprocess.normalize.mean` and `stddev` with
    `normalize.has_explicit_stats = True`. Without a preset or explicit
-   statistics, Neat applies no mean or standard deviation.
+   statistics, Neat does not normalize the frame.
+   Each script sets `resize.enable = AutoFlag.On` beside the resize mode, so
+   the resize runs with that mode. It leaves the other `enable` switches at `Auto` and the resize
+   size unset: the formats, the preset and the statistics turn their steps
+   on, and Neat takes the size from the MPK.
 
 The report's `workload` names the dataset, the image, the frame, and the
 decoder settings. Preprocessing is part of the measurement and can bound
@@ -218,6 +227,45 @@ application gets from inputs to matches, as for image models. The shared
 dataset-image test in `tests/test_model_report.py` skips a model without an
 image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
+
+A speech recognition model measures recordings of its accuracy dataset, and
+every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
+Nemotron 3.5 ASR Streaming 0.6B, and the Whisper models read FLEURS en-US test.
+For Parakeet and Nemotron, `performance_recordings` in
+[`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
+first recordings in filename order that together hold at least 30 s of audio,
+and each recording stays whole. The Whisper models measure window clips, which
+the end of this section describes.
+[`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
+then times them. One pass transcribes each recording once, one after another,
+each from fresh model state, as fast as the model allows. Two warm-up passes run
+first. The measurement then runs at least 10 passes and at least 60 s.
+`rtfx` is the seconds of audio transcribed per second, end to end, so a value
+above 1 is faster than real time. `latency_avg_ms` and its percentiles are the
+time for one step whose audio is ready, such as one Parakeet window or one
+Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
+`decoder_latency_ms` are the mean time of that step's log-mel features, its
+encoder call with its tensors, and its token decoding. A recording's first step
+also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+A Whisper model runs behind Neat's GenAI server, which takes one whole recording
+per request and transcribes it in one 30 s window. Shorter audio is padded with
+silence, and audio past 30 s is dropped. Both Whisper scripts read the window
+from `n_samples` and `sampling_rate` in the deployment's
+`devkit/preprocessor_config.json`, and send each request through
+[`tools/model_inputs/genai_transcription.py`](../tools/model_inputs/genai_transcription.py).
+Its performance measures clips: `window_clips` in `fleurs.py` joins consecutive
+recordings in filename order as far as whole recordings fit in the window, and
+the script measures the first 10 clips. A FLEURS recording holds about 10 s, so one recording per request would
+time mostly the padding. Its step is one clip, its first step counts toward the
+latencies, and its report holds no stage latencies, because the script cannot
+time the stages apart from outside the server. Both Whisper scripts stop with an
+error for a recording longer than the window, whose transcript would miss the rest.
+The report holds no `throughput_fps` and no `energy_per_inference_joules`,
+because a step of one model holds a different amount of audio from a step of
+another. Compare speech models by `rtfx`. The script passes one sentence that names what the model
+runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
+and 2 s lookahead audio, or Nemotron's 320 ms cached chunks. The workload holds
+that sentence with the number of recordings or clips and the audio they hold.
 
 A model without an accuracy dataset builds a fixed, realistic input in its
 own script and takes no `--dataset`. An image model passes one 1280x720 RGB
@@ -259,8 +307,7 @@ PYTHONPATH=tools ~/pyneat/bin/python models/rf_detr_nano/scripts/performance.py 
   --output /workspace/performance
 ```
 
-RF-DETR's script first runs Core's benchmark on each MPK, with Core's
-synthetic inputs, only for its MLA layer and stage stats. It then feeds the
+RF-DETR's script feeds the
 [benchmark input](#benchmark-input) frame to the backbone, which stretches it
 to the model input on the image route, and runs each Model through its async
 runner (`Model.build`, `push`, `pull`) in two passes, each measuring at least
@@ -270,14 +317,73 @@ CPU step, and the decoder each work on a different frame, and each stage ends
 the next one's input when it finishes. One `pyneat.TelemetryMonitor` samples
 the board over the throughput window.
 
+Once the whole model's runners close, the script measures each component alone:
+Core's benchmark of the Model the whole model ran, with the same options, with Core's
+synthetic inputs, 1000 samples, a latency and a throughput pass of at least 60 seconds
+each, and the MLA layer and stage stats. That run keeps the component's route, Neat
+preprocessing included for the first component, and leaves out the CPU work between
+components, so it answers how fast the component is on its own on the route the model runs.
+Core's synthetic image has the component's model input shape. When that is larger than the
+1280x720 frame the input buffers are sized for, as EdgeTAM's 1024x1024 image encoder is, the
+script passes the frame to that component's run through `BenchmarkOptions.inputs`.
+
 The script fills a `pyneat.BenchmarkReport` with what it timed and passes it
 to `model_report.from_performance()` with the monitor's telemetry, each component's
-Model, and each component's MLA layer and stage stats. The report's scores are the whole
-model's; component numbers are never added together.
+Model, and each component's report measured alone:
 
-Throughput cannot exceed `1 / (1 / backbone_fps + 1 / decoder_fps)` for
-component rates measured on the same board, because the MLA runs one MPK at a
-time. A result well below that rate points at the pipeline, not the model.
+```python
+options = pyneat.BenchmarkOptions()
+options.num_samples = 1000
+options.min_duration_ms = 60000
+options.include_mla_layer_stats = True
+options.include_mla_stage_stats = True
+components = {}
+for name, model in models.items():  # the Models the whole model ran, with their options
+    components[name] = model_report.from_performance(
+        model.benchmark(options), {name: model}, workload=f"{name} alone: ...",
+    )
+report = model_report.from_performance(
+    benchmark, models, workload=workload, telemetry=throughput.telemetry, components=components,
+)
+```
+
+The report's top-level `metrics`, `workload` and `telemetry` are the whole
+model's, and stay its headline. Each `components.<id>` entry adds the component's
+own `metrics`, `workload` and `telemetry`, and its MLA stats come from that run.
+Component numbers are never added together, averaged, or used to change the whole
+model's. Core's report of each run alone is saved as `<component>-benchmark-report.json`.
+A single-component model reports only the whole model, which is its one component.
+`model-registry check-report` rejects a report of several components measured as a
+whole unless each component also carries `metrics`, `workload` and `telemetry`
+measured alone, so the model's publication fails without them.
+The model page keeps the whole-model result as the headline and lists each
+component's own latency and throughput in the Performance card, under the whole
+model's Throughput and Latency rows, in both the customer and developer views.
+
+Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where `fps_i` is component i's
+throughput alone on the same board and `n_i` the inferences of it one output needs,
+counting each item of a batch, because the MLA runs one MPK at a time. RF-DETR needs
+one backbone and one decoder inference per frame; Supertonic 3 needs 16
+vector-estimator inferences, eight batch-2 steps, and one vocoder inference per
+sentence. A result near that rate is limited by the MLA, and one well below it by
+the CPU work or the pipeline.
+
+`tests/tests.yaml` may also expect each component's throughput alone, beside the
+whole model's, and the same 10% limit applies to each:
+
+```yaml
+performance:
+  run_tests: true
+  expected:
+    w8a16_w16a16:
+      throughput_fps: 7.0
+      components:
+        vector_estimator: {throughput_fps: 257.0}
+        vocoder: {throughput_fps: 72.8}
+```
+
+When `components` is given it names every component. Publication sends each
+component's measurements with a `component_id` dimension; the whole model's carry none.
 
 A model that carries state from one input to the next cannot give every stage
 a different input. EdgeTAM tracks an object through a video, and a frame's
@@ -299,9 +405,11 @@ performance:
 ```
 
 Omitting `scope` keeps the whole-model behavior (`scope: model`), including for
-RF-DETR. Both modes publish one performance run per build profile and require
+RF-DETR, whose report also measures each component alone beside the whole model.
+Both modes publish one performance run per build profile and require
 all declared components. Independent components are measured one at a time;
-their timings, power, memory and energy are not added or averaged.
+their timings, power, memory and energy are not added or averaged, and there is no
+whole-model result.
 
 The script builds each component's result with the existing helper, then saves
 one report:
@@ -332,18 +440,21 @@ encoder measurements; each workload states that boundary.
 ## MLA profiling
 
 The model scripts enable `BenchmarkOptions.include_mla_layer_stats` and
-`include_mla_stage_stats` explicitly. RF-DETR requests them separately for each
-component. After latency and throughput measurement, Core profiles each MLA
+`include_mla_stage_stats` explicitly. A multi-component script requests them in
+each component's run alone. After latency and throughput measurement, Core profiles each MLA
 stage with MLA-RT. Its BenchmarkReport holds two results, which the model report
 keeps under each component:
 
 - `mla_layer_stats`: each compiled layer's `stage_index`, `name` and
   `latency_us`. Zero-time entries are kept in compiler order. Names describe
   compiled layers, which may fuse or split source ONNX operators.
-- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`.
+- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`, the
+  time the MLA spends executing the stage, which MLA-RT's `--stats` file reports
+  as `tile.lat`. The model browser shows a component's sum as its
+  [MLA-only latency](model-browser.md#the-model-page).
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
-A stage index counts all executable stages, including A65 stages, so MLA
+A stage index counts all executable stages, including CPU (`A65`) stages, so MLA
 indices can have gaps.
 
 Use an idle DevKit with `mla-rt` in `PATH` and the MIP-to-kernel handoff fix
@@ -417,18 +528,18 @@ throughput pass:
 | `avg_cpu_usage_pct`, `peak_cpu_usage_pct` | CPU usage averaged over all cores |
 | `avg_cpu_core_usage_pct`, `peak_cpu_core_usage_pct` | The busiest CPU core: the highest per-core average, and the highest per-core peak, which can be different cores |
 | `mla_memory_avg_mib`, `mla_memory_peak_mib` | MLA memory: buffers from the MLA memory pool, plus shared buffers only the MLA uses |
-| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | EV74 memory: buffers EV74 holds, such as the frames it preprocesses for the MLA |
+| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | DSP memory: buffers the DSP holds, such as the frames it preprocesses for the MLA |
 | `avg_linux_memory_mib`, `peak_linux_memory_mib` | Memory the whole board uses (Linux `MemTotal - MemAvailable`) |
 
-Sentinel gives each buffer one owner, so MLA and EV74 memory add up to the
-model's accelerator memory: a shared buffer EV74 also uses counts as EV74, and
+Sentinel gives each buffer one owner, so MLA and DSP memory add up to the
+model's accelerator memory: a shared buffer the DSP also uses counts as DSP, and
 frames a video decoder or camera ISP produced count as neither. Linux memory
-covers every process on the board and includes EV74's buffers, so it is board
-context, not the model's memory, and does not add to the other two. EV74
-memory needs Sentinel with `ev74_mem_allocated_mb`; with an older daemon the
-report has no EV74 memory. Reports measured before that change carried the
+covers every process on the board and includes the DSP's buffers, so it is board
+context, not the model's memory, and does not add to the other two. DSP
+memory needs Sentinel with `ev74_mem_allocated_mb`. With an older daemon, the
+report has no DSP memory. Reports measured before that change carried the
 whole contiguous memory (CMA) pool in use instead; the browser no longer shows
-it, and their MLA memory also counted the buffers EV74 hands to the MLA. The
+it, and their MLA memory also counted the buffers the DSP hands to the MLA. The
 individual temperature sensors and CPU cores are not registry metrics; they
 stay in the report's `telemetry`, where the browser reads the per-core load.
 
@@ -453,6 +564,8 @@ report and publishes the report.
 
 What you see after a push:
 
+- CI measures the builds of the models the push builds
+  ([which models a push builds](contributing.md#which-models-a-push-builds)).
 - CI measures a stage only when no published result matches its benchmark
   [fingerprint](concepts.md#fingerprint), a hash of every input that decides the
   result.
@@ -462,7 +575,8 @@ What you see after a push:
   fails the CI run. CI does not measure that build again until its fingerprint
   changes. [Set up `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)
   describes the tests.
-- A measurement that fails publishes nothing, and the next push measures it again.
+- A measurement that fails publishes nothing, and the next push that builds the
+  model measures it again.
 - Performance and accuracy publish separately. When one stage fails, CI still
   publishes the other's report.
 - The model browser shows "Not measured at this revision." for a build profile with
@@ -477,7 +591,11 @@ without recompiling. See
 ## LLiMa text and image performance
 
 LLMs and VLMs declare `performance: {}`. The stage uses Core's LLiMa runtime and
-MoLE from the LLiMa revision that `deps/manifest.json` pins.
+MoLE from the LLiMa release that `deps/manifest.json` pins. It is the release of the
+same version as the Core release, such as `llima@v0.6.2` beside `core@v0.6.2`. Installing
+Core puts LLiMa's runtime packages of its version on the DevKit, but not MoLE, which the
+LLiMa pin installs and which drives that runtime. `resolve-benchmark-runtime`
+rejects any other LLiMa pin.
 
 | Deployment | Workloads |
 | --- | --- |

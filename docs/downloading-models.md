@@ -53,8 +53,9 @@ variant is one build profile of a model.
    Downloaded to models/rf_detr_nano/w8a16_w16a16/rf_detr_nano_w8a16_w16a16_default.zip
    ```
 
-   The ZIP holds one MPK per model component and the model's license file. An LLM, a
-   VLM, or a speech model downloads as a folder of files instead of a ZIP.
+   The ZIP holds one MPK per model component and the model's license file. A model
+   packaged as a deployment folder, such as an LLM or a VLM, downloads as a folder of files
+   instead of a ZIP.
 
 5. To save the package somewhere else, add `--output`. The command creates
    `<model id>/<variant>/` under that folder.

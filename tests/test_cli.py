@@ -216,6 +216,16 @@ def test_validate_models_checks_every_manifest(capsys) -> None:
     assert '"valid": true' in output
 
 
+def test_validate_models_rejects_more_automatic_invocations_than_one_matrix_runs(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    repository = repository_without_w16a16_accuracy(tmp_path)
+    monkeypatch.setattr("model_registry.cli.MATRIX_JOB_LIMIT", 2)
+
+    assert main(["validate-models", "--repository", str(repository)]) == 2
+    assert "3 compile invocations build automatically" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("command", ("validate", "validate-models"))
 def test_validation_rejects_a_profile_far_below_its_reference_that_loading_accepts(
     command: str, tmp_path: Path, capsys
@@ -414,7 +424,7 @@ def test_reference_metrics_writes_each_models_published_scores(tmp_path: Path) -
     assert main(["reference-metrics", "--repository", str(ROOT), "--output", str(output)]) == 0
 
     reference = json.loads(output.read_text(encoding="utf-8"))
-    assert "whisper_small" not in reference
+    assert "gpt_oss_20b" not in reference
     assert reference["resnet_50"][0]["dataset"] == {"id": "imagenet-2012", "split": "val"}
     assert reference["resnet_50"][0]["metrics"] == {"top1_accuracy": 0.80382, "top5_accuracy": 0.94598}
 

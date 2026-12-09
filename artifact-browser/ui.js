@@ -54,11 +54,12 @@ export function precisionLabel(precision) {
   return PRECISION_LABELS[precision] || String(precision).toUpperCase();
 }
 
-// Every expandable area is the same full-width row: its name on the left and a chevron on the right
-// that turns down when open. Re-rendering keeps the rows the reader opened, by key.
+// Every expandable area is the same card: a chevron that turns down when open, its name, a summary of
+// what is inside (`meta`), and a "Show details" label that reads "Hide details" when open.
+// Re-rendering keeps the rows the reader opened, by key.
 export function disclosure(key, label, body, meta = "") {
   const open = state.openDisclosures.has(key);
-  return `<details class="disclosure" data-disclosure="${escapeHtml(key)}"${open ? " open" : ""}><summary><span class="disclosure-label">${escapeHtml(label)}</span>${meta ? `<span class="disclosure-meta">${escapeHtml(meta)}</span>` : ""}${icons.chevron}</summary><div class="disclosure-body">${body}</div></details>`;
+  return `<details class="disclosure" data-disclosure="${escapeHtml(key)}"${open ? " open" : ""}><summary>${icons.chevron}<span class="disclosure-label">${escapeHtml(label)}</span>${meta ? `<span class="disclosure-meta">${escapeHtml(meta)}</span>` : ""}<span class="disclosure-action"><span class="disclosure-show">Show details</span><span class="disclosure-hide">Hide details</span></span></summary><div class="disclosure-body">${body}</div></details>`;
 }
 
 export function showToast(message, isError = false) {
