@@ -54,9 +54,11 @@ resources:
     install_path: licenses/LICENSE
 build_profiles:
   w8a16:
-    # A highmem compile with Model Compiler 3.0.1.0 peaked at 48.5 GiB and took 101 min, above the default runner's
-    # 32 GiB. Moderate gives 64 GiB and needs a Vulcan grant for this model.
+    # A compile with Model Compiler 3.0.1.0 peaked at 48.5 GiB and took 101 min, above the default runner's 32 GiB.
+    # Moderate gives 64 GiB, and on-demand keeps Spot reclamation from discarding a compile that long. Both need a
+    # Vulcan grant for this model.
     runner_class: moderate
+    runner_market: on-demand
     components:
       model:
         parameters:
