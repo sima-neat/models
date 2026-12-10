@@ -125,7 +125,8 @@ asks from someone who redistributes the model, and `downloadable`. The model
 page shows the name and summary in its License section and offers the model's
 downloads only when `downloadable` is `true`. A model whose license forbids
 redistribution still compiles and benchmarks in CI, and its page shows **Not
-available for download**.
+available for download**. CI also publishes `downloadable` in the branch's catalog,
+so that `sima-cli models download` can apply the same decision.
 
 Read the license at the source model's repository before declaring it. When it
 is not listed, add an entry, validated by

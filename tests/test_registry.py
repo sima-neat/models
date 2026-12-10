@@ -23,6 +23,7 @@ from model_registry.fingerprints import benchmark_fingerprint, compile_fingerpri
 from model_registry.model import load_model, load_models
 from model_registry.package import assemble_package
 from model_registry.registry import (
+    LICENSES_RELATIVE_PATH,
     RegistryPublicationError,
     S3ArtifactStore,
     S3Object,
@@ -904,6 +905,33 @@ def test_catalog_snapshot_reuses_unchanged_compile_runs() -> None:
     assert entries["qwen3_5_0_8b"]["parameter_count_billion"] == 0.8
     assert entries["gemma_4_e2b_it_textonly"]["parameter_count_billion"] == 5.1
     assert "parameter_count_billion" not in entries["resnet_50"]
+
+
+def test_every_catalog_model_states_whether_it_is_downloadable() -> None:
+    """`sima-cli` refuses or allows a download by this field, so a carried-forward entry needs it too."""
+    models = load_models(ROOT)
+    licenses = json.loads((ROOT / LICENSES_RELATIVE_PATH).read_text(encoding="utf-8"))
+    older_catalog = {"models": [
+        {"id": model_id, "license": model["license"], "builds": []} for model_id, model in models.items()
+    ]}
+
+    catalog = build_catalog_snapshot(
+        repository=ROOT, branch="develop", git_sha="a" * 40, previous=older_catalog, incremental=True,
+    )
+
+    assert {entry["id"]: entry["license"].get("downloadable") for entry in catalog["models"]} == {
+        model_id: licenses[model["license"]["spdx"]]["downloadable"] for model_id, model in models.items()
+    }
+
+
+def test_catalog_refuses_downloads_of_a_model_with_an_unlisted_license(monkeypatch) -> None:
+    model = load_models(ROOT)["resnet_50"]
+    model["license"]["spdx"] = "LicenseRef-Unlisted"
+    monkeypatch.setattr("model_registry.registry.load_models", lambda root: {"resnet_50": model})
+
+    [entry] = build_catalog_snapshot(repository=ROOT, branch="develop", git_sha="a" * 40, incremental=True)["models"]
+
+    assert entry["license"] == {**model["license"], "downloadable": False}
 
 
 def test_catalog_records_benchmark_fingerprints_bound_to_their_compile_runs() -> None:

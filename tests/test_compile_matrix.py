@@ -23,7 +23,7 @@ from model_registry.fingerprints import (
     compile_fingerprint,
 )
 from model_registry.model import load_and_validate_model, load_models
-from model_registry.registry import RegistryPublicationError, publish_catalog
+from model_registry.registry import LICENSES_RELATIVE_PATH, RegistryPublicationError, publish_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "fixture_model"
@@ -80,6 +80,8 @@ def model_repository(tmp_path: Path) -> Path:
         TAXONOMY.read_text(encoding="utf-8"), encoding="utf-8"
     )
     shutil.copytree(ROOT / "datasets", tmp_path / "datasets")
+    (tmp_path / "artifact-browser").mkdir()
+    shutil.copyfile(ROOT / LICENSES_RELATIVE_PATH, tmp_path / LICENSES_RELATIVE_PATH)
     (tmp_path / "deps").mkdir()
     (tmp_path / "deps" / "manifest.json").write_text(
         (ROOT / "deps" / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8"

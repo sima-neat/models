@@ -30,7 +30,8 @@ def repository(tmp_path):
         "tools/model_registry", "tools/model_report", "tools/model_inputs", ".github/workflows",
     ):
         shutil.copytree(ROOT / name, root / name)
-    for name in ("conftest.py", "pyproject.toml"):
+    (root / "artifact-browser").mkdir()
+    for name in ("conftest.py", "pyproject.toml", "artifact-browser/licenses.json"):
         shutil.copyfile(ROOT / name, root / name)
     shutil.copytree(ROOT / "models/yolo26x", root / "models/yolo26x")
     path = root / "models/yolo26x/model.yaml"
@@ -753,7 +754,9 @@ def test_targeted_plan_publishes_catalog_with_unselected_conversion(
              "build_on_demand": not deferred_pending, "build_requirements": {"unchanged": "requirements"},
              "documentation": {"source_commit": "b" * 40},
              # Published under an older taxonomy whose architecture ID was since renamed.
-             "categories": {"architecture": {"id": "yolo", "paradigm": "cnn"}}}
+             "categories": {"architecture": {"id": "yolo", "paradigm": "cnn"}},
+             # Published before catalogs carried `downloadable`.
+             "license": {"spdx": "AGPL-3.0-only"}}
     documentation = {model_id: {"source_commit": "a" * 40, "run_id": model_id + "-docs"}
                      for model_id in ("yolo26x", "yolo26l")}
     monkeypatch.setattr(publication, "read_current_catalog", lambda *args: (None, None))
@@ -779,11 +782,13 @@ def test_targeted_plan_publishes_catalog_with_unselected_conversion(
                 validate_model_categorization,
             )
             taxonomy = canonical_taxonomy_document(load_taxonomy(repository / "taxonomies/model-taxonomy.yaml"))
-            categories = validate_model_categorization(
-                load_and_validate_model(repository / "models/yolo26x"), taxonomy
-            )
+            model = load_and_validate_model(repository / "models/yolo26x")
+            categories = validate_model_categorization(model, taxonomy)
             assert categories["architecture"]["id"] != "yolo"
-            assert entries["yolo26x"] == {**prior, "documentation": documentation["yolo26x"], "categories": categories}
+            assert entries["yolo26x"] == {
+                **prior, "documentation": documentation["yolo26x"], "categories": categories,
+                "license": {**model["license"], "downloadable": True},
+            }
         else:
             assert "yolo26x" not in entries
         expected_pending_models = {"yolo26l", "yolo26x"} if has_previous and deferred_pending else {"yolo26l"}
