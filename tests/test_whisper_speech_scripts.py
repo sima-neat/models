@@ -247,8 +247,14 @@ def test_accuracy_scores_each_dataset_and_leaves_out_recordings_longer_than_the_
     # FLEURS first, as --dataset gives it, then the two LibriSpeech recordings that fit, in filename order.
     served.transcripts = ["sentence", "sentence", "sentence", ""]
     arguments = [
-        "--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path / 'fleurs'}",
-        "--dataset", f"librispeech-val={tmp_path / 'librispeech'}", "--output", str(tmp_path),
+        "--deployment",
+        str(deployment),
+        "--dataset",
+        f"fleurs-en-us-test={tmp_path / 'fleurs'}",
+        "--dataset",
+        f"librispeech-val={tmp_path / 'librispeech'}",
+        "--output",
+        str(tmp_path),
     ]
 
     # A limit above a dataset's size leaves the dataset whole.

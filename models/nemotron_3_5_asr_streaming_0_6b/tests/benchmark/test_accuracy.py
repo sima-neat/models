@@ -62,10 +62,13 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     _write_dataset(tmp_path / "dataset", sentences)
     # LibriSpeech's references are upper case without punctuation. Each recording's samples hold its position in
     # `heard`, numbered on from FLEURS's, as hundredths of full scale.
-    write_librispeech(tmp_path / "librispeech", {
-        "1-2-0000.wav": ("THEY'RE HERE", np.full(SAMPLE_RATE, round(4 / 100 * 32768), "<i2")),
-        "1-2-0001.wav": ("NO", np.full(SAMPLE_RATE, round(5 / 100 * 32768), "<i2")),
-    })
+    write_librispeech(
+        tmp_path / "librispeech",
+        {
+            "1-2-0000.wav": ("THEY'RE HERE", np.full(SAMPLE_RATE, round(4 / 100 * 32768), "<i2")),
+            "1-2-0001.wav": ("NO", np.full(SAMPLE_RATE, round(5 / 100 * 32768), "<i2")),
+        },
+    )
     package = tmp_path / "package"
     package.mkdir()
     (package / "runtime_config.json").write_text("{}", encoding="utf-8")

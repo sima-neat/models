@@ -386,7 +386,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--resources", type=Path, help="the build's output folder; defaults to the MPK's folder")
     parser.add_argument(
-        "--dataset", action="append", required=True, metavar="NAME=DIRECTORY",
+        "--dataset",
+        action="append",
+        required=True,
+        metavar="NAME=DIRECTORY",
         help=f"one per dataset to score, among {', '.join(DATASETS)}",
     )
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
@@ -401,10 +404,14 @@ def main(argv: list[str] | None = None) -> int:
     report = model_report.from_accuracy(results)
     report.save(args.output)
     measured = report.document["datasets"]
-    print(json.dumps({
-        name: {metric: round(value, 4) for metric, value in result["metrics"].items()}
-        for name, result in measured.items()
-    }))
+    print(
+        json.dumps(
+            {
+                name: {metric: round(value, 4) for metric, value in result["metrics"].items()}
+                for name, result in measured.items()
+            }
+        )
+    )
     return 0
 
 

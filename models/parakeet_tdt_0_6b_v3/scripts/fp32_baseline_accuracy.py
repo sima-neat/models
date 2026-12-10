@@ -63,7 +63,10 @@ def main() -> int:
     parser.add_argument("--weights", type=Path, help="weights.pth from convert.py, to export the graphs from")
     parser.add_argument("--graphs", type=Path, required=True, help="surgery.py's output directory")
     parser.add_argument(
-        "--dataset", action="append", required=True, metavar="NAME=DIRECTORY",
+        "--dataset",
+        action="append",
+        required=True,
+        metavar="NAME=DIRECTORY",
         help=f"one per dataset to score, among {', '.join(accuracy.DATASETS)}",
     )
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics and transcripts")
@@ -93,10 +96,14 @@ def main() -> int:
         for name, (entry, pairs) in scored.items()
     }
     args.output.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
-    print(json.dumps({
-        name: {metric: round(value, 4) for metric, value in entry["metrics"].items()}
-        for name, (entry, _) in scored.items()
-    }))
+    print(
+        json.dumps(
+            {
+                name: {metric: round(value, 4) for metric, value in entry["metrics"].items()}
+                for name, (entry, _) in scored.items()
+            }
+        )
+    )
     return 0
 
 
