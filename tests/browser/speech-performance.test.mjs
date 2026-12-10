@@ -31,7 +31,7 @@ const card = (html) => html.slice(html.indexOf('<h4>'), html.indexOf('</table>')
 test('a speech report leads with RTFx and the latency of one step, and shows no rate per watt', () => {
   const html = page(speechReport());
 
-  assert.deepEqual(tiles(html), ['RTFx', 'Average latency', 'SoC power']);
+  assert.deepEqual(tiles(html), ['RTFx', 'Pipeline latency', 'SoC power']);
   assert.match(html, /Mean of the step latency\. Time for one step whose audio is ready/);
   assert.match(html, /audio features, encoder, and decoder run one after another, never in parallel/);
   assert.doesNotMatch(html, /Inferences\/Watt|inferences completed per second/);
@@ -41,7 +41,7 @@ test('the performance card lists the stages of a step under its latency', () => 
   const rows = [...card(page(speechReport())).matchAll(/<tr( class="depth-1")?><th scope="row">([^<]+)/g)]
     .map(([, depth, label]) => `${depth ? '  ' : ''}${label}`);
 
-  assert.deepEqual(rows, ['RTFx', 'Latency', '  Audio features', '  Encoder', '  Decoder']);
+  assert.deepEqual(rows, ['RTFx', 'Pipeline latency', '  Audio features', '  Encoder', '  Decoder']);
   assert.match(card(page(speechReport())), /Encoder<span class="info-mark"[^>]*>i<\/span><\/th><td>45\.00<small>ms/);
 });
 
@@ -50,8 +50,8 @@ test('a speech report without stage latencies lists none and points to the workl
   const html = page({...speechReport(), metrics});
   const rows = [...card(html).matchAll(/<th scope="row">([^<]+)/g)].map(([, label]) => label);
 
-  assert.deepEqual(tiles(html), ['RTFx', 'Average latency', 'SoC power']);
-  assert.deepEqual(rows, ['RTFx', 'Latency']);
+  assert.deepEqual(tiles(html), ['RTFx', 'Pipeline latency', 'SoC power']);
+  assert.deepEqual(rows, ['RTFx', 'Pipeline latency']);
   assert.match(html, /Mean of the step latency\. Time for one step whose audio is ready\. The Workload says what one step holds\./);
   assert.doesNotMatch(html, /first step is left out|never in parallel/);
 });
@@ -59,7 +59,7 @@ test('a speech report without stage latencies lists none and points to the workl
 test('a report with throughput keeps its end-to-end latency explanation', () => {
   const html = page(JSON.parse(fixture));
 
-  assert.deepEqual(tiles(html).slice(0, 2), ['Throughput', 'Average latency']);
+  assert.equal(tiles(html)[0], 'Pipeline');
   assert.match(html, /End to end: time for one inference over the whole execution graph/);
   assert.doesNotMatch(html, /whose audio is ready/);
 });

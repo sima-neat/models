@@ -428,7 +428,8 @@ model's end-to-end latency.
 
 `mla-rt --stats` writes two averages per stage. `tile.lat` is the time the MLA
 spends executing the stage: reports hold it as `latency_us`, and the Model
-Browser shows a component's sum as its MLA-only latency. `api.lat` is one
+Browser shows a component's sum as its accelerator-only
+latency. `api.lat` is one
 synchronous MLA-RT run call, 54 µs longer for YOLO26n w8a8 on a Modalix
 DevKit with the MLA clock at 1 GHz: 836 against 782 µs. Compare your own
 `tile.lat` with `latency_us`.
