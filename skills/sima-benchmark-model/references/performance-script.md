@@ -65,7 +65,7 @@ benchmark_options.include_mla_layer_stats = True
 benchmark_options.include_mla_stage_stats = True
 # The image as RGB, scaled to fit a 1280x720 frame, centered, and padded with grey (114).
 frame = letterbox_to_720p(read_rgb(image))
-benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, image_format=pyneat.PixelFormat.RGB)]
+benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
 
 report = model_report.from_performance(
     model.benchmark(benchmark_options),
