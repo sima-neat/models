@@ -66,6 +66,8 @@ Postprocessing:
 
 <The class-index mapping.>
 
+<Only when `workload` names CPU steps the measurement leaves out: On a Modalix DevKit's CPU, these steps take about <time> per <input>. The speed the model page shows leaves them out.>
+
 ## Building applications
 
 Run the package with the [Neat Model API](https://developer.sima.ai/software/develop-apps/development-workflow/model).
@@ -146,6 +148,7 @@ the model alone. A reviewer checks each point:
 - Open `## Outputs` with a table that names each actual output tensor, with its size and what it holds. A model with one output may state it in a sentence.
 - Under `Postprocessing:`, write the decode steps as a numbered list, in the order the application performs them. Leave the list out when the output needs no decoding.
 - When `scripts/performance.py` selects a `BoxDecodeType`, write one line between `Postprocessing:` and the list, such as "[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV26` runs these steps for you:". Name the type the script selects, and the option or profile when it sets one. When BoxDecode covers only some of the steps or returns a different result, say so in that line, as `yolo26n_obb` and `yolo26n_seg` do. A model whose script selects no type has no such line. `python -m pytest tests/test_documentation.py` checks the type against the script.
+- When `workload` in `scripts/performance.py` names CPU steps that the measurement leaves out, as a keypoint matcher's does, write one line after the postprocessing list that gives their time per input on a Modalix DevKit's CPU and says that the speed the model page shows leaves them out, such as "On a Modalix DevKit's CPU, these steps take about 42 ms per pair. The speed the model page shows leaves them out." It is the only speed a README states, because the model page cannot show it. Take the value from the CPU part of a DevKit measurement of the whole pipeline, and update it when the steps change.
 - Give the class-index mapping.
 - State what to do, not what to prefer: no advice, no comparison of paths, no reasons that the steps do not need.
 - Write each step in full, so that a reader can implement it without guessing, and so that it holds for every input. To shorten a long prompt, set the tokenizer's truncation, because cutting the token list drops its end token.
@@ -196,7 +199,7 @@ Benchmarked.
 A reviewer checks the rest:
 
 - Name hardware and tools in plain words, such as "the CPU" and "the package".
-- Leave out scores and metrics, benchmark settings, build profiles and compile settings, and versions.
+- Leave out scores and metrics, benchmark settings, build profiles and compile settings, and versions. The time of CPU steps the model page leaves out is the one exception ([step 3](#3-write-the-inputs-and-outputs)).
 - Leave out the license and redistribution terms, checksums, and download commands.
 - Leave out links to the original model or its source repository.
 - Use the same wording for every size in a model family, so the READMEs differ only in values.

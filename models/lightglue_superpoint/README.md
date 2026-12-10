@@ -39,6 +39,8 @@ Postprocessing:
 1. For each keypoint i, take the keypoint j with the highest assignment in row i.
 2. Keep the pair when i is also the highest in column j, and its assignment is above 0.1.
 
+On a Modalix DevKit's CPU, the position encoding (preprocessing steps 4 to 6) and these steps take about 7.7 ms per pair. The speed the model page shows leaves them out.
+
 ## Building applications
 
 Run the package with the [Neat Model API](https://developer.sima.ai/software/develop-apps/development-workflow/model). For complete applications, start from the [Neat example apps](https://developer.sima.ai/examples).

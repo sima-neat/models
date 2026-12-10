@@ -42,6 +42,8 @@ Postprocessing:
 5. Keep the pair only if that image-1 keypoint's best is the same image-0 keypoint.
 6. The pair's value is its match score. Keep matches scoring above 0.2.
 
+On a Modalix DevKit's CPU, these steps take about 42 ms per pair. The speed the model page shows leaves them out.
+
 ## Building applications
 
 Run the package with the [Neat Model API](https://developer.sima.ai/software/develop-apps/development-workflow/model). For complete applications, start from the [Neat example apps](https://developer.sima.ai/examples).

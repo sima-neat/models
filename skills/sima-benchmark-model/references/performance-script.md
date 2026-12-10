@@ -4,7 +4,10 @@ A performance script measures a build's whole model on the DevKit: every
 compiled MPK and the CPU work between them. It loads each MPK with
 `pyneat.Model`, and a single-component script measures with shared code, most
 often Neat Core's benchmark API. That code owns warm-up, timing, board
-telemetry, and runner lifetime. The script hands the results to `model_report`,
+telemetry, and runner lifetime. When one run of one Model gives the result,
+measure it with one `Model.benchmark()` call, and name in `workload` each CPU
+step of the application that the call leaves out. Time your own pipeline only
+when the result needs several Models, or one Model run several times per input. The script hands the results to `model_report`,
 which writes the report.
 
 The script needs PyNeat, and `tools/model_report` and `tools/model_inputs` on
@@ -136,11 +139,13 @@ Other inputs:
   `random.Random(0)`, as one side-by-side frame with the left view beside the
   right one. It skips the letterbox, stretches, and sets the ImageNet preset.
 - A model whose inputs are not images, such as a keypoint matcher, measures one
-  sample of its accuracy dataset, picked with `random.Random(0)`. It passes the
-  arrays as `pyneat.Tensor` inputs on the tensor route
+  sample of its accuracy dataset, picked with `random.Random(0)`. It prepares the
+  arrays once, passes them as `pyneat.Tensor` inputs on the tensor route
   (`preprocess.kind = InputKind.Tensor`, with resizing, color conversion, and
-  normalization off). Each timed sample also runs the CPU steps that turn the
-  MPK's outputs into the model's result.
+  normalization off), and measures them with one `Model.benchmark()` call. The
+  result covers the Model only: `workload` names each CPU step the application
+  runs before or after it, such as a matcher's match extraction, which the
+  measurement leaves out.
 - A model without an accuracy dataset builds a fixed, realistic input in its
   own script and takes no `--dataset`. An image model passes one 1280x720 RGB
   frame on the image route.
