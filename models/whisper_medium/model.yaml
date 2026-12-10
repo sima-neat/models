@@ -43,6 +43,9 @@ build_profiles:
         parameters: {precision: a16w8, use_future_token_mask: true, enable_log_probe: true}
 
 accuracy:
+  # Caps each dataset at a seeded sample, so the accuracy stage fits the job's time: FLEURS's 647 recordings are
+  # all scored, and 2,000 of LibriSpeech test-other's 2,939, the same sample Parakeet scores.
+  samples: 2000
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
   - {id: librispeech, variant: test-other, sha256: 29b11d053a40687f6edb36c0d42420a17c636cbd2c7ca866a3708831a5da05cf, size_bytes: 489990639}
@@ -58,12 +61,12 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: librispeech, split: test-other}
-  conditions: FP32 checkpoint on PyTorch CPU through transformers; greedy decoding with the deployment's language detection and suppressed tokens; one 30-second window per recording; the 2,932 recordings of the librispeech-test-other dataset that fit the window, leaving out the 7 longer ones; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0816, wer_as_written: 0.0893, cer: 0.0475}
+  conditions: FP32 checkpoint on PyTorch CPU through transformers; greedy decoding with the deployment's language detection and suppressed tokens; one 30-second window per recording; the 1,999 recordings of a seeded sample of 2,000 of the librispeech-test-other dataset's 2,939 that fit the window, leaving out the 1 longer one; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0846, wer_as_written: 0.0924, cer: 0.0532}
 # The model card's model-index reports LibriSpeech test-other, scored by its authors with no decoding or
-# normalization stated. The 7 recordings longer than 30 s are left out of this package's evaluation.
+# normalization stated. The package scores a seeded sample of 2,000, less the recordings longer than 30 s.
 - source: https://huggingface.co/openai/whisper-medium/blob/abdf7c39ab9d0397620ccaea8974cc764cd0953e/README.md
   dataset: {id: librispeech, split: test-other}
   conditions: Self-reported in the model card's model-index; LibriSpeech test-other WER 5.9 as a percentage, decoding and normalization not stated
-  note: The package scores the 2,932 recordings that fit the 30-second window, so the two sets differ by 7 recordings.
+  note: The package scores the 1,999 recordings of a seeded sample of 2,000 that fit the 30-second window, not the whole split.
   metrics: {wer: 0.059}
