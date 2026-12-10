@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 from typing import Any
+from unittest.mock import MagicMock
 
+import pytest
 from model_registry.model_tests import measured_shortfalls
 
 
@@ -37,3 +41,20 @@ def test_each_component_is_measured_alone(performance: dict[str, Any]) -> None:
     for component_id, item in performance["components"].items():
         assert item["metrics"]["throughput_fps"] > 0, component_id
         assert item["workload"].startswith(f"{component_id} alone:"), component_id
+
+
+def test_the_decoder_reads_the_backbone_features_through_dsp(
+    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = load_script("performance")
+    monkeypatch.setattr(script, "select_top_proposals", lambda scores, boxes: "proposals")
+    features, models = MagicMock(), {"backbone": MagicMock(), "decoder": MagicMock()}
+    backbone = models["backbone"].build.return_value
+    backbone.run.return_value = [features, "scores", "boxes"]
+
+    _, decoder = script.build_runners(models, "image")
+    script.infer_one(backbone, decoder, "image")
+
+    inputs = [features.dsp.return_value, "proposals"]
+    assert models["decoder"].build.call_args.args == (inputs,)
+    decoder.run.assert_called_once_with(inputs, timeout_ms=script.TIMEOUT_MS)

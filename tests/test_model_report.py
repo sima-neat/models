@@ -808,14 +808,15 @@ def test_model_code_uses_cores_mla_stats_names():
 
 
 def test_model_code_uses_cores_dsp_and_cpu_names():
-    """No model script or shared benchmark module uses a name Core 0.7 warns on and removes in a future release
-    (core#1648): TensorMemory.EV74 or A65, Tensor.cvu, an EV74, CVU or A65 run target, a legacy memory string, or
-    Preproc's next_cpu. The fake rejects only a TensorMemory name, and only in the scripts the tests run. This check
-    covers every script."""
+    """No model script or shared benchmark module uses a name core#1648 deprecates: the EV74 or A65 TensorMemory
+    member, Tensor's cvu, an EV74, CVU or A65 run target, a legacy memory string, the SIMA_APU, SIMA_CVU or SIMA_MLA
+    DeviceType member, or the EV74 or A65 SimaKernelTarget member. The fake rejects only a TensorMemory name, and only
+    in the scripts the tests run. This check covers every script."""
     old_names = re.compile(
         r"TensorMemory\.(EV74|A65)\b|\.cvu\b"
         r"|\b(pre_run|post_run|preprocess|postprocess)_target\s*=\s*[\"'](EV74|CVU|A65)[\"']"
-        r"|\bmemory\s*=\s*[\"'](EV74|A65|CVU|SIMA[-_]CVU)[\"']|\bnext_cpu\s*=",
+        r"|\bmemory\s*=\s*[\"'](EV74|A65|CVU|SIMA[-_]CVU)[\"']"
+        r"|DeviceType\.SIMA_(APU|CVU|MLA)\b|SimaKernelTarget\.(EV74|A65)\b",
         re.IGNORECASE,
     )
     uses = [
