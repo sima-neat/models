@@ -4,11 +4,11 @@ A performance script measures a build's whole model on the DevKit: every
 compiled MPK and the CPU work between them. It loads each MPK with
 `pyneat.Model`, and a single-component script measures with shared code, most
 often Neat Core's benchmark API. That code owns warm-up, timing, board
-telemetry, and runner lifetime. When one run of one Model gives the result,
-measure it with one `Model.benchmark()` call, and name in `workload` each CPU
-step of the application that the call leaves out. Time your own pipeline only
-when the result needs several Models, or one Model run several times per input. The script hands the results to `model_report`,
-which writes the report.
+telemetry, and runner lifetime. A model whose result needs CPU steps that its
+Model does not run, such as a keypoint matcher's keypoint encoding or match
+extraction, still measures the Model alone with one `Model.benchmark()` call,
+and its `workload` names those steps as not timed. The script hands the results
+to `model_report`, which writes the report.
 
 The script needs PyNeat, and `tools/model_report` and `tools/model_inputs` on
 `PYTHONPATH`. It needs no registry installation or YAML configuration.
@@ -145,7 +145,10 @@ Other inputs:
   normalization off), and measures them with one `Model.benchmark()` call. The
   result covers the Model only: `workload` names each CPU step the application
   runs before or after it, such as a matcher's match extraction, which the
-  measurement leaves out.
+  measurement leaves out. An array whose leading axes come from `[None, None]`
+  has stride 0 there, and PyNeat 0.6.2 under NumPy 2.5 fails to copy it
+  (`standard DMA-BUF payload copy failed`); pass `array.copy()`, because
+  `np.ascontiguousarray` keeps the zero stride.
 - A model without an accuracy dataset builds a fixed, realistic input in its
   own script and takes no `--dataset`. An image model passes one 1280x720 RGB
   frame on the image route.

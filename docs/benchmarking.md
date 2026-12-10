@@ -8,12 +8,13 @@ standalone `scripts/performance.py` contains its benchmark setup, including
 its input: one image from the model's accuracy dataset in a 1280x720 frame,
 which Neat preprocesses inside the measurement, or one sample as tensors for a
 model whose inputs are not images (see [Benchmark input](#benchmark-input)).
-One rule decides how: when one run of one Model gives the
-result, the script loads the MPK with `pyneat.Model` and measures it with one
-call to Neat Core's benchmark API, and its `workload` names each CPU step of the
-application that the measurement leaves out. When the result needs several
-Models, or one Model run several times per input, the script times its pipeline
-itself, as RF-DETR does, then calls Core's benchmark on each component alone. Core owns
+Scripts of single-component models load the MPK
+with `pyneat.Model` and call Neat Core's benchmark API; a multi-component model
+such as RF-DETR times its pipeline itself in its script, then calls Core's
+benchmark on each component alone. A model whose result needs CPU steps that its
+Model does not run, such as a keypoint matcher's keypoint encoding, Sinkhorn
+iterations, or match extraction, still measures the Model alone with Core's
+benchmark, and its `workload` names those steps as not timed. Core owns
 warmup, latency and throughput measurement, board telemetry, and runner
 lifetime. The scripts hand Core's results to `tools/model_report`, which
 writes the one report the registry publishes.
