@@ -108,13 +108,19 @@ order:
 
 A reviewer also checks what the section leaves out:
 
-- It does not say who made the model, because the model page links the original model and shows its license.
+- It does not say who made the model, because the model page links the original model and shows its license. A model SiMa.ai fine-tuned is the exception, as the paragraph below this list says.
 - It does not restate the size, family, or version that the name already gives.
 - It does not compare sizes, as in "the larger sizes are more accurate and slower".
 - It says which classes the model is trained on, such as "It is trained on the 80 COCO classes", and not which classes it "knows".
 - It leaves the architecture, the training method, and the number of components to the original model page, unless the application has to act on them.
 - It does not repeat tensor names, sizes, or decode steps from the next sections.
 - It holds no sentence that the reader could lose without missing anything.
+
+When SiMa.ai fine-tuned the weights, the overview must say so. After the task, it states that
+SiMa.ai fine-tuned the model, for which use, and on which data, and what may work less well
+outside that data. A customer needs this to tell the model from the original and to judge
+whether it fits. [`models/lightglue_sima`](../models/lightglue_sima/README.md) shows it, and
+[models SiMa.ai fine-tuned](metadata-schema.md#models-simaai-fine-tuned) defines fine-tuning.
 
 The Model Browser shows this section as the model's summary and searches its text.
 
@@ -146,8 +152,8 @@ the model alone. A reviewer checks each point:
 - Write each list item and each table row on one line, because the model page ends a list item at its line break.
 - Take each value from `model.yaml` and the current scripts.
 
-A language or speech model has no tensors. It keeps the two sections and writes one short
-list under each: what to supply, and what comes back.
+A model packaged as a deployment folder has no tensors. It keeps the two sections and writes
+one short list under each: what to supply, and what comes back.
 
 `python -m pytest tests/test_documentation.py` checks one more rule. A `bash`, `sh`, or
 `shell` code block holds no placeholder such as `<path>`, because a shell reads it as a

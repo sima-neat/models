@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -57,12 +58,52 @@ def test_knn_never_counts_an_image_as_its_own_neighbour(
         script.knn_top1(embeddings[:1], np.asarray([0]))
 
 
-def test_evaluation_embeds_the_evaluated_classes_and_scores_them(
+def test_a_limit_selects_every_image_of_a_seeded_sample_of_classes(load_script: Callable[[str], ModuleType]) -> None:
+    script = load_script("accuracy")
+    # Three images of each of four classes.
+    labels = {f"val2012/{index:02}.JPEG": index % 4 for index in range(12)}
+
+    names = script.evaluated_names(labels, 6)
+
+    classes = {labels[name] for name in names}
+    assert len(classes) == 2
+    assert names == [name for name in sorted(labels) if labels[name] in classes]
+    assert script.evaluated_names(labels, None) == sorted(labels)
+
+
+@pytest.mark.parametrize(
+    ("class_sizes", "limit", "error"),
+    [
+        ((3, 3, 2), 6, r"same number of images in every class, found class sizes \[2, 3\]"),
+        ((3, 3, 3), 4, "--limit 4 is not a whole number of classes of 3 images"),
+    ],
+)
+def test_a_limit_needs_equal_classes_and_whole_classes(
+    load_script: Callable[[str], ModuleType], class_sizes: tuple[int, ...], limit: int, error: str
+) -> None:
+    script = load_script("accuracy")
+    labels = {f"{label}-{index}.JPEG": label for label, size in enumerate(class_sizes) for index in range(size)}
+
+    with pytest.raises(ValueError, match=error):
+        script.evaluated_names(labels, limit)
+
+
+def test_5000_images_are_the_100_classes_of_the_published_scores(load_script: Callable[[str], ModuleType]) -> None:
+    script = load_script("accuracy")
+    # ImageNet val: 50 images of each of 1,000 classes.
+    labels = {f"val2012/{index:05}.JPEG": index % 1000 for index in range(50000)}
+
+    names = script.evaluated_names(labels, 5000)
+
+    # The classes the published scores and the FP32 baseline were measured on.
+    assert {labels[name] for name in names} == set(random.Random(0).sample(range(1000), 100))
+
+
+def test_evaluation_embeds_the_selected_images_and_scores_them(
     tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = load_script("accuracy")
     monkeypatch.setattr(script, "CLASSES", 4)
-    monkeypatch.setattr(script, "EVALUATED_CLASSES", 2)
     monkeypatch.setattr(script, "NEIGHBOURS", 1)
     # Three images of each of four classes; an image's embedding points along its class.
     images = [{"id": index, "file_name": f"{index}.JPEG"} for index in range(12)]
@@ -78,7 +119,7 @@ def test_evaluation_embeds_the_evaluated_classes_and_scores_them(
         (tmp_path / "val2012" / image["file_name"]).write_bytes(bytes([image["id"]]))
     monkeypatch.setattr(script, "preprocess_image", lambda content: np.eye(4, dtype=np.float32)[content[0] % 4])
 
-    result = script.evaluate(tmp_path, lambda image: image + 0.01)
+    result = script.evaluate(tmp_path, lambda image: image + 0.01, 6)
 
     assert (result["evaluated_samples"], result["available_samples"], result["split"]) == (6, 12, "val2012")
     assert result["metrics"] == {"knn_top1_accuracy": 1.0}

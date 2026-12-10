@@ -1,4 +1,5 @@
 import json
+import re
 import runpy
 import shutil
 import subprocess
@@ -139,6 +140,98 @@ def test_a_script_timed_model_passes_its_telemetry_and_each_components_mla_stats
     assert report["metrics"]["avg_power_watts"] == CORE_REPORT["telemetry"]["power_som_watts"]["mean"]
 
 
+def alone(component, fps, power=CORE_REPORT["telemetry"]["power_som_watts"]["mean"]):
+    """One component's report, measured alone with Core's benchmark."""
+    telemetry = {**CORE_REPORT["telemetry"], "power_som_watts": {**CORE_REPORT["telemetry"]["power_som_watts"],
+                                                                 "mean": power}}
+    measured = {**CORE_REPORT, "fps": fps, "telemetry": telemetry}
+    return model_report.from_performance(Saved(measured), {component: Model(component)}, workload=f"{component} alone")
+
+
+def pipeline_timing():
+    """What a script times of the whole model: no Core telemetry or MLA stats of its own."""
+    return {**CORE_REPORT, "fps": 30.0, "latency_ms": 50.0, "telemetry": {},
+            "mla_layer_stats": {"status": "not requested", "layers": []},
+            "mla_stage_stats": {"status": "not requested", "stages": []}}
+
+
+def test_a_whole_model_report_carries_each_component_measured_alone_beside_its_own_metrics(tmp_path):
+    components = {"backbone": alone("backbone", 120.0, power=6.0), "decoder": alone("decoder", 300.0, power=4.0)}
+    whole = model_report.from_performance(
+        Saved(pipeline_timing()), {"backbone": Model("pipeline-backbone"), "decoder": Model("pipeline-decoder")},
+        workload="Backbone, proposals, decoder", telemetry=Saved(CORE_REPORT["telemetry"]), components=components,
+    )
+    whole.save(tmp_path)
+
+    report = saved_report(tmp_path)
+    # The whole model's metrics are its own timing and telemetry, never a sum or mean of its components'.
+    assert report["metrics"]["throughput_fps"] == 30.0 and report["metrics"]["latency_avg_ms"] == 50.0
+    assert report["metrics"]["avg_power_watts"] == CORE_REPORT["telemetry"]["power_som_watts"]["mean"]
+    assert list(report["components"]) == ["backbone", "decoder"]
+    for name, rate, power in (("backbone", 120.0, 6.0), ("decoder", 300.0, 4.0)):
+        component = report["components"][name]
+        assert component["metrics"]["throughput_fps"] == rate
+        assert component["metrics"]["avg_power_watts"] == power
+        assert component["metrics"]["energy_per_inference_joules"] == pytest.approx(power / rate)
+        assert component["workload"] == f"{name} alone"
+        assert component["telemetry"]["power_som_watts"]["mean"] == power
+        # The MLA stats come from the run alone; the execution plan is the one the whole model ran.
+        assert component["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
+        assert component["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
+        assert component["execution_plan"]["model"] == f"pipeline-{name}"
+        assert json.loads((tmp_path / f"{name}-benchmark-report.json").read_text())["fps"] == rate
+    assert json.loads((tmp_path / model_report.CORE_REPORT_FILE).read_text())["fps"] == 30.0
+    # Building the whole-model report leaves the component reports as they were.
+    assert "execution_plan" in components["backbone"].document["components"]["backbone"]
+
+
+@pytest.mark.parametrize(("components", "models", "extra", "message"), [
+    ({"model": "model"}, ["model"], {}, "measured only as the whole model"),
+    ({"backbone": "backbone"}, ["backbone", "decoder"], {}, "exactly the components"),
+    ({"backbone": "decoder", "decoder": "decoder"}, ["backbone", "decoder"], {}, "exactly that component"),
+    ({"backbone": "backbone", "decoder": "decoder"}, ["backbone", "decoder"],
+     {"mla_layer_stats": {"backbone": {}, "decoder": {}}}, "do not also pass mla_layer_stats"),
+    ({"backbone": "backbone", "decoder": "decoder"}, ["backbone", "decoder"],
+     {"mla_stage_stats": {"backbone": {}, "decoder": {}}}, "mla_stage_stats"),
+])  # fmt: skip
+def test_components_measured_alone_must_match_the_whole_model(components, models, extra, message):
+    reports = {name: alone(measured, 100.0) for name, measured in components.items()}
+    with pytest.raises(ValueError, match=message):
+        model_report.from_performance(Saved(pipeline_timing()), {name: Model(name) for name in models}, workload="w",
+                                      components=reports, **extra)
+
+
+def test_components_measured_alone_follow_the_whole_models_order():
+    report = model_report.from_performance(
+        Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")}, workload="w",
+        components={"decoder": alone("decoder", 200.0), "backbone": alone("backbone", 100.0)},
+    ).document
+    assert list(report["components"]) == ["backbone", "decoder"]
+    assert report["components"]["decoder"]["metrics"]["throughput_fps"] == 200.0
+
+
+def test_components_measured_alone_need_the_whole_models_runtime():
+    decoder = alone("decoder", 100.0)
+    decoder.document["runtime"]["pyneat"] = "another-runtime"
+    with pytest.raises(ValueError, match="same runtime"):
+        model_report.from_performance(Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")},
+                                      workload="w", components={"backbone": alone("backbone", 100.0),
+                                                                "decoder": decoder})
+
+
+@pytest.mark.parametrize("missing", ["metrics", "workload", "telemetry"])
+def test_a_component_measured_alone_gives_metrics_workload_and_telemetry_together(missing):
+    report = model_report.from_performance(
+        Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")}, workload="w",
+        components={"backbone": alone("backbone", 100.0), "decoder": alone("decoder", 100.0)},
+    ).document
+    del report["components"]["decoder"][missing]
+    assert not SCHEMA.is_valid(report)
+    for field in {"metrics", "workload", "telemetry"} - {missing}:
+        del report["components"]["decoder"][field]
+    assert SCHEMA.is_valid(report)
+
+
 def test_several_components_need_their_mla_stats():
     with pytest.raises(ValueError, match="mla_layer_stats"):
         model_report.from_performance(Saved(CORE_REPORT), {"a": Model("a"), "b": Model("b")}, workload="w")
@@ -179,6 +272,13 @@ def test_accuracy_report_keeps_disparity_errors_in_their_units(tmp_path):
 SAMPLES = {"split": "val", "evaluated_samples": 1, "available_samples": 1}
 
 
+def test_speech_error_rates_are_unbounded_because_insertions_can_exceed_the_reference(tmp_path):
+    result = {**SAMPLES, "metrics": {"wer": 1.2, "wer_as_written": 1.3, "cer": 0.0731}}
+    model_report.from_accuracy({"fleurs-en-us-test": result}).save(tmp_path)
+    assert saved_report(tmp_path)["datasets"]["fleurs-en-us-test"]["metrics"] == result["metrics"]
+    assert {model_report.METRICS[name]["direction"] for name in result["metrics"]} == {"lower"}
+
+
 def test_depth_error_is_unbounded_but_threshold_accuracy_is_a_fraction(tmp_path):
     result = {**SAMPLES, "metrics": {"abs_rel": 1.25, "delta1": 0.89}}
     model_report.from_accuracy({"nyu-depth-v2-default": result}).save(tmp_path)
@@ -199,6 +299,8 @@ def test_depth_error_is_unbounded_but_threshold_accuracy_is_a_fraction(tmp_path)
         ({"validation": {**SAMPLES, "metrics": {"abs_rel": float("inf")}}}, "abs_rel must be at least 0 ratio"),
         ({"validation": {**SAMPLES, "metrics": {"abs_rel": float("nan")}}}, "abs_rel must be at least 0 ratio"),
         ({"validation": {**SAMPLES, "metrics": {"delta1": 1.01}}}, "delta1 must be a ratio from 0 to 1"),
+        ({"validation": {**SAMPLES, "metrics": {"wer": -0.01}}}, "wer must be at least 0 ratio"),
+        ({"validation": {**SAMPLES, "metrics": {"cer": float("nan")}}}, "cer must be at least 0 ratio"),
         ({"validation": {**SAMPLES, "evaluated_samples": 2, "metrics": {"coco_map": 0.5}}}, "evaluated_samples"),
         ({"validation": {"metrics": {"coco_map": 0.5}}}, "validation must give metrics, split"),
         ({"validation": {**SAMPLES, "metrics": {"coco_map": 0.5}, "notes": "x"}}, "validation must give"),
@@ -222,7 +324,9 @@ def test_every_metric_names_its_stage_unit_direction_and_measurement():
 
 def test_the_package_needs_only_the_standard_library():
     probe = (
-        "import sys, model_report, model_report.generation_benchmark, model_report.board_telemetry; "
+        "import sys, model_report, model_report.generation_benchmark, model_report.board_telemetry, "
+        "model_report.speech_accuracy, model_report.speech_error_rates, model_report.speech_performance, "
+        "model_report.speech_transcript; "
         "third_party = {name.partition('.')[0] for name in sys.modules} - set(sys.stdlib_module_names); "
         "print(sorted(third_party - {'model_report', '__main__'}))"
     )
@@ -253,13 +357,37 @@ class BenchmarkOptions:
     )
 
 
+ANY = object()
+
+
+class PreprocessSettings(types.SimpleNamespace):
+    """A PyNeat preprocessing struct that rejects each legacy setting.
+
+    A step turns on from the settings that describe it: a color format, a preset, explicit statistics, a resize
+    mode. `Off` stays allowed, because a script on the tensor route turns the image steps off.
+    """
+
+    def __init__(self, **rejected):
+        super().__init__()
+        object.__setattr__(self, "_rejected", rejected)  # field: the value it may not take, or ANY
+
+    def __setattr__(self, name, value):
+        if name in self._rejected and self._rejected[name] in (ANY, value):
+            raise AttributeError(
+                f"{name} = {value!r} is a legacy preprocessing setting; set the step's own settings: "
+                "a color format, a preset or normalize.has_explicit_stats, and resize.mode with resize.enable = On"
+            )
+        super().__setattr__(name, value)
+
+
 class ModelOptions:
     """PyNeat's ModelOptions, with the preprocessing and execution fields the scripts set."""
 
     def __init__(self):
-        self.preprocess = types.SimpleNamespace(
-            resize=types.SimpleNamespace(), normalize=types.SimpleNamespace(), color_convert=types.SimpleNamespace()
-        )
+        self.preprocess = PreprocessSettings(enable=ANY)
+        self.preprocess.resize = PreprocessSettings(width=ANY, height=ANY, scaling_type=ANY)
+        self.preprocess.normalize = PreprocessSettings(enable="On")
+        self.preprocess.color_convert = PreprocessSettings(enable="On")
         self.advanced_execution = types.SimpleNamespace()
         self.processcvu = types.SimpleNamespace()
         self.superpoint = types.SimpleNamespace()
@@ -306,6 +434,15 @@ IMAGENET_SAMPLES = {"mini": "n01440764/ILSVRC2012_val_00000001.webp", "val": "va
 # A Scene Flow view is 960x540; a stereo script joins the pair side by side, left then right, unletterboxed.
 STEREO_VIEW, STEREO_LEFT, STEREO_RIGHT = (540, 960), 60, 90
 STEREO_PAIR = "FlyingThings3D/frames_finalpass/TEST/A/0000/{view}/0006.png"
+
+
+def assert_turns_each_step_on(options):
+    """The resize runs with the script's mode only when resize.enable is On, and normalization stays off without a
+    preset or explicit statistics, so only an explicit Off may leave it out."""
+    preprocess, normalize = options.preprocess, options.preprocess.normalize
+    assert preprocess.resize.enable == "On"
+    assert (hasattr(preprocess, "preset") or getattr(normalize, "has_explicit_stats", False)
+            or getattr(normalize, "enable", None) == "Off")
 
 
 def write_image(path, value, size=SOURCE_SIZE):
@@ -432,9 +569,7 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
     # Neat preprocesses the frame inside the measured pipeline.
     options = loaded[0][1]
     assert options.preprocess.kind == "Image"
-    assert (options.preprocess.enable, options.preprocess.resize.enable, options.preprocess.normalize.enable) == (
-        "On", "On", "On"
-    )
+    assert_turns_each_step_on(options)
     (frame,) = requests[0].inputs
     # Neat sizes its input buffers, which the execution plan shows as its input, for the benchmark frame.
     height, width = frame.array.shape[:2]
@@ -461,8 +596,8 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
             assert "NMS IoU 0.7" in report["workload"]
         elif options.decode_type == "YoloX":
             color, normalize = options.preprocess.color_convert, options.preprocess.normalize
-            assert (color.enable, color.input_format, color.output_format) == (
-                "On", "PreprocessColorFormat.RGB", "PreprocessColorFormat.BGR"
+            assert (color.input_format, color.output_format) == (
+                "PreprocessColorFormat.RGB", "PreprocessColorFormat.BGR"
             )
             assert options.decode_type_option == "Split3Interleaved"
             assert options.preprocess.resize.pad_value == 114
@@ -470,6 +605,11 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
             assert normalize.has_explicit_stats
             assert options.nms_iou_threshold == 0.65
             assert "NMS IoU 0.65" in report["workload"]
+        if options.decode_type != "YoloX":
+            # Pixels / 255: the default mean 0 and stddev 1, marked explicit, and no preset.
+            normalize = options.preprocess.normalize
+            assert not hasattr(normalize, "mean") and not hasattr(normalize, "stddev")
+            assert not hasattr(options.preprocess, "preset")
         # Pose accuracy scores only images with a labelled person; oriented boxes measure DOTA's aerial images.
         expected = {
             "YoloV26Pose": "000000000002.jpg", "YoloV8Obb": "P0003.jpg", "YoloV26Obb": "P0003.jpg",
@@ -489,10 +629,11 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
         # and decodes it with Magic Leap's demo settings, as the accuracy stage does.
         assert_letterboxed_frame(frame)
         color = options.preprocess.color_convert
-        assert (options.preprocess.resize.mode, color.enable, color.input_format, color.output_format) == (
-            "Stretch", "On", "PreprocessColorFormat.RGB", "PreprocessColorFormat.GRAY8"
+        assert (options.preprocess.resize.mode, color.input_format, color.output_format) == (
+            "Stretch", "PreprocessColorFormat.RGB", "PreprocessColorFormat.GRAY8"
         )
         assert not hasattr(options.preprocess, "preset")
+        assert not hasattr(options.preprocess.normalize, "mean") and not hasattr(options.preprocess.normalize, "stddev")
         assert (options.superpoint.profile, options.top_k) == ("MagicLeapDemoV1", 1000)
         assert "v_scene/1.ppm" in report["workload"]
     elif first_accuracy_dataset(script) == "ade20k":
@@ -561,9 +702,7 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
     # Neat preprocesses the frame inside the measured pipeline.
     options = loaded[0][1]
     assert options.preprocess.kind == "Image"
-    assert (options.preprocess.enable, options.preprocess.resize.enable, options.preprocess.normalize.enable) == (
-        "On", "On", "On"
-    )
+    assert_turns_each_step_on(options)
     # Every run measures the same 720p frame, and not a blank one.
     (first,), (second,) = (request.inputs for request in requests)
     assert (first.array.shape, str(first.array.dtype), first.options["image_format"]) == (
@@ -585,33 +724,39 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
                != "components"],
     ids=lambda path: path.parents[1].name,
 )
-def test_every_multi_component_script_keeps_cores_mla_stats(script, monkeypatch):
-    requests = []
+def test_every_multi_component_script_measures_each_component_alone(script, monkeypatch):
+    loaded, requests = [], []
 
-    def rows(stats, field):
-        return types.SimpleNamespace(status=stats["status"], **{field: [
-            types.SimpleNamespace(**row) for row in stats[field]
-        ]})
-
-    class ScriptModel:
-        def __init__(self, mpk):
-            self.mpk = mpk
+    class ScriptModel(Model):
+        def __init__(self, *args):
+            super().__init__("backbone")
+            loaded.append(args)
 
         def benchmark(self, options):
             requests.append(options)
-            return types.SimpleNamespace(
-                mla_layer_stats=rows(CORE_REPORT["mla_layer_stats"], "layers"),
-                mla_stage_stats=rows(CORE_REPORT["mla_stage_stats"], "stages"),
-            )
+            return types.SimpleNamespace(fps=CORE_REPORT["fps"], latency_ms=CORE_REPORT["latency_ms"],
+                                         save=Saved(CORE_REPORT).save)
 
-    pyneat = types.SimpleNamespace(Model=ScriptModel, BenchmarkOptions=BenchmarkOptions)
-    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
+        __version__="3.0.0", build_info=lambda: {"version": "3.0.0"}, Model=ScriptModel,
+        BenchmarkOptions=BenchmarkOptions,
+    ))
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace())
 
-    layer_stats, stage_stats = runpy.run_path(str(script))["mla_stats"](Path("backbone.tar.gz"))
+    model = ScriptModel("backbone.tar.gz", "the whole model's options")
+    report = runpy.run_path(str(script))["measure_component"]("backbone", model)
 
-    assert [(r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests] == [(True, True)]
-    assert (layer_stats, stage_stats) == (CORE_REPORT["mla_layer_stats"], CORE_REPORT["mla_stage_stats"])
+    # Core's synthetic inputs on the Model the whole model ran, with its options, for as long as a single-component
+    # benchmark; the MPK is not loaded again.
+    assert loaded == [("backbone.tar.gz", "the whole model's options")]
+    assert [(r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats)
+            for r in requests] == [(1000, 60000, True, True)]
+    assert not hasattr(requests[0], "inputs")
+    document = report.document
+    assert list(document["components"]) == ["backbone"]
+    assert document["metrics"]["throughput_fps"] == CORE_REPORT["fps"]
+    assert document["workload"].startswith("backbone alone: Core's synthetic inputs")
+    assert document["components"]["backbone"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
 
 
 @pytest.mark.parametrize(
@@ -636,6 +781,7 @@ def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(script,
     assert frame.options["memory"] == "EV74"
     options = functions["image_options"]()
     assert (options.preprocess.kind, options.preprocess.resize.mode) == ("Image", "Stretch")
+    assert_turns_each_step_on(options)
     # The first component normalizes with the ImageNet preset, or with the mean and std of its own preprocessing.
     normalize = options.preprocess.normalize
     if getattr(normalize, "has_explicit_stats", False):
@@ -658,6 +804,57 @@ def test_model_code_uses_cores_mla_stats_names():
         if name in path.read_text(encoding="utf-8")
     ]
     assert uses == []
+
+
+def test_model_code_sets_no_legacy_preprocessing_setting():
+    """No model script sets the model-wide enable flag, the color or normalize enable flag On, scaling_type or a
+    resize size. Each step turns on from the settings that describe it, and Neat takes the size from the MPK. The
+    fake ModelOptions rejects them only in the scripts the tests run; this covers every script."""
+    legacy = re.compile(
+        r"\.preprocess\.(enable\s*=(?!=)|(color_convert|normalize)\.enable\s*=\s*\w+\.AutoFlag\.On\b"
+        r"|resize\.(width|height|scaling_type)\s*=(?!=))"
+    )
+    uses = [
+        f"{path.relative_to(REPOSITORY)}:{number}: {line.strip()}"
+        for path in sorted(REPOSITORY.glob("models/**/*.py"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if legacy.search(line)
+    ]
+    assert uses == []
+
+
+def image_route_settings(path):
+    """Each image-route ModelOptions a script builds, as its preprocessing settings by field, per function or module."""
+    import ast
+
+    def scopes(tree):
+        yield [node for node in tree.body if not isinstance(node, (ast.FunctionDef, ast.ClassDef))]
+        yield from (node.body for node in ast.walk(tree) if isinstance(node, ast.FunctionDef))
+
+    for body in scopes(ast.parse(path.read_text(encoding="utf-8"))):
+        settings = {}
+        for node in (child for statement in body for child in ast.walk(statement)):
+            if isinstance(node, ast.FunctionDef) and node not in body:
+                continue
+            for target in getattr(node, "targets", []) if isinstance(node, ast.Assign) else []:
+                name, _, field = ast.unparse(target).partition(".preprocess.")
+                if field:
+                    settings.setdefault(name, {})[field] = ast.unparse(node.value)
+        yield from (fields for fields in settings.values() if fields.get("kind") == "pyneat.InputKind.Image")
+
+
+def test_every_image_route_script_turns_its_resize_and_normalization_on():
+    """The source-level form of assert_turns_each_step_on, for the scripts no test runs, such as accuracy.py and a
+    multi-component model's options."""
+    missing = [
+        f"{path.relative_to(REPOSITORY)}: {fields}"
+        for path in sorted(REPOSITORY.glob("models/*/scripts/*.py"))
+        for fields in image_route_settings(path)
+        if fields.get("resize.enable") != "pyneat.AutoFlag.On"
+        or not ("preset" in fields or fields.get("normalize.has_explicit_stats") == "True"
+                or fields.get("normalize.enable") == "pyneat.AutoFlag.Off")
+    ]
+    assert missing == []
 
 
 def test_independent_components_keep_their_own_metrics_telemetry_and_evidence(tmp_path):

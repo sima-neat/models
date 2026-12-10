@@ -24,6 +24,7 @@ from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_datas
 from .mla_stage_simulation import write_mla_stage_simulation
 from .model import (
     build_profile_for,
+    compile_invocations_for,
     component_for,
     component_pipelines,
     load_and_validate_model,
@@ -32,7 +33,13 @@ from .model import (
 )
 from .model_tests import TEST_OUTCOMES, require_reference_accuracy
 from .runner_approval import authorize_runner_matrix
-from .stage_plan import find_main_merge_blockers, plan_promoted_benchmarks, plan_stages, resolve_base_branches
+from .stage_plan import (
+    find_main_merge_blockers,
+    load_representative_models,
+    plan_promoted_benchmarks,
+    plan_stages,
+    resolve_base_branches,
+)
 
 AUTHOR_COMMANDS = frozenset(
     {
@@ -272,6 +279,14 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     check.add_argument("--stage", choices=BENCHMARK_STAGES, required=True)
     check.add_argument("--model", required=True)
     check.add_argument("--build-profile", required=True)
+
+    samples = subcommands.add_parser(
+        "check-accuracy-samples",
+        help="fail when an accuracy report scored a subset that accuracy.samples in model.yaml does not declare",
+    )
+    samples.add_argument("output_dir", type=Path, help="the accuracy output check-report accepted")
+    samples.add_argument("--repository", type=Path, default=Path.cwd())
+    samples.add_argument("--model", required=True)
 
     mpk = subcommands.add_parser(
         "verify-mpk", aliases=["verify-artifact"], help="validate and checksum a compiled artifact"
@@ -521,6 +536,10 @@ def _validate(args: argparse.Namespace) -> int:
     return 0
 
 
+# GitHub Actions expands one matrix into at most this many jobs, and the compile matrix holds one job per invocation.
+MATRIX_JOB_LIMIT = 256
+
+
 def _validate_models(args: argparse.Namespace) -> int:
     from .package import validate_package_resources
 
@@ -534,6 +553,17 @@ def _validate_models(args: argparse.Namespace) -> int:
             model["display_name"],
             repository=repository,
             is_genai=any(c["interface"]["format"] == "huggingface" for c in model["components"]),
+        )
+    load_representative_models(repository, models)
+    automatic_invocations = sum(
+        len(compile_invocations_for(profile))
+        for model in models.values() if not model.get("build-on-demand", False)
+        for profile in model["build_profiles"]
+    )
+    if automatic_invocations > MATRIX_JOB_LIMIT:
+        raise ModelRegistryError(
+            f"{automatic_invocations} compile invocations build automatically, and one workflow matrix runs at "
+            f"most {MATRIX_JOB_LIMIT} jobs: a run that builds every model would exceed it"
         )
     result = {"model_count": len(models), "model_ids": sorted(models), "valid": True}
     print(json.dumps(result, sort_keys=True) if args.json_output else f"Valid models: {len(models)}")
@@ -1012,7 +1042,23 @@ def _check_report(args: argparse.Namespace) -> int:
             print(f"Checked the performance report for {name}: {', '.join(sorted(result['metrics']))}")
     else:
         print(f"Checked the {args.stage} report: {', '.join(sorted(report['metrics']))}")
+        for name, result in report.get("components", {}).items():
+            if "metrics" in result:
+                print(f"Checked {name} measured alone: {', '.join(sorted(result['metrics']))}")
     return 0
+
+
+def _check_accuracy_samples(args: argparse.Namespace) -> int:
+    from model_report import REPORT_FILE
+
+    from .model_tests import accuracy_sample_shortfalls
+    from .report_publication import _read_json
+
+    report = _read_json(args.output_dir / REPORT_FILE, "model report")
+    shortfalls = accuracy_sample_shortfalls(args.repository / "models" / args.model, report)
+    for shortfall in shortfalls:
+        print(shortfall, file=sys.stderr)
+    return 1 if shortfalls else 0
 
 
 def _publish_report(args: argparse.Namespace) -> int:
@@ -1236,6 +1282,8 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return 0
         if args.command == "check-report":
             return _check_report(args)
+        if args.command == "check-accuracy-samples":
+            return _check_accuracy_samples(args)
         if args.command in {"verify-mpk", "verify-artifact"}:
             return _verify_mpk(args)
         if args.command == "assemble-package":

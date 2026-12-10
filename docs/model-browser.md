@@ -197,7 +197,9 @@ in this order:
    [README requirements](model-readme.md).
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
-   Core models show four tiles: throughput, average latency, average SoC
+   A speech recognition model shows RTFx, the average latency of one step, and
+   SoC power, and its Performance Details list the step's audio features,
+   encoder, and decoder latency when the report holds them. Other Core models show four tiles: throughput, average latency, average SoC
    power (the MLA rail plus the rail for the rest of the SoC), and inferences
    per watt, which is throughput in inferences/s divided by that SoC power
    in watts and is shown without a unit. Throughput and average latency are end
@@ -289,7 +291,7 @@ in this order:
    SoC). Rails peak at different moments, so the SoC peak is the sum of the
    two peaks, an upper bound. The other SoM rails follow at the SoC's level,
    each coloured like its part of the bar. **Memory** has MLA and
-   EV74 memory, which add up, and the board's Linux memory. The customer UI
+   DSP memory, which add up, and the board's Linux memory. The customer UI
    leaves out Linux memory, here and in the CSV. Readings other than latency and throughput cover
    the throughput pass. The (i) mark beside a reading or
    rail explains what it measures. The footer lists the telemetry (the
@@ -304,7 +306,7 @@ in this order:
    recorded them has no DevKit card.
    Runtime Layer Analysis sits below Performance Details, followed by an **Execution Graph** disclosure that
    draws the steps the component runs, from input to output, each tagged with the
-   processor it runs on; the step on the MLA is the **Compiled Model**. Its summary
+   processor it runs on: MLA, DSP, or CPU. The step on the MLA is the **Compiled Model**. Its summary
    lists those processors. The diagram uses the available width, with equal-width
    Input and Output boxes and **Details** beside it. This button opens a
    table of the tensors passed between steps with their data type, shape,
@@ -325,9 +327,13 @@ in this order:
    [whole-model result](benchmarking.md#multi-component-models), with the
    components and CPU step running together. Such a model keeps the SoC power
    tile, and the Performance card lists each component's MLA-only latency and
-   throughput. **Runtime Layer Analysis**,
+   throughput. When each component was also measured alone, with Core's benchmark of
+   that component on its own, the same card lists **Standalone latency** and
+   **Standalone throughput** below them in the same form, one row per component in
+   the order it runs. They do not add up to the whole model. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
-   components, and **Download CSV** lists each component's layer timings.
+   components, and **Download CSV** lists each component's readings alone and its
+   layer timings.
 3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:
    the first four metrics in their units (ratios as
    percentages, EPE in pixels, D1-all in percent), the date of the measurement, and,
@@ -366,7 +372,9 @@ For models declaring `performance.scope: components`, the Performance section
 shows a component selector. Each selection has its own throughput, latency,
 power, memory, workload and telemetry, with no combined score. The catalog table
 lists the components' measurements separately. Models using the default
-whole-model scope, such as RF-DETR, keep their pipeline-level result.
+whole-model scope, such as RF-DETR, keep their pipeline-level result as the
+headline, in the catalog table, and in **Compare**, with each component alone
+listed in its Performance card on the model page.
 
 ### Model folder downloads
 

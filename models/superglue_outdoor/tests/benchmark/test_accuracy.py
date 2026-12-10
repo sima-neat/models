@@ -4,7 +4,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -298,6 +298,35 @@ def test_fp32_baseline_reads_the_onnx_couplings_transposed(load_script: Callable
         baseline.couplings_from_onnx(_onnx_layout(couplings))
 
 
+def test_accuracy_scores_a_seeded_sample_of_the_usable_pairs(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    dataset, _ = _scene(script)
+    # The first pair has an image with too few keypoints, so 3,999 pairs are usable.
+    dataset.pairs.usable[0] = False
+    scored: list[list[int]] = []
+
+    def evaluate(dataset: Any, pairs: list[int], couplings_of: Callable) -> tuple[dict[str, float], dict[str, float]]:
+        scored.append(pairs)
+        return {}, {"matches": 0.0}
+
+    reports: list[dict] = []
+    monkeypatch.setattr(script, "load_dataset", lambda directory: dataset)
+    monkeypatch.setattr(script, "evaluate", evaluate)
+    monkeypatch.setattr(script.model_report, "from_accuracy", lambda datasets: (
+        reports.append(datasets) or SimpleNamespace(save=lambda output: None)
+    ))
+
+    script.main(["--mpk", "model=m.tar.gz", "--dataset", f"{script.DATASET}=data", "--output", "out", "--limit", "1"])
+
+    # The seeded draw from the usable pairs, not the first of them.
+    assert scored == [[3459]]
+    report = reports[0][script.DATASET]
+    assert (report["evaluated_samples"], report["available_samples"]) == (1, 3999)
+    assert report["details"]["skipped_pairs"] == 1
+
+
 def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
@@ -326,7 +355,8 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     baseline.main(["--onnx", "model.onnx", "--dataset", f"{accuracy.DATASET}=data", "--output", str(output),
                    "--limit", "1"])
 
-    expected, _ = accuracy.evaluate(dataset, [0], lambda inputs: couplings)
+    # A --limit 1 run scores the seeded draw from the usable pairs, as accuracy.py does.
+    expected, _ = accuracy.evaluate(dataset, [3458], lambda inputs: couplings)
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result == {"pairs": 1, "metrics": {name: round(value, 4) for name, value in expected.items()}}
     assert feeds == [{"keypoints0": (1, 2, 1, 512), "scores0": (1, 1, 1, 512), "descriptors0": (1, 256, 1, 512),

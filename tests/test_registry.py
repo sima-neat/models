@@ -27,6 +27,7 @@ from model_registry.registry import (
     S3ArtifactStore,
     S3Object,
     SigV4RegistryClient,
+    _catalog_models,
     _compile_timing,
     _component_source_media_type,
     _package_media_type,
@@ -1265,13 +1266,21 @@ def test_publish_catalog_reads_current_catalog_after_documentation(monkeypatch) 
     assert events == ["read current", "documentation", "read current", "build", "POST"]
 
 
-def test_publish_catalog_reuses_documentation_receipts_of_a_cataloged_revision(monkeypatch) -> None:
-    receipt = {"format": "markdown", "run_id": "first-run", "artifact_name": "readme"}
-    target_catalog = {
+def _cataloged_revision(model_ids) -> dict:
+    """A catalog at revision ``a`` * 40 that holds a documentation receipt for each of ``model_ids``."""
+    return {
         "canonical_sha256": "c" * 64,
         "catalog_revision": "a" * 40,
-        "document": {"models": [{"id": "resnet_50", "documentation": receipt, "builds": []}]},
+        "document": {"models": [
+            {"id": model_id, "documentation": {"format": "markdown", "run_id": f"run-{model_id}"}, "builds": []}
+            for model_id in model_ids
+        ]},
     }
+
+
+def test_publish_catalog_reuses_documentation_receipts_of_a_cataloged_revision(monkeypatch) -> None:
+    target_catalog = _cataloged_revision(_catalog_models(load_models(ROOT)))
+    receipts = {model["id"]: model["documentation"] for model in target_catalog["document"]["models"]}
     snapshots: list[dict] = []
 
     def publish_documentation(**kwargs):
@@ -1297,7 +1306,34 @@ def test_publish_catalog_reuses_documentation_receipts_of_a_cataloged_revision(m
         read_request=lambda _: {"catalog": target_catalog},
     )
 
-    assert snapshots == [{"resnet_50": receipt}]
+    assert snapshots == [receipts]
+
+
+def test_publish_catalog_publishes_documentation_for_a_model_the_cataloged_revision_lacks(monkeypatch) -> None:
+    """A run that selected fewer models cataloged this revision, so its receipts lack a model this run adds."""
+    model_ids = sorted(_catalog_models(load_models(ROOT)))
+    target_catalog = _cataloged_revision(model_ids[1:])
+    published: list[set[str]] = []
+    monkeypatch.setattr(
+        "model_registry.registry.publish_model_documentation",
+        lambda **kwargs: published.append(set(kwargs["previous_receipts"])) or {},
+    )
+    monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", lambda **kwargs: {"models": []})
+
+    publish_catalog(
+        repository=ROOT,
+        api_url="https://registry.example.invalid",
+        read_api_url="https://models-registry.example.invalid",
+        aws_region="us-west-2",
+        branch="develop",
+        git_sha="a" * 40,
+        bucket="artifacts",
+        environment="staging",
+        request=lambda *args: {"stored": True},
+        read_request=lambda _: {"catalog": target_catalog},
+    )
+
+    assert published == [set(model_ids[1:])]
 
 
 def test_publish_catalog_publishes_documentation_when_a_cataloged_model_has_none(monkeypatch) -> None:

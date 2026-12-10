@@ -66,7 +66,7 @@ helper therefore recompiles the model, even when only `accuracy.py` imports it.
 | `compilation` | the source's `format` (`onnx` or `huggingface`), its pinned `source` (or `conversion`), and the `components` in run order |
 | `calibrations` | the dataset archives build profiles calibrate on |
 | `build_profiles` | the variants you can build, with each component's compiler `parameters` |
-| `numerical_fidelity` | optional compiled-versus-source comparison during compilation |
+| `numerical_fidelity` | optional quantized-versus-source comparison during compilation, before the MLA compile |
 | `accuracy`, `performance` | the DevKit stages the model declares |
 | `reference_metrics` | the scores the official model publishes |
 
@@ -83,11 +83,12 @@ say why in a comment in `model.yaml`:
 | GitHub | `https://github.com/<owner>/<repository>/releases/download/<tag>/<file>`, a release file of a public repository |
 | GitHub raw files | `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<file>`, with the full 40-character commit |
 | OpenMMLab | `https://download.openmmlab.com/<project>/<version>/<config>/<name>-<hash>.pth`, a released checkpoint whose name ends with the first 8 hex digits of its SHA-256 |
+| Meta AI Research | `https://dl.fbaipublicfiles.com/<project>/[<folders>/]<name>.pth`, a checkpoint released with a paper, under a lowercase project folder, for projects that publish their weights only there |
 
-The owner of a repository can replace a GitHub release file, so only
-`conversion.source` pins one. Mutable branches, `releases/latest`, credentials,
-query parameters, and fragments are rejected. Record each hash from the exact
-bytes:
+No commit or hash addresses a GitHub release file or a Meta AI Research
+checkpoint, so its owner can replace or delete it, and only `conversion.source`
+pins one. Mutable branches, `releases/latest`, credentials, query parameters,
+and fragments are rejected. Record each hash from the exact bytes:
 
 ```bash
 shasum -a 256 /path/to/model.onnx
@@ -184,6 +185,47 @@ comparable with the official model.
   tokenizer or lookup tables, `compile.py` writes them under the profile's output
   directory and lists each `path` and `sha256` as `runtime_files` in
   `compile-outputs.json`.
+- PyTorch surgery runs with the packages the Model Compiler's Python already
+  has, which include `torch`, `transformers`, `onnx`, `onnxsim`, and ONNX Runtime.
+  `compile.py` installs nothing and downloads nothing. Check a package with
+  `python -c "import <package>"` in the compiler environment before relying on it.
+  A value that needs a package the compiler lacks, such as mel filters built with
+  `librosa`, is computed in `convert.py`, whose environment comes from
+  `requirements-convert.txt`, and saved in `weights.pth`.
+- Run a PyTorch export in a process started with
+  `multiprocessing.get_context("spawn")`, so its memory is free before the
+  compiler starts on a large graph.
+- One ONNX file holds at most 2 GiB without external data, so one export of a
+  larger graph cannot be simplified as a whole. Export each part, such as one
+  encoder block, join the parts with `onnx.compose`, and save the result with
+  external data. Parakeet TDT 0.6B v3 and Nemotron 3.5 ASR Streaming 0.6B both
+  export their encoders this way.
+- Check a streaming encoder against its checkpoint over at least two
+  consecutive chunks. The first chunk runs on zero caches, so it does not
+  measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
+- A block that the upstream code attaches with a forward hook, such as one that
+  replaces a submodule's output, does not run in an export that calls each part's
+  own forward function. Export the block as a part of its own. Compare the joined
+  export with the upstream model run with its hook registered, on input without
+  padding, and keep that comparison in the compile so that every build runs it.
+  Fluid Speech Pro's frame cleaner is such a block. The compile's upstream check
+  finds its verbatim encoder within 9.56e-4 of the upstream encoder.
+- An export for a fixed window pads its input. A stage with a bias, such as a
+  projection, leaves nonzero values in the padded rows, where the upstream model
+  on the unpadded input has no rows. A convolution over rows after that stage,
+  such as a depthwise convolution over frames, then reads those values into the
+  last rows that hold audio. Multiply the convolution's input by the padding
+  mask, given as a model input, so the rows that hold data match the upstream
+  model. The tests of Fluid Speech Pro's `surgery.py` show that its frame cleaner
+  matches the upstream block with the mask and differs without it.
+- Export a cache-aware streaming encoder only at a lookahead its checkpoint was
+  trained with, and choose among those by measuring each. Nemotron 3.5 ASR
+  Streaming 0.6B lists 0, 3, 6, and 13 frames of 80 ms as
+  `supported_num_lookahead_tokens` in its `processor_config.json`, so its chunks
+  are 80, 320, 560, and 1120 ms. A shorter chunk returns text sooner. Its FP32
+  WER on all 647 FLEURS en-US test recordings was 0.0826 at both 320 and 560 ms,
+  so the FP32 model alone does not show what a chunk costs: measure the compiled
+  build on a DevKit at each chunk you consider.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.
@@ -247,6 +289,15 @@ its components in one invocation named after it. The recipe does this:
   whose step differs from a helper keeps its own code, such as one that takes
   a checkpoint like `weights.pth` as `--model` and parses its own command line,
   or one that compares outputs between several components.
+- The MPK audit identifies the model's outputs by their order and byte sizes,
+  not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
+  that no other plugin reads, and the compiler names them after its last
+  plugin: `pass_through_out_0` and `pass_through_out_1` in a `dino_resnet_50`
+  build, `cast_4/assignment` in a `lightglue_superpoint` `w16a16` build. In
+  both `dino_resnet_50` builds they came in the ONNX's output order; check the
+  order on your own build: by byte size when the outputs' sizes differ, and
+  otherwise by comparing each MPK output with the ONNX's outputs on one input.
+  A float32 output takes four bytes per value.
 - When a compile fails without a clear error, compile again at `DEBUG`. Run a
   Models recipe with the environment variable `GITHUB_ACTIONS=true` set, which
   `compiler_log_level` reads. In your own recipe, pass
@@ -264,6 +315,9 @@ its components in one invocation named after it. The recipe does this:
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
   several components adds `_<component-id>` to both.
+- It catches `SystemExit` around the quantize and compile calls and raises an
+  error. The Model Compiler can stop a failed quantization or compilation with
+  `SystemExit()`, which ends the process with exit code 0 and leaves no MPK.
 - It writes `fidelity.json` in `<output-dir>` when `model.yaml` declares
   `numerical_fidelity`, and stops before compiling when `--fidelity-dataset` is
   missing.
@@ -322,6 +376,29 @@ if "calibration_samples" in parameters:
     samples = calibration_images(dataset, int(parameters["calibration_samples"]))
     calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
 ```
+
+### Formats and scales
+
+A quantized value is an integer code times a scale. A scale may vary only along an axis
+the operation does not sum, because the integer sum is rescaled once, at the end. For a
+convolution or MatMul the summed axis is the input channels, so weights take one scale per
+output channel, and activations never take one per channel.
+
+| Precision | Activations | Weights |
+|---|---|---|
+| INT8 | asymmetric, one scale per tensor, set by calibration | symmetric, one scale per output channel or per tensor |
+| INT4 | rejected | symmetric blocks with a scale per output channel; BF16 activations only |
+| BF16 | no scale; before an INT8-weight operation, converted to INT8 on each call with one scale per tensor, or per token with `per_token_quant=True` | no scale; BF16 activations only |
+| INT16 | rejected | rejected |
+
+- A per-token scale comes from the layer's input, one per position: a `[1, 56, 56, 256]`
+  input gets 3136. It is computed on each call, so it needs BF16 activations.
+- `with_activation_quantization(bfloat16_scheme())` also turns `per_token_quant` on. A
+  `QuantizationParams(...)` call leaves it off until the build sets it.
+- When a w8a8 transformer loses accuracy, run `--analyse-error`
+  ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
+  LayerNorm points to a few loud activation channels setting their tensor's one scale;
+  w8a16 removes that limit.
 
 ## Reproduce a published model
 
