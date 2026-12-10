@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
-from collections.abc import Callable, Sequence
+from collections import deque
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +45,8 @@ RANSAC_PIXELS = 1.0
 RANSAC_CONFIDENCE = 0.99999
 # The fewest matches an essential matrix is estimated from.
 MIN_MATCHES = 5
+# Threads scoring finished pairs, one per logical CPU: a pair's RANSAC takes far longer than its model run.
+SCORERS = os.cpu_count() or 1
 
 # A pairs line: both image names, both rotations, both 3x3 intrinsics and the 4x4 pose from image 0 to image 1.
 PAIR_FIELDS = 38
@@ -164,29 +169,43 @@ def pose_auc(errors: list[float], thresholds: tuple[int, ...] = THRESHOLDS) -> l
     return areas
 
 
-def pair_error(root: Path, images: dict[str, Image], pair: Pair, truth: GroundTruth,
-               assignment_of: AssignmentOf) -> tuple[float, int]:
-    """One pair's pose error and match count."""
-    image0, image1 = features(root, pair.name0), features(root, pair.name1)
-    assignment = assignment_of(matcher_inputs(image0, image1))
+def pair_error(images: dict[str, Image], pair: Pair, truth: GroundTruth, keypoints: tuple[np.ndarray, np.ndarray],
+               assignment: np.ndarray) -> tuple[float, int]:
+    """One pair's pose error and match count, from both images' keypoints and the matcher's assignment."""
     # A NaN or infinity would pass through argmax and the threshold as an arbitrary match: fail the run instead.
     if not np.isfinite(assignment).all():
         raise RuntimeError(f"{pair.name0} {pair.name1}: the assignment holds a NaN or infinite value")
     matched = matches(assignment)
     first, second = images[pair.name0], images[pair.name1]
-    points0 = original_pixels(image0[0][matched[:, 0]], first)
-    points1 = original_pixels(image1[0][matched[:, 1]], second)
+    points0 = original_pixels(keypoints[0][matched[:, 0]], first)
+    points1 = original_pixels(keypoints[1][matched[:, 1]], second)
     pose = estimate_pose(points0, points1, truth.intrinsics0, truth.intrinsics1, ransac_threshold(truth, first, second))
     return (np.inf if pose is None else pose_error(truth.pose, *pose)), len(matched)
 
 
+def pair_errors(root: Path, pairs: Sequence[Pair], assignment_of: AssignmentOf) -> Iterator[tuple[float, int]]:
+    """Each pair's pose error and match count, in pair order. The matcher runs one pair at a time while the scorer
+    threads work on the pairs before it."""
+    images, truths = read_images(root), read_ground_truth(root)
+    with ThreadPoolExecutor(SCORERS) as scorers:
+        pending: deque = deque()
+        for pair in pairs:
+            image0, image1 = features(root, pair.name0), features(root, pair.name1)
+            assignment = assignment_of(matcher_inputs(image0, image1))
+            keypoints = image0[0], image1[0]
+            pending.append(scorers.submit(pair_error, images, pair, truths[pair], keypoints, assignment))
+            # Waiting here bounds the assignments held in memory when the scorers fall behind.
+            if len(pending) > 2 * SCORERS:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
 def evaluate(root: Path, pairs: Sequence[Pair], assignment_of: AssignmentOf) -> tuple[dict[str, float], float]:
     """The pairs' pose AUC metrics and mean match count, with the assignments assignment_of returns."""
-    images, truths = read_images(root), read_ground_truth(root)
     errors, match_counts = [], []
     started = time.monotonic()
-    for count, pair in enumerate(pairs, start=1):
-        error, matched = pair_error(root, images, pair, truths[pair], assignment_of)
+    for count, (error, matched) in enumerate(pair_errors(root, pairs, assignment_of), start=1):
         errors.append(error)
         match_counts.append(matched)
         if count == 1 or count % 500 == 0 or count == len(pairs):
@@ -235,7 +254,8 @@ def main(argv: list[str] | None = None) -> int:
         if runner is None:
             runner = model.build(tensors)
         (assignment,) = runner.run(tensors, timeout_ms=120000)
-        return assignment.to_numpy(copy=False)
+        # A scorer thread reads the assignment while the next pair runs, so it needs its own copy.
+        return assignment.to_numpy(copy=True)
 
     started = time.monotonic()
     metrics, mean_matches = evaluate(root, pairs, assignment_of)
