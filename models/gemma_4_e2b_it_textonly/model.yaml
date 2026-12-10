@@ -47,6 +47,8 @@ build_profiles:
 
 accuracy:
   datasets:
+  # 80 questions keep an 8B model's run near half an hour, at about 24 seconds a question. At 95% confidence the
+  # score is within 11 points of the full test split near 50%, and within 8 near 85%.
   - {id: gsm8k, variant: val, sha256: 76827afa392693d4e0461d7cd8017492a7f6da91e84610ada5079d311e384729, size_bytes: 365032, samples: 80}
 
 performance: {}

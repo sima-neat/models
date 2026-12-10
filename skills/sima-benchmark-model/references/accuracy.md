@@ -160,9 +160,14 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | FLEURS | automatic speech recognition | `wer` |
+| GSM8K | text generation | `gsm8k_exact_match` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
+| IFEval | text generation | `ifeval_prompt_strict_accuracy` |
+| MMStar | visual question answering | `mmstar_accuracy` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
+| OCRBench | visual question answering | `ocrbench_accuracy` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
+| RealWorldQA | visual question answering | `realworldqa_accuracy` |
 | Scene Flow | depth estimation | `epe` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 | YFCC100M (SuperPoint Open keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |

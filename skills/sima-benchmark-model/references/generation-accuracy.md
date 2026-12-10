@@ -62,10 +62,11 @@ with the model's size and with the answer's length: on a Modalix DevKit at
 0.6B model and about 24 on an 8B one, while a short RealWorldQA answer took
 about 4 seconds on a 9B model, most of it image preparation and scoring.
 Loading an 8B model before the first question adds about a minute. IFEval
-answers run as long as GSM8K's: in CI, at a clock the run did not record, a 4B
-VLM took about 16 seconds for each GSM8K or IFEval question and about 3 for
-each RealWorldQA or OCRBench question. To fit a
-time limit, score a seeded subset, the same for every model you compare.
+answers run at least as long as GSM8K's: in CI, at a clock the run did not
+record, two 4B VLMs took 16 and 19 seconds for each GSM8K question, 18 and 51
+for each IFEval prompt, 2 to 3 for each RealWorldQA or OCRBench question, and
+6 to 7 for each MMStar question, model load included. To fit a time limit,
+score a seeded subset, the same for every model you compare.
 
 ## Compare with published scores
 

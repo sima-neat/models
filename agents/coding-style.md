@@ -325,6 +325,11 @@ changes only `model.yaml`. A test alone does not reach it.
   `if __name__ == "__main__":`, and it ends without `raise SystemExit(main())`, because
   `tests/test_model_report.py` runs each single-component script with `runpy` and checks
   its options.
+- An LLM or VLM that MoLE measures is the exception: its `main(argv=None) -> int` parses
+  `--deployment` and `--output`, a speculative one also `--baseline`, calls `measure` from
+  `model_report.generation_benchmark`, and returns 0 to `raise SystemExit(main())`, because no
+  `runpy` test reads its options. Every ordinary and every speculative one holds the same code,
+  which `tests/test_llima_benchmark.py` checks ([the shared module rule](rules.md#benchmark)).
 - A speech recognition model reads its recordings with `model_inputs.fleurs` and measures
   with `measure_transcription` and `report` from `model_report.speech_performance`, in place
   of the frame and Core's benchmark. Its `pipeline` sentence names the dataset and what the
@@ -387,6 +392,13 @@ changes only `model.yaml`. A test alone does not reach it.
   with `speech_accuracy.transcribe_recordings`, and scores with
   `speech_error_rates.error_rates`, in place of its own `decode` and scorer. It holds the
   same `Transcriber` as `performance.py`.
+- An LLM or VLM that MoLE scores parses `--deployment`, one `--dataset <name>=<path>` per
+  dataset, `--output`, and one `--limit <name>=<count>` per dataset that sets `samples`, and
+  passes them to `evaluate` from `model_report.genai_accuracy`, which draws each dataset's seeded
+  subset with `subset.sample`, prompts and scores it, and saves the report, so the script itself
+  writes nothing on stdout. Every such script holds the same code, which
+  `tests/test_genai_accuracy.py` checks, and `tests/test_accuracy_selection.py` accepts the
+  `evaluate` call as its draw ([the shared module rule](rules.md#benchmark)).
 
 ## Tests
 

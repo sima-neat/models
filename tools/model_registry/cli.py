@@ -844,8 +844,12 @@ def _benchmark_job(args: argparse.Namespace) -> int:
         args.build_profile in benchmarked_profiles(model, "accuracy"))
     # A speculative performance run takes days. A LLiMa run gets 90 minutes for performance and 4 hours for each
     # accuracy dataset, enough to score a full split such as MMStar's 1,500 questions; every other run gets 45.
-    datasets = len(model["accuracy"]["datasets"]) if genai_accuracy else 0
-    minutes = 4320 if native and baseline else 90 * (native and performance) + 240 * datasets
+    if native and baseline:
+        minutes = 4320
+    else:
+        minutes = 240 * len(model["accuracy"]["datasets"]) if genai_accuracy else 0
+        if native and performance:
+            minutes += 90
     print(f"backend={'llima' if native else 'core'}")
     print(f"runner={runner}")
     print(f"needs_baseline={str(baseline).lower()}")

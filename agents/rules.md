@@ -185,7 +185,8 @@ later or never. Apply them while you write.
   credentials, or downloads. They take verified local paths: `--mpk`, or `--deployment` for
   a build packaged as a deployment folder, `--dataset`, `--output`, and `--resources` when
   the model declares supporting files. `accuracy.py` also takes `--limit`, the size of
-  the seeded sample to score. `model_report` needs only the Python standard library,
+  the seeded sample to score, or for an LLM or VLM one `--limit <dataset name>=<count>` per
+  dataset that sets `samples`. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
 - **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each

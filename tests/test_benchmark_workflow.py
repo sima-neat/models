@@ -1324,10 +1324,11 @@ def test_report_command_publishes_both_stages_to_selected_registry(tmp_path, env
 
 def accuracy_runner(
     tmp_path: Path, *, supporting_files: bool = False, samples: int | None = None, deployment: bool = False,
-    model: tuple[str, str] = ("clip_vit_b_16", "w8a16"),
+    model: tuple[str, str] = ("clip_vit_b_16", "w8a16"), dataset_name: str = "imagenet-2012-val",
 ) -> list[str]:
-    """Run run_model_accuracy.sh on a model and profile, clip_vit_b_16/w8a16 by default, with stand-in tools; return
-    accuracy.py's arguments. tmp_path/invocation.json records which Python ran it and its Hugging Face settings.
+    """Run run_model_accuracy.sh on a model and profile, clip_vit_b_16/w8a16 on imagenet-2012-val by default, with
+    stand-in tools; return accuracy.py's arguments. tmp_path/invocation.json records which Python ran it and its
+    Hugging Face settings.
 
     With deployment, the build is a deployment folder beside its manifest, as a speech or LLiMa model is packaged.
     """
@@ -1361,7 +1362,7 @@ if sys.argv[1] == '-c' or sys.argv[3] == 'model-runtime-directory':
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 command = sys.argv[3]
 if command == 'devkit-accuracy-datasets':
-    print(json.dumps({{"name": "imagenet-2012-val", "sha256": "a" * 64, "size_bytes": 1,
+    print(json.dumps({{"name": {dataset_name!r}, "sha256": "a" * 64, "size_bytes": 1,
                       **({{"samples": {samples!r}}} if {samples!r} else {{}})}}))
 elif command == 'unpack-shared-dataset':
     sys.exit(1)
@@ -1419,14 +1420,15 @@ def test_accuracy_runner_passes_only_verified_local_resources(tmp_path, supporti
 
 
 def test_accuracy_runner_scores_an_llm_offline_in_moles_python(tmp_path):
-    arguments = accuracy_runner(tmp_path, deployment=True, samples=80, model=("qwen3_0_6b", "w4a16"))
+    arguments = accuracy_runner(tmp_path, deployment=True, samples=80, model=("qwen3_0_6b", "w4a16"),
+                                dataset_name="gsm8k-val")
 
     invocation = json.loads((tmp_path / "invocation.json").read_text())
     assert invocation == {"python": "mole-python", "environment": {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1"}}
     deployment = tmp_path / "compiled with spaces/qwen3_0_6b/w4a16/deployment"
     assert arguments[arguments.index("--deployment") + 1] == str(deployment)
     # MoLE's scorer takes each dataset's samples by the dataset's name.
-    assert arguments[arguments.index("--limit") + 1] == "imagenet-2012-val=80"
+    assert arguments[arguments.index("--limit") + 1] == "gsm8k-val=80"
     assert "--resources" not in arguments
 
 

@@ -42,6 +42,8 @@ build_profiles:
 
 accuracy:
   datasets:
+  # 500 of the 765 questions keep a 9B model's run near 20 minutes, at about 2.6 seconds a question. At 95%
+  # confidence the score is within 4.4 points of the full split.
   - {id: realworldqa, variant: val, sha256: fa0d4cd4f63fdcd19a512a3da0199485b1a0d8e6f1e6caddf031224f8b2b420b, size_bytes: 677419984, samples: 500}
 
 performance: {}
