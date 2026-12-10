@@ -25,7 +25,7 @@ function report(stagesByComponent, {batch = 1, status = 'ok'} = {}) {
 
 const read = (value) => readPerformance({run, parameters: {}, report: value}).value;
 const page = (value) => performanceSummary(read(value), run, 'yolo26n');
-const tiles = (html) => [...html.matchAll(/<div class="kpi"><span>([^<]+)/g)].map(([, label]) => label);
+const tiles = (html) => [...html.matchAll(/<div class="kpi[^"]*"><span>([^<]+)/g)].map(([, label]) => label);
 const card = (html) => html.slice(html.indexOf('<h4>'), html.indexOf('</table>'));
 const rowLabels = (html) => [...card(html).matchAll(/<th scope="row">([^<]+)/g)].map(([, label]) => label);
 const row = (label, cell) => `${label}<span class="qualifier">\\(mean\\)</span><span class="info-mark"[^>]*>i</span></th>${cell}`;
@@ -46,7 +46,7 @@ test('a component without a positive latency_us for every MLA stage shows SoC po
     const html = page(value);
 
     assert.equal(read(value).components[0].mlaOnlyLatency, null, name);
-    assert.deepEqual(tiles(html), ['Pipeline', 'SoC power', 'Inferences/Watt'], name);
+    assert.deepEqual(tiles(html), ['Pipeline throughput / latency', 'SoC power', 'Inferences/Watt'], name);
     assert.doesNotMatch(html, /Accelerator-only/, name);
   }
 });
@@ -58,6 +58,7 @@ test('a component without a batch shows the accelerator-only latency and no acce
   for (const value of [missing, report({model: [stage(0, 782)]}, {batch: 0})]) {
     const html = card(page(value));
 
+    assert.equal(tiles(page(value))[1], 'Accelerator-only latency');
     assert.match(html, new RegExp(row('Accelerator-only latency', '<td>0\\.78<small>ms</small></td>')));
     assert.doesNotMatch(html, /Accelerator-only throughput/);
   }
@@ -65,12 +66,13 @@ test('a component without a batch shows the accelerator-only latency and no acce
 
 test('the pipeline and accelerator tiles each pair throughput with latency, and the card lists all four', () => {
   const html = page(report({model: [stage(0, 300), stage(2, 482)]}, {batch: 4}));
-  const readings = (label) => [...html.match(new RegExp(`<div class="kpi"><span>${label}<[^]*?</div>`))[0]
-    .matchAll(/<strong>([^<]+)<small>([^<]+)/g)].map(([, text, unit]) => `${text} ${unit}`);
+  const readings = (label) => html.match(new RegExp(`<span>${label}<span[^]*?<strong>([^]*?)</strong>`))[1].replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ').trim();
 
-  assert.deepEqual(tiles(html), ['Pipeline', 'Accelerator-only', 'SoC power', 'Inferences/Watt']);
-  assert.deepEqual(readings('Pipeline'), ['886.9 inferences/s', '2.41 ms latency']);
-  assert.deepEqual(readings('Accelerator-only'), ['5115.1 inferences/s', '0.78 ms latency']);
+  assert.deepEqual(tiles(html), ['Pipeline throughput / latency', 'Accelerator-only throughput / latency',
+    'SoC power', 'Inferences/Watt']);
+  assert.equal(readings('Pipeline throughput / latency'), '886.9 inf/s / 2.41 ms');
+  assert.equal(readings('Accelerator-only throughput / latency'), '5115.1 inf/s / 0.78 ms');
   assert.deepEqual(rowLabels(html),
     ['Pipeline throughput', 'Pipeline latency', 'Accelerator-only throughput', 'Accelerator-only latency']);
   assert.match(card(html), new RegExp(row('Accelerator-only throughput', '<td>5115\\.1<small>inferences/s</small></td></tr><tr><th scope="row">')
@@ -91,7 +93,7 @@ test('a model measured as a whole across several components keeps SoC power and 
   const html = page(report({backbone: [stage(0, 782)], decoder: [stage(0, 0)]}));
   const component = (name, cell) => `<tr class="depth-1"><th scope="row">${name}</th><td>${cell}</td></tr>`;
 
-  assert.deepEqual(tiles(html), ['Pipeline', 'SoC power', 'Inferences/Watt']);
+  assert.deepEqual(tiles(html), ['Pipeline throughput / latency', 'SoC power', 'Inferences/Watt']);
   assert.match(card(html), new RegExp(`${row('Accelerator-only throughput', '<td></td></tr>')}`
     + component('Backbone', '1278\\.8<small>inferences/s</small>') + component('Decoder', '—')
     + `<tr><th scope="row">${row('Accelerator-only latency', '<td></td></tr>')}`

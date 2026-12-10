@@ -46,13 +46,7 @@ export function keyValue(label, value, { copy = false, mono = false } = {}) {
 }
 
 export function tile(label, text, unit, qualifier = "", info = "") {
-  return readingsTile(label, [{ text, unit }], qualifier, info);
-}
-
-// A tile of several related readings, one per line, such as the pipeline's throughput and latency.
-export function readingsTile(label, readings, qualifier = "", info = "") {
-  const lines = readings.map(({ text, unit }) => `<strong>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></strong>`).join("");
-  return `<div class="kpi"><span>${escapeHtml(label)}${qualifier ? `<span class="qualifier">(${escapeHtml(qualifier)})</span>` : ""}${infoMark(info)}</span>${lines}</div>`;
+  return `<div class="kpi"><span>${escapeHtml(label)}${qualifier ? `<span class="qualifier">(${escapeHtml(qualifier)})</span>` : ""}${infoMark(info)}</span><strong>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></strong></div>`;
 }
 
 // The board a run targets, as the page names it, such as "Modalix".

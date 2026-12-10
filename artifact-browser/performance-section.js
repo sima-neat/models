@@ -2,7 +2,7 @@
 import { shows } from "./state.js";
 import { icons, escapeHtml, disclosure } from "./ui.js";
 import { metricDefinition, metricDisplay, formatDate } from "./metrics.js";
-import { humanize, infoMark, measurementSource, readingsTile, tile } from "./page-parts.js";
+import { humanize, infoMark, measurementSource, tile } from "./page-parts.js";
 
 function measuredValue(key, metric) {
   const definition = metricDefinition(key);
@@ -158,10 +158,13 @@ function kpiTile(key, metric, info) {
   return value ? tile(value.label, value.text, value.unit, "", info) : "";
 }
 
-// One tile for a throughput and the latency beside it, either of which a report may miss.
-function pairTile(label, throughput, latency, info) {
-  const readings = [throughput, latency && { ...latency, unit: `${latency.unit} latency` }].filter(Boolean);
-  return readings.length ? readingsTile(label, readings, "", info) : "";
+// One tile for a throughput and the latency beside it, such as "Pipeline throughput / latency" over
+// "83.1 inf/s / 25.72 ms". A reading the report misses is left out of both lines.
+function pairTile(name, throughput, latency, info) {
+  const readings = [["throughput", throughput && { ...throughput, unit: "inf/s" }], ["latency", latency]].filter(([, reading]) => reading);
+  if (!readings.length) return "";
+  const values = readings.map(([, { text, unit }]) => `<span>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></span>`);
+  return `<div class="kpi kpi-pair"><span>${escapeHtml(`${name} ${readings.map(([reading]) => reading).join(" / ")}`)}${infoMark(info)}</span><strong>${values.join("<i>/</i>")}</strong></div>`;
 }
 
 function kpiTiles(measurements) {

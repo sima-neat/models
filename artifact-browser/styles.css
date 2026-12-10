@@ -353,16 +353,19 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .detail-section-title > span { color: var(--ink-soft); font-size: 14px; }
 .section-variant { margin-left: 8px; color: var(--ink-soft); font-size: 14px; font-weight: 500; letter-spacing: 0; }
 .section-lede { margin: -8px 0 20px; color: var(--ink-soft); font-size: 15px; }
-/* One equal column per tile, so a strip with fewer than four tiles still fills the row. */
+/* A strip with fewer tiles still fills the row. A tile with two readings is twice as wide as one with a single reading. */
 .kpis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); }
-.kpi { position: relative; min-width: 0; display: grid; align-content: start; gap: 4px; padding: 20px 22px; }
+.kpi { position: relative; min-width: 0; display: grid; align-content: space-between; gap: 4px; padding: 20px 22px; }
 .kpi + .kpi { border-left: 1px solid var(--line); }
 .kpi > span { color: var(--ink-soft); font-size: 13px; }
-.kpi strong { font-size: 2rem; font-weight: 500; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.kpi-pair { grid-column: span 2; }
+.kpi strong { font-size: 1.625rem; font-weight: 500; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 /* A tile's (i) tooltip opens from the tile's edge, so it stays inside the page. */
 .kpi .info-mark { position: static; }
 .kpi .info-mark::after { left: 12px; bottom: calc(100% - 12px); }
 .kpi strong small { margin-left: 4px; color: var(--ink-soft); font-size: 15px; font-weight: 400; letter-spacing: 0; }
+.kpi-pair strong > span { white-space: nowrap; }
+.kpi-pair strong > i { margin: 0 8px; color: var(--ink-faint); font-style: normal; font-weight: 400; }
 .component-performance + .component-performance { margin-top: 32px; }
 .component-performance > h4 { margin: 0 0 12px; font: 600 14px var(--font-mono); }
 .component-performance > h4.numbered { display: flex; align-items: center; gap: 12px; font: 500 16px var(--font-body); }
@@ -674,10 +677,6 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
      and stays inside a narrow screen. */
   .detail-links > [data-tooltip], .detail-links > [data-tooltip]:hover { position: static; transform: none; }
   .detail-links > [data-tooltip]::after { right: auto; left: 0; }
-  .kpis { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .kpi:nth-child(3) { border-left: 0; }
-  .kpi:nth-child(n + 3) { border-top: 1px solid var(--line); }
-  .kpi:nth-child(even) .info-mark::after { left: auto; right: 12px; }
   .disclosure-meta { display: none; }
 }
 
@@ -687,6 +686,15 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
   .portal-nav a { padding: 10px 0; }
   .portal-fallback:has(.portal-menu-toggle[aria-expanded="true"]) .portal-nav { display: flex; }
   .sectionbar .environment { display: none; }
+  /* Two tiles a row. A pair without a second one beside it takes the whole row. */
+  .kpis { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-pair { grid-column: auto; }
+  .kpi-pair:not(:has(+ .kpi-pair)):not(.kpi-pair + .kpi-pair) { grid-column: span 2; }
+  .kpi:nth-child(3) { border-left: 0; }
+  .kpi:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  .kpi:nth-child(even) .info-mark::after { left: auto; right: 12px; }
+  .kpi-pair:not(:has(+ .kpi-pair)):not(.kpi-pair + .kpi-pair) + .kpi { border-top: 1px solid var(--line); border-left: 0; }
+  .kpi-pair:not(:has(+ .kpi-pair)):not(.kpi-pair + .kpi-pair) + .kpi + .kpi { border-left: 1px solid var(--line); }
 }
 
 @media (max-width: 610px) {
@@ -704,7 +712,8 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
   .run-date { grid-column: 3; }
   .row-arrow { display: none; }
   .kpi { padding: 16px; }
-  .kpi strong { font-size: 1.625rem; }
+  .kpi.kpi-pair { grid-column: span 2; }
+  .kpi-pair + .kpi-pair { border-top: 1px solid var(--line); border-left: 0; }
   .key-grid { grid-template-columns: 1fr; }
   .key-value:nth-child(odd) { margin-right: 0; }
   .artifact-metadata { grid-template-columns: 1fr; }

@@ -199,9 +199,9 @@ in this order:
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    The tiles of a model that Core measures are:
-   - **Pipeline**: the throughput and mean latency end to end, over the whole
-     execution graph.
-   - **Accelerator-only**: the throughput and latency of the MLA alone. The
+   - **Pipeline throughput / latency**: the throughput and mean latency end to end,
+     over the whole execution graph.
+   - **Accelerator-only throughput / latency**: both readings for the MLA alone. The
      latency is the mean time the MLA spends executing the compiled model, the
      sum of the stages' `latency_us` values
      ([MLA profiling](benchmarking.md#mla-profiling)), and the throughput is
@@ -339,7 +339,7 @@ in this order:
    The tiles, context line, and **Performance Details** are the
    [whole-model result](benchmarking.md#multi-component-models), with the
    components and CPU step running together. Such a model has no
-   **Accelerator-only** tile, and the Performance card lists each component's
+   accelerator-only tile, and the Performance card lists each component's
    accelerator-only throughput and latency. When each component was also measured alone, with Core's benchmark of
    that component on its own, the same card lists its throughput and latency under the
    **Pipeline throughput** and **Pipeline latency** rows, one row per component in
