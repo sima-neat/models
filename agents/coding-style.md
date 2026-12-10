@@ -321,6 +321,10 @@ changes only `model.yaml`. A test alone does not reach it.
   ([performance-script.md](../skills/sima-benchmark-model/references/performance-script.md)).
   On the image route, normalization with neither a preset nor explicit statistics stays off,
   so a model that takes raw pixels says so with `normalize.enable = AutoFlag.Off`. `tests/test_model_report.py` fails each of these in every model script.
+- A tensor it makes with `pyneat.Tensor.from_numpy` for an MPK input leaves out `memory` and
+  `copy`. Core places the tensor in DSP memory by default, which copies the array, and `copy`
+  matters only with `memory=pyneat.TensorMemory.CPU`. A script that still passes `copy=True`
+  drops it in a change that already remeasures the model. The same holds in `accuracy.py`.
 - It runs at module level, as the canonical script does, or under
   `if __name__ == "__main__":`, and it ends without `raise SystemExit(main())`, because
   `tests/test_model_report.py` runs each single-component script with `runpy` and checks
