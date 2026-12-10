@@ -28,7 +28,7 @@ def test_native_normalization_declares_rgb_over_255_and_the_benchmark_frame(perf
     )
     actual = performance_script.image_options()
     assert actual is options
-    assert actual.advanced_execution.postprocess_target == "EV74"
+    assert actual.advanced_execution.postprocess_target == "DSP"
     assert actual.preprocess.kind == "Image"
     assert (actual.preprocess.resize.mode, actual.preprocess.resize.enable) == ("Stretch", "On")
     assert (actual.preprocess.input_max_width, actual.preprocess.input_max_height) == (1280, 720)
@@ -81,14 +81,13 @@ def test_query_bridge_owns_gathers_not_attention_memory(performance_script, monk
     copies = []
 
     def from_numpy(array, **options):
-        assert options == {"copy": True, "memory": "EV74", "layout": "Unknown"}
+        assert options == {"layout": "Unknown"}
         copies.append(array.copy())
         return types.SimpleNamespace(array=copies[-1], semantic=types.SimpleNamespace())
 
     monkeypatch.setattr(
         performance_script.pyneat, "Tensor", types.SimpleNamespace(from_numpy=from_numpy), raising=False
     )
-    monkeypatch.setattr(performance_script.pyneat, "TensorMemory", types.SimpleNamespace(EV74="EV74"), raising=False)
     selected = performance_script.select_queries(*map(tensor_of, (content, scores, refs)))
     np.testing.assert_array_equal(selected[0].array, content[:, 1999:1699:-1])
     np.testing.assert_array_equal(selected[1].array, refs[:, 1999:1699:-1])

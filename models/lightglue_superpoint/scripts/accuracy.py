@@ -223,10 +223,10 @@ def main(argv: list[str] | None = None) -> int:
     runner = None
 
     def assignment_of(inputs: dict[str, np.ndarray]) -> np.ndarray:
-        """The MPK's assignment, building the runner on the first pair, with the inputs in EV74 memory."""
+        """The MPK's assignment, building the runner on the first pair, with the inputs in DSP memory."""
         nonlocal runner
         tensors = [
-            pyneat.Tensor.from_numpy(inputs[name], copy=True, memory=pyneat.TensorMemory.EV74) for name in INPUT_SHAPES
+            pyneat.Tensor.from_numpy(inputs[name]) for name in INPUT_SHAPES
         ]
         if runner is None:
             runner = model.build(tensors)

@@ -401,18 +401,20 @@ class Tensor:
         self.array, self.options = array, options
 
     @classmethod
-    def from_numpy(cls, array, copy=False, **options):
-        return cls(array.copy() if copy else array, **options)
+    def from_numpy(cls, array, copy=False, memory="DSP", **options):
+        """As in Core, the tensor goes to DSP memory unless memory names another, and placing it there copies."""
+        return cls(array.copy() if copy or memory == "DSP" else array, memory=memory, **options)
 
 
-# The PyNeat names the performance scripts read, each standing for itself.
+# The PyNeat names the performance scripts read, each standing for itself. Only Core's current names are here, so a
+# script that reads a deprecated one, such as TensorMemory.EV74, fails.
 PYNEAT_ENUMS = {
     "InputKind": ("Image", "Tensor"),
     "AutoFlag": ("On", "Off"),
     "ResizeMode": ("Letterbox", "Stretch"),
     "NormalizePreset": ("ImageNet",),
     "PixelFormat": ("RGB",),
-    "TensorMemory": ("EV74",),
+    "TensorMemory": ("DSP", "CPU"),
     "BoxDecodeType": (
         "YoloV8", "YoloV26", "YoloV26Pose", "YoloV26Seg", "YoloV8Obb", "YoloV26Obb", "SuperPoint", "YoloX", "Detr"
     ),
@@ -777,7 +779,7 @@ def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(script,
     splits = {"coco-2017": "val2017", "imagenet-2012": "val2012", "davis-2017": "bear"}
     assert image.parent.name == splits[metadata["accuracy"]["datasets"][0]["id"]]
     assert_letterboxed_frame(frame)
-    assert frame.options["memory"] == "EV74"
+    assert frame.options["memory"] == "DSP"
     options = functions["image_options"]()
     assert (options.preprocess.kind, options.preprocess.resize.mode) == ("Image", "Stretch")
     assert_turns_each_step_on(options)
@@ -801,6 +803,23 @@ def test_model_code_uses_cores_mla_stats_names():
         for path in sorted(REPOSITORY.glob("models/**/*.py"))
         for name in old_names
         if name in path.read_text(encoding="utf-8")
+    ]
+    assert uses == []
+
+
+def test_model_code_uses_cores_dsp_and_cpu_names():
+    """Core 0.7 renamed the EV74 to the DSP and the A65 to the CPU, warns on each old name, and removes them in 1.0.
+    The fakes reject an old name only in the scripts the tests run; this covers every script."""
+    old_names = re.compile(
+        r"TensorMemory\.(EV74|A65)\b|DeviceType\.SIMA_(APU|CVU|MLA)\b|SimaKernelTarget\.(A65|EV74)\b|\.cvu\("
+        r"|(_target|next_element)\s*=\s*[\"'](EV74|CVU|A65|APU)[\"']",
+        re.IGNORECASE,
+    )
+    uses = [
+        f"{path.relative_to(REPOSITORY)}:{number}: {line.strip()}"
+        for path in sorted(REPOSITORY.glob("models/**/*.py"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if old_names.search(line)
     ]
     assert uses == []
 

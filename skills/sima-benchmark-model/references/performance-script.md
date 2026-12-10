@@ -399,8 +399,8 @@ outputs = run.run(inputs, timeout_ms)
 
 - The script converts each float32 input to BF16 itself: it keeps the upper 16
   bits of each value, rounded to nearest with ties to even, builds the tensor
-  with `memory=pn.TensorMemory.EV74`, and sets its dtype to
-  `pn.TensorDType.BFloat16`.
+  with `pn.Tensor.from_numpy`, which places it in DSP memory by default, and
+  sets its dtype to `pn.TensorDType.BFloat16`.
 - Each state output goes into the next call's input list as the tensor `run`
   returned, without a copy. Only the output the decoder reads is converted
   back to float32.

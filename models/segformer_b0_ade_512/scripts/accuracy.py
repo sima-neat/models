@@ -216,9 +216,7 @@ def model_logits(path: Path, images: Sequence[Path]) -> Iterator[np.ndarray]:
     runner = None
     try:
         for rgb in prefetched(read_rgb, images):
-            tensor = pyneat.Tensor.from_numpy(
-                rgb, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74
-            )
+            tensor = pyneat.Tensor.from_numpy(rgb, image_format=pyneat.PixelFormat.RGB)
             if runner is None:
                 runner = model.build([tensor], run_options=run_options)
             (output,) = runner.run([tensor], timeout_ms=TIMEOUT_MS)

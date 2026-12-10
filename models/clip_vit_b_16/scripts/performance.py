@@ -68,9 +68,7 @@ def sample_image(dataset: Path) -> Path:
 def frame_tensor(path: Path) -> pyneat.Tensor:
     """The image's 720p frame, placed once in the memory the image encoder reads, reused for every frame."""
     frame = letterbox_to_720p(read_rgb(path))
-    return pyneat.Tensor.from_numpy(
-        frame, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74
-    )
+    return pyneat.Tensor.from_numpy(frame, image_format=pyneat.PixelFormat.RGB)
 
 
 @dataclass(frozen=True)
@@ -103,9 +101,7 @@ def look_up(prompt: Prompt) -> pyneat.Tensor:
     Neat sizes the text input as height 1, width 77 and depth 512, so the tensor declares HWC axes; untagged, a 3-D
     tensor counts as CHW, and its width, 512, exceeds the input's 77.
     """
-    return pyneat.Tensor.from_numpy(
-        token_embeddings(prompt), copy=True, memory=pyneat.TensorMemory.EV74, layout=pyneat.TensorLayout.HWC
-    )
+    return pyneat.Tensor.from_numpy(token_embeddings(prompt), layout=pyneat.TensorLayout.HWC)
 
 
 def parse_mpks(values: list[str]) -> dict[str, Path]:

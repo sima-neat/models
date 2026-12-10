@@ -117,9 +117,7 @@ def build_class_embeddings(mpk: Path, tokenizer, table: np.ndarray, class_names=
             for encoded in tokenizer.encode_batch(class_prompts(name)):
                 ids = np.asarray(encoded.ids, np.int32)
                 embeddings = table[ids][None]
-                tensor = pyneat.Tensor.from_numpy(
-                    embeddings, copy=True, memory=pyneat.TensorMemory.EV74, layout=pyneat.TensorLayout.HWC
-                )
+                tensor = pyneat.Tensor.from_numpy(embeddings, layout=pyneat.TensorLayout.HWC)
                 if runner is None:
                     runner = model.build([tensor])
                 (output,) = runner.run([tensor], timeout_ms=120000)
@@ -157,9 +155,7 @@ def check_text_encoder(mpk: Path, probe: dict[str, np.ndarray]) -> None:
     low = []
     for index, (prompt, ids) in enumerate(zip(probe["prompts"].tolist(), probe["token_ids"])):
         # Neat sizes the input as height 1, width 77 and depth 512, so the tensor declares HWC axes.
-        tensor = pyneat.Tensor.from_numpy(
-            token_embeddings(probe, index), copy=True, memory=pyneat.TensorMemory.EV74, layout=pyneat.TensorLayout.HWC
-        )
+        tensor = pyneat.Tensor.from_numpy(token_embeddings(probe, index), layout=pyneat.TensorLayout.HWC)
         if runner is None:
             runner = model.build([tensor])
         (output,) = runner.run([tensor], timeout_ms=120000)

@@ -180,7 +180,7 @@ class Transcriber:
         pn = self.pn
         alignment = ZERO_STATE_ALIGNMENT_BYTES
         sizes = [-(-port["bytes"] // alignment) * alignment for port in self.config["inputs"]]
-        arena = pn.Tensor.from_numpy(np.zeros(sum(sizes), np.uint8), copy=True, memory=pn.TensorMemory.EV74)
+        arena = pn.Tensor.from_numpy(np.zeros(sum(sizes), np.uint8))
         # The samples keep the views alive for as long as the transcriber uses them.
         self.zero_samples = []
         zero_states, offset = {}, 0
@@ -208,7 +208,7 @@ class Transcriber:
         self.close()
 
     def tensor(self, value: np.ndarray) -> Any:
-        tensor = self.pn.Tensor.from_numpy(bf16_bits(value), copy=True, memory=self.pn.TensorMemory.EV74)
+        tensor = self.pn.Tensor.from_numpy(bf16_bits(value))
         tensor.dtype = self.pn.TensorDType.BFloat16
         return tensor
 

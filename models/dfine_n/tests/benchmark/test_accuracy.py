@@ -30,13 +30,12 @@ def test_query_gather_preserves_stable_order_and_owned_lifetime(accuracy_script,
     copies = []
 
     def create(array, **options):
-        assert options == {"copy": True, "layout": "Unknown", "memory": "EV74"}
+        assert options == {"layout": "Unknown"}
         copies.append(array.copy())
         return SimpleNamespace(semantic=SimpleNamespace())
 
     monkeypatch.setattr(accuracy_script.pyneat, "Tensor", SimpleNamespace(from_numpy=create), raising=False)
     monkeypatch.setattr(accuracy_script.pyneat, "TensorLayout", SimpleNamespace(Unknown="Unknown"), raising=False)
-    monkeypatch.setattr(accuracy_script.pyneat, "TensorMemory", SimpleNamespace(EV74="EV74"), raising=False)
     result = accuracy_script.select_queries(*map(tensor, [content, scores, refs]))
     order = np.argsort(-scores, axis=1, kind="stable")[:, :300]
     for copied, source in zip(copies, [content, refs], strict=True):
@@ -146,7 +145,6 @@ def test_inference_builds_each_runner_once_and_forwards_attention_memory(accurac
     monkeypatch.setattr(accuracy_script.pyneat, "OutputMemory", SimpleNamespace(ZeroCopy="zero"), raising=False)
     monkeypatch.setattr(accuracy_script.pyneat, "Model", Model, raising=False)
     monkeypatch.setattr(accuracy_script.pyneat, "PixelFormat", SimpleNamespace(RGB="rgb"), raising=False)
-    monkeypatch.setattr(accuracy_script.pyneat, "TensorMemory", SimpleNamespace(EV74="ev"), raising=False)
     monkeypatch.setattr(
         accuracy_script.pyneat,
         "Tensor",
