@@ -157,6 +157,11 @@ folding, when that keeps the same inputs, outputs, and computation.
   opset 17, because the [operator database](operator_database.md) supports `ReduceL1`,
   `ReduceLogSum`, `ReduceLogSumExp`, and `ReduceSumSquare` only up to opset 17, where
   their axes are an attribute.
+- A PyTorch `max_pool2d` on an unbatched `[C, H, W]` tensor exports an ONNX
+  `MaxPool` whose input lacks the batch axis, and ONNX shape inference cannot type
+  its output, so the export ends with a symbolic dimension. Pool a `[N, C, H, W]`
+  tensor: add the axis before the pool and remove it after, as SuperPoint Open's
+  `convert.py` does around its NMS.
 - `requirements-convert.txt` pins its packages.
   `requirements-convert-nodeps.txt` optionally pins packages to install without
   their dependencies.
