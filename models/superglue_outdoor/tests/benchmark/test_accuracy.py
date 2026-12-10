@@ -137,6 +137,55 @@ def test_evaluate_reports_auc_precision_and_matching_score(load_script: Callable
     assert totals == {"matches": accuracy.KEYPOINTS / 4}
 
 
+@pytest.mark.parametrize("scorers", [1, 2])
+def test_each_pair_keeps_its_own_scores_with_any_number_of_scorer_threads(
+    scorers: int, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    pytest.importorskip("cv2")
+    accuracy = load_script("accuracy")
+    dataset, truth = _scene(accuracy)
+    # Seven pairs, more than either queue holds, each with its own number of matches.
+    match_counts = [100, 250, 0, 200, 50, 256, 150]
+    couplings = [_couplings(accuracy, np.where(np.arange(len(truth)) < count, truth, -1)) for count in match_counts]
+    outputs = iter(couplings)
+    monkeypatch.setattr(accuracy, "SCORERS", scorers)
+
+    scores = list(accuracy.pair_scores(dataset, range(7), lambda inputs: next(outputs)))
+
+    assert [score["matches"] for score in scores] == match_counts
+    assert scores == [accuracy.score_pair(values, dataset, pair) for pair, values in enumerate(couplings)]
+
+
+def test_the_matcher_runs_ahead_of_the_scorers_by_two_pairs_per_thread(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    accuracy = load_script("accuracy")
+    dataset, truth = _scene(accuracy)
+    runs: list[int] = []
+    monkeypatch.setattr(accuracy, "SCORERS", 1)
+    monkeypatch.setattr(accuracy, "score_pair", lambda couplings, dataset, pair: {})
+
+    scored = accuracy.pair_scores(dataset, range(7), lambda inputs: runs.append(1) or _couplings(accuracy, truth))
+    runs_at_each_score = [len(runs) for _ in scored]
+
+    assert runs_at_each_score == [3, 4, 5, 6, 7, 7, 7]
+
+
+def test_a_pair_that_fails_to_score_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    accuracy = load_script("accuracy")
+    dataset, truth = _scene(accuracy)
+
+    def score_pair(couplings: np.ndarray, dataset: Any, pair: int) -> dict[str, float]:
+        raise RuntimeError(f"pair {pair} has no pose")
+
+    monkeypatch.setattr(accuracy, "score_pair", score_pair)
+
+    with pytest.raises(RuntimeError, match="pair 0 has no pose"):
+        accuracy.evaluate(dataset, [0, 1], lambda inputs: _couplings(accuracy, truth))
+
+
 def test_keypoints_normalize_to_superglue_frame(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
     # A 640x480 image: the centre maps to 0 and the longer side spans +-1/(2*0.7).
@@ -325,6 +374,35 @@ def test_accuracy_scores_a_seeded_sample_of_the_usable_pairs(
     report = reports[0][script.DATASET]
     assert (report["evaluated_samples"], report["available_samples"]) == (1, 3999)
     assert report["details"]["skipped_pairs"] == 1
+
+
+def test_couplings_keep_their_values_while_the_next_pair_runs(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    dataset, _ = _scene(script)
+    # A runner that returns every result in the same memory.
+    memory = np.zeros(script.OUTPUT_SHAPES[0], np.float32)
+
+    def run(tensors: list, timeout_ms: int) -> list[SimpleNamespace]:
+        memory[:] += 1
+        return [SimpleNamespace(to_numpy=lambda copy: memory.copy() if copy else memory)]
+
+    returned: list[np.ndarray] = []
+
+    def evaluate(dataset: Any, pairs: list[int], couplings_of: Callable) -> tuple[dict[str, float], dict[str, float]]:
+        returned.extend([couplings_of([]), couplings_of([])])
+        return {}, {"matches": 0.0}
+
+    sys.modules["pyneat"].Model.return_value.build.return_value.run.side_effect = run
+    monkeypatch.setattr(script, "load_dataset", lambda directory: dataset)
+    monkeypatch.setattr(script, "evaluate", evaluate)
+    monkeypatch.setattr(script.model_report, "from_accuracy",
+                        lambda datasets: SimpleNamespace(save=lambda output: None))
+
+    script.main(["--mpk", "model=m.tar.gz", "--dataset", f"{script.DATASET}=data", "--output", "out"])
+
+    assert [couplings.max() for couplings in returned] == [1, 2]
 
 
 def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
