@@ -218,11 +218,16 @@ def test_every_component_needs_its_mpk(script: ModuleType) -> None:
 def test_the_image_encoder_writes_on_the_dsp_and_the_mask_decoder_reads_on_the_cpu(
     script: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(script.pyneat, "ModelOptions", lambda: SimpleNamespace(
-        preprocess=SimpleNamespace(resize=SimpleNamespace(), color_convert=SimpleNamespace(),
-                                   normalize=SimpleNamespace()),
-        processcvu=SimpleNamespace(),
-    ))
+    monkeypatch.setattr(
+        script.pyneat,
+        "ModelOptions",
+        lambda: SimpleNamespace(
+            preprocess=SimpleNamespace(
+                resize=SimpleNamespace(), color_convert=SimpleNamespace(), normalize=SimpleNamespace()
+            ),
+            processcvu=SimpleNamespace(),
+        ),
+    )
 
     image, decoder = script.image_options(), script.decoder_options()
 
