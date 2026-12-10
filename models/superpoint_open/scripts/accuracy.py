@@ -3,18 +3,17 @@
 It scores the SuperPoint paper's HPatches pairs: in each sequence, image 1 is paired with images 2 to 6 and their
 dataset homographies H_1_k. The other choices are this package's, not the paper's Table 4 protocol: the 106
 hpatches-val sequences of HPatches' 116; every image resized to the 640x480 input without keeping its aspect ratio,
-and each homography rescaled with it; Neat's SuperPoint decoder with its LightGlueV1 profile at upstream's threshold,
-NMS radius and border, keeping at most 1000 keypoints per image, as performance.py does; and one-way nearest-neighbour
-matching by descriptor. A keypoint is repeated when the other image has one within 3 pixels of its projection. The
-homography is estimated with OpenCV's RANSAC from each image-1 keypoint's nearest neighbour, and is correct when the
-image corners land within 3 pixels on average.
+and each homography rescaled with it; Neat's SuperPoint decoder with Magic Leap's demo settings, keeping at most 1000
+keypoints per image, as performance.py does; and one-way nearest-neighbour matching by descriptor. A keypoint is
+repeated when the other image has one within 3 pixels of its projection. The homography is estimated with OpenCV's
+RANSAC from each image-1 keypoint's nearest neighbour, and is correct when the image corners land within 3 pixels on
+average.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -23,7 +22,8 @@ from pathlib import Path
 
 import model_report
 import numpy as np
-from keypoints import BORDER, HEIGHT, KEYPOINT_THRESHOLD, NMS_RADIUS, WIDTH, decode_image, preprocess
+from keypoints import HEIGHT, WIDTH, decode_image, preprocess
+from model_inputs import subset
 from model_report import log
 
 SPLIT = "val"
@@ -39,7 +39,7 @@ PREFETCH = 8
 
 
 def tensor_options():
-    """PyNeat options for the 640x480 grayscale input this script prepares, decoded as Neat's LightGlueV1 profile."""
+    """PyNeat options for the 640x480 grayscale input this script prepares, decoded with Magic Leap's demo settings."""
     import pyneat
 
     options = pyneat.ModelOptions()
@@ -49,12 +49,8 @@ def tensor_options():
     options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
     options.preprocess.normalize.enable = pyneat.AutoFlag.Off
     options.decode_type = pyneat.BoxDecodeType.SuperPoint
-    # LightGlueV1 selects superpoint_pytorch.py's keypoints; its threshold, NMS radius and border are upstream's
-    # defaults. The paper's 1000 keypoints.
-    options.superpoint.profile = pyneat.SuperPointProfile.LightGlueV1
-    options.score_threshold = KEYPOINT_THRESHOLD
-    options.superpoint.nms_radius = NMS_RADIUS
-    options.superpoint.border_margin = BORDER
+    # Magic Leap's demo decode: threshold 0.015, NMS radius 4 and a 4-pixel border, keeping the paper's 1000 keypoints.
+    options.superpoint.profile = pyneat.SuperPointProfile.MagicLeapDemoV1
     options.top_k = TOP_K
     return options
 
@@ -75,17 +71,6 @@ def sequence_dirs(dataset: Path) -> list[Path]:
     if len(sequences) != SEQUENCES:
         raise SystemExit(f"expected {SEQUENCES} {SPLIT} sequences in {dataset}, found {len(sequences)}")
     return sequences
-
-
-def selected_sequences(dataset: Path, limit: int | None) -> list[Path]:
-    """Every hpatches-val sequence, or a seeded sample of `limit` of them.
-
-    A sample in place of the first `limit`: the names sort illumination (i_*) before viewpoint (v_*) sequences.
-    """
-    sequences = sequence_dirs(dataset)
-    if limit is None or limit >= len(sequences):
-        return sequences
-    return random.Random(0).sample(sequences, limit)
 
 
 def load_sequence(directory: Path) -> tuple[np.ndarray, list[tuple[np.ndarray, np.ndarray]]]:
@@ -198,10 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of this many sequences")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many sequences")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
-    sequences = selected_sequences(Path(dataset_dir), args.limit)
+    sequences = subset.sample(sequence_dirs(Path(dataset_dir)), args.limit)
 
     # PyNeat runs only on the board; fp32_baseline_accuracy.py imports this script on a host.
     import pyneat

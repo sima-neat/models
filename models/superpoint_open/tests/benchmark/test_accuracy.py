@@ -104,28 +104,14 @@ def test_sequence_dirs_needs_every_val_sequence(tmp_path: Path, load_script: Cal
         accuracy.sequence_dirs(tmp_path)
 
 
-def test_limit_scores_a_seeded_sample_of_both_kinds(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
-    names = [f"i_{index:02d}" for index in range(53)] + [f"v_{index:02d}" for index in range(53)]
-    for name in names:
-        (tmp_path / "val" / name).mkdir(parents=True)
-
-    sample = accuracy.selected_sequences(tmp_path, 10)
-
-    assert sample == accuracy.selected_sequences(tmp_path, 10) and len(set(sample)) == 10
-    assert {path.name[0] for path in sample} == {"i", "v"}
-    assert accuracy.selected_sequences(tmp_path, None) == accuracy.sequence_dirs(tmp_path)
-
-
-def test_neat_decodes_with_the_lightglue_profile_at_upstream_settings(load_script: Callable[[str], ModuleType]) -> None:
+def test_neat_decodes_with_the_magic_leap_demo_settings(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
     pyneat = sys.modules["pyneat"]
 
     options = accuracy.tensor_options()
 
     assert options.decode_type is pyneat.BoxDecodeType.SuperPoint
-    assert options.superpoint.profile is pyneat.SuperPointProfile.LightGlueV1
-    assert (options.score_threshold, options.superpoint.nms_radius, options.superpoint.border_margin) == (0.005, 4, 4)
+    assert options.superpoint.profile is pyneat.SuperPointProfile.MagicLeapDemoV1
     assert options.top_k == 1000
 
 
@@ -144,7 +130,7 @@ def test_evaluate_scores_each_target_against_image_1(load_script: Callable[[str]
 
 
 def _heads(points: list[tuple[int, int, float]]) -> tuple[np.ndarray, np.ndarray]:
-    """Raw heads whose score map peaks at each (x, y) with the given probability, and random descriptors."""
+    """Raw heads whose demo score map peaks at each (x, y) with the given probability, and random descriptors."""
     logits = np.full((65, 60, 80), -20.0, np.float32)
     logits[64] = 0.0
     for x, y, probability in points:
@@ -152,18 +138,17 @@ def _heads(points: list[tuple[int, int, float]]) -> tuple[np.ndarray, np.ndarray
     return logits, np.random.default_rng(0).normal(size=(256, 60, 80)).astype(np.float32)
 
 
-def test_fp32_baseline_decodes_like_neat_lightglue_profile(load_script: Callable[[str], ModuleType]) -> None:
+def test_fp32_baseline_decodes_like_the_magic_leap_demo(load_script: Callable[[str], ModuleType]) -> None:
     baseline = load_script("fp32_baseline_accuracy")
-    # Two strong points 4 pixels apart in neighbouring cells, a weak one below the 0.005 threshold, and one inside the
+    # Two strong points 4 pixels apart in neighbouring cells, a weak one below the threshold, and one inside the
     # 4-pixel border.
-    logits, descriptors = _heads([(100, 100, 0.9), (104, 100, 0.6), (300, 200, 0.003), (2, 50, 0.9)])
+    logits, descriptors = _heads([(100, 100, 0.9), (104, 100, 0.6), (300, 200, 0.01), (2, 50, 0.9)])
 
     keypoints, scores, unit = baseline.decode(logits, descriptors)
 
     assert keypoints.tolist() == [[100, 100]]
     assert scores[0] == pytest.approx(0.9, abs=1e-3)
-    # Descriptors at LightGlue's coordinates, as Neat's LightGlueV1 samples them.
-    np.testing.assert_allclose(unit, baseline.sample_descriptors_lightglue(keypoints, descriptors), rtol=1e-6)
+    np.testing.assert_allclose(np.linalg.norm(unit, axis=1), 1, rtol=1e-5)
 
 
 def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(

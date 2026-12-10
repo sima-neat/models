@@ -7,22 +7,22 @@ accuracy:
   expected:
     w16a16:
       hpatches-val:
-        keypoint_repeatability: 0.6241
-        homography_accuracy: 0.7868
+        keypoint_repeatability: 0.6278
+        homography_accuracy: 0.8000
     w8a8:
       hpatches-val:
-        keypoint_repeatability: 0.6133
-        homography_accuracy: 0.8038
+        keypoint_repeatability: 0.6209
+        homography_accuracy: 0.7792
     w8a16:
       hpatches-val:
-        keypoint_repeatability: 0.6200
-        homography_accuracy: 0.7925
+        keypoint_repeatability: 0.6250
+        homography_accuracy: 0.8057
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 85.5
+      throughput_fps: 95.4
     w8a8:
-      throughput_fps: 109.4
+      throughput_fps: 172.8
     w8a16:
-      throughput_fps: 90.8
+      throughput_fps: 98.8
