@@ -14,10 +14,18 @@ the README tells applications to do.
 
 from __future__ import annotations
 
+import os
+
+# Each scorer thread runs its own small matrix-vector products; one BLAS thread per call keeps them from competing.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
 import argparse
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections import deque
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +41,8 @@ SPLIT = "val"
 KEYPOINTS = 512
 DESCRIPTOR_SIZE = 256
 PAIRS = 4000
+# Threads scoring finished pairs, one per logical CPU: a pair's RANSAC takes far longer than its model run.
+SCORERS = os.cpu_count() or 1
 # SuperPoint's input, which the stored keypoints' pixel coordinates refer to.
 SUPERPOINT_WIDTH, SUPERPOINT_HEIGHT = 640, 480
 # Mutual matches scoring at or below this are dropped, as in match_pairs.py.
@@ -375,14 +385,29 @@ def score_pair(couplings: np.ndarray, dataset: Dataset, pair: int) -> dict[str, 
     }
 
 
+def pair_scores(dataset: Dataset, pairs: Sequence[int],
+                couplings_of: Callable[[list[np.ndarray]], np.ndarray]) -> Iterator[dict[str, float]]:
+    """Each pair's scores, in pair order. The matcher runs one pair at a time while the scorer threads work on the
+    pairs before it."""
+    with ThreadPoolExecutor(SCORERS) as scorers:
+        pending: deque = deque()
+        for pair in pairs:
+            couplings = couplings_of(matcher_inputs(dataset.images, dataset.pairs.images[pair]))
+            pending.append(scorers.submit(score_pair, couplings, dataset, pair))
+            # Waiting here bounds the couplings held in memory when the scorers fall behind.
+            if len(pending) > 2 * SCORERS:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
 def evaluate(dataset: Dataset, pairs: Sequence[int],
              couplings_of: Callable[[list[np.ndarray]], np.ndarray]) -> tuple[dict[str, float], dict[str, float]]:
     """Score the pairs with couplings_of(inputs), which returns the [N+1, N+1] couplings; return metrics and totals."""
     rows = []
     started = time.monotonic()
-    for count, pair in enumerate(pairs, start=1):
-        inputs = matcher_inputs(dataset.images, dataset.pairs.images[pair])
-        rows.append(score_pair(couplings_of(inputs), dataset, pair))
+    for count, row in enumerate(pair_scores(dataset, pairs, couplings_of), start=1):
+        rows.append(row)
         if count == 1 or count % 500 == 0 or count == len(pairs):
             log(f"{count}/{len(pairs)} pairs, {(time.monotonic() - started) / count * 1000:.0f} ms/pair")
     aucs = pose_auc([row["pose_error"] for row in rows])
@@ -430,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
         if runner is None:
             runner = model.build(tensors)
         (output,) = runner.run(tensors, timeout_ms=120000)
+        # A scorer thread reads the couplings while the next pair runs, so they need their own copy.
         return couplings_matrix(output.to_numpy(copy=True))
 
     started = time.monotonic()
