@@ -407,7 +407,7 @@ class Tensor:
 
 
 # The PyNeat names the performance scripts read, each standing for itself. Only Core's current names are here, so a
-# script that reads a deprecated one, such as TensorMemory.EV74, fails.
+# script that reads a deprecated one, such as the EV74 memory, fails.
 PYNEAT_ENUMS = {
     "InputKind": ("Image", "Tensor"),
     "AutoFlag": ("On", "Off"),
@@ -812,12 +812,13 @@ def test_model_code_uses_cores_dsp_and_cpu_names():
     The fakes reject an old name only in the scripts the tests run; this covers every script."""
     old_names = re.compile(
         r"TensorMemory\.(EV74|A65)\b|DeviceType\.SIMA_(APU|CVU|MLA)\b|SimaKernelTarget\.(A65|EV74)\b|\.cvu\("
-        r"|(_target|next_element)\s*=\s*[\"'](EV74|CVU|A65|APU)[\"']",
+        r"|(_target|next_element)\s*=\s*[\"'](EV74|CVU|A65|APU)[\"']|memory\s*=\s*[\"'](EV74|CVU|SIMA_CVU|A65)[\"']",
         re.IGNORECASE,
     )
     uses = [
         f"{path.relative_to(REPOSITORY)}:{number}: {line.strip()}"
-        for path in sorted(REPOSITORY.glob("models/**/*.py"))
+        for pattern in ("models/**/*.py", "tools/model_inputs/*.py", "tools/model_report/*.py")
+        for path in sorted(REPOSITORY.glob(pattern))
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if old_names.search(line)
     ]

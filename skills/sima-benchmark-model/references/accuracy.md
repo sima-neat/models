@@ -112,7 +112,7 @@ through it:
 model = pyneat.Model(str(parse_mpks(args.mpk)))
 runner = None
 for image in images:
-    tensor = pyneat.Tensor.from_numpy(image, copy=False)
+    tensor = pyneat.Tensor.from_numpy(image)
     if runner is None:
         runner = model.build([tensor])
     logits = runner.run([tensor], timeout_ms=120000)[0].to_numpy(copy=False).reshape(-1)
