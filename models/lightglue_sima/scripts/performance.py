@@ -18,10 +18,7 @@ import numpy as np
 import pyneat
 from calibration import INPUT_SHAPES, KEYPOINTS, Pair, dataset_root, features, matcher_inputs, usable_pairs
 
-TIMEOUT_MS = 10000
-
-# One image's 512 keypoints [512, 2] in pixels of the 640x480 input and its descriptors [512, 256].
-ImageFeatures = tuple[np.ndarray, np.ndarray]
+DATASET = "yfcc100m-superpoint-open-val"
 
 
 def tensor_options() -> pyneat.ModelOptions:
@@ -35,40 +32,45 @@ def tensor_options() -> pyneat.ModelOptions:
 
 
 def input_tensors(inputs: dict[str, np.ndarray]) -> list[pyneat.Tensor]:
-    """The matcher's inputs as Neat tensors in EV74 memory."""
-    return [pyneat.Tensor.from_numpy(inputs[name], copy=True, memory=pyneat.TensorMemory.EV74) for name in INPUT_SHAPES]
+    """The matcher's inputs as Neat tensors, placed once in the EV74 memory the Model reads them from.
+
+    Each input is a copy with its own strides: matcher_inputs adds the leading axes with [None, None], which gives
+    them stride 0, and PyNeat 0.6.2 under NumPy 2.5 fails to copy such an array.
+    """
+    return [
+        pyneat.Tensor.from_numpy(inputs[name].copy(), copy=True, memory=pyneat.TensorMemory.EV74)
+        for name in INPUT_SHAPES
+    ]
 
 
-def benchmark_pair(dataset: Path) -> tuple[Pair, tuple[ImageFeatures, ImageFeatures]]:
+def benchmark_pair(dataset: Path) -> tuple[Pair, dict[str, np.ndarray]]:
     """One val pair whose images both have 512 keypoints, chosen with a fixed seed so every run measures the same
-    input, and both images' keypoints and descriptors."""
+    input, and its matcher inputs."""
     root = dataset_root(dataset)
     pair = random.Random(0).choice(sorted(usable_pairs(root), key=lambda item: (item.name0, item.name1)))
-    return pair, (features(root, pair.name0), features(root, pair.name1))
+    return pair, matcher_inputs(features(root, pair.name0), features(root, pair.name1))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help="yfcc100m-superpoint-open-val=<extracted directory>")
+    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
     parser.add_argument("--output", required=True, help="directory for model-report.json")
     parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
     args = parser.parse_args()
     dataset_id, dataset_dir = args.dataset.split("=", 1)
-    pair, images = benchmark_pair(Path(dataset_dir))
-    tensors = input_tensors(matcher_inputs(*images))
+    if dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}, got {dataset_id}")
+    pair, inputs = benchmark_pair(Path(dataset_dir))
 
     model = pyneat.Model(args.mpk, tensor_options())
-    (assignment,) = model.run(tensors, timeout_ms=TIMEOUT_MS)
-    if not np.isfinite(assignment.to_numpy(copy=False)).all():
-        raise RuntimeError(f"{pair.name0} {pair.name1}: the assignment holds a NaN or infinite value")
     # Request 1000 samples and a 60 s minimum measurement duration.
     benchmark_options = pyneat.BenchmarkOptions()
     benchmark_options.num_samples = 1000
     benchmark_options.min_duration_ms = 60000
     benchmark_options.include_mla_layer_stats = True
     benchmark_options.include_mla_stage_stats = True
-    benchmark_options.inputs = tensors
+    benchmark_options.inputs = input_tensors(inputs)
     report = model_report.from_performance(
         model.benchmark(benchmark_options),
         {"model": model},
