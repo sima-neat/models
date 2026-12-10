@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import queue
-import threading
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -56,120 +54,39 @@ def test_the_model_takes_tensors_without_image_preprocessing(load_script: Callab
     assert options.preprocess.color_convert.enable is off
 
 
-def test_mla_stats_requests_layer_and_stage_stats(load_script: Callable[[str], ModuleType]) -> None:
-    performance = load_script("performance")
-
-    performance.mla_stats("model.tar.gz")
-
-    options = performance.pyneat.BenchmarkOptions.return_value
-    assert (options.include_mla_layer_stats, options.include_mla_stage_stats) == (True, True)
-    performance.pyneat.Model.return_value.benchmark.assert_called_once_with(options)
-
-
-def test_every_timed_pair_runs_the_cpu_matching(load_script: Callable[[str], ModuleType]) -> None:
-    performance = load_script("performance")
-
-    class Runner:
-        """Returns couplings in Neat's channels-last [1, 1, i, j] shape, each keypoint scoring itself highest."""
-
-        def run(self, tensors: list, timeout_ms: int) -> list:
-            couplings = np.full((513, 513), -5.0, np.float32)
-            np.fill_diagonal(couplings, 5.0)
-            return [types.SimpleNamespace(to_numpy=lambda copy: couplings.reshape(1, 1, 513, 513))]
-
-    assert performance.match_pair(Runner(), []).tolist() == list(range(512))
-
-
-def test_throughput_runs_the_runner_async_and_matches_every_pulled_pair(
-    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+def test_one_core_benchmark_of_the_pair_gives_the_report(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     performance = load_script("performance")
-    for name, value in {"WARMUP_PAIRS": 2, "MEASURED_PAIRS": 5, "MIN_DURATION_S": 0, "MATCH_WORKERS": 2}.items():
-        monkeypatch.setattr(performance, name, value)
-    matched: list[int] = []
-    monkeypatch.setattr(performance, "sinkhorn_matches", lambda couplings, *_: matched.append(1))
+    dataset = _superpoint_dataset(tmp_path / "dataset")
+    monkeypatch.setattr(performance.pyneat.Tensor, "from_numpy", lambda array, **options: array)
+    saved: list = []
+    monkeypatch.setattr(performance.model_report, "from_performance", lambda benchmark, models, **options: (
+        saved.append((benchmark, models, options)) or types.SimpleNamespace(save=saved.append)
+    ))
+    argv = ["script.py", "--mpk", "m.tar.gz", "--dataset", f"yfcc100m-keypoints-val={dataset}", "--output", "out"]
+    monkeypatch.setattr("sys.argv", argv)
 
-    class Runner:
-        """An async runner holding at most four pairs: push blocks when full, pull ends after close_input."""
+    performance.main()
 
-        def __init__(self) -> None:
-            self.outputs: queue.Queue = queue.Queue(maxsize=4)
-            self.pushed = 0
-
-        def push(self, tensors: list) -> bool:
-            self.outputs.put([types.SimpleNamespace(to_numpy=lambda copy: np.zeros((1, 1, 513, 513), np.float32))])
-            self.pushed += 1
-            return True
-
-        def close_input(self) -> None:
-            self.outputs.put([])
-
-        def pull(self, timeout_ms: int) -> types.SimpleNamespace:
-            return types.SimpleNamespace(tensors=self.outputs.get(timeout=timeout_ms / 1000))
-
-    runner = Runner()
-    result = performance.measure_throughput(runner, [])
-
-    assert result.pairs >= 5
-    # The pull loop drains the runner after the measured span, and every pair it returns is matched on the CPU.
-    assert len(matched) == runner.pushed >= result.pairs + 2
+    (benchmark, models, options), output = saved
+    model = performance.pyneat.Model.return_value
+    request = performance.pyneat.BenchmarkOptions.return_value
+    model.benchmark.assert_called_once_with(request)
+    assert (request.num_samples, request.min_duration_ms) == (1000, 60000)
+    assert (request.include_mla_layer_stats, request.include_mla_stage_stats) == (True, True)
+    _, images = performance.dataset_pair(dataset)
+    for given, expected in zip(request.inputs, performance.pair_tensors(images), strict=True):
+        np.testing.assert_array_equal(given, expected)
+    assert (benchmark, models, output) == (model.benchmark.return_value, {"model": model}, "out")
+    assert options["workload"].startswith("the yfcc100m-keypoints-val pair a/0.jpg and a/2.jpg")
+    assert "Not timed: the CPU's Sinkhorn iterations and mutual-match extraction" in options["workload"]
 
 
-@pytest.mark.parametrize("stall", ["pull raises", "pull times out"])
-def test_throughput_wakes_a_blocked_push_when_the_mpk_stops(
-    stall: str, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    performance = load_script("performance")
-    monkeypatch.setattr(performance, "MATCH_WORKERS", 2)
-
-    class StalledRunner:
-        """A runner whose MPK stops: push blocks on its full queue until close_input, and pull returns nothing."""
-
-        def __init__(self) -> None:
-            self.queued = 0
-            self.blocked = threading.Event()
-            self.closed = threading.Event()
-            self.woken = False
-
-        def push(self, tensors: list) -> bool:
-            if self.queued < 4:
-                self.queued += 1
-                return True
-            self.blocked.set()
-            # Times out instead of hanging the test when nothing wakes the push.
-            self.woken = self.closed.wait(timeout=2)
-            return False
-
-        def close_input(self) -> None:
-            self.closed.set()
-
-        def pull(self, timeout_ms: int) -> types.SimpleNamespace:
-            assert self.blocked.wait(timeout=2)
-            if stall == "pull raises":
-                raise RuntimeError("the MPK failed")
-            return types.SimpleNamespace(tensors=[])
-
-    runner = StalledRunner()
-    error = "the MPK failed" if stall == "pull raises" else "no pair came out"
-    with pytest.raises(RuntimeError, match=error):
-        performance.measure_throughput(runner, [])
-    assert runner.woken
-
-
-@pytest.mark.parametrize("spread", [3.0, 12.0, 400.0])
-def test_the_benchmark_matches_as_accuracy_does(spread: float, load_script: Callable[[str], ModuleType]) -> None:
-    """performance.py times its own copy of the CPU matching; it must give accuracy.py's matches."""
+def test_the_benchmark_normalizes_keypoints_as_accuracy_does(load_script: Callable[[str], ModuleType]) -> None:
     performance, accuracy = load_script("performance"), load_script("accuracy")
-    rng = np.random.RandomState(7)
-    couplings = (rng.normal(0, 1, (513, 513)) * spread / 10).astype(np.float32)
-    couplings[np.arange(300), rng.permutation(512)[:300]] += spread
+    keypoints = np.random.RandomState(7).uniform((0, 0), (640, 480), (512, 2))
 
-    matches, scores = performance.sinkhorn_matches(couplings, 20, 0.2)
-    expected = accuracy.sinkhorn_matches(couplings, 20, 0.2)
-
-    np.testing.assert_array_equal(matches, expected[0])
-    np.testing.assert_array_equal(scores, expected[1])
-    keypoints = rng.uniform((0, 0), (640, 480), (512, 2))
     np.testing.assert_array_equal(
         performance.normalize_keypoints(keypoints, 640, 480), accuracy.normalize_keypoints(keypoints, 640, 480)
     )

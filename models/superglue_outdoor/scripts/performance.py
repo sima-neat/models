@@ -1,37 +1,22 @@
-"""Benchmark SuperGlue with Neat Core on one keypoint pair, including its CPU matching, and save its report.
+"""Benchmark SuperGlue with Neat Core on one keypoint pair and save its report.
 
 SuperGlue takes keypoints, not images. Given --dataset yfcc100m-keypoints-val=<extracted directory>, the benchmark
 repeats one random.Random(0) pair of annotations/pairs_val.txt whose images both hold 512 keypoints, the SuperPoint
-FP32 keypoints accuracy.py matches. Each measured pair runs the MPK
-and then the application's CPU steps, the 20 Sinkhorn iterations and the mutual-match extraction, as accuracy.py
-does: SuperGlue's own model ends with them, so a pair's matches are its result. Latency runs one pair at a time and
-reports the MPK's and the CPU's share. The throughput pass runs the runner asynchronously, as RF-DETR's does: one
-thread pushes the pair, one pulls each pair's couplings, and MATCH_WORKERS threads run the CPU matching, so the MPK
-works on one pair while the CPU matches earlier ones. Core's own benchmark of the MPK supplies only the MLA layer and
-stage stats.
+FP32 keypoints accuracy.py matches. Core's benchmark times the Model on the pair's tensors. The report covers the Model
+only: SuperGlue's own model ends with 20 Sinkhorn iterations and the mutual-match extraction, which an application
+runs on the CPU, as accuracy.py does, and this benchmark leaves both out.
 """
 
 from __future__ import annotations
 
-import os
+import argparse
+import random
+from dataclasses import dataclass
+from pathlib import Path
 
-# Each matching thread runs its own small matrix-vector products; one BLAS thread per call keeps them from competing.
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-os.environ.setdefault("OMP_NUM_THREADS", "1")
-
-import argparse  # noqa: E402
-import collections  # noqa: E402
-import random  # noqa: E402
-import threading  # noqa: E402
-import time  # noqa: E402
-from concurrent.futures import Future, ThreadPoolExecutor  # noqa: E402
-from dataclasses import dataclass  # noqa: E402
-from pathlib import Path  # noqa: E402
-
-import cv2  # noqa: E402
-import model_report  # noqa: E402
-import numpy as np  # noqa: E402
-import pyneat  # noqa: E402
+import model_report
+import numpy as np
+import pyneat
 
 DATASET = "yfcc100m-keypoints-val"
 IMAGES_FILE = "annotations/images.txt"
@@ -41,17 +26,6 @@ KEYPOINTS, DESCRIPTOR_SIZE = 512, 256
 INPUTS = ("keypoints0", "scores0", "descriptors0", "keypoints1", "scores1", "descriptors1")
 # SuperPoint's input size, which the keypoints' pixel coordinates refer to.
 INPUT_WIDTH, INPUT_HEIGHT = 640, 480
-# As accuracy.py and SuperGlue's match_pairs.py evaluation.
-SINKHORN_ITERATIONS = 20
-MATCH_THRESHOLD = 0.2
-WARMUP_PAIRS = 10
-MEASURED_PAIRS = 1000
-MIN_DURATION_S = 60
-TIMEOUT_MS = 10000
-# Pairs the runner may queue; deeper queues add latency without adding throughput.
-QUEUE_DEPTH = 4
-# Threads matching pairs on the CPU in the throughput pass, one per core.
-MATCH_WORKERS = os.cpu_count() or 1
 
 
 @dataclass(frozen=True)
@@ -61,25 +35,6 @@ class ImageKeypoints:
     keypoints: np.ndarray  # [KEYPOINTS, 2]
     scores: np.ndarray  # [KEYPOINTS]
     descriptors: np.ndarray  # [KEYPOINTS, DESCRIPTOR_SIZE]
-
-
-@dataclass(frozen=True)
-class LatencyResult:
-    """Seconds per pair, one pair at a time, and the MPK's part of each."""
-
-    pair_s: list[float]
-    model_s: list[float]
-
-
-@dataclass(frozen=True)
-class ThroughputResult:
-    pairs: int
-    seconds: float
-    telemetry: pyneat.Telemetry
-
-    @property
-    def fps(self) -> float:
-        return self.pairs / self.seconds
 
 
 def dataset_pair(dataset: Path) -> tuple[str, list[ImageKeypoints]]:
@@ -119,68 +74,6 @@ def pair_tensors(images: list[ImageKeypoints]) -> list[np.ndarray]:
     return [np.ascontiguousarray(values[name]) for name in INPUTS]
 
 
-def log_sinkhorn(couplings: np.ndarray, iterations: int) -> np.ndarray:
-    """Return the log optimal-transport matrix of [M+1, N+1] couplings, as SuperGlue's log_optimal_transport."""
-    rows, columns = couplings.shape[-2] - 1, couplings.shape[-1] - 1
-    normalization = -np.log(rows + columns)
-    log_mu = np.concatenate([np.full(rows, normalization), [np.log(columns) + normalization]])
-    log_nu = np.concatenate([np.full(columns, normalization), [np.log(rows) + normalization]])
-    cost = np.asarray(couplings, dtype=np.float64).reshape(rows + 1, columns + 1)
-    u, v = np.zeros_like(log_mu), np.zeros_like(log_nu)
-    for _ in range(iterations):
-        u = log_mu - _logsumexp(cost + v[None, :], axis=1)
-        v = log_nu - _logsumexp(cost + u[:, None], axis=0)
-    return cost + u[:, None] + v[None, :] - normalization
-
-
-def _logsumexp(values: np.ndarray, axis: int) -> np.ndarray:
-    top = values.max(axis=axis, keepdims=True)
-    return (top + np.log(np.exp(values - top).sum(axis=axis, keepdims=True))).squeeze(axis)
-
-
-def extract_matches(log_transport: np.ndarray, threshold: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
-    """Return, for each image-0 keypoint, its mutual nearest image-1 keypoint (-1 when unmatched) and match score."""
-    inner = log_transport[:-1, :-1]
-    best0, best1 = inner.argmax(1), inner.argmax(0)
-    mutual = best1[best0] == np.arange(len(best0))
-    scores = np.where(mutual, np.exp(inner.max(1)), 0.0)
-    valid = mutual & (scores > threshold)
-    return np.where(valid, best0, -1), np.where(valid, scores, 0.0)
-
-
-def sinkhorn_matches(couplings: np.ndarray, iterations: int, threshold: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
-    """extract_matches(log_sinkhorn(couplings, iterations), threshold), computed in float32 without the log matrix.
-
-    The same iterations in the linear domain: one exponential, shifted by the maximum to stay finite, then
-    matrix-vector products, at the float32 precision SuperGlue's PyTorch model runs them in. log is increasing, so
-    each row's best column is the argmax of kernel * v and each column's best row the argmax of kernel * u; the score
-    is exp(log transport) = kernel * u * v * (M + N). A row or column that underflows falls back to log space.
-    """
-    rows, columns = couplings.shape[-2] - 1, couplings.shape[-1] - 1
-    scale = rows + columns
-    mu = np.full(rows + 1, 1.0 / scale, dtype=np.float32)
-    mu[-1] = columns / scale
-    nu = np.full(columns + 1, 1.0 / scale, dtype=np.float32)
-    nu[-1] = rows / scale
-    cost = np.asarray(couplings, dtype=np.float32).reshape(rows + 1, columns + 1)
-    kernel = cv2.exp(cost - cost.max())
-    kernel_t = np.ascontiguousarray(kernel.T)
-    u, v = np.ones(rows + 1, dtype=np.float32), np.ones(columns + 1, dtype=np.float32)
-    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-        for _ in range(iterations):
-            u = mu / (kernel @ v)
-            v = nu / (kernel_t @ u)
-    if not (np.all(np.isfinite(u)) and np.all(np.isfinite(v)) and np.all(u > 0) and np.all(v > 0)):
-        return extract_matches(log_sinkhorn(couplings, iterations), threshold)
-    by_row = kernel[:-1, :-1] * v[None, :-1]
-    best0 = by_row.argmax(1)
-    best1 = (kernel_t[:-1, :-1] * u[None, :-1]).argmax(1)
-    mutual = best1[best0] == np.arange(rows)
-    scores = np.where(mutual, by_row[np.arange(rows), best0] * u[:-1] * scale, 0.0)
-    valid = mutual & (scores > threshold)
-    return np.where(valid, best0, -1), np.where(valid, scores, 0.0)
-
-
 def tensor_options() -> pyneat.ModelOptions:
     """The inputs are keypoint features, not images: Neat only quantizes and tessellates them."""
     options = pyneat.ModelOptions()
@@ -189,111 +82,6 @@ def tensor_options() -> pyneat.ModelOptions:
     options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
     options.preprocess.normalize.enable = pyneat.AutoFlag.Off
     return options
-
-
-def mla_stats(mpk: str) -> tuple[dict[str, object], dict[str, object]]:
-    """Core's MLA layer and stage stats for the MPK. Their throughput is the MPK's, not the model's, so Core's
-    default run serves."""
-    options = pyneat.BenchmarkOptions()
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    report = pyneat.Model(mpk).benchmark(options)
-    layer_stats, stage_stats = report.mla_layer_stats, report.mla_stage_stats
-    layers = [
-        {"stage_index": layer.stage_index, "name": layer.name, "latency_us": layer.latency_us}
-        for layer in layer_stats.layers
-    ]
-    stages = [{"stage_index": stage.stage_index, "latency_us": stage.latency_us} for stage in stage_stats.stages]
-    return {"status": layer_stats.status, "layers": layers}, {"status": stage_stats.status, "stages": stages}
-
-
-def run_mpk(runner, tensors: list) -> np.ndarray:
-    """The MPK's [N+1, N+1] couplings for the pair."""
-    (output,) = runner.run(tensors, timeout_ms=TIMEOUT_MS)
-    return output.to_numpy(copy=False).reshape(KEYPOINTS + 1, KEYPOINTS + 1)
-
-
-def match_pair(runner, tensors: list) -> np.ndarray:
-    """The MPK's couplings, then the CPU's Sinkhorn iterations and mutual-match extraction: the pair's matches."""
-    matches, _ = sinkhorn_matches(run_mpk(runner, tensors), SINKHORN_ITERATIONS, MATCH_THRESHOLD)
-    return matches
-
-
-def build_runner(model: pyneat.Model, tensors: list) -> pyneat.ModelRunner:
-    run_options = pyneat.RunOptions()
-    run_options.queue_depth = QUEUE_DEPTH
-    run_options.overflow_policy = pyneat.OverflowPolicy.Block
-    return model.build(tensors, run_options=run_options)
-
-
-def measure_latency(runner: pyneat.ModelRunner, tensors: list) -> LatencyResult:
-    """Each pair one at a time after the warm-up, timing the whole pair and its MPK run."""
-    for _ in range(WARMUP_PAIRS):
-        match_pair(runner, tensors)
-    pair_s: list[float] = []
-    model_s: list[float] = []
-    started = time.perf_counter()
-    while len(pair_s) < MEASURED_PAIRS or time.perf_counter() - started < MIN_DURATION_S:
-        begun = time.perf_counter()
-        couplings = run_mpk(runner, tensors)
-        model_s.append(time.perf_counter() - begun)
-        sinkhorn_matches(couplings, SINKHORN_ITERATIONS, MATCH_THRESHOLD)
-        pair_s.append(time.perf_counter() - begun)
-    return LatencyResult(pair_s, model_s)
-
-
-def measure_throughput(runner: pyneat.ModelRunner, tensors: list) -> ThroughputResult:
-    """Matched pairs per second and board telemetry with the MPK and the CPU busy at once. One thread pushes the pair,
-    this one pulls each pair's couplings and hands them to MATCH_WORKERS matching threads. The measured span starts
-    after WARMUP_PAIRS matched pairs and lasts at least MEASURED_PAIRS pairs and MIN_DURATION_S seconds."""
-    monitor = pyneat.TelemetryMonitor()
-    measured = threading.Event()
-
-    def push_pairs() -> None:
-        try:
-            while not measured.is_set():
-                if not runner.push(tensors) and not measured.is_set():
-                    raise RuntimeError("the runner rejected a pair")
-        finally:
-            runner.close_input()
-
-    pending: collections.deque[Future] = collections.deque()
-    matched, started = 0, 0.0
-    result: ThroughputResult | None = None
-    with ThreadPoolExecutor(MATCH_WORKERS + 1) as pool:
-        pusher = pool.submit(push_pairs)
-        try:
-            while outputs := runner.pull(TIMEOUT_MS).tensors:
-                couplings = outputs[0].to_numpy(copy=True).reshape(KEYPOINTS + 1, KEYPOINTS + 1)
-                # Return the output buffer to the runner before the next pull.
-                del outputs
-                pending.append(pool.submit(sinkhorn_matches, couplings, SINKHORN_ITERATIONS, MATCH_THRESHOLD))
-                # Count each pair once 2 * MATCH_WORKERS later pairs queue behind it, so the workers stay busy.
-                if len(pending) <= 2 * MATCH_WORKERS:
-                    continue
-                pending.popleft().result()
-                matched += 1
-                if matched == WARMUP_PAIRS:
-                    monitor.start()
-                    started = time.perf_counter()
-                elif matched > WARMUP_PAIRS and result is None:
-                    pairs, seconds = matched - WARMUP_PAIRS, time.perf_counter() - started
-                    if pairs >= MEASURED_PAIRS and seconds >= MIN_DURATION_S:
-                        result = ThroughputResult(pairs, seconds, monitor.stop())
-                        measured.set()
-        finally:
-            measured.set()
-            # Wakes a push waiting on a full queue, so the pusher ends even when a pull failed.
-            runner.close_input()
-            # A failure inside the measured span leaves the monitor running.
-            if monitor.running():
-                monitor.stop()
-        pusher.result()
-        for match in pending:
-            match.result()
-    if result is None:
-        raise RuntimeError(f"no pair came out within {TIMEOUT_MS} ms before the measured span ended")
-    return result
 
 
 def main() -> None:
@@ -307,43 +95,23 @@ def main() -> None:
         raise SystemExit(f"--dataset must be {DATASET}, got {dataset_id}")
     workload, images = dataset_pair(Path(dataset_dir))
 
-    layer_stats, stage_stats = mla_stats(args.mpk)
-    arrays = pair_tensors(images)
-    tensors = [pyneat.Tensor.from_numpy(value, copy=True) for value in arrays]
-    cv2.setNumThreads(1)
     model = pyneat.Model(args.mpk, tensor_options())
-    runner = build_runner(model, tensors)
-    try:
-        latency = measure_latency(runner, tensors)
-        throughput = measure_throughput(runner, tensors)
-    finally:
-        runner.close()
-    benchmark = pyneat.BenchmarkReport()
-    benchmark.latency_ms = float(np.mean(latency.pair_s) * 1000)
-    benchmark.latency_p50_ms = float(np.percentile(latency.pair_s, 50) * 1000)
-    benchmark.latency_p95_ms = float(np.percentile(latency.pair_s, 95) * 1000)
-    benchmark.latency_p99_ms = float(np.percentile(latency.pair_s, 99) * 1000)
-    benchmark.fps = throughput.fps
-    benchmark.throughput_duration_ms = throughput.seconds * 1000
-    benchmark.throughput_samples = throughput.pairs
+    # Request 1000 samples and a 60 s minimum measurement duration.
+    benchmark_options = pyneat.BenchmarkOptions()
+    benchmark_options.num_samples = 1000
+    benchmark_options.min_duration_ms = 60000
+    benchmark_options.include_mla_layer_stats = True
+    benchmark_options.include_mla_stage_stats = True
+    benchmark_options.inputs = [pyneat.Tensor.from_numpy(value, copy=True) for value in pair_tensors(images)]
     report = model_report.from_performance(
-        benchmark,
+        model.benchmark(benchmark_options),
         {"model": model},
         workload=(
-            f"{workload}, {KEYPOINTS} keypoints each, on the tensor route, then {SINKHORN_ITERATIONS} Sinkhorn "
-            f"iterations and mutual-match extraction on the CPU; latency one pair at a time, throughput with the "
-            f"runner's async push and pull and {MATCH_WORKERS} CPU matching threads"
+            f"{workload}, {KEYPOINTS} keypoints each; the Model only, on the tensor route. Not timed: the CPU's "
+            f"Sinkhorn iterations and mutual-match extraction"
         ),
-        telemetry=throughput.telemetry,
-        mla_layer_stats={"model": layer_stats},
-        mla_stage_stats={"model": stage_stats},
     )
     report.save(args.output)
-    model_ms = float(np.mean(latency.model_s) * 1000)
-    print(
-        f"{throughput.fps:.1f} pairs/s over {throughput.pairs} pairs; latency {benchmark.latency_ms:.2f} ms per pair: "
-        f"MPK {model_ms:.2f} ms, CPU matching {benchmark.latency_ms - model_ms:.2f} ms"
-    )
 
 
 if __name__ == "__main__":
