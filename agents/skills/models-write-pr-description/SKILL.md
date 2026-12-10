@@ -153,7 +153,7 @@ how it meets that need. Say what changed only where the reason does not already 
 - <Each other thing that can break, and for whom. Leave the line out when nothing can.>
 
 ## What changed
-- <One line per change, naming the file, command, or workflow it touches. Files that get the same change share one line.>
+- <One line per change: **Added**, **Changed**, or **Removed**, what the file, command, or workflow says or does now and what it said or did before, and why. Files that get the same change share one line.>
 
 ## Tests
 | Test | Checks |
@@ -246,6 +246,14 @@ Refs #<issue>
   pull request is not about opens the `Reruns` line: the file, the stages, and how many models.
 - **One line per field, and no line a reviewer would not act on.** A model block fits on one
   screen.
+- **A `What changed` line says what is different and why.** A reader who has not opened the diff
+  knows from it what was added, changed, or removed, what was there before, and the reason.
+  Naming the file and its topic is not enough:
+  - Unclear: "`agents/rules.md`: the rule under Sources, because no test looks for a `NOTICE`."
+  - Clear: "**Added** a rule to `agents/rules.md`: every package of a model SiMa.ai fine-tuned
+    holds a `NOTICE` file. No test checks this, so an author has to read it there."
+
+  Files that only link to or repeat a change share one line that says so.
 - **The table has one row per variant**, with that variant's own performance and accuracy. A
   value never stands for several variants.
 - **Keep only what the reviewer needs to judge the change:** what changed, what it measured,
