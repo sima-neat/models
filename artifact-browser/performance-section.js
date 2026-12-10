@@ -394,7 +394,7 @@ function performanceDetails(performance, run) {
 }
 
 // The CSV download: every reading of the model as one table. Context comes first, then each card's
-// metrics, SoC power, every SoM rail, every CPU core, the remaining measurements, and the MLA layers of each component.
+// metrics, each component's accelerator-only readings, SoC power, every SoM rail, every CPU core, the remaining measurements, and the MLA layers of each component.
 
 function performanceCsv(performance) {
   const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];
@@ -421,7 +421,7 @@ function performanceCsv(performance) {
   });
   performance.components.forEach(({ id, mlaOnlyLatency }) => mlaOnlyLatency && ACCELERATOR_READINGS.forEach(([name, info, reading]) => {
     const shown = reading(mlaOnlyLatency);
-    const section = performance.components.length > 1 ? `Performance, ${humanize(id)}` : "Performance";
+    const section = performance.components.length > 1 ? `${humanize(id)} (per component)` : "Performance";
     if (shown) add(section, name, shown.text, shown.unit, "", info);
   }));
   railReadings(performance.measurements, "soc").forEach((reading, index) => {

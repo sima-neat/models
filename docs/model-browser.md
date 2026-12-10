@@ -310,7 +310,7 @@ in this order:
    Sentinel version and the samples behind the board readings, or why they
    are missing) and the runtime. Beside it, **Raw result** downloads the
    model report and **Download CSV** saves one table of the result's context,
-   every metric, SoC power, every SoM rail, every CPU core, and all compiled layer timings.
+   every metric, each component's accelerator-only throughput and latency, SoC power, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
    so a new metric shows up without a browser change. The developer UI lists the
    SoM temperature there.
@@ -341,8 +341,8 @@ in this order:
    components and CPU step running together. Such a model has no
    **Accelerator-only** tile, and the Performance card lists each component's
    accelerator-only throughput and latency. When each component was also measured alone, with Core's benchmark of
-   that component on its own, the same card lists **Standalone latency** and
-   **Standalone throughput** below them in the same form, one row per component in
+   that component on its own, the same card lists its throughput and latency under the
+   **Pipeline throughput** and **Pipeline latency** rows, one row per component in
    the order it runs. They do not add up to the whole model. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's readings alone and its
