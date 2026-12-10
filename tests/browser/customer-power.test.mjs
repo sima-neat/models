@@ -35,6 +35,7 @@ test('a customer sees total SoC and SoM power and no part of them', () => {
   assert.doesNotMatch(text, INTERNAL);
   assert.match(html, /SoC power[^]*?<strong>5\.93</);
   assert.match(html, /SoM<span class="qualifier">\(including SoC\)<\/span>[^]*?<td>11\.32</);
+  assert.match(html, /<tr><th scope="row">SoC<[^]*?<td>5\.93</, 'SoC power is a line of its own, not nested');
   assert.match(csv[0], /^Power,SoC power,5\.93,W,/m);
   assert.match(csv[0], /^Power,Peak SoC power,6\.25,W,.*0\.5 W.*upper bound/m);
   for (const label of ['SoC power', 'Inferences\/Watt']) {

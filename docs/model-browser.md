@@ -289,9 +289,9 @@ in this order:
    and **CPU** with the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak. On the right,
    **Power** shows the average and peak of SoM power, the sum of all SoM rails
-   with the SoC included, and of SoC power below it. Rails peak at different
+   with the SoC included, and of SoC power, as two lines. Rails peak at different
    moments, so the SoC peak adds up the peaks of its two rails and the 0.5 W, and is an upper bound. The
-   developer UI also shows what they are made of. A bar splits the average SoM
+   developer UI also shows what they are made of, with SoC power indented under SoM. A bar splits the average SoM
    power by rail, with the two SoC rails in one block outlined like the SoC
    row's mark. MLA and Non-MLA (the VDD rail) are rows under SoC, and add up to
    SoC power with the 0.5 W estimate. The other SoM rails follow at the SoC's

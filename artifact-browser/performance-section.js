@@ -111,7 +111,8 @@ const DETAIL_CARDS = [
   ]],
   ["power", "Power", "power", ["Average", "Peak"], [
     ["SoM (including SoC)", ["avg_power_watts", "peak_power_watts"], "Sum of all SoM rails."],
-    ["SoC", "soc", `${SOC_POWER_INFO}\n${SOC_PEAK_INFO}`, null, 1],
+    // The developer view nests the SoC under the SoM, beside the other rails. Customers see two plain lines.
+    ["SoC", "soc", `${SOC_POWER_INFO}\n${SOC_PEAK_INFO}`, null, shows.internalReadings ? 1 : 0],
     ...(shows.internalReadings ? RAIL_ROWS : []),
   ]],
   ["memory", "Memory", "memory", ["Average", "Peak"], [
