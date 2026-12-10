@@ -45,6 +45,8 @@ OUTPUT_KERNELS = {"pass_through", "cast_transform"}
 GATE_SEEDS = range(101, 105)
 GATE_KEYPOINTS = 500
 GATE_PIXELS = 2.0
+# The minimums catch a broken quantization and leave a margin below the lowest build, w8a16: recall 0.898,
+# similarity 0.983. The DevKit accuracy stage judges smaller losses.
 MIN_KEYPOINT_RECALL = 0.8
 MIN_DESCRIPTOR_SIMILARITY = 0.9
 
@@ -162,7 +164,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
     calibration_bins = int(parameters["calibration_bins"]) if precision == "w8a8" else None
     quantization = _quantization(precision, calibration_bins)
     calibration_data = None
-    if precision == "w8a8":
+    if "calibration_samples" in parameters:
         if dataset is None:
             raise ValueError("the INT8 build requires --dataset from dataset-registry")
         samples = calibration_images(dataset, int(parameters["calibration_samples"]))

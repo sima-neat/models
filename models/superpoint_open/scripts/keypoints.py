@@ -1,6 +1,6 @@
 """SuperPoint's image preprocessing and the CPU decode of its raw heads, as superpoint_pytorch.py decodes them.
 
-NumPy and OpenCV only, so the conversion check, the compile gate and the DevKit accuracy stage share one reference.
+NumPy and OpenCV only, so the conversion check and the compile gate share one reference.
 """
 
 from __future__ import annotations
@@ -101,21 +101,8 @@ def sample_descriptors(keypoints: np.ndarray, raw_descriptors: np.ndarray) -> np
     return _sample_bilinear(_unit(raw_descriptors), x, y)
 
 
-def sample_descriptors_lightglue(keypoints: np.ndarray, raw_descriptors: np.ndarray) -> np.ndarray:
-    """sample_descriptors at LightGlue's coordinates, as Neat's LightGlueV1 profile samples.
-
-    cvg/LightGlue's SuperPoint samples with grid_sample(align_corners=True) at (x - 3.5) / (8 * width - 4.5) on the
-    0..1 grid, which is cell coordinate (x - 3.5) / (8 * width - 4.5) * (width - 1).
-    """
-    unit = _unit(raw_descriptors)
-    _, height, width = unit.shape
-    x = (keypoints[:, 0] - CELL / 2 + 0.5) / (CELL * width - CELL / 2 - 0.5) * (width - 1)
-    y = (keypoints[:, 1] - CELL / 2 + 0.5) / (CELL * height - CELL / 2 - 0.5) * (height - 1)
-    return _sample_bilinear(unit, x, y)
-
-
 def select_keypoints(scores: np.ndarray, descriptors: np.ndarray, threshold: float = KEYPOINT_THRESHOLD,
-                     limit: int | None = None, sample=sample_descriptors) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                     limit: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Keypoints of an [H, W] score map after NMS: (x, y) pixels above the threshold and off the border, their scores,
     and the [256, H/8, W/8] descriptors sampled there.
 
@@ -129,13 +116,13 @@ def select_keypoints(scores: np.ndarray, descriptors: np.ndarray, threshold: flo
         order = np.argsort(-values, kind="stable")[:limit]
         ys, xs, values = ys[order], xs[order], values[order]
     keypoints = np.stack([xs, ys], axis=1).astype(np.float32)
-    return keypoints, values.astype(np.float32), sample(keypoints, descriptors)
+    return keypoints, values.astype(np.float32), sample_descriptors(keypoints, descriptors)
 
 
 def decode(logits: np.ndarray, raw_descriptors: np.ndarray, threshold: float = KEYPOINT_THRESHOLD,
-           limit: int | None = None, sample=sample_descriptors) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+           limit: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Decode one image's channels-first raw heads: (x, y) pixel keypoints, scores and unit descriptors."""
-    return select_keypoints(score_map(logits), raw_descriptors, threshold, limit, sample)
+    return select_keypoints(score_map(logits), raw_descriptors, threshold, limit)
 
 
 def synthetic_image(seed: int) -> np.ndarray:

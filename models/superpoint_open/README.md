@@ -11,8 +11,8 @@ trained independently of Magic Leap's and released under the MIT license, so
 you can redistribute the package. Match the descriptors of two images, such as
 consecutive drone frames, to link the same scene points for visual odometry,
 mapping, and image alignment. Compare the descriptors in your application, or
-use LightGlue (SiMa), a matcher trained on SuperPoint Open's descriptors and
-fine-tuned for drone images.
+use LightGlue (SiMa), a matcher trained on SuperPoint Open's descriptors. It
+needs 512 keypoints per image, decoded with the settings in its own README.
 
 ## Inputs
 

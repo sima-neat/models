@@ -18,8 +18,6 @@ GRID = [HEIGHT // CELL, WIDTH // CELL]
 SOURCE_OUTPUT_SHAPES = {"scores": [1, HEIGHT, WIDTH], "descriptors": [1, DESCRIPTOR_SIZE, *GRID]}
 OUTPUT_SHAPES = {"logits": [1, KEYPOINT_CHANNELS, *GRID], "descriptors": [1, DESCRIPTOR_SIZE, *GRID]}
 OUTPUTS = list(OUTPUT_SHAPES)
-# The last layer of each head: a convolution, with its batch norm when the export did not fold it.
-HEAD_OPERATORS = {"Conv", "BatchNormalization"}
 
 
 def _require(condition, message):
@@ -64,12 +62,12 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     softmax = [node for node in model.graph.node if node.op_type == "Softmax"]
     _require(len(softmax) == 1, f"{len(softmax)} Softmax nodes, expected the keypoint head's one")
     logits = softmax[0].input[0]
-    _require(logits in producers and producers[logits].op_type in HEAD_OPERATORS, f"no head layer produces {logits}")
+    _require(logits in producers and producers[logits].op_type == "Conv", f"no convolution produces {logits}")
     # F.normalize divides the descriptor head by its clamped L2 norm; the dividend is the raw head.
     normalize = producers.get("descriptors")
     _require(normalize is not None and normalize.op_type == "Div", "the descriptors do not end in a division")
     raw = normalize.input[0]
-    _require(raw in producers and producers[raw].op_type in HEAD_OPERATORS, f"no head layer produces {raw}")
+    _require(raw in producers and producers[raw].op_type == "Conv", f"no convolution produces {raw}")
 
     _rename_value(model, "descriptors", "unit_descriptors")
     _rename_value(model, logits, "logits")
