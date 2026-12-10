@@ -611,11 +611,11 @@ async function checkGenerativeBenchmark(browser, url) {
           const panel = page.locator(`[data-genai-details="${id}"]`);
           if (!await panel.isVisible()) throw new Error('workload selection did not reveal its readings');
           if (await page.locator('[data-genai-details]:visible').count() !== 1) throw new Error('mixed workload readings');
-          for (const title of ['Performance', 'Heat', 'CPU', 'Power', 'Memory']) {
+          for (const title of ['Performance', 'Temperature', 'CPU', 'Power', 'Memory']) {
             if (!await panel.getByRole('heading', {name: new RegExp(`^${title}`)}).isVisible()) throw new Error(`missing ${title} card`);
           }
           if (await panel.locator('.core-load li').count() !== 16) throw new Error('missing per-core CPU utilization');
-          if (!await panel.locator('.rail-split').isVisible()) throw new Error('missing power rail breakdown');
+          if (await panel.locator('.rail-split').count() !== (customer ? 0 : 1)) throw new Error('power rail breakdown shown to the wrong audience');
         }
         await picker.selectOption('text_n128');
         await page.locator('[data-generative-benchmark]').screenshot({path: `/tmp/models-genai-telemetry-${viewport.width}-${theme}.png`});

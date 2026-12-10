@@ -1433,8 +1433,8 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     # A speech recognition report's headline is RTFx with the latency of one step.
     assert 'const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];' in script
     assert '"Performance Details", details.markup' in script
-    for card in ['["performance", "Performance"', '["heat", "Heat"', '["cpu", "CPU"', '["power", "Power"',
-                 '["memory", "Memory"']:
+    for card in ['["performance", "Performance"', '["temperature", "Temperature (Junction)"', '["cpu", "CPU"',
+                 '["power", "Power"', '["memory", "Memory"']:
         assert card in script
     assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);' in script
     assert '["Throughput", ["throughput_fps"]' in script
@@ -1451,12 +1451,11 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert 'const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];' in script
     assert 'download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV' in script
     assert "data:text/csv;charset=utf-8," in script
-    # SoC power is the sum of its MLA and Non-MLA rails, nested under SoM; its peak is an upper bound.
-    assert '["SoC", "soc", "MLA plus Non-MLA.' in script
-    assert '["Non-MLA", "non_mla",' in script
-    assert 'const NON_MLA_RAILS = ["power_rail_soc_ddr_vdd_watts", "power_rail_pcie_eth_watts"];' in script
-    assert 'const SOC_RAILS = ["power_rail_mla_watts", ...NON_MLA_RAILS];' in script
-    assert 'return [reading(sum("mean")), reading(sum("maximum"))];' in script
+    # SoC power is its two rails plus a fixed estimate for its PHYs, nested under SoM. Only developers see the rails.
+    assert "const PHY_WATTS = 0.5;" in script
+    assert "...(shows.internalReadings ? RAIL_ROWS : [])," in script
+    assert '["Non-MLA", "power_rail_soc_ddr_vdd_watts",' in script
+    assert 'const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts"];' in script
     assert "≤" not in script
     # The other SoM rails are rows at the SoC's level, and the bar above the table replaces the legend.
     assert (
@@ -1469,7 +1468,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert ".rail-split > .rail-soc {" in styles
     assert "repeating-linear-gradient(135deg, var(--red) 0 2px" in script
     assert ".detail-card tbody tr.depth-2 th" in styles
-    assert '["SoM", ["avg_board_temperature_c", "peak_board_temperature_c"]' in script
+    assert '"avg_board_temperature_c"' not in script
     assert '["DSP", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
     assert '["Linux (board)", ["avg_linux_memory_mib", "peak_linux_memory_mib"]' in script
     assert "cma_memory" not in script

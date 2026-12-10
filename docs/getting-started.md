@@ -338,8 +338,8 @@ fields of the two reports with the page:
 | `results/performance` | `metrics.latency_avg_ms` | Average latency |
 | `results/accuracy` | `datasets["coco-2017-val"].metrics.coco_map` | mAP 50–95, shown as a percentage |
 
-The page's SoC power tile adds up separate power readings and matches no single field
-of the report, so compare throughput, latency, and accuracy.
+The page's SoC power tile adds up separate power readings and a fixed 0.5 W estimate, and
+matches no single field of the report, so compare throughput, latency, and accuracy.
 
 The clone also holds the published values. `models/yolo26n/tests/tests.yaml` lists the
 expected values of a build profile once CI has published its report. For `w8a8` they are

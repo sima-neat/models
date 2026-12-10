@@ -9,14 +9,16 @@ const fixture = () => JSON.parse(readFileSync(
 const run = {id: 'run-1', metadata: {model_id: 'resnet_50', build_profile_id: 'w8a8', stage: 'performance'}};
 const read = (report) => readPerformance({run, parameters: {}, report}).value;
 
-test('the customer report leaves out Linux memory', () => {
+test('the customer report leaves out MLA power, SoM temperature and Linux memory', () => {
   const developer = read(fixture()).measurements;
   for (const key of CUSTOMER_HIDDEN_METRICS) assert.ok(developer[key], `the fixture measures ${key}`);
 
   const report = customerPerformanceReport(fixture());
   const customer = read(report).measurements;
   for (const key of CUSTOMER_HIDDEN_METRICS) assert.equal(customer[key], undefined, key);
-  assert.equal(report.telemetry.linux_memory_used_mib, undefined);
+  for (const field of ['power_mla_watts', 'board_temperatures_c', 'linux_memory_used_mib']) {
+    assert.equal(report.telemetry[field], undefined, field);
+  }
 });
 
 test('the customer report keeps SoM power, its rails, and the energy computed from it', () => {
@@ -33,7 +35,7 @@ test('the customer report keeps every other reading as the developer view shows 
   const customer = read(customerPerformanceReport(fixture())).measurements;
   const kept = Object.keys(developer).filter((key) => !CUSTOMER_HIDDEN_METRICS.includes(key));
   assert.deepEqual(Object.keys(customer).sort(), kept.sort());
-  for (const key of ['throughput_fps', 'avg_mla_power_watts', 'peak_mla_power_watts', 'mla_memory_peak_mib']) {
+  for (const key of ['throughput_fps', 'avg_power_watts', 'avg_die_temperature_c', 'mla_memory_peak_mib']) {
     assert.deepEqual(customer[key], developer[key], key);
   }
 });

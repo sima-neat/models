@@ -521,7 +521,7 @@ throughput pass:
 
 | Metric | Reading |
 | --- | --- |
-| `peak_power_watts` | Peak SoM power; the browser shows each power rail from the report's telemetry |
+| `peak_power_watts` | Peak SoM power; the browser's developer view shows each power rail from the report's telemetry |
 | `avg_mla_power_watts`, `peak_mla_power_watts` | MLA rail power |
 | `avg_die_temperature_c`, `peak_die_temperature_c` | SoC temperature: the hottest on-die sensor at each sample |
 | `avg_board_temperature_c`, `peak_board_temperature_c` | SoM temperature: the hotter of the top-side and bottom-side board sensors |

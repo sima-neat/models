@@ -10,35 +10,49 @@ const {readPerformance} = await import(new URL('../../artifact-browser/model-rep
 const {performanceSummary} = await import(new URL('../../artifact-browser/performance-section.js', import.meta.url));
 
 const fixture = JSON.parse(readFileSync(new URL('../../artifact-browser/fixtures/model-report-performance.json', import.meta.url), 'utf8'));
-const run = {id: 'run-1', metadata: {model_id: 'yolo26n', build_profile_id: 'w8a8', stage: 'performance'}};
+const run = {id: 'run-1', metadata: {model_id: 'resnet_50', build_profile_id: 'w8a8', stage: 'performance'}};
 
 // The fixture without MLA stage timings, so the page shows the SoC power tile.
-function page() {
+function page(change = () => {}) {
   const report = structuredClone(fixture);
   report.components.model.mla_stage_stats = {status: 'not requested', stages: []};
-  return performanceSummary(readPerformance({run, parameters: {}, report}).value, run, 'yolo26n');
+  change(report);
+  return performanceSummary(readPerformance({run, parameters: {}, report}).value, run, 'resnet_50');
 }
 
 const tile = (html, label) => html.match(new RegExp(`<div class="kpi"><span>${label}[^]*?<strong>([^<]+)`))?.[1];
-const powerRows = (html) => {
-  const card = html.slice(html.indexOf('>Power</h4>'));
-  return [...card.slice(0, card.indexOf('</table>')).matchAll(/<tr class="depth-(\d)"><th scope="row">(?:<i[^>]*><\/i>)?([^<]+)/g)]
-    .map(([, depth, label]) => `${depth} ${label}`);
-};
+const card = (html, title) => html.slice(html.indexOf(`>${title}</h4>`)).split('</table>')[0];
+const rows = (markup) => [...markup.matchAll(/<tr(?: class="depth-(\d)")?><th scope="row">(?:<i[^>]*><\/i>)?([^<]+)[^]*?<\/th><td>([^<]*)<[^]*?<td>([^<]*)</g)]
+  .map(([, depth = 0, label, average, peak]) => [Number(depth), label, average, peak]);
 
-// Fixture rail means: MLA 1.9333 W, VDD 3.5 W, PCIe and Ethernet PHY 0.6625 W.
-test('SoC power adds the MLA rail and the Non-MLA rails, VDD and PCIe and Ethernet PHY', () => {
+// Fixture rails, mean and peak: MLA 1.9333 and 2.0 W, VDD 3.5 and 3.75 W.
+test('SoC power is the MLA rail plus the VDD rail plus 0.5 W', () => {
   const html = page();
 
-  assert.equal(tile(html, 'SoC power'), '6.10');
-  assert.equal(tile(html, 'Inferences/Watt'), '145.5');
+  assert.equal(tile(html, 'SoC power'), '5.93');
+  assert.equal(tile(html, 'Inferences/Watt'), '149.5');
 });
 
-test('the power card shows MLA and Non-MLA under SoC and the power bar outlines the three SoC rails as one block', () => {
+test('the developer power card lists MLA and Non-MLA under SoC, then the other rails', () => {
   const html = page();
 
-  assert.deepEqual(powerRows(html).slice(0, 4), ['1 SoC', '2 MLA', '2 Non-MLA', '1 DRAM I/O']);
-  assert.match(html, /Non-MLA<span class="info-mark"[^]*?<td>4\.16<small>W/);
-  const block = html.match(/<span class="rail-soc"[^>]*>((?:<span [^>]*><\/span>)+)<\/span>/)?.[1] || '';
-  assert.equal(block.match(/<span /g)?.length, 3);
+  assert.deepEqual(rows(card(html, 'Power')).slice(0, 5), [
+    [0, 'SoM', '11.32', '11.66'], [1, 'SoC', '5.93', '6.25'], [2, 'MLA', '1.93', '2.00'],
+    [2, 'Non-MLA', '3.50', '3.75'], [1, 'DRAM I/O', '0.10', '0.13'],
+  ]);
+  assert.match(html, /class="rail-split"/);
+});
+
+test('the temperature card shows the junction temperature alone', () => {
+  assert.deepEqual(rows(card(page(), 'Temperature (Junction)')), [[0, 'SoC', '42.3', '43.3']]);
+});
+
+test('a report without one of the SoC rails shows no SoC power', () => {
+  const html = page((report) => {
+    report.telemetry.power_rails_watts = report.telemetry.power_rails_watts.filter(({key}) => key !== 'power_rail_soc_ddr_vdd_watts');
+  });
+
+  assert.equal(tile(html, 'SoC power'), undefined);
+  assert.equal(tile(html, 'Inferences/Watt'), undefined);
+  assert.ok(!rows(card(html, 'Power')).some(([, label]) => label === 'SoC'));
 });
