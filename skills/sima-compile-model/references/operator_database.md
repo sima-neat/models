@@ -20,10 +20,12 @@ Read this when you interpret an `audit-model` finding or an entry that
   has empty flags and the `tvm_transforms_constraints` value "Folded to conv.",
   and SuperPoint Open's ten such nodes follow a `Relu`, so none can fold into the
   convolution before it. The graph still compiled into one MLA segment with no
-  A65 segment at `w8a8`, `w8a16`, and `w16a16`. The segment count does not show
-  whether the compiler folded each node into the convolution after it or ran it
-  on the MLA, so compile the graph and read the segment count before you rewrite
-  such a node, and do not take the result as support for the operator elsewhere.
+  A65 segment at `w8a8`, `w8a16`, and `w16a16`, and each of the ten ran as its own
+  MLA layer, a `conv2d_add_<n>` without `relu` in its name. Together they take
+  about 5 to 8% of the MLA layer time. Compile the graph before you rewrite such
+  a node, read the segment count to see that it stayed on the MLA, and read the
+  layers in the performance report's `mla_layer_stats` to see whether it folded
+  and what it costs. Do not take the result as support for the operator elsewhere.
 
 ## Audit results
 
