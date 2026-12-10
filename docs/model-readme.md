@@ -108,7 +108,7 @@ order:
 
 A reviewer also checks what the section leaves out:
 
-- It does not say who made the model, because the model page links the original model and shows its license.
+- It does not say who made the model, because the model page links the original model and shows its license. The exception is a [model SiMa.ai fine-tuned](metadata-schema.md#models-simaai-fine-tuned) for one use or kind of scene: after the task, the overview says that SiMa.ai fine-tuned it, for what, and on which data, so that a customer can tell whether it fits.
 - It does not restate the size, family, or version that the name already gives.
 - It does not compare sizes, as in "the larger sizes are more accurate and slower".
 - It says which classes the model is trained on, such as "It is trained on the 80 COCO classes", and not which classes it "knows".

@@ -78,7 +78,7 @@ Open with the task in words a non-specialist uses. Then name two or three applic
 Rules for the rest of the overview:
 
 - Give the result as the application sees it, not as tensors.
-- Do not say who made the model. The model page links the original model and shows its license.
+- Do not say who made the model. The model page links the original model and shows its license. The exception is a model SiMa.ai fine-tuned for one use or kind of scene: after the task, say that SiMa.ai fine-tuned it, for what, and on which data, and what may be worse outside it, as `lightglue_sima` does.
 - Do not restate what the name already says: the size, the family, or the version.
 - Do not compare sizes. "The larger sizes are more accurate and slower" is true of every family, so it tells the reader nothing, and it reads wrongly on the largest size.
 - Before keeping a sentence, ask what the reader would lose without it. Remove it when the answer is nothing.
