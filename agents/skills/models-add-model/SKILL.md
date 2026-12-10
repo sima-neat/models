@@ -26,7 +26,9 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    request will state.
 2. Declare `model.yaml` as [steps 2 to 8](../../../docs/adding-a-model.md#2-create-the-directory)
    and the [`model.yaml` reference](../../../docs/metadata-schema.md) describe, including the
-   license resource and the source model's published scores in `reference_metrics`. The step is
+   license resource, the `NOTICE` and `CREDITS.md` files of a [model SiMa.ai
+   fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and the source
+   model's published scores in `reference_metrics`. The step is
    done when `model-registry validate models/<model_id>` passes.
 3. When upstream publishes a checkpoint, write `convert.py` and its requirements as
    [`coding-style.md` "convert.py"](../../coding-style.md#convertpy) and [what `convert.py`
@@ -53,9 +55,10 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    fidelity](../../../docs/local-accuracy-development.md). Judge the workload and the
    measurement settings with
    [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). The step is done
-   when each script runs with only the arguments those pages name, `accuracy.py` draws no
-   subset of its own, and each output is checked as [`rules.md`
-   "Benchmark"](../../rules.md#benchmark) says.
+   when each script runs with only the arguments those pages name, `accuracy.py` draws its
+   sample through `subset.sample`, or `fleurs.sample` for a speech model ([`coding-style.md`
+   "accuracy.py"](../../coding-style.md#accuracypy)), and each output is checked as
+   [`rules.md` "Benchmark"](../../rules.md#benchmark) says.
 6. Write the tests and `tests/tests.yaml` as [the tests
    step](../../../docs/adding-a-model.md#10-write-the-models-tests) and `coding-style.md`
    "Tests" describe. A measurement stage with no published report to take values from sets

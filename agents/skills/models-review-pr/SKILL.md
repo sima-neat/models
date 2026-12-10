@@ -99,7 +99,12 @@ introduction says, and check the change against each requirement they state.
   source's model card. `license.spdx` names that license, and each further license the weights
   carry has its own resource. `license.redistribution` and the license's `downloadable` value in
   `artifact-browser/licenses.json` match the terms it sets for distributing the weights
-  ([license](../../../docs/metadata-schema.md#license)).
+  ([license](../../../docs/metadata-schema.md#license)). When SiMa.ai fine-tuned the weights
+  of a downloadable ONNX model, open the pinned `NOTICE` and the training data the model
+  card names, and check both against
+  [models SiMa.ai fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned). A
+  package without its `NOTICE`, or without `CREDITS.md` when the data asks for attribution, is
+  a blocker.
 - **Accuracy dataset.** The dataset and split that `accuracy.py` scores are the ones the source
   model's paper or model card reports its score on. Report a difference the description does
   not state, because the `published` score then does not compare with the measured one.
@@ -130,10 +135,13 @@ introduction says, and check the change against each requirement they state.
   `normalize.enable = AutoFlag.Off`, because Neat then does not normalize. Either way the result
   measures input the model may not expect.
   `accuracy.py` scores every sample its evaluation protocol scores, or the `--limit` sample CI
-  passes from `accuracy.samples`. In an `accuracy.py` the change adds or edits, report a
-  constant or branch that draws a subset of its own ([`coding-style.md`
-  "accuracy.py"](../../coding-style.md#accuracypy)), also when it was copied from another
-  model.
+  passes from `accuracy.samples`. In an `accuracy.py` or `fp32_baseline_accuracy.py` the change
+  adds or edits, report a selection not drawn through `subset.sample`, or `fleurs.sample` for a
+  speech model, and a constant or branch that narrows the population, such as a fixed number of
+  classes ([`coding-style.md` "accuracy.py"](../../coding-style.md#accuracypy)), also when it
+  was copied from another model. Report a script that, without `--limit`, scores fewer samples
+  than it writes as `available_samples`, because `check-accuracy-samples` fails that accuracy
+  run while `model.yaml` sets no `accuracy.samples`.
 - **Code.** Each changed script follows `coding-style.md`. Model-specific code sits under
   `models/<model_id>/scripts/` and shared code under `tools/` ([review and merge
   expectations](../../../docs/contributing.md#review-and-merge-expectations)). Report each
