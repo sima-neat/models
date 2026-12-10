@@ -56,13 +56,13 @@ def script(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyP
     return script
 
 
-def test_inputs_go_to_neat_channels_last_in_ev74_memory(script: ModuleType) -> None:
+def test_inputs_go_to_neat_channels_last_with_cores_default_placement(script: ModuleType) -> None:
     inputs = {name: np.zeros(shape, np.float32) for name, shape in script.INPUT_SHAPES.items()}
 
     tensors = script.input_tensors(inputs)
 
     assert [array.shape for array, _ in tensors] == [(1, 1, 512, 128), (1, 1, 512, 256)] * 2
-    assert all(options == {"copy": True, "memory": script.pyneat.TensorMemory.EV74} for _, options in tensors)
+    assert all(options == {} for _, options in tensors)
 
 
 def test_the_benchmark_measures_one_fixed_val_pair(tmp_path: Path, script: ModuleType) -> None:
