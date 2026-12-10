@@ -85,3 +85,8 @@ reference_metrics:
   dataset: {id: fleurs, split: test}
   conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 560 ms cached chunks; en-US language prompt; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0826, wer_as_written: 0.1081, cer: 0.0376}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: librispeech, split: test-other}
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 560 ms cached chunks; en-US language prompt; all 2,939 recordings of the librispeech-test-other dataset, of which the accuracy stage scores a seeded sample of 1,000; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0708, wer_as_written: 0.0735, cer: 0.0313}
