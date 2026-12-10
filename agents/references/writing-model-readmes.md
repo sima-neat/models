@@ -85,7 +85,7 @@ Rules for the rest of the overview:
 - Before keeping a sentence, ask what the reader would lose without it. Remove it when the answer is nothing.
 - Name a surprise when there is one: the model needs another model first, its result is relative and not metric, it is trained on a fixed class list (write "It is trained on the 80 COCO classes", not "It knows"), it handles a fixed number of items.
 - Leave out the architecture, the training method, and the number of components, unless the application has to act on them. A model with a CPU step between two components says so, because the application writes that step.
-- Do not make a speed or accuracy claim. The model page shows the measured values. The one exception is the time of CPU steps the model page leaves out, which goes after the postprocessing list ([the inputs and outputs step](../../docs/model-readme.md#3-write-the-inputs-and-outputs)).
+- Do not make a speed or accuracy claim. The model page shows the measured values.
 - The validator wants at least 50 words. An overview that falls short after these cuts needs a use, a result, or a limit the reader lacks, never a filler sentence.
 
 ## Inputs and Outputs sections
@@ -97,7 +97,7 @@ returns, and how to decode it. They are brief, precise, and the same shape on ev
 - The one exception is the BoxDecode line. A model whose `performance.py` selects a `BoxDecodeType` names that type in one line between `Postprocessing:` and the steps, with a link to the decode types page, so that a reader does not implement by hand what the decoder already does. The line names the type, and the option or profile the script sets, and nothing else. A YOLO11 model says that it shares the YOLOv8 type. An oriented-box model says which steps the decoder runs, because it decodes one window and the application joins the windows.
 - Describe one path: the preprocessing of the original model, which `calibration.py` and `accuracy.py` implement and the published accuracy uses. When the two scripts differ, follow `accuracy.py`, as `siglip2_vit_b_16` does with its 256×256 resize and 224×224 crop.
 - State steps, not advice. Leave out which path to prefer, why a step exists, and what happens otherwise, unless the application must act on it.
-- Never mention the scripts, how a result was measured, or how the model was converted or compiled. The CPU-step time line names the DevKit and nothing else about the measurement.
+- Never mention the scripts, how a result was measured, or how the model was converted or compiled.
 - Keep the exact values: sizes, means, thresholds, counts. Clarity comes from order and layout, never from dropping a value the application needs.
 - Write sizes one way: `640×640×3 (height, width, channel)` for an input and plain counts in a table, such as "196 rows of 768 values".
 - One step per line, in the order the application performs it. A step that needs a formula gives the formula.

@@ -227,11 +227,10 @@ color conversion and normalization off), and measures them with one
 cover the Model only. The CPU steps an application runs before or after it, such
 as LightGlue's keypoint encoding and match extraction or SuperGlue's Sinkhorn
 iterations and match extraction, stay in `accuracy.py`, and `workload` names
-each one as not timed. The model's README gives their time per pair on the
-DevKit's CPU, because the model page does not show it. The shared dataset-image
-test in `tests/test_model_report.py` skips a model without an image input, so
-its own `tests/benchmark/test_performance.py` checks the sample, the tensors and
-the benchmark request.
+each one as not timed. The shared dataset-image test in
+`tests/test_model_report.py` skips a model without an image input, so its own
+`tests/benchmark/test_performance.py` checks the sample, the tensors and the
+benchmark request.
 
 A speech recognition model measures recordings of its accuracy dataset, and
 every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
