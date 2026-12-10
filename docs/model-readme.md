@@ -119,7 +119,7 @@ A reviewer also checks what the section leaves out:
 When SiMa.ai fine-tuned the weights, the overview must say so. After the task, it states that
 SiMa.ai fine-tuned the model, for which use, and on which data, and what may work less well
 outside that data. A customer needs this to tell the model from the original and to judge
-whether it fits. [`models/lightglue_sima`](https://github.com/sima-neat/models/blob/develop/models/lightglue_sima/README.md) shows it, and
+whether it fits. The README of `lightglue_sima` shows it, and
 [models SiMa.ai fine-tuned](metadata-schema.md#models-simaai-fine-tuned) defines fine-tuning.
 
 The Model Browser shows this section as the model's summary and searches its text.
