@@ -93,6 +93,11 @@ later or never. Apply them while you write.
   form](../docs/adding-a-model.md#3-pin-every-input), such as an official
   upstream GitHub release asset, only as a fallback, with its SHA-256 and byte
   count, and explain the fallback in a comment in `model.yaml`.
+- **Ship the notices of weights SiMa.ai fine-tuned.** Every package of such a downloadable
+  ONNX model installs `licenses/NOTICE`, which says SiMa.ai changed the original weights, and
+  `licenses/CREDITS.md` when a work in the training data asks for attribution. The model page
+  and the checkpoint's repository do not travel with a package
+  ([models SiMa.ai fine-tuned](../docs/metadata-schema.md#models-simaai-fine-tuned)).
 
 ### Conversion
 
