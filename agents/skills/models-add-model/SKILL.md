@@ -17,8 +17,8 @@ Keep the change inside the model's folder. A shared file such as
 this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#before-a-push)).
 
 Before a change to what a model publishes, such as its license's `downloadable`, a catalog field,
-or the files in its package, check how `sima-cli` reads it ([`rules.md` "Publication and
-approval"](../../rules.md#publication-and-approval)).
+or the files in its package, check how [`sima-cli`](https://github.com/sima-neat/sima-cli) reads it
+([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)).
 
 ## Steps
 

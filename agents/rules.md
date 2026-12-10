@@ -266,11 +266,12 @@ later or never. Apply them while you write.
   catalog, reads the registry runs and their reports, and downloads the package as a ZIP, an
   MPK, or an LLiMa folder through its manifest. No test here runs it. Before you add, rename,
   remove, or reinterpret a field or file in one of these, read the code that uses it in
-  `sima_cli/models/` of `sima-neat/sima-cli`, on `develop` and in the latest release. The
-  change must work with the installed release, which customers update on their own schedule.
-  The new `sima-cli` must work with older catalogs too, because a branch's catalog changes
-  only when a commit that contains the change publishes it. The description names the code you
-  read, what it does in both cases, and the `sima-cli` pull request when one is needed.
+  `sima_cli/models/` of [`sima-neat/sima-cli`](https://github.com/sima-neat/sima-cli), on
+  `develop` and in the latest release. The change must work with the installed release, which
+  customers update on their own schedule. The new `sima-cli` must work with older catalogs
+  too, because a branch's catalog changes only when a commit that contains the change
+  publishes it. The description names the code you read, what it does in both cases, and the
+  `sima-cli` pull request when one is needed.
 
 ### Dependency pins
 

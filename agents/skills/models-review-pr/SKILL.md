@@ -150,10 +150,10 @@ introduction says, and check the change against each requirement they state.
   browser change passed the [checks before a
   push](../../../artifact-browser/README.md#checks-before-a-push).
 - **`sima-cli`.** For a change to a catalog field, a published run or report, or the package
-  layout, read `sima-cli`'s reader yourself and confirm that the installed release and older
-  catalogs still work ([`rules.md` "Publication and
-  approval"](../../rules.md#publication-and-approval)). Report a description that does not name
-  the code its author read.
+  layout, read the code that uses it in [`sima-cli`](https://github.com/sima-neat/sima-cli)
+  yourself and confirm that the installed release and older catalogs still work
+  ([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)). Report a
+  description that does not name the code its author read.
 - **Simplest form.** For each guard, fallback, option, and helper, name the build profile,
   command, or workflow input that reaches it, and report the ones nothing reaches. Keep the
   checks `coding-style.md` prescribes, such as `_require` in `surgery.py`, and guards for
