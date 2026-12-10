@@ -66,6 +66,7 @@ JsonObject = dict[str, Any]
 Request = Callable[[str, str, JsonObject | None, str], JsonObject]
 # Catalog fields the registry owns for each ref: a snapshot may omit them but not carry another ref's.
 SERVER_OWNED_SELECTIONS = ("approved_deployments", "branch_deployments")
+LICENSES_RELATIVE_PATH = Path("artifact-browser/licenses.json")
 
 
 def canonical_sha256(value: Any) -> str:
@@ -383,6 +384,12 @@ def _catalog_models(models: dict[str, Any]) -> dict[str, Any]:
             if model["components"][0]["source"]["type"] != "conversion" or key in selected}
 
 
+def _catalog_license(model: JsonObject, licenses: JsonObject) -> JsonObject:
+    """The model's license with the download decision for `sima-cli`. Like the browser, it refuses an unlisted one."""
+    listed = licenses.get(model["license"]["spdx"], {})
+    return {**model["license"], "downloadable": listed.get("downloadable", False)}
+
+
 def _head_matrix(root: Path, models: dict[str, Any]) -> list[JsonObject]:
     """Every compile invocation the checkout declares, with its compile fingerprint."""
     models = _catalog_models(models)
@@ -498,6 +505,7 @@ def build_catalog_snapshot(
     deferred = set(all_models) - set(models)
     taxonomy = canonical_taxonomy_document(load_taxonomy(root / TAXONOMY_RELATIVE_PATH))
     taxonomy_digest = taxonomy_sha256(taxonomy)
+    licenses = json.loads((root / LICENSES_RELATIVE_PATH).read_text(encoding="utf-8"))
     matrix = _head_matrix(root, models) if matrix is None else matrix
     receipts = _publication_receipts(Path(compiled_dir).expanduser().resolve() if compiled_dir else None)
     package_receipts = _package_publication_receipts(
@@ -701,7 +709,7 @@ def build_catalog_snapshot(
             "id": model_id,
             "display_name": model["display_name"],
             "description": model["description"],
-            "license": model["license"],
+            "license": _catalog_license(model, licenses),
             "maturity": model["maturity"],
             "categories": validate_model_categorization(model, taxonomy),
             "builds": sorted(
@@ -756,6 +764,8 @@ def build_catalog_snapshot(
         # Categories follow this checkout's taxonomy, which may have renamed IDs
         # since the carried entry was published.
         entry["categories"] = validate_model_categorization(all_models[model["id"]], taxonomy)
+        # The license follows this checkout too: a carried entry may predate `downloadable`.
+        entry["license"] = _catalog_license(all_models[model["id"]], licenses)
         if documentation_receipts is not None:
             documentation = documentation_receipts.get(model["id"])
             if not isinstance(documentation, dict):
