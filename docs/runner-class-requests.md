@@ -174,7 +174,8 @@ access or read the deployed approvals, and neither do the pull request checks.
 After a push, CI checks each request against the deployed approvals before it
 starts a compile, and Vulcan checks it again before it launches a runner.
 
-A push compiles each build whose compile fingerprint has no published result.
+A push compiles each build whose compile fingerprint has no published result,
+for the [models the push builds](contributing.md#which-models-a-push-builds).
 To select a build yourself, run **Vulcan Model Orchestrator** with the model ID
 and profile ID. For example, from this repository with GitHub CLI access:
 
@@ -213,7 +214,7 @@ prove that a runner started or that compilation succeeded.
 | Unsupported schema or malformed grant | Ask the infrastructure owner to check reader compatibility and policy publication. Do not bypass admission. |
 | Job waits for a runner | Check that the deployed scaler supports the requested market label and that pool capacity is available. |
 | Runner market mismatch | Stop and investigate runner registration versus EC2 lifecycle; the job fails before recording identity. |
-| No new compile job | Check fingerprint reuse and `build-on-demand`; an approval never forces a rebuild. |
+| No new compile job | Check fingerprint reuse, `build-on-demand`, and whether the push builds the model. An approval never forces a rebuild. |
 
 There is no silent downgrade. On-demand avoids Spot reclamation but not
 cancellation, compiler errors, workflow timeouts, or Vulcan cleanup. The job timeout

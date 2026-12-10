@@ -85,6 +85,11 @@ architectures:
     description: Detects objects in images by refining box edges as distributions with a transformer decoder.
     paradigm: transformer
     allowed_model_types: [vision]
+  dino:
+    display_name: DINO
+    description: Encodes images into a global embedding and patch embeddings, learned without labels by self-distillation.
+    paradigm: cnn
+    allowed_model_types: [vision]
   dinov3:
     display_name: DINOv3
     description: Encodes images into a global embedding and patch embeddings with a vision transformer.
@@ -313,6 +318,11 @@ architectures:
   yolov8_obb:
     display_name: YOLOv8-obb
     description: Detects objects with rotated bounding boxes in aerial imagery.
+    paradigm: cnn
+    allowed_model_types: [vision]
+  yolov8_seg:
+    display_name: YOLOv8-seg
+    description: Detects objects and outlines each instance with a segmentation mask.
     paradigm: cnn
     allowed_model_types: [vision]
   yolox:

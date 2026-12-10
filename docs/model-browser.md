@@ -199,10 +199,8 @@ in this order:
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    A speech recognition model shows RTFx, the average latency of one step, and
    SoC power, and its Performance Details list the step's audio features,
-   encoder, and decoder latency. Other Core models show four tiles: throughput,
-   average latency, average SoC power, and inferences per watt. SoC power is the
-   MLA rail plus the two rails for the rest of the SoC: VDD, and PCIe and
-   Ethernet PHY. Inferences
+   encoder, and decoder latency when the report holds them. Other Core models show four tiles: throughput, average latency, average SoC
+   power (the MLA rail plus the rail for the rest of the SoC), and inferences
    per watt, which is throughput in inferences/s divided by that SoC power
    in watts and is shown without a unit. Throughput and average latency are end
    to end, over the whole execution graph. A single-component model whose report
@@ -329,9 +327,13 @@ in this order:
    [whole-model result](benchmarking.md#multi-component-models), with the
    components and CPU step running together. Such a model keeps the SoC power
    tile, and the Performance card lists each component's MLA-only latency and
-   throughput. **Runtime Layer Analysis**,
+   throughput. When each component was also measured alone, with Core's benchmark of
+   that component on its own, the same card lists **Standalone latency** and
+   **Standalone throughput** below them in the same form, one row per component in
+   the order it runs. They do not add up to the whole model. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
-   components, and **Download CSV** lists each component's layer timings.
+   components, and **Download CSV** lists each component's readings alone and its
+   layer timings.
 3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:
    the first four metrics in their units (ratios as
    percentages, EPE in pixels, D1-all in percent), the date of the measurement, and,
@@ -370,7 +372,9 @@ For models declaring `performance.scope: components`, the Performance section
 shows a component selector. Each selection has its own throughput, latency,
 power, memory, workload and telemetry, with no combined score. The catalog table
 lists the components' measurements separately. Models using the default
-whole-model scope, such as RF-DETR, keep their pipeline-level result.
+whole-model scope, such as RF-DETR, keep their pipeline-level result as the
+headline, in the catalog table, and in **Compare**, with each component alone
+listed in its Performance card on the model page.
 
 ### Model folder downloads
 

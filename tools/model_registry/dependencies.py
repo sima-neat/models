@@ -120,10 +120,16 @@ def resolve_benchmark_runtime(repository: str | Path) -> dict[str, Any]:
     }
     if "llima" in manifest:
         llima = manifest["llima"]
-        if not isinstance(llima, dict) or not re.fullmatch(
-            r"llima@[A-Za-z0-9][A-Za-z0-9._/-]*:[a-f0-9]{12,40}", str(llima.get("install_target", ""))
-        ):
-            raise ValidationError("llima.install_target must pin a runtime build revision")
+        release = re.fullmatch(r"llima@v(\d+\.\d+\.\d+)", str(llima.get("install_target", ""))) if isinstance(
+            llima, dict) else None
+        if release is None:
+            raise ValidationError("llima.install_target must name a LLiMa release, such as llima@v0.6.2")
+        # Core installs the LLiMa runtime of its own version, and the MoLE this pin installs talks to it.
+        core_release = re.fullmatch(r"core@v(\d+\.\d+\.\d+)", install_target)
+        if core_release is not None and core_release.group(1) != release.group(1):
+            raise ValidationError(
+                f"llima.install_target must name the LLiMa release of Core's version, llima@v{core_release.group(1)}"
+            )
         runtime["llima"] = llima
     return runtime
 

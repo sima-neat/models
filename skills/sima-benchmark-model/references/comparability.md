@@ -10,7 +10,7 @@ same. The Models repository's published results fix each of these:
 | The MLA and CPU clocks | Throughput and power depend on both clocks, because the CPU feeds the MLA and runs postprocessing. Model outputs do not depend on them. | the two clock reads before the run, MLA 1 GHz and CPU 1.4 GHz |
 | The workload | Preprocessing, the frame, and decoder settings are part of the measurement. | the report's `workload` line |
 | The measurement settings | They size the latency pass and the throughput window. | `num_samples` 1000 and `min_duration_ms` 60000 in the script |
-| The scope | A whole-model report and a per-component report measure different things. | a per-component report sets `scope: components` and holds `metrics` under each component. A whole-model report has no `scope` field and holds `metrics` at its top level. |
+| The scope | A whole-model report, a component measured alone, and an independent component measure different things. | a per-component report sets `scope: components` and holds `metrics` under each component. A whole-model report has no `scope` field and holds the whole model's `metrics` at its top level; with several components it also holds each component's `metrics` measured alone under `components`, with Core's synthetic inputs on the whole model's route and without the CPU work between components. Compare a component's numbers only with another component measured alone. |
 | The telemetry source | An older Sentinel reports no DSP memory. | the presence of `ev74_memory_avg_mib` |
 | For accuracy, the dataset and its samples | A `--limit` run scores a subset. A score compares with a reference only for the same dataset `id`. | each dataset's `split`, `evaluated_samples`, and `available_samples` |
 | For a speculative decoding benchmark, the prompts | Generation speed depends on the prompts. A model page that shows "50 of 1,319" measured a seeded random subset, and the baseline measured the same prompts. | each dataset workload's `measured_samples`, `available_samples`, `selection`, and `seed` |
@@ -23,7 +23,7 @@ the MLA.
 
 ## When your own timing disagrees
 
-In Core v0.6.2, the benchmark runs 100 warm-up inferences before each pass. Its latency pass
+Core's benchmark runs warm-up inferences before each pass. Its latency pass
 pushes one input and waits for that result before it pushes the next. Its
 throughput pass pushes inputs on one thread while another thread pulls results,
 so several inferences are in flight at once. A loop that runs one input at a
