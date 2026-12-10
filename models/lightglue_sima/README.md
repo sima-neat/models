@@ -4,7 +4,7 @@
 
 ## Overview
 
-LightGlue (SiMa) finds which keypoints of two images show the same point of the scene. Use it for visual odometry on a drone and to stitch images. It returns the probability that each keypoint pair matches, and your application picks the matches on the CPU. Run SuperPoint Open on each image first, because this model does not detect keypoints. It is fine-tuned for SuperPoint Open, so use the LightGlue model for Magic Leap SuperPoint's keypoints. Its training images are renders from a drone camera tilted down over an airfield, so test it before you use it for other scenes. It takes exactly 512 keypoints per image.
+LightGlue (SiMa) finds which keypoints of two images show the same point of the scene. SiMa.ai fine-tuned it for drones, on rendered images of one airfield seen from a drone camera tilted down. Use it on a drone for visual odometry and to stitch aerial images. It may match less accurately on other scenes, so test it on your images first. It returns the probability that each keypoint pair matches, and your application picks the matches on the CPU. It does not detect keypoints: run SuperPoint Open on each image first. For Magic Leap SuperPoint's keypoints, use the LightGlue model instead. It takes exactly 512 keypoints per image.
 
 ## Inputs
 
