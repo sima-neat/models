@@ -129,6 +129,8 @@ can judge the change without running it:
   that need.
 - **Risk:** first which stages the change reruns for which models, following [what a change
   reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
+- **What changed:** for each change to a shared file, what was added, changed, or removed, what
+  was there before, and why.
 - **One block per changed model:** the upstream source and revision, the license and its
   redistribution terms, the components in run order, each graph rewrite with its reason, the
   quantization and compiler options of each build profile, the variants, the accuracy dataset,
