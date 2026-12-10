@@ -353,14 +353,10 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .detail-section-title > span { color: var(--ink-soft); font-size: 14px; }
 .section-variant { margin-left: 8px; color: var(--ink-soft); font-size: 14px; font-weight: 500; letter-spacing: 0; }
 .section-lede { margin: -8px 0 20px; color: var(--ink-soft); font-size: 15px; }
-/* One equal column per tile, so a strip of up to four tiles fills the row. More tiles make two rows, filled
-   column by column, so each latency sits under its throughput. */
+/* One equal column per tile, so a strip with fewer than four tiles still fills the row. */
 .kpis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); }
-.kpi { position: relative; min-width: 0; display: grid; align-content: space-between; gap: 4px; padding: 20px 22px; }
+.kpi { position: relative; min-width: 0; display: grid; align-content: start; gap: 4px; padding: 20px 22px; }
 .kpi + .kpi { border-left: 1px solid var(--line); }
-.kpis:has(> :nth-child(5)) { grid-template-rows: repeat(2, auto); }
-.kpis:has(> :nth-child(5)) > .kpi:nth-child(2) { border-left: 0; }
-.kpis:has(> :nth-child(5)) > .kpi:nth-child(even) { border-top: 1px solid var(--line); }
 .kpi > span { color: var(--ink-soft); font-size: 13px; }
 .kpi strong { font-size: 2rem; font-weight: 500; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 /* A tile's (i) tooltip opens from the tile's edge, so it stays inside the page. */
@@ -678,9 +674,8 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
      and stays inside a narrow screen. */
   .detail-links > [data-tooltip], .detail-links > [data-tooltip]:hover { position: static; transform: none; }
   .detail-links > [data-tooltip]::after { right: auto; left: 0; }
-  .kpis, .kpis:has(> :nth-child(5)) { grid-auto-flow: row; grid-template-rows: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .kpi:nth-child(odd) { border-left: 0; }
-  .kpis:has(> :nth-child(5)) > .kpi:nth-child(2) { border-top: 0; border-left: 1px solid var(--line); }
+  .kpis { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi:nth-child(3) { border-left: 0; }
   .kpi:nth-child(n + 3) { border-top: 1px solid var(--line); }
   .kpi:nth-child(even) .info-mark::after { left: auto; right: 12px; }
   .disclosure-meta { display: none; }

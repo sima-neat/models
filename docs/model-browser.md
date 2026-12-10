@@ -201,12 +201,6 @@ in this order:
    The tiles of a model that Core measures are:
    - **Pipeline throughput** and **Pipeline latency**: the mean readings end to end,
      over the whole execution graph.
-   - **Accelerator-only throughput** and **Accelerator-only latency**: the MLA alone. The
-     latency is the mean time the MLA spends executing the compiled model, the
-     sum of the stages' `latency_us` values
-     ([MLA profiling](benchmarking.md#mla-profiling)), and the throughput is
-     the batch size divided by it. Only a model of one component whose report has
-     a `latency_us` above 0 for every MLA stage has these tiles.
    - **SoC power**: the MLA rail plus the SoC VDD rail, both measured, plus a
      fixed 0.5 W estimate for the SoC's interfaces, such as PCIe, Ethernet, DDR,
      and camera. The estimate stands in for the rails that feed them, which SoC
@@ -290,7 +284,11 @@ in this order:
    **Performance Details** has three cards on the left:
    **Performance** with the pipeline throughput, the pipeline latency as
    mean / p50 / p95 / p99 in one row, and the accelerator-only throughput and
-   latency; **Temperature (Junction)**
+   latency. Those two are the MLA alone: the latency is the mean time the MLA spends
+   executing the compiled model, the sum of the stages' `latency_us` values
+   ([MLA profiling](benchmarking.md#mla-profiling)), and the throughput is the batch
+   size divided by it. A component without a `latency_us` above 0 for every MLA stage
+   has neither; **Temperature (Junction)**
    with the SoC temperature, the hottest on-die sensor of each sample;
    and **CPU** with the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak. On the right,
@@ -338,8 +336,7 @@ in this order:
    LLM or VLM.
    The tiles, context line, and **Performance Details** are the
    [whole-model result](benchmarking.md#multi-component-models), with the
-   components and CPU step running together. Such a model has no
-   accelerator-only tiles, and the Performance card lists each component's
+   components and CPU step running together. The Performance card lists each component's
    accelerator-only throughput and latency. When each component was also measured alone, with Core's benchmark of
    that component on its own, the same card lists its throughput and latency under the
    **Pipeline throughput** and **Pipeline latency** rows, one row per component in

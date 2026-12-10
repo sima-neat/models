@@ -1429,7 +1429,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "This result format is not supported by this browser." in script
     assert '<p class="muted-message">Not measured at this revision.</p>' in script
     # Each headline tile shows one number; Performance Details has three cards on the left and two on the right.
-    assert "const tiles = kpiTiles(performance.measurements) + acceleratorTiles(performance.components)" in script
+    assert "const tiles = kpiTiles(performance.measurements) + socPowerTiles(" in script
     # A speech recognition report's headline is RTFx with the latency of one step.
     assert 'const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];' in script
     assert '"Performance Details", details.markup' in script

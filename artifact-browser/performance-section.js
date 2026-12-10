@@ -14,7 +14,7 @@ function metricRow({ label, text, unit }) {
   return `<div class="metric-row"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></dd></div>`;
 }
 
-// The headline metrics, one tile each. The accelerator's own two readings, SoC power, and inferences per watt follow them.
+// The headline metrics, one number each. Two more tiles follow them: SoC power and inferences per watt.
 const KPI_METRICS = ["throughput_fps", "latency_avg_ms"];
 const KPI_INFO = {
   throughput_fps: "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
@@ -224,16 +224,6 @@ const ACCELERATOR_READINGS = [
     ({ inferencesPerSecond }) => inferencesPerSecond && { text: inferencesPerSecond.toFixed(1), unit: "inferences/s" }],
   ["Accelerator-only latency", ACCELERATOR_LATENCY_INFO, ({ ms }) => ({ text: ms.toFixed(2), unit: "ms" })],
 ];
-
-// The accelerator alone in a model of one component. Several components have no single accelerator reading.
-function acceleratorTiles(components) {
-  const latency = components.length === 1 && components[0].mlaOnlyLatency;
-  if (!latency) return "";
-  return ACCELERATOR_READINGS.map(([name, info, reading]) => {
-    const value = reading(latency);
-    return value ? tile(name, value.text, value.unit, "", info) : "";
-  }).join("");
-}
 
 function acceleratorRows(components) {
   return ACCELERATOR_READINGS.map(([name, info, reading]) => {
@@ -471,8 +461,7 @@ function performanceContext(performance) {
 
 // The KPI tiles, the context line, and Performance details of one performance result.
 export function performanceSummary(performance, run, modelId, componentId = "") {
-  const tiles = kpiTiles(performance.measurements) + acceleratorTiles(performance.components)
-    + socPowerTiles(performance.measurements);
+  const tiles = kpiTiles(performance.measurements) + socPowerTiles(performance.measurements);
   const details = performanceDetails(performance, run);
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}
     <p class="performance-context">${escapeHtml(performanceContext(performance))}${measurementSource(run, modelId)}</p>

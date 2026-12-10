@@ -58,22 +58,15 @@ test('a component without a batch shows the accelerator-only latency and no acce
   for (const value of [missing, report({model: [stage(0, 782)]}, {batch: 0})]) {
     const html = card(page(value));
 
-    assert.equal(tiles(page(value))[2], 'Accelerator-only latency');
     assert.match(html, new RegExp(row('Accelerator-only latency', '<td>0\\.78<small>ms</small></td>')));
     assert.doesNotMatch(html, /Accelerator-only throughput/);
   }
 });
 
-test('the pipeline and the accelerator each have a throughput and a latency tile, and the card lists all four', () => {
+test('the headline holds the pipeline readings, and the card adds the accelerator-only ones', () => {
   const html = page(report({model: [stage(0, 300), stage(2, 482)]}, {batch: 4}));
-  const reading = (label) => html.match(new RegExp(`<div class="kpi"><span>${label}<span[^]*?<strong>([^<]+)<small>([^<]+)`)).slice(1).join(' ');
 
-  assert.deepEqual(tiles(html), ['Pipeline throughput', 'Pipeline latency',
-    'Accelerator-only throughput', 'Accelerator-only latency', 'SoC power', 'Inferences/Watt']);
-  assert.equal(reading('Pipeline throughput'), '886.9 inferences/s');
-  assert.equal(reading('Pipeline latency'), '2.41 ms');
-  assert.equal(reading('Accelerator-only throughput'), '5115.1 inferences/s');
-  assert.equal(reading('Accelerator-only latency'), '0.78 ms');
+  assert.deepEqual(tiles(html), ['Pipeline throughput', 'Pipeline latency', 'SoC power', 'Inferences/Watt']);
   assert.deepEqual(rowLabels(html),
     ['Pipeline throughput', 'Pipeline latency', 'Accelerator-only throughput', 'Accelerator-only latency']);
   assert.match(card(html), new RegExp(row('Accelerator-only throughput', '<td>5115\\.1<small>inferences/s</small></td></tr><tr><th scope="row">')
