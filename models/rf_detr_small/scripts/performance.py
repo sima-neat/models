@@ -56,7 +56,6 @@ def select_top_proposals(scores: pyneat.Tensor, boxes: pyneat.Tensor) -> pyneat.
         raise ValueError("proposal scores and boxes must be finite")
     order = np.argsort(-scores, axis=1, kind="stable")[:, :QUERY_COUNT]
     proposals = np.take_along_axis(boxes, order[..., None], axis=1)
-    # from_numpy copies the proposals to DSP memory, where the decoder's input stage reads them.
     return pyneat.Tensor.from_numpy(proposals)
 
 

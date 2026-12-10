@@ -147,7 +147,7 @@ def test_keypoints_return_to_the_original_image_pixels(rotation: int, load_scrip
     np.testing.assert_allclose(script.original_pixels(points.astype(np.float64), image), stretched * [2, 3])
 
 
-def test_the_mpk_takes_each_input_as_one_row_in_dsp_memory_and_scores_every_pair(
+def test_the_mpk_takes_each_input_as_one_row_and_scores_every_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     script = load_script("accuracy")

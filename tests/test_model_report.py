@@ -406,8 +406,8 @@ class Tensor:
         return cls(array.copy() if copy or memory == "DSP" else array, memory=memory, **options)
 
 
-# The PyNeat names the performance scripts read, each standing for itself. Only Core's current names are here, so a
-# script that reads a deprecated one, such as the EV74 memory, fails.
+# The PyNeat names the scripts use, each standing for itself. TensorMemory holds only Core's current names, so a
+# script the tests run fails on a deprecated one, such as EV74.
 PYNEAT_ENUMS = {
     "InputKind": ("Image", "Tensor"),
     "AutoFlag": ("On", "Off"),
@@ -808,11 +808,14 @@ def test_model_code_uses_cores_mla_stats_names():
 
 
 def test_model_code_uses_cores_dsp_and_cpu_names():
-    """Core 0.7 renamed the EV74 to the DSP and the A65 to the CPU, warns on each old name, and removes them in 1.0.
-    The fakes reject an old name only in the scripts the tests run; this covers every script."""
+    """No model script or shared benchmark module uses a name Core 0.7 warns on and removes in a future release
+    (core#1648): TensorMemory.EV74 or A65, Tensor.cvu, an EV74, CVU or A65 run target, a legacy memory string, or
+    Preproc's next_cpu. The fake rejects only a TensorMemory name, and only in the scripts the tests run. This check
+    covers every script."""
     old_names = re.compile(
-        r"TensorMemory\.(EV74|A65)\b|DeviceType\.SIMA_(APU|CVU|MLA)\b|SimaKernelTarget\.(A65|EV74)\b|\.cvu\("
-        r"|(_target|next_element)\s*=\s*[\"'](EV74|CVU|A65|APU)[\"']|memory\s*=\s*[\"'](EV74|CVU|SIMA_CVU|A65)[\"']",
+        r"TensorMemory\.(EV74|A65)\b|\.cvu\b"
+        r"|\b(pre_run|post_run|preprocess|postprocess)_target\s*=\s*[\"'](EV74|CVU|A65)[\"']"
+        r"|\bmemory\s*=\s*[\"'](EV74|A65|CVU|SIMA[-_]CVU)[\"']|\bnext_cpu\s*=",
         re.IGNORECASE,
     )
     uses = [

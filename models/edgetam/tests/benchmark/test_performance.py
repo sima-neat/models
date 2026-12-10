@@ -215,6 +215,21 @@ def test_every_component_needs_its_mpk(script: ModuleType) -> None:
         script.parse_mpks(mpks[:-1])
 
 
+def test_the_image_encoder_writes_on_the_dsp_and_the_mask_decoder_reads_on_the_cpu(
+    script: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(script.pyneat, "ModelOptions", lambda: SimpleNamespace(
+        preprocess=SimpleNamespace(resize=SimpleNamespace(), color_convert=SimpleNamespace(),
+                                   normalize=SimpleNamespace()),
+        processcvu=SimpleNamespace(),
+    ))
+
+    image, decoder = script.image_options(), script.decoder_options()
+
+    assert vars(image.processcvu) == {"post_run_target": "DSP"}
+    assert vars(decoder.processcvu) == {"pre_run_target": "CPU"}
+
+
 def test_performance_meets_its_expected_values(
     performance: dict[str, Any], model_dir: Path, build_profile: str
 ) -> None:

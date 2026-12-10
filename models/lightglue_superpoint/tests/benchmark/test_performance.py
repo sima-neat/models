@@ -56,13 +56,12 @@ def script(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyP
     return script
 
 
-def test_inputs_go_to_neat_channels_last_in_dsp_memory(script: ModuleType) -> None:
+def test_inputs_go_to_neat_channels_last_with_cores_default_placement(script: ModuleType) -> None:
     inputs = {name: np.zeros(shape, np.float32) for name, shape in script.INPUT_SHAPES.items()}
 
     tensors = script.input_tensors(inputs)
 
     assert [array.shape for array, _ in tensors] == [(1, 1, 512, 128), (1, 1, 512, 256)] * 2
-    # Without a memory option, from_numpy places each tensor in DSP memory.
     assert all(options == {} for _, options in tensors)
 
 
