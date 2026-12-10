@@ -187,14 +187,19 @@ not the MPK alone:
    It sets `preprocess.input_max_width` and `input_max_height` to the frame
    size. Otherwise Neat sizes its input buffers for 1920x1080, and the
    execution plan shows that size as the model's input.
-   YOLO26 resizes with `ResizeMode.Letterbox` and keeps Neat's default
-   scaling of pixels to [0, 1]. ResNet-50 and RF-DETR's backbone resize with
-   `ResizeMode.Stretch` and set `preprocess.preset =
+   YOLO26 resizes with `ResizeMode.Letterbox` and scales pixels to [0, 1]
+   with `normalize.has_explicit_stats = True`, which marks the default mean 0
+   and standard deviation 1 as explicit. ResNet-50 and RF-DETR's backbone
+   resize with `ResizeMode.Stretch` and set `preprocess.preset =
    NormalizePreset.ImageNet`. ViT-B/16, CLIP ViT-B/16 and SigLIP 2 ViT-B/16
    also stretch, and set their own mean and standard deviation (0.5 for
    ViT-B/16) in `preprocess.normalize.mean` and `stddev` with
    `normalize.has_explicit_stats = True`. Without a preset or explicit
-   statistics, Neat applies no mean or standard deviation.
+   statistics, Neat does not normalize the frame.
+   Each script sets `resize.enable = AutoFlag.On` beside the resize mode, so
+   the resize runs with that mode. It leaves the other `enable` switches at `Auto` and the resize
+   size unset: the formats, the preset and the statistics turn their steps
+   on, and Neat takes the size from the MPK.
 
 The report's `workload` names the dataset, the image, the frame, and the
 decoder settings. Preprocessing is part of the measurement and can bound
@@ -224,11 +229,13 @@ image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
 
 A speech recognition model measures recordings of its accuracy dataset, and
-every speech model measures them the same way. Parakeet TDT 0.6B v3 and
-Nemotron 3.5 ASR Streaming 0.6B read FLEURS en-US test. `performance_recordings`
-in [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
+every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
+Nemotron 3.5 ASR Streaming 0.6B, and the Whisper models read FLEURS en-US test.
+For Parakeet and Nemotron, `performance_recordings` in
+[`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
 first recordings in filename order that together hold at least 30 s of audio,
-and each recording stays whole.
+and each recording stays whole. The Whisper models measure window clips, which
+the end of this section describes.
 [`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
 then times them. One pass transcribes each recording once, one after another,
 each from fresh model state, as fast as the model allows. Two warm-up passes run
@@ -240,12 +247,25 @@ Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
 `decoder_latency_ms` are the mean time of that step's log-mel features, its
 encoder call with its tensors, and its token decoding. A recording's first step
 also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+A Whisper model runs behind Neat's GenAI server, which takes one whole recording
+per request and transcribes it in one 30 s window. Shorter audio is padded with
+silence, and audio past 30 s is dropped. Both Whisper scripts read the window
+from `n_samples` and `sampling_rate` in the deployment's
+`devkit/preprocessor_config.json`, and send each request through
+[`tools/model_inputs/genai_transcription.py`](../tools/model_inputs/genai_transcription.py).
+Its performance measures clips: `window_clips` in `fleurs.py` joins consecutive
+recordings in filename order as far as whole recordings fit in the window, and
+the script measures the first 10 clips. A FLEURS recording holds about 10 s, so one recording per request would
+time mostly the padding. Its step is one clip, its first step counts toward the
+latencies, and its report holds no stage latencies, because the script cannot
+time the stages apart from outside the server. Both Whisper scripts stop with an
+error for a recording longer than the window, whose transcript would miss the rest.
 The report holds no `throughput_fps` and no `energy_per_inference_joules`,
 because a step of one model holds a different amount of audio from a step of
 another. Compare speech models by `rtfx`. The script passes one sentence that names what the model
 runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
-and 2 s lookahead audio, or Nemotron's 560 ms cached chunks. The workload holds
-that sentence with the number of recordings and the audio they hold.
+and 2 s lookahead audio, or Nemotron's 320 ms cached chunks. The workload holds
+that sentence with the number of recordings or clips and the audio they hold.
 
 A model without an accuracy dataset builds a fixed, realistic input in its
 own script and takes no `--dataset`. An image model passes one 1280x720 RGB
@@ -303,6 +323,9 @@ synthetic inputs, 1000 samples, a latency and a throughput pass of at least 60 s
 each, and the MLA layer and stage stats. That run keeps the component's route, Neat
 preprocessing included for the first component, and leaves out the CPU work between
 components, so it answers how fast the component is on its own on the route the model runs.
+Core's synthetic image has the component's model input shape. When that is larger than the
+1280x720 frame the input buffers are sized for, as EdgeTAM's 1024x1024 image encoder is, the
+script passes the frame to that component's run through `BenchmarkOptions.inputs`.
 
 The script fills a `pyneat.BenchmarkReport` with what it timed and passes it
 to `model_report.from_performance()` with the monitor's telemetry, each component's
@@ -568,7 +591,11 @@ without recompiling. See
 ## LLiMa text and image performance
 
 LLMs and VLMs declare `performance: {}`. The stage uses Core's LLiMa runtime and
-MoLE from the LLiMa revision that `deps/manifest.json` pins.
+MoLE from the LLiMa release that `deps/manifest.json` pins. It is the release of the
+same version as the Core release, such as `llima@v0.6.2` beside `core@v0.6.2`. Installing
+Core puts LLiMa's runtime packages of its version on the DevKit, but not MoLE, which the
+LLiMa pin installs and which drives that runtime. `resolve-benchmark-runtime`
+rejects any other LLiMa pin.
 
 | Deployment | Workloads |
 | --- | --- |

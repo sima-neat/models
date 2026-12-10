@@ -53,10 +53,8 @@ options = pyneat.ModelOptions()
 options.preprocess.kind = pyneat.InputKind.Image
 options.preprocess.input_max_width = FRAME_WIDTH
 options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
+options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 model = pyneat.Model(args.mpk, options)
 
@@ -111,13 +109,26 @@ Set the model's own resize and normalization:
 
 | Model | Resize | Normalization |
 | --- | --- | --- |
-| YOLO26 | `ResizeMode.Letterbox` | Neat's default scaling of pixels to [0, 1] |
+| YOLO26 | `ResizeMode.Letterbox` | `normalize.has_explicit_stats = True`, which marks the default mean 0 and standard deviation 1 as explicit: pixels / 255 |
 | ResNet-50, RF-DETR's backbone | `ResizeMode.Stretch` | `preprocess.preset = NormalizePreset.ImageNet` |
 | ViT-B/16, CLIP ViT-B/16, SigLIP 2 ViT-B/16 | `ResizeMode.Stretch` | their own `preprocess.normalize.mean` and `stddev` (0.5 for ViT-B/16), with `normalize.has_explicit_stats = True` |
 
-Without a preset or explicit statistics, Neat applies no mean or standard
-deviation. Give a Model one frame size only, because Core builds the benchmark
-runner for the frame it receives.
+Ask for each step with the settings that describe it:
+
+- Normalization turns on only from a preset or from
+  `normalize.has_explicit_stats = True`. Without either, Neat does not
+  normalize the frame.
+- Color conversion turns on from `color_convert.input_format` or
+  `output_format`.
+- Set `resize.enable = AutoFlag.On` beside `resize.mode` or
+  `resize.pad_value`, so the resize runs with that mode. Leave `resize.width` and `height` unset, so Neat takes the size from the MPK.
+- Leave `preprocess.enable` unset, and `color_convert.enable` and
+  `normalize.enable` at their default, `Auto`: the settings above already turn
+  each step on. Set one of them to `AutoFlag.Off` only to turn its step off, as
+  the tensor route below does.
+
+Give a Model one frame size only, because Core builds the benchmark runner for
+the frame it receives.
 
 Other inputs:
 
@@ -293,14 +304,15 @@ report.save(output)
   pass and each step, and the last pass's transcript of each recording by file
   name.
 - `transcriber.transcribe(audio)` is the model's own. It yields a `Step` after
-  each step, such as a window or a chunk: the text so far, and the seconds the
-  step's stages took. The last step's text is the transcript. A transcript
+  each step, such as a window or a chunk: the text so far, the seconds the step
+  took, and the seconds its stages took. The last step's text is the transcript. A transcript
   without visible text stops the measurement.
 - The report holds `rtfx`, the latency of one step, and the feature, encoder,
-  and decoder latency of that step. It holds no `throughput_fps`
-  ([metrics](metrics.md#speech-recognition-metrics)). The latencies leave out
-  each recording's first step, so `report` fails when the recordings give
-  fewer than two later steps.
+  and decoder latency of that step when the model times them. It holds no
+  `throughput_fps` ([metrics](metrics.md#speech-recognition-metrics)). The
+  latencies leave out each recording's first step unless the script passes
+  `first_step_includes_setup=False`. `report` fails when the recordings give
+  fewer than two steps for the latencies.
 - The MLA stats come from `Model.benchmark` on the encoder MPK. They are the
   encoder-only timing, separate from the CPU stages. `Model.benchmark` fails
   with `tensor-set envelope exceeds GStreamer's memory-slot limit` on an MPK
@@ -325,9 +337,28 @@ report.save(output)
 
   A streaming model marks `encoder` after it has fed the state outputs back as
   the next call's inputs, so that work counts as the encoder's.
+- A model the script cannot time from inside, such as a Whisper deployment
+  behind Neat's GenAI server, marks no stage and yields
+  `clock.step_without_stages(text)` once per request. Its report holds `rtfx`
+  and the latency of one step, which is one whole request, and no stage
+  latencies. A model that transcribes one fixed window per request measures
+  requests that fill it. Whisper reads its window, 30 s, from `n_samples` and
+  `sampling_rate` in the deployment's `devkit/preprocessor_config.json`, and
+  joins consecutive recordings with
+  `fleurs.window_clips(dataset, transcriber.window_seconds, count)`, because its
+  server pads each request to the window. Its script also stops for a recording
+  longer than the window, which the server would cut. Such a step sets nothing up, so the script passes
+  `first_step_includes_setup=False` to `measure_transcription`, and every step
+  counts toward the latency.
 - `performance.py` and `accuracy.py` each hold the code that runs the model, such
   as the frontend, the encoder calls, and the decoder. Keep the two copies the
   same, so the timed model is the scored one.
+- A streaming model's second audio window reaches back before the recording
+  when the first call's mel frames times the hop are fewer samples than half
+  the FFT size. Nemotron 3.5 ASR Streaming at 80 ms reads 1 frame of 160
+  samples against an FFT of 512, so its second window starts 96 samples before
+  sample 0. Fill those samples with zeros, as the centered STFT does. A Python
+  slice from a negative start reads from the end of the recording instead.
 - Run the MPK through `pyneat.Model`, so the report holds its execution plan.
   Core exports no execution plan for a hand-built `Graph`. Nemotron 3.5 ASR
   Streaming runs a hand-built `Graph` anyway, because its state tensors go back

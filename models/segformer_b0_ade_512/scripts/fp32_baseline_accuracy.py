@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
     parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score the first images only, for a quick check")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     root, images, _ = accuracy.parse_dataset(parser, args.dataset, args.limit)
 

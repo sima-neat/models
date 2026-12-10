@@ -10,7 +10,6 @@ import argparse
 import contextlib
 import io
 import json
-import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -21,6 +20,7 @@ import model_report
 import numpy as np
 import pyneat
 from faster_coco_eval import COCO, COCOeval_faster
+from model_inputs import subset
 from model_report import log
 from PIL import Image
 
@@ -65,10 +65,8 @@ def image_options(max_width: int, max_height: int) -> pyneat.ModelOptions:
     """The backbone's: Neat stretches each original-size image to 640x640 and scales it to [0, 1]."""
     options = pyneat.ModelOptions()
     options.preprocess.kind = pyneat.InputKind.Image
-    options.preprocess.enable = pyneat.AutoFlag.On
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-    options.preprocess.normalize.enable = pyneat.AutoFlag.On
+    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.normalize.mean = [0.0, 0.0, 0.0]
     options.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
     options.preprocess.normalize.has_explicit_stats = True
@@ -213,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="backbone=<path> and decoder=<path>")
     parser.add_argument("--dataset", required=True, help="coco-2017-val=<directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="seeded sample; default evaluates all images")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     if dataset_id != "coco-2017-val":
@@ -222,9 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset / ANNOTATIONS))
     available = sorted(ground_truth.getImgIds())
-    if args.limit is not None and not 0 < args.limit <= len(available):
-        raise SystemExit("--limit must be positive and no larger than the image count")
-    image_ids = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
+    image_ids = subset.sample(available, args.limit)
     records = ground_truth.loadImgs(image_ids)
     # Class index -> COCO category ID, including the gaps in COCO's numbering.
     categories = np.asarray(sorted(ground_truth.getCatIds()), dtype=np.int64)

@@ -9,9 +9,9 @@ that frame.
 
 Latency runs one frame at a time and reports each step's share. In the throughput pass the image encoder works ahead
 on the next frames while the tracker finishes the current one. A frame's memory attention needs the previous frame's
-memory, so the other three components run in order. Then it measures each component alone with Core's benchmark and
-synthetic inputs, for its own latency, throughput, power and MLA stats beside the whole model's, and records each
-MPK's execution plan.
+memory, so the other three components run in order. Then it measures each component alone with Core's benchmark, the
+image encoder on the same 720p frame and the others on Core's synthetic inputs, for its own latency, throughput, power
+and MLA stats beside the whole model's, and records each MPK's execution plan.
 """
 
 from __future__ import annotations
@@ -107,11 +107,9 @@ def image_options() -> pyneat.ModelOptions:
     # Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
     options.preprocess.input_max_width = FRAME_WIDTH
     options.preprocess.input_max_height = FRAME_HEIGHT
-    options.preprocess.enable = pyneat.AutoFlag.On
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-    options.preprocess.normalize.enable = pyneat.AutoFlag.On
-    # Without a preset Neat only scales pixels to [0, 1]; the model expects ImageNet mean and std.
+    options.preprocess.resize.enable = pyneat.AutoFlag.On
+    # The model expects ImageNet mean and std, which the preset sets and turns on.
     options.preprocess.preset = pyneat.NormalizePreset.ImageNet
     # The output stage runs on the EV74 and writes memory the other components' input stages read, so the
     # embeddings and features pass on without a copy. The CPU output stage writes memory only the CPU reads.
@@ -296,11 +294,15 @@ class Tracker:
         return mask
 
 
-def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
+def measure_component(name: str, model: pyneat.Model, frame: pyneat.Tensor | None = None) -> model_report.Report:
     """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
-    options and Core's synthetic inputs, giving its latency, throughput, power and MLA stats. These never enter the
-    whole model's numbers."""
+    options, on the frame when one is given and on Core's synthetic inputs otherwise, giving its latency, throughput,
+    power and MLA stats. These never enter the whole model's numbers."""
     options = pyneat.BenchmarkOptions()
+    source = "Core's synthetic inputs"
+    if frame is not None:
+        options.inputs = [frame]
+        source = f"the {FRAME_WIDTH}x{FRAME_HEIGHT} frame"
     options.num_samples = COMPONENT_SAMPLES
     options.min_duration_ms = MIN_DURATION_S * 1000
     options.include_mla_layer_stats = True
@@ -311,8 +313,8 @@ def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
     return model_report.from_performance(
         benchmark,
         {name: model},
-        workload=f"{name} alone: Core's synthetic inputs through the options the whole model loads it with, without "
-        "the CPU work between components",
+        workload=f"{name} alone: {source} through the options the whole model loads it with, without the CPU work "
+        "between components",
     )
 
 
@@ -494,7 +496,11 @@ def benchmark_tracking(mpks: dict[str, Path], dataset_id: str, dataset: Path, ou
         for runner in tracker.runners.values():
             runner.close()
     # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
-    components = {name: measure_component(name, model) for name, model in models.items()}
+    # Core's synthetic image has the encoder's 1024x1024 input shape, which its frame-sized input buffers cannot hold.
+    components = {
+        name: measure_component(name, model, frame if name == "image_encoder" else None)
+        for name, model in models.items()
+    }
     frame_name = f"{dataset_id} {image.parent.name}/{image.name}"
     write_report(output, frame_name, latencies, throughput, models, components)
     shares = ", ".join(f"{step} {steps_ms[step]:.2f} ms" for step in [*COMPONENTS, "cpu"])

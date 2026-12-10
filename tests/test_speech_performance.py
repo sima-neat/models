@@ -65,7 +65,7 @@ def monitors(monkeypatch, clock):
 
 
 def step(text, features=0.0, encoder=0.0, decoder=0.0):
-    return Step(text, {"features": features, "encoder": encoder, "decoder": decoder})
+    return Step(text, {"features": features, "encoder": encoder, "decoder": decoder}, features + encoder + decoder)
 
 
 def transcriber(clock, seconds_per_recording):
@@ -111,6 +111,39 @@ def test_the_measurement_runs_until_it_has_enough_passes_and_enough_time(
     )
 
     assert len(measured.pass_seconds) == passes
+
+
+def test_first_steps_that_set_nothing_up_count_toward_the_latency(clock, monitors, monkeypatch):
+    monkeypatch.setattr(speech_performance, "MIN_PASSES", 2)
+    monkeypatch.setattr(speech_performance, "MIN_SPAN_SECONDS", 0)
+
+    def transcribe(audio):
+        # One step per recording that takes a tenth of the recording's length and cannot time its stages apart.
+        seconds = len(audio) / SAMPLE_RATE / 10
+        clock.now += seconds
+        yield Step("speech", {}, seconds)
+
+    measured = speech_performance.measure_transcription(
+        transcribe, AUDIO, sample_rate=SAMPLE_RATE, first_step_includes_setup=False
+    )
+
+    assert measured.first_step_seconds == []
+    assert measured.step_seconds == pytest.approx([1.2, 1.0, 0.8] * 2)
+    assert measured.stage_seconds == {}
+    assert measured.span_seconds == pytest.approx(6)
+
+
+def test_steps_that_only_partly_time_their_stages_stop_the_measurement(clock, monitors, monkeypatch):
+    monkeypatch.setattr(speech_performance, "MIN_PASSES", 1)
+    monkeypatch.setattr(speech_performance, "MIN_SPAN_SECONDS", 0)
+
+    def transcribe(audio):
+        yield step("")
+        yield step("speech", 1, 1, 1)
+        yield Step("more speech", {}, 3)
+
+    with pytest.raises(ValueError, match="1 of 2 steps time their stages"):
+        speech_performance.measure_transcription(transcribe, AUDIO[:1], sample_rate=SAMPLE_RATE)
 
 
 def test_a_transcript_without_visible_text_stops_the_measurement(clock, monitors):
@@ -183,7 +216,7 @@ def test_the_report_gives_rtfx_and_the_latency_of_a_step_with_its_stages(monitor
     # A step is no inference that models share, so a speech report holds no rate or energy per inference.
     assert "throughput_fps" not in metrics and "energy_per_inference_joules" not in metrics
     assert document["workload"].startswith(
-        "Test recordings through the test pipeline. One pass transcribes the 3 recordings, 30.000 s of audio,"
+        "Test recordings through the test pipeline. One pass transcribes all 3 of them, 30.000 s of audio,"
     )
     component = document["components"]["model"]
     assert component == {
@@ -200,6 +233,27 @@ def test_the_report_gives_rtfx_and_the_latency_of_a_step_with_its_stages(monitor
         "step_seconds": [0.1, 0.2, 0.3, 0.4, 0.5],
         "transcripts": {"1.wav": "first", "2.wav": "second", "3.wav": "third"},
     }
+
+
+def test_a_report_of_whole_steps_holds_no_stage_latency_and_says_what_it_measured(monitors):
+    measured = measured_transcription(first_step_seconds=[], stage_seconds={})
+
+    report = speech_performance.report(
+        measured,
+        {"model": speech_performance.ModelWithoutExecutionPlan("The model runs inside a server")},
+        recordings=["1.wav", "2.wav", "3.wav"],
+        pipeline="Test recordings.",
+        mla_layer_stats={"model": {"status": "not requested", "layers": []}},
+        mla_stage_stats={"model": {"status": "not requested", "stages": []}},
+    )
+
+    SCHEMA.validate(report.document)
+    metrics = report.document["metrics"]
+    assert metrics["rtfx"] == 10 and metrics["latency_avg_ms"] == pytest.approx(300)
+    assert not set(speech_performance.STAGE_METRICS.values()) & set(metrics)
+    workload = report.document["workload"]
+    assert "Latency is the time for one step whose audio is ready. The passes run unpaced" in workload
+    assert "its stages" not in workload and "first step" not in workload
 
 
 def test_a_measurement_with_one_step_per_recording_cannot_report_a_latency(monitors):

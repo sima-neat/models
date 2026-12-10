@@ -24,3 +24,5 @@ models:
   - superpoint               # feature point detection
   - superglue_outdoor        # feature matching
   - netvlad                  # loop closure
+  - rf_detr_nano             # detection with a backbone and a decoder component
+  - nemotron_3_5_asr_streaming_0_6b_320ms  # speech recognition with a CPU decoder

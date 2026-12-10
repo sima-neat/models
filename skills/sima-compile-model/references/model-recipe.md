@@ -66,7 +66,7 @@ helper therefore recompiles the model, even when only `accuracy.py` imports it.
 | `compilation` | the source's `format` (`onnx` or `huggingface`), its pinned `source` (or `conversion`), and the `components` in run order |
 | `calibrations` | the dataset archives build profiles calibrate on |
 | `build_profiles` | the variants you can build, with each component's compiler `parameters` |
-| `numerical_fidelity` | optional compiled-versus-source comparison during compilation |
+| `numerical_fidelity` | optional quantized-versus-source comparison during compilation, before the MLA compile |
 | `accuracy`, `performance` | the DevKit stages the model declares |
 | `reference_metrics` | the scores the official model publishes |
 
@@ -83,11 +83,12 @@ say why in a comment in `model.yaml`:
 | GitHub | `https://github.com/<owner>/<repository>/releases/download/<tag>/<file>`, a release file of a public repository |
 | GitHub raw files | `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<file>`, with the full 40-character commit |
 | OpenMMLab | `https://download.openmmlab.com/<project>/<version>/<config>/<name>-<hash>.pth`, a released checkpoint whose name ends with the first 8 hex digits of its SHA-256 |
+| Meta AI Research | `https://dl.fbaipublicfiles.com/<project>/[<folders>/]<name>.pth`, a checkpoint released with a paper, under a lowercase project folder, for projects that publish their weights only there |
 
-The owner of a repository can replace a GitHub release file, so only
-`conversion.source` pins one. Mutable branches, `releases/latest`, credentials,
-query parameters, and fragments are rejected. Record each hash from the exact
-bytes:
+No commit or hash addresses a GitHub release file or a Meta AI Research
+checkpoint, so its owner can replace or delete it, and only `conversion.source`
+pins one. Mutable branches, `releases/latest`, credentials, query parameters,
+and fragments are rejected. Record each hash from the exact bytes:
 
 ```bash
 shasum -a 256 /path/to/model.onnx
@@ -202,6 +203,29 @@ comparable with the official model.
 - Check a streaming encoder against its checkpoint over at least two
   consecutive chunks. The first chunk runs on zero caches, so it does not
   measure the cache path. Nemotron 3.5 ASR Streaming 0.6B shows this check.
+- A block that the upstream code attaches with a forward hook, such as one that
+  replaces a submodule's output, does not run in an export that calls each part's
+  own forward function. Export the block as a part of its own. Compare the joined
+  export with the upstream model run with its hook registered, on input without
+  padding, and keep that comparison in the compile so that every build runs it.
+  Fluid Speech Pro's frame cleaner is such a block. The compile's upstream check
+  finds its verbatim encoder within 9.56e-4 of the upstream encoder.
+- An export for a fixed window pads its input. A stage with a bias, such as a
+  projection, leaves nonzero values in the padded rows, where the upstream model
+  on the unpadded input has no rows. A convolution over rows after that stage,
+  such as a depthwise convolution over frames, then reads those values into the
+  last rows that hold audio. Multiply the convolution's input by the padding
+  mask, given as a model input, so the rows that hold data match the upstream
+  model. The tests of Fluid Speech Pro's `surgery.py` show that its frame cleaner
+  matches the upstream block with the mask and differs without it.
+- Export a cache-aware streaming encoder only at a lookahead its checkpoint was
+  trained with, and choose among those by measuring each. Nemotron 3.5 ASR
+  Streaming 0.6B lists 0, 3, 6, and 13 frames of 80 ms as
+  `supported_num_lookahead_tokens` in its `processor_config.json`, so its chunks
+  are 80, 320, 560, and 1120 ms. A shorter chunk returns text sooner. Its FP32
+  WER on all 647 FLEURS en-US test recordings was 0.0826 at both 320 and 560 ms,
+  so the FP32 model alone does not show what a chunk costs: measure the compiled
+  build on a DevKit at each chunk you consider.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.
@@ -265,6 +289,15 @@ its components in one invocation named after it. The recipe does this:
   whose step differs from a helper keeps its own code, such as one that takes
   a checkpoint like `weights.pth` as `--model` and parses its own command line,
   or one that compares outputs between several components.
+- The MPK audit identifies the model's outputs by their order and byte sizes,
+  not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
+  that no other plugin reads, and the compiler names them after its last
+  plugin: `pass_through_out_0` and `pass_through_out_1` in a `dino_resnet_50`
+  build, `cast_4/assignment` in a `lightglue_superpoint` `w16a16` build. In
+  both `dino_resnet_50` builds they came in the ONNX's output order; check the
+  order on your own build: by byte size when the outputs' sizes differ, and
+  otherwise by comparing each MPK output with the ONNX's outputs on one input.
+  A float32 output takes four bytes per value.
 - When a compile fails without a clear error, compile again at `DEBUG`. Run a
   Models recipe with the environment variable `GITHUB_ACTIONS=true` set, which
   `compiler_log_level` reads. In your own recipe, pass

@@ -31,10 +31,10 @@ from calibration import (
     matcher_inputs,
     matches,
     pairs_file,
-    read_pairs,
     split_of,
     usable_pairs,
 )
+from model_inputs import subset
 from model_report import log
 
 THRESHOLDS = (5, 10, 20)
@@ -203,12 +203,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="yfcc100m-keypoints-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first pairs only")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     root = dataset_root(Path(dataset_dir))
-    available, usable = read_pairs(root), usable_pairs(root)
-    pairs = usable[: args.limit] if args.limit else usable
+    usable = usable_pairs(root)
+    pairs = subset.sample(usable, args.limit)
 
     # PyNeat runs on the board only; fp32_baseline_accuracy.py imports this script on a host.
     import pyneat
@@ -238,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     report = model_report.from_accuracy({
         dataset_id: {
             "metrics": metrics,
-            "split": split_of(root), "evaluated_samples": len(pairs), "available_samples": len(available),
+            "split": split_of(root), "evaluated_samples": len(pairs), "available_samples": len(usable),
             "details": {"inference_seconds": round(time.monotonic() - started, 1),
                         "mean_matches": round(mean_matches, 1)},
         },
