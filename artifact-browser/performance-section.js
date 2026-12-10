@@ -14,9 +14,12 @@ function metricRow({ label, text, unit }) {
   return `<div class="metric-row"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></dd></div>`;
 }
 
-// The pipeline tile's metrics. Tiles for the accelerator alone, SoC power, and inferences per watt follow it.
-const PIPELINE_METRICS = ["throughput_fps", "latency_avg_ms"];
-const PIPELINE_INFO = "End to end, over the whole execution graph, from input to result.\nThroughput: inferences completed per second, several inputs in flight.\nLatency: mean time for one inference.\nThe Execution Graph below shows the stages it covers.";
+// The headline metrics, one tile each. The accelerator's own two readings, SoC power, and inferences per watt follow them.
+const KPI_METRICS = ["throughput_fps", "latency_avg_ms"];
+const KPI_INFO = {
+  throughput_fps: "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
+  latency_avg_ms: "End to end: mean time for one inference over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
+};
 // A speech recognition report holds RTFx and no throughput, and its latency is the time of one step.
 const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];
 const SPEECH_RTFX_INFO = "Seconds of audio the board transcribes in one second. An RTFx of 8 means 8 seconds of audio per second.";
@@ -45,7 +48,6 @@ function speechLatencyInfo(measurements) {
     : "Time for one step whose audio is ready. The Workload says what one step holds.";
 }
 
-const ACCELERATOR_INFO = "The MLA alone, without preprocessing, postprocessing, or runtime overhead.\nThroughput: batch size / latency.\nLatency: mean time the MLA spends executing the compiled model, over 200 consecutive runs.";
 const ACCELERATOR_LATENCY_INFO = "Accelerator only: mean time the MLA spends executing the compiled model, over 200 consecutive runs. It excludes preprocessing, postprocessing, and runtime overhead.";
 const ACCELERATOR_THROUGHPUT_INFO = "Accelerator only: inferences per second of the MLA, calculated as batch size / accelerator-only latency. It excludes preprocessing, postprocessing, and runtime overhead.";
 
@@ -148,7 +150,7 @@ const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);
 
 // The tiles and cards place these metrics; any other measured metric is listed under Other measurements.
 const PLACED_METRICS = new Set([
-  ...PIPELINE_METRICS,
+  ...KPI_METRICS,
   ...Object.values(CSV_EXTRA_METRICS).flat(),
   ...DETAIL_CARDS.flatMap(([, , , , rows]) => rows.flatMap(([, keys]) => (Array.isArray(keys) ? keys : []))),
 ]);
@@ -158,22 +160,11 @@ function kpiTile(key, metric, info) {
   return value ? tile(value.label, value.text, value.unit, "", info) : "";
 }
 
-// One tile for a throughput and the latency beside it, such as "Pipeline throughput / latency" over
-// "83.1 inf/s / 25.72 ms". A reading the report misses is left out of both lines.
-function pairTile(name, throughput, latency, info) {
-  const readings = [["throughput", throughput && { ...throughput, unit: "inf/s" }], ["latency", latency]].filter(([, reading]) => reading);
-  if (!readings.length) return "";
-  const values = readings.map(([, { text, unit }]) => `<span>${escapeHtml(text)}<small>${escapeHtml(unit)}</small></span>`);
-  return `<div class="kpi kpi-pair"><span>${escapeHtml(`${name} ${readings.map(([reading]) => reading).join(" / ")}`)}${infoMark(info)}</span><strong>${values.join("<i>/</i>")}</strong></div>`;
-}
-
 function kpiTiles(measurements) {
-  if (recognizesSpeech(measurements)) {
-    const info = { rtfx: speechRtfxInfo(measurements), latency_avg_ms: `Mean of the step latency. ${speechLatencyInfo(measurements)}` };
-    return SPEECH_KPI_METRICS.map((key) => kpiTile(key, measurements[key], info[key])).join("");
-  }
-  const [throughput, latency] = PIPELINE_METRICS.map((key) => measuredValue(key, measurements[key]));
-  return pairTile("Pipeline", throughput, latency, PIPELINE_INFO);
+  const [keys, info] = recognizesSpeech(measurements)
+    ? [SPEECH_KPI_METRICS, { rtfx: speechRtfxInfo(measurements), latency_avg_ms: `Mean of the step latency. ${speechLatencyInfo(measurements)}` }]
+    : [KPI_METRICS, KPI_INFO];
+  return keys.map((key) => kpiTile(key, measurements[key], info[key])).join("");
 }
 
 // A label's trailing "(...)" qualifier, such as "Pipeline latency (mean / p50 / p95 / p99)", is set in quieter text after the name.
@@ -235,10 +226,13 @@ const ACCELERATOR_READINGS = [
 ];
 
 // The accelerator alone in a model of one component. Several components have no single accelerator reading.
-function acceleratorTile(components) {
+function acceleratorTiles(components) {
   const latency = components.length === 1 && components[0].mlaOnlyLatency;
   if (!latency) return "";
-  return pairTile("Accelerator-only", ...ACCELERATOR_READINGS.map(([, , reading]) => reading(latency)), ACCELERATOR_INFO);
+  return ACCELERATOR_READINGS.map(([name, info, reading]) => {
+    const value = reading(latency);
+    return value ? tile(name, value.text, value.unit, "", info) : "";
+  }).join("");
 }
 
 function acceleratorRows(components) {
@@ -477,7 +471,7 @@ function performanceContext(performance) {
 
 // The KPI tiles, the context line, and Performance details of one performance result.
 export function performanceSummary(performance, run, modelId, componentId = "") {
-  const tiles = kpiTiles(performance.measurements) + acceleratorTile(performance.components)
+  const tiles = kpiTiles(performance.measurements) + acceleratorTiles(performance.components)
     + socPowerTiles(performance.measurements);
   const details = performanceDetails(performance, run);
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}

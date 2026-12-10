@@ -25,7 +25,7 @@ function speechReport() {
 
 const result = (report) => ({run, parameters: {}, report});
 const page = (report) => performanceSummary(readPerformance(result(report)).value, run, 'speech');
-const tiles = (html) => [...html.matchAll(/<div class="kpi[^"]*"><span>([^<]+)/g)].map(([, label]) => label);
+const tiles = (html) => [...html.matchAll(/<div class="kpi"><span>([^<]+)/g)].map(([, label]) => label);
 const card = (html) => html.slice(html.indexOf('<h4>'), html.indexOf('</table>'));
 
 test('a speech report leads with RTFx and the latency of one step, and shows no rate per watt', () => {
@@ -59,7 +59,7 @@ test('a speech report without stage latencies lists none and points to the workl
 test('a report with throughput keeps its end-to-end latency explanation', () => {
   const html = page(JSON.parse(fixture));
 
-  assert.equal(tiles(html)[0], 'Pipeline throughput / latency');
+  assert.deepEqual(tiles(html).slice(0, 2), ['Pipeline throughput', 'Pipeline latency']);
   assert.match(html, /End to end: time for one inference over the whole execution graph/);
   assert.doesNotMatch(html, /whose audio is ready/);
 });
