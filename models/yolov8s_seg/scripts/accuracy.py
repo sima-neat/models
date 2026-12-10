@@ -8,7 +8,6 @@ import io
 import json
 import math
 import multiprocessing
-import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -22,16 +21,17 @@ import pyneat
 from calibration import IMAGE_SIZE, letterbox_geometry, preprocess_image
 from faster_coco_eval import COCO, COCOeval_faster
 from faster_coco_eval.core import mask as mask_util
+from model_inputs import subset
 from model_report import log
 
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
 # The published metrics are over the full val2017 split.
 VAL2017_IMAGES = 5000
-CLASSES = 80
-MASK_CHANNELS = 32
-PROTO_SIZE = IMAGE_SIZE // 4
-STRIDES = (8, 16, 32)
+CLASSES = 80  # same as surgery.CLASS_COUNT
+MASK_CHANNELS = 32  # same as surgery.MASK_CHANNELS
+PROTO_SIZE = IMAGE_SIZE // 4  # same as surgery.PROTO_SIZE
+STRIDES = (8, 16, 32)  # same as surgery.STRIDES
 # Ultralytics' COCO validation settings: keep every class score above 0.001 (several classes per box), then
 # class-aware NMS at IoU 0.7 over at most 30000 candidates, keeping at most 300 detections per image.
 SCORE_THRESHOLD = 0.001
@@ -43,7 +43,7 @@ CLASS_OFFSET = 7680
 # The logit whose sigmoid is SCORE_THRESHOLD: a logit at or below it is never kept, so the decoder skips its sigmoid.
 LOGIT_FLOOR = math.log(SCORE_THRESHOLD / (1 - SCORE_THRESHOLD))
 # Each box edge is a distribution over REG_MAX bins; its expected bin is the edge distance in cells.
-REG_MAX = 16
+REG_MAX = 16  # same as surgery.REG_MAX
 # On the CPU, Ultralytics' crop_mask crops with rounded box bounds, applied as Python slices, for fewer masks than
 # this, and with the exact bounds otherwise.
 SLICED_CROP_LIMIT = 50
@@ -72,9 +72,8 @@ WORKERS = 4
 PREFETCH = 8
 # NMS and mask decoding are per-detection Python work; 8 processes keep up with inference on the board's 16 cores.
 DECODERS = 8
-# The MPK returns bbox_0..2, class_logit_0..2 and mask_coeff_0..2, then mask_proto, all NHWC. Anchors are the
-# grid-cell centres of each level, row-major from stride 8 to stride 32, as Ultralytics' make_anchors lays them out.
-# Boxes are decoded in float32, like the exported head's arithmetic, so mask crop bounds round as Ultralytics' do.
+# The MPK returns bbox_0..2, class_logit_0..2, mask_coeff_0..2, then mask_proto, all NHWC. Anchors are cell centres,
+# row-major from stride 8 to 32. They are float32, so mask crop bounds round as Ultralytics' do.
 GRIDS = [IMAGE_SIZE // stride for stride in STRIDES]
 OUTPUT_SHAPES = [(1, size, size, channels) for channels in (4 * REG_MAX, CLASSES, MASK_CHANNELS) for size in GRIDS] + [
     (1, PROTO_SIZE, PROTO_SIZE, MASK_CHANNELS)
@@ -309,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of images")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     dataset = Path(dataset_dir)
@@ -320,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     available = sorted(ground_truth.getImgIds())
     if len(available) != VAL2017_IMAGES:
         raise SystemExit(f"expected {VAL2017_IMAGES} val2017 images, found {len(available)}")
-    image_ids = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
+    image_ids = subset.sample(available, args.limit)
     records = ground_truth.loadImgs(image_ids)
     # Ultralytics numbers the 80 COCO classes in category-id order.
     categories = np.array(sorted(ground_truth.getCatIds()))
