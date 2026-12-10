@@ -143,11 +143,11 @@ def test_bf16_activations_skip_calibration_and_int8_ones_calibrate_with_histogra
                  "quantization_scheme"):
         monkeypatch.setattr(recipe, name, lambda *args, _name=name, **kwargs: (_name, args, kwargs))
 
-    (_, _, int8), (_, _, bf16) = (
-        recipe._quantization_config(recipe.component_parameters(recipe.MODEL_DIR, profile, recipe.COMPONENT_ID))
-        for profile in ("w8a8", "w16a16")
+    (_, _, int8) = recipe._quantization_config(
+        recipe.component_parameters(recipe.MODEL_DIR, "w8a8", recipe.COMPONENT_ID)
     )
-    # model.yaml comments out the w8a16 profile until the simulator check passes, so its parameters are given here.
+    # model.yaml comments out the w16a16 and w8a16 profiles, so their parameters are given here.
+    (_, _, bf16) = recipe._quantization_config({"precision": "w16a16"})
     (_, _, int8_weights) = recipe._quantization_config({"precision": "w8a16"})
 
     assert int8 == {
@@ -408,9 +408,9 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_inputs(
     ("arguments", "message"),
     [
         (["--compile-invocation", "model"], "a build profile compiles in one invocation named after it"),
-        (["--build-profile", "w8a8", "--compile-invocation", "w8a8"], "w8a8 calibrates; pass --dataset"),
-        (["--compile-invocation", "w16a16"], "pass --fidelity-dataset"),
-        (["--compile-invocation", "w16a16", "--model", "model.onnx"], "--model must be the converted weights.pth"),
+        (["--compile-invocation", "w8a8"], "w8a8 calibrates; pass --dataset"),
+        (["--compile-invocation", "w8a8", "--dataset", "cal.tar.gz"], "pass --fidelity-dataset"),
+        (["--compile-invocation", "w8a8", "--model", "model.onnx"], "--model must be the converted weights.pth"),
     ],
 )
 def test_compile_main_rejects_an_incomplete_invocation(
@@ -427,7 +427,7 @@ def test_compile_main_rejects_an_incomplete_invocation(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["compile.py", "--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"]
+        ["compile.py", "--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a8"]
         + arguments,
     )
 
