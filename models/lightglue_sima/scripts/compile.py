@@ -44,7 +44,7 @@ from sima_utils.data.data_generator import DataGenerator
 from surgery import BF16_REGIONS, INPUTS, annotate_bf16_regions, assignment_matrix, export_matcher
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
-MODEL_ID = "lightglue_superpoint_open"
+MODEL_ID = "lightglue_sima"
 COMPONENT_ID = "model"
 OUTPUT_NAME = "assignment"
 # The least overlap of a build's matches with the ONNX's. The assignment's own cosine overstates the change: its entries

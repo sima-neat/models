@@ -314,7 +314,7 @@ def test_fidelity_compares_the_quantized_assignment_with_the_onnx_source(
     assert onnx_inputs == [{name: tuple(shape) for name, shape in recipe.INPUTS.items()}] * 2
     assert compiler_inputs == [recipe.INPUT_SHAPES] * 2
     assert (report["model_id"], report["build_profile_id"], report["samples"]) == (
-        "lightglue_superpoint_open", "w8a8", 2)
+        "lightglue_sima", "w8a8", 2)
     (metric,) = report["metrics"]
     assert metric["name"] == "assignment"
     assert metric["max_absolute_error"] == pytest.approx(0.9)

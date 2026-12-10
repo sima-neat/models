@@ -15,7 +15,7 @@ static. Each rewrite is exact and spares the compiler data movement:
 The export check compares the ONNX's assignment with transformers' own matcher on seeded synthetic pairs.
 compile.py calls export_matcher. To get the FP32 ONNX on a host, run:
 
-    python models/lightglue_superpoint_open/scripts/surgery.py --weights weights.pth --output model.onnx
+    python models/lightglue_sima/scripts/surgery.py --weights weights.pth --output model.onnx
 """
 
 import argparse

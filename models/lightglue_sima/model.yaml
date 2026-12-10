@@ -1,5 +1,5 @@
-display_name: LightGlue for SuperPoint Open
-description: Matches keypoints between two images, taking SuperPoint Open keypoints and descriptors as input; fine-tuned on drone-camera renders.
+display_name: LightGlue (SiMa)
+description: Matches keypoints between two images. Fine-tuned by SiMa.ai for SuperPoint Open's keypoints and descriptors, on drone-camera renders.
 model_type: vision
 tasks: [feature_matching]
 
@@ -11,29 +11,33 @@ architecture: lightglue
 
 # The official SuperPoint LightGlue weights (Apache-2.0) fine-tuned for SuperPoint Open's descriptors; the checkpoint
 # holds the matcher only. Its training images are Isaac Sim renders of an airfield scene built only from CC0 and
-# CC-BY-4.0 assets, credited in the Hugging Face repository's CREDITS.md.
+# CC-BY-4.0 assets.
 license:
   spdx: Apache-2.0
   redistribution: allowed
   attribution: LightGlue is developed by ETH Zurich's Computer Vision and Geometry Lab and distributed under Apache-2.0. These weights are SiMa.ai's fine-tune of the official SuperPoint LightGlue weights for SuperPoint Open, under Apache-2.0. The package holds the matcher only, not SuperPoint.
 
 upstream:
-  repository: https://huggingface.co/onat-inak/lightglue-superpoint-open
-  revision: 50b5618f013f1c6c42cde3734604d1a2be51ac82
+  repository: https://huggingface.co/onat-inak/lightglue-sima
+  revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
   derived_from: https://github.com/cvg/LightGlue/tree/5a650c444718caffc2669dc0094cde908f42dd73
 
 resources:
+  # NOTICE says that SiMa.ai changed the original weights. CREDITS.md credits the training scene's CC-BY-4.0 works.
   license:
     source:
-      uri: https://raw.githubusercontent.com/cvg/LightGlue/5a650c444718caffc2669dc0094cde908f42dd73/LICENSE
-      sha256: 0e6031ed3e62dc91dc8b1c8f240abd200b1083f60773362e64e339fe01d1bf18
-      size_bytes: 11340
-    install_path: licenses/LICENSE
+      repository: onat-inak/lightglue-sima
+      revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
+      files:
+        LICENSE: {sha256: 0e6031ed3e62dc91dc8b1c8f240abd200b1083f60773362e64e339fe01d1bf18, size_bytes: 11340}
+        NOTICE: {sha256: 328fa57bb652a16a76f05605b99ad02ef39e497e0618d058b56fb91d3866c384, size_bytes: 552}
+        CREDITS.md: {sha256: ca6b3cc4967624449072a1b77f4341336723b8558819654a3a03fd6995c2ca74, size_bytes: 3871}
+    install_path: licenses
 
 conversion:
   source:
-    repository: onat-inak/lightglue-superpoint-open
-    revision: 50b5618f013f1c6c42cde3734604d1a2be51ac82
+    repository: onat-inak/lightglue-sima
+    revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
     main_file: model.safetensors
     files:
       model.safetensors: {sha256: 289522512e0b98538d1e27a3b98e7bcbe134d37ef79831d7e38bf5835eb1808a, size_bytes: 49809620}

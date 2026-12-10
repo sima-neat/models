@@ -33,6 +33,14 @@ def _write_val(root: Path, images: int) -> Path:
     return root
 
 
+def _write_val_with_two_usable_pairs(root: Path) -> Path:
+    """Four images in three pairs, where the last image has 511 keypoints, so only the first two pairs are usable."""
+    images = _write_val(root, 4) / "annotations" / "images.txt"
+    rows = images.read_text(encoding="utf-8").replace("s/3.jpg 1280 960 0 512", "s/3.jpg 1280 960 0 511")
+    images.write_text(rows, encoding="utf-8")
+    return root
+
+
 def _diagonal() -> np.ndarray:
     """An assignment in which each keypoint matches the keypoint of the same index."""
     values = np.full((1, 512, 512), 1e-4, np.float32)
@@ -178,7 +186,27 @@ def test_a_non_finite_assignment_fails_the_run_instead_of_giving_matches(
     assignment[0, 7, 3] = value
 
     with pytest.raises(RuntimeError, match="NaN or infinite"):
-        script.evaluate(root, script.read_pairs(root), lambda inputs: assignment)
+        script.evaluate(root, script.usable_pairs(root), lambda inputs: assignment)
+
+
+def test_a_limit_scores_a_seeded_sample_of_the_usable_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    _write_val_with_two_usable_pairs(tmp_path / "yfcc100m-superpoint-open-val")
+    scored: list[list] = []
+    monkeypatch.setattr(script, "evaluate", lambda root, pairs, assignment_of: scored.append(pairs) or ({}, 0.0))
+    reports: list[dict] = []
+    monkeypatch.setattr(script.model_report, "from_accuracy", lambda datasets: (
+        reports.append(datasets) or SimpleNamespace(save=lambda output: None, document={"datasets": datasets})
+    ))
+    arguments = ["--mpk", "model=m.tar.gz", "--dataset", f"x={tmp_path}", "--output", "out", "--limit", "1"]
+
+    script.main(arguments)
+
+    # The seeded draw, not the first usable pair.
+    assert scored == [[script.Pair("s/1.jpg", "s/2.jpg")]]
+    assert (reports[0]["x"]["evaluated_samples"], reports[0]["x"]["available_samples"]) == (1, 2)
 
 
 def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
@@ -217,6 +245,28 @@ def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
     names.reverse()
     with pytest.raises(SystemExit, match="expected"):
         baseline.main(arguments)
+
+
+def test_the_fp32_baseline_scores_the_limit_sample_the_board_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    baseline = load_script("fp32_baseline_accuracy")
+    _write_val_with_two_usable_pairs(tmp_path / "yfcc100m-superpoint-open-val")
+    session = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name=name) for name in baseline.INPUT_SHAPES])
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=lambda path, providers: session))
+    scored: list[list] = []
+
+    def evaluate(root: Path, pairs: list, assignment_of: Callable) -> tuple[dict[str, float], float]:
+        scored.append(pairs)
+        return {}, 0.0
+
+    monkeypatch.setattr(baseline.accuracy, "evaluate", evaluate)
+    output = tmp_path / "fp32-baseline.json"
+
+    baseline.main(["--onnx", "model.onnx", "--dataset", f"x={tmp_path}", "--output", str(output), "--limit", "1"])
+
+    # The pair accuracy.py scores with --limit 1.
+    assert scored == [[baseline.accuracy.Pair("s/1.jpg", "s/2.jpg")]]
 
 
 def test_the_fp32_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_rows(

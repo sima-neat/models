@@ -3,9 +3,9 @@
 The baseline is the accuracy the package would reach without quantization, on the same 512-keypoint inputs and
 yfcc100m-superpoint-open val pairs. model.yaml publishes it as the reference_metrics entry with origin fp32_baseline.
 Run it on the model.onnx surgery.py exports from the converted weights, on a host with numpy, opencv-python-headless and
-onnxruntime, and tools/model_report on PYTHONPATH:
+onnxruntime, and tools on PYTHONPATH:
 
-    PYTHONPATH=tools python models/lightglue_superpoint_open/scripts/fp32_baseline_accuracy.py \\
+    PYTHONPATH=tools python models/lightglue_sima/scripts/fp32_baseline_accuracy.py \\
         --onnx model.onnx --dataset yfcc100m-superpoint-open-val=<directory> --output fp32-baseline.json
 """
 
@@ -18,6 +18,7 @@ from pathlib import Path
 import accuracy
 import numpy as np
 from calibration import INPUT_SHAPES, KEYPOINTS, dataset_root, usable_pairs
+from model_inputs import subset
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,11 +26,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--onnx", type=Path, required=True, help="the model.onnx surgery.py exports")
     parser.add_argument("--dataset", required=True, help="yfcc100m-superpoint-open-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score the first pairs only, for a quick check")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs, for a quick check")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
     root = dataset_root(Path(directory))
-    pairs = usable_pairs(root)[: args.limit]
+    pairs = subset.sample(usable_pairs(root), args.limit)
 
     import onnxruntime
 
