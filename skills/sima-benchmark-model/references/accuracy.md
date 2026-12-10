@@ -120,6 +120,14 @@ for image in images:
     logits = runner.run([tensor], timeout_ms=120000)[0].to_numpy(copy=False).reshape(-1)
 ```
 
+When scoring one sample on the CPU takes longer than running the model, score finished
+samples on a `ThreadPoolExecutor` while the model runs the next one, and read the
+results back in sample order. The executor's queue has no limit, so wait for the oldest
+result once two samples per thread are pending. Pass `to_numpy(copy=True)` for an output another thread
+reads, because `copy=False` returns memory the runner owns. When the scorer multiplies
+matrices with NumPy, set `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` before NumPy
+is imported, so that the threads do not compete for the same cores.
+
 `from_accuracy()` checks each dataset's result:
 
 - It needs `metrics`, `split`, `evaluated_samples`, and `available_samples`, and
@@ -157,6 +165,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
 | Scene Flow | depth estimation | `epe` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
+| YFCC100M (SuperPoint Open keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 
 A speech recognition model measures with the shared speech modules, so every
 model is scored the same way. `model_inputs.fleurs` reads the FLEURS recordings

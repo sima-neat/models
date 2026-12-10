@@ -171,6 +171,40 @@ A resource is a compile input, so adding or changing a license pin recompiles
 the model and remeasures it. LLiMa packages ship their deployment folder and
 take no resources.
 
+### Models SiMa.ai fine-tuned
+
+When SiMa.ai fine-tuned the weights of a downloadable ONNX model, every package also says
+so and credits the training data. Fine-tuning means training the original weights further.
+Quantizing them without training is not fine-tuning. A customer who passes the
+package on has neither the model page nor the checkpoint's repository. Keep these files
+beside the weights in that repository:
+
+| File | What it holds | When it is needed |
+|---|---|---|
+| `LICENSE` | the original model's license text, with its copyright line | always |
+| `NOTICE` | the original model's name, link, authors, and license, the statement that SiMa.ai changed the weights, and the text of the original's own `NOTICE` file when it has one | always |
+| `CREDITS.md` | the title, author, license, and link of each work in the training data whose license asks for attribution, such as CC-BY-4.0 | when the training data holds such a work |
+
+One `license` resource installs them all from one commit:
+
+```yaml
+resources:
+  license:
+    source:
+      repository: <owner>/<repository>
+      revision: <full commit>
+      files:
+        LICENSE: {sha256: <SHA-256>, size_bytes: <bytes>}
+        NOTICE: {sha256: <SHA-256>, size_bytes: <bytes>}
+        CREDITS.md: {sha256: <SHA-256>, size_bytes: <bytes>}
+    install_path: licenses
+```
+
+Set `upstream.derived_from` to the original model. In `license.attribution`, credit its
+authors and say that SiMa.ai fine-tuned the weights.
+
+### Build on demand
+
 Optional top-level `build-on-demand` is a boolean, default `false`. Only a
 model that LLiMa compiles sets it. When `true`, pushes validate the
 model and publish its metadata but never compile or measure it. Manual

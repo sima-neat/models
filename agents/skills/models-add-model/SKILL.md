@@ -26,7 +26,9 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    request will state.
 2. Declare `model.yaml` as [steps 2 to 8](../../../docs/adding-a-model.md#2-create-the-directory)
    and the [`model.yaml` reference](../../../docs/metadata-schema.md) describe, including the
-   license resource and the source model's published scores in `reference_metrics`. The step is
+   license resource, the `NOTICE` and `CREDITS.md` files of a [model SiMa.ai
+   fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and the source
+   model's published scores in `reference_metrics`. The step is
    done when `model-registry validate models/<model_id>` passes.
 3. When upstream publishes a checkpoint, write `convert.py` and its requirements as
    [`coding-style.md` "convert.py"](../../coding-style.md#convertpy) and [what `convert.py`

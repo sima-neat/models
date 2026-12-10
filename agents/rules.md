@@ -94,6 +94,11 @@ later or never. Apply them while you write.
   form](../docs/adding-a-model.md#3-pin-every-input), such as an official
   upstream GitHub release asset, only as a fallback, with its SHA-256 and byte
   count, and explain the fallback in a comment in `model.yaml`.
+- **Ship the notices of weights SiMa.ai fine-tuned.** Every package of such a downloadable
+  ONNX model installs `licenses/NOTICE`, which says SiMa.ai changed the original weights, and
+  `licenses/CREDITS.md` when a work in the training data asks for attribution. The model page
+  and the checkpoint's repository do not travel with a package
+  ([models SiMa.ai fine-tuned](../docs/metadata-schema.md#models-simaai-fine-tuned)).
 
 ### Conversion
 
@@ -197,8 +202,10 @@ later or never. Apply them while you write.
   under `tools/model_inputs`.** List the module in its stage's tooling list in
   `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
   are inputs of every model. Preprocessing, the decode, and the scorer stay in the model's
-  script, because they show how the number was measured. The sample selection is the
-  exception. Each `accuracy.py` builds the population its protocol scores and draws from it with
+  script, because they show how the number was measured. The loop that runs the model and hands
+  its outputs to scorer threads stays there too, even where several models' loops match, so a
+  reader follows the run and the scoring in one file. Of these choices, only the sample selection
+  is shared. Each `accuracy.py` builds the population its protocol scores and draws from it with
   `sample` from `tools/model_inputs/subset.py`, because a subset decides the published score and
   every model must draw it the same declared way ([`coding-style.md`
   "accuracy.py"](coding-style.md#accuracypy)). Move a copy that models already hold only in a

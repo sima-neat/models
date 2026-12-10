@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
-# Ground truth for a pairs line: two identity intrinsics and an identity pose.
-IDENTITY = " ".join(["1 0 0 0 1 0 0 0 1"] * 2 + ["1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"])
+# Ground truth for a pairs line: two identity intrinsics and a pose that moves one unit along x.
+GROUND_TRUTH = " ".join(["1 0 0 0 1 0 0 0 1"] * 2 + ["1 0 0 1 0 1 0 0 0 0 1 0 0 0 0 1"])
 
 
 def _write_val(root: Path, images: int) -> Path:
@@ -20,15 +20,17 @@ def _write_val(root: Path, images: int) -> Path:
     consecutive images."""
     names = [f"s/{index}.jpg" for index in range(images)]
     keypoints = np.stack(np.meshgrid(np.linspace(20, 620, 32), np.linspace(20, 460, 16)), -1).reshape(512, 2)
-    for name in names:
+    # Each image sees the points further right, the nearer ones by more, so that every pair has a pose to estimate.
+    step = np.stack([1 + np.arange(512) % 3 / 2, np.zeros(512)], -1)
+    for index, name in enumerate(names):
         directory = root / "val" / Path(name).with_suffix("")
         directory.mkdir(parents=True)
-        np.save(directory / "keypoints.npy", keypoints.astype(np.float32))
+        np.save(directory / "keypoints.npy", (keypoints + index * step).astype(np.float32))
         np.save(directory / "descriptors.npy", np.full((512, 256), 1 / 16, np.float32))
     (root / "annotations").mkdir()
     rows = [f"{name} 1280 960 0 512" for name in names]
     (root / "annotations" / "images.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    pairs = [f"{first} {second} 0 0 {IDENTITY}" for first, second in zip(names, names[1:])]
+    pairs = [f"{first} {second} 0 0 {GROUND_TRUTH}" for first, second in zip(names, names[1:])]
     (root / "annotations" / "pairs_val.txt").write_text("\n".join(pairs) + "\n", encoding="utf-8")
     return root
 
@@ -41,10 +43,10 @@ def _write_val_with_two_usable_pairs(root: Path) -> Path:
     return root
 
 
-def _diagonal() -> np.ndarray:
-    """An assignment in which each keypoint matches the keypoint of the same index."""
+def _diagonal(matches: int = 512) -> np.ndarray:
+    """An assignment in which each of the first keypoints matches the keypoint of the same index."""
     values = np.full((1, 512, 512), 1e-4, np.float32)
-    values[0, np.arange(512), np.arange(512)] = 0.9
+    values[0, np.arange(matches), np.arange(matches)] = 0.9
     return values
 
 
@@ -56,7 +58,7 @@ def test_ground_truth_and_images_read_every_value(tmp_path: Path, load_script: C
     ((pair, truth),) = script.read_ground_truth(root).items()
     assert (pair.name0, pair.name1) == ("s/0.jpg", "s/1.jpg")
     np.testing.assert_array_equal(truth.intrinsics0, np.eye(3))
-    np.testing.assert_array_equal(truth.pose, np.eye(4))
+    np.testing.assert_array_equal(truth.pose, [[1, 0, 0, 1], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
     assert script.read_images(root)["s/0.jpg"] == script.Image(1280, 960, 0)
     pairs_file.write_text(pairs_file.read_text(encoding="utf-8").strip() + " 7", encoding="utf-8")
     with pytest.raises(ValueError, match="39 fields"):
@@ -174,6 +176,87 @@ def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pai
     assert dataset_id == "yfcc100m-keypoints-val"
     assert set(result["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
     assert (result["evaluated_samples"], result["details"]["mean_matches"]) == (2, 512)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_a_non_finite_assignment_fails_the_run_instead_of_giving_matches(
+    value: float, tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    root = _write_val(tmp_path / "yfcc100m-keypoints-val", 2)
+    assignment = _diagonal()
+    assignment[0, 7, 3] = value
+
+    with pytest.raises(RuntimeError, match="NaN or infinite"):
+        script.evaluate(root, script.usable_pairs(root), lambda inputs: assignment)
+
+
+@pytest.mark.parametrize("scorers", [1, 2])
+def test_each_pair_keeps_its_own_score_with_any_number_of_scorer_threads(
+    scorers: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    root = _write_val(tmp_path / "yfcc100m-keypoints-val", 8)
+    # Seven pairs, more than either queue holds, each with its own number of matches.
+    match_counts = [100, 400, 0, 300, 50, 512, 200]
+    assignments = [_diagonal(count) for count in match_counts]
+    pairs, outputs = script.usable_pairs(root), iter(assignments)
+    images, truths = script.read_images(root), script.read_ground_truth(root)
+    monkeypatch.setattr(script, "SCORERS", scorers)
+
+    scored = list(script.pair_errors(root, pairs, lambda inputs: next(outputs)))
+
+    assert [matched for _, matched in scored] == match_counts
+    alone = [
+        script.pair_error(images, pair, truths[pair], (script.features(root, pair.name0)[0],
+                                                       script.features(root, pair.name1)[0]), assignment)
+        for pair, assignment in zip(pairs, assignments)
+    ]
+    np.testing.assert_array_equal(scored, alone)
+
+
+def test_the_matcher_runs_ahead_of_the_scorers_by_two_pairs_per_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    root = _write_val(tmp_path / "yfcc100m-keypoints-val", 8)
+    runs: list[int] = []
+    monkeypatch.setattr(script, "SCORERS", 1)
+
+    scored = script.pair_errors(root, script.usable_pairs(root), lambda inputs: runs.append(1) or _diagonal())
+    runs_at_each_score = [len(runs) for _ in scored]
+
+    assert runs_at_each_score == [3, 4, 5, 6, 7, 7, 7]
+
+
+def test_an_assignment_keeps_its_values_while_the_next_pair_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    root = _write_val(tmp_path / "yfcc100m-keypoints-val", 2)
+    # A runner that returns every result in the same memory.
+    memory = np.zeros((1, 512, 512), np.float32)
+
+    def run(tensors: list, timeout_ms: int) -> list[SimpleNamespace]:
+        memory[:] += 1
+        return [SimpleNamespace(to_numpy=lambda copy: memory.copy() if copy else memory)]
+
+    returned: list[np.ndarray] = []
+
+    def evaluate(root: Path, pairs: list, assignment_of: Callable) -> tuple[dict[str, float], float]:
+        inputs = {name: np.zeros(1, np.float32) for name in script.INPUT_SHAPES}
+        returned.extend([assignment_of(inputs), assignment_of(inputs)])
+        return {}, 0.0
+
+    sys.modules["pyneat"].Model.return_value.build.return_value.run.side_effect = run
+    monkeypatch.setattr(script, "evaluate", evaluate)
+    monkeypatch.setattr(script.model_report, "from_accuracy", lambda datasets: (
+        SimpleNamespace(save=lambda output: None, document={"datasets": datasets})
+    ))
+
+    script.main(["--mpk", "model=m.tar.gz", "--dataset", f"x={root.parent}", "--output", "out"])
+
+    assert [assignment.max() for assignment in returned] == [1, 2]
 
 
 def test_a_limit_scores_a_seeded_sample_of_the_usable_pairs(
