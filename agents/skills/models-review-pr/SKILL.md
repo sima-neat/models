@@ -99,7 +99,12 @@ introduction says, and check the change against each requirement they state.
   source's model card. `license.spdx` names that license, and each further license the weights
   carry has its own resource. `license.redistribution` and the license's `downloadable` value in
   `artifact-browser/licenses.json` match the terms it sets for distributing the weights
-  ([license](../../../docs/metadata-schema.md#license)).
+  ([license](../../../docs/metadata-schema.md#license)). When SiMa.ai fine-tuned the weights
+  of a downloadable ONNX model, open the pinned `NOTICE` and the training data the model
+  card names, and check both against
+  [models SiMa.ai fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned). A
+  package without its `NOTICE`, or without `CREDITS.md` when the data asks for attribution, is
+  a blocker.
 - **Accuracy dataset.** The dataset and split that `accuracy.py` scores are the ones the source
   model's paper or model card reports its score on. Report a difference the description does
   not state, because the `published` score then does not compare with the measured one.

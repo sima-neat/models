@@ -31,6 +31,9 @@ from `artifact-browser/licenses.json`, which also decides whether the model page
 download. A downloadable ONNX model also pins its upstream license file as a
 `license` resource, so every package carries it
 ([license files in the package](metadata-schema.md#license-files-in-the-package)).
+A downloadable ONNX model that SiMa.ai fine-tuned also ships a `NOTICE` file, and a
+`CREDITS.md` file when its training data asks for attribution
+([models SiMa.ai fine-tuned](metadata-schema.md#models-simaai-fine-tuned)).
 
 ## 2. Create the directory
 
