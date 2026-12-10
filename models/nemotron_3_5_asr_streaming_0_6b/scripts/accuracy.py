@@ -2,7 +2,7 @@
 test-other with its MPK on a Modalix board.
 
 Usage: PYTHONPATH=tools python accuracy.py --mpk model=encoder_mpk.tar.gz --resources package \
-    --dataset fleurs-en-us-test=extracted-dataset --dataset librispeech-test-other=extracted-dataset \
+    --dataset fleurs-en-us-test=extracted-dataset --dataset librispeech-val=extracted-dataset \
     --output results [--limit 1000]
 
 Transcribes the recordings of each split in filename order with the en-US prompt, each from fresh encoder
@@ -36,7 +36,7 @@ from model_report import speech_accuracy, speech_error_rates
 from model_report.speech_transcript import StageClock, Step
 
 # The reader of each dataset model.yaml declares, by the dataset's name.
-DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-test-other": librispeech}
+DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}
 # The prompt the model runs with, one of processor_config.json's prompt_dictionary.
 PROMPT_LANGUAGE = "en-US"
 # The language of the references, which the shared normalization needs.

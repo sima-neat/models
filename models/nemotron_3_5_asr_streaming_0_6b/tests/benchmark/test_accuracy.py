@@ -27,7 +27,7 @@ def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> Non
 
 def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], model_dir: Path) -> None:
     declared = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["accuracy"]["samples"]
-    librispeech = accuracy["datasets"]["librispeech-test-other"]
+    librispeech = accuracy["datasets"]["librispeech-val"]
     assert librispeech["evaluated_samples"] == min(declared, librispeech["available_samples"])
     assert librispeech["available_samples"] == 2939
 
@@ -97,7 +97,7 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
         "--dataset",
         f"fleurs-en-us-test={tmp_path / 'dataset'}",
         "--dataset",
-        f"librispeech-test-other={tmp_path / 'librispeech'}",
+        f"librispeech-val={tmp_path / 'librispeech'}",
     ]
 
     assert accuracy.main([*arguments, "--output", str(tmp_path / "results")]) == 0
@@ -114,7 +114,7 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     # The missing word is 4 of the 34 characters the normalized references hold.
     assert fleurs["metrics"]["cer"] == pytest.approx(4 / 34)
     last_line = capsys.readouterr().out.splitlines()[-1]
-    librispeech = report["datasets"]["librispeech-test-other"]
+    librispeech = report["datasets"]["librispeech-val"]
     assert (librispeech["evaluated_samples"], librispeech["available_samples"]) == (2, 2)
     assert (librispeech["split"], librispeech["details"]["language"]) == ("test-other", "en-US")
     # The normalization expands the contraction, so the words match as spoken and differ only as written.
@@ -127,7 +127,7 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     sampled = json.loads((tmp_path / "sampled/model-report.json").read_text(encoding="utf-8"))
     assert sampled["datasets"]["fleurs-en-us-test"]["evaluated_samples"] == 2
     assert sampled["datasets"]["fleurs-en-us-test"]["available_samples"] == 3
-    assert sampled["datasets"]["librispeech-test-other"]["evaluated_samples"] == 2
+    assert sampled["datasets"]["librispeech-val"]["evaluated_samples"] == 2
 
 
 @pytest.mark.parametrize("values", [["encoder.tar.gz"], ["encoder=encoder.tar.gz"], ["model=a", "decoder=b"]])

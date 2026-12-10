@@ -39,7 +39,7 @@ def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> Non
 
 def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], model_dir: Path) -> None:
     declared = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["accuracy"]["samples"]
-    librispeech = accuracy["datasets"]["librispeech-test-other"]
+    librispeech = accuracy["datasets"]["librispeech-val"]
     assert librispeech["evaluated_samples"] == min(declared, librispeech["available_samples"])
     assert librispeech["available_samples"] == 2939
 
@@ -89,7 +89,7 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(
     (tmp_path / "runtime_config.json").write_text("{}")
     arguments = [
         "--mpk", f"model={mpk}", "--dataset", f"fleurs-en-us-test={tmp_path}",
-        "--dataset", f"librispeech-test-other={tmp_path / 'librispeech'}", "--output", str(tmp_path),
+        "--dataset", f"librispeech-val={tmp_path / 'librispeech'}", "--output", str(tmp_path),
     ]
 
     status = accuracy.main(arguments)
@@ -101,21 +101,21 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
     assert result["details"]["inference_seconds"] >= 0
     # The normalization expands the contraction, so the LibriSpeech transcript matches as spoken.
-    librispeech = reported["librispeech-test-other"]
+    librispeech = reported["librispeech-val"]
     assert librispeech["metrics"]["wer"] == 0 and librispeech["metrics"]["wer_as_written"] > 0
     assert (librispeech["split"], librispeech["evaluated_samples"]) == ("test-other", 1)
     assert librispeech["available_samples"] == 1
     assert status == 0
     printed = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert printed["fleurs-en-us-test"] == {name: round(value, 4) for name, value in result["metrics"].items()}
-    assert printed["librispeech-test-other"]["wer"] == 0
+    assert printed["librispeech-val"]["wer"] == 0
 
     # The cap applies to each dataset, and one with fewer recordings is scored whole.
     heard = iter(["good morning", "it is done"])
     assert accuracy.main([*arguments, "--limit", "1"]) == 0
     sampled = reported["fleurs-en-us-test"]
     assert (sampled["evaluated_samples"], sampled["available_samples"]) == (1, 2)
-    assert reported["librispeech-test-other"]["evaluated_samples"] == 1
+    assert reported["librispeech-val"]["evaluated_samples"] == 1
 
 
 @pytest.mark.parametrize(

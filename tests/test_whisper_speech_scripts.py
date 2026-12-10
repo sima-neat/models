@@ -248,13 +248,13 @@ def test_accuracy_scores_each_dataset_and_leaves_out_recordings_longer_than_the_
     served.transcripts = ["sentence", "sentence", "sentence", ""]
     arguments = [
         "--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path / 'fleurs'}",
-        "--dataset", f"librispeech-test-other={tmp_path / 'librispeech'}", "--output", str(tmp_path),
+        "--dataset", f"librispeech-val={tmp_path / 'librispeech'}", "--output", str(tmp_path),
     ]
 
     # A limit above a dataset's size leaves the dataset whole.
     status = accuracy.main([*arguments, "--limit", "5"])
 
-    assert status == 0 and list(reported) == ["fleurs-en-us-test", "librispeech-test-other"]
+    assert status == 0 and list(reported) == ["fleurs-en-us-test", "librispeech-val"]
     fleurs, librispeech = reported.values()
     assert (fleurs["metrics"]["wer"], fleurs["evaluated_samples"]) == (0, 2)
     assert fleurs["details"]["longer_than_window"] == 0
@@ -264,7 +264,7 @@ def test_accuracy_scores_each_dataset_and_leaves_out_recordings_longer_than_the_
     assert librispeech["details"]["longer_than_window"] == 1
     assert len(served.requests) == 4
     printed = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert printed["librispeech-test-other"]["wer"] == 0.5 and printed["fleurs-en-us-test"]["wer"] == 0
+    assert printed["librispeech-val"]["wer"] == 0.5 and printed["fleurs-en-us-test"]["wer"] == 0
 
 
 @pytest.mark.parametrize(

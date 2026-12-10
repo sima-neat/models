@@ -5,7 +5,7 @@ Run it from the repository root, on a host with PyTorch and transformers install
 compilation.source in model.yaml pins downloaded into one folder, and one --dataset per set to score:
 
     PYTHONPATH=tools python models/whisper_large_v3_turbo/scripts/fp32_baseline_accuracy.py --checkpoint <folder> \\
-        --dataset librispeech-test-other=<extracted dataset> --output fp32-baseline.json
+        --dataset librispeech-val=<extracted dataset> --output fp32-baseline.json
 
 The deployment runs in Neat's GenAI server, which a host lacks, so this script runs the checkpoint in FP32 with
 transformers and decodes it as the deployment does. The first decoder step after <|startoftranscript|> detects the

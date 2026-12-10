@@ -1,7 +1,7 @@
 """Score the Whisper Medium deployment's transcripts of FLEURS English test and LibriSpeech test-other.
 
 Usage: PYTHONPATH=tools python accuracy.py --deployment <deployment folder> \
-    --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-test-other=<extracted dataset> \
+    --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-val=<extracted dataset> \
     --output <directory> [--limit 2000]
 
 Transcribes each recording of a split on its own, in filename order, and scores the transcripts against the
@@ -33,7 +33,7 @@ from model_report import speech_accuracy, speech_error_rates
 from model_report.speech_transcript import StageClock, Step
 
 # The reader of each dataset model.yaml declares, by the dataset's name.
-DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-test-other": librispeech}
+DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}
 # The language of the references, which the shared normalization needs.
 TRANSCRIPT_LANGUAGE = "en"
 

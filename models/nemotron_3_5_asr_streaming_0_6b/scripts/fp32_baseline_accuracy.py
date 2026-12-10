@@ -5,7 +5,7 @@ Run it from the repository root, on a host with PyTorch, transformers, onnxsim a
 
     PYTHONPATH=tools python models/nemotron_3_5_asr_streaming_0_6b/scripts/fp32_baseline_accuracy.py \\
         --weights <weights.pth from convert.py> --graphs <export directory> \\
-        --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-test-other=<extracted dataset> \\
+        --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-val=<extracted dataset> \\
         --output fp32-baseline.json
 
 It reads the FP32 encoder, predictor and joiner graphs and the runtime files surgery.py exports from the bundled

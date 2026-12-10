@@ -20,7 +20,7 @@ def test_accuracy_scores_the_declared_sample_of_librispeech_that_fits_the_window
     accuracy: dict[str, Any], model_dir: Path
 ) -> None:
     declared = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["accuracy"]["samples"]
-    librispeech = accuracy["datasets"]["librispeech-test-other"]
+    librispeech = accuracy["datasets"]["librispeech-val"]
     left_out = librispeech["details"]["longer_than_window"]
     assert librispeech["evaluated_samples"] == min(declared, librispeech["available_samples"]) - left_out
     assert librispeech["available_samples"] == 2939

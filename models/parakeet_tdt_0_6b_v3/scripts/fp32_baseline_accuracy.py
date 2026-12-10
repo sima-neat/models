@@ -6,7 +6,7 @@ requirements installed:
 
     PYTHONPATH=tools python models/parakeet_tdt_0_6b_v3/scripts/fp32_baseline_accuracy.py \\
         --weights <weights.pth from convert.py> --graphs <export directory> \\
-        --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-test-other=<extracted dataset> \\
+        --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-val=<extracted dataset> \\
         --output fp32-baseline.json
 
 It reads the ONNX graphs and runtime files surgery.py writes for the w8a16 build profile, and exports them from

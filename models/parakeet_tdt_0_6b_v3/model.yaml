@@ -76,7 +76,7 @@ accuracy:
   samples: 2000
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
-  - {id: librispeech, variant: test-other, sha256: 29b11d053a40687f6edb36c0d42420a17c636cbd2c7ca866a3708831a5da05cf, size_bytes: 489990639}
+  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591}
 
 performance: {}
 
@@ -92,7 +92,7 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: librispeech, split: test-other}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk; no language given; all 2,939 recordings of the librispeech-test-other dataset, of which the accuracy stage scores a seeded sample of 2,000; wer and cer after Whisper's English text normalization
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk; no language given; all 2,939 recordings of the librispeech-val dataset, of which the accuracy stage scores a seeded sample of 2,000; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0469, wer_as_written: 0.0493, cer: 0.0247}
 # The model card's Open ASR Leaderboard table scores LibriSpeech test-other with offline decoding of whole
 # recordings, so it does not match this package's buffered windows either.

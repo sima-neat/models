@@ -142,7 +142,7 @@ the shared speech modules, so every model is measured the same way:
 from model_inputs import fleurs, librispeech
 from model_report import speech_accuracy, speech_error_rates
 
-DATASETS = {"fleurs-en-us-test": fleurs, "librispeech-test-other": librispeech}  # as model.yaml names them
+DATASETS = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}  # as model.yaml names them
 
 reader = DATASETS[name]
 available = reader.recordings(dataset)
