@@ -201,8 +201,10 @@ later or never. Apply them while you write.
   under `tools/model_inputs`.** List the module in its stage's tooling list in
   `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
   are inputs of every model. Preprocessing, the decode, and the scorer stay in the model's
-  script, because they show how the number was measured. The sample selection is the
-  exception. Each `accuracy.py` builds the population its protocol scores and draws from it with
+  script, because they show how the number was measured. The loop that runs the model and hands
+  its outputs to scorer threads stays there too, even where several models' loops match, so a
+  reader follows the run and the scoring in one file. Of these choices, only the sample selection
+  is shared. Each `accuracy.py` builds the population its protocol scores and draws from it with
   `sample` from `tools/model_inputs/subset.py`, because a subset decides the published score and
   every model must draw it the same declared way ([`coding-style.md`
   "accuracy.py"](coding-style.md#accuracypy)). Move a copy that models already hold only in a
