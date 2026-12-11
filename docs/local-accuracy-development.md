@@ -284,7 +284,7 @@ report. It scores these datasets:
 ```yaml
 accuracy:
   datasets:
-  - {id: gsm8k, variant: val, sha256: 76827afa…, size_bytes: 365032, samples: 80}
+  - {id: gsm8k, variant: val, sha256: 76827afa…, size_bytes: 365032, samples: 200}
 ```
 
 The DevKit job gives an LLM or VLM 4 hours for each accuracy dataset. That
@@ -308,7 +308,7 @@ does and unpack the dataset archive:
 ```bash
 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 PYTHONPATH=tools /media/nvme/llima/mole-venv/bin/python \
   models/qwen3_0_6b/scripts/accuracy.py --deployment <deployment folder> \
-  --dataset gsm8k-val=<extracted dataset> --limit gsm8k-val=80 --output /media/nvme/neat-tests/qwen3-accuracy
+  --dataset gsm8k-val=<extracted dataset> --limit gsm8k-val=200 --output /media/nvme/neat-tests/qwen3-accuracy
 ```
 
 The report names LLiMa and MoLE in place of PyNeat. Beside it, each dataset gets

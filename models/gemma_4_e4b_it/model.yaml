@@ -47,13 +47,14 @@ build_profiles:
 
 accuracy:
   datasets:
-  # The full suite in about 3.5 hours on a DevKit. At 95% confidence, each image dataset's seeded subset scores
-  # within 5 points of its full split, GSM8K within 6 points and IFEval within 9 points at this model's scores.
-  # Its IFEval answers take about 49 seconds each, so IFEval takes fewer prompts.
+  # The full suite in about 5.5 hours on a DevKit; its IFEval answers take about 49 seconds each. IFEval at 200
+  # prompts and MMStar at 600 questions let the 5% regression limit absorb 6 and 9 wrong answers. At 95%
+  # confidence, each image dataset's seeded subset scores within 5 points of its full split, and GSM8K and
+  # IFEval within 6 points at this model's scores.
   - {id: gsm8k, variant: val, sha256: 76827afa392693d4e0461d7cd8017492a7f6da91e84610ada5079d311e384729, size_bytes: 365032, samples: 200}
-  - {id: ifeval, variant: val, sha256: ef4b986f5628bd9c4927f642567e1f8f24941d8fe5778c2eb68e756a2e451b2b, size_bytes: 46327, samples: 100}
+  - {id: ifeval, variant: val, sha256: ef4b986f5628bd9c4927f642567e1f8f24941d8fe5778c2eb68e756a2e451b2b, size_bytes: 46327, samples: 200}
   - {id: realworldqa, variant: val, sha256: fa0d4cd4f63fdcd19a512a3da0199485b1a0d8e6f1e6caddf031224f8b2b420b, size_bytes: 677419984, samples: 260}
   - {id: ocrbench, variant: val, sha256: 6f813b6eb208d9008a43f719c594be51a3ac14c21abe8f0eb5c18714de99796a, size_bytes: 135894321, samples: 280}
-  - {id: mmstar, variant: val, sha256: 3fc75c4c13c2997e54e7a8bb67da73d34ef5324a88745a12ca3bb9af77752f70, size_bytes: 79930877, samples: 310}
+  - {id: mmstar, variant: val, sha256: 3fc75c4c13c2997e54e7a8bb67da73d34ef5324a88745a12ca3bb9af77752f70, size_bytes: 79930877, samples: 600}
 
 performance: {}

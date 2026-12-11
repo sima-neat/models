@@ -1,8 +1,11 @@
 compile:
   run_tests: true
 accuracy:
-  run_tests: false
-  skip_reason: Initial GenAI accuracy measurements establish the baseline; enable regression limits after publication.
+  run_tests: true
+  expected:
+    w4a16:
+      realworldqa-val:
+        realworldqa_accuracy: 0.63
 performance:
   run_tests: false
   skip_reason: Initial GenAI measurements establish the baseline; enable regression limits after publication.
