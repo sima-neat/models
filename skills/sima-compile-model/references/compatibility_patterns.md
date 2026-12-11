@@ -1,8 +1,9 @@
 # MLA Compatibility Rewrite Patterns
 
-Use these rewrites only after `supported_operators.json` or the Model Compiler's
-log shows that the original operator form does not run on MLA. Keep a natively supported operator unless a
-separate, measured optimization justifies changing it.
+Use these rewrites only after `supported_operators.json` or the Model
+Compiler's log shows that the original operator form does not run on MLA. Keep
+a natively supported operator unless a separate, measured optimization
+justifies changing it.
 
 ## Unsupported-stride ConvTranspose1D polyphase shuffle
 
@@ -52,19 +53,19 @@ confirm the transpose pair was absorbed.
 
 ## Channel-padding Pad as a 1×1 Conv
 
-A TFLite model can widen a tensor by appending zero channels with a `Pad`. After
-conversion to ONNX it is a constant-mode `Pad` whose only nonzero pad is the end of
-the channel axis. The `Pad` entry of `supported_operators.json` notes that a Pad
-in the channel dimension "can be supported in Model Compiler", not that it is.
-Model Compiler 3.0.1.0 logs `Cannot assign node nn.pad_<n> ... to MLA` with the
-reasons `Input is not 4D tensor` and
-`Pad mode must be constant and pad width must be 0`, and splits the model there.
+A TFLite model can widen a tensor by appending zero channels with a `Pad`. The
+`Pad` entry of `supported_operators.json` notes that a Pad in the channel
+dimension "can be supported in Model Compiler", not that it is. Model Compiler
+3.0.1.0 logs `Cannot assign node nn.pad_<n> ... to MLA` with the reasons
+`Input is not 4D tensor` and `Pad mode must be constant and pad width must be 0`,
+and splits the model there.
 
 Replace each with a 1×1 `Conv` without bias whose weight
-`[C + appended, C, 1, 1]` holds an identity matrix in its first `C` rows and zeros
-below. It copies the input channels and appends zero channels, the same tensor.
-MediaPipe BlazePose GHUM Heavy has three such Pads: with them the model is split
-into 7 MLA and APU segments, and with the rewrite it compiles to one MLA segment.
+`[C + appended, C, 1, 1]` holds an identity matrix in its first `C` rows and
+zeros below. It copies the input channels and appends zero channels, the same
+tensor. MediaPipe BlazePose GHUM Heavy has three such Pads: with them the model
+is split into 7 MLA and APU segments, and with the rewrite it compiles to one
+MLA segment.
 
 Apply it only when:
 

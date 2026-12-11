@@ -190,16 +190,13 @@ mode.
 ## A model that takes one object's crop
 
 When a model takes a crop around one object, such as a single-person landmark
-model behind a detector, score it on a labelled set by cropping each labelled
-object from its ground-truth box as the model's own crop step would: the same
-scale around the box, the same fill outside the image, and the same resize. Score
-each object by the model's own presence or confidence output. The score then
-leaves out detection, so it does not compare with a detector's score on the same
-split, which also counts the objects the detector misses or places badly.
+model behind a detector, crop each labelled object from its ground-truth box as
+the model's own crop step would, and score it by the model's presence or
+confidence output. The score leaves out detection, so it does not compare with
+a detector's score on the same split.
 [BlazePose GHUM Heavy](https://github.com/sima-neat/models/tree/develop/models/blazepose_ghum_heavy)
-crops each of the 6,352 labelled non-crowd COCO val2017 people as a square 1.25
-times its box's longer side, without MediaPipe's rotation, and scores keypoint mAP
-0.2037 in FP32 and 0.2004 with its `w16a16` build on a DevKit.
+crops each labelled COCO val2017 person this way and scores keypoint mAP 0.2037
+in FP32.
 
 ## FP32 baseline
 

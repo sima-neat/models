@@ -162,13 +162,12 @@ folding, when that keeps the same inputs, outputs, and computation.
   its output, so the export ends with a symbolic dimension. Pool a `[N, C, H, W]`
   tensor: add the axis before the pool and remove it after, as SuperPoint Open's
   `convert.py` does around its NMS.
-- tf2onnx names the constants it folds with numbers that change between runs, and
-  records the source file's path in the graph's `doc_string`, so two conversions of
-  one TFLite file differ in bytes: two tf2onnx 1.17.0 runs of BlazePose GHUM Heavy
-  named 394 of 409 initializers differently. A conversion whose bytes change
-  recompiles every build of the model. Rename the initializers in order of first use and clear
-  the doc strings, as BlazePose GHUM Heavy's `convert.py` does in `name_constants`,
-  and two conversions write the same file.
+- tf2onnx names the constants it folds with numbers that change between runs,
+  and records the source file's path in the graph's `doc_string`, so two
+  conversions of one TFLite file differ in bytes, and each new conversion
+  recompiles every build of the model. Rename the initializers in order of first
+  use and clear the doc strings, as BlazePose GHUM Heavy's `convert.py` does in
+  `name_constants`, and two conversions write the same file.
 - `requirements-convert.txt` pins its packages.
   `requirements-convert-nodeps.txt` optionally pins packages to install without
   their dependencies.
@@ -300,16 +299,19 @@ its components in one invocation named after it. The recipe does this:
   model and which measure fidelity, graph surgery, and the MPK audit. A recipe
   whose step differs from a helper keeps its own code, such as one that takes
   a checkpoint like `weights.pth` as `--model` and parses its own command line,
-  or one that compares outputs between several components.
-- When a model has a score output beside coordinate outputs, `numerical_fidelity`
-  lists every output, and the model's compile test judges the score by its largest
-  absolute error: a score holds one value per sample, and cosine ignores its scale.
-  MediaPipe BlazePose GHUM Heavy `w8a8` on Model Compiler 3.0.1.0, calibrated with
-  HistogramMSE at 2,048 bins on 20 COCO people, kept a cosine of 0.9998 on its
-  presence output while its 195-value landmark output fell to a cosine of 0.83. It
-  scored COCO keypoint mAP 0.000 on a DevKit, against 0.2037 in FP32. With
-  `requantization_mode=RequantizationMode.tflite` the landmark cosine rose only to
-  0.91. Its `w16a16` build kept 0.994 and scored 0.2004.
+  or one that compares outputs between several components, or one whose ONNX
+  takes channels last or holds outputs the build drops, because
+  `compare_with_onnx` feeds the ONNX channels first and compares every output.
+- `numerical_fidelity` lists every output. When one output packs values of
+  different scales, such as pixel coordinates beside logits, its cosine follows
+  the large values: negating every visibility and presence logit in BlazePose
+  GHUM Heavy's landmark output leaves its cosine at 0.993. The recipe then also
+  compares the small values as named parts of the output, such as
+  `Identity.visibility`, and the compile test limits their absolute error. Limit
+  the mean error when a good build's largest error already spans much of the
+  range: BlazePose's `w16a16` visibility moved by up to 0.48 and by 0.068 on
+  average. A score output of one value per sample gets a limit on its largest
+  error, because a cosine over a few values ignores their scale.
 - The MPK audit identifies the model's outputs by their order and byte sizes,
   not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
   that no other plugin reads, and the compiler names them after its last
