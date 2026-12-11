@@ -13,8 +13,6 @@ import argparse
 import contextlib
 import io
 import json
-import random
-import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -27,6 +25,8 @@ import model_report
 import numpy as np
 from calibration import MEAN, STD, stretch
 from faster_coco_eval import COCO, COCOeval_faster
+from model_inputs import subset
+from model_report import log
 from PIL import Image
 
 ANNOTATIONS = "annotations/instances_val2017.json"
@@ -117,10 +117,6 @@ def parse_mpks(values: list[str]) -> Path:
     return Path(mpks["model"])
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
-
-
 def mpk_inference(mpk: Path) -> Inference:
     """Run the compiled model through PyNeat, building its runner from the first image."""
     import pyneat
@@ -144,7 +140,7 @@ def evaluate(dataset: Path, infer: Inference, limit: int | None = None) -> dict[
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset / ANNOTATIONS))
     available = sorted(ground_truth.getImgIds())
-    image_ids = sorted(random.Random(0).sample(available, limit)) if limit else available
+    image_ids = subset.sample(available, limit)
     records = ground_truth.loadImgs(image_ids)
 
     rows: list[np.ndarray] = []
@@ -185,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of images (local runs only)")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
 

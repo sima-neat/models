@@ -15,9 +15,11 @@ MAX_HERO_BYTES = 2 * 1024 * 1024
 HERO_FILENAME = "hero.png"
 HERO_WIDTH = 1200
 HERO_HEIGHT = 480
-REQUIRED_SECTIONS = ("Overview", "Inputs and outputs", "Building applications")
+REQUIRED_SECTIONS = ("Overview", "Inputs", "Outputs", "Building applications")
+# A model with several components describes the CPU step between them in this section, after Inputs.
+OPTIONAL_SECTION = "Between the components"
 # The model page shows the rest: metrics, benchmarks, variants, versions, license, and source links.
-MAX_README_WORDS = 350
+MAX_README_WORDS = 400
 BANNED_TERMS = (
     "MPK", "A65", "MLA", "AFE", "ELF", "tessellation", "mAP", "AP50", "FPS",
     "latency", "benchmark", "sima-cli", "model-registry", "Vulcan",
@@ -57,6 +59,8 @@ _INLINE_HTML_RE = re.compile(
 )
 _INLINE_HTML_HEADING_RE = re.compile(r"(?<!\\)(?:\\\\)*</?h[1-6](?:[ \t]|/?>)", re.IGNORECASE)
 # A lowercase term also matches its capitalized and inflected forms; an acronym matches only itself or its plural.
+_LAYOUT_RE = re.compile(r"[|:-]+|#+")
+_NEAT_RE = re.compile(r"\bNeat\b")
 _BANNED_TERM_RE = re.compile("|".join(
     rf"(?<![\w-])(?i:{re.escape(term)})" if term.islower() else rf"(?<![\w-]){re.escape(term)}s?(?![\w-])"
     for term in BANNED_TERMS
@@ -66,6 +70,11 @@ _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 _PNG_DEPTHS = {0: {1, 2, 4, 8, 16}, 2: {8, 16}, 3: {1, 2, 4, 8}, 4: {8, 16}, 6: {8, 16}}
 _ADAM7_PASSES = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
                  (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+
+
+def example_apps(models: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Each model's example application page, keyed by model ID, for the model browser."""
+    return {model_id: model["example_app"] for model_id, model in sorted(models.items()) if "example_app" in model}
 
 
 def _png_pass_dimensions(width: int, height: int, interlace: int) -> list[tuple[int, int]]:
@@ -545,9 +554,11 @@ def load_model_documentation(
 
     sections, has_invalid_heading = _markdown_h2_sections(lines)
     names = tuple(name for _, name in sections)
-    if names != REQUIRED_SECTIONS or has_invalid_heading:
+    with_optional = (*REQUIRED_SECTIONS[:2], OPTIONAL_SECTION, *REQUIRED_SECTIONS[2:])
+    if names not in (REQUIRED_SECTIONS, with_optional) or has_invalid_heading:
         raise ValidationError(
-            f"model README H2 sections must be {', '.join(REQUIRED_SECTIONS)} in order: {readme}"
+            f"model README H2 sections must be {', '.join(REQUIRED_SECTIONS)} in order, "
+            f"with {OPTIONAL_SECTION} allowed after Inputs: {readme}"
         )
     overview_start = sections[0][0] + 1
     overview_end = sections[1][0]
@@ -583,12 +594,21 @@ def load_model_documentation(
         raise ValidationError(
             f"model README Building applications must be exactly {expected_applications!r}: {readme}"
         )
+    for number, line in enumerate(lines[:sections[-1][0]], start=1):
+        if _NEAT_RE.search(line):
+            raise ValidationError(
+                f"model README line {number} names Neat outside Building applications; "
+                f"describe the model's input, output, and steps only: {readme}"
+            )
     for number, line in enumerate(lines, start=1):
         if term := _BANNED_TERM_RE.search(line):
             raise ValidationError(
                 f"model README line {number} uses {term.group(0)!r}; write it in plain words: {readme}"
             )
-    readme_words = len(re.findall(r"\S+", "\n".join(lines[4:])))
+    # Heading marks, a table's pipes and its divider row are layout, not words.
+    readme_words = len([
+        word for word in re.findall(r"\S+", "\n".join(lines[4:])) if not _LAYOUT_RE.fullmatch(word)
+    ])
     if readme_words > MAX_README_WORDS:
         raise ValidationError(
             f"model README must contain at most {MAX_README_WORDS} words after the hero, found {readme_words}: {readme}"

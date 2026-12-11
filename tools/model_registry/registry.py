@@ -8,7 +8,6 @@ import math
 import random
 import re
 import subprocess
-import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -16,10 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import Request as UrlRequest
-from urllib.request import urlopen
 
 from jsonschema import Draft202012Validator
 
@@ -28,25 +24,36 @@ from .artifact import (
     deployment_files,
     llima_compiled_parameters,
     validate_compile_outputs,
-    verify_artifact,
     verify_llima,
 )
 from .benchmark_declarations import benchmarked_profiles
 from .compile_matrix import build_matrix
-from .dependencies import resolve_model_compiler
+from .dependencies import catalog_inputs, resolve_model_compiler
 from .documentation import load_model_documentation
 from .errors import ModelRegistryError, ValidationError
-from .fetch import sha256_file
+from .fetch import (
+    BENCHMARK_BASELINE,
+    BuildFile,
+    DownloadRequest,
+    ReadRequest,
+    StagedBuildFiles,
+    download_build_file,
+    sha256_file,
+)
 from .fingerprints import benchmark_fingerprint, compile_fingerprint
 from .mla_stage_simulation import SIMULATION_FILE
 from .model import build_profile_for, compile_invocations_for, load_and_validate_model, load_models, mpk_filename
 from .package import FIDELITY_FILE
-from .registry_http import RegistryPublicationError, SigV4RegistryClient
+from .registry_http import RegistryPublicationError, SigV4RegistryClient, iam_read_api_url
 from .registry_http import read_registry_json_authenticated as _public_registry_json
 from .runner_approval import runner_provenance
-from .runtime_files import restore_runtime_files
 from .source import source_identity
-from .stage_plan import merge_catalog_sources, read_catalog_sources, read_current_catalog
+from .stage_plan import (
+    merge_catalog_sources,
+    read_catalog_sources,
+    read_current_catalog,
+    read_default_branch_builds,
+)
 from .taxonomy import (
     TAXONOMY_RELATIVE_PATH,
     canonical_taxonomy_document,
@@ -57,10 +64,9 @@ from .taxonomy import (
 
 JsonObject = dict[str, Any]
 Request = Callable[[str, str, JsonObject | None, str], JsonObject]
-ReadRequest = Callable[[str], JsonObject]
-DownloadRequest = Callable[[str], bytes]
 # Catalog fields the registry owns for each ref: a snapshot may omit them but not carry another ref's.
 SERVER_OWNED_SELECTIONS = ("approved_deployments", "branch_deployments")
+LICENSES_RELATIVE_PATH = Path("artifact-browser/licenses.json")
 
 
 def canonical_sha256(value: Any) -> str:
@@ -378,6 +384,12 @@ def _catalog_models(models: dict[str, Any]) -> dict[str, Any]:
             if model["components"][0]["source"]["type"] != "conversion" or key in selected}
 
 
+def _catalog_license(model: JsonObject, licenses: JsonObject) -> JsonObject:
+    """The model's license with the download decision for `sima-cli`. Like the browser, it refuses an unlisted one."""
+    listed = licenses.get(model["license"]["spdx"], {})
+    return {**model["license"], "downloadable": listed.get("downloadable", False)}
+
+
 def _head_matrix(root: Path, models: dict[str, Any]) -> list[JsonObject]:
     """Every compile invocation the checkout declares, with its compile fingerprint."""
     models = _catalog_models(models)
@@ -393,7 +405,10 @@ def _catalog_outputs(model: JsonObject) -> tuple[list[JsonObject], list[JsonObje
     builds = [item for item in model.get("builds", []) if item.get("build_profile_id") not in selections]
     packages = [item for item in model.get("packages", []) if item.get("build_profile_id") not in selections]
     for profile_id, selection in selections.items():
-        requirements = selection["requirements"]
+        # The registry leaves requirements out of a branch selection. It keeps the selection only
+        # while the profile's build_requirements equal them.
+        requirements = (selection["requirements"] if "requirements" in selection
+                        else model["build_requirements"][profile_id])
         components = [item for item in selection["artifacts"] if item.get("component_id")]
         for component in components:
             invocation = next(item for item in requirements["invocations"]
@@ -414,13 +429,16 @@ def _catalog_outputs(model: JsonObject) -> tuple[list[JsonObject], list[JsonObje
 
 def _refresh_approved_benchmarks(
     root: Path, document: JsonObject, source: JsonObject, read_api_url: str, read: ReadRequest,
-    *, model_id: str | None = None, profile_id: str | None = None,
+    *, model_id: str | None = None, profile_id: str | None = None, digests: dict[str, str] | None = None,
 ) -> None:
-    """Point at the approved producing runs, without changing approval-owned outputs or fingerprint formats."""
+    """Point at the approved producing runs, without changing approval-owned outputs or fingerprint formats.
+
+    A caller that refreshes repeatedly passes `digests`, so each run's immutable MPK checksum is read once.
+    """
     if document.get("git_ref") not in {"refs/heads/develop", "refs/heads/main"}:
         return
     previous = {model["id"]: model for model in source.get("models", [])}
-    digests = {}
+    digests = {} if digests is None else digests
     for entry in document.get("models", []):
         if model_id is not None and entry["id"] != model_id:
             continue
@@ -472,18 +490,23 @@ def build_catalog_snapshot(
     previous: JsonObject | None = None,
     incremental: bool = False,
     documentation_receipts: dict[str, JsonObject] | None = None,
+    all_models: dict[str, Any] | None = None,
+    matrix: list[JsonObject] | None = None,
 ) -> JsonObject:
+    """Build the catalog document. `all_models` and `matrix` are `load_models` and `_head_matrix` of this
+    checkout, for a caller that already has them."""
     root = Path(repository).expanduser().resolve()
     if len(git_sha) != 40 or any(character not in "0123456789abcdef" for character in git_sha.lower()):
         raise ValidationError("git SHA must contain exactly 40 hexadecimal characters")
     if not branch.strip():
         raise ValidationError("branch must not be empty")
-    all_models = load_models(root)
+    all_models = load_models(root) if all_models is None else all_models
     models = _catalog_models(all_models)
     deferred = set(all_models) - set(models)
     taxonomy = canonical_taxonomy_document(load_taxonomy(root / TAXONOMY_RELATIVE_PATH))
     taxonomy_digest = taxonomy_sha256(taxonomy)
-    matrix = _head_matrix(root, models)
+    licenses = json.loads((root / LICENSES_RELATIVE_PATH).read_text(encoding="utf-8"))
+    matrix = _head_matrix(root, models) if matrix is None else matrix
     receipts = _publication_receipts(Path(compiled_dir).expanduser().resolve() if compiled_dir else None)
     package_receipts = _package_publication_receipts(
         Path(package_dir).expanduser().resolve() if package_dir else None
@@ -686,7 +709,7 @@ def build_catalog_snapshot(
             "id": model_id,
             "display_name": model["display_name"],
             "description": model["description"],
-            "license": model["license"],
+            "license": _catalog_license(model, licenses),
             "maturity": model["maturity"],
             "categories": validate_model_categorization(model, taxonomy),
             "builds": sorted(
@@ -741,6 +764,8 @@ def build_catalog_snapshot(
         # Categories follow this checkout's taxonomy, which may have renamed IDs
         # since the carried entry was published.
         entry["categories"] = validate_model_categorization(all_models[model["id"]], taxonomy)
+        # The license follows this checkout too: a carried entry may predate `downloadable`.
+        entry["license"] = _catalog_license(all_models[model["id"]], licenses)
         if documentation_receipts is not None:
             documentation = documentation_receipts.get(model["id"])
             if not isinstance(documentation, dict):
@@ -760,6 +785,9 @@ def build_catalog_snapshot(
         "taxonomy": taxonomy,
         "models": model_entries,
     }
+    inputs = catalog_inputs(root)
+    if inputs is not None:
+        document["catalog_inputs"] = inputs
     if incremental:
         document["pending_builds"] = pending_builds
     return document
@@ -1026,6 +1054,22 @@ def _remaining_pending_builds(prior: JsonObject, document: JsonObject) -> list[J
     return remaining
 
 
+# How long publish_catalog keeps retrying a compare-and-swap that other publishers win.
+CATALOG_CONFLICT_RETRY_SECONDS = 180
+
+
+def _without_selections(model: JsonObject) -> JsonObject:
+    """A catalog entry without its server-owned selections and without the benchmark fingerprints of their
+    profiles, which the registry rejects once the builds they name are gone."""
+    selected = {profile_id for key in SERVER_OWNED_SELECTIONS for profile_id in model.get(key, {})}
+    entry = {key: value for key, value in model.items() if key not in SERVER_OWNED_SELECTIONS}
+    fingerprints = {profile_id: value for profile_id, value in entry.pop("benchmark_fingerprints", {}).items()
+                    if profile_id not in selected}
+    if fingerprints:
+        entry["benchmark_fingerprints"] = fingerprints
+    return entry
+
+
 def publish_catalog(
     *,
     repository: str | Path,
@@ -1049,6 +1093,11 @@ def publish_catalog(
 ) -> JsonObject:
     client = SigV4RegistryClient(api_url, aws_region, request=request)
     read = read_request or _public_registry_json
+    # Everything the checkout alone decides is computed once, before the catalog is read.
+    root = Path(repository).expanduser().resolve()
+    models = load_models(root)
+    matrix = _head_matrix(root, models)
+    deferred_models = set(models) - set(_catalog_models(models))
     documentation_receipts = None
     if bucket is not None:
         if not environment:
@@ -1060,8 +1109,11 @@ def publish_catalog(
             for model in catalog_models
             if isinstance(model.get("documentation"), dict)
         }
+        # A run that selected fewer models may have cataloged this revision. Its receipts then lack the
+        # models this run adds, so the revision's receipts are reused only when they cover each of them.
         if (record and record.get("catalog_revision") == git_sha.lower()
-                and previous_receipts and len(previous_receipts) == len(catalog_models)):
+                and len(previous_receipts) == len(catalog_models)
+                and set(models) - deferred_models <= set(previous_receipts)):
             documentation_receipts = previous_receipts
         else:
             documentation_receipts = publish_model_documentation(
@@ -1080,140 +1132,108 @@ def publish_catalog(
                 read_request=read,
                 previous_receipts=previous_receipts,
             )
-    # Read the catalog last so another publisher has the least time to replace it
-    # before the compare-and-swap POST below.
-    root = Path(repository).expanduser().resolve()
-    target_catalog, sources = read_catalog_sources(read, read_api_url, branch, base_branches)
-    target_revision = target_catalog.get("catalog_revision") if isinstance(target_catalog, dict) else None
-    continuing_revision = target_revision == git_sha.lower()
-    if continuing_revision and documentation_receipts is not None and sources:
-        # A concurrent publisher may have initialized this revision while we were preparing it.
-        documentation_receipts.update({
-            model["id"]: model["documentation"]
-            for model in sources[0].get("models", [])
-            if isinstance(model.get("documentation"), dict)
-        })
-    if continuing_revision and force_rebuild_all:
-        selected = _selected_invocation_keys(
-            Path(selected_matrix).expanduser().resolve() if selected_matrix else None
-        )
-        selected_profiles = {(model_id, profile_id) for model_id, profile_id, _ in selected}
-        published_profiles = {
-            (model["id"], package["build_profile_id"])
-            for model in target_catalog["document"].get("models", [])
-            for package in model.get("packages", [])
-            if not model.get("build_on_demand", False)
-        }
-        conflicts = sorted(selected_profiles & published_profiles)
-        if conflicts:
-            profiles = ", ".join(f"{model}/{profile}" for model, profile in conflicts)
-            raise ValidationError(
-                f"cannot force rebuild published packages in current catalog revision {git_sha}: {profiles}. "
-                "Publish the forced rebuild from a new Git revision; packages are immutable within a revision. "
-                "For an initialization retry, omit --force-rebuild-all."
+    digests: dict[str, str] = {}
+    deadline = time.monotonic() + CATALOG_CONFLICT_RETRY_SECONDS
+    # The registry accepts a snapshot only if the catalog it replaces is the one read here. Each pass keeps
+    # the time from this read to the POST short, and a publisher that loses reads the winner's catalog and
+    # adds its build to it. Everything below the read is derived from that catalog, so it is recomputed.
+    while True:
+        target_catalog, sources = read_catalog_sources(read, read_api_url, branch, base_branches)
+        target_revision = target_catalog.get("catalog_revision") if isinstance(target_catalog, dict) else None
+        continuing_revision = target_revision == git_sha.lower()
+        if continuing_revision and documentation_receipts is not None and sources:
+            # A concurrent publisher may have initialized this revision while we were preparing it.
+            documentation_receipts.update({
+                model["id"]: model["documentation"]
+                for model in sources[0].get("models", [])
+                if isinstance(model.get("documentation"), dict)
+            })
+        if continuing_revision and force_rebuild_all:
+            selected = _selected_invocation_keys(
+                Path(selected_matrix).expanduser().resolve() if selected_matrix else None
             )
-    # Base branches seed a new revision only. During progress publication they
-    # could restore a deliberately withheld package, or replace a published one
-    # when a base branch finishes rebuilding before this branch does.
-    models = load_models(root)
-    # Apply the same revision boundary when carrying deferred conversion entries.
-    sources = sources[:1] if continuing_revision else sources
-    previous = merge_catalog_sources(sources, _head_matrix(root, models))
-    deferred = set(models) - set(_catalog_models(models))
-    if deferred:
-        previous = previous or {"models": []}
-        for source in sources:
-            for model in source.get("models", []):
-                if model["id"] in deferred:
-                    # The registry fills in this ref's own approved and branch deployments and rejects a
-                    # snapshot that carries another ref's, such as a base branch's promoted builds.
-                    previous["models"].append(
-                        {key: value for key, value in model.items() if key not in SERVER_OWNED_SELECTIONS}
-                    )
-                    previous.setdefault("pending_builds", []).extend(
-                        item for item in source.get("pending_builds", []) if item["model_id"] == model["id"]
-                    )
-                    deferred.remove(model["id"])
-    document = build_catalog_snapshot(
-        repository=repository,
-        branch=branch,
-        git_sha=git_sha,
-        compiled_dir=compiled_dir,
-        package_dir=package_dir,
-        selected_matrix=None if continuing_revision else selected_matrix,
-        previous=previous,
-        incremental=True,
-        documentation_receipts=documentation_receipts,
-    )
-    _refresh_approved_benchmarks(
-        root, document, target_catalog.get("document", {}) if target_catalog else {}, read_api_url, read,
-    )
-    if continuing_revision and isinstance(target_catalog, dict) and "pending_builds" in target_catalog["document"]:
-        document["pending_builds"] = _remaining_pending_builds(target_catalog["document"], document)
-    previous_snapshot = target_catalog.get("canonical_sha256") if isinstance(target_catalog, dict) else None
-    snapshot = {
-        "initialize": target_revision != git_sha.lower(),
-        "previous_snapshot": previous_snapshot,
-        "catalog": document,
-    }
-    snapshot_identity = canonical_sha256(snapshot)[:16]
-    result = client.request(
-        "POST",
-        f"/v1/repositories/sima-neat/models/catalogs/{git_sha.lower()}/snapshots",
-        snapshot,
-        # Bind the key to the complete compare-and-swap request. Documentation
-        # receipt run IDs and incrementally published packages can differ across
-        # workflow dispatches even for the same branch and Git revision.
-        f"models-catalog-{branch}-{git_sha.lower()}-{(previous_snapshot or 'initial')[:16]}-{snapshot_identity}",
-    )
-    return {"catalog": document, "registry": result}
-
-
-def _download_registry_file(url: str, destination: Path, artifact: JsonObject,
-                            download: DownloadRequest | None = None) -> None:
-    # An orchestrator run stages every build's benchmark at once, so retry a dropped or throttled download.
-    for attempt in range(1, 6):
+            selected_profiles = {(model_id, profile_id) for model_id, profile_id, _ in selected}
+            published_profiles = {
+                (model["id"], package["build_profile_id"])
+                for model in target_catalog["document"].get("models", [])
+                for package in model.get("packages", [])
+                if not model.get("build_on_demand", False)
+            }
+            conflicts = sorted(selected_profiles & published_profiles)
+            if conflicts:
+                profiles = ", ".join(f"{model}/{profile}" for model, profile in conflicts)
+                raise ValidationError(
+                    f"cannot force rebuild published packages in current catalog revision {git_sha}: {profiles}. "
+                    "Publish the forced rebuild from a new Git revision; packages are immutable within a revision. "
+                    "For an initialization retry, omit --force-rebuild-all."
+                )
+        # Base branches seed a new revision only. During progress publication they
+        # could restore a deliberately withheld package, or replace a published one
+        # when a base branch finishes rebuilding before this branch does.
+        # Apply the same revision boundary when carrying deferred conversion entries.
+        # The production branch's new revision takes the default branch's finished builds first.
+        sources = sources[:1] if continuing_revision else [
+            *read_default_branch_builds(read, read_api_url, branch, matrix), *sources,
+        ]
+        previous = merge_catalog_sources(sources, matrix)
+        deferred = set(deferred_models)
+        if deferred:
+            previous = previous or {"models": []}
+            for source in sources:
+                for model in source.get("models", []):
+                    if model["id"] in deferred:
+                        # The registry fills in this ref's own approved and branch deployments and rejects a
+                        # snapshot that carries another ref's, such as a base branch's promoted builds.
+                        previous["models"].append(_without_selections(model))
+                        previous.setdefault("pending_builds", []).extend(
+                            item for item in source.get("pending_builds", []) if item["model_id"] == model["id"]
+                        )
+                        deferred.remove(model["id"])
+        document = build_catalog_snapshot(
+            repository=repository,
+            branch=branch,
+            git_sha=git_sha,
+            compiled_dir=compiled_dir,
+            package_dir=package_dir,
+            selected_matrix=None if continuing_revision else selected_matrix,
+            previous=previous,
+            incremental=True,
+            documentation_receipts=documentation_receipts,
+            all_models=models,
+            matrix=matrix,
+        )
+        _refresh_approved_benchmarks(
+            root, document, target_catalog.get("document", {}) if target_catalog else {}, read_api_url, read,
+            digests=digests,
+        )
+        if continuing_revision and isinstance(target_catalog, dict) and "pending_builds" in target_catalog["document"]:
+            document["pending_builds"] = _remaining_pending_builds(target_catalog["document"], document)
+        previous_snapshot = target_catalog.get("canonical_sha256") if isinstance(target_catalog, dict) else None
+        snapshot = {
+            "initialize": target_revision != git_sha.lower(),
+            "previous_snapshot": previous_snapshot,
+            "catalog": document,
+        }
+        snapshot_identity = canonical_sha256(snapshot)[:16]
         try:
-            return _download_registry_file_once(url, destination, artifact, download)
+            result = client.request(
+                "POST",
+                f"/v1/repositories/sima-neat/models/catalogs/{git_sha.lower()}/snapshots",
+                snapshot,
+                # Bind the key to the complete compare-and-swap request. Documentation
+                # receipt run IDs and incrementally published packages can differ across
+                # workflow dispatches even for the same branch and Git revision.
+                f"models-catalog-{branch}-{git_sha.lower()}-"
+                f"{(previous_snapshot or 'initial')[:16]}-{snapshot_identity}",
+            )
         except RegistryPublicationError as exc:
-            cause = exc.__cause__
-            if isinstance(cause, HTTPError) and cause.code not in {429, 502, 503, 504} or attempt == 5:
+            if "catalog_snapshot_conflict" not in str(exc) or time.monotonic() >= deadline:
                 raise
-        time.sleep(2 ** (attempt - 1) + random.uniform(0, 1))
-
-
-def _download_registry_file_once(url: str, destination: Path, artifact: JsonObject,
-                                 download: DownloadRequest | None = None) -> None:
-    """Stream into a temporary file and install only after size and checksum verification."""
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256()
-    size = 0
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
-            temporary = Path(output.name)
-            if download is not None:
-                payload = download(url)
-                output.write(payload)
-                digest.update(payload)
-                size = len(payload)
-            else:
-                request = UrlRequest(url, headers={"User-Agent": "sima-neat-model-registry/0.1"})
-                with urlopen(request, timeout=120) as response:
-                    for chunk in iter(lambda: response.read(1024 * 1024), b""):
-                        size += len(chunk)
-                        if size > artifact["size_bytes"]:
-                            raise ValidationError("downloaded artifact exceeds its declared size")
-                        output.write(chunk)
-                        digest.update(chunk)
-        if digest.hexdigest() != artifact["sha256"] or size != artifact["size_bytes"]:
-            raise ValidationError("downloaded artifact failed size or SHA-256 verification")
-        temporary.replace(destination)
-    except OSError as exc:
-        raise RegistryPublicationError(f"could not download registry artifact: {exc}") from exc
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            logging.warning("another publisher replaced the %s catalog; reading it again", branch)
+            # A short random wait keeps the publishers that lost together from colliding again.
+            time.sleep(random.uniform(0.2, 2))
+            continue
+        return {"catalog": document, "registry": result}
 
 
 def stage_catalog_build(
@@ -1231,11 +1251,20 @@ def stage_catalog_build(
     expected_compile_fingerprint: str | None = None,
     deployment_branch: str | None = None,
 ) -> JsonObject:
-    """Restore a complete invocation from durable registry MPKs for later stages."""
+    """Stage a current catalog build for a benchmark as metadata: its compile outputs, receipts, and the
+    build-files.json the DevKit downloads each file by. Only a LLiMa deployment manifest is downloaded."""
     root = Path(repository).expanduser().resolve()
     output = Path(output_dir).expanduser().resolve()
     read = read_request or _public_registry_json
     base_url = api_url.rstrip("/")
+    # Reject the signed-read API here, before a board is claimed: build-files.json gives the DevKit this URL, and the
+    # DevKit reads it without credentials.
+    if base_url and base_url == iam_read_api_url():
+        raise ValidationError(
+            f"cannot stage from {base_url}: it is the registry API this job reads with credentials "
+            "(MODEL_REGISTRY_IAM_READ_API_URL), and the DevKit reads build-files.json's registry without them; "
+            "stage from the public read URL (VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL)"
+        )
     catalog_branch = deployment_branch or branch
     catalog_payload = read(
         f"{base_url}/v1/repositories/sima-neat/models/catalogs/current?"
@@ -1282,7 +1311,9 @@ def stage_catalog_build(
     ):
         raise ValidationError("benchmark needs a registered build matching its current model/compiler")
 
+    profile_dir = output / model_id / build_profile_id
     staged_outputs = []
+    files = []
     for component_id in invocation["component_ids"]:
         build = builds[component_id]
         run_id = build.get("run_id")
@@ -1296,58 +1327,33 @@ def stage_catalog_build(
         if not isinstance(artifact, dict):
             raise ValidationError(f"artifact registry returned no MPK metadata for {run_id}")
         digest = artifact.get("sha256")
+        size_bytes = artifact.get("size_bytes")
         download_url = artifact.get("download_url")
-        if not isinstance(digest, str) or len(digest) != 64 or not isinstance(download_url, str):
+        if (not isinstance(digest, str) or len(digest) != 64 or type(size_bytes) is not int or size_bytes < 1
+                or not isinstance(download_url, str)):
             raise ValidationError(f"artifact registry returned incomplete MPK metadata for {run_id}")
         if digest != build.get("artifact_sha256", digest):
             raise ValidationError(f"registry MPK checksum does not match the current catalog for {run_id}")
-        component_dir = output / model_id / build_profile_id / component_id
+        component_dir = profile_dir / component_id
         component_dir.mkdir(parents=True, exist_ok=True)
         archive_name = "deployment-manifest.json" if native else mpk_filename(model, build_profile_id, component_id)
-        archive = component_dir / archive_name
-        _download_registry_file(download_url, archive, artifact, download_request)
+        archive = BuildFile(f"{component_id}/{archive_name}", run_id, kind, digest, size_bytes)
         if native:
+            # The manifest lists every deployment file the DevKit downloads.
+            manifest_path = download_build_file(read, base_url, profile_dir, archive, download_request)
             try:
-                manifest = json.loads(archive.read_text(encoding="utf-8"))
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 raise ValidationError(f"invalid deployment manifest for {run_id}: {exc}") from exc
             if not isinstance(manifest, dict) or manifest.get("format") != "llima":
                 raise ValidationError(f"invalid LLiMa deployment manifest for {run_id}")
-            files = deployment_files(manifest)
-            deployment = component_dir / "deployment"
-            deployment.mkdir(exist_ok=True)
-
-            def fetch_file(item: JsonObject) -> None:
-                response = read(f"{base_url}/v1/runs/{run_id}/artifacts/{item['artifact']}")
-                registered = response.get("artifact", {})
-                if (registered.get("sha256") != item["sha256"]
-                        or registered.get("size_bytes") != item["size_bytes"]
-                        or not isinstance(registered.get("download_url"), str)):
-                    raise ValidationError(f"inconsistent deployment artifact: {item['path']}")
-                path = deployment / item["path"]
-                if any(parent.is_symlink() for parent in (path, *path.parents)):
-                    raise ValidationError(f"unsafe deployment output path: {path}")
-                if (path.is_file() and path.stat().st_size == item["size_bytes"]
-                        and sha256_file(path)[0] == item["sha256"]):
-                    return
-                _download_registry_file(registered["download_url"], path, registered, download_request)
-
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                list(executor.map(fetch_file, sorted(files, key=lambda item: item["size_bytes"], reverse=True)))
-            declared = {item["path"] for item in files}
-            for path in deployment.rglob("*"):
-                if path.is_symlink():
-                    raise ValidationError(f"unsafe deployment output path: {path}")
-                if path.is_file() and path.relative_to(deployment).as_posix() not in declared:
-                    path.unlink()
-        verified = verify_artifact(component_dir)
-        run_payload = read(f"{base_url}/v1/runs/{run_id}")
-        run = run_payload.get("run", {}) if isinstance(run_payload, dict) else {}
-        compiler_version = run.get("toolchain_version") if isinstance(run, dict) else None
-        compile_result = {**verified, "provenance": {"compiler_version": compiler_version}}
-        (component_dir / "compile-result.json").write_text(
-            json.dumps(compile_result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+            files.extend(
+                BuildFile(f"{component_id}/deployment/{item['path']}", run_id, item["artifact"], item["sha256"],
+                          item["size_bytes"])
+                for item in deployment_files(manifest)
+            )
+        else:
+            files.append(archive)
         (component_dir / "registry-publication.json").write_text(
             json.dumps({"runs": [{
                 "model_id": model_id,
@@ -1365,8 +1371,8 @@ def stage_catalog_build(
                 "run_id": run_id,
             }
         )
-    profile_dir = output / model_id / build_profile_id
     runtime_files = []
+    runtime_package = None
     package = next((
         item for item in catalog_packages
         if isinstance(item, dict) and (item.get("build_profile_id"), item.get("package_id")) == (
@@ -1389,11 +1395,14 @@ def stage_catalog_build(
                     or metadata.get("component_run_ids") != component_runs
                     or package.get("component_run_ids") != component_runs):
                 raise ValidationError("runtime-file package does not match the current catalog build")
-            with tempfile.TemporaryDirectory(prefix="restore-package-", dir=profile_dir) as temporary:
-                archive = Path(temporary) / "package.zip"
-                _download_registry_file(artifact["download_url"], archive, artifact, download_request)
-                runtime_files = metadata["runtime_files"]
-                restore_runtime_files(archive, runtime_files, profile_dir)
+            runtime_files = metadata["runtime_files"]
+            # Reject an empty list here, before a board is claimed: publication records runtime_files only when the
+            # package holds some, and the DevKit restores this list from the package.
+            if not isinstance(runtime_files, list) or not runtime_files:
+                raise ValidationError(f"package run {package['run_id']}: runtime_files must be a non-empty list")
+            # The DevKit restores the runtime files from the package and then removes the archive.
+            runtime_package = BuildFile("packages/default/package.zip", package["run_id"], "package",
+                                        artifact["sha256"], artifact["size_bytes"])
     # The same manifest a compile writes, so later stages read restored and fresh builds alike.
     (profile_dir / "compile-outputs.json").write_text(
         json.dumps({
@@ -1407,6 +1416,7 @@ def stage_catalog_build(
         }, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    StagedBuildFiles(base_url, tuple(files), runtime_package).write(profile_dir)
     # A benchmark runs under the profile's package run, as after a fresh build's publish-package.
     if package is not None:
         receipt = profile_dir / "packages" / "default" / "registry-publication.json"
@@ -1415,17 +1425,16 @@ def stage_catalog_build(
             json.dumps({"packages": [{"model_id": model_id, **package}]}, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-    return {"count": len(staged_outputs), "outputs": staged_outputs}
-
+    return {"count": len(staged_outputs), "outputs": staged_outputs, "files": len(files)}
 
 
 def stage_benchmark_baseline(
     *, repository: str | Path, output_dir: str | Path, model_id: str, build_profile_id: str, **registry_options
 ) -> JsonObject:
-    """Restore the declared ordinary deployment and retain its compile identities beside the benchmark input."""
+    """Stage the declared ordinary deployment and retain its compile identities beside the benchmark input."""
     root = Path(repository).resolve()
     output = Path(output_dir).resolve()
-    receipt = output / "benchmark-baseline.json"
+    receipt = output / BENCHMARK_BASELINE
     receipt.unlink(missing_ok=True)
     model = load_and_validate_model(root / "models" / model_id)
     baseline = build_profile_for(model, build_profile_id).get("benchmark_baseline")
@@ -1444,6 +1453,10 @@ def stage_benchmark_baseline(
     identity = {"model_id": reference["id"], "display_name": reference["display_name"], "build_profile_id": profile,
                 "deployment": f"{reference['id']}/{profile}/{component['component_id']}/deployment",
                 "compile_run_id": component["run_id"], "artifact_sha256": component["artifact_sha256"]}
+    # The DevKit reads the subset to measure from this receipt, so the benchmark needs no model.yaml there.
+    samples = model.get("performance", {}).get("samples")
+    if samples:
+        identity["samples"] = samples
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps(identity, indent=2) + "\n")
     return result

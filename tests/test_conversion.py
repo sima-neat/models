@@ -26,17 +26,19 @@ ROOT = Path(__file__).resolve().parents[1]
 def repository(tmp_path):
     root = tmp_path / "repo"
     for name in (
-        "schemas", "taxonomies", "datasets", "scripts",
-        "tools/model_registry", "tools/model_report", ".github/workflows",
+        "schemas", "taxonomies", "datasets", "scripts", "deps",
+        "tools/model_registry", "tools/model_report", "tools/model_inputs", ".github/workflows",
     ):
         shutil.copytree(ROOT / name, root / name)
-    for name in ("conftest.py", "pyproject.toml"):
+    (root / "artifact-browser").mkdir()
+    for name in ("conftest.py", "pyproject.toml", "artifact-browser/licenses.json"):
         shutil.copyfile(ROOT / name, root / name)
     shutil.copytree(ROOT / "models/yolo26x", root / "models/yolo26x")
     path = root / "models/yolo26x/model.yaml"
     doc = yaml.safe_load(path.read_text())
     doc["compilation"]["source"] = "conversion"
     path.write_text(yaml.safe_dump(doc))
+    (root / "representative-models.yaml").write_text("scope: representative\nmodels: [yolo26x]\n")
     return root
 
 
@@ -640,6 +642,18 @@ def test_raising_the_fingerprint_version_invalidates_saved_selection(repository,
         conversion.apply_selection(model, {"yolo26x": {"conversion_fingerprint": original}}, root=repository)
 
 
+def test_another_onnx_opset_invalidates_saved_selection(repository):
+    model = load_and_validate_model(repository / "models/yolo26x")
+    original = conversion.conversion_fingerprint(repository, model)
+    path = repository / "deps/manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["onnx"]["opset"] += 1
+    path.write_text(json.dumps(manifest))
+    assert conversion.conversion_fingerprint(repository, model) != original
+    with pytest.raises(ValidationError, match="checkout's recipe"):
+        conversion.apply_selection(model, {"yolo26x": {"conversion_fingerprint": original}}, root=repository)
+
+
 def test_another_checkpoint_invalidates_saved_selection(repository):
     original = conversion.conversion_fingerprint(repository, load_and_validate_model(repository / "models/yolo26x"))
     path = repository / "models/yolo26x/model.yaml"
@@ -681,6 +695,7 @@ def test_on_demand_conversion_resolves_catalog_identity_without_compiling(reposi
     doc = yaml.safe_load(path.read_text())
     doc["build-on-demand"] = True
     path.write_text(yaml.safe_dump(doc))
+    (repository / "representative-models.yaml").write_text("scope: representative\nmodels: []\n")
     monkeypatch.setenv("GITHUB_RUN_ID", "42")
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     monkeypatch.setattr("model_registry.stage_plan.read_catalog_sources", lambda *args: (None, []))
@@ -739,7 +754,9 @@ def test_targeted_plan_publishes_catalog_with_unselected_conversion(
              "build_on_demand": not deferred_pending, "build_requirements": {"unchanged": "requirements"},
              "documentation": {"source_commit": "b" * 40},
              # Published under an older taxonomy whose architecture ID was since renamed.
-             "categories": {"architecture": {"id": "yolo", "paradigm": "cnn"}}}
+             "categories": {"architecture": {"id": "yolo", "paradigm": "cnn"}},
+             # Published before catalogs carried `downloadable`.
+             "license": {"spdx": "AGPL-3.0-only"}}
     documentation = {model_id: {"source_commit": "a" * 40, "run_id": model_id + "-docs"}
                      for model_id in ("yolo26x", "yolo26l")}
     monkeypatch.setattr(publication, "read_current_catalog", lambda *args: (None, None))
@@ -765,11 +782,13 @@ def test_targeted_plan_publishes_catalog_with_unselected_conversion(
                 validate_model_categorization,
             )
             taxonomy = canonical_taxonomy_document(load_taxonomy(repository / "taxonomies/model-taxonomy.yaml"))
-            categories = validate_model_categorization(
-                load_and_validate_model(repository / "models/yolo26x"), taxonomy
-            )
+            model = load_and_validate_model(repository / "models/yolo26x")
+            categories = validate_model_categorization(model, taxonomy)
             assert categories["architecture"]["id"] != "yolo"
-            assert entries["yolo26x"] == {**prior, "documentation": documentation["yolo26x"], "categories": categories}
+            assert entries["yolo26x"] == {
+                **prior, "documentation": documentation["yolo26x"], "categories": categories,
+                "license": {**model["license"], "downloadable": True},
+            }
         else:
             assert "yolo26x" not in entries
         expected_pending_models = {"yolo26l", "yolo26x"} if has_previous and deferred_pending else {"yolo26l"}
@@ -845,7 +864,6 @@ def test_bundle_closes_streams_when_archive_write_fails(tmp_path, monkeypatch):
 def test_offline_browser_preview_supports_conversion_models(repository, monkeypatch):
     import runpy
 
-    shutil.copytree(ROOT / "deps", repository / "deps")
     preview = runpy.run_path(str(ROOT / "artifact-browser/preview.py"))
     namespace = preview["_repository"].__wrapped__.__globals__
     monkeypatch.setitem(namespace, "ROOT", repository)

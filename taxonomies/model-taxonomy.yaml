@@ -90,6 +90,11 @@ architectures:
     description: Detects objects in images by refining box edges as distributions with a transformer decoder.
     paradigm: transformer
     allowed_model_types: [vision]
+  dino:
+    display_name: DINO
+    description: Encodes images into a global embedding and patch embeddings, learned without labels by self-distillation.
+    paradigm: cnn
+    allowed_model_types: [vision]
   dinov3:
     display_name: DINOv3
     description: Encodes images into a global embedding and patch embeddings with a vision transformer.
@@ -104,6 +109,11 @@ architectures:
     display_name: DLA
     description: Classifies images by combining features across layers and resolutions.
     paradigm: cnn
+    allowed_model_types: [vision]
+  edgetam:
+    display_name: EdgeTAM
+    description: Segments an object through a video from a click or a box on one frame, with a memory of earlier frames.
+    paradigm: transformer
     allowed_model_types: [vision]
   gemma4:
     display_name: Gemma4
@@ -240,6 +250,16 @@ architectures:
     description: Matches image keypoints using their locations and descriptors.
     paradigm: transformer
     allowed_model_types: [vision]
+  nemotron_asr:
+    display_name: Nemotron ASR
+    description: Transcribes multilingual speech continuously with a streaming speech encoder.
+    paradigm: transformer
+    allowed_model_types: [audio]
+  parakeet:
+    display_name: Parakeet
+    description: Transcribes multilingual speech using a token-and-duration transducer.
+    paradigm: transformer
+    allowed_model_types: [audio]
   supertonic:
     display_name: Supertonic
     description: Synthesizes speech from text with selectable voices.
@@ -303,6 +323,11 @@ architectures:
   yolov8_obb:
     display_name: YOLOv8-obb
     description: Detects objects with rotated bounding boxes in aerial imagery.
+    paradigm: cnn
+    allowed_model_types: [vision]
+  yolov8_seg:
+    display_name: YOLOv8-seg
+    description: Detects objects and outlines each instance with a segmentation mask.
     paradigm: cnn
     allowed_model_types: [vision]
   yolox:
@@ -377,6 +402,9 @@ tasks:
     allowed_model_types: [vision]
   semantic_segmentation:
     display_name: Semantic Segmentation
+    allowed_model_types: [vision]
+  video_object_segmentation:
+    display_name: Video Object Segmentation
     allowed_model_types: [vision]
   conversational_ai:
     display_name: Conversational AI

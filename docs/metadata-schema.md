@@ -11,17 +11,33 @@ measure on a DevKit.
 
 ```text
 model
-├── conversion ───────────── optional upstream source for scripts/convert.py
+├── display_name ─────────── name on the model card
+├── description ──────────── one-line description on the model card
+├── example_app ──────────── optional: Apps portal page of an application that runs the model
+├── parameter_count_billion  optional: parameter count in billions
+├── model_type ───────────── taxonomy ID
+├── tasks ────────────────── taxonomy IDs
+├── modalities ───────────── input and output taxonomy IDs
+├── architecture ─────────── model family ID
+├── license ──────────────── license of the source model
+├── upstream ─────────────── where the source model comes from
+├── build-on-demand ──────── optional: build only when selected
+├── conversion ───────────── optional: upstream source for scripts/convert.py
 ├── compilation ──────────── the source the recipe compiles, and its components
-├── datasets ─────────────── immutable dataset pins shared across stages
-├── calibrations ─────────── Dataset Registry archives build profiles calibrate on
+├── resources ────────────── optional: pinned files every package installs
+├── calibrations ─────────── optional: Dataset Registry archives build profiles calibrate on
 ├── build_profiles ───────── each variant's per-component build parameters
-├── pipeline ─────────────── optional run order, for the model browser
-├── numerical_fidelity ───── compiled outputs compared during compilation
-├── accuracy ─────────────── whole-model DevKit accuracy
-├── performance ──────────── whole-model or independent-component DevKit performance
-└── reference_metrics ────── scores the source model's authors published
+├── pipeline ─────────────── optional: run order, for the model browser
+├── numerical_fidelity ───── optional: quantized outputs compared during compilation
+├── accuracy ─────────────── optional: whole-model DevKit accuracy
+├── performance ──────────── optional: whole-model or independent-component DevKit performance
+└── reference_metrics ────── optional: reference scores shown beside the measured accuracy
 ```
+
+The tree lists every top-level field. A field without "optional" is required, except
+`upstream`, which has a [default](#product-identity-and-provenance) for some sources.
+Each stage pins its own datasets under `calibrations`, `numerical_fidelity`, or
+`accuracy`.
 
 `model.yaml` is the model's only configuration file. Every stage reads its own
 section, and model-owned code lives in `scripts/` beside it:
@@ -48,19 +64,41 @@ Optional `parameter_count_billion` gives the unquantized total parameter count,
 including embeddings and all experts, in billions (for example `0.8` or `5.1`).
 Speculative models use the target's count.
 
-`upstream` records human-reviewable provenance. It defaults to the checkpoint's
-Hugging Face repository and revision; `model_card` defaults to its repository
-URL. Keep an explicit `upstream` when it identifies a different original model.
-A model whose source is not on Hugging Face has no default and declares
-`upstream` itself. Its `model_card` is the page the model browser links as the
-original model:
+Optional `example_app` is the Apps portal page of an example application that runs
+this model:
+
+```yaml
+example_app: https://developer.sima.ai/examples/app/object-detection%2Fyolo26-object-detector
+```
+
+Copy the address from the application's page on the
+[Apps portal](https://developer.sima.ai/examples). The model browser shows an
+application icon beside the download action that opens it. Changing it reruns no
+stage.
+
+`upstream` records where the source model comes from, for people to review:
 
 ```yaml
 upstream:
   repository: https://github.com/owner/repo
   revision: 0123456789abcdef0123456789abcdef01234567
   model_card: https://github.com/owner/repo/releases/tag/v1.0.0
+  derived_from: https://github.com/original-owner/original-repo
 ```
+
+| Field | Meaning |
+| --- | --- |
+| `repository` | Required. URL of the repository that holds the source model. |
+| `revision` | Required. The revision of that repository, such as a commit. |
+| `model_card` | Optional HTTPS URL of the page the model browser links as the original model. Defaults to `repository`. |
+| `derived_from` | Optional URL of the original model or code that `repository` derives from, such as the base model of a requantized checkpoint. The model browser does not show it. |
+
+`upstream` has a default in one case only. When `compilation.source` is a file set
+that names a `repository` and `revision`, `upstream` defaults to that Hugging Face
+repository and revision. Keep an explicit `upstream` there when it identifies a
+different original model. Every other model declares `upstream` itself, including a
+model whose source is one file or `conversion`. Without it, validation fails with
+`upstream is required when the source has no Hugging Face repository`.
 
 Downloadable inputs belong in a `conversion` or `compilation` `source`, where
 exact bytes are pinned.
@@ -87,7 +125,8 @@ asks from someone who redistributes the model, and `downloadable`. The model
 page shows the name and summary in its License section and offers the model's
 downloads only when `downloadable` is `true`. A model whose license forbids
 redistribution still compiles and benchmarks in CI, and its page shows **Not
-available for download**.
+available for download**. CI also publishes `downloadable` in the branch's catalog,
+so that `sima-cli models download` can apply the same decision.
 
 Read the license at the source model's repository before declaring it. When it
 is not listed, add an entry, validated by
@@ -95,8 +134,80 @@ is not listed, add an entry, validated by
 when a model declares an unlisted license. No fingerprint includes the license
 or the license list, so a correction reruns nothing.
 
-Optional top-level `build-on-demand` is a boolean, default `false`, for any
-model requiring explicit build selection. When `true`, pushes validate the
+### License files in the package
+
+A license that allows redistribution asks that its text, and for MIT and BSD
+the authors' copyright line, travel with every copy. A downloadable ONNX model
+therefore ships its upstream license inside every package, as a `license`
+[resource](#packages-and-pipeline) installed under `licenses/`:
+
+```yaml
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/ultralytics/ultralytics/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/LICENSE
+      sha256: 0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
+      size_bytes: 34523
+    install_path: licenses/LICENSE
+```
+
+- Pin the license file of the source model itself, at the commit `upstream`
+  names: the checkpoint's Hugging Face repository when it holds the file, or
+  the authors' code repository as a GitHub raw file.
+- When neither holds the file and the license is standard text with no
+  authors' copyright line, such as Apache-2.0, pin that text from another
+  repository and say so in a comment, as `resnet_50` does. Never borrow
+  another project's MIT or BSD file: it names that project's authors.
+- When the weights carry a second license, add one resource per license. The
+  torchvision weights that timm republishes under Apache-2.0 ship
+  `licenses/LICENSE` and `licenses/LICENSE-torchvision`.
+- When the upstream has a `NOTICE` file, pin it the same way as
+  `licenses/NOTICE`.
+- A model whose license is `downloadable: false` offers no package and
+  declares no license resource.
+- The model's `performance.py` takes `--resources`, because the performance
+  runner passes every model's resources, and reads nothing from it.
+
+A resource is a compile input, so adding or changing a license pin recompiles
+the model and remeasures it. LLiMa packages ship their deployment folder and
+take no resources.
+
+### Models SiMa.ai fine-tuned
+
+When SiMa.ai fine-tuned the weights of a downloadable ONNX model, every package also says
+so and credits the training data. Fine-tuning means training the original weights further.
+Quantizing them without training is not fine-tuning. A customer who passes the
+package on has neither the model page nor the checkpoint's repository. Keep these files
+beside the weights in that repository:
+
+| File | What it holds | When it is needed |
+|---|---|---|
+| `LICENSE` | the original model's license text, with its copyright line | always |
+| `NOTICE` | the original model's name, link, authors, and license, the statement that SiMa.ai changed the weights, and the text of the original's own `NOTICE` file when it has one | always |
+| `CREDITS.md` | the title, author, license, and link of each work in the training data whose license asks for attribution, such as CC-BY-4.0 | when the training data holds such a work |
+
+One `license` resource installs them all from one commit:
+
+```yaml
+resources:
+  license:
+    source:
+      repository: <owner>/<repository>
+      revision: <full commit>
+      files:
+        LICENSE: {sha256: <SHA-256>, size_bytes: <bytes>}
+        NOTICE: {sha256: <SHA-256>, size_bytes: <bytes>}
+        CREDITS.md: {sha256: <SHA-256>, size_bytes: <bytes>}
+    install_path: licenses
+```
+
+Set `upstream.derived_from` to the original model. In `license.attribution`, credit its
+authors and say that SiMa.ai fine-tuned the weights.
+
+### Build on demand
+
+Optional top-level `build-on-demand` is a boolean, default `false`. Only a
+model that LLiMa compiles sets it. When `true`, pushes validate the
 model and publish its metadata but never compile or measure it. Manual
 selection requires model and profile IDs. This field changes scheduling and
 catalog metadata only; it is excluded from compilation fingerprints. See
@@ -115,17 +226,17 @@ conversion:
     size_bytes: 123456
 ```
 
-The checkpoint is a pinned Hugging Face file or a release file of a public
-GitHub repository. [Pin every input](adding-a-model.md#3-pin-every-input) lists
-the approved forms.
+The checkpoint is a pinned Hugging Face file or, as a fallback, a file on
+another approved host, such as a release file of a public GitHub repository.
+[Pin every input](adding-a-model.md#3-pin-every-input) lists the approved forms.
 
 A model that declares `conversion` must also provide `scripts/convert.py` and
 `scripts/requirements-convert.txt`, which the **Vulcan Model Convert** workflow
 runs through `scripts/run_model_conversion.sh` in a fresh Python environment.
-The workflow publishes a validated ONNX bundle to Vulcan. Set
-`compilation.source: conversion` to resolve its latest compatible output during
-compile planning. The declaration remains environment independent; see
-[conversion artifacts](conversion-artifacts.md) for rollout and reproduction.
+The workflow publishes the converted files. Set `compilation.source: conversion`
+to compile its latest matching output. See
+[conversion artifacts](conversion-artifacts.md) for how to publish a conversion and
+when to run it again.
 
 `conversion.outputs` is optional and lists the files `convert.py` writes, such as
 several ONNX models or a `.pth` checkpoint. It defaults to `[model.onnx]`, and
@@ -180,6 +291,15 @@ A member's own `uri` overrides the shared repository and revision. Every
 member is verified separately; the tool materializes the declared layout in a
 content-addressed cache and passes the main file to the recipe.
 
+A single file, and each member of a file set, may add `media_type`, the file's content
+type. It defaults to `application/octet-stream`. In a file set it is part of the
+source's identity, so changing it recompiles the model:
+
+```yaml
+files:
+  config.json: {sha256: 1111111111111111111111111111111111111111111111111111111111111111, size_bytes: 1000, media_type: application/json}
+```
+
 ## Datasets and calibration
 
 Each stage pins the Dataset Registry archive it uses. A pin gives the
@@ -196,9 +316,13 @@ calibrations:
 A build profile that needs calibration names its entry with
 `calibration_dataset`. The recipe receives the verified archive as
 `--dataset`, calibrates the first component, and calibrates later components
-on its outputs. Calibration prepares quantization ranges; it is not a
+on its outputs. Calibration prepares quantization ranges. It is not a
 quality measurement. See [Datasets for local model
 development](datasets.md).
+
+A component's `calibration_samples` parameter sets how many samples it
+calibrates on. Keep it at 20 or fewer, because every sample adds compile time
+to each build. Validation does not check this value.
 
 ## Build profiles
 
@@ -207,20 +331,24 @@ build parameters:
 
 ```yaml
 build_profiles:
-  w8a8_w16a16:
+  w8a16_w16a16:
     calibration_dataset: coco-2017-cal
     components:
       backbone:
-        parameters: {precision: w8a8, calibration_samples: 50}
+        parameters: {precision: w8a16, per_token: true}
       decoder:
-        parameters: {precision: w16a16, calibration_samples: 50}
+        parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 20}
 ```
+
+The model's `compile.py` decides what each parameter does. In this RF-DETR
+Nano profile, `per_token: true` gives each token's activations their own INT8
+scale in the backbone's INT8-weight operations.
 
 Compose the profile ID from the precision tokens in
 [`naming-conventions.yaml`](../naming-conventions.yaml): one token per
 component in component order, with a repeated token written once. Both
-components W8A8 is `w8a8`; an INT8 backbone followed by a BF16 decoder is
-`w8a8_w16a16`. Leave the target out of the ID. If two profiles of one model
+components W8A8 is `w8a8`. A W8A16 backbone followed by a BF16 decoder is
+`w8a16_w16a16`, as above. Leave the target out of the ID. If two profiles of one model
 would share an ID, append the first vocabulary tokens that tell them apart.
 The Model Browser shows variant IDs in uppercase, while
 `sima-cli models download --variant` takes the lowercase ID.
@@ -231,8 +359,7 @@ recipe maps it to compiler settings. The target is `modalix`.
 A profile may declare `benchmark_baseline: {model_id: gemma_4_e2b_it_textonly,
 build_profile: w4a16}` to link to a normal-decoding build. Both references are
 validated. This changes only its performance fingerprint; it neither compiles
-nor benchmarks the baseline. Future comparison runners must check matching target
-weights and context/image settings.
+nor benchmarks the baseline.
 
 | Runner field | Values | Default | Access requirement |
 | --- | --- | --- | --- |
@@ -247,25 +374,23 @@ separate top-level scheduling flag, not a purchasing market. See [runner access
 and approval](runner-class-requests.md) for eligibility, evidence and usage.
 
 The recipe compiles a profile's components together in one compile
-invocation, named after the profile, and writes a `compile-outputs.json` with
-`model_id`, `build_profile_id`, `compile_invocation_id`, an `outputs` list
-naming each component's MPK and SHA-256, and a `derived_graphs` list with the
-SHA-256 of each component's derived graph. For a single-component model,
-`scripts/run_model_compilation.sh` writes the file with `outputs` only when
-the recipe does not.
+invocation, named after the profile.
+[Define build profiles](adding-a-model.md#6-define-build-profiles) lists what the
+recipe must write.
 
-The repository compiler version remains pinned centrally in
-[`deps/manifest.json`](https://github.com/sima-neat/models/blob/develop/deps/manifest.json).
+`model.yaml` names no compiler version.
+[`deps/manifest.json`](https://github.com/sima-neat/models/blob/develop/deps/manifest.json)
+pins the Model Compiler for every model.
 
 Each compiled MPK is named after its model and variant:
 `<model_id>_<profile_id>_mpk.tar.gz`, or
 `<model_id>_<profile_id>_<component_id>_mpk.tar.gz` when the model has
 several components. `scripts/compile.py` passes the name without
-`_mpk.tar.gz` to the compiler as the model name, and publication rejects an
-MPK with any other name. For example, RF-DETR's `w8a8_w16a16` profile
-produces `rf_detr_nano_w8a8_w16a16_backbone_mpk.tar.gz` and
-`rf_detr_nano_w8a8_w16a16_decoder_mpk.tar.gz`. The stored MPK, the
-package, and the browser and CLI downloads all use this name.
+`_mpk.tar.gz` to the compiler as the model name, and CI rejects an
+MPK with any other name. For example, RF-DETR's `w8a16_w16a16` profile
+produces `rf_detr_nano_w8a16_w16a16_backbone_mpk.tar.gz` and
+`rf_detr_nano_w8a16_w16a16_decoder_mpk.tar.gz`. The package and the browser and
+CLI downloads all use this name.
 
 ## Packages and pipeline
 
@@ -274,10 +399,7 @@ components. An ONNX model's package is a deterministic
 `<model_id>_<profile_id>_default.zip` holding the MPKs at its top level, one
 for a single-component model. A single-component build published before
 packages became ZIPs stays a bare `<model_id>_<profile_id>_mpk.tar.gz` until
-its next compile. Trusted assembly keeps each MPK intact and records the package
-manifest in `package-result.json`, validated against
-[`package-manifest.schema.json`](https://github.com/sima-neat/models/blob/develop/schemas/package-manifest.schema.json);
-the manifest is not shipped inside the package.
+its next compile.
 
 An ONNX model whose application also runs files on the CPU, such as CPU-side
 ONNX graphs, tokenizer tables or voice data, lists them in `resources`. Pin
@@ -311,16 +433,16 @@ it at that path, beside the MPKs it was derived with. A resource is a compile
 input, so changing one recompiles the model; LLiMa packages ship their
 deployment folder and take neither.
 
-CLIP and SigLIP use this same `runtime_files` contract for
-`text_encoder/tokenizer.json` and `text_encoder/token_embeddings.npy`. Surgery
-extracts both from the verified conversion bundle; the shared packager ships
-them beside the encoder MPKs. Registry restoration restores the same checked
-files, and the accuracy runner passes their profile root as `--resources`.
-Class embeddings are generated during accuracy evaluation and are not packaged.
+CLIP and SigLIP ship `text_encoder/tokenizer.json` and
+`text_encoder/token_embeddings.npy` as `runtime_files`. Surgery extracts both from
+the converted model, and the package carries them beside the encoder MPKs. The
+accuracy runner passes the profile's output directory as `--resources`. Accuracy
+evaluation generates the class embeddings, so the package does not hold them.
 
 A multi-component model can add `pipeline` so the model browser shows the
-order its components run in. List each component once, in run order, and
-name any CPU step between them:
+order its components run in. List each component once, in run order. Add a
+`cpu` entry for each step the application runs on the CPU before, between, or
+after the components, and describe what that step does:
 
 ```yaml
 pipeline:
@@ -340,13 +462,13 @@ model, every component of a build profile together.
 ### `numerical_fidelity`
 
 Computed by the compile recipe and written as `fidelity.json` beside the
-profile's MPKs. The package run publishes it.
+profile's MPKs. CI publishes it with the package.
 
 | Field | Meaning |
 | --- | --- |
 | `status` | `diagnostic`, `provisional`, or `ready`. |
 | `dataset` | The Dataset Registry pin it compares on. |
-| `selection` | `method: seeded_random_without_replacement`, with `seed`, `offset`, and `samples`. |
+| `selection` | `method: seeded_random_without_replacement`, with `seed`, `offset`, and `samples`. The recipe sorts the split's image names, shuffles them with `random.Random(seed)`, and takes `samples` names from `offset`. `samples` is 1 to 5, because the compile runs the source and the quantized graph, in the Model Compiler, on each one. Validation rejects more. |
 | `outputs` | Output names of the model to compare. |
 
 The report follows
@@ -360,13 +482,14 @@ Measured on a DevKit by `scripts/accuracy.py` in the accuracy stage:
 ```yaml
 accuracy:
   datasets:
-  - {id: imagenet-2012, variant: mini, sha256: d769e759…, size_bytes: 356052889}
+  - {id: imagenet-2012, variant: val, sha256: 018bf95e…, size_bytes: 6666407650}
   build_profiles: [w8a8]
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-mini`. |
+| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
+| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, and the script scores that many samples of each dataset. Every script draws them with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from
@@ -386,7 +509,8 @@ performance: {}
 
 The optional `build_profiles` selects the measured profiles, as for `accuracy`.
 The optional `scope` is `model` by default: one measurement of the whole model,
-including composed pipelines such as RF-DETR. Independent encoders declare:
+including composed pipelines such as RF-DETR, whose report also measures each
+component alone beside it. Independent encoders declare:
 
 ```yaml
 performance:
@@ -395,12 +519,25 @@ performance:
 
 Each component then has separate metrics, workload, telemetry and execution
 statistics in the report's `components` map, with no combined metrics. Both
-scopes publish one performance run per profile. Core reports must hold the metrics
-[`metrics.json`](../tools/model_report/metrics.json) marks `required`. Decoder selection and measurement settings stay in the script, which
+scopes write one report per build profile. Core reports must hold the metrics
+[`metrics.json`](../tools/model_report/metrics.json) marks `required`, and a speech recognition report `rtfx`, average latency, and average SoM power in their place. Decoder selection and measurement settings stay in the script, which
 customers can copy and run with PyNeat; YAML does not duplicate them.
 
 LLMs and VLMs use [MoLE workloads](benchmarking.md#llima-text-and-image-performance)
-with TTFT and token rates.
+with TTFT and token rates. A model whose build profiles declare a
+`benchmark_baseline` may measure a seeded random subset of each speculative
+benchmark dataset instead of every prompt:
+
+```yaml
+performance:
+  samples:
+    text: 50       # prompts per text dataset
+    image: 25      # prompts per image dataset; omit to measure every image prompt
+```
+
+`text` is required. The baseline measures the same prompts. Omitted, both
+deployments measure every prompt. Changing it measures
+that model's performance again.
 
 See [Accuracy and fidelity](local-accuracy-development.md) and [DevKit
 performance](benchmarking.md) for the scripts and reports, and [what a change
@@ -452,7 +589,10 @@ only numbers the source or the script prints, not values derived from them. Two
 entries of one origin may not give the same metric for the same dataset. An FP32
 baseline names one of the model's `accuracy` datasets. A reference score appears
 beside a measured one only when both name the same dataset `id`. The field
-feeds no fingerprint, so editing it reruns nothing.
+feeds no fingerprint, so editing it reruns nothing. `model-registry validate` and
+the DevKit accuracy test compare each build profile's accuracy with it, as
+[comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
+describes.
 
 ## Validation
 
@@ -481,33 +621,10 @@ under their existing checkpoint folder names. `main_file` names the target's
 nested `config.json`, and `parameters.draft_model_path` selects the draft folder.
 Each deployed checkpoint retains its own `devkit/` and `elf_files/` folders.
 
-The compiled component contains `deployment/` and a sibling
-`deployment-manifest.json`. `compile-outputs.json` carries `artifact_path`
-(`model/deployment-manifest.json` for the `model` component) and
-`artifact_sha256`, the SHA-256 of that JSON index. `compile-result.json`
-marks `format: llima` and `layout: directory`; its `size_bytes` is the sum
-of deployment file sizes.
-
-A native full package is a deployment folder with `manifest.json` at its
-root. Its component uses `format: llima`, `path: .`, and the compile index's
-checksum. Both manifests list deployment files with exactly these fields:
-
-```text
-files: [{path, artifact, sha256, size_bytes}]
-```
-
-`path` is relative to the deployment root. `artifact` is the stable logical
-name `file-<sha256(relative POSIX path)>`; it does not encode a storage URL.
-In a published package, every reference names a `model-file` artifact on
-that same package run. The root artifact is `package`, type `model-package`,
-media type `application/json`. Native compile runs use root artifact `llima`,
-type `model-pack`, also a JSON index. Their artifact metadata includes
-`layout: directory`, `storage_backend: s3`, `deployment_size_bytes`, and
-`file_count`.
-
-Files use content-addressed S3 storage, reused between compile and package
-publication. Each file must be at most 5 GiB until multipart uploads
-([#292](https://github.com/sima-neat/models/issues/292)); aggregate deployment
-size has no limit. Retrieval uses public resolved artifact URLs to preserve
-the directory and verify each file's size and SHA-256. Existing ONNX/MPK
-metadata and packages retain their format.
+The compiled component is a `deployment/` folder with a sibling
+`deployment-manifest.json`. The manifest lists each deployment file's `path`,
+`artifact` name, `sha256`, and `size_bytes`. The package is that folder, delivered
+as individual files with `manifest.json` at its root. No LLiMa build produces a ZIP.
+CI rejects a deployment file larger than 5 GiB.
+[LLiMa language and vision-language models](adding-a-model.md#llima-language-and-vision-language-models)
+describes the recipe and how to check a deployment folder.

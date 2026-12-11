@@ -16,12 +16,16 @@ import yaml
 from jsonschema import Draft202012Validator
 from model_report import METRICS
 
-from .benchmark_declarations import benchmarked_profiles
+from .benchmark_declarations import benchmarked_profiles, recognizes_speech
 from .errors import ValidationError
 
 # How far a measured value may fall below the value tests.yaml expects and still pass, relative to that value.
 ACCURACY_ALLOWED_DROP = 0.05
 PERFORMANCE_ALLOWED_DROP = 0.10
+# How far a build profile's accuracy, expected or measured, may fall below the source model's reference score,
+# relative to that score. A profile further below fails model-registry validate and its DevKit accuracy test, so
+# model.yaml comments it out.
+ACCURACY_ALLOWED_REFERENCE_DROP = 0.08
 
 TESTS_DIR = "tests"
 TESTS_FILE = "tests.yaml"
@@ -72,35 +76,60 @@ def skip_reason(tests: dict[str, Any], stage: str) -> str | None:
 
 def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, report: dict[str, Any]) -> list[str]:
     """Each value tests.yaml expects of a build profile's report that it misses by more than the stage's allowed
-    drop. Accuracy expects values per dataset, named as in model.yaml."""
+    drop. Accuracy expects values per dataset, named as in model.yaml, and a dataset's measured score also misses
+    when it falls below the model's reference score by more than ACCURACY_ALLOWED_REFERENCE_DROP."""
     expected = load_model_tests(model_dir)[stage]["expected"].get(profile_id, {})
     if not expected:
         return [f"{TESTS_FILE} expects no {stage} values of {profile_id}"]
     if stage == "performance":
-        if "components" in expected:
-            if report.get("scope") != "components":
-                return ["performance scope must be components"]
-            return [
-                shortfall
-                for component, values in expected["components"].items()
-                for shortfall in (
-                    _shortfalls(
-                        f"{component}: ", values, report["components"][component]["metrics"], PERFORMANCE_ALLOWED_DROP
-                    )
-                    if component in report.get("components", {})
-                    else [f"{component} was not measured"]
+        # The whole model's values, and under components each component's, measured alone or independently.
+        whole = {name: value for name, value in expected.items() if name != "components"}
+        independent = report.get("scope") == "components"
+        if independent and whole:
+            return [f"{TESTS_FILE} expects whole-model values of a report of independent components"]
+        if not whole and not independent:
+            return [f"{TESTS_FILE} expects only component values of a whole-model report"]
+        measured = report.get("components", {})
+        shortfalls = _shortfalls("", whole, report["metrics"], PERFORMANCE_ALLOWED_DROP) if whole else []
+        for component, values in expected.get("components", {}).items():
+            if "metrics" in measured.get(component, {}):
+                shortfalls += _shortfalls(
+                    f"{component}: ", values, measured[component]["metrics"], PERFORMANCE_ALLOWED_DROP
                 )
-            ]
-        return _shortfalls("", expected, report["metrics"], PERFORMANCE_ALLOWED_DROP)
+            else:
+                shortfalls.append(f"{component} was not measured")
+        return shortfalls
+
+    # model.py imports this module, so its loader is imported where the reference scores are needed.
+    from .model import load_model
+
+    model = load_model(model_dir)
     measured = report["datasets"]
+    shortfalls = []
+    for dataset, values in expected.items():
+        if dataset not in measured:
+            shortfalls.append(f"{dataset} was not evaluated")
+            continue
+        metrics = measured[dataset]["metrics"]
+        shortfalls += _shortfalls(f"{dataset}: ", values, metrics, ACCURACY_ALLOWED_DROP)
+        if reference := _reference_shortfall(model, dataset, values, metrics):
+            shortfalls.append(f"{dataset}: {reference}")
+    return shortfalls
+
+
+def accuracy_sample_shortfalls(model_dir: str | Path, report: dict[str, Any]) -> list[str]:
+    """Each dataset of an accuracy report that scored fewer samples than it holds while model.yaml declares no
+    accuracy.samples, so the published score covers a subset model.yaml does not show."""
+    # model.py imports this module.
+    from .model import load_model
+
+    if "samples" in load_model(model_dir)["accuracy"]:
+        return []
     return [
-        shortfall
-        for dataset, values in expected.items()
-        for shortfall in (
-            _shortfalls(f"{dataset}: ", values, measured[dataset]["metrics"], ACCURACY_ALLOWED_DROP)
-            if dataset in measured
-            else [f"{dataset} was not evaluated"]
-        )
+        f"{name}: evaluated {result['evaluated_samples']} of {result['available_samples']} samples; "
+        "accuracy.samples in model.yaml must declare a subset"
+        for name, result in report["datasets"].items()
+        if result["evaluated_samples"] != result["available_samples"]
     ]
 
 
@@ -110,11 +139,53 @@ def _shortfalls(label: str, expected: dict[str, float], metrics: dict[str, float
         measured = metrics.get(name)
         if measured is None:
             shortfalls.append(f"{label}{name} was not measured")
-        elif METRICS[name]["direction"] == "lower" and measured > value * (1 + drop):
-            shortfalls.append(f"{label}{name} {measured:g} is above {value:g} by more than {drop:.0%}")
-        elif METRICS[name]["direction"] != "lower" and measured < value * (1 - drop):
-            shortfalls.append(f"{label}{name} {measured:g} is below {value:g} by more than {drop:.0%}")
+        elif side := _missed_side(name, measured, value, drop):
+            shortfalls.append(f"{label}{name} {measured:g} is {side} {value:g} by more than {drop:.0%}")
     return shortfalls
+
+
+def _missed_side(name: str, value: float, target: float, drop: float) -> str | None:
+    """The side, "above" or "below", on which a metric's value is worse than the target by more than the drop,
+    relative to the target and in the metric's better direction, or None when it is not."""
+    if METRICS[name]["direction"] == "lower":
+        return "above" if value > target * (1 + drop) else None
+    return "below" if value < target * (1 - drop) else None
+
+
+def _reference_shortfall(
+    model: dict[str, Any], dataset_name: str, expected: dict[str, float], metrics: dict[str, float]
+) -> str | None:
+    """How a build profile's accuracy on one dataset falls below the dataset's reference score by more than
+    ACCURACY_ALLOWED_REFERENCE_DROP, or None. tests.yaml's `expected` values choose the metric, and `metrics` holds
+    the values compared: the expected ones themselves, or a report's. A dataset without a comparable reference, or
+    a metric `metrics` lacks, decides nothing."""
+    reference = _reference_score(model, dataset_name, expected)
+    if reference is None:
+        return None
+    name, score = reference
+    drop = ACCURACY_ALLOWED_REFERENCE_DROP
+    side = _missed_side(name, metrics[name], score, drop) if name in metrics else None
+    return f"{name} {metrics[name]:g} is {side} the reference {score:g} by more than {drop:.0%}" if side else None
+
+
+def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[str, float]) -> tuple[str, float] | None:
+    """The metric and reference score a build profile's accuracy on one dataset is compared with, or None. The
+    reference is the model's FP32 baseline on the dataset, else the score published for the split the model
+    evaluates, and the metric is the first of that reference that tests.yaml expects."""
+    dataset = model["accuracy"]["datasets"][dataset_name]
+    on_dataset = [entry for entry in model.get("reference_metrics", []) if entry["dataset"]["id"] == dataset["id"]]
+    baselines = [entry for entry in on_dataset if entry.get("origin") == "fp32_baseline"]
+    published = [
+        entry
+        for entry in on_dataset
+        if entry.get("origin", "published") == "published" and entry["dataset"]["split"] == dataset["variant"]
+    ]
+    reference = next(iter([*baselines, *published]), None)
+    if reference is None:
+        return None
+
+    name = next((name for name in reference["metrics"] if name in expected), None)
+    return (name, reference["metrics"][name]) if name else None
 
 
 def validate_model_tests(model_dir: str | Path, model: dict[str, Any], schema_path: str | Path) -> None:
@@ -181,22 +252,7 @@ def _require_expected_values(path: Path, stage: str, expected: dict[str, Any], m
     for profile in profiles:
         values = expected.get(profile, {})
         if stage == "performance":
-            if model[stage].get("scope") == "components":
-                components = {component["id"] for component in model["components"]}
-                if set(values.get("components", {})) != components:
-                    raise ValidationError(
-                        f"{path}: performance.expected.{profile}.components must name {sorted(components)}"
-                    )
-                for component in components:
-                    _require_metric_values(
-                        path,
-                        stage,
-                        f"performance.expected.{profile}.components.{component}",
-                        values["components"][component],
-                        ["throughput_fps"],
-                    )
-                continue
-            _require_metric_values(path, stage, f"{stage}.expected.{profile}", values, ["throughput_fps"])
+            _require_performance_values(path, f"performance.expected.{profile}", values, model)
             continue
         datasets = model["accuracy"]["datasets"]
         unknown = sorted(set(values) - set(datasets))
@@ -207,6 +263,54 @@ def _require_expected_values(path: Path, stage: str, expected: dict[str, Any], m
             _require_metric_values(
                 path, stage, f"accuracy.expected.{profile}.{name}", values.get(name, {}), dataset["required_metrics"]
             )
+
+
+def _require_performance_values(path: Path, label: str, values: dict[str, Any], model: dict[str, Any]) -> None:
+    """A profile's performance expectations. Independent components each expect their throughput and nothing is
+    expected of the whole model. A whole-model profile expects its throughput, or a speech recognition model its RTFx,
+    and a model of several components may also expect, under components, the throughput of each component measured
+    alone."""
+    components = [component["id"] for component in model["components"]]
+    whole = {name: value for name, value in values.items() if name != "components"}
+    independent = model["performance"].get("scope") == "components"
+    if independent and whole:
+        raise ValidationError(f"{path}: {label} expects independent components only under components")
+    if not independent:
+        # A speech report holds RTFx in place of throughput.
+        rate = "rtfx" if recognizes_speech(model) else "throughput_fps"
+        _require_metric_values(path, "performance", label, whole, [rate])
+    if "components" not in values and not independent:
+        return
+    if len(components) == 1 and not independent:
+        raise ValidationError(f"{path}: {label}.components needs a model of several components")
+    if set(values.get("components", {})) != set(components):
+        raise ValidationError(f"{path}: {label}.components must name {sorted(components)}")
+    for component in components:
+        _require_metric_values(
+            path, "performance", f"{label}.components.{component}", values["components"][component], ["throughput_fps"]
+        )
+
+
+def require_reference_accuracy(model_dir: str | Path, model: dict[str, Any]) -> None:
+    """Require every benchmarked build profile to expect accuracy within ACCURACY_ALLOWED_REFERENCE_DROP of each
+    dataset's reference score. model.yaml comments a profile further below out instead of shipping it.
+
+    `model` is the model validate_model_tests accepted. model-registry validate and validate-models apply this rule
+    to the checkout a contributor changes. Loading a model does not, so tooling still reads another revision of a
+    model that declares such a profile, such as the target branch's during promotion.
+    """
+    tests = load_model_tests(model_dir)
+    if "accuracy" not in model or skip_reason(tests, "accuracy") is not None:
+        return
+    path = Path(model_dir).expanduser().resolve() / TESTS_DIR / TESTS_FILE
+    expected = tests["accuracy"]["expected"]
+    for profile in benchmarked_profiles(model, "accuracy"):
+        for dataset, values in expected[profile].items():
+            if shortfall := _reference_shortfall(model, dataset, values, values):
+                raise ValidationError(
+                    f"{path}: accuracy.expected.{profile}.{dataset}: {shortfall}; "
+                    f"comment the {profile} profile out in model.yaml"
+                )
 
 
 def _require_metric_values(path: Path, stage: str, label: str, values: dict[str, Any], required: list[str]) -> None:

@@ -1,0 +1,79 @@
+{
+  "repository": "sima-neat/model-compiler",
+  "commit": "256d5f89ae1690f875eb6247175d52bb54f1dd0b",
+  "note": "Each sha256 is the SHA-256 of its source file at this commit. SKILL.md, playbook.yml, the files under references/, scripts/onnx_static_simplify.py, and scripts/quantize_compile.py were edited after the copy. The other files under scripts/ and the file under data/ are byte-identical to their sources.",
+  "files": {
+    "SKILL.md": [
+      {
+        "source": "skills/model_surgery/SKILL.md",
+        "sha256": "8c443298fd17a0dd594574fbe43b601d472ca01bdd84b48341d4ee98d093f207"
+      },
+      {
+        "source": "skills/model_optimization/SKILL.md",
+        "sha256": "8be5630d6537e063963732a2407067ee2f7435ceade36727774132a8d0f2ed7d"
+      },
+      {
+        "source": "skills/quantize_compile/SKILL.md",
+        "sha256": "a7f80e18cc7d7d8bf0adf48e43296206318e1f779a8c7624705b5ba193446391"
+      }
+    ],
+    "playbook.yml": [
+      {
+        "source": "skills/model_surgery/playbook.yml",
+        "sha256": "518cf79dfe0d1ec9cd1fe0544c82051db9d38097a9a0ca614b48e2b521988676"
+      },
+      {
+        "source": "skills/model_optimization/playbook.yml",
+        "sha256": "5bc6e5c1ee7ad269dce1834f355c5e49744caa15e0f71b63361448137a215d75"
+      },
+      {
+        "source": "skills/quantize_compile/playbook.yml",
+        "sha256": "6f9c1477baf88114e955e24ad27e5f0b92341f7caa2bd547c55a120a2dc8dce5"
+      }
+    ],
+    "data/supported_operators.json": {
+      "source": "skills/model_surgery/data/supported_operators.json",
+      "sha256": "d21c0beef790882dae71640d1b8fc10e3917ed3a9f34bdd99a41e209bf2e7e58"
+    },
+    "references/boxdecode.md": {
+      "source": "skills/model_surgery/references/boxdecode.md",
+      "sha256": "cf780e000cd5f04a4ccdc9fb7116860775c13dff9cad6325803cc11a7e276233"
+    },
+    "references/compatibility_patterns.md": {
+      "source": "skills/model_surgery/references/compatibility_patterns.md",
+      "sha256": "961b530ae5cb4fbe0692585ba9516dd25344d54542c401a85cf897f7b20a4bb8"
+    },
+    "references/composite_patterns.md": {
+      "source": "skills/model_surgery/references/composite_patterns.md",
+      "sha256": "446f64cbd7d748386101f525d6e0a1451171ecedacc8588b7f57c4aacf100c7b"
+    },
+    "references/operator_database.md": {
+      "source": "skills/model_surgery/references/operator_database.md",
+      "sha256": "61545c88c1e4ac8ca03b8ff2df27749fc170fc1fbcdbf99dc03b33443ac2a4b0"
+    },
+    "references/optimization_patterns.md": {
+      "source": "skills/model_optimization/references/optimization_patterns.md",
+      "sha256": "1d061d513acead82e756c16bc3bca1786e6535fc524045bc6727a02145d7d627"
+    },
+    "references/quantize_compile.md": {
+      "source": "skills/quantize_compile/SKILL.md",
+      "sha256": "a7f80e18cc7d7d8bf0adf48e43296206318e1f779a8c7624705b5ba193446391"
+    },
+    "scripts/download_onnx.py": {
+      "source": "skills/model_surgery/scripts/download_onnx.py",
+      "sha256": "cb9cf6afc062b8266b5b1dcf877be17a771458cc94a0322eccb02738c371cb97"
+    },
+    "scripts/model_surgery_guard.py": {
+      "source": "skills/model_surgery/scripts/model_surgery_guard.py",
+      "sha256": "d28e7dd287ffc011c300855de40df156147d68a7b24a9e55af2f8bd859faaf8e"
+    },
+    "scripts/onnx_static_simplify.py": {
+      "source": "skills/model_surgery/scripts/onnx_static_simplify.py",
+      "sha256": "7e04dfa60994d7b3e393671c01a4b26beb9eb2efc133b2c2df72df7e516d35a8"
+    },
+    "scripts/quantize_compile.py": {
+      "source": "skills/quantize_compile/scripts/quantize_compile.py",
+      "sha256": "8c127255a1be8364cee485474297cf432d13925cc170e517e072fe5b7140b762"
+    }
+  }
+}

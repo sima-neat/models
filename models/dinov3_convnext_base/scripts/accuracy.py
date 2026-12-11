@@ -2,9 +2,11 @@
 
 The model returns embeddings, not classes. Each evaluated image takes the class its most similar other evaluated
 images vote for: leave-one-out k-NN on the class embeddings, with the 20 neighbours and the 0.07 temperature of
-DINO's k-NN evaluation (eval_knn.py in facebookresearch/dino). The evaluated images are all 50 validation images
-of 100 classes, 5,000 in total, which keeps a DevKit run short. Published k-NN scores cover all 1,000 classes and
-take their neighbours from the ImageNet train set, so this score is not comparable with them.
+DINO's k-NN evaluation (eval_knn.py in facebookresearch/dino). Because an image's neighbours are the other evaluated
+images, --limit draws a seeded sample of whole classes and scores all their validation images. model.yaml's
+accuracy.samples sets it to 5,000 images, all 50 of 100 classes, which keeps a DevKit run short. Published k-NN
+scores cover all 1,000 classes and take their neighbours from the ImageNet train set, so this score is not
+comparable with them.
 """
 
 from __future__ import annotations
@@ -12,10 +14,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import random
-import sys
 import time
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -24,12 +24,11 @@ from typing import Any
 import model_report
 import numpy as np
 from calibration import preprocess_image
+from model_inputs import subset
+from model_report import log
 
 VALIDATION_SPLIT = "val2012"
 CLASSES = 1000
-# The classes whose images are evaluated: this many, drawn with this seed.
-EVALUATED_CLASSES = 100
-CLASS_SEED = 0
 NEIGHBOURS = 20
 TEMPERATURE = 0.07
 # Images scored at once on one thread.
@@ -62,10 +61,6 @@ def parse_mpks(values: list[str]) -> Path:
     return Path(mpks["model"])
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
-
-
 def validation_labels(dataset: Path) -> dict[str, int]:
     """Each validation image's class index, from the extracted dataset's labels file."""
     labels = json.loads((dataset / "annotations" / f"labels_{VALIDATION_SPLIT}.json").read_text(encoding="utf-8"))
@@ -73,6 +68,24 @@ def validation_labels(dataset: Path) -> dict[str, int]:
         raise ValueError(f"expected {CLASSES} validation classes, found {len(labels['categories'])}")
     names = {image["id"]: f"{VALIDATION_SPLIT}/{image['file_name']}" for image in labels["images"]}
     return {names[annotation["image_id"]]: annotation["category_id"] for annotation in labels["annotations"]}
+
+
+def evaluated_names(labels: dict[str, int], limit: int | None) -> list[str]:
+    """The sorted image names to score: all of them, or with a limit every image of a seeded sample of classes."""
+    available = sorted(labels)
+    if limit is None:
+        return available
+    by_class = defaultdict(list)
+    for name in available:
+        by_class[labels[name]].append(name)
+    sizes = sorted({len(names) for names in by_class.values()})
+    if len(sizes) != 1:
+        raise ValueError(f"expected the same number of images in every class, found class sizes {sizes}")
+    (per_class,) = sizes
+    if limit % per_class:
+        raise ValueError(f"--limit {limit} is not a whole number of classes of {per_class} images")
+    classes = set(subset.sample(sorted(by_class), limit // per_class))
+    return [name for name in available if labels[name] in classes]
 
 
 def similarities(queries: np.ndarray, unit: np.ndarray) -> np.ndarray:
@@ -133,12 +146,9 @@ def mpk_embedding(mpk: Path) -> Embed:
 
 
 def evaluate(dataset: Path, embed: Embed, limit: int | None = None) -> dict[str, Any]:
-    """Score embed on the evaluated classes of ImageNet val, as model_report expects a dataset's result."""
+    """Score embed on ImageNet val or its --limit sample of classes, as model_report expects a dataset's result."""
     labels = validation_labels(dataset)
-    available = sorted(labels)
-    evaluated_classes = set(random.Random(CLASS_SEED).sample(range(CLASSES), EVALUATED_CLASSES))
-    names = [name for name in available if labels[name] in evaluated_classes]
-    names = names[:limit] if limit else names
+    names = evaluated_names(labels, limit)
 
     embeddings = None
     started = time.monotonic()
@@ -157,11 +167,11 @@ def evaluate(dataset: Path, embed: Embed, limit: int | None = None) -> dict[str,
     accuracy = knn_top1(embeddings, np.asarray([labels[name] for name in names]))
     return {
         "metrics": {"knn_top1_accuracy": accuracy},
-        "split": VALIDATION_SPLIT, "evaluated_samples": len(names), "available_samples": len(available),
+        "split": VALIDATION_SPLIT, "evaluated_samples": len(names), "available_samples": len(labels),
         "details": {
             "protocol": "leave-one-out k-NN on the class embeddings of the evaluated images",
             "neighbours": NEIGHBOURS, "temperature": TEMPERATURE,
-            "evaluated_classes": EVALUATED_CLASSES, "class_seed": CLASS_SEED,
+            "evaluated_classes": len({labels[name] for name in names}),
             "inference_seconds": round(inference_seconds, 1),
             "scoring_seconds": round(time.monotonic() - started - inference_seconds, 1),
         },
@@ -173,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first images only (local runs only)")
+    parser.add_argument("--limit", type=int, help="score every image of a seeded sample of classes, this many images")
     # The accuracy runner passes the package's resources, here only the license. The measurement reads none of them.
     parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
     args = parser.parse_args(argv)

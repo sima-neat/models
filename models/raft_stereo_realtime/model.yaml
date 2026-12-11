@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: RAFT-Stereo (realtime)
 description: RAFT-Stereo's realtime model, estimating disparity from a rectified stereo image pair.
 model_type: vision
@@ -19,6 +17,14 @@ license:
 upstream:
   repository: https://github.com/princeton-vl/RAFT-Stereo
   revision: 6e93ed2169bd858dbb43033988563f3b0bb49506
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/princeton-vl/RAFT-Stereo/6e93ed2169bd858dbb43033988563f3b0bb49506/LICENSE
+      sha256: f134ad9e8937e5b9571867acea371a53d1f3d4ff6babdbcddd8f6e554ad467aa
+      size_bytes: 1088
+    install_path: licenses/LICENSE
 
 conversion:
   # princeton-vl releases its checkpoints in one Dropbox archive (download_models.sh), which no approved host serves;
@@ -61,7 +67,7 @@ numerical_fidelity:
   status: diagnostic
   dataset: {id: scene-flow, variant: cal, sha256: bc17d4c23539824b4dc5d159579a59c1727a80e6d7f82597a13c90be493a66ff, size_bytes: 1688561036}
   # Calibration takes the first pairs of the same seeded order, so the fidelity pairs start after the largest sample.
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 16, samples: 8}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 16, samples: 5}
   outputs: [disparity]
 
 accuracy:

@@ -42,6 +42,9 @@ model-registry --version
 model-registry --help
 ```
 
+Install it again after you pull new changes. A model's `compile.py` imports
+helpers from this package, and an older package does not have them.
+
 The installer finds an active Model Compiler virtual environment, a Model
 Compiler installed with the NEAT SDK, or the standard standalone installation.
 For a custom location, name the environment explicitly:
@@ -117,9 +120,9 @@ model-registry fetch-resources models/<model-id> --output-dir <directory>
 ```
 
 `fetch` checks the exact byte size and SHA-256 before installing the source
-into a checksum-addressed cache. `fetch-calibration` does the same for a
-`ready` calibration, which belongs to the profile's first component, and
-`fetch-fidelity-dataset` for the `numerical_fidelity` dataset. Both report
+into a checksum-addressed cache. `fetch-calibration` does the same for the
+profile's calibration dataset, which belongs to the profile's first component,
+and `fetch-fidelity-dataset` for the `numerical_fidelity` dataset. Both report
 `kind: none` when the build needs no such input. `fetch-resources` verifies a
 model's pinned `resources` and lays them out under the directory as its package
 installs them, then prints the directory; it prints nothing for a model without
@@ -295,14 +298,14 @@ as tensors for a model whose inputs are not images (see
 measure accuracy.
 
 Complete the DevKit setup in [DevKit performance](benchmarking.md#set-up-a-devkit)
-once. Then copy the exact compiled MPKs, the model folder, and
-`tools/model_report` to the DevKit, extract the model's accuracy dataset as
+once. Then copy the exact compiled MPKs, the model folder,
+`tools/model_report`, and `tools/model_inputs` to the DevKit, extract the model's accuracy dataset as
 for [accuracy](local-accuracy-development.md#run-it-on-a-devkit), and run the
 script:
 
 ```bash
 PYTHONPATH=tools ~/pyneat/bin/python models/resnet_50/scripts/performance.py \
-  --mpk /workspace/resnet_50_mpk.tar.gz \
+  --mpk /workspace/resnet_50_w8a8_mpk.tar.gz \
   --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
   --output /workspace/performance 2>&1 | tee /workspace/performance.log
 ```
@@ -317,8 +320,9 @@ Keep the report and log outside Git.
 
 `scripts/run_model_performance.sh <model-dir> <profile-id> <output-root>
 <result-directory>` runs the stage the way CI does against a local compile
-output: it also resolves and extracts the dataset, sets the MLA and CPU
-clocks, and runs `model-registry check-report`. It needs a full Model Registry
+output: it also unpacks the dataset
+([benchmark input](benchmarking.md#benchmark-input)), sets the MLA and CPU
+clocks, and runs `model-registry check-report`. It needs a full `model-registry`
 install from this checkout (`python -m pip install .`) with Dataset Registry,
 named by `REGISTRY_PYTHON`, a mounted NVMe at `/media/nvme`, and passwordless
 `sudo` for the clocks.
@@ -335,7 +339,7 @@ local compile output:
 scripts/run_model_accuracy.sh models/<model-id> <profile-id> <output-root> <result-directory>
 ```
 
-It needs a full Model Registry install from this checkout (`python -m pip
+It needs a full `model-registry` install from this checkout (`python -m pip
 install .`) with Dataset Registry, named by `REGISTRY_PYTHON`, and PyNeat,
 named by `PYNEAT_PYTHON`. It writes `model-report.json`, `accuracy.log`, and
 `environment.json`. For a short smoke test, run `accuracy.py` directly with
@@ -367,15 +371,17 @@ When this checklist passes, continue to [Submit for review](contributing.md).
 
 | Failure | What to check |
 | --- | --- |
-| `id must match directory name` | Rename the directory or correct `id`; both use the same snake-case value. |
+| `No module named 'model_registry.compile_script'` | The installed `model-registry` is older than the model's `compile.py`. [Install it again](#install-the-contributor-tool). |
+| `unknown model id(s)` | Pass the folder name under `models/`. The folder name is the model ID, and `model.yaml` does not repeat it. |
 | Unknown or incompatible taxonomy ID | Select an ID from the canonical taxonomy or propose a reviewed taxonomy change. |
 | `source.sha256` or size mismatch | Hash and measure the exact immutable bytes addressed by `source.uri`. |
-| Source host or URL rejected | Use one of the [approved forms](adding-a-model.md#3-pin-every-input): a full-commit Hugging Face resource, or for a conversion checkpoint a tagged release file of a public GitHub repository. |
+| Source host or URL rejected | Use one of the [approved forms](adding-a-model.md#3-pin-every-input), and pin a GitHub release file or a Meta AI Research checkpoint only as `conversion.source`. |
 | Referenced file does not exist | Keep recipe and surgery paths under the model's `scripts/`; a declared `conversion` also needs `scripts/convert.py` and `scripts/requirements-convert.txt`. |
 | Unexpected file in the model directory | A model directory holds only `model.yaml`, `README.md`, `hero.png`, `scripts/`, and `tests/`. |
 | `set up exactly the stages this model has` or `unexpected test files` | Give `tests/tests.yaml` one entry per stage the model has, and keep only `tests.yaml`, the stage test files, and `fixtures/` under `tests/` ([write the model's tests](adding-a-model.md#10-write-the-models-tests)). |
 | `tests run but tests/<group>/test_<stage>.py is missing` | Add the stage's test file, or set the stage's `run_tests: false` with a `skip_reason`. |
 | `accuracy.expected.<profile> lacks` or `performance.expected.<profile> lacks` | Add the build profile's latest published value under `expected` ([set up `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). |
+| `each component must also be measured alone` or `a single-component model is measured only as the whole model` | A model of several components measured as a whole passes each component's report measured alone to `model_report.from_performance()` as `components`; a single-component model passes none ([multi-component models](benchmarking.md#multi-component-models)). |
 | Build missing from the matrix | Check the requested model, profile, and component IDs against `model.yaml`. |
 | Unexpected MPK count | Start from an empty output directory. A build writes exactly one MPK per component. |
 
@@ -390,9 +396,9 @@ model-registry verify-artifact /path/to/output/<model-id>/<profile-id>/<componen
 ```
 
 Activate the matching LLiMa and pinned Model Compiler tools first. The recipe
-calls `llima-compile` and saves its complete arguments in a standalone `compile.sh`.
-The runner verifies the pinned checkpoint download,
-calls that recipe, and runs `llima-deploy`. It writes
+calls `llima-compile`. The runner verifies the pinned checkpoint download,
+calls that recipe, saves the recipe's complete arguments in a standalone
+`compile.sh`, and runs `llima-deploy`. It writes
 `<model-id>/<profile-id>/<component-id>/deployment/` with `devkit/`, `elf_files/`,
 any `npy_files/`, and that script. Verification writes `deployment-manifest.json` beside
 the folder. `compile-outputs.json` points to `<component-id>/deployment-manifest.json`
@@ -405,6 +411,6 @@ omit them for LLMs and fixed-resolution VLMs. The runner forwards declared
 settings to the recipe. Additional compiled configurations use separate profiles.
 
 See [on-demand builds](adding-a-model.md#on-demand-builds)
-for manual build and publication instructions.
+for how to request a CI build of a model that sets `build-on-demand`.
 See [LLiMa model definitions](adding-a-model.md#llima-language-and-vision-language-models)
 for the source and package contracts.

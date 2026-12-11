@@ -1,14 +1,15 @@
 // Shared page state, configuration, DOM elements, and the readers of that state.
+import {audienceFacts} from "./audience.js";
 import {resolveEnvironment, branchPolicy} from "./environment.js";
 export const config = resolveEnvironment(window.MODEL_REGISTRY_CONFIG || {}, location.search);
 const configuredApiBase = String(config.apiBase || "").replace(/\/$/, "");
 const configuredRepository = config.repository || {};
-export const customerView = config.uiMode === "customer";
+export const shows = audienceFacts(config.uiMode);
 const branches = branchPolicy(config, location.search);
 export const branchSelectionEnabled = branches.enabled;
 export const DEFAULT_BRANCH = branches.defaultBranch;
 document.documentElement.dataset.branches = branchSelectionEnabled ? "1" : "0";
-document.documentElement.dataset.uiMode = customerView ? "customer" : "developer";
+document.documentElement.dataset.uiMode = config.uiMode === "customer" ? "customer" : "developer";
 export const CATEGORY_QUERY_FIELDS = {
   "task-filter": "task",
   "architecture-filter": "architecture_id",
@@ -24,13 +25,20 @@ export const state = {
   packageRuns: [],
   catalogDefinitions: [],
   catalogMode: "runs",
+  // Whether the registry has answered for the selected branch. Until then an empty catalog is still loading.
+  catalogLoaded: false,
   catalogLayout: "cards",
   cursor: null,
   hasMore: false,
   availableBranches: [],
+  // The selections main published, one per platform and Core commit, from models/filters, and the one
+  // the catalog shows. Both stay empty when the page reads a branch catalog.
+  selections: [],
+  selection: null,
+  // The platform and Core the shown catalog was built with, or null when the catalog does not record them.
+  catalogInputs: null,
   runsRequestId: 0,
   navigationId: 0,
-  taxonomyRequestId: 0,
   selectedId: new URLSearchParams(location.search).get("run"),
   preferredBranch: null,
   urlBranch: false,
@@ -51,6 +59,7 @@ export const state = {
   compareWorkload: initialQuery.get("compare_workload") || "",
   activeProfileByModel: new Map(),
   taxonomy: null,
+  taxonomyBranch: null,
   categorySelection: Object.fromEntries(
     Object.entries(CATEGORY_QUERY_FIELDS).map(([elementId, queryName]) => [elementId, initialQuery.get(queryName) || ""]),
   ),
@@ -60,6 +69,7 @@ export const elements = Object.fromEntries(
   [
     "theme-toggle", "environment-name", "search", "filter-toggle",
     "filter-count", "filter-drawer", "branch-filter", "compiler-filter", "history-filter", "task-filter",
+    "platform-field", "platform-filter", "core-field", "core-filter",
     "architecture-filter", "clear-filters", "clear-family", "result-title",
     "result-count", "result-list", "catalog-layout-toggle", "load-more", "detail-pane", "compare-pane", "toast-region", "workspace",
     "nav-models", "nav-compare",

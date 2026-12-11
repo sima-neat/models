@@ -1,5 +1,6 @@
 display_name: DETR ResNet-50
 description: The original DETR transformer detector with a ResNet-50 backbone, for COCO objects.
+example_app: https://developer.sima.ai/examples/app/object-detection%2Fdetr-object-detector
 model_type: vision
 tasks: [object_detection]
 
@@ -18,6 +19,14 @@ upstream:
   repository: https://huggingface.co/facebook/detr-resnet-50
   revision: 1d5f47bd3bdd2c4bbfa585418ffe6da5028b4c0b
   derived_from: https://github.com/facebookresearch/detr/tree/29901c51d7fe8712168b8d0d64351170bc0f83e0
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/facebookresearch/detr/29901c51d7fe8712168b8d0d64351170bc0f83e0/LICENSE
+      sha256: b208c52b00a2df2c8f4c3298c34407bf2bfe409968213372251c91fcc737a1a5
+      size_bytes: 11354
+    install_path: licenses/LICENSE
 
 conversion:
   source:
@@ -51,7 +60,7 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50, bf16_regions: [attention, residual, ffn, heads]}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20, bf16_regions: [attention, residual, ffn, heads]}
 
 accuracy:
   # The reference resizes the shortest side to 800, caps the longest at 1333 and masks the padding. accuracy.py

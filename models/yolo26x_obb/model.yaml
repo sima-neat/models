@@ -1,7 +1,6 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: YOLO26x-obb
 description: The largest YOLO26 oriented-box detector here, for the 15 DOTA aerial object classes.
+example_app: https://developer.sima.ai/examples/app/object-detection%2Fmulti-stream-obb-detector
 model_type: vision
 tasks: [oriented_object_detection]
 
@@ -20,6 +19,14 @@ upstream:
   repository: https://huggingface.co/Ultralytics/YOLO26
   revision: 070ac3c51435984d992ba92eb3f234daf4e4500d
   derived_from: https://github.com/ultralytics/ultralytics/tree/f2d3aed634a5b0e4828024718d4a61ab2f83fb19
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/ultralytics/ultralytics/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/LICENSE
+      sha256: 0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
+      size_bytes: 34523
+    install_path: licenses/LICENSE
 
 conversion:
   source:
@@ -45,7 +52,7 @@ build_profiles:
     calibration_dataset: dota-v1-0-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   # w8a16 is disabled because it has no build: its Model Compiler 3.0.0 compile failed on the default
   # 32 GiB runner. A 3.0.0.1 compile with 64 GiB passed, peaking at 26.7 GiB on x86_64, so it likely

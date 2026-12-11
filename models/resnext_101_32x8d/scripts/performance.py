@@ -4,14 +4,11 @@ import argparse
 import random
 from pathlib import Path
 
-import cv2
 import model_report
-import numpy as np
 import pyneat
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 
 VALIDATION_SPLIT = "val2012"
-# The benchmark input is a 720p camera frame, letterboxed with grey padding.
-FRAME_WIDTH, FRAME_HEIGHT, FILL = 1280, 720, 114
 
 
 def sample_image(dataset: Path) -> Path:
@@ -22,27 +19,11 @@ def sample_image(dataset: Path) -> Path:
     return random.Random(0).choice(images)
 
 
-def read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read {path}")
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-
-def letterbox_to_720p(image: np.ndarray) -> np.ndarray:
-    """Scale an RGB image to fit a 1280x720 frame and pad it to the frame, centered."""
-    scale = min(FRAME_WIDTH / image.shape[1], FRAME_HEIGHT / image.shape[0])
-    width, height = round(image.shape[1] * scale), round(image.shape[0] * scale)
-    left, top = (FRAME_WIDTH - width) // 2, (FRAME_HEIGHT - height) // 2
-    frame = np.full((FRAME_HEIGHT, FRAME_WIDTH, 3), FILL, np.uint8)
-    frame[top : top + height, left : left + width] = cv2.resize(image, (width, height), interpolation=cv2.INTER_LINEAR)
-    return frame
-
-
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--mpk", required=True, help="compiled model archive")
 parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
 parser.add_argument("--output", required=True, help="directory for model-report.json")
+parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
 args = parser.parse_args()
 dataset_id, dataset_dir = args.dataset.split("=", 1)
 image = sample_image(Path(dataset_dir))
@@ -53,11 +34,9 @@ options.preprocess.kind = pyneat.InputKind.Image
 # Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
 options.preprocess.input_max_width = FRAME_WIDTH
 options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
-# Without a preset Neat only scales pixels to [0, 1]; the model expects ImageNet mean and std.
+options.preprocess.resize.enable = pyneat.AutoFlag.On
+# The model expects ImageNet mean and std, which the preset sets and turns on.
 options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 model = pyneat.Model(args.mpk, options)
 # Request 1000 samples and a 60 s minimum measurement duration.

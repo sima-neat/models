@@ -1,6 +1,7 @@
 build-on-demand: true
 display_name: Whisper Small
 description: Transcribes spoken audio into text with optional automatic language detection.
+example_app: https://developer.sima.ai/examples/app/genai%2Fneat-genai-studio
 model_type: audio
 tasks: [automatic_speech_recognition]
 
@@ -41,3 +42,16 @@ build_profiles:
     components:
       model:
         parameters: {precision: a16w8, use_future_token_mask: true, enable_log_probe: true}
+
+accuracy:
+  datasets:
+  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+
+performance: {}
+
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: fleurs, split: test}
+  conditions: FP32 checkpoint on PyTorch CPU through transformers; greedy decoding with the deployment's language detection and suppressed tokens; one 30-second window per recording; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0659, wer_as_written: 0.0710, cer: 0.0295}

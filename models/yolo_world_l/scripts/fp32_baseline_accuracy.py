@@ -16,6 +16,7 @@ import accuracy
 import numpy as np
 import onnxruntime as ort
 from faster_coco_eval import COCO, COCOeval_faster
+from model_inputs import subset
 
 
 def main():
@@ -26,7 +27,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--provider", choices=["CPUExecutionProvider", "CUDAExecutionProvider"],
                         default="CPUExecutionProvider")
-    parser.add_argument("--limit", type=int)
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args()
     if args.provider == "CUDAExecutionProvider":
         # Reuse the CUDA/cuDNN libraries already installed with PyTorch.
@@ -39,7 +40,7 @@ def main():
     with contextlib.redirect_stdout(io.StringIO()):
         truth = COCO(str(dataset / accuracy.ANNOTATIONS))
     available = sorted(truth.getImgIds())
-    ids = available[:args.limit] if args.limit else available
+    ids = subset.sample(available, args.limit)
     categories = np.array(sorted(truth.getCatIds()))
     with np.load(args.prompts) as archive:
         embeddings, mask = archive["text_embeddings"].copy(), archive["prompt_mask"].copy()

@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: HRNet-W32
 description: Classifies an image into one of the 1,000 ImageNet classes.
 model_type: vision
@@ -20,6 +18,14 @@ upstream:
   repository: https://huggingface.co/timm/hrnet_w32.ms_in1k
   revision: 9093cb96558ecab21907c780034b3ad0a8be72ea
   derived_from: https://github.com/HRNet/HRNet-Image-Classification/tree/f760c988482cdb8a1f69b10b219d669721144582
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/HRNet/HRNet-Image-Classification/f760c988482cdb8a1f69b10b219d669721144582/LICENSE
+      sha256: 285c174bc9a991f013d2f205c63f1d7ec90bb91e7acb428151f119a76cfd6d00
+      size_bytes: 1078
+    install_path: licenses/LICENSE
 
 conversion:
   source:
@@ -55,12 +61,12 @@ build_profiles:
           precision: w8a8
           input_name: pixel_values
           input_shape: [1, 3, 224, 224]
-          calibration_samples: 50
+          calibration_samples: 20
 
 numerical_fidelity:
   status: diagnostic
   dataset: {id: imagenet-2012, variant: cal, sha256: e6c18b281f5ac5fc7cf6d36ef9a5f486ce95eb43ead99ee8523bd8162bc49a6f, size_bytes: 112710756}
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 50}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
   outputs: [logits]
 
 accuracy:

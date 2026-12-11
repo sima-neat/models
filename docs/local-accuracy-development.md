@@ -5,7 +5,7 @@ whole model:
 
 | Section | Question it answers | Measured by | Stage |
 | --- | --- | --- | --- |
-| `numerical_fidelity` | Does the compiled model produce the same numbers as the source model? | `scripts/compile.py` | compile |
+| `numerical_fidelity` | Does the quantized graph produce the same numbers as the source model? | `scripts/compile.py` | compile |
 | `accuracy` | How well does the compiled model do its task? | `scripts/accuracy.py` on a DevKit | accuracy |
 
 Fidelity is a numerical diagnostic, not task accuracy. Neither is calibration:
@@ -17,14 +17,15 @@ Artifactory access.
 
 ## Compile-time fidelity
 
-`numerical_fidelity` asks the recipe to compare every build profile's compiled
-model with the source model on a fixed sample of a registered dataset:
+`numerical_fidelity` asks the recipe to compare every build profile's quantized
+graph, run in the Model Compiler, with the ONNX source. The MPK does not run in
+this measurement. The recipe compares on a fixed sample of a registered dataset:
 
 ```yaml
 numerical_fidelity:
   status: diagnostic
   dataset: {id: imagenet-2012, variant: cal, sha256: e6c18b28…, size_bytes: 112710756}
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 50}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
   outputs: [logits]
 ```
 
@@ -42,11 +43,10 @@ output directory, beside the component directories.
 The report follows
 [`numerical-fidelity.schema.json`](https://github.com/sima-neat/models/blob/develop/schemas/numerical-fidelity.schema.json).
 For each declared output it records cosine similarity, normalized RMSE, and
-mean and maximum absolute error. Package assembly carries the report into the
-profile's `default` package, and CI rejects a package that lacks it when
-`numerical_fidelity` is declared, or carries one when it is not. CI publishes
-the report on the profile's package run as a `numerical-fidelity` artifact, a
-`correctness/numerical-fidelity` test result, and measurements of each metric.
+mean and maximum absolute error. The profile's `default` package carries the
+report, and CI publishes it with the build. A build must write the report when
+`model.yaml` declares `numerical_fidelity`, and must not write one when it
+does not. CI rejects the package otherwise.
 
 ## Accuracy on the DevKit
 
@@ -82,16 +82,31 @@ into a separate folder beside PyNeat's environment, never into it.
 - `--dataset <source id>=<directory>` for each dataset `accuracy` pins, the
   extracted archive;
 - `--resources <directory>` when the compile declares supporting `runtime_files`,
-  the verified profile root with the same relative asset paths as the package; and
-- `--output <directory>`.
+  the verified profile root with the same relative asset paths as the package;
+- `--output <directory>`; and
+- `--limit <samples>`, optional, the number of samples to score.
 
 It scores the whole model on each dataset and hands the scores to
 `tools/model_report`, keyed by the dataset source IDs. `model_report` writes
 `model-report.json` into the output directory:
 
 ```python
-dataset_id, dataset_dir = args.dataset.split("=", 1)  # imagenet-2012-val, <directory>
+from model_inputs import subset
 ...
+dataset_id, dataset_dir = args.dataset.split("=", 1)  # imagenet-2012-val, <directory>
+labels = validation_labels(Path(dataset_dir))
+available = sorted(labels)
+names = subset.sample(available, args.limit)  # every image, or the seeded --limit sample
+...
+model = pyneat.Model(str(parse_mpks(args.mpk)))
+runner = None
+...
+for count, (name, image) in enumerate(zip(names, images), start=1):
+    tensor = pyneat.Tensor.from_numpy(image, copy=False)
+    if runner is None:
+        runner = model.build([tensor])
+    logits = runner.run([tensor], timeout_ms=120000)[0].to_numpy(copy=False).reshape(-1)
+    ...
 report = model_report.from_accuracy({
     dataset_id: {
         "metrics": {"top1_accuracy": top1 / len(names), "top5_accuracy": top5 / len(names)},
@@ -104,16 +119,91 @@ report = model_report.from_accuracy({
 report.save(args.output)
 ```
 
-How the script evaluates each dataset is up to the model. Every score is
+The example is ResNet-50's script. It builds the runner once, from the first tensor. Each
+`image` is one preprocessed float32 array in height, width, channel order, without a
+batch axis.
+
+How the script evaluates each dataset is up to the model. It lists the
+population its evaluation protocol scores in a fixed order and passes it to
+`sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py)
+with `--limit`. Without a limit, `sample` returns the whole population. With
+one, it returns that many, drawn with the same fixed seed for every model, so
+`model.yaml` declares each subset a published score covers. A protocol that
+counts classes or pairs passes those to `sample` and scores each drawn one
+whole. Every score is
 named as an accuracy metric in
 [`tools/model_report/metrics.json`](../tools/model_report/metrics.json) and
 given in that metric's unit: a ratio from 0 to 1 for most metrics, a
-nonnegative ratio without an upper bound for `abs_rel`, a percentage from 0 to 100
+nonnegative ratio without an upper bound for `abs_rel`, `wer`, `wer_as_written` and `cer`, a percentage from 0 to 100
 for `d1_all`, and pixels for `epe`. Each dataset's
 result must hold every metric its requirements file lists for
-the model's tasks. Other known accuracy metrics are allowed. Existing scripts also accept
-`--limit <images>` to evaluate a subset for a quick local check; CI never
-passes it.
+the model's tasks. Other known accuracy metrics are allowed. Pass `--limit`
+yourself for a quick local check on a subset.
+
+The script prints progress with `log()` from `model_report`, which writes to standard
+error. It prints one JSON line with the scores as the last line of standard output.
+
+CI passes `--limit` only when `model.yaml` sets `accuracy.samples`
+([accuracy](metadata-schema.md#accuracy)). The report then records how many
+samples the script evaluated. The model's reference score is still the one for
+the whole split, and the model tests compare the capped score with it. Without
+`accuracy.samples`, CI fails an accuracy run when a dataset's
+`evaluated_samples` is below its `available_samples`. Count in
+`available_samples` the population the script draws from, so a full run
+passes.
+
+A speech recognition model reads, transcribes, and scores its recordings with
+the shared speech modules, so every model is measured the same way:
+
+```python
+from model_inputs import fleurs
+from model_report import speech_accuracy, speech_error_rates
+
+available = fleurs.recordings(dataset)
+recordings = fleurs.sample(available, args.limit)
+audio = (fleurs.read_audio(dataset, recording) for recording in recordings)
+with Transcriber(mpk, package) as transcriber:
+    transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
+        transcriber.transcribe, audio, total=len(recordings)
+    )
+references = [recording.transcription for recording in recordings]  # FLEURS raw transcriptions
+metrics = speech_error_rates.error_rates(references, transcripts, "en")  # wer, wer_as_written, cer
+```
+
+`Transcriber` is the model's own class in `accuracy.py`, and `performance.py` holds
+the same class, so the stage that times the model runs it as this one does. Its
+`transcribe(audio)` takes one recording's samples, starts from fresh model state,
+and yields a `Step` after each step, such as a window or a chunk. A `Step` holds
+the text so far and the seconds the whole step took. When the model can time
+its stages apart, it also holds the seconds of the step's audio features,
+encoder call, and decoding. The performance stage reports these times. A model
+behind a server, such as Whisper, times only the whole step. The last step's
+text is the recording's transcript.
+[`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) reads the
+recordings in filename order and draws the `--limit` sample as `subset.sample` does,
+[`tools/model_report/speech_accuracy.py`](../tools/model_report/speech_accuracy.py)
+runs them, and
+[`tools/model_report/speech_error_rates.py`](../tools/model_report/speech_error_rates.py)
+scores the transcripts.
+
+`wer` and `cer` normalize both texts for the spoken language first. English
+uses Whisper's normalizer, the one published English error rates are commonly
+scored with: "15" matches "fifteen", "it's" matches "it is", and "travellers"
+matches "travelers". Unlike Whisper's, it keeps the words inside brackets, which
+FLEURS speakers read aloud. Any other language uses a plain rule: Unicode NFKC,
+lowercase, punctuation and symbols replaced by spaces, and whitespace collapsed.
+`wer_as_written` applies the plain rule in every language, so "15" and "fifteen"
+count as an error there. A published score is comparable only when its source
+used the same normalizer.
+
+A rate is a corpus total, the edits of every recording over the reference words
+of every recording, and can exceed 1 when a model inserts many words.
+`char_error_rate` scores characters with whitespace removed, for languages
+written without spaces. Strip the model's own special tokens, such as a language
+tag, before scoring. A model whose accuracy datasets require `wer`,
+`wer_as_written` or `cer` hashes these shared modules (`SPEECH_ACCURACY_TOOLING`)
+into its accuracy fingerprint, so a change to one of them reruns only those
+models.
 
 ### Run it on a DevKit
 
@@ -127,25 +217,33 @@ PYNEAT_PYTHON=~/pyneat/bin/python \
 ```
 
 `<compile-output-root>` holds `<model-id>/<build-profile>/compile-outputs.json`
-and the MPKs it lists. The script:
+and the MPKs it lists. The script does this:
 
-1. resolves each declared dataset into `DATASET_CACHE` (default
-   `/media/nvme/datasets/artifacts`), holding a lock so concurrent runs share
-   one download;
-2. lists each component's MPK with `model-registry model-component-mpks`;
-3. extracts each dataset under `WORK_DIR` (default `/media/nvme/neat-tests/`)
-   and removes that directory when it exits;
-4. installs `requirements-accuracy.txt` beside PyNeat;
-5. runs `accuracy.py` with `--dataset <source id>=<directory>` for each dataset
-   and `PYTHONPATH` including `tools`, which writes
-   `model-report.json`, and saves its output to `accuracy.log`; and
-6. runs `model-registry check-report`, which validates the report against
+1. It unpacks each declared dataset into `DATASET_DIR`, by default
+   `WORK_DIR/datasets`, with `scripts/unpack_benchmark_datasets.sh`
+   ([benchmark input](benchmarking.md#benchmark-input)).
+2. It lists each component's MPK with `model-registry model-component-mpks`.
+3. It finds the build's supporting files with `model-registry
+   model-runtime-directory`. When the compile declared `runtime_files`, it
+   passes the verified profile root to `accuracy.py` as `--resources`.
+4. It installs `requirements-accuracy.txt` beside PyNeat, in `WORK_DIR`, which
+   it removes when it exits with the datasets unpacked there. The default
+   `WORK_DIR` is a folder for this run under `/media/nvme/neat-tests/`, which a
+   local run names `model-accuracy-local-1`. Set `WORK_DIR` before the command
+   to use another folder.
+5. It runs `accuracy.py` with `--dataset <source id>=<directory>` for each
+   dataset, `--limit` when `model.yaml` sets `accuracy.samples`, and
+   `PYTHONPATH` including `tools`. The script writes `model-report.json`, and
+   the runner saves its output to `accuracy.log`.
+6. It runs `model-registry check-report`, which validates the report against
    [`model-report.schema.json`](../schemas/model-report.schema.json), requires
    a result for exactly the declared datasets, each with its required metrics,
-   and writes the board's installation to
-   `environment.json`.
+   and writes the board's installation to `environment.json`.
+7. It runs `model-registry check-accuracy-samples`, which fails a run that
+   scored part of a dataset without `accuracy.samples`, as [the accuracy
+   script](#the-accuracy-script) describes.
 
-`REGISTRY_PYTHON` needs the full Model Registry tooling from this checkout
+`REGISTRY_PYTHON` needs the full `model-registry` tooling from this checkout
 (`python -m pip install .`) and Dataset Registry, because the dataset
 resolution and report checks are not in the author-only `model-registry`
 package. It exits without running anything when the build profile is not
@@ -160,8 +258,10 @@ PYTHONPATH=tools ~/pyneat/bin/python models/resnet_50/scripts/accuracy.py \
   --output /tmp/resnet50-accuracy --limit 500
 ```
 
-A model whose `accuracy.py` imports another file under `scripts/`, such as
-ResNet-50's `calibration.py`, needs that file beside it.
+Copy the whole model folder, `tools/model_report`, and `tools/model_inputs` to the
+DevKit, because `accuracy.py` imports `model_inputs.subset` and
+`calibration.py`, which imports `model_inputs.images`. Install `requirements-accuracy.txt` first, as
+[step 8 of Getting started](getting-started.md#8-measure-accuracy) does.
 
 ### FP32 baseline
 
@@ -180,6 +280,9 @@ PYTHONPATH=tools python models/superglue_outdoor/scripts/fp32_baseline_accuracy.
   --output fp32-baseline.json
 ```
 
+Run it with the package versions `scripts/requirements-accuracy.txt` pins, because a new
+release of an image library can change the resized pixels and move the score.
+
 Copy its metrics into a `reference_metrics` entry with `origin: fp32_baseline`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
 its output in the pull request. No stage runs the script and no fingerprint includes it,
@@ -192,25 +295,23 @@ the sha256 of the file Vulcan Model Convert published.
 [`model-report.schema.json`](../schemas/model-report.schema.json): the stage,
 the PyNeat version and build, and `datasets`, which gives for each dataset source
 ID its evaluated split and sample counts, one number per metric, and free-form
-`details`. The model, build profile, MPK
-digests, and board are not report fields; publication records them on the run.
+`details`. The model, build profile, MPK digests, and board are not report
+fields. CI records them when it publishes the report.
 
 On the DevKit, `scripts/run_model_tests.sh` runs the model's
 `tests/benchmark/test_accuracy.py` on the report, which compares each dataset's
 metrics with the build profile's expected values for that dataset in
 `tests/tests.yaml` ([set up
-`tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). CI publishes the
-report with `model-registry publish-report` as one `model_accuracy` registry
-run under the build profile's `model_package` run. Its `run_fingerprint` is the
-accuracy benchmark fingerprint, and the run carries one `compiled-model-<component>`
-input per component, the `model-report` and log artifacts, an `accuracy/model`
-test result whose summary is the whole report and whose status is the test
-outcome (`passed`, `failed`, or `skipped`), and one measurement per dataset
-and metric, with a `dataset` dimension. A
-failed test still publishes the report, then fails the workflow run. See [CI
+`tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). It also compares
+them with the model's reference score for that dataset ([comment out a variant
+far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). CI then
+publishes the report with the test outcome: `passed`, `failed`, or `skipped`.
+A failed test still publishes the report, then fails the workflow run. See [CI
 and registry publication](benchmarking.md#ci-and-registry-publication) for the
-shared flow. The model browser shows each dataset's result in the accuracy
-section: its first four metrics as tiles and the rest in a table, each with its
-reference score when `reference_metrics` records one for the same dataset, and
-the evaluated sample count. The catalog and the Compare page use the first
+shared flow.
+
+The model browser shows each dataset's result in the accuracy section. The
+first four metrics appear as tiles and the rest in a table. Each metric shows
+its reference score when `reference_metrics` records one for the same dataset.
+The section also shows the evaluated sample count. The catalog and the Compare page use the first
 declared dataset.

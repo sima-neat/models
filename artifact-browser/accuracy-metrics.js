@@ -45,6 +45,9 @@ export const ACCURACY_METRIC_LABELS = {
   dota_obb_map: "DOTA mAP 50–95",
   keypoint_repeatability: "Repeatability",
   homography_accuracy: "Homography accuracy",
+  jf_mean: "J&F",
+  j_mean: "J (region overlap)",
+  f_mean: "F (boundary)",
   pose_auc_5: "Pose AUC@5°",
   pose_auc_10: "Pose AUC@10°",
   pose_auc_20: "Pose AUC@20°",
@@ -58,6 +61,9 @@ export const ACCURACY_METRIC_LABELS = {
   abs_rel: "AbsRel",
   delta1: "δ1",
   miou: "mIoU",
+  wer: "WER",
+  wer_as_written: "WER as written",
+  cer: "CER",
 };
 
 // Accuracy metrics with non-default units, directions or display settings; matches metrics.json.
@@ -65,6 +71,9 @@ export const ACCURACY_METRIC_SCALES = {
   epe: { unit: "px", direction: "lower" },
   d1_all: { unit: "%", direction: "lower" },
   abs_rel: { unit: "ratio", direction: "lower", display: {unit: "", scale: 1} },
+  wer: { unit: "ratio", direction: "lower" },
+  wer_as_written: { unit: "ratio", direction: "lower" },
+  cer: { unit: "ratio", direction: "lower" },
 };
 
 export function accuracyMetricLabel(name) {
@@ -124,4 +133,15 @@ export function referenceNotes(name, scoresByOrigin) {
     const score = formatAccuracy(name, scoresByOrigin[origin]?.[name], { blank: true });
     return score ? [`${label} ${score}`] : [];
   });
+}
+
+// A dataset as readers know it: the name datasets/<id>.yaml gives it, such as "COCO 2017". A dataset without
+// one goes by its Dataset Registry archive, such as "coco-2017 val".
+export function datasetName(dataset) {
+  return dataset.name || registryArchive(dataset);
+}
+
+// A Dataset Registry archive: its ID and variant, such as "coco-2017 val".
+export function registryArchive(dataset) {
+  return [dataset.id, dataset.variant].filter(Boolean).join(" ");
 }

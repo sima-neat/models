@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -22,6 +21,8 @@ from pathlib import Path
 import model_report
 import numpy as np
 from keypoints import HEIGHT, WIDTH, decode_image, preprocess
+from model_inputs import subset
+from model_report import log
 
 SPLIT = "val"
 SEQUENCES = 106
@@ -163,10 +164,6 @@ def parse_mpks(values: list[str]) -> Path:
     return Path(mpks["model"])
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
-
-
 def report(dataset_id: str, metrics: dict, sequences: int, keypoints: float, seconds: float) -> model_report.Report:
     return model_report.from_accuracy({
         dataset_id: {
@@ -184,10 +181,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first sequences only (local runs only)")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many sequences")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
-    sequences = sequence_dirs(Path(dataset_dir))[: args.limit]
+    sequences = subset.sample(sequence_dirs(Path(dataset_dir)), args.limit)
 
     # PyNeat runs only on the board; fp32_baseline_accuracy.py imports this script on a host.
     import pyneat

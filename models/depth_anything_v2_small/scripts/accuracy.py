@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 from calibration import HEIGHT, VALIDATION_SPLIT, WIDTH, preprocess_image
+from model_inputs import subset
 
 DEPTH_DIR = "annotations/depth_test"
 DATASET = "nyu-depth-v2-val"
@@ -82,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first images only (local runs only)")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     if dataset_id != DATASET:
@@ -94,9 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"{root} has no images under {VALIDATION_SPLIT}/")
     if len(available) != FRAMES:
         parser.error(f"expected all {FRAMES} NYU test images, found {len(available)}")
-    if args.limit is not None and not 1 <= args.limit <= len(available):
-        parser.error(f"--limit must be between 1 and {len(available)}")
-    images = available[: args.limit]
+    images = subset.sample(available, args.limit)
 
     options = pyneat.ModelOptions()
     options.preprocess.kind = pyneat.InputKind.Tensor

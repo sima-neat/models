@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+from model_inputs import subset
 from preprocess import HEIGHT, WIDTH, cover_geometry, preprocess_image
 
 DATASET = "nyu-depth-v2-default"
@@ -33,14 +33,6 @@ def frames(dataset: Path) -> list[Path]:
     if len(paths) != FRAMES or len({path.name for path in paths}) != FRAMES:
         raise ValueError(f"expected {FRAMES} distinct NYU test images in {SPLITS}, found {len(paths)}")
     return paths
-
-
-def selected_frames(paths: list[Path], limit: int | None) -> list[Path]:
-    if limit is None:
-        return paths
-    if not 1 <= limit <= len(paths):
-        raise ValueError(f"--limit must be between 1 and {len(paths)}")
-    return [paths[index] for index in sorted(random.Random(0).sample(range(len(paths)), limit))]
 
 
 def read_ground_truth(frame: Path) -> np.ndarray:
@@ -105,7 +97,7 @@ def main() -> None:
     parser.add_argument("--mpk", action="append", required=True, help="model=<archive>")
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<directory>")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--limit", type=int, help="seeded image sample, for local runs only")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args()
     mpks = [value.split("=", 1) for value in args.mpk]
     if len(mpks) != 1 or len(mpks[0]) != 2 or mpks[0][0] != "model":
@@ -114,7 +106,7 @@ def main() -> None:
     if dataset_id != DATASET:
         parser.error(f"--dataset must name {DATASET}")
     available = frames(Path(directory))
-    images = selected_frames(available, args.limit)
+    images = subset.sample(available, args.limit)
     options = pyneat.ModelOptions()
     options.preprocess.kind = pyneat.InputKind.Tensor
     options.preprocess.resize.enable = pyneat.AutoFlag.Off

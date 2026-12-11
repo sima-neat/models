@@ -50,9 +50,26 @@ async function checkPage(browser, url, readySelector) {
       problems.push(`${request.failure()?.errorText} ${request.url()}`);
     }
   });
+  const catalogLanding = url.pathname === '/' && !url.search;
+  const registryRequests = [];
+  if (catalogLanding) page.on('request', request => {
+    const {pathname} = new URL(request.url());
+    if (request.resourceType() === 'fetch' && pathname.startsWith('/v1/')) registryRequests.push(pathname);
+  });
   await page.goto(url.href);
   await page.waitForSelector(readySelector, {timeout: 15_000})
     .catch(() => problems.push(`${readySelector} did not render`));
+  if (catalogLanding) {
+    const snapshots = registryRequests.filter(path => path.endsWith('/catalogs/current'));
+    // A customer landing asks for the published releases, reads one catalog, then the compile runs of its builds.
+    const customerReads = registryRequests.filter(path => !path.endsWith('/models/filters') && !path.endsWith('/runs'));
+    if (snapshots.length !== 1 || (customer && customerReads.length !== 1)) {
+      problems.push(`Unexpected catalog requests: ${registryRequests.join(', ')}`);
+    }
+    if (registryRequests.some(path => path.startsWith('/v1/runs/') || path.endsWith('/models'))) {
+      problems.push('Catalog fetched individual runs or a separate model list');
+    }
+  }
   if (await page.locator('[data-model-card-body]').count()) {
     await page.waitForSelector('[data-model-card-body] .model-documentation-body', {timeout: 15_000})
       .catch(() => problems.push('Inline model instructions did not load'));
@@ -192,9 +209,10 @@ async function checkCatalogLayouts(browser, url) {
         await page.locator('.model-card').first().waitFor();
         if (await page.locator('#more-filters, #model-type-filter, #paradigm-filter, #input-modality-filter').count()) throw new Error('removed filters remain in the catalog');
         if (viewport.width === 390) await page.locator('#filter-toggle').click();
-        for (const id of ['branch-filter', 'compiler-filter', 'history-filter']) {
+        for (const id of ['branch-filter', 'history-filter']) {
           if (await page.locator(`#${id}`).isVisible() !== !customer) throw new Error(`${id} is not visible for the correct audience`);
         }
+        if (!await page.locator('#compiler-filter').isVisible()) throw new Error('compiler-filter is not visible');
         const taskFilter = page.locator('#task-filter');
         await taskFilter.click();
         await page.locator('#result-title').click();
@@ -204,8 +222,8 @@ async function checkCatalogLayouts(browser, url) {
         if (viewport.width === 390) await page.keyboard.press('Tab');
         if (!await taskFilter.evaluate(el => document.activeElement === el && getComputedStyle(el).outlineStyle === 'solid')) throw new Error('keyboard navigation lost its filter focus outline');
         if (viewport.width === 390) await page.locator('#filter-toggle').click();
-        // Search keeps individual cards; the target platform matches every usable build.
-        await page.locator('#search').fill('modalix');
+        // A punctuation-only search shows individual cards without filtering out any model.
+        await page.locator('#search').fill('.');
         await page.locator('[data-model-card]').first().waitFor();
         const ids = await page.locator('.model-card').evaluateAll(cards => cards.map(card => card.dataset.modelCard));
         const tasksByModel = await page.locator('.model-card').evaluateAll(cards => Object.fromEntries(cards.map(card => [
@@ -236,6 +254,12 @@ async function checkCatalogLayouts(browser, url) {
         if (!/%/.test(await resnet.locator('[data-table-accuracy]').innerText())) throw new Error('missing measured accuracy');
         const original = await resnet.locator('[data-table-performance]').innerText();
         if (!original.includes('inferences/s') || !original.includes('ms')) throw new Error('missing throughput or latency');
+        const languageReading = await page.locator('[data-catalog-entry="qwen3_5_0_8b"][data-catalog-task="text_generation"] [data-table-performance]').innerText();
+        if (!languageReading.includes('TPS: 74.3') || !languageReading.includes('TTFT: 43.3 ms') || !languageReading.includes('Input Tokens: 128')) throw new Error('catalog does not show the 128-token text reading');
+        const imageReading = await page.locator('[data-catalog-entry="qwen3_5_0_8b"][data-catalog-task="visual_question_answering"] [data-table-performance]').innerText();
+        if (!imageReading.includes('TPS: 73.5') || !imageReading.includes('TTFT: 132.3 ms') || !imageReading.includes('Input Image: 448 × 448')) throw new Error('catalog mixed image timings with text workloads');
+        const unmeasured = await page.locator('[data-catalog-entry="gemma_4_e2b_it_textonly"] [data-table-performance]').innerText();
+        if (unmeasured !== 'Not measured') throw new Error('catalog fabricated an unmeasured language model result');
         await resnet.getByRole('combobox').selectOption('w16a16');
         await settled();
         if (await resnet.locator('[data-table-performance]').innerText() === original) throw new Error('precision changed without refreshing measurements');
@@ -246,14 +270,14 @@ async function checkCatalogLayouts(browser, url) {
         await page.locator('.catalog-table').first().waitFor();
         if (await tableButton.getAttribute('aria-pressed') !== 'true') throw new Error('returning lost table selection');
         await page.locator('#search').fill('rf detr');
-        await page.waitForFunction(() => document.querySelectorAll('.catalog-model-link').length === 8);
+        await page.waitForFunction(() => document.querySelectorAll('.catalog-model-link').length === 7);
         if ((await page.locator('.catalog-task-group h3').allInnerTexts()).sort().join() !== 'Instance Segmentation,Object Detection') throw new Error('filtered task grouping is incorrect');
         await settled();
         // A package result is the model's one reading; its components are not listed or added up.
         const packageText = await page.locator('[data-catalog-entry="rf_detr_nano"] [data-table-performance]').innerText();
         if (!packageText.includes('inferences/s') || /backbone|decoder/.test(packageText)) throw new Error('package measurement is not the model\'s one reading');
         await page.getByRole('button', {name: 'Cards', exact: true}).click();
-        if (await page.locator('.model-card').count() !== 8) throw new Error('switching lost the search filter');
+        if (await page.locator('.model-card').count() !== 7) throw new Error('switching lost the search filter');
         await tableButton.click();
         await page.locator('#search').fill('');
         if (viewport.width === 390) await page.locator('#filter-toggle').click();
@@ -442,7 +466,7 @@ async function checkTaskComparison(browser, base) {
         const tooltip = page.getByRole('tooltip');
         await tooltip.waitFor();
         if (!await tooltip.locator('strong').innerText()) throw new Error('tooltip is missing model name');
-        if (JSON.stringify(await tooltip.locator('dt').allTextContents()) !== JSON.stringify(['Variant', 'Throughput', 'Accuracy'])) throw new Error('tooltip fields are incomplete');
+        if (JSON.stringify(await tooltip.locator('dt').allTextContents()) !== JSON.stringify(['Variant', 'Pipeline throughput', 'Accuracy'])) throw new Error('tooltip fields are incomplete');
         const topmostKey = await topmost.getAttribute('data-compare-toggle');
         if (await tooltip.locator('dd').first().innerText() !== topmostKey.split('.').at(-1).toUpperCase()) throw new Error('tooltip names the wrong variant');
         if (!/inferences\/s/.test(await tooltip.innerText()) || !/%/.test(await tooltip.innerText())) throw new Error('tooltip is missing measured throughput or accuracy');
@@ -483,11 +507,11 @@ async function checkTaskComparison(browser, base) {
         const pipelineKey = await pipelinePoints.first().getAttribute('data-compare-toggle');
         if (await add.locator(`option[value="${pipelineKey}"]`).count()) await add.selectOption(pipelineKey);
         const columnKeys = await page.locator('.compare-table thead .compare-remove').evaluateAll(buttons => buttons.map(button => button.dataset.compareToggle));
-        const pipelineThroughput = await page.locator('.compare-table tbody tr', {hasText: 'Throughput'}).locator('td').nth(columnKeys.indexOf(pipelineKey)).innerText();
+        const pipelineThroughput = await page.locator('.compare-table tbody tr', {hasText: 'Pipeline throughput'}).locator('td').nth(columnKeys.indexOf(pipelineKey)).innerText();
         if (!/inferences\/s/.test(pipelineThroughput)) throw new Error('multi-component model shows no throughput');
         if (await page.locator('[data-compare-control="axis"] option[value="latency"]').count()) throw new Error('latency remains selectable as an axis');
         const chartLabels = await page.locator('.compare-axis-title').allTextContents();
-        if (chartLabels[0] !== 'Throughput (inferences/s)' || !chartLabels[1].includes('mAP')) throw new Error('accuracy/throughput axes changed');
+        if (chartLabels[0] !== 'Pipeline throughput (inferences/s)' || !chartLabels[1].includes('mAP')) throw new Error('accuracy/throughput axes changed');
         if (!(await page.locator('.compare-chart-dataset').innerText()).includes('coco-2017')) throw new Error('chart does not identify its accuracy dataset');
         await page.locator('[data-compare-control="task"]').selectOption('image_classification');
         await add.waitFor();
@@ -497,7 +521,7 @@ async function checkTaskComparison(browser, base) {
         const choices = (await add.locator('option').allTextContents()).slice(1);
         if (choices.length !== variants || !Object.entries(classifiers).every(([name, count]) => choices.filter(text => text.startsWith(`${name} · `)).length === count)) throw new Error('comparison mixed tasks or omitted a variant');
         const dataset = await page.locator('.compare-chart-dataset').innerText();
-        if (!dataset.includes('imagenet-2012') || !dataset.includes('/ val /')) throw new Error('chart dataset did not follow the selected task');
+        if (!dataset.includes('imagenet-2012 val')) throw new Error('chart dataset did not follow the selected task');
         if (await page.locator('.compare-point').count() !== variants) throw new Error('chart omitted a measured classification variant');
         await add.selectOption('resnet_50.w16a16');
         if (!(await page.locator('.compare-table').innerText()).includes('W16A16')) throw new Error('selected variant is missing from the table');
@@ -510,7 +534,7 @@ async function checkTaskComparison(browser, base) {
         if (await page.locator('[data-compare-control="graph"], .compare-bucket-line').count()) throw new Error('removed graph controls remain visible');
         if (await page.locator('.compare-point').count() !== 1) throw new Error('LLM chart must plot Qwen measurements only');
         if (await workload.locator('option').count() !== 6) throw new Error('LLM group mixed image and text workloads');
-        if (JSON.stringify(await page.locator('.compare-axis-title').allTextContents()) !== JSON.stringify(['Parameters (billions)', 'Decode (tokens/s)'])) throw new Error('GenAI chart uses the wrong axes');
+        if (JSON.stringify(await page.locator('.compare-axis-title').allTextContents()) !== JSON.stringify(['Parameters (billions)', 'Generation (tokens/s)'])) throw new Error('GenAI chart uses the wrong axes');
         await add.selectOption('qwen3_5_0_8b.w4a16');
         await add.selectOption('gemma_4_e2b_it_textonly.w4a16');
         const table = page.locator('.compare-table');
@@ -571,6 +595,9 @@ async function checkGenerativeBenchmark(browser, url) {
         await table.waitFor();
         await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
         if (await table.locator('tbody tr').count() !== 6) throw new Error('missing text workloads');
+        if (!await table.getByRole('columnheader', {name: 'Generation (tokens/s)', exact: true}).isVisible()) throw new Error('generation rate uses an unclear heading');
+        const explanation = await table.locator('thead .info-mark').getAttribute('data-tooltip');
+        if (!explanation?.startsWith('Time to first token:')) throw new Error('TTFT has no explanation');
         const imageTable = page.getByRole('table', {name: 'Image and text performance', exact: true});
         if (await imageTable.locator('thead th').count() !== 2) throw new Error('image table must show TTFT and decode only');
         if (await imageTable.locator('tbody tr').count() !== 1) throw new Error('missing image workload');
@@ -584,11 +611,11 @@ async function checkGenerativeBenchmark(browser, url) {
           const panel = page.locator(`[data-genai-details="${id}"]`);
           if (!await panel.isVisible()) throw new Error('workload selection did not reveal its readings');
           if (await page.locator('[data-genai-details]:visible').count() !== 1) throw new Error('mixed workload readings');
-          for (const title of ['Performance', 'Heat', 'CPU', 'Power', 'Memory']) {
+          for (const title of ['Performance', 'Temperature', 'CPU', 'Power', 'Memory']) {
             if (!await panel.getByRole('heading', {name: new RegExp(`^${title}`)}).isVisible()) throw new Error(`missing ${title} card`);
           }
           if (await panel.locator('.core-load li').count() !== 16) throw new Error('missing per-core CPU utilization');
-          if (!await panel.locator('.rail-split').isVisible()) throw new Error('missing power rail breakdown');
+          if (await panel.locator('.rail-split').count() !== (customer ? 0 : 1)) throw new Error('power rail breakdown shown to the wrong audience');
         }
         await picker.selectOption('text_n128');
         await page.locator('[data-generative-benchmark]').screenshot({path: `/tmp/models-genai-telemetry-${viewport.width}-${theme}.png`});
@@ -627,7 +654,7 @@ try {
     const checks = [
       ['model list', new URL('/', variantUrl), '#result-list .model-card'],
       ['variant page', variantUrl, '#components-section .component-performance'],
-      ['component pipeline', new URL('/?model=rf_detr_nano&variant=w8a8_w16a16', variantUrl), '#components-section .component-pipeline'],
+      ['orchestration details', new URL('/?model=rf_detr_nano&variant=w8a16_w16a16', variantUrl), '#components-section .disclosure[data-disclosure="pipeline"]'],
     ];
     for (const viewport of [{width: 1440, height: 1000}, {width: 390, height: 844}]) {
       const page = await browser.newPage({viewport});

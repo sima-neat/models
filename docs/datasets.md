@@ -2,9 +2,12 @@
 
 Model development is not complete without the data used to calibrate and
 measure the model. A model contribution must resolve the same registered dataset
-identity locally that trusted automation will use later. Do not replace it with
+identity locally that CI will use later. Do not replace it with
 an untracked directory, a convenient download, or a private archive whose
 contents cannot be reproduced.
+
+If you only reproduce a published model and cannot reach the registry, follow
+the dataset step in [Getting started](getting-started.md) instead.
 
 The responsibilities are split across two repositories:
 
@@ -19,7 +22,8 @@ contain only the contract needed to resolve and verify those bytes.
 ## Set up Artifactory access first
 
 Local calibration, fidelity, and accuracy work requires read access to the SiMa
-Artifactory host at `artifacts.eng.sima.ai`. Before starting model work:
+Artifactory host. Each dataset's `artifactory_url` in the Dataset Registry
+catalog names it. Before starting model work:
 
 1. Connect to the SiMa private network or VPN.
 2. Obtain read access to the dataset repository through the normal SiMa
@@ -27,7 +31,7 @@ Artifactory host at `artifacts.eng.sima.ai`. Before starting model work:
 3. Configure one supported authentication method without committing the
    credential or placing it in documentation, metadata, or shell scripts.
 4. Install Dataset Registry into the same pinned Model Compiler environment as
-   Model Registry.
+   `model-registry`.
 
 ```bash
 sima-cli neat install --stg dataset/dataset-registry@main:latest
@@ -40,7 +44,7 @@ Dataset Registry checks Artifactory credentials in this order:
 1. `JFROG_TOKEN` or `ARTIFACTORY_TOKEN` bearer token;
 2. `ARTIFACTORY_API_KEY`;
 3. `ARTIFACTORY_USER` and `ARTIFACTORY_PASSWORD`;
-4. a host-specific entry for `artifacts.eng.sima.ai` in `~/.netrc`; or
+4. a host-specific entry for the Artifactory host in `~/.netrc`; or
 5. anonymous access when the artifact permits it.
 
 Prefer a credential supplied by the approved local secret-management flow.
@@ -101,8 +105,10 @@ fidelity_json="$(model-registry fetch-fidelity-dataset \
 These commands delegate registered dataset resolution to Dataset Registry and
 then check the SHA-256 and size committed with the model.
 `scripts/run_model_compilation.sh` runs both and passes the paths to the
-recipe. On a DevKit, `scripts/run_model_accuracy.sh` resolves each accuracy
-dataset into a shared cache and extracts it for `accuracy.py`. Follow [Qualify
+recipe. On a DevKit, `scripts/run_model_accuracy.sh` unpacks each accuracy
+dataset for `accuracy.py` with `scripts/unpack_benchmark_datasets.sh`. By default
+it removes the unpacked copy when it ends
+([benchmark input](benchmarking.md#benchmark-input)). Follow [Qualify
 locally](local-development.md) for the complete command sequence and
 [Accuracy and fidelity](local-accuracy-development.md) for the entry
 contracts.
@@ -110,11 +116,13 @@ contracts.
 ## Required accuracy metrics
 
 A dataset that models evaluate accuracy on has a file `datasets/<registry
-id>.yaml` in this repository. It lists, per model task, the metrics every
-accuracy report on that dataset must hold:
+id>.yaml` in this repository. It gives the dataset's `name` as its authors write
+it, which the model browser shows in place of the registry ID, and it lists, per
+model task, the metrics every accuracy report on that dataset must hold:
 
 ```yaml
 # datasets/coco-2017.yaml
+name: COCO 2017
 required_metrics:
   object_detection: [coco_map]
   instance_segmentation: [coco_mask_map]
@@ -158,10 +166,10 @@ evaluation. Start unresolved access or license fields as `review-required`.
 
 ### 3. Place the archive through the authorized Artifactory process
 
-An authorized dataset owner or Artifactory operator places the archive in the
-approved SiMa dataset repository. The Models and Dataset Registry tools do not
-grant Artifactory write access and must not receive upload credentials. Record
-the stable HTTPS download URL and choose a lowercase kebab-case variant name.
+Ask an authorized dataset owner to place the archive in the approved SiMa
+dataset repository. You do not upload it yourself, and no Models or Dataset
+Registry tool takes upload credentials. Record the stable HTTPS download URL
+and choose a lowercase kebab-case variant name.
 
 ### 4. Add or update the Dataset Registry entry
 
@@ -177,7 +185,7 @@ Open a change in `sima-neat/dataset`. Add the dataset inventory fields and an
   artifactory_sources:
     - id: example-dataset-mini
       variant: mini
-      artifactory_url: https://artifacts.eng.sima.ai/artifactory/<approved-repository>/<archive>.tgz
+      artifactory_url: https://<artifactory-host>/artifactory/<approved-repository>/<archive>.tgz
       vulcan_key: datasets/artifactory/example-dataset/mini/<archive>.tgz
 ```
 
@@ -201,11 +209,10 @@ and does not download private data.
 
 ### 5. Wait for review, mirroring, and resolution
 
-After the Dataset Registry change is reviewed and merged, protected automation
-mirrors the registered Artifactory archive into private Vulcan storage. That
-mirror is a transport fallback, not governance approval or an immutable
-lifecycle release. Confirm the new identity resolves locally from Artifactory
-before referencing it from a model.
+After the Dataset Registry change is reviewed and merged, the registry mirrors
+the registered archive. The mirror only gives the resolver a fallback when
+Artifactory is unavailable. Confirm the new identity resolves locally from
+Artifactory before you reference it from a model.
 
 ### 6. Bind the reviewed dataset to the model
 
@@ -219,7 +226,7 @@ accuracy stages on a compatible Modalix DevKit.
 
 | Symptom | What to fix |
 | --- | --- |
-| DNS failure or connection timeout | Connect to the SiMa private network or VPN and confirm `artifacts.eng.sima.ai` is reachable. |
+| DNS failure or connection timeout | Connect to the SiMa private network or VPN and confirm the Artifactory host is reachable. |
 | HTTP 401 or 403 | Refresh the supported credential and confirm it has read permission for the registered Artifactory repository. |
 | Unknown dataset or variant | Update/install the current Dataset Registry package and check the authoritative catalog. If the identity is still absent, introduce it through the Dataset Registry workflow above. |
 | Artifactory fails and S3 also fails | Fix local Artifactory access first; do not borrow CI credentials. The resolver reports both provider failures. |
