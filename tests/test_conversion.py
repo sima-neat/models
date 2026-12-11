@@ -274,6 +274,29 @@ def fetch_bundle(bundle, cache, monkeypatch):
     return conversion.fetch_conversion(source, cache)[0]
 
 
+class Protobuf4Field:
+    """A message field's descriptor as protobuf 4 gives it, without is_repeated."""
+
+    def __init__(self, descriptor):
+        self.type, self.TYPE_MESSAGE = descriptor.type, descriptor.TYPE_MESSAGE
+
+
+def test_bundle_finds_tensor_data_with_protobuf_4_field_descriptors(tmp_path, monkeypatch):
+    # A TensorFlow 2.17 conversion environment installs protobuf 4, whose descriptors lack is_repeated.
+    directory = output(tmp_path / "output", external=True)
+    messages = [value for value in vars(onnx).values() if isinstance(value, type) and hasattr(value, "ListFields")]
+    owners = {next(owner for owner in message.__mro__ if "ListFields" in vars(owner)) for message in messages}
+    for owner in owners:
+        fields = owner.ListFields
+        monkeypatch.setattr(
+            owner,
+            "ListFields",
+            lambda message, fields=fields: [(Protobuf4Field(field), value) for field, value in fields(message)],
+        )
+
+    assert conversion._external_data_files(directory / "model.onnx") == {"weights.bin"}
+
+
 def test_conversion_outputs_default_to_one_onnx(repository):
     assert conversion.conversion_outputs(repository / "models/yolo26x") == ["model.onnx"]
 
