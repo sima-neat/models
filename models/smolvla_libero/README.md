@@ -10,21 +10,21 @@ SmolVLA LIBERO controls a robot arm: from two camera views, the arm's state and 
 
 Two camera frames, the arm's state, and an instruction.
 
-- Camera frames: two RGB images with values from 0 to 255, the scene camera first and the wrist camera second. The policy was trained on 256×256×3 (height, width, channel) frames. The package resizes, pads and normalizes each frame as in training, so pass frames as captured.
+- Camera frames: two RGB images with values from 0 to 255, the scene camera first and the wrist camera second. The policy was trained on 256×256×3 (height, width, channel) frames, which are the LIBERO simulator's camera images turned by 180 degrees. The package resizes, pads and normalizes each frame as in training.
 - State: 8 values in the training dataset's `observation.state` order: the end effector's position (3) and orientation (3), then the two gripper finger positions (2).
 - Instruction: the task in plain English. The package tokenizes it and keeps at most 48 tokens.
 
 ## Outputs
 
-A chunk of 50 actions, each 7 values in the training dataset's `action` order, at the 10 Hz control rate the policy was trained at.
+A chunk of 50 actions, each 7 values in the training dataset's `action` order, one action per control step of the LIBERO simulator, which runs 20 control steps per second.
 
 - Values 1 to 6: the change of the end effector's position (3) and orientation (3) for the step.
 - Value 7: the gripper command, -1 to open and 1 to close.
 
 Postprocessing:
 
-1. Execute the actions in order, one per control step, at 10 Hz.
-2. Send a new request with fresh camera frames and state before the chunk runs out.
+1. Execute the first 10 actions in order, one per control step, as the policy's configuration sets.
+2. Send a new request with fresh camera frames and state, and execute the first 10 actions of its chunk.
 
 ## Building applications
 
