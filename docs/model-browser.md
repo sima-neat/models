@@ -199,16 +199,16 @@ in this order:
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    The tiles of a model that Core measures are:
+   - **Pipeline throughput**: the mean inferences per second through the whole pipeline.
+     The pipeline readings cover preprocessing, model inference, and postprocessing, the
+     steps the Execution Graph shows. Postprocessing that a model's README leaves to the
+     application, such as a softmax, is not included.
    - **Accelerator-only latency**: the mean time the MLA spends executing the compiled
      model, the sum of the stages' `latency_us` values
      ([MLA profiling](benchmarking.md#mla-profiling)). A model measured as a whole across
      several components, such as RF-DETR, has no single value, and a result can lack
      the MLA timings. Both show **Pipeline latency** here: the mean time for one
      inference through the whole pipeline.
-   - **Pipeline throughput**: the mean inferences per second through the whole pipeline.
-     The pipeline readings cover preprocessing, model inference, and postprocessing, the
-     steps the Execution Graph shows. Postprocessing that a model's README leaves to the
-     application, such as a softmax, is not included.
    - **SoC power**: the MLA rail plus the SoC VDD rail, both measured, plus a
      fixed 0.5 W estimate for the SoC's interfaces, such as PCIe, Ethernet, DDR,
      and camera. The estimate stands in for the rails that feed them, which SoC
