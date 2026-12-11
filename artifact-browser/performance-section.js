@@ -17,7 +17,7 @@ function metricRow({ label, text, unit }) {
 // The headline metrics, one number each. Two more tiles follow them: SoC power and inferences per watt.
 // The accelerator-only latency takes the latency tile. A report without one single value for it falls back to the
 // pipeline latency.
-const KPI_METRICS = ["latency_avg_ms", "throughput_fps"];
+const KPI_METRICS = ["throughput_fps", "latency_avg_ms"];
 const PIPELINE_STEPS = "through the whole pipeline: preprocessing, model inference, and postprocessing.";
 const THROUGHPUT_INFO = `Mean inferences completed per second ${PIPELINE_STEPS} Several inputs run at the same time.`;
 const LATENCY_INFO = `Time for one inference ${PIPELINE_STEPS}`;
