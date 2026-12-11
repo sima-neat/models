@@ -53,11 +53,10 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: it compiles to one MLA segment, but its landmarks are not usable. Calibrated locally on 50 val2017
-  # people standing in for cal2017 (Model Compiler 3.0.0.1), its 17 COCO landmarks sat a mean 36.6 px (median
-  # 34.4) from the FP32 ONNX's in the 256 px crop on 411 other val2017 people, and it scored 0.000 keypoint AP
-  # where FP32 scored 0.181. On 97 of those people w16a16 sat 4.7 px away (median 2.0) and scored 0.244 to
-  # FP32's 0.226. compile.py keeps its recipe.
+  # No w8a8: its COCO val2017 keypoint mAP is 0.000 where FP32 scores 0.235 on the same 50 seeded images (133
+  # people), 100% below, more than the 8% that model-registry validate allows; w16a16 scores 0.233 there. Measured
+  # with Model Compiler 3.0.1.0 in its host simulator, calibrated on 20 COCO train2017 people standing in for
+  # cal2017. It compiles to one MLA segment. compile.py keeps its recipe.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:

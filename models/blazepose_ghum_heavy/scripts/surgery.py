@@ -1,6 +1,6 @@
 """Keep BlazePose GHUM Heavy's three landmark outputs and replace its channel Pads with 1x1 convolutions.
 
-Model Compiler 3.0.0.1 cannot place a Pad that appends channels on the MLA ("Pad mode must be constant and pad
+Model Compiler 3.0.1.0 cannot place a Pad that appends channels on the MLA ("Pad mode must be constant and pad
 width must be 0"): with the three Pads it splits the model into 7 MLA and APU segments, with the rewrite into 1.
 A 1x1 convolution by an identity matrix over zero rows computes the same tensor.
 """
