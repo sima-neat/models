@@ -49,3 +49,30 @@ fan-out or layout-sensitive operation interrupts the region.
 Validate the isolated rewrite with impulse inputs that expose phase and tap
 ordering, compare full-model outputs after the crop, and inspect the AFE graph to
 confirm the transpose pair was absorbed.
+
+## Channel-padding Pad as a 1×1 Conv
+
+A TFLite model can widen a tensor by appending zero channels with a `Pad`, as
+MediaPipe BlazePose does to a MaxPool output. After conversion to ONNX it is a
+constant-mode `Pad` whose only nonzero pad is the end of the channel axis.
+`supported_operators.json` accepts a zero constant `Pad`, but Model Compiler
+3.0.1.0 does not place this one on the MLA. It logs
+`Cannot assign node nn.pad_<n> ... to MLA` with the reasons
+`Input is not 4D tensor` and `Pad mode must be constant and pad width must be 0`,
+and splits the model there. BlazePose GHUM Heavy has three such Pads and compiles
+to 7 MLA and APU segments.
+
+Replace each with a 1×1 `Conv` without bias whose weight
+`[C + appended, C, 1, 1]` holds an identity matrix in its first `C` rows and zeros
+below. It copies the input channels and appends zero channels, the same tensor.
+BlazePose GHUM Heavy then compiles to one MLA segment.
+
+Apply it only when:
+
+- the `pads` input is a constant initializer;
+- the Pad has no `constant_value` input and no `mode` attribute other than
+  `constant`, so it pads with zeros; and
+- every pad is zero except the end of axis 1 of an NCHW tensor.
+
+Validate the rewrite in ONNX Runtime on several random inputs: it only copies
+values and appends zeros, so the outputs should match exactly.

@@ -162,6 +162,12 @@ folding, when that keeps the same inputs, outputs, and computation.
   its output, so the export ends with a symbolic dimension. Pool a `[N, C, H, W]`
   tensor: add the axis before the pool and remove it after, as SuperPoint Open's
   `convert.py` does around its NMS.
+- A TFLite model converts with `tf2onnx`. BlazePose GHUM Heavy pins
+  `tensorflow==2.17.0` and `tf2onnx==1.17.0`. TensorFlow 2.17 requires protobuf
+  below 5, so that environment runs protobuf 4.25, whose field descriptors have no
+  `is_repeated`. Code that walks the ONNX messages there tells a nested message
+  from a repeated field by its value, `isinstance(value, Message)`, not by the
+  descriptor.
 - `requirements-convert.txt` pins its packages.
   `requirements-convert-nodeps.txt` optionally pins packages to install without
   their dependencies.
@@ -404,6 +410,12 @@ output channel, and activations never take one per channel.
   ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
   LayerNorm points to a few loud activation channels setting their tensor's one scale;
   w8a16 removes that limit.
+- A landmark model that regresses pixel coordinates in its crop can lose them at INT8.
+  MediaPipe BlazePose GHUM Heavy `w8a8`, calibrated on 20 COCO people, kept a cosine of
+  0.83 with the source's landmark output, whose x and y are pixels of its 256-pixel crop,
+  at a mean absolute error of 29, and scored a COCO keypoint mAP of 0.000 on a DevKit, where the FP32 model scores 0.2037.
+  Its `w16a16` kept 0.994 and scored 0.2004. Its pose-presence score stayed at 0.9998 in
+  `w8a8`, so compare every coordinate output in `numerical_fidelity`, not only a score.
 
 ## Reproduce a published model
 
