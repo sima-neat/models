@@ -159,7 +159,8 @@ visitor can see.
 - Show layer timings and execution plans per component. Never add component
   numbers together, and never mark one component best against a different component.
 - Render the current model report version, version 1. A metric with no tile or card
-  goes under Other measurements, so every reported metric stays visible.
+  goes under Other measurements, so every reported metric stays visible in the
+  developer view. `CUSTOMER_HIDDEN_METRICS` lists the metrics the customer view leaves out.
 - Add a new metric to `tools/model_report/metrics.json` and to `metrics.js` or
   `accuracy-metrics.js`. Tests keep their labels, units, and directions in step.
 
@@ -429,9 +430,11 @@ The view and the environment are independent. Customer view hides contributor
 navigation, the branch filter, build history and the Details section while
 retaining browsing, comparison, measurements and downloads.
 `customerPerformanceReport` in `model-report.js` also
-removes the board's Linux memory from each performance report as it is loaded,
-so no view of the customer page shows it. The registry still serves that reading;
-the customer page only leaves it out.
+removes MLA power, the SoM temperature, and the board's Linux memory from each
+performance report as it is loaded, so no view of the customer page shows them.
+The SoM rails stay in the report, because the page adds up SoC power from them,
+and `performance-section.js` draws them only in the developer view. The registry
+still serves every reading; the customer page only leaves them out.
 
 For a local customer build, use `MODEL_BROWSER_UI_MODE=customer` with
 `npm run build:portal --prefix website`; pass the same variable to
