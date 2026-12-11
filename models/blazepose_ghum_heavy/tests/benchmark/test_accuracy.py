@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sys
 import types
 from collections.abc import Callable
@@ -48,7 +49,7 @@ def test_keypoints_map_the_coco_landmarks_from_the_crop_to_the_image(load_script
     records[:, 3] = 2.0
     records[33:, :2] = 1000.0
 
-    points, presence = accuracy.keypoints(_outputs(records, presence=0.8), 70.0, 40.0, 512.0)
+    points, presence = accuracy.decode(_outputs(records, presence=0.8), 70.0, 40.0, 512.0)
 
     # The 512 px square starts at (70, 40), so an input pixel is 2 image pixels: the nose (landmark 0) is at
     # (70, 40) and the right ankle (landmark 28) at (70 + 2 * 28, 40 + 4 * 28).
@@ -65,7 +66,7 @@ def test_keypoints_read_the_outputs_by_size_in_any_layout(load_script: Callable[
     accuracy = load_script("accuracy")
     outputs = [output.reshape(1, 1, 1, -1) for output in _outputs()]
 
-    points, _ = accuracy.keypoints(outputs, 0.0, 0.0, 256.0)
+    points, _ = accuracy.decode(outputs, 0.0, 0.0, 256.0)
 
     assert points.shape == (17, 3)
 
@@ -79,7 +80,7 @@ def test_keypoints_reject_non_finite_outputs(
     outputs[output].reshape(-1)[0] = value
 
     with pytest.raises(ValueError, match="non-finite"):
-        accuracy.keypoints(outputs, 0.0, 0.0, 256.0)
+        accuracy.decode(outputs, 0.0, 0.0, 256.0)
 
 
 @pytest.mark.parametrize("order", [[2, 1, 0], [0, 1], [1, 0, 2]])
@@ -88,7 +89,7 @@ def test_keypoints_reject_other_outputs(order: list[int], load_script: Callable[
     outputs = _outputs()
 
     with pytest.raises(ValueError, match="unexpected model outputs"):
-        accuracy.keypoints([outputs[index] for index in order], 0.0, 0.0, 256.0)
+        accuracy.decode([outputs[index] for index in order], 0.0, 0.0, 256.0)
 
 
 def test_scored_people_are_non_crowd_with_labelled_keypoints(load_script: Callable[[str], ModuleType]) -> None:
@@ -258,6 +259,37 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     _assert_people_cropped_and_mapped_back(crops, calls)
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result == {"images": 1, "people": 2, "metrics": dict.fromkeys(accuracy.METRICS, 0.5)}
+
+
+@pytest.mark.parametrize("script", ["accuracy", "fp32_baseline_accuracy"])
+def test_limit_scores_the_shared_seeded_sample_of_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], script: str
+) -> None:
+    module = load_script(script)
+    accuracy = getattr(module, "accuracy", module)
+    available = list(range(100, 160))
+    scored: list[list[int]] = []
+
+    def evaluate(dataset: Path, ground_truth: Any, image_ids: list[int], infer: Any) -> tuple[dict, list]:
+        scored.append(image_ids)
+        return dict.fromkeys(accuracy.METRICS, 0.5), []
+
+    monkeypatch.setattr(accuracy, "load_ground_truth", lambda dataset: None)
+    monkeypatch.setattr(accuracy, "scored_image_ids", lambda ground_truth: available)
+    monkeypatch.setattr(accuracy, "evaluate", evaluate)
+    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
+        __version__="3.0.0", build_info=lambda: {"version": "3.0.0"}, Model=lambda path: None,
+    ))
+    monkeypatch.setitem(
+        sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=lambda path, providers: None)
+    )
+    output = tmp_path / ("output" if script == "accuracy" else "fp32-baseline.json")
+    arguments = ["--dataset", f"coco-2017-val={tmp_path}", "--output", str(output), "--limit", "7"]
+
+    module.main([*arguments, *(["--mpk", "model=m.tar.gz"] if script == "accuracy" else ["--onnx", "model.onnx"])])
+
+    # The draw subset.sample shares with every model, which selects the images the earlier sorted Random(0) draw did.
+    assert scored == [sorted(random.Random(0).sample(available, 7))]
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

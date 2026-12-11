@@ -1,8 +1,8 @@
-"""Crop a person from a labelled box for BlazePose, and select the INT8 calibration people.
+"""Crop a person from a labelled box for BlazePose, and select the calibration and fidelity people.
 
-MediaPipe's pose_detection_to_roi.pbtxt and pose_landmark_by_roi_cpu.pbtxt (tag v0.10.26) build a square from two
-keypoints of the person detector, rotate it upright, scale it by 1.25, repeat the image's edge outside it
-(ImageToTensorCalculator's default BORDER_REPLICATE), and resize it bilinearly to 256x256 in [0, 1]. A labelled
+MediaPipe's pose_detection_to_roi.pbtxt and pose_landmark_by_roi_cpu.pbtxt, at the pinned v0.8.9 revision, build a
+square from two keypoints of the person detector, rotate it upright, scale it by 1.25, repeat the image's edge outside
+it (ImageToTensorCalculator's default BORDER_REPLICATE), and resize it bilinearly to 256x256 in [0, 1]. A labelled
 dataset gives a box instead: this crop centres on the box, takes 1.25 times its longer side and does not rotate.
 """
 
@@ -11,16 +11,18 @@ from __future__ import annotations
 import json
 import random
 import tarfile
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 import numpy as np
+from model_inputs.images import image_names, read_images
 
 INPUT_SIZE = 256
+IMAGE_SUFFIXES = (".jpg",)
 ROI_SCALE = 1.25
 # Calibration draws only from cal2017, so no scored val2017 person calibrates the model.
 CALIBRATION_SPLIT = "cal2017"
-KEYPOINT_ANNOTATIONS = "person_keypoints_cal2017.json"
+KEYPOINT_ANNOTATIONS = f"person_keypoints_{CALIBRATION_SPLIT}.json"
 CALIBRATION_SEED = 20260930
 
 
@@ -55,33 +57,39 @@ def decode_image(content: bytes) -> np.ndarray:
     return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
-def _read_files(dataset: Path, wanted: Callable[[PurePosixPath], bool]) -> dict[PurePosixPath, bytes]:
-    """The files of an extracted directory or a .tar.gz archive whose relative path wanted accepts."""
+def _keypoint_annotations(dataset: Path) -> dict:
+    """The cal2017 keypoint annotations of an extracted directory or a tar archive."""
+    content = None
     if dataset.is_dir():
-        paths = (PurePosixPath(path.relative_to(dataset).as_posix()) for path in dataset.rglob("*") if path.is_file())
-        return {path: (dataset / path).read_bytes() for path in paths if wanted(path)}
-    found = {}
-    with tarfile.open(dataset, "r|gz") as archive:
-        for member in archive:
-            path = PurePosixPath(member.name)
-            stream = archive.extractfile(member) if member.isfile() and wanted(path) else None
-            if stream is not None:
-                found[path] = stream.read()
-    return found
+        paths = sorted(dataset.rglob(KEYPOINT_ANNOTATIONS))
+        content = paths[0].read_bytes() if paths else None
+    elif tarfile.is_tarfile(dataset):
+        with tarfile.open(dataset) as archive:
+            for member in archive:
+                if member.isfile() and PurePosixPath(member.name).name == KEYPOINT_ANNOTATIONS:
+                    content = archive.extractfile(member).read()
+                    break
+    else:
+        raise ValueError(f"{dataset} is neither a dataset directory nor a tar archive")
+    if content is None:
+        raise ValueError(f"{dataset} has no {KEYPOINT_ANNOTATIONS}")
+    return json.loads(content)
 
 
-def calibration_people(dataset: Path, count: int) -> list[dict]:
-    """A seeded sample of the cal2017 people accuracy.py would score: non-crowd, with labelled keypoints."""
-    annotations = list(_read_files(dataset, lambda path: path.name == KEYPOINT_ANNOTATIONS).values())
-    if len(annotations) != 1:
-        raise ValueError(f"expected one {KEYPOINT_ANNOTATIONS} in {dataset}, found {len(annotations)}")
-    coco = json.loads(annotations[0])
+def labelled_people(dataset: Path) -> list[dict]:
+    """The cal2017 people accuracy.py would score, non-crowd with labelled keypoints, in annotation order."""
+    coco = _keypoint_annotations(dataset)
     files = {image["id"]: image["file_name"] for image in coco["images"]}
-    people = [
+    return [
         {**person, "file_name": files[person["image_id"]]}
         for person in coco["annotations"]
         if person["num_keypoints"] and not person["iscrowd"]
     ]
+
+
+def calibration_people(dataset: Path, count: int) -> list[dict]:
+    """A seeded sample of the labelled cal2017 people."""
+    people = labelled_people(dataset)
     if count < 1 or len(people) < count:
         raise ValueError(
             f"cannot select {count} calibration people from {len(people)} labelled {CALIBRATION_SPLIT} people"
@@ -89,18 +97,33 @@ def calibration_people(dataset: Path, count: int) -> list[dict]:
     return random.Random(CALIBRATION_SEED).sample(people, count)
 
 
+def fidelity_people(dataset: Path, seed: int, offset: int, count: int) -> list[dict]:
+    """count labelled cal2017 people from offset in a seeded order, as model.yaml's numerical_fidelity selects."""
+    people = labelled_people(dataset)
+    if offset + count > len(people):
+        raise ValueError(
+            f"the selection needs {offset + count} people, and {dataset} labels {len(people)} in {CALIBRATION_SPLIT}"
+        )
+    random.Random(seed).shuffle(people)
+    return people[offset : offset + count]
+
+
+def person_crops(dataset: Path, people: list[dict]) -> np.ndarray:
+    """Each person cropped from its cal2017 image as the model is fed, as one NHWC float32 batch."""
+    paths = {
+        PurePosixPath(name).name: name
+        for name in image_names(dataset, IMAGE_SUFFIXES)
+        if PurePosixPath(name).parent.name == CALIBRATION_SPLIT
+    }
+    missing = sorted({person["file_name"] for person in people} - set(paths))
+    if missing:
+        raise ValueError(f"{dataset} lacks {CALIBRATION_SPLIT} images {missing}")
+    images = read_images(dataset, {paths[person["file_name"]] for person in people})
+    return np.stack([
+        crop(decode_image(images[paths[person["file_name"]]]), *crop_square(person["bbox"])) for person in people
+    ])
+
+
 def calibration_images(dataset: Path, count: int) -> np.ndarray:
     """The selected calibration people, each cropped as the model is fed, as one NHWC float32 batch."""
-    people = calibration_people(dataset, count)
-    names = {person["file_name"] for person in people}
-    images = {
-        path.name: content
-        for path, content in _read_files(
-            dataset, lambda path: path.parent.name == CALIBRATION_SPLIT and path.name in names
-        ).items()
-    }
-    if set(images) != names:
-        raise ValueError(f"{dataset} lacks {CALIBRATION_SPLIT} images {sorted(names - set(images))}")
-    return np.stack([
-        crop(decode_image(images[person["file_name"]]), *crop_square(person["bbox"])) for person in people
-    ])
+    return person_crops(dataset, calibration_people(dataset, count))

@@ -3,7 +3,7 @@
 The model is MediaPipe's landmark stage: it finds one person's landmarks in a crop around that person. Each
 non-crowd val2017 person with labelled keypoints is cropped from its ground-truth box. MediaPipe builds its
 square from two keypoints of its person detector and rotates it upright
-(mediapipe/modules/pose_landmark/pose_detection_to_roi.pbtxt and pose_landmark_by_roi_cpu.pbtxt, tag v0.10.26);
+(mediapipe/modules/pose_landmark/pose_detection_to_roi.pbtxt and pose_landmark_by_roi_cpu.pbtxt at v0.8.9);
 this crop keeps its 1.25 scale and border but is not rotated: a square centred on the box, its side 1.25 times
 the box's longer side, pixels outside the image
 repeating the image's edge (ImageToTensorCalculator's default BORDER_REPLICATE), resized bilinearly to 256x256
@@ -23,8 +23,6 @@ import argparse
 import contextlib
 import io
 import json
-import random
-import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -35,6 +33,8 @@ import model_report
 import numpy as np
 from calibration import INPUT_SIZE, crop, crop_square, decode_image
 from faster_coco_eval import COCO, COCOeval_faster
+from model_inputs import subset
+from model_report import log
 
 DATASET = "coco-2017-val"
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
@@ -94,16 +94,11 @@ def scored_image_ids(ground_truth: COCO) -> list[int]:
     return sorted(labelled)
 
 
-def sampled(image_ids: list[int], limit: int | None) -> list[int]:
-    """Every image, or a seeded sample of limit images for a quick local run."""
-    return sorted(random.Random(0).sample(image_ids, limit)) if limit else image_ids
-
-
 def sigmoid(logits: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(logits, -80, 80)))
 
 
-def keypoints(outputs: Sequence[np.ndarray], left: float, top: float, side: float) -> tuple[np.ndarray, float]:
+def decode(outputs: Sequence[np.ndarray], left: float, top: float, side: float) -> tuple[np.ndarray, float]:
     """The 17 COCO keypoints as image x, y and visibility, and the presence score, from one crop's outputs."""
     if [output.size for output in outputs] != OUTPUT_SIZES:
         raise ValueError(f"unexpected model outputs: {[output.shape for output in outputs]}")
@@ -162,7 +157,7 @@ def evaluate(dataset: Path, ground_truth: COCO, image_ids: list[int], infer: Inf
     crops = prefetched(lambda image_id: read_crops(image_dir / files[image_id], persons[image_id]), image_ids)
     for count, (image_id, squares) in enumerate(zip(image_ids, crops), start=1):
         for left, top, side, pixels in squares:
-            points, presence = keypoints(infer(pixels), left, top, side)
+            points, presence = decode(infer(pixels), left, top, side)
             detections.append({
                 "image_id": image_id, "category_id": category[0],
                 "keypoints": points.reshape(-1).tolist(), "score": presence,
@@ -180,16 +175,12 @@ def parse_mpks(values: list[str]) -> Path:
     return Path(mpks["model"])
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of images (local runs only)")
+    parser.add_argument("--limit", type=int, help="score the shared seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
     if dataset_id != DATASET:
@@ -197,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     dataset = Path(directory)
     ground_truth = load_ground_truth(dataset)
     available = scored_image_ids(ground_truth)
-    image_ids = sampled(available, args.limit)
+    image_ids = subset.sample(available, args.limit)
 
     import pyneat
 

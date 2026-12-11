@@ -21,6 +21,15 @@ upstream:
   model_card: https://developers.google.com/ml-kit/images/vision/pose-detection/pose_model_card.pdf
   derived_from: https://github.com/google-ai-edge/mediapipe/blob/e6c19885c6d3c6f410c730952aeed2852790d306/mediapipe/modules/pose_landmark/pose_landmark_heavy.tflite
 
+resources:
+  license:
+    # Apache-2.0 asks for a copy of the license with every redistribution. MediaPipe has no NOTICE file.
+    source:
+      uri: https://raw.githubusercontent.com/google-ai-edge/mediapipe/e6c19885c6d3c6f410c730952aeed2852790d306/LICENSE
+      sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+      size_bytes: 11357
+    install_path: licenses/LICENSE
+
 conversion:
   # A Hugging Face copy of MediaPipe's file: the same git blob as derived_from, and the SHA-256 that
   # MediaPipe's third_party/external_files.bzl pins for pose_landmark_heavy.tflite.
@@ -30,10 +39,10 @@ conversion:
     size_bytes: 27709200
 
 compilation:
-  # compile.py compares the quantized graph with the converted ONNX on seeded inputs before it packages.
   format: onnx
   source: conversion
 
+# The w8a8 profile, commented out below, calibrates on it.
 calibrations:
 - id: coco-2017-cal
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
@@ -53,7 +62,15 @@ build_profiles:
   #   calibration_dataset: coco-2017-cal
   #   components:
   #     model:
-  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 50}
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+  # The labelled cal2017 people at positions 1 to 5 of the seed-42 shuffled order, each cropped as accuracy.py crops;
+  # the fidelity floors in tests/build/test_compile.py apply to them.
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
+  outputs: [Identity, Identity_1, Identity_4]
 
 accuracy:
   # MediaPipe scores single-person Yoga, Dance and HIIT sets it has not released. accuracy.py crops each labelled
@@ -70,4 +87,4 @@ reference_metrics:
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: coco-2017, split: val}
   conditions: FP32 ONNX on ONNX Runtime CPU; each of the 6352 labelled non-crowd val2017 people cropped from its ground-truth box as a square 1.25 times its longer side, edge pixels repeated, resized to 256x256 in [0, 1]; scored by pose presence
-  metrics: {coco_keypoint_map: 0.2037, coco_keypoint_ap50: 0.4269, coco_keypoint_ap75: 0.1759, coco_keypoint_ar: 0.3174}
+  metrics: {coco_keypoint_map: 0.2037, coco_keypoint_ap50: 0.4267, coco_keypoint_ap75: 0.1759, coco_keypoint_ar: 0.3174}

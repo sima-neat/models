@@ -3,7 +3,7 @@
 The baseline is the accuracy the package would reach without quantization, on the same ground-truth-box crops of
 COCO val2017 people. model.yaml publishes it as the reference_metrics entry with origin fp32_baseline. Run it on
 the conversion's model.onnx, on a host with numpy, opencv-python-headless, onnx, onnxruntime and
-faster-coco-eval, and tools/model_report on PYTHONPATH:
+faster-coco-eval, and tools/ on PYTHONPATH for model_report and model_inputs:
 
     PYTHONPATH=tools python models/blazepose_ghum_heavy/scripts/fp32_baseline_accuracy.py \\
         --onnx model.onnx --dataset coco-2017-val=<directory> --output fp32-baseline.json
@@ -17,6 +17,7 @@ from pathlib import Path
 
 import accuracy
 import numpy as np
+from model_inputs import subset
 from surgery import INPUT, OUTPUTS
 
 
@@ -25,14 +26,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
     parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of images, for a quick check")
+    parser.add_argument("--limit", type=int, help="score the shared seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
     if dataset_id != accuracy.DATASET:
         raise SystemExit(f"--dataset must be {accuracy.DATASET}, got {dataset_id}")
     dataset = Path(directory)
     ground_truth = accuracy.load_ground_truth(dataset)
-    image_ids = accuracy.sampled(accuracy.scored_image_ids(ground_truth), args.limit)
+    image_ids = subset.sample(accuracy.scored_image_ids(ground_truth), args.limit)
 
     import onnxruntime
 

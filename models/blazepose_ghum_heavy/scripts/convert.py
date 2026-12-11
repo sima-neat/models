@@ -7,13 +7,13 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 import onnx
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 TFLITE = "pose_landmark_heavy.tflite"
-OPSET = 16
 INTERFACE = {
     "input_1": [1, 256, 256, 3],
     "Identity": [1, 195],
@@ -23,8 +23,8 @@ INTERFACE = {
     "Identity_4": [1, 117],
 }
 OUTPUTS = list(INTERFACE)[1:]
-# Largest ONNX-against-TFLite difference per output, about five times what seeds 123-132 measured:
-# 0.008 px, 6e-8, 0.014, 0.002 and 1.6e-5 m.
+# Largest ONNX-against-TFLite difference per output, at least three times what seeds 123-132 measured at the
+# manifest's opset: 0.012 px, 3e-8, 0.015, 0.002 and 2.7e-5 m.
 TOLERANCE = {"Identity": 0.04, "Identity_1": 1e-5, "Identity_2": 0.07, "Identity_3": 0.01, "Identity_4": 1e-4}
 SEEDS = range(123, 133)
 
@@ -38,8 +38,7 @@ def validate_source(source):
 def validate_export(path):
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [OPSET]:
-        raise ValueError(f"BlazePose export requires opset {OPSET}")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
         raise ValueError(f"Expected input input_1 and outputs {', '.join(OUTPUTS)}")
@@ -88,7 +87,7 @@ def compare_outputs(expected, actual):
 def convert(source, output_dir):
     output_dir.mkdir(parents=True, exist_ok=False)
     output = output_dir / "model.onnx"
-    converter = [sys.executable, "-m", "tf2onnx.convert", "--opset", str(OPSET)]
+    converter = [sys.executable, "-m", "tf2onnx.convert", "--opset", str(onnx_opset_version())]
     subprocess.run([*converter, "--tflite", str(source), "--output", str(output)], check=True)
     name_constants(output)
     validate_export(output)

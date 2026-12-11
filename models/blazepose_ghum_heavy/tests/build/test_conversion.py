@@ -7,7 +7,10 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
+
+OPSET = onnx_opset_version()
 
 
 @pytest.fixture
@@ -56,7 +59,7 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     elif case == "shape":
         values[0].type.tensor_type.shape.dim[3].dim_value = 4
     graph = helper.make_graph(nodes, "fixture", values[:1], values[1:])
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13 if case == "opset" else 16)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
@@ -83,7 +86,7 @@ def _numbered_export(path, scale, offset, unused=False):
         initializers,
         doc_string=f"converted from {path}",
     )
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)]), path)
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)]), path)
 
 
 def test_repeated_conversions_name_constants_alike(tmp_path, converter: ModuleType):
