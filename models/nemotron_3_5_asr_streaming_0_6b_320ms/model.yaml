@@ -88,5 +88,5 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: librispeech, split: test-other}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached chunks; en-US language prompt; all 2,939 recordings of the librispeech-val dataset, of which the accuracy stage scores a seeded sample of 1,000; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0760, wer_as_written: 0.0790, cer: 0.0346}
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached chunks; en-US language prompt; the seeded sample of 1,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0752, wer_as_written: 0.0786, cer: 0.0346}
