@@ -162,12 +162,13 @@ folding, when that keeps the same inputs, outputs, and computation.
   its output, so the export ends with a symbolic dimension. Pool a `[N, C, H, W]`
   tensor: add the axis before the pool and remove it after, as SuperPoint Open's
   `convert.py` does around its NMS.
-- A TFLite model converts with `tf2onnx`. BlazePose GHUM Heavy pins
-  `tensorflow==2.17.0` and `tf2onnx==1.17.0`. TensorFlow 2.17 requires protobuf
-  below 5, so that environment runs protobuf 4.25, whose field descriptors have no
-  `is_repeated`. Code that walks the ONNX messages there tells a nested message
-  from a repeated field by its value, `isinstance(value, Message)`, not by the
-  descriptor.
+- tf2onnx names the constants it folds with numbers that change between runs, and
+  records the source file's path in the graph's `doc_string`, so two conversions of
+  one TFLite file differ in bytes: two tf2onnx 1.17.0 runs of BlazePose GHUM Heavy
+  named 394 of 409 initializers differently. A conversion whose bytes change
+  recompiles every build of the model. Rename the initializers in order of first use and clear
+  the doc strings, as BlazePose GHUM Heavy's `convert.py` does in `name_constants`,
+  and two conversions write the same file.
 - `requirements-convert.txt` pins its packages.
   `requirements-convert-nodeps.txt` optionally pins packages to install without
   their dependencies.
@@ -300,6 +301,15 @@ its components in one invocation named after it. The recipe does this:
   whose step differs from a helper keeps its own code, such as one that takes
   a checkpoint like `weights.pth` as `--model` and parses its own command line,
   or one that compares outputs between several components.
+- When a model has a score output beside coordinate outputs, `numerical_fidelity`
+  lists every output, and the model's compile test judges the score by its largest
+  absolute error: a score holds one value per sample, and cosine ignores its scale.
+  MediaPipe BlazePose GHUM Heavy `w8a8` on Model Compiler 3.0.1.0, calibrated with
+  HistogramMSE at 2,048 bins on 20 COCO people, kept a cosine of 0.9998 on its
+  presence output while its 195-value landmark output fell to a cosine of 0.83. It
+  scored COCO keypoint mAP 0.000 on a DevKit, against 0.2037 in FP32. With
+  `requantization_mode=RequantizationMode.tflite` the landmark cosine rose only to
+  0.91. Its `w16a16` build kept 0.994 and scored 0.2004.
 - The MPK audit identifies the model's outputs by their order and byte sizes,
   not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
   that no other plugin reads, and the compiler names them after its last
@@ -410,12 +420,6 @@ output channel, and activations never take one per channel.
   ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
   LayerNorm points to a few loud activation channels setting their tensor's one scale;
   w8a16 removes that limit.
-- A landmark model that regresses pixel coordinates in its crop can lose them at INT8.
-  MediaPipe BlazePose GHUM Heavy `w8a8`, calibrated on 20 COCO people, kept a cosine of
-  0.83 with the source's landmark output, whose x and y are pixels of its 256-pixel crop,
-  at a mean absolute error of 29, and scored a COCO keypoint mAP of 0.000 on a DevKit, where the FP32 model scores 0.2037.
-  Its `w16a16` kept 0.994 and scored 0.2004. Its pose-presence score stayed at 0.9998 in
-  `w8a8`, so compare every coordinate output in `numerical_fidelity`, not only a score.
 
 ## Reproduce a published model
 
