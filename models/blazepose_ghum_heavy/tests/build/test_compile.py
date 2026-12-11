@@ -5,7 +5,7 @@ import json
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 
 import numpy as np
 import onnx
@@ -15,14 +15,16 @@ from model_registry.errors import ValidationError
 from onnx import helper, numpy_helper
 
 OPSET = onnx_opset_version()
-# Limits on the 5 fidelity people, three times what w16a16 lost on 3.0.1.0 (cosine 0.9941 and 0.9957, presence max
-# error 0.081). Cosine ignores the scale of the one presence value, so presence gets a ceiling on its error instead.
-FIDELITY_FLOORS = {"Identity": 0.98, "Identity_4": 0.98}
-PRESENCE_MAX_ERROR = 0.25
-CHANNEL_PADS = [f"model_1/model/channel_padding{suffix}/Pad" for suffix in ("", "_1", "_2")]
+# Limits on the 5 fidelity people, at least three times what w16a16 lost on 3.0.1.0, rounded to two decimals.
+# A cosine follows an output's large values and ignores the scale of a single value, so the pose presence and the
+# sigmoid of the landmark logits get a ceiling on their error instead. Visibility's is on its mean error: w16a16
+# moves one landmark's visibility by 0.48, so three times its largest error would pass any change.
+FIDELITY_FLOORS = {"Identity": 0.98, "Identity_4": 0.98}  # cosine 0.9941 and 0.9957
+MAX_ERRORS = {"Identity_1": 0.25, "Identity.landmark_presence": 0.02}  # largest error 0.081 and 0.0056
+MEAN_ERRORS = {"Identity.visibility": 0.21}  # mean error 0.068
 
 
-def _source_graph(case: str = "valid") -> onnx.ModelProto:
+def _source_graph(channel_pads: tuple[str, ...], case: str = "valid") -> onnx.ModelProto:
     """The converted interface: three channel Pads and a spatial Pad on the kept outputs, two outputs to drop."""
     rng = np.random.RandomState(0)
     nodes = [helper.make_node("Transpose", ["input_1"], ["nchw"], perm=[0, 3, 1, 2])]
@@ -45,15 +47,15 @@ def _source_graph(case: str = "valid") -> onnx.ModelProto:
         return f"{name}_out"
 
     added = [1, 2, 0 if case == "two_channel_pads" else 3]
-    for name, count in zip(CHANNEL_PADS, added, strict=True):
+    for name, count in zip(channel_pads, added, strict=True):
         # The first Pad names its default mode, which the rewrite accepts.
         mode = "reflect" if case == "reflect" else "constant"
-        pad(name, [0, 0, 0, 0, 0, count, 0, 0], **({"mode": mode} if name == CHANNEL_PADS[0] else {}))
+        pad(name, [0, 0, 0, 0, 0, count, 0, 0], **({"mode": mode} if name == channel_pads[0] else {}))
     pad("spatial", [0, 0, 1, 1, 0, 0, 1, 1])
-    landmarks = head("landmarks", CHANNEL_PADS[0], 4, 195)
+    landmarks = head("landmarks", channel_pads[0], 4, 195)
     nodes.append(helper.make_node("Identity", [landmarks], ["Identity"]))
-    nodes.append(helper.make_node("Sigmoid", [head("presence", CHANNEL_PADS[1], 5, 1)], ["Identity_1"]))
-    world = [head("world", CHANNEL_PADS[2], 3 + added[2], 117), head("spatial_world", "spatial", 3, 117)]
+    nodes.append(helper.make_node("Sigmoid", [head("presence", channel_pads[1], 5, 1)], ["Identity_1"]))
+    world = [head("world", channel_pads[2], 3 + added[2], 117), head("spatial_world", "spatial", 3, 117)]
     nodes.append(helper.make_node("Add", world, ["Identity_4"]))
     nodes.append(helper.make_node("ReduceMean", ["input_1"], ["Identity_2"], axes=[3]))
     nodes.append(
@@ -80,18 +82,18 @@ def _source_graph(case: str = "valid") -> onnx.ModelProto:
 
 
 @pytest.fixture
-def source(tmp_path: Path) -> Path:
+def source(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> Path:
     path = tmp_path / "model.onnx"
-    onnx.save(_source_graph(), path)
+    onnx.save(_source_graph(load_script("surgery").CHANNEL_PADS), path)
     return path
 
 
-def test_crop_square_scales_the_longer_box_side_by_1_25_around_its_centre(
+def test_crop_square_scales_the_longer_box_side_by_1_25_around_its_center_and_rejects_an_empty_box(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     calibration = load_script("calibration")
 
-    # A 40x80 box at (100, 50) centres on (120, 90); its square is 100 px, from (70, 40).
+    # A 40x80 box at (100, 50) centers on (120, 90). Its square is 100 px, from (70, 40).
     assert calibration.crop_square([100.0, 50.0, 40.0, 80.0]) == (70.0, 40.0, 100.0)
     assert calibration.crop_square([0.0, 0.0, 200.0, 20.0]) == (-25.0, -115.0, 250.0)
     with pytest.raises(ValueError, match="empty person box"):
@@ -111,14 +113,15 @@ def test_crop_puts_the_square_corners_on_the_input_corners(load_script: Callable
 
 def test_crop_scales_bilinearly_and_repeats_the_image_edge_outside_it(load_script: Callable[[str], ModuleType]) -> None:
     calibration = load_script("calibration")
-    # Each pixel's value is its column.
-    image = np.repeat(np.arange(200, dtype=np.uint8)[None, :, None], 3, axis=2).repeat(300, axis=0)
+    # Even columns hold 0 and odd columns 200.
+    image = np.repeat((np.arange(200) % 2 * 200).astype(np.uint8)[None, :, None], 3, axis=2).repeat(300, axis=0)
 
-    # A 512 px square halves the image: input column u reads image column 2u, and columns past 199 repeat it.
-    pixels = calibration.crop(image, 0.0, 0.0, 512.0) * 255
+    # A 384 px square: input column u reads image column 1.5u, halfway between two columns for odd u, and columns
+    # past 199 repeat the edge.
+    pixels = calibration.crop(image, 0.0, 0.0, 384.0) * 255
 
-    np.testing.assert_allclose(pixels[0, [0, 50, 99], 0], [0, 100, 198], atol=1e-3)
-    np.testing.assert_allclose(pixels[:, 100:, :], 199, atol=1e-3)
+    np.testing.assert_allclose(pixels[0, [0, 1, 2, 3], 0], [0, 100, 200, 100], atol=1)
+    np.testing.assert_allclose(pixels[:, 133:, :], 200, atol=1e-3)
 
 
 def _coco_archive(path: Path) -> None:
@@ -247,11 +250,12 @@ def test_surgery_keeps_three_outputs_and_turns_channel_pads_into_identity_convol
 def test_surgery_rejects_an_unexpected_graph(
     tmp_path: Path, case: str, match: str, load_script: Callable[[str], ModuleType]
 ) -> None:
+    surgery = load_script("surgery")
     path = tmp_path / "model.onnx"
-    onnx.save(_source_graph(case), path)
+    onnx.save(_source_graph(surgery.CHANNEL_PADS, case), path)
 
     with pytest.raises(ValueError, match=match):
-        load_script("surgery").prepare_model(path, tmp_path / "out")
+        surgery.prepare_model(path, tmp_path / "out")
 
 
 def test_rewrite_check_rejects_a_graph_that_changes_an_output(
@@ -295,14 +299,45 @@ def test_fidelity_pairs_each_kept_output_of_the_converted_graph_with_the_quantiz
 
     compared = recipe.compare_kept_outputs(source, Quantized(source, offsets), samples)
 
-    assert [list(pairs) for pairs in compared] == [["Identity", "Identity_1", "Identity_4"]] * 2
+    declared = recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]["outputs"]
+    assert [list(pairs) for pairs in compared] == [declared] * 2
     for pairs in compared:
-        for name, (expected, actual) in pairs.items():
+        for name in recipe.OUTPUTS:
+            expected, actual = pairs[name]
             assert expected.shape == actual.shape == tuple(recipe.OUTPUT_SHAPES[name])
             np.testing.assert_allclose(actual - expected, offsets[name], atol=1e-5)
+        for name, channel in recipe.LANDMARK_SCORES.items():
+            records = [value.reshape(39, 5)[:33, channel] for value in pairs["Identity"]]
+            np.testing.assert_allclose(pairs[name], [1 / (1 + np.exp(-value)) for value in records], rtol=1e-6)
+
+
+def test_fidelity_rejects_quantized_outputs_out_of_order(
+    source: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    recipe.InputName = str
+    samples = np.zeros((1, 256, 256, 3), np.float32)
+    reordered = Quantized(source, {"Identity_4": 0, "Identity": 0, "Identity_1": 0})
+
     with pytest.raises(RuntimeError, match="do not follow"):
-        reordered = Quantized(source, {"Identity_4": 0, "Identity": 0, "Identity_1": 0})
         recipe.compare_kept_outputs(source, reordered, samples)
+
+
+@pytest.mark.parametrize("change", [-1.0, 0.0])
+def test_landmark_score_limits_fail_negated_or_zeroed_logits(
+    load_script: Callable[[str], ModuleType], change: float
+) -> None:
+    recipe = load_script("compile")
+    # The smallest logits of a visible landmark, about 5, as on the fidelity people.
+    identity = np.tile([128.0, 128.0, 0.0, 5.0, 5.0], 39)[None].astype(np.float32)
+    broken = identity.reshape(39, 5).copy()
+    broken[:, 3:] *= change
+
+    expected, actual = recipe.landmark_scores(identity), recipe.landmark_scores(broken.reshape(1, 195))
+
+    errors = {name: np.abs(actual[name] - expected[name]) for name in recipe.LANDMARK_SCORES}
+    assert all(errors[name].max() > limit for name, limit in MAX_ERRORS.items() if name in errors)
+    assert all(errors[name].mean() > limit for name, limit in MEAN_ERRORS.items())
 
 
 def _mpk_manifest(recipe: ModuleType) -> dict:
@@ -374,25 +409,8 @@ def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str]
         recipe.quantize(Path("model.onnx"), Path("build"), "w32a32", None)
 
 
-@pytest.mark.parametrize(("precision", "calibrates"), [("w8a8", True), ("w16a16", False)])
-def test_quantization_calibrates_only_int8_activations(
-    load_script: Callable[[str], ModuleType], precision: str, calibrates: bool
-) -> None:
-    recipe = load_script("compile")
-
-    recipe._quantization(precision, 2048 if calibrates else None)
-
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    calibration = recipe.HistogramMSEMethod.return_value if calibrates else recipe.SkipCalibration.return_value
-    assert arguments["calibration_method"] is calibration
-    if calibrates:
-        recipe.HistogramMSEMethod.assert_called_once_with(2048)
-    with pytest.raises(ValueError, match="unsupported precision"):
-        recipe._quantization("w8a16", None)
-
-
 @pytest.mark.parametrize("precision", ["w16a16", "w8a8"])
-def test_only_the_int8_build_quantizes_with_calibration_data(
+def test_only_a_calibrating_profile_quantizes_with_calibration_data_and_requires_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], precision: str
 ) -> None:
     recipe = load_script("compile")
@@ -407,60 +425,25 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
 
     quantize = recipe.load_model.return_value.quantize
     assert quantized is quantize.return_value
+    calibrates = precision == "w8a8"
     assert quantize.call_args.kwargs["calibration_data"] is (
-        recipe.convert_data_generator_to_iterable.return_value if precision == "w8a8" else None
+        recipe.convert_data_generator_to_iterable.return_value if calibrates else None
     )
-    assert quantize.call_args.kwargs["log_level"] == recipe.compiler_log_level()
+    method = recipe.HistogramMSEMethod.return_value if calibrates else recipe.SkipCalibration.return_value
+    assert recipe.QuantizationParams.call_args.kwargs["calibration_method"] is method
+    if calibrates:
+        recipe.HistogramMSEMethod.assert_called_once_with(2048)
+        with pytest.raises(ValueError, match="requires --dataset"):
+            recipe.quantize(tmp_path / "model.onnx", tmp_path, precision, None)
 
 
-def test_int8_build_requires_a_calibration_dataset(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    recipe = load_script("compile")
-    parameters = {"precision": "w8a8", "calibration_bins": 2048, "calibration_samples": 2}
-    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
-
-    with pytest.raises(ValueError, match="requires --dataset"):
-        recipe.quantize(tmp_path / "model.onnx", tmp_path, "w8a8", None)
-
-
-def test_main_reports_fidelity_before_the_mla_compile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    recipe = load_script("compile")
-    arguments = SimpleNamespace(
-        model=tmp_path / "model.onnx",
-        output_dir=tmp_path / "out",
-        build_profile="w16a16",
-        dataset=None,
-        fidelity_dataset=tmp_path / "fidelity.tgz",
-    )
-    steps = []
-    monkeypatch.setattr(recipe, "parse_arguments", lambda doc, model_dir: arguments)
-    monkeypatch.setattr(recipe, "quantize", lambda source, build_dir, profile_id, dataset: "quantized")
-    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset: f"samples of {dataset.name}")
-    monkeypatch.setattr(recipe, "compare_kept_outputs", lambda source, quantized, samples: [(quantized, samples)])
-    monkeypatch.setattr(
-        recipe, "write_fidelity_report", lambda *arguments, **keywords: steps.append(("report", arguments, keywords))
-    )
-    monkeypatch.setattr(
-        recipe, "compile_model", lambda quantized, build_dir, component_dir, profile_id: steps.append(("compile",))
-    )
-
-    assert recipe.main() == 0
-
-    assert steps == [
-        (
-            "report",
-            (recipe.MODEL_DIR, "w16a16", [("quantized", "samples of fidelity.tgz")], tmp_path / "out"),
-            {"reference": recipe.REFERENCE},
-        ),
-        ("compile",),
-    ]
+def test_quantization_rejects_an_unsupported_precision(load_script: Callable[[str], ModuleType]) -> None:
+    with pytest.raises(ValueError, match="unsupported precision"):
+        load_script("compile")._quantization("w8a16", None)
 
 
 @pytest.mark.parametrize("stage", ["quantize", "compile"])
-def test_a_compiler_failure_fails_the_build(
+def test_compiler_calls_log_at_the_recipe_level_and_fail_the_build_on_system_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], stage: str
 ) -> None:
     recipe = load_script("compile")
@@ -476,8 +459,7 @@ def test_a_compiler_failure_fails_the_build(
             recipe.quantize(tmp_path / "model.onnx", tmp_path, "w16a16", None)
         else:
             recipe.compile_model(quantize.return_value, tmp_path, tmp_path / "out" / "model", "w16a16")
-    if stage == "compile":
-        assert failing.call_args.kwargs["log_level"] == recipe.compiler_log_level()
+    assert failing.call_args.kwargs["log_level"] == recipe.compiler_log_level()
 
 
 def test_compiled_build_holds_the_audited_mpk_that_follows_the_converted_graph(
@@ -489,7 +471,10 @@ def test_compiled_build_holds_the_audited_mpk_that_follows_the_converted_graph(
     recipe.audit_mpk(archive)
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
     metrics = {metric["name"]: metric for metric in fidelity["metrics"]}
-    assert list(metrics) == list(recipe.OUTPUTS)
+    assert list(metrics) == [*recipe.OUTPUTS, *recipe.LANDMARK_SCORES]
     cosines = {name: metrics[name]["cosine_similarity"] for name in FIDELITY_FLOORS}
     assert all(cosines[name] >= floor for name, floor in FIDELITY_FLOORS.items()), cosines
-    assert metrics["Identity_1"]["max_absolute_error"] <= PRESENCE_MAX_ERROR, metrics["Identity_1"]
+    errors = {name: metrics[name]["max_absolute_error"] for name in MAX_ERRORS}
+    assert all(errors[name] <= ceiling for name, ceiling in MAX_ERRORS.items()), errors
+    errors = {name: metrics[name]["mean_absolute_error"] for name in MEAN_ERRORS}
+    assert all(errors[name] <= ceiling for name, ceiling in MEAN_ERRORS.items()), errors

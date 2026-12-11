@@ -3,9 +3,10 @@
 Each non-crowd val2017 person with labelled keypoints is cropped from its ground-truth box as calibration.crop_square
 and calibration.crop describe, so the score leaves out person detection, the crop's rotation and the heatmap
 refinement. The 17 COCO keypoints are the BlazePose landmarks in COCO_LANDMARKS (PoseLandmark in
-mediapipe/python/solutions/pose.py), mapped from the crop back to the image, each with sigmoid(visibility logit).
-The person scores Identity_1, the pose-presence probability MediaPipe thresholds at 0.5. COCOeval_faster scores the
-keypoints with yolo26n_pose's settings.
+mediapipe/python/solutions/pose.py), mapped from the crop back to the image. Each carries sigmoid(visibility logit),
+which COCO's keypoint similarity does not score: the compile's numerical fidelity checks the visibility and landmark
+presence logits. The person scores Identity_1, the pose-presence probability MediaPipe thresholds at 0.5.
+COCOeval_faster scores the keypoints with yolo26n_pose's settings.
 """
 
 from __future__ import annotations

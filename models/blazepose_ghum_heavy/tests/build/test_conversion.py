@@ -105,9 +105,20 @@ def test_repeated_conversions_name_constants_alike(tmp_path, converter: ModuleTy
     ]
     assert [value.name for value in model.graph.initializer] == ["constant_0", "constant_1"]
     assert onnx.numpy_helper.to_array(model.graph.initializer[1]).tolist() == [[2, 2, 2]]
-    _numbered_export(first, "a", "b", unused=True)
+
+
+def test_name_constants_rejects_an_unused_initializer(tmp_path, converter: ModuleType):
+    path = tmp_path / "model.onnx"
+    _numbered_export(path, "a", "b", unused=True)
+
     with pytest.raises(ValueError, match="1 initializers are not node inputs"):
-        converter.name_constants(first)
+        converter.name_constants(path)
+
+
+def test_the_interface_is_the_one_surgery_takes(converter: ModuleType, load_script: Callable[[str], ModuleType]):
+    surgery = load_script("surgery")
+
+    assert converter.INTERFACE == {surgery.INPUT: surgery.INPUT_SHAPE, **surgery.SOURCE_OUTPUT_SHAPES}
 
 
 def test_source_must_be_the_pinned_tflite(model_dir: Path, converter: ModuleType):

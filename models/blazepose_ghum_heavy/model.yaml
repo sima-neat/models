@@ -1,5 +1,5 @@
 display_name: BlazePose GHUM Heavy 3D
-description: MediaPipe BlazePose GHUM Heavy landmark model with image-space and world-space 3D pose outputs.
+description: Finds 33 body landmarks of one person in 2D and 3D from an image crop around that person.
 example_app: https://developer.sima.ai/examples/app/pose-estimation%2Fmulti-stream-blazepose3d
 model_type: vision
 tasks: [pose_estimation]
@@ -8,7 +8,7 @@ modalities:
   inputs: [image]
   outputs: [landmarks]
 
-architecture: blaze_pose
+architecture: blazepose
 
 license:
   spdx: Apache-2.0
@@ -32,8 +32,8 @@ resources:
     install_path: licenses/LICENSE
 
 conversion:
-  # A Hugging Face copy of MediaPipe's file: the same git blob as derived_from, and the SHA-256 that
-  # MediaPipe's third_party/external_files.bzl pins for pose_landmark_heavy.tflite on master.
+  # A byte-identical Hugging Face copy of derived_from, with the SHA-256 that MediaPipe's third_party/external_files.bzl
+  # pins for pose_landmark_heavy.tflite at commit b5e808b030f030db13187d75da8e12f0a64fcd99.
   source:
     uri: hf://models/Pictorial/mediapipe@c89ffb465643886fe8a86d9ce771ac3bd239606a/modules/pose_landmark/pose_landmark_heavy.tflite
     sha256: 59e42d71bcd44cbdbabc419f0ff76686595fd265419566bd4009ef703ea8e1fe
@@ -55,7 +55,7 @@ build_profiles:
         parameters: {precision: w16a16}
 
   # No w8a8: its DevKit COCO val2017 keypoint mAP is 0.000, 100% below the FP32 baseline's 0.2037, past the 8% limit.
-  # Requantization mode tflite leaves its landmark cosine at 0.911, below the 0.98 floor; compile.py keeps the recipe.
+  # Requantization mode tflite does not lift its landmark cosine to the 0.98 floor. compile.py keeps its w8a8 branch.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:
@@ -65,14 +65,16 @@ build_profiles:
 numerical_fidelity:
   status: diagnostic
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
-  # The non-crowd labelled cal2017 people in annotation order, shuffled with seed 42; the first 5, each cropped as
-  # accuracy.py crops. The limits in tests/build/test_compile.py apply to them.
+  # The non-crowd labelled cal2017 people, listed in annotation order and shuffled with seed 42. The first 5 are each
+  # cropped as accuracy.py crops, and the limits in tests/build/test_compile.py apply to them. Identity.visibility and
+  # Identity.landmark_presence are the sigmoid of Identity's two logits for its 33 landmarks (compile.py).
   selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
-  outputs: [Identity, Identity_1, Identity_4]
+  outputs: [Identity, Identity_1, Identity_4, Identity.visibility, Identity.landmark_presence]
 
 accuracy:
-  # MediaPipe scores unreleased Yoga, Dance and HIIT sets. Each labelled COCO person is cropped from its box, not from
-  # MediaPipe's detector-placed, rotated square, and the package leaves out the heatmap refinement.
+  # MediaPipe scores its own single-person Yoga, Dance and HIIT validation sets. Each labelled COCO person is cropped
+  # from its box, not from MediaPipe's detector-placed, rotated square, and the package leaves out the heatmap
+  # refinement.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 

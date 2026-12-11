@@ -106,7 +106,7 @@ def test_scored_people_are_non_crowd_with_labelled_keypoints(load_script: Callab
     assert {image: [person["id"] for person in persons] for image, persons in scored.items()} == {2: [4], 5: [1]}
 
 
-def test_scored_images_are_those_with_labelled_keypoints(
+def test_scored_images_are_those_with_labelled_keypoints_and_must_number_2346(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     accuracy = load_script("accuracy")
@@ -122,7 +122,7 @@ def test_scored_images_are_those_with_labelled_keypoints(
         accuracy.scored_image_ids(ground_truth)
 
 
-# A 640x480 grey image (51) with a 60x120 person at (100, 80), a 40x40 one at (600, 440) whose square runs past the
+# A 640x480 gray image (51) with a 60x120 person at (100, 80), a 40x40 one at (600, 440) whose square runs past the
 # image's edges, a crowd and an unlabelled person; a second image without people is not scored.
 PEOPLE = [
     {"id": 11, "image_id": 1, "iscrowd": 0, "num_keypoints": 2, "bbox": [100.0, 80.0, 60.0, 120.0]},
@@ -146,7 +146,7 @@ def _coco(directory: Path) -> types.SimpleNamespace:
 
 
 def _model(crops: list[np.ndarray]) -> Callable[[np.ndarray], list[np.ndarray]]:
-    """A model that records each crop and returns every landmark at the crop centre, visibility logit 0."""
+    """A model that records each crop and returns every landmark at the crop center, visibility logit 0."""
     presence = iter([0.75, 0.5])
 
     def infer(pixels: np.ndarray) -> list[np.ndarray]:
@@ -173,19 +173,19 @@ def _scored(monkeypatch: pytest.MonkeyPatch, accuracy: ModuleType, ground_truth:
 
 
 def _assert_people_cropped_and_mapped_back(crops: list[np.ndarray], calls: list) -> None:
-    # Only the two labelled non-crowd people run, each as a 256x256 crop of the grey image in [0, 1]; past the
-    # image's edges, the second person's 50 px square repeats the grey.
+    # Only the two labelled non-crowd people run, each as a 256x256 crop of the gray image in [0, 1]; past the
+    # image's edges, the second person's 50 px square repeats the gray.
     assert [(pixels.shape, pixels.dtype) for pixels in crops] == [((256, 256, 3), np.float32)] * 2
     for pixels in crops:
         np.testing.assert_allclose(pixels, 51 / 255, atol=1e-6)
     ((_, detections, image_ids),) = calls
     assert image_ids == [1]
-    # A landmark at the crop centre maps to the box centre: (130, 140) and (620, 460).
+    # A landmark at the crop center maps to the box center: (130, 140) and (620, 460).
     assert [(person["image_id"], person["category_id"], person["score"]) for person in detections] == [
         (1, 1, 0.75), (1, 1, 0.5)
     ]
-    for person, centre in zip(detections, [(130, 140), (620, 460)]):
-        np.testing.assert_allclose(np.reshape(person["keypoints"], (17, 3)), [[*centre, 0.5]] * 17)
+    for person, center in zip(detections, [(130, 140), (620, 460)]):
+        np.testing.assert_allclose(np.reshape(person["keypoints"], (17, 3)), [[*center, 0.5]] * 17)
 
 
 def test_accuracy_crops_each_person_for_the_mpk_and_reports_the_scored_metrics(
@@ -203,7 +203,7 @@ def test_accuracy_crops_each_person_for_the_mpk_and_reports_the_scored_metrics(
 
     class Model:
         def __init__(self, path: str) -> None:
-            # The crops arrive as model input, so the script keeps Neat's default options.
+            # No options argument: the crops arrive as model input, so a script that passed options would fail.
             assert path == "blazepose_ghum_heavy_mpk.tar.gz"
 
         def build(self, tensors: list[np.ndarray]) -> Runner:

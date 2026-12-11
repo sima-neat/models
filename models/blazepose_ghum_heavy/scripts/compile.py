@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Cut the converted BlazePose GHUM Heavy ONNX to its landmark outputs and compile it into one Modalix MPK.
 
-Numerical fidelity compares the quantized graph's three outputs with the converted ONNX on the person crops
-model.yaml selects, before the MLA compile.
+Numerical fidelity compares the quantized graph's three outputs, and the visibility and landmark presence of each of
+Identity's 33 landmarks, with the converted ONNX on the person crops model.yaml selects, before the MLA compile.
 """
 
 from __future__ import annotations
@@ -46,6 +46,12 @@ INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
 OUTPUT_BYTES = [math.prod(OUTPUT_SHAPES[name]) * 4 for name in OUTPUTS]
 # What numerical fidelity compares the quantized graph with.
 REFERENCE = "Converted ONNX, before surgery.py (ONNX Runtime)"
+# Identity holds 39 records of x, y, z, visibility logit and landmark presence logit, and records 0 to 32 are the
+# landmarks. x and y rule Identity's cosine, which stays above 0.99 when every logit is negated, so fidelity also
+# compares the sigmoid of each logit channel of the landmarks on its own.
+RECORD_VALUES = 5
+LANDMARKS = 33
+LANDMARK_SCORES = {"Identity.visibility": 3, "Identity.landmark_presence": 4}
 
 
 def _quantization(precision: str, calibration_bins: int | None) -> QuantizationParams:
@@ -74,10 +80,18 @@ def fidelity_samples(dataset: Path) -> np.ndarray:
     return person_crops(dataset, people)
 
 
-def compare_kept_outputs(source: Path, quantized: Any, samples: np.ndarray) -> list[dict[str, tuple[np.ndarray, ...]]]:
-    """Pair each sample's kept outputs of the converted ONNX with the quantized graph's, for write_fidelity_report.
+def landmark_scores(identity: np.ndarray) -> dict[str, np.ndarray]:
+    """The sigmoid of each landmark's visibility and presence logits in an Identity output, by fidelity name."""
+    records = identity.reshape(-1, RECORD_VALUES)[:LANDMARKS].astype(np.float64)
+    # tanh, because exp overflows on a large negative logit.
+    return {name: 0.5 * (1 + np.tanh(records[:, channel] / 2)) for name, channel in LANDMARK_SCORES.items()}
 
-    model_registry.fidelity.compare_with_onnx feeds the ONNX channels first and compares every ONNX output; this
+
+def compare_kept_outputs(source: Path, quantized: Any, samples: np.ndarray) -> list[dict[str, tuple[np.ndarray, ...]]]:
+    """Pair each sample's kept outputs of the converted ONNX with the quantized graph's, and their landmark scores,
+    for write_fidelity_report.
+
+    model_registry.fidelity.compare_with_onnx feeds the ONNX channels first and compares every ONNX output. This
     ONNX takes its crop channels last, as the quantized graph does, and holds two outputs surgery.py drops.
     """
     reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
@@ -89,10 +103,12 @@ def compare_kept_outputs(source: Path, quantized: Any, samples: np.ndarray) -> l
         actual = [np.array(output) for output in executed]
         if [output.size for output in actual] != [output.size for output in expected]:
             raise RuntimeError(f"quantized outputs {[output.shape for output in actual]} do not follow {OUTPUTS}")
-        compared.append({
+        pairs = {
             name: (value, output.reshape(value.shape))
             for name, value, output in zip(OUTPUTS, expected, actual, strict=True)
-        })
+        }
+        scores = [landmark_scores(value) for value in pairs["Identity"]]
+        compared.append(pairs | {name: (scores[0][name], scores[1][name]) for name in LANDMARK_SCORES})
     return compared
 
 

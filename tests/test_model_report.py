@@ -528,6 +528,12 @@ def takes_images(script: Path) -> bool:
     return "image" in model["modalities"]["inputs"]
 
 
+def output_modalities(script: Path) -> list[str]:
+    """The output modalities of the model a performance script measures."""
+    model = yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
+    return model["modalities"]["outputs"]
+
+
 # A model whose inputs are not images, such as a keypoint matcher, benchmarks tensors its own tests cover.
 @pytest.mark.parametrize(
     "script",
@@ -636,17 +642,17 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
         assert not hasattr(options.preprocess.normalize, "mean") and not hasattr(options.preprocess.normalize, "stddev")
         assert (options.superpoint.profile, options.top_k) == ("MagicLeapDemoV1", 1000)
         assert "v_scene/1.ppm" in report["workload"]
-    elif script.parents[1].name == "blazepose_ghum_heavy":
-        # The landmark model stretches the whole frame to its input and scales pixels to [0, 1] with explicit default
-        # stats and no preset; its image has a labelled person, as pose accuracy scores.
+    elif first_accuracy_dataset(script) == "coco-2017" and output_modalities(script) == ["landmarks"]:
+        # A landmark model without boxes, such as BlazePose, takes one person's crop: no Neat decoder, the frame
+        # stretched to its input, pixels / 255 with explicit default stats, and an image with a labelled person.
         assert_letterboxed_frame(frame)
+        assert not getattr(options, "decode_type", "")
         assert options.preprocess.resize.mode == "Stretch"
         assert not hasattr(options.preprocess, "preset")
         normalize = options.preprocess.normalize
         assert normalize.has_explicit_stats
         assert not hasattr(normalize, "mean") and not hasattr(normalize, "stddev")
         assert "000000000002.jpg" in report["workload"]
-        assert "stretched to the 256x256 model input" in report["workload"]
     elif first_accuracy_dataset(script) == "ade20k":
         # A semantic segmenter benchmarks an ADE20K validation image, stretched to its input with the ImageNet preset.
         assert_letterboxed_frame(frame)

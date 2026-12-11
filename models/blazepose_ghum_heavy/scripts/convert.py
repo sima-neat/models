@@ -14,6 +14,8 @@ from model_registry.model import load_and_validate_model
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 TFLITE = "pose_landmark_heavy.tflite"
+# The same as surgery.INPUT, INPUT_SHAPE and SOURCE_OUTPUT_SHAPES. Importing surgery.py here would leave it out of
+# the conversion fingerprint, so a test ties the two.
 INTERFACE = {
     "input_1": [1, 256, 256, 3],
     "Identity": [1, 195],
