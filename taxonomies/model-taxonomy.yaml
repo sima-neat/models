@@ -8,6 +8,8 @@ model_types:
     display_name: LLM
   vlm:
     display_name: VLM
+  vla:
+    display_name: VLA
 
 modalities:
   image:
@@ -34,6 +36,10 @@ modalities:
     display_name: Keypoints
   keypoint_matches:
     display_name: Keypoint Matches
+  robot_state:
+    display_name: Robot State
+  robot_actions:
+    display_name: Robot Actions
 
 # An architecture is the network design a family is built on. Keep it coarse.
 architecture_paradigms:
@@ -235,6 +241,11 @@ architectures:
     description: Encodes images and text into shared embeddings for similarity search and classification.
     paradigm: transformer
     allowed_model_types: [vlm]
+  smolvla:
+    display_name: SmolVLA
+    description: Turns camera images, the robot's state and an instruction into a chunk of robot actions.
+    paradigm: transformer
+    allowed_model_types: [vla]
   superpoint:
     display_name: SuperPoint
     description: Finds distinctive image points and computes descriptors for matching.
@@ -419,3 +430,6 @@ tasks:
   visual_question_answering:
     display_name: Visual Question Answering
     allowed_model_types: [vlm]
+  robot_manipulation:
+    display_name: Robot Manipulation
+    allowed_model_types: [vla]

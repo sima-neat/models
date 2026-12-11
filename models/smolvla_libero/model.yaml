@@ -1,0 +1,51 @@
+build-on-demand: true
+display_name: SmolVLA LIBERO
+parameter_count_billion: 0.45
+description: Turns camera images, the robot's state and a task instruction into a chunk of robot arm actions.
+model_type: vla
+tasks: [robot_manipulation]
+
+modalities:
+  inputs: [image, robot_state, text]
+  outputs: [robot_actions]
+
+architecture: smolvla
+
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: Derived from lerobot/smolvla_libero and HuggingFaceTB/SmolVLM2-500M-Video-Instruct under Apache-2.0.
+
+compilation:
+  format: huggingface
+  source:
+    repository: lerobot/smolvla_libero
+    revision: 1611e7bf8e0769ca05e39c7604fdee32a96dd82d
+    main_file: config.json
+    files:
+      config.json: {sha256: 44ad85cc2dd848a2bfa57fbc827bf28947dd0b9fe77f2676ff69c688bc259084, size_bytes: 2241}
+      model.safetensors: {sha256: 9a9f6413e42c0f332fccbce9a0dc796af2790f82cf002f791cdbf7e01e1afca8, size_bytes: 906712520}
+      policy_postprocessor.json: {sha256: 3b51f092c70c710ce0213ee1b63bf51b4878ec67828dd2d67daf9ef51081a41a, size_bytes: 660}
+      policy_postprocessor_step_0_unnormalizer_processor.safetensors: {sha256: b0cdde6e8a6f49a8e19eefb376728e47c09d3b3cc20ce3a97c45619fe7a732d9, size_bytes: 5676}
+      policy_preprocessor.json: {sha256: 7beef33479fc22c9a45670154b3c7b909fb6d51dac3cd6db6f23376638b4ac11, size_bytes: 1866}
+      policy_preprocessor_step_5_normalizer_processor.safetensors: {sha256: b0cdde6e8a6f49a8e19eefb376728e47c09d3b3cc20ce3a97c45619fe7a732d9, size_bytes: 5676}
+      train_config.json: {sha256: 88a2c5529157b24a1b3c870e7652311d2aaef2fc0126c9cdb179dd7d879a33b5, size_bytes: 9421}
+      # The policy names its SmolVLM backbone in config.json (vlm_model_name). The compiler reads the backbone's
+      # configuration and tokenizer, never its weights, so only those files are pinned.
+      SmolVLM2-500M-Video-Instruct/added_tokens.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/added_tokens.json, sha256: 74135b8664b56088c0006f1c8e848d79a8eba003411f72ebf1dc2ee96227be3a, size_bytes: 4739}
+      SmolVLM2-500M-Video-Instruct/config.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/config.json, sha256: ea6bc1237e96247f6258de3e202e2e62b93d6f386dc47e7b36b5588bf3a15e17, size_bytes: 3767}
+      SmolVLM2-500M-Video-Instruct/merges.txt: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/merges.txt, sha256: 0b54e8aa4e53d5383e2e4bc635a56b43f9647f7b13832d5d9ecd8f82dac4f510, size_bytes: 466391}
+      SmolVLM2-500M-Video-Instruct/special_tokens_map.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/special_tokens_map.json, sha256: 2dfea2a426162316ff1567c82bc6d36d9690cd9f90455f075c77daca78b45c60, size_bytes: 868}
+      SmolVLM2-500M-Video-Instruct/tokenizer.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/tokenizer.json, sha256: 5ece781dc8d2b2f3e2f289ca0ae50b17cfc27dd27bfe7971bb8241e0b964331a, size_bytes: 3548256}
+      SmolVLM2-500M-Video-Instruct/tokenizer_config.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/tokenizer_config.json, sha256: 8b262ec2acb7773caac7b1e59edf921671cdb4c7c815a9c714242540d3fcb531, size_bytes: 28713}
+      SmolVLM2-500M-Video-Instruct/vocab.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/vocab.json, sha256: 82b84012e3add4d01d12ba14442026e49b8cbbaead1f79ecf3d919784f82dc79, size_bytes: 800662}
+  entrypoint: act
+
+build_profiles:
+  w8a16:
+    runner_class: expensive
+    components:
+      model:
+        # scripts/config.py sets each graph's precision: INT8 weights with BF16 activations, and the attention
+        # cache graph in BF16. num_fixtures recorded requests, with the FP32 policy's actions, ship in the package.
+        parameters: {precision: a16w8, num_fixtures: 8}
