@@ -503,7 +503,9 @@ including the connected backend environment and the frontend's source branch and
 commit. These are the browser build's details, independent of the selected model
 catalog branch. A staging browser previewing production data keeps the notice
 and identifies the production backend. Local builds with uncommitted changes
-say so beside the commit. Production builds omit the staging notice.
+say so beside the commit. `website/scripts/assemble-portal.mjs` removes the notice
+from the HTML of a production build, because search engines and link previews read
+hidden text.
 
 ### Hero image CDN
 
