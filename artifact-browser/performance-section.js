@@ -16,16 +16,19 @@ function metricRow({ label, text, unit }) {
 
 // The headline metrics, one number each. Two more tiles follow them: SoC power and inferences per watt.
 const KPI_METRICS = ["throughput_fps", "latency_avg_ms"];
+const PIPELINE_STEPS = "through the whole pipeline: preprocessing, model inference, and postprocessing.";
+const THROUGHPUT_INFO = `Mean inferences completed per second ${PIPELINE_STEPS} Several inputs run at the same time.`;
+const LATENCY_INFO = `Time for one inference ${PIPELINE_STEPS}`;
+const PIPELINE_GRAPH_INFO = "See the Execution Graph below for the graph that is measured.";
 const KPI_INFO = {
-  throughput_fps: "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
-  latency_avg_ms: "End to end: mean time for one inference over the whole execution graph, from input to result.\nThe Execution Graph below shows the stages it covers.",
+  throughput_fps: `${THROUGHPUT_INFO}\n${PIPELINE_GRAPH_INFO}`,
+  latency_avg_ms: `Mean time for one inference ${PIPELINE_STEPS}\n${PIPELINE_GRAPH_INFO}`,
 };
 // A speech recognition report holds RTFx and no throughput, and its latency is the time of one step.
 const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];
 const SPEECH_RTFX_INFO = "Seconds of audio the board transcribes in one second. An RTFx of 8 means 8 seconds of audio per second.";
 const SPEECH_STAGES_INFO = "Measured in a synchronous run: audio features, encoder, and decoder run one after another, never in parallel.";
 const SPEECH_STAGE_METRICS = ["feature_latency_ms", "encoder_latency_ms", "decoder_latency_ms"];
-const LATENCY_INFO = "End to end: time for one inference over the whole execution graph, from input to result.";
 const PERCENTILE_INFO = "mean: the average time.\np50: 50% are faster.\np95: 95% are faster.\np99: 99% are faster.";
 
 function recognizesSpeech(measurements) {
@@ -95,7 +98,7 @@ const DETAIL_CARDS = [
     ["Draft contribution", ["draft_contribution_pct"], "Percentage of generated tokens accepted from the draft model."],
     ["Generation speedup", ["decode_speedup"], "Speculative generation rate / baseline generation rate.\nExcludes prompt processing and the first token."],
     ["RTFx", ["rtfx"], "Seconds of audio transcribed in one second, measured in a synchronous run."],
-    ["Pipeline throughput", ["throughput_fps"], "End to end: inferences completed per second, several inputs in flight, over the whole execution graph, from input to result."],
+    ["Pipeline throughput (mean)", ["throughput_fps"], THROUGHPUT_INFO],
     ["Pipeline latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"],
       (measurements) => `${recognizesSpeech(measurements) ? speechLatencyInfo(measurements) : LATENCY_INFO}\n${PERCENTILE_INFO}`],
     ["Audio features", ["feature_latency_ms"], "Mean time of one step's audio features, on the CPU.", null, 1],
@@ -247,7 +250,7 @@ function perComponentRows(components) {
     `<tr class="depth-1"><th scope="row">${escapeHtml(label || humanize(id))}</th>${
       joinedCell(keys.map((key) => measuredValue(key, measurements[key])))}</tr>`).join("");
   return {
-    "Pipeline throughput": { info: PER_COMPONENT_INFO, rows: rows(["throughput_fps"]) },
+    "Pipeline throughput (mean)": { info: PER_COMPONENT_INFO, rows: rows(["throughput_fps"]) },
     "Pipeline latency (mean / p50 / p95 / p99)": {
       info: PER_COMPONENT_INFO, rows: rows(["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms"]),
     },

@@ -67,6 +67,7 @@ test('the headline holds the pipeline readings, and the card adds the accelerato
   const html = page(report({model: [stage(0, 300), stage(2, 482)]}, {batch: 4}));
 
   assert.deepEqual(tiles(html), ['Pipeline throughput', 'Pipeline latency', 'SoC power', 'Inferences/Watt']);
+  assert.match(card(html), new RegExp(row('Pipeline throughput', '<td>886\\.9<small>inferences/s</small></td>')));
   assert.deepEqual(rowLabels(html),
     ['Pipeline throughput', 'Pipeline latency', 'Accelerator-only throughput', 'Accelerator-only latency']);
   assert.match(card(html), new RegExp(row('Accelerator-only throughput', '<td>5115\\.1<small>inferences/s</small></td></tr><tr><th scope="row">')

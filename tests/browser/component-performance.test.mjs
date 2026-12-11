@@ -75,7 +75,7 @@ test('the Performance card lists each component under the whole model\'s pipelin
     backbone: {...stats, metrics: {throughput_fps: 120, latency_avg_ms: 8.25}, workload: 'alone', telemetry: {}},
   }};
   const {components} = readPerformance({run: {id: 'run'}, report}, ['backbone', 'decoder']).value;
-  const {'Pipeline throughput': throughput, 'Pipeline latency (mean / p50 / p95 / p99)': latency} = rows(components);
+  const {'Pipeline throughput (mean)': throughput, 'Pipeline latency (mean / p50 / p95 / p99)': latency} = rows(components);
   // Each row it follows ends its explanation with what a component's reading leaves out.
   assert.match(throughput.info, /do not add up to the whole model's/);
   assert.equal(latency.info, throughput.info);
