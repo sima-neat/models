@@ -485,6 +485,24 @@ console.log(JSON.stringify({{
     assert policies["developer"] == {"enabled": False, "defaultBranch": "main"}
 
 
+def test_only_staging_html_holds_the_release_notice(tmp_path: Path, monkeypatch) -> None:
+    html = {}
+    for environment in ("staging", "production"):
+        root = tmp_path / environment
+        shutil.copytree(BROWSER, root / "artifact-browser")
+        monkeypatch.setenv("MODEL_BROWSER_ENVIRONMENT", environment)
+        result = assemble_portal(root)
+        assert result.returncode == 0, result.stderr
+        html[environment] = (root / "website" / "portal-build" / "index.html").read_text(encoding="utf-8")
+
+    notice = re.search(r'\s*<aside id="release-notice".*?</aside>', html["staging"], re.S)
+    assert notice is not None
+    assert "Unofficial release" in notice.group()
+    # The two pages load different config files, and the notice is their only other difference.
+    without_config = {name: re.sub(r"config\.[a-f0-9]+\.js", "config.js", page) for name, page in html.items()}
+    assert without_config["production"] == without_config["staging"].replace(notice.group(), "")
+
+
 def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> None:
     shutil.copytree(BROWSER, tmp_path / "artifact-browser")
     assert assemble_portal(tmp_path).returncode == 0
