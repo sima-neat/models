@@ -511,7 +511,11 @@ def test_only_models_that_evaluate_a_dataset_rerun_when_its_reader_changes(
     stage of a speech model that evaluates only FLEURS."""
     model_dir = _copy_repository(tmp_path, "fluid_speech_pro_verbatim")
     fleurs_only = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
-    assert dataset_id not in {dataset["id"] for dataset in fleurs_only["accuracy"]["datasets"].values()}
+    # Every speech model scores LibriSpeech beside FLEURS, so the FLEURS-only model is built from one of them.
+    fleurs_only["accuracy"]["datasets"] = {
+        name: dataset for name, dataset in fleurs_only["accuracy"]["datasets"].items() if dataset["id"] == "fleurs"
+    }
+    assert fleurs_only["accuracy"]["datasets"]
     both = copy.deepcopy(fleurs_only)
     both["accuracy"]["datasets"][f"{dataset_id}-test"] = {
         "id": dataset_id, "variant": "test", "sha256": "c" * 64, "size_bytes": 1, "required_metrics": ["wer"],
