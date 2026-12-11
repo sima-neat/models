@@ -15,7 +15,9 @@ function metricRow({ label, text, unit }) {
 }
 
 // The headline metrics, one number each. Two more tiles follow them: SoC power and inferences per watt.
-const KPI_METRICS = ["throughput_fps", "latency_avg_ms"];
+// The accelerator-only latency takes the latency tile. A report without one single value for it falls back to the
+// pipeline latency.
+const KPI_METRICS = ["latency_avg_ms", "throughput_fps"];
 const PIPELINE_STEPS = "through the whole pipeline: preprocessing, model inference, and postprocessing.";
 const THROUGHPUT_INFO = `Mean inferences completed per second ${PIPELINE_STEPS} Several inputs run at the same time.`;
 const LATENCY_INFO = `Time for one inference ${PIPELINE_STEPS}`;
@@ -163,11 +165,15 @@ function kpiTile(key, metric, info) {
   return value ? tile(value.label, value.text, value.unit, "", info) : "";
 }
 
-function kpiTiles(measurements) {
-  const [keys, info] = recognizesSpeech(measurements)
-    ? [SPEECH_KPI_METRICS, { rtfx: speechRtfxInfo(measurements), latency_avg_ms: `Mean of the step latency. ${speechLatencyInfo(measurements)}` }]
-    : [KPI_METRICS, KPI_INFO];
-  return keys.map((key) => kpiTile(key, measurements[key], info[key])).join("");
+function kpiTiles({ measurements, components }) {
+  if (recognizesSpeech(measurements)) {
+    const info = { rtfx: speechRtfxInfo(measurements), latency_avg_ms: `Mean of the step latency. ${speechLatencyInfo(measurements)}` };
+    return SPEECH_KPI_METRICS.map((key) => kpiTile(key, measurements[key], info[key])).join("");
+  }
+  const accelerator = components.length === 1 ? components[0].mlaOnlyLatency : null;
+  return KPI_METRICS.map((key) => (key === "latency_avg_ms" && accelerator
+    ? tile("Accelerator-only latency", accelerator.ms.toFixed(2), "ms", "", ACCELERATOR_LATENCY_INFO)
+    : kpiTile(key, measurements[key], KPI_INFO[key]))).join("");
 }
 
 // A label's trailing "(...)" qualifier, such as "Pipeline latency (mean / p50 / p95 / p99)", is set in quieter text after the name.
@@ -464,7 +470,7 @@ function performanceContext(performance) {
 
 // The KPI tiles, the context line, and Performance details of one performance result.
 export function performanceSummary(performance, run, modelId, componentId = "") {
-  const tiles = kpiTiles(performance.measurements) + socPowerTiles(performance.measurements);
+  const tiles = kpiTiles(performance) + socPowerTiles(performance.measurements);
   const details = performanceDetails(performance, run);
   return `${tiles ? `<div class="kpis">${tiles}</div>` : ""}
     <p class="performance-context">${escapeHtml(performanceContext(performance))}${measurementSource(run, modelId)}</p>

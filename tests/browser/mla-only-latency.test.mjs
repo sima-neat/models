@@ -46,7 +46,7 @@ test('a component without a positive latency_us for every MLA stage shows SoC po
     const html = page(value);
 
     assert.equal(read(value).components[0].mlaOnlyLatency, null, name);
-    assert.deepEqual(tiles(html), ['Pipeline throughput', 'Pipeline latency', 'SoC power', 'Inferences/Watt'], name);
+    assert.deepEqual(tiles(html), ['Pipeline latency', 'Pipeline throughput', 'SoC power', 'Inferences/Watt'], name);
     assert.doesNotMatch(html, /Accelerator-only/, name);
   }
 });
@@ -63,10 +63,11 @@ test('a component without a batch shows the accelerator-only latency and no acce
   }
 });
 
-test('the headline holds the pipeline readings, and the card adds the accelerator-only ones', () => {
+test('one component leads with its accelerator-only latency, and the card lists all four readings', () => {
   const html = page(report({model: [stage(0, 300), stage(2, 482)]}, {batch: 4}));
 
-  assert.deepEqual(tiles(html), ['Pipeline throughput', 'Pipeline latency', 'SoC power', 'Inferences/Watt']);
+  assert.deepEqual(tiles(html), ['Accelerator-only latency', 'Pipeline throughput', 'SoC power', 'Inferences/Watt']);
+  assert.match(html, /<div class="kpi"><span>Accelerator-only latency<[^]*?<strong>0\.78<small>ms</);
   assert.match(card(html), new RegExp(row('Pipeline throughput', '<td>886\\.9<small>inferences/s</small></td>')));
   assert.deepEqual(rowLabels(html),
     ['Pipeline throughput', 'Pipeline latency', 'Accelerator-only throughput', 'Accelerator-only latency']);
@@ -88,7 +89,7 @@ test('a model measured as a whole across several components keeps SoC power and 
   const html = page(report({backbone: [stage(0, 782)], decoder: [stage(0, 0)]}));
   const component = (name, cell) => `<tr class="depth-1"><th scope="row">${name}</th><td>${cell}</td></tr>`;
 
-  assert.deepEqual(tiles(html), ['Pipeline throughput', 'Pipeline latency', 'SoC power', 'Inferences/Watt']);
+  assert.deepEqual(tiles(html), ['Pipeline latency', 'Pipeline throughput', 'SoC power', 'Inferences/Watt']);
   assert.match(card(html), new RegExp(`${row('Accelerator-only throughput', '<td></td></tr>')}`
     + component('Backbone', '1278\\.8<small>inferences/s</small>') + component('Decoder', '—')
     + `<tr><th scope="row">${row('Accelerator-only latency', '<td></td></tr>')}`

@@ -199,8 +199,14 @@ in this order:
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    The tiles of a model that Core measures are:
-   - **Pipeline throughput** and **Pipeline latency**: the mean readings over the
-     whole pipeline: preprocessing, model inference, and postprocessing. They cover the
+   - **Accelerator-only latency**: the mean time the MLA spends executing the compiled
+     model, the sum of the stages' `latency_us` values
+     ([MLA profiling](benchmarking.md#mla-profiling)). A model measured as a whole across
+     several components, such as RF-DETR, has no single value, and a result can lack
+     the MLA timings. Both show **Pipeline latency** here: the mean time for one
+     inference through the whole pipeline.
+   - **Pipeline throughput**: the mean inferences per second through the whole pipeline.
+     The pipeline readings cover preprocessing, model inference, and postprocessing, the
      steps the Execution Graph shows. Postprocessing that a model's README leaves to the
      application, such as a softmax, is not included.
    - **SoC power**: the MLA rail plus the SoC VDD rail, both measured, plus a
@@ -211,7 +217,7 @@ in this order:
      power in watts, shown without a unit.
 
    A speech recognition model shows RTFx and the mean latency of one step in
-   place of the pipeline pair, and no inferences per watt. Its Performance
+   place of the first two, and no inferences per watt. Its Performance
    Details list the step's audio features, encoder, and decoder latency when the
    report holds them. Energy per
    inference, which uses SoM power, is in the CSV. The line below them says when the result was
@@ -286,10 +292,8 @@ in this order:
    **Performance Details** has three cards on the left:
    **Performance** with the pipeline throughput, the pipeline latency as
    mean / p50 / p95 / p99 in one row, and the accelerator-only throughput and
-   latency. Those two are the MLA alone: the latency is the mean time the MLA spends
-   executing the compiled model, the sum of the stages' `latency_us` values
-   ([MLA profiling](benchmarking.md#mla-profiling)), and the throughput is the batch
-   size divided by it. A component without a `latency_us` above 0 for every MLA stage
+   latency. The accelerator-only throughput is the batch size divided by the
+   accelerator-only latency. A component without a `latency_us` above 0 for every MLA stage
    has neither; **Temperature (Junction)**
    with the SoC temperature, the hottest on-die sensor of each sample;
    and **CPU** with the core count, the load over all cores and on the
