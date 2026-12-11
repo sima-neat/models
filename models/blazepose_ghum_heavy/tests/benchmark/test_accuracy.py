@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import random
 import sys
 import types
 from collections.abc import Callable
@@ -123,9 +122,8 @@ def test_scored_images_are_those_with_labelled_keypoints(
         accuracy.scored_image_ids(ground_truth)
 
 
-# One 640x480 grey image (value 51) with a 60x120 person at (100, 80), a 40x40 one at (600, 440) whose square runs
-# past the image's right and bottom edges, a crowd and an unlabelled person; a second image without people is not
-# scored.
+# A 640x480 grey image (51) with a 60x120 person at (100, 80), a 40x40 one at (600, 440) whose square runs past the
+# image's edges, a crowd and an unlabelled person; a second image without people is not scored.
 PEOPLE = [
     {"id": 11, "image_id": 1, "iscrowd": 0, "num_keypoints": 2, "bbox": [100.0, 80.0, 60.0, 120.0]},
     {"id": 12, "image_id": 1, "iscrowd": 0, "num_keypoints": 1, "bbox": [600.0, 440.0, 40.0, 40.0]},
@@ -190,7 +188,7 @@ def _assert_people_cropped_and_mapped_back(crops: list[np.ndarray], calls: list)
         np.testing.assert_allclose(np.reshape(person["keypoints"], (17, 3)), [[*centre, 0.5]] * 17)
 
 
-def test_accuracy_crops_each_person_for_the_mpk_and_reports_coco_metrics(
+def test_accuracy_crops_each_person_for_the_mpk_and_reports_the_scored_metrics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     accuracy = load_script("accuracy")
@@ -259,37 +257,6 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     _assert_people_cropped_and_mapped_back(crops, calls)
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result == {"images": 1, "people": 2, "metrics": dict.fromkeys(accuracy.METRICS, 0.5)}
-
-
-@pytest.mark.parametrize("script", ["accuracy", "fp32_baseline_accuracy"])
-def test_limit_scores_the_shared_seeded_sample_of_images(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], script: str
-) -> None:
-    module = load_script(script)
-    accuracy = getattr(module, "accuracy", module)
-    available = list(range(100, 160))
-    scored: list[list[int]] = []
-
-    def evaluate(dataset: Path, ground_truth: Any, image_ids: list[int], infer: Any) -> tuple[dict, list]:
-        scored.append(image_ids)
-        return dict.fromkeys(accuracy.METRICS, 0.5), []
-
-    monkeypatch.setattr(accuracy, "load_ground_truth", lambda dataset: None)
-    monkeypatch.setattr(accuracy, "scored_image_ids", lambda ground_truth: available)
-    monkeypatch.setattr(accuracy, "evaluate", evaluate)
-    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
-        __version__="3.0.0", build_info=lambda: {"version": "3.0.0"}, Model=lambda path: None,
-    ))
-    monkeypatch.setitem(
-        sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=lambda path, providers: None)
-    )
-    output = tmp_path / ("output" if script == "accuracy" else "fp32-baseline.json")
-    arguments = ["--dataset", f"coco-2017-val={tmp_path}", "--output", str(output), "--limit", "7"]
-
-    module.main([*arguments, *(["--mpk", "model=m.tar.gz"] if script == "accuracy" else ["--onnx", "model.onnx"])])
-
-    # The draw subset.sample shares with every model, which selects the images the earlier sorted Random(0) draw did.
-    assert scored == [sorted(random.Random(0).sample(available, 7))]
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

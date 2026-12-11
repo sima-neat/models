@@ -76,11 +76,8 @@ def compare_outputs(expected, actual):
     for name in OUTPUTS:
         if name not in expected or name not in actual:
             raise ValueError(f"Missing output {name}")
-        if actual[name].shape != expected[name].shape or not np.isfinite(actual[name]).all():
-            raise ValueError(f"Unexpected or non-finite {name}: {actual[name].shape} vs {expected[name].shape}")
+        np.testing.assert_allclose(actual[name], expected[name], rtol=0, atol=TOLERANCE[name], err_msg=name)
         errors[name] = float(np.max(np.abs(actual[name] - expected[name])))
-        if errors[name] > TOLERANCE[name]:
-            raise ValueError(f"ONNX output {name} differs from TFLite by {errors[name]}")
     return errors
 
 

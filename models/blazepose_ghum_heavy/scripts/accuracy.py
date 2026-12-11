@@ -1,20 +1,11 @@
 """Measure BlazePose GHUM Heavy 3D's COCO keypoint AP and AR with its MPK on a Modalix board.
 
-The model is MediaPipe's landmark stage: it finds one person's landmarks in a crop around that person. Each
-non-crowd val2017 person with labelled keypoints is cropped from its ground-truth box. MediaPipe builds its
-square from two keypoints of its person detector and rotates it upright
-(mediapipe/modules/pose_landmark/pose_detection_to_roi.pbtxt and pose_landmark_by_roi_cpu.pbtxt at v0.8.9);
-this crop keeps its 1.25 scale and border but is not rotated: a square centred on the box, its side 1.25 times
-the box's longer side, pixels outside the image
-repeating the image's edge (ImageToTensorCalculator's default BORDER_REPLICATE), resized bilinearly to 256x256
-and scaled to [0, 1]. The 17 COCO keypoints are BlazePose landmarks COCO_LANDMARKS (PoseLandmark in
-mediapipe/python/solutions/pose.py), mapped from the crop back to the image. Each keypoint carries
-sigmoid(visibility logit), MediaPipe's landmark visibility; the person scores Identity_1, the pose-presence
-probability MediaPipe thresholds at 0.5. COCOeval_faster scores the keypoints with yolo26n_pose's settings.
-
-Unlike MediaPipe, the crop is not rotated to upright the person, since the box gives no rotation, and the
-landmarks are not refined with the heatmap, an output the package does not keep. MediaPipe's published scores
-are on its own single-person Yoga, Dance and HIIT sets; the ground-truth boxes here leave out person detection.
+Each non-crowd val2017 person with labelled keypoints is cropped from its ground-truth box as calibration.crop_square
+and calibration.crop describe, so the score leaves out person detection, the crop's rotation and the heatmap
+refinement. The 17 COCO keypoints are the BlazePose landmarks in COCO_LANDMARKS (PoseLandmark in
+mediapipe/python/solutions/pose.py), mapped from the crop back to the image, each with sigmoid(visibility logit).
+The person scores Identity_1, the pose-presence probability MediaPipe thresholds at 0.5. COCOeval_faster scores the
+keypoints with yolo26n_pose's settings.
 """
 
 from __future__ import annotations

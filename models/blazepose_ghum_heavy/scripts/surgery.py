@@ -26,7 +26,7 @@ SOURCE_OUTPUT_SHAPES = {
 OUTPUT_SHAPES = {name: SOURCE_OUTPUT_SHAPES[name] for name in ("Identity", "Identity_1", "Identity_4")}
 OUTPUTS = list(OUTPUT_SHAPES)
 # Three Pads append zero channels to a MaxPool output.
-CHANNEL_PADS = 3
+CHANNEL_PADS = tuple(f"model_1/model/channel_padding{suffix}/Pad" for suffix in ("", "_1", "_2"))
 SEEDS = range(123, 129)
 # The rewrite only copies channels and appends zeros: ONNX Runtime measured 0.0 difference on every seed.
 TOLERANCE = 1e-5
@@ -67,26 +67,28 @@ def _replace_channel_pads(model: onnx.ModelProto) -> None:
     initializers = {value.name: numpy_helper.to_array(value) for value in model.graph.initializer}
     inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
     shapes = _shapes([*inferred.graph.input, *inferred.graph.value_info])
-    replaced = 0
+    found = {node.output[0] for node in model.graph.node if node.output}
+    _require(set(CHANNEL_PADS) <= found, f"lacks {sorted(set(CHANNEL_PADS) - found)}")
     for node in model.graph.node:
-        if node.op_type != "Pad" or node.input[1] not in initializers:
+        if not node.output or node.output[0] not in CHANNEL_PADS:
             continue
-        appended = _appended_channels(initializers[node.input[1]])
-        if not appended:
-            continue
-        _require(len(node.input) == 2 and not node.attribute, f"{node.name} does not pad with zeros")
+        name = node.output[0]
+        pads = node.input[1] if len(node.input) > 1 else ""
+        _require(node.op_type == "Pad" and pads in initializers, f"{name} is not a Pad with constant pads")
+        appended = _appended_channels(initializers[pads])
+        _require(appended > 0, f"{name} does not append channels")
+        constant = all(attribute.name == "mode" and attribute.s == b"constant" for attribute in node.attribute)
+        _require(len(node.input) == 2 and constant, f"{name} does not pad with zeros")
         channels = shapes[node.input[0]][1]
         weight = np.zeros((channels + appended, channels, 1, 1), np.float32)
         weight[np.arange(channels), np.arange(channels)] = 1
-        weight_name = f"{node.output[0]}/identity_weight"
+        weight_name = f"{name}/identity_weight"
         model.graph.initializer.append(numpy_helper.from_array(weight, weight_name))
         node.CopyFrom(
             helper.make_node(
                 "Conv", [node.input[0], weight_name], list(node.output), name=node.name, kernel_shape=[1, 1]
             )
         )
-        replaced += 1
-    _require(replaced == CHANNEL_PADS, f"found {replaced} channel Pads, expected {CHANNEL_PADS}")
 
 
 def validate_rewrite(source: Path, prepared: Path) -> None:

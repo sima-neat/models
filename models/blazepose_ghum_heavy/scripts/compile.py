@@ -74,7 +74,7 @@ def fidelity_samples(dataset: Path) -> np.ndarray:
     return person_crops(dataset, people)
 
 
-def compare_with_onnx(source: Path, quantized: Any, samples: np.ndarray) -> list[dict[str, tuple[np.ndarray, ...]]]:
+def compare_kept_outputs(source: Path, quantized: Any, samples: np.ndarray) -> list[dict[str, tuple[np.ndarray, ...]]]:
     """Pair each sample's kept outputs of the converted ONNX with the quantized graph's, for write_fidelity_report.
 
     model_registry.fidelity.compare_with_onnx feeds the ONNX channels first and compares every ONNX output; this
@@ -119,60 +119,53 @@ def audit_mpk(archive: Path) -> None:
         raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 
-def compile_model(
-    source: Path, output_dir: Path, profile_id: str, dataset: Path | None, fidelity_dataset: Path
-) -> Path:
+def quantize(source: Path, build_dir: Path, profile_id: str, dataset: Path | None) -> Any:
+    """Cut the converted graph to the package's outputs and quantize it, calibrating only when the profile asks."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
-    precision = str(parameters["precision"])
-    calibration_bins = int(parameters["calibration_bins"]) if precision == "w8a8" else None
-    quantization = _quantization(precision, calibration_bins)
+    calibration_bins = int(parameters["calibration_bins"]) if "calibration_bins" in parameters else None
+    quantization = _quantization(str(parameters["precision"]), calibration_bins)
     calibration_data = None
-    if precision == "w8a8":
+    if "calibration_samples" in parameters:
         if dataset is None:
-            raise ValueError("the INT8 build requires --dataset from dataset-registry")
+            raise ValueError(f"build profile {profile_id} calibrates, so it requires --dataset from dataset-registry")
         samples = calibration_images(dataset, int(parameters["calibration_samples"]))
-        logging.info("Calibrating %s with %d person crop(s)", precision, len(samples))
+        logging.info("Calibrating %s with %d person crop(s)", profile_id, len(samples))
         calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
-    component_dir = output_dir / COMPONENT_ID
-    component_dir.mkdir(parents=True, exist_ok=False)
-
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        build_dir = Path(temporary)
-        graph = prepare_model(source, build_dir / "graphs")
-        importer = onnx_source(
-            str(graph), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NHWC", flexible_batch_size=True
+    graph = prepare_model(source, build_dir / "graphs")
+    importer = onnx_source(str(graph), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NHWC", flexible_batch_size=True)
+    loaded = load_model(importer, target=gen2_target)
+    try:
+        return loaded.quantize(
+            calibration_data=calibration_data,
+            quantization_config=quantization,
+            model_name=f"{MODEL_ID}_{profile_id}",
+            log_level=compiler_log_level(),
         )
-        loaded = load_model(importer, target=gen2_target)
-        try:
-            quantized = loaded.quantize(
-                calibration_data=calibration_data,
-                quantization_config=quantization,
-                model_name=f"{MODEL_ID}_{profile_id}",
-                log_level=compiler_log_level(),
-            )
-        except SystemExit as error:
-            # The Model Compiler reports a failed quantization by raising SystemExit, which would exit with status 0.
-            raise RuntimeError(f"Model Compiler failed to quantize {MODEL_ID} {profile_id}") from error
-        # Before the MLA compile, so a broken quantization shows early.
-        compared = compare_with_onnx(source, quantized, fidelity_samples(fidelity_dataset))
-        write_fidelity_report(MODEL_DIR, profile_id, compared, output_dir, reference=REFERENCE)
-        try:
-            quantized.compile(
-                output_path=str(build_dir / "mpk"),
-                batch_size=1,
-                compress=True,
-                log_level=compiler_log_level(),
-                tessellate_parameters=None,
-                l2_caching_mode=L2CachingMode.NONE,
-            )
-        except SystemExit as error:
-            raise RuntimeError(f"Model Compiler failed to compile {MODEL_ID} {profile_id}") from error
-        archives = sorted((build_dir / "mpk").glob("*_mpk.tar.gz"))
-        if len(archives) != 1:
-            raise RuntimeError(f"expected one MPK, found {len(archives)}")
-        audit_mpk(archives[0])
-        archive = component_dir / archives[0].name
-        shutil.copyfile(archives[0], archive)
+    except SystemExit as error:
+        # The Model Compiler reports a failed quantization by raising SystemExit, which would exit with status 0.
+        raise RuntimeError(f"Model Compiler failed to quantize {MODEL_ID} {profile_id}") from error
+
+
+def compile_model(quantized: Any, build_dir: Path, component_dir: Path, profile_id: str) -> Path:
+    """Compile the quantized graph into one MPK, audit it, and copy it into component_dir."""
+    try:
+        quantized.compile(
+            output_path=str(build_dir / "mpk"),
+            batch_size=1,
+            compress=True,
+            log_level=compiler_log_level(),
+            tessellate_parameters=None,
+            l2_caching_mode=L2CachingMode.NONE,
+        )
+    except SystemExit as error:
+        raise RuntimeError(f"Model Compiler failed to compile {MODEL_ID} {profile_id}") from error
+    archives = sorted((build_dir / "mpk").glob("*_mpk.tar.gz"))
+    if len(archives) != 1:
+        raise RuntimeError(f"expected one MPK, found {len(archives)}")
+    audit_mpk(archives[0])
+    component_dir.mkdir()
+    archive = component_dir / archives[0].name
+    shutil.copyfile(archives[0], archive)
     return archive
 
 
@@ -180,9 +173,15 @@ def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     # Importing the Model Compiler configures the root logger, so the recipe's INFO lines need force.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    archive = compile_model(
-        arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset
-    )
+    profile_id = arguments.build_profile
+    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
+        build_dir = Path(temporary)
+        quantized = quantize(arguments.model, build_dir, profile_id, arguments.dataset)
+        # Before the MLA compile, so a broken quantization shows early.
+        compared = compare_kept_outputs(arguments.model, quantized, fidelity_samples(arguments.fidelity_dataset))
+        arguments.output_dir.mkdir(parents=True, exist_ok=False)
+        write_fidelity_report(MODEL_DIR, profile_id, compared, arguments.output_dir, reference=REFERENCE)
+        archive = compile_model(quantized, build_dir, arguments.output_dir / COMPONENT_ID, profile_id)
     logging.info("Compiled MPK: %s", archive)
     return 0
 

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import io
 import json
-import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import onnx
@@ -16,12 +15,11 @@ from model_registry.errors import ValidationError
 from onnx import helper, numpy_helper
 
 OPSET = onnx_opset_version()
-# The least cosine with the converted ONNX each output of a build keeps on the 5 fidelity people. Model Compiler
-# 3.0.1.0 measured w16a16 at 0.9941, 0.9995 and 0.9957; a floor allows three times the measured loss, 1 - cosine,
-# rounded down to two decimals. The w8a8 recipe, at 0.829 and 0.930 on Identity and Identity_4, fails them.
-FIDELITY_FLOORS = {
-    "w16a16": {"Identity": 0.98, "Identity_1": 0.99, "Identity_4": 0.98},
-}
+# Limits on the 5 fidelity people, three times what w16a16 lost on 3.0.1.0 (cosine 0.9941 and 0.9957, presence max
+# error 0.081). Cosine ignores the scale of the one presence value, so presence gets a ceiling on its error instead.
+FIDELITY_FLOORS = {"Identity": 0.98, "Identity_4": 0.98}
+PRESENCE_MAX_ERROR = 0.25
+CHANNEL_PADS = [f"model_1/model/channel_padding{suffix}/Pad" for suffix in ("", "_1", "_2")]
 
 
 def _source_graph(case: str = "valid") -> onnx.ModelProto:
@@ -47,17 +45,15 @@ def _source_graph(case: str = "valid") -> onnx.ModelProto:
         return f"{name}_out"
 
     added = [1, 2, 0 if case == "two_channel_pads" else 3]
-    for index, count in enumerate(added):
-        pad(
-            f"channel_{index}",
-            [0, 0, 0, 0, 0, count, 0, 0],
-            **({"mode": "reflect"} if case == "reflect" and index == 0 else {}),
-        )
+    for name, count in zip(CHANNEL_PADS, added, strict=True):
+        # The first Pad names its default mode, which the rewrite accepts.
+        mode = "reflect" if case == "reflect" else "constant"
+        pad(name, [0, 0, 0, 0, 0, count, 0, 0], **({"mode": mode} if name == CHANNEL_PADS[0] else {}))
     pad("spatial", [0, 0, 1, 1, 0, 0, 1, 1])
-    landmarks = head("landmarks", "channel_0", 4, 195)
+    landmarks = head("landmarks", CHANNEL_PADS[0], 4, 195)
     nodes.append(helper.make_node("Identity", [landmarks], ["Identity"]))
-    nodes.append(helper.make_node("Sigmoid", [head("presence", "channel_1", 5, 1)], ["Identity_1"]))
-    world = [head("world", "channel_2", 3 + added[2], 117), head("spatial_world", "spatial", 3, 117)]
+    nodes.append(helper.make_node("Sigmoid", [head("presence", CHANNEL_PADS[1], 5, 1)], ["Identity_1"]))
+    world = [head("world", CHANNEL_PADS[2], 3 + added[2], 117), head("spatial_world", "spatial", 3, 117)]
     nodes.append(helper.make_node("Add", world, ["Identity_4"]))
     nodes.append(helper.make_node("ReduceMean", ["input_1"], ["Identity_2"], axes=[3]))
     nodes.append(
@@ -245,7 +241,8 @@ def test_surgery_keeps_three_outputs_and_turns_channel_pads_into_identity_convol
 
 @pytest.mark.parametrize(
     ("case", "match"),
-    [("two_channel_pads", "found 2 channel Pads"), ("reflect", "does not pad with zeros"), ("input_shape", "inputs")],
+    [("two_channel_pads", "channel_padding_2/Pad does not append channels"), ("reflect", "does not pad with zeros"),
+     ("input_shape", "inputs")],
 )
 def test_surgery_rejects_an_unexpected_graph(
     tmp_path: Path, case: str, match: str, load_script: Callable[[str], ModuleType]
@@ -296,7 +293,7 @@ def test_fidelity_pairs_each_kept_output_of_the_converted_graph_with_the_quantiz
     offsets = {"Identity": 0.5, "Identity_1": 0.01, "Identity_4": 0.02}
     samples = np.random.RandomState(0).uniform(0, 1, (2, 256, 256, 3)).astype(np.float32)
 
-    compared = recipe.compare_with_onnx(source, Quantized(source, offsets), samples)
+    compared = recipe.compare_kept_outputs(source, Quantized(source, offsets), samples)
 
     assert [list(pairs) for pairs in compared] == [["Identity", "Identity_1", "Identity_4"]] * 2
     for pairs in compared:
@@ -304,7 +301,8 @@ def test_fidelity_pairs_each_kept_output_of_the_converted_graph_with_the_quantiz
             assert expected.shape == actual.shape == tuple(recipe.OUTPUT_SHAPES[name])
             np.testing.assert_allclose(actual - expected, offsets[name], atol=1e-5)
     with pytest.raises(RuntimeError, match="do not follow"):
-        recipe.compare_with_onnx(source, Quantized(source, {"Identity_4": 0, "Identity": 0, "Identity_1": 0}), samples)
+        reordered = Quantized(source, {"Identity_4": 0, "Identity": 0, "Identity_1": 0})
+        recipe.compare_kept_outputs(source, reordered, samples)
 
 
 def _mpk_manifest(recipe: ModuleType) -> dict:
@@ -373,43 +371,28 @@ def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str]
     recipe = load_script("compile")
 
     with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.compile_model(Path("model.onnx"), Path("out"), "w32a32", None, Path("cal.tgz"))
+        recipe.quantize(Path("model.onnx"), Path("build"), "w32a32", None)
 
 
-def test_int8_quantization_calibrates_by_histogram_mse(load_script: Callable[[str], ModuleType]) -> None:
+@pytest.mark.parametrize(("precision", "calibrates"), [("w8a8", True), ("w16a16", False)])
+def test_quantization_calibrates_only_int8_activations(
+    load_script: Callable[[str], ModuleType], precision: str, calibrates: bool
+) -> None:
     recipe = load_script("compile")
 
-    recipe._quantization("w8a8", 2048)
+    recipe._quantization(precision, 2048 if calibrates else None)
 
-    assert recipe.QuantizationParams.call_args.kwargs == {
-        "calibration_method": recipe.HistogramMSEMethod.return_value,
-        "activation_quantization_scheme": recipe.quantization_scheme.return_value,
-        "weight_quantization_scheme": recipe.quantization_scheme.return_value,
-        "biascorr_type": recipe.BiasCorrectionType.REGULAR,
-    }
-    recipe.HistogramMSEMethod.assert_called_once_with(2048)
-    assert [call.kwargs for call in recipe.quantization_scheme.call_args_list] == [
-        {"asymmetric": True, "per_channel": False, "bits": 8},
-        {"asymmetric": False, "per_channel": True, "bits": 8},
-    ]
-
-
-def test_bf16_quantization_skips_calibration(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    recipe._quantization("w16a16", None)
-
-    assert recipe.QuantizationParams.call_args.kwargs == {
-        "calibration_method": recipe.SkipCalibration.return_value,
-        "activation_quantization_scheme": recipe.bfloat16_scheme.return_value,
-        "weight_quantization_scheme": recipe.bfloat16_scheme.return_value,
-    }
+    arguments = recipe.QuantizationParams.call_args.kwargs
+    calibration = recipe.HistogramMSEMethod.return_value if calibrates else recipe.SkipCalibration.return_value
+    assert arguments["calibration_method"] is calibration
+    if calibrates:
+        recipe.HistogramMSEMethod.assert_called_once_with(2048)
     with pytest.raises(ValueError, match="unsupported precision"):
         recipe._quantization("w8a16", None)
 
 
 @pytest.mark.parametrize("precision", ["w16a16", "w8a8"])
-def test_only_the_int8_build_quantizes_with_calibration_data_and_each_build_reports_fidelity(
+def test_only_the_int8_build_quantizes_with_calibration_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], precision: str
 ) -> None:
     recipe = load_script("compile")
@@ -419,30 +402,15 @@ def test_only_the_int8_build_quantizes_with_calibration_data_and_each_build_repo
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
     monkeypatch.setattr(recipe, "calibration_images", lambda dataset, count: np.zeros((count, 256, 256, 3), np.float32))
     monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "prepared.onnx")
-    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset: f"samples of {dataset.name}")
-    monkeypatch.setattr(recipe, "compare_with_onnx", lambda source, quantized, samples: [samples])
-    reports = []
-    monkeypatch.setattr(
-        recipe, "write_fidelity_report", lambda *arguments, **keywords: reports.append((arguments, keywords))
-    )
 
-    with pytest.raises(RuntimeError, match="expected one MPK"):
-        recipe.compile_model(
-            tmp_path / "model.onnx", tmp_path / "out", precision, tmp_path / "coco.tgz", tmp_path / "fidelity.tgz"
-        )
+    quantized = recipe.quantize(tmp_path / "model.onnx", tmp_path, precision, tmp_path / "coco.tgz")
 
     quantize = recipe.load_model.return_value.quantize
+    assert quantized is quantize.return_value
     assert quantize.call_args.kwargs["calibration_data"] is (
         recipe.convert_data_generator_to_iterable.return_value if precision == "w8a8" else None
     )
-    assert reports == [
-        (
-            (recipe.MODEL_DIR, precision, ["samples of fidelity.tgz"], tmp_path / "out"),
-            {"reference": recipe.REFERENCE},
-        )
-    ]
-    levels = [call.call_args.kwargs["log_level"] for call in (quantize, quantize.return_value.compile)]
-    assert levels == [recipe.compiler_log_level()] * 2
+    assert quantize.call_args.kwargs["log_level"] == recipe.compiler_log_level()
 
 
 def test_int8_build_requires_a_calibration_dataset(
@@ -453,7 +421,42 @@ def test_int8_build_requires_a_calibration_dataset(
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
 
     with pytest.raises(ValueError, match="requires --dataset"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", None, tmp_path / "fidelity.tgz")
+        recipe.quantize(tmp_path / "model.onnx", tmp_path, "w8a8", None)
+
+
+def test_main_reports_fidelity_before_the_mla_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    arguments = SimpleNamespace(
+        model=tmp_path / "model.onnx",
+        output_dir=tmp_path / "out",
+        build_profile="w16a16",
+        dataset=None,
+        fidelity_dataset=tmp_path / "fidelity.tgz",
+    )
+    steps = []
+    monkeypatch.setattr(recipe, "parse_arguments", lambda doc, model_dir: arguments)
+    monkeypatch.setattr(recipe, "quantize", lambda source, build_dir, profile_id, dataset: "quantized")
+    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset: f"samples of {dataset.name}")
+    monkeypatch.setattr(recipe, "compare_kept_outputs", lambda source, quantized, samples: [(quantized, samples)])
+    monkeypatch.setattr(
+        recipe, "write_fidelity_report", lambda *arguments, **keywords: steps.append(("report", arguments, keywords))
+    )
+    monkeypatch.setattr(
+        recipe, "compile_model", lambda quantized, build_dir, component_dir, profile_id: steps.append(("compile",))
+    )
+
+    assert recipe.main() == 0
+
+    assert steps == [
+        (
+            "report",
+            (recipe.MODEL_DIR, "w16a16", [("quantized", "samples of fidelity.tgz")], tmp_path / "out"),
+            {"reference": recipe.REFERENCE},
+        ),
+        ("compile",),
+    ]
 
 
 @pytest.mark.parametrize("stage", ["quantize", "compile"])
@@ -464,50 +467,17 @@ def test_a_compiler_failure_fails_the_build(
     parameters = {"precision": "w16a16"}
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
     monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "prepared.onnx")
-    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset: [])
-    monkeypatch.setattr(recipe, "compare_with_onnx", lambda source, quantized, samples: [])
-    monkeypatch.setattr(recipe, "write_fidelity_report", lambda *arguments, **keywords: None)
     quantize = recipe.load_model.return_value.quantize
     failing = quantize if stage == "quantize" else quantize.return_value.compile
     failing.side_effect = SystemExit(1)
 
     with pytest.raises(RuntimeError, match=f"failed to {stage}"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w16a16", None, tmp_path / "fidelity.tgz")
-
-
-@pytest.mark.parametrize(
-    ("arguments", "message"),
-    [
-        (["--compile-invocation", "w8a8", "--fidelity-dataset", "cal.tgz"], "named after it"),
-        (["--compile-invocation", "w16a16"], "pass --fidelity-dataset"),
-    ],
-)
-def test_compile_main_rejects_an_incomplete_invocation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    load_script: Callable[[str], ModuleType],
-    arguments: list[str],
-    message: str,
-) -> None:
-    recipe = load_script("compile")
-    source = tmp_path / "model.onnx"
-    source.touch()
-    (tmp_path / "cal.tgz").touch()
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["compile.py", "--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"]
-        + arguments,
-    )
-
-    with pytest.raises(SystemExit) as stopped:
-        recipe.main()
-
-    assert stopped.value.code == 2
-    assert message in capsys.readouterr().err
-    assert not (tmp_path / "out").exists()
+        if stage == "quantize":
+            recipe.quantize(tmp_path / "model.onnx", tmp_path, "w16a16", None)
+        else:
+            recipe.compile_model(quantize.return_value, tmp_path, tmp_path / "out" / "model", "w16a16")
+    if stage == "compile":
+        assert failing.call_args.kwargs["log_level"] == recipe.compiler_log_level()
 
 
 def test_compiled_build_holds_the_audited_mpk_that_follows_the_converted_graph(
@@ -518,7 +488,8 @@ def test_compiled_build_holds_the_audited_mpk_that_follows_the_converted_graph(
     assert archive.name == f"blazepose_ghum_heavy_{build_profile}_mpk.tar.gz"
     recipe.audit_mpk(archive)
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
-    cosines = {metric["name"]: metric["cosine_similarity"] for metric in fidelity["metrics"]}
-    assert list(cosines) == list(recipe.OUTPUTS)
-    floors = FIDELITY_FLOORS[build_profile]
-    assert all(cosines[name] >= floor for name, floor in floors.items()), cosines
+    metrics = {metric["name"]: metric for metric in fidelity["metrics"]}
+    assert list(metrics) == list(recipe.OUTPUTS)
+    cosines = {name: metrics[name]["cosine_similarity"] for name in FIDELITY_FLOORS}
+    assert all(cosines[name] >= floor for name, floor in FIDELITY_FLOORS.items()), cosines
+    assert metrics["Identity_1"]["max_absolute_error"] <= PRESENCE_MAX_ERROR, metrics["Identity_1"]

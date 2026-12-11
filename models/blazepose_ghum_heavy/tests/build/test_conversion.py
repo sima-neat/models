@@ -37,7 +37,7 @@ def test_output_agreement(case, converter: ModuleType):
     else:
         assert max(converter.compare_outputs(expected, actual).values()) < 2e-6
         return
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError if case == "missing" else AssertionError):
         converter.compare_outputs(expected, actual)
 
 
