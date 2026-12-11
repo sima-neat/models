@@ -314,7 +314,8 @@ changes only `model.yaml`. A test alone does not reach it.
 - It takes `read_rgb`, `letterbox_to_720p`, and the frame size from `model_inputs.frame`, and
   keeps `sample_image`, which says which image the model is measured on.
 - `workload` is one line that names the dataset, the image, the frame, the preprocessing, and
-  the decoder settings the script chose.
+  the decoder settings the script chose. When the result needs CPU steps the Model does not
+  run, such as a matcher's match extraction, it ends with `Not timed:` and names them.
 - Its Neat options, and those of `accuracy.py`, ask for each preprocessing step with the
   settings that describe it: a color format, a preset or `normalize.has_explicit_stats = True`,
   and `resize.mode` or `pad_value` with `resize.enable = AutoFlag.On`, so the resize runs with

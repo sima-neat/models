@@ -11,7 +11,10 @@ model whose inputs are not images (see [Benchmark input](#benchmark-input)).
 Scripts of single-component models load the MPK
 with `pyneat.Model` and call Neat Core's benchmark API; a multi-component model
 such as RF-DETR times its pipeline itself in its script, then calls Core's
-benchmark on each component alone. Core owns
+benchmark on each component alone. A model whose result needs CPU steps that its
+Model does not run, such as a keypoint matcher's keypoint encoding, Sinkhorn
+iterations, or match extraction, still measures the Model alone with Core's
+benchmark, and its `workload` names those steps as not timed. Core owns
 warmup, latency and throughput measurement, board telemetry, and runner
 lifetime. The scripts hand Core's results to `tools/model_report`, which
 writes the one report the registry publishes.
@@ -217,16 +220,18 @@ pair's left image.
 A model whose inputs are not images, such as a keypoint matcher, measures one
 sample of its accuracy dataset instead of a frame. The script picks the sample
 from the dataset's validation list with `random.Random(0)` (for SuperGlue, one
-pair of `pairs_val.txt` whose images both hold 512 keypoints), passes its arrays
-to Core as `pyneat.Tensor` inputs on the tensor route (`preprocess.kind =
-InputKind.Tensor`, with resizing, color conversion and normalization off), and
-names the dataset and the sample in `workload`. Each timed sample also runs the
-CPU steps that turn the MPK's outputs into the model's result, such as
-SuperGlue's Sinkhorn iterations and match extraction, so throughput is what an
-application gets from inputs to matches, as for image models. The shared
-dataset-image test in `tests/test_model_report.py` skips a model without an
-image input, so its own `tests/benchmark/test_performance.py` checks the sample,
-the tensors and the CPU steps.
+pair of `pairs_val.txt` whose images both hold 512 keypoints), prepares its
+arrays once before the measurement, passes them to Core as `pyneat.Tensor`
+inputs on the tensor route (`preprocess.kind = InputKind.Tensor`, with resizing,
+color conversion and normalization off), and measures them with one
+`Model.benchmark()` call, as an image model does. Its throughput and latency
+cover the Model only. The CPU steps an application runs before or after it, such
+as LightGlue's keypoint encoding and match extraction or SuperGlue's Sinkhorn
+iterations and match extraction, stay in `accuracy.py`, and `workload` names
+each one as not timed. The shared dataset-image test in
+`tests/test_model_report.py` skips a model without an image input, so its own
+`tests/benchmark/test_performance.py` checks the sample, the tensors and the
+benchmark request.
 
 A speech recognition model measures recordings of its accuracy dataset, and
 every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
