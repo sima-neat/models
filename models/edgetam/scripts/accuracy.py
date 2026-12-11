@@ -77,12 +77,7 @@ def prefetched(load: Callable, items: Sequence) -> Iterator:
 def cpu_tensor(array: np.ndarray) -> pyneat.Tensor:
     """A float32 array the CPU made, in the memory a component's input stage reads. Its shape is already the
     MPK's, so it carries no layout: Neat would read a 3D array as channels first and reject it."""
-    return pyneat.Tensor.from_numpy(
-        np.ascontiguousarray(array, np.float32),
-        copy=True,
-        memory=pyneat.TensorMemory.EV74,
-        layout=pyneat.TensorLayout.Unknown,
-    )
+    return pyneat.Tensor.from_numpy(np.ascontiguousarray(array, np.float32), layout=pyneat.TensorLayout.Unknown)
 
 
 def tensor_options() -> pyneat.ModelOptions:
@@ -180,7 +175,7 @@ class Tracker:
     def encode(self, frame: np.ndarray) -> list[pyneat.Tensor]:
         """The frame's image embeddings and high-resolution features, copied to the memory the other components'
         input stages read."""
-        return [tensor.cvu() for tensor in self.components["image_encoder"](frame)]
+        return [tensor.dsp() for tensor in self.components["image_encoder"](frame)]
 
     def decode(
         self, embeddings: pyneat.Tensor, high_res: list[pyneat.Tensor], prompt: list[np.ndarray]
@@ -215,7 +210,7 @@ class Tracker:
         logits = {}
         for object_id, bank in self.banks.items():
             (conditioned,) = self.components["memory_attention"](embeddings, *bank.arrays())
-            logits[object_id], pointer = choose_mask(*self.decode(conditioned.cvu(), high_res, prompt_arrays([], [])))
+            logits[object_id], pointer = choose_mask(*self.decode(conditioned.dsp(), high_res, prompt_arrays([], [])))
             # A tracked frame's memory takes the upsampled mask's probabilities. OpenCV's exp overflows to
             # infinity for the no-object logit, which gives the probability 0 it should.
             upsampled = cv2.resize(logits[object_id], (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_LINEAR)

@@ -3,7 +3,7 @@
 LightGlue takes keypoints, not images. Given --dataset yfcc100m-superpoint-open-val=<extracted directory>, the benchmark
 repeats one random.Random(0) val pair whose images both have 512 keypoints, the SuperPoint Open keypoints accuracy.py
 matches. Each measured pair runs the application's steps, as accuracy.py does: the CPU computes both images' keypoint
-encodings and copies the inputs to EV74 memory, the MPK computes the assignment, and the CPU extracts the mutual
+encodings and copies the inputs to DSP memory, the MPK computes the assignment, and the CPU extracts the mutual
 matches, the pair's result. Latency runs one pair at a time and reports the MPK's and the CPU's share. The throughput
 pass runs the runner asynchronously, as SuperGlue's does: one thread encodes and pushes each pair, one pulls each pair's
 assignment, and MATCH_WORKERS threads extract the matches, so the MPK works on one pair while the CPU encodes the next
@@ -70,12 +70,12 @@ def tensor_options() -> pyneat.ModelOptions:
 
 
 def input_tensors(inputs: dict[str, np.ndarray]) -> list[pyneat.Tensor]:
-    """The matcher's inputs as Neat tensors in EV74 memory."""
-    return [pyneat.Tensor.from_numpy(inputs[name], copy=True, memory=pyneat.TensorMemory.EV74) for name in INPUT_SHAPES]
+    """The matcher's inputs as Neat tensors in DSP memory."""
+    return [pyneat.Tensor.from_numpy(inputs[name]) for name in INPUT_SHAPES]
 
 
 def pair_tensors(images: tuple[ImageFeatures, ImageFeatures]) -> list[pyneat.Tensor]:
-    """The CPU step before the MPK: both images' keypoint encodings, and the inputs copied to EV74 memory."""
+    """The CPU step before the MPK: both images' keypoint encodings, and the inputs copied to DSP memory."""
     return input_tensors(matcher_inputs(*images))
 
 

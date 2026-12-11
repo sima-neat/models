@@ -72,8 +72,8 @@ def image_options(max_width: int, max_height: int) -> pyneat.ModelOptions:
     options.preprocess.normalize.has_explicit_stats = True
     options.preprocess.input_max_width = max_width
     options.preprocess.input_max_height = max_height
-    # Keep the attention memory the decoder reads where its EV74 input stage can reach it.
-    options.advanced_execution.postprocess_target = "EV74"
+    # Keep the attention memory the decoder reads where its DSP input stage can reach it.
+    options.advanced_execution.postprocess_target = "DSP"
     return options
 
 
@@ -106,9 +106,7 @@ def select_queries(content, scores, references) -> list[pyneat.Tensor]:
     tensors = [
         pyneat.Tensor.from_numpy(
             x[0, order, :].reshape(1, QUERY_COUNT, x.shape[-1]),
-            copy=True,
             layout=pyneat.TensorLayout.Unknown,
-            memory=pyneat.TensorMemory.EV74,
         )
         for x in (content, references)
     ]
@@ -162,9 +160,7 @@ def iter_inference(mpks: dict[str, Path], records: list[dict], dataset: Path) ->
     started = time.monotonic()
     try:
         for count, (record, image) in enumerate(zip(records, images, strict=True), 1):
-            tensor = pyneat.Tensor.from_numpy(
-                image, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74
-            )
+            tensor = pyneat.Tensor.from_numpy(image, image_format=pyneat.PixelFormat.RGB)
             if backbone is None:
                 backbone = backbone_model.build([tensor], run_options=options)
             memory, content, scores, references = backbone.run([tensor], timeout_ms=TIMEOUT_MS)

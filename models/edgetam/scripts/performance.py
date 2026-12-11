@@ -111,9 +111,9 @@ def image_options() -> pyneat.ModelOptions:
     options.preprocess.resize.enable = pyneat.AutoFlag.On
     # The model expects ImageNet mean and std, which the preset sets and turns on.
     options.preprocess.preset = pyneat.NormalizePreset.ImageNet
-    # The output stage runs on the EV74 and writes memory the other components' input stages read, so the
+    # The output stage runs on the DSP and writes memory the other components' input stages read, so the
     # embeddings and features pass on without a copy. The CPU output stage writes memory only the CPU reads.
-    options.processcvu.post_run_target = "EV74"
+    options.processcvu.post_run_target = "DSP"
     return options
 
 
@@ -129,9 +129,9 @@ def tensor_options() -> pyneat.ModelOptions:
 
 def decoder_options() -> pyneat.ModelOptions:
     """The mask decoder's: its input stage runs on the CPU, which reads the memory attention's output where that
-    component's CPU output stage wrote it, and the image encoder's features where the EV74 wrote them."""
+    component's CPU output stage wrote it, and the image encoder's features where the DSP wrote them."""
     options = tensor_options()
-    options.processcvu.pre_run_target = "A65"
+    options.processcvu.pre_run_target = "CPU"
     return options
 
 
@@ -146,12 +146,7 @@ MODEL_OPTIONS = {
 def cpu_tensor(array: np.ndarray) -> pyneat.Tensor:
     """A float32 array the CPU made, in the memory a component's input stage reads. Its shape is already the
     MPK's, so it carries no layout: Neat would read a 3D array as channels first and reject it."""
-    return pyneat.Tensor.from_numpy(
-        np.ascontiguousarray(array, np.float32),
-        copy=True,
-        memory=pyneat.TensorMemory.EV74,
-        layout=pyneat.TensorLayout.Unknown,
-    )
+    return pyneat.Tensor.from_numpy(np.ascontiguousarray(array, np.float32), layout=pyneat.TensorLayout.Unknown)
 
 
 def prompt_arrays(points: list[tuple[float, float]], types: list[str]) -> list[np.ndarray]:
@@ -320,12 +315,7 @@ def measure_component(name: str, model: pyneat.Model, frame: pyneat.Tensor | Non
 
 def frame_tensor(path: Path) -> pyneat.Tensor:
     """The image's 720p frame, placed once in the memory the image encoder reads and reused for every frame."""
-    return pyneat.Tensor.from_numpy(
-        letterbox_to_720p(read_rgb(path)),
-        copy=True,
-        image_format=pyneat.PixelFormat.RGB,
-        memory=pyneat.TensorMemory.EV74,
-    )
+    return pyneat.Tensor.from_numpy(letterbox_to_720p(read_rgb(path)), image_format=pyneat.PixelFormat.RGB)
 
 
 def build_runners(models: dict[str, pyneat.Model], frame: pyneat.Tensor) -> dict[str, pyneat.ModelRunner]:

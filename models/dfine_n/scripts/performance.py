@@ -48,8 +48,8 @@ def image_options() -> pyneat.ModelOptions:
     options.preprocess.normalize.mean = [0.0, 0.0, 0.0]
     options.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
     options.preprocess.normalize.has_explicit_stats = True
-    # Keep the attention memory the decoder reads where its EV74 input stage can reach it.
-    options.advanced_execution.postprocess_target = "EV74"
+    # Keep the attention memory the decoder reads where its DSP input stage can reach it.
+    options.advanced_execution.postprocess_target = "DSP"
     return options
 
 
@@ -75,9 +75,7 @@ def select_queries(content: pyneat.Tensor, scores: pyneat.Tensor, references: py
     gathered = [
         pyneat.Tensor.from_numpy(
             x[0, order[0], :].reshape(1, QUERY_COUNT, x.shape[-1]),
-            copy=True,
             layout=pyneat.TensorLayout.Unknown,
-            memory=pyneat.TensorMemory.EV74,
         )
         for x in (content, references)
     ]
@@ -127,9 +125,7 @@ def sample_image(dataset: Path) -> Path:
 def frame_tensor(path: Path) -> pyneat.Tensor:
     """The image's 720p frame, placed once in the memory the backbone reads, reused for every frame."""
     frame = letterbox_to_720p(read_rgb(path))
-    return pyneat.Tensor.from_numpy(
-        frame, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74
-    )
+    return pyneat.Tensor.from_numpy(frame, image_format=pyneat.PixelFormat.RGB)
 
 
 def build_runners(models: dict[str, pyneat.Model], image: pyneat.Tensor) -> tuple[pyneat.ModelRunner, ...]:

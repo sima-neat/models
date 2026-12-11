@@ -149,7 +149,7 @@ def test_keypoints_return_to_the_original_image_pixels(rotation: int, load_scrip
     np.testing.assert_allclose(script.original_pixels(points.astype(np.float64), image), stretched * [2, 3])
 
 
-def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pair(
+def test_the_mpk_takes_each_input_as_one_row_and_scores_every_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     script = load_script("accuracy")
@@ -171,7 +171,7 @@ def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pai
     assert runner.run.call_count == 2
     tensors = runner.run.call_args.args[0]
     assert [array.shape for array, _ in tensors] == [(1, 1, 512, 128), (1, 1, 512, 256)] * 2
-    assert all(options == {"copy": True, "memory": pyneat.TensorMemory.EV74} for _, options in tensors)
+    assert all(options == {} for _, options in tensors)
     ((dataset_id, result),) = reports[0].items()
     assert dataset_id == "yfcc100m-keypoints-val"
     assert set(result["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}

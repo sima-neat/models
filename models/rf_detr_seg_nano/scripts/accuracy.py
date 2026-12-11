@@ -109,8 +109,8 @@ def board_pipeline(mpks: dict[str, Path]) -> Callable[[np.ndarray], tuple[np.nda
     def infer(image):
         features, scores, boxes = backbone(image)
         proposals = select_top_proposals(scores.to_numpy(), boxes.to_numpy())
-        # The decoder's EV74 input stage needs the features in EV74 memory; only the proposals pass through NumPy.
-        outputs = decoder(features.cvu(), proposals)
+        # The decoder's DSP input stage needs the features in DSP memory; only the proposals pass through NumPy.
+        outputs = decoder(features.dsp(), proposals)
         # Copies, because the runner reuses its output buffers while a decoder process may still read them.
         dets, labels, masks = (output.to_numpy(copy=True) for output in outputs)
         # The MPK returns the mask logits channels-last: [1, height, width, query].

@@ -56,8 +56,7 @@ def select_top_proposals(scores: pyneat.Tensor, boxes: pyneat.Tensor) -> pyneat.
         raise ValueError("proposal scores and boxes must be finite")
     order = np.argsort(-scores, axis=1, kind="stable")[:, :QUERY_COUNT]
     proposals = np.take_along_axis(boxes, order[..., None], axis=1)
-    # The decoder may read the proposals after the backbone outputs are released, so they are copied.
-    return pyneat.Tensor.from_numpy(proposals, copy=True, memory=pyneat.TensorMemory.EV74)
+    return pyneat.Tensor.from_numpy(proposals)
 
 
 def percentile_ms(seconds: list[float], percentile: float) -> float:
@@ -95,9 +94,7 @@ def sample_image(dataset: Path) -> Path:
 def frame_tensor(path: Path) -> pyneat.Tensor:
     """The image's 720p frame, placed once in the memory the backbone reads, reused for every frame."""
     frame = letterbox_to_720p(read_rgb(path))
-    return pyneat.Tensor.from_numpy(
-        frame, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74
-    )
+    return pyneat.Tensor.from_numpy(frame, image_format=pyneat.PixelFormat.RGB)
 
 
 def build_runners(models: dict[str, pyneat.Model], image: pyneat.Tensor) -> tuple[pyneat.ModelRunner, ...]:
@@ -107,14 +104,14 @@ def build_runners(models: dict[str, pyneat.Model], image: pyneat.Tensor) -> tupl
     run_options.overflow_policy = pyneat.OverflowPolicy.Block
     backbone = models["backbone"].build([image], run_options=run_options)
     features, scores, boxes = backbone.run([image], timeout_ms=TIMEOUT_MS)
-    # The decoder's EV74 input stage cannot read the backbone's output memory, so features are copied with cvu().
-    decoder = models["decoder"].build([features.cvu(), select_top_proposals(scores, boxes)], run_options=run_options)
+    # The decoder's DSP input stage cannot read the backbone's output memory, so features are copied with dsp().
+    decoder = models["decoder"].build([features.dsp(), select_top_proposals(scores, boxes)], run_options=run_options)
     return backbone, decoder
 
 
 def infer_one(backbone: pyneat.ModelRunner, decoder: pyneat.ModelRunner, image: pyneat.Tensor) -> None:
     features, scores, boxes = backbone.run([image], timeout_ms=TIMEOUT_MS)
-    decoder.run([features.cvu(), select_top_proposals(scores, boxes)], timeout_ms=TIMEOUT_MS)
+    decoder.run([features.dsp(), select_top_proposals(scores, boxes)], timeout_ms=TIMEOUT_MS)
 
 
 def measure_latency(backbone: pyneat.ModelRunner, decoder: pyneat.ModelRunner, image: pyneat.Tensor) -> list[float]:
@@ -207,7 +204,7 @@ def measure_throughput(backbone: pyneat.ModelRunner, decoder: pyneat.ModelRunner
         try:
             for features, scores, boxes in drain(backbone, "backbone", pushed):
                 proposals = select_top_proposals(scores, boxes)
-                push(decoder, [features.cvu(), proposals], "decoder")
+                push(decoder, [features.dsp(), proposals], "decoder")
                 pushed["decoder"] += 1
                 # The decoder holds its inputs now, so the backbone gets its output buffers back.
                 del features, scores, boxes, proposals
