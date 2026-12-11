@@ -27,7 +27,8 @@ publishes one. On staging, a customer view deployed from `develop` shows `develo
 with its platform and Neat Core instead, as customers will see it after `develop` merges into
 `main`. It hides the
 branch filter, build history, the Details section and contributor
-navigation. It also leaves out the board's Linux memory, MLA Utilization, the
+navigation. It also leaves out the MLA's and each rail's power, the SoM temperature,
+the board's Linux memory, MLA Utilization, the
 **Raw result** download, and the commit and workflow links of each result. It leaves
 out each dataset's **Evaluation details** with the **Published scores** and
 **FP32 baseline** rows, and the branch in the copied CLI command. The
@@ -208,7 +209,10 @@ in this order:
      The pipeline readings cover preprocessing, model inference, and postprocessing, the
      steps the Execution Graph shows. Postprocessing that a model's README leaves to the
      application, such as a softmax, is not included.
-   - **SoC power**: the average power of the MLA rail plus the rail for the rest of the SoC.
+   - **SoC power**: the MLA rail plus the SoC VDD rail, both measured, plus a
+     fixed 0.5 W estimate for the SoC's interfaces, such as PCIe, Ethernet, DDR,
+     and camera. The estimate stands in for the rails that feed them, which SoC
+     power leaves out.
    - **Inferences/Watt**: the pipeline throughput in inferences/s divided by SoC
      power in watts, shown without a unit.
 
@@ -290,27 +294,30 @@ in this order:
    mean / p50 / p95 / p99 in one row, and the accelerator-only throughput and
    latency. The accelerator-only throughput is the batch size divided by the
    accelerator-only latency. A component without a `latency_us` above 0 for every MLA stage
-   has neither; **Heat** with the SoC and SoM temperatures;
+   has neither; **Temperature (Junction)**
+   with the SoC temperature, the hottest on-die sensor of each sample;
    and **CPU** with the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak. On the right,
-   **Power** opens with a bar that splits the average SoM power by rail; the
-   two SoC rails sit in one block outlined like the SoC row's mark and
-   coloured like the MLA and Non-MLA rows. Below it are the average and peak
-   of SoM power, then SoC power indented under it, then the two rails that
-   add up to SoC power indented under SoC: MLA and Non-MLA (the rest of the
-   SoC). Rails peak at different moments, so the SoC peak is the sum of the
-   two peaks, an upper bound. The other SoM rails follow at the SoC's level,
-   each coloured like its part of the bar. **Memory** has MLA and
+   **Power** shows the average and peak of SoM power, the sum of all SoM rails
+   with the SoC included, and of SoC power, as two lines. Rails peak at different
+   moments, so the SoC peak adds up the peaks of its two rails and the 0.5 W, and is an upper bound. The
+   developer UI also shows what they are made of, with SoC power indented under SoM. A bar splits the average SoM
+   power by rail, with the two SoC rails in one block outlined like the SoC
+   row's mark. MLA and Non-MLA (the VDD rail) are rows under SoC, and add up to
+   SoC power with the 0.5 W estimate. The other SoM rails follow at the SoC's
+   level, each coloured like its part of the bar. **Memory** has MLA and
    DSP memory, which add up, and the board's Linux memory. The customer UI
-   leaves out Linux memory, here and in the CSV. Readings other than latency and throughput cover
+   leaves out Linux memory, MLA and rail power, and SoM temperature, here and in the CSV.
+   Readings other than latency and throughput cover
    the throughput pass. The (i) mark beside a reading or
    rail explains what it measures. The footer lists the telemetry (the
    Sentinel version and the samples behind the board readings, or why they
    are missing) and the runtime. Beside it, **Raw result** downloads the
    model report and **Download CSV** saves one table of the result's context,
-   every metric, each component's accelerator-only throughput and latency, every SoM rail, every CPU core, and all compiled layer timings.
+   every metric, each component's accelerator-only throughput and latency, SoC power, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
-   so a new metric shows up without a browser change.
+   so a new metric shows up without a browser change. The developer UI lists the
+   SoM temperature there.
    **DevKit**, last on the right, shows the MLA clock, the CPU clock, and the SoM memory
    the result was measured with, which the CSV also lists. A result from before results
    recorded them has no DevKit card.

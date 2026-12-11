@@ -72,7 +72,7 @@ async function fetchBenchmarkRun(stage, benchmarkFingerprint) {
   return {
     run: summary?.run || resolved,
     parameters: provenance.parameters?.parameters || {},
-    report: report && !shows.boardMemory && stage === "performance" ? customerPerformanceReport(report) : report,
+    report: report && !shows.internalReadings && stage === "performance" ? customerPerformanceReport(report) : report,
   };
 }
 

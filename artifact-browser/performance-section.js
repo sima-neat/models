@@ -61,6 +61,11 @@ const CSV_EXTRA_METRICS = { power: ["energy_per_inference_joules"] };
 
 // The SoC draws on two SoM rails: the MLA's own and the one for the rest of the SoC.
 const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts"];
+// The hardware team's fixed estimate of what the SoC's PHYs (PCIe, Ethernet, DDR, camera, and other interfaces)
+// draw while a model runs. It stands in for the rails that feed them, which SoC power leaves out.
+const PHY_WATTS = 0.5;
+const SOC_POWER_INFO = `The SoC's own rails, measured, plus a fixed ${PHY_WATTS} W estimate for its interfaces, such as PCIe, Ethernet, DDR, and camera.`;
+const SOC_PEAK_INFO = `Peak: the peaks of those rails plus the ${PHY_WATTS} W, an upper bound.`;
 
 // Names for the SoM power rails Sentinel reports, what each rail supplies, and its colour in the power bar.
 // The SoC rails come first: the power bar outlines them as one block, and the SoC rows name them.
@@ -75,6 +80,13 @@ const RAILS = {
   power_rail_platform_1v8_watts: ["SoM platform (1.8 V)", "Supplies other SoM circuits.", "color-mix(in srgb, var(--blue) 50%, var(--surface-raised))"],
   power_rail_platform_3v3_watts: ["SoM platform (3.3 V)", "Supplies other SoM circuits.", "color-mix(in srgb, var(--green) 50%, var(--surface-raised))"],
 };
+
+// The rows below SoC power: what it is made of, then every other SoM rail.
+const RAIL_ROWS = [
+  ["MLA", ["avg_mla_power_watts", "peak_mla_power_watts"], "MLA core rail (0.68 V).", "power_rail_mla_watts", 2],
+  ["Non-MLA", "power_rail_soc_ddr_vdd_watts", "SoC and DDR VDD rail: the SoC outside the MLA and the PHYs.", null, 2],
+  ...Object.keys(RAILS).filter((key) => !SOC_RAILS.includes(key)).map((key) => [RAILS[key][0], key, RAILS[key][1], null, 1]),
+];
 
 // Performance details: one row per reading, with its label, its metrics, and a short explanation shown
 // behind an (i) mark, one line per value when a row has several. An explanation that depends on the report is a
@@ -95,20 +107,18 @@ const DETAIL_CARDS = [
     ["Encoder", ["encoder_latency_ms"], "Mean time of one step's encoder call, with its input and output tensors.", null, 1],
     ["Decoder", ["decoder_latency_ms"], "Mean time of one step's token decoding and text, on the CPU.", null, 1],
   ]],
-  ["heat", "Heat", "thermometer", ["Average", "Peak"], [
+  ["temperature", "Temperature (Junction)", "thermometer", ["Average", "Peak"], [
     ["SoC", ["avg_die_temperature_c", "peak_die_temperature_c"], "Hottest SoC die sensor."],
-    ["SoM", ["avg_board_temperature_c", "peak_board_temperature_c"], "Hottest SoM board sensor."],
   ]],
   ["cpu", "CPU", "compiler", ["Average", "Peak"], [
     ["All cores", ["avg_cpu_usage_pct", "peak_cpu_usage_pct"], "Mean load across all cores."],
     ["Busiest core", ["avg_cpu_core_usage_pct", "peak_cpu_core_usage_pct"], "Load on the most loaded core."],
   ]],
   ["power", "Power", "power", ["Average", "Peak"], [
-    ["SoM", ["avg_power_watts", "peak_power_watts"], "Sum of all SoM rails."],
-    ["SoC", "soc", "MLA plus Non-MLA.\nPeak: sum of their peaks, an upper bound.", null, 1],
-    ["MLA", ["avg_mla_power_watts", "peak_mla_power_watts"], "MLA core rail (0.68 V).", "power_rail_mla_watts", 2],
-    ["Non-MLA", "power_rail_soc_ddr_vdd_watts", "SoC and DDR VDD rail: the SoC outside the MLA.", null, 2],
-    ...Object.keys(RAILS).filter((key) => !SOC_RAILS.includes(key)).map((key) => [RAILS[key][0], key, RAILS[key][1], null, 1]),
+    ["SoM (including SoC)", ["avg_power_watts", "peak_power_watts"], "Sum of all SoM rails."],
+    // The developer view nests the SoC under the SoM, beside the other rails. Customers see two plain lines.
+    ["SoC", "soc", `${SOC_POWER_INFO}\n${SOC_PEAK_INFO}`, null, shows.internalReadings ? 1 : 0],
+    ...(shows.internalReadings ? RAIL_ROWS : []),
   ]],
   ["memory", "Memory", "memory", ["Average", "Peak"], [
     ["MLA", ["mla_memory_avg_mib", "mla_memory_peak_mib"], "Buffers the MLA holds: weights, working memory, and inputs only the MLA reads."],
@@ -140,7 +150,7 @@ function devkitCard(rows) {
   };
 }
 
-// Performance, heat, and CPU fill the left column; power, memory, any other measurements, and the DevKit the right.
+// Performance, temperature, and CPU fill the left column; power, memory, any other measurements, and the DevKit the right.
 const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);
 
 // The tiles and cards place these metrics; any other measured metric is listed under Other measurements.
@@ -180,26 +190,31 @@ function powerRails(measurements) {
   return (measurements.peak_power_watts?.details?.breakdown || []).filter((rail) => Number.isFinite(rail.mean));
 }
 
-// The average and peak of one SoM rail, or of the SoC rails together, from the rail details of peak SoM power.
+// The SoC's average and peak power: its rails plus the PHY estimate, or null for a report that misses a SoC rail.
 // Rails peak at different moments, so the sum of their peaks is only an upper bound on the SoC peak.
-function railReadings(measurements, key) {
-  const keys = key === "soc" ? SOC_RAILS : [key];
-  const rails = powerRails(measurements).filter((rail) => keys.includes(rail.key));
-  if (rails.length !== keys.length) return [];
-  const sum = (field) => rails.reduce((total, rail) => total + rail[field], 0);
-  const reading = (value) => Number.isFinite(value) && { text: value.toFixed(2), unit: "W" };
-  return [reading(sum("mean")), reading(sum("maximum"))];
+function socPower(measurements) {
+  const rails = powerRails(measurements).filter((rail) => SOC_RAILS.includes(rail.key));
+  if (rails.length !== SOC_RAILS.length) return null;
+  const sum = (field) => rails.reduce((total, rail) => total + rail[field], PHY_WATTS);
+  return { mean: sum("mean"), maximum: sum("maximum") };
 }
 
-// Average SoC power, and the inferences per second each watt of it delivers. No metric holds either: both
-// come from the SoC rails, so a report without rail readings shows neither tile.
+// The average and peak of the SoC, or of one SoM rail.
+function railReadings(measurements, key) {
+  const power = key === "soc" ? socPower(measurements) : powerRails(measurements).find((rail) => rail.key === key);
+  if (!power) return [];
+  const reading = (value) => Number.isFinite(value) && { text: value.toFixed(2), unit: "W" };
+  return [reading(power.mean), reading(power.maximum)];
+}
+
+// Average SoC power, and the inferences per second each watt of it delivers. No metric holds either, so a
+// report without the SoC's rail readings shows neither tile.
 function socPowerTiles(measurements) {
-  const watts = powerRails(measurements).filter((rail) => SOC_RAILS.includes(rail.key));
-  if (watts.length !== SOC_RAILS.length) return "";
-  const soc = watts.reduce((total, rail) => total + rail.mean, 0);
+  const soc = socPower(measurements)?.mean;
+  if (!soc) return "";
   const throughput = metricDisplay(measurements.throughput_fps, metricDefinition("throughput_fps"))?.value;
-  return tile("SoC power", soc.toFixed(2), "W")
-    + (soc > 0 && Number.isFinite(throughput) ? tile("Inferences/Watt", (throughput / soc).toFixed(1), "", "SoC Power") : "");
+  return tile("SoC power", soc.toFixed(2), "W", "", SOC_POWER_INFO)
+    + (Number.isFinite(throughput) ? tile("Inferences/Watt", (throughput / soc).toFixed(1), "", "SoC Power", `Pipeline throughput / SoC power.\n${SOC_POWER_INFO}`) : "");
 }
 
 // A reading of several components heads one row per component, in run order, "—" for one without it; a card
@@ -248,7 +263,9 @@ function perComponentRows(components) {
   };
 }
 
+// The mark that ties a row to its part of the power bar, which only the developer view draws.
 function railDot(key) {
+  if (!shows.internalReadings) return "";
   if (key === "soc") return `<i class="rail-dot rail-dot-soc" aria-hidden="true"></i>`;
   return RAILS[key] ? `<i class="rail-dot" style="background:${RAILS[key][2]}" aria-hidden="true"></i>` : "";
 }
@@ -259,8 +276,10 @@ function joinedCell(values) {
   return `<td>${values.map((value) => escapeHtml(value ? value.text : "—")).join(" / ")}<small>${escapeHtml(unit)}</small></td>`;
 }
 
-// The SoM rails in RAILS order, with their names, explanations, and colours.
+// The SoM rails in RAILS order, with their names, explanations, and colours, for the power bar and the CSV.
+// The customer view shows total power and no rail.
 function namedRails(measurements) {
+  if (!shows.internalReadings) return [];
   const known = Object.keys(RAILS);
   return powerRails(measurements)
     .sort((a, b) => (known.indexOf(a.key) + 1 || 99) - (known.indexOf(b.key) + 1 || 99))
@@ -371,8 +390,8 @@ function performanceDetails(performance, run) {
 }
 
 // The CSV download: every reading of the model as one table. Context comes first, then each card's
-// metrics, each component's accelerator-only readings, every SoM rail, every CPU core, the remaining measurements,
-// and the MLA layers of each component.
+// metrics, each component's accelerator-only readings, SoC power, every SoM rail, every CPU core, the remaining
+// measurements, and the MLA layers of each component.
 
 function performanceCsv(performance) {
   const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];
@@ -402,6 +421,10 @@ function performanceCsv(performance) {
     const section = performance.components.length > 1 ? `${humanize(id)} (per component)` : "Performance";
     if (shown) add(section, name, shown.text, shown.unit, "", info);
   }));
+  railReadings(performance.measurements, "soc").forEach((reading, index) => {
+    const [metric, note] = index ? ["Peak SoC power", `${SOC_POWER_INFO} ${SOC_PEAK_INFO}`] : ["SoC power", SOC_POWER_INFO];
+    if (reading) add("Power", metric, reading.text, reading.unit, "", note);
+  });
   namedRails(performance.measurements).forEach((rail) => {
     add("Power rails", `${rail.name}, average`, rail.mean.toFixed(2), "W", rail.key);
     if (Number.isFinite(rail.maximum)) add("Power rails", `${rail.name}, peak`, rail.maximum.toFixed(2), "W", rail.key);
@@ -514,5 +537,5 @@ export function generativeBenchmark(performance, run, method) {
     ${datasetTable("text_dataset", "Text datasets")}${datasetTable("image_dataset", "Image + text datasets")}
     <p class="benchmark-context">${speculative ? `${subset ? "Seeded random subset of each dataset" : "Full datasets"} · one measurement per prompt · one excluded warmup per dataset and deployment`
       : `1 warmup · ${escapeHtml(benchmark.settings?.repetitions)} measured runs`} · empty cache · up to 256 output tokens${speculative ? "" : " (text buckets: first token plus 256 decode steps)"}</p>
-    ${disclosure("genai-method", "Measurement details", details, "Heat · CPU · Power · Memory")}</div>`;
+    ${disclosure("genai-method", "Measurement details", details, "Temperature · CPU · Power · Memory")}</div>`;
 }

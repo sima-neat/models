@@ -44,8 +44,8 @@ and select the build profile's tab. Compare these fields:
 | performance | `metrics.latency_avg_ms` | Pipeline latency |
 | accuracy | `datasets["<source id>"].metrics.<metric>` | the metric's label, such as mAP 50–95 for `coco_map`, shown as a percentage |
 
-The page's SoC power tile adds up separate power readings and matches no single
-field of the report, so compare throughput, latency, and accuracy.
+The page's SoC power tile adds up separate power readings and a fixed 0.5 W
+estimate, and matches no single field of the report, so compare throughput, latency, and accuracy.
 
 The **DevKit** card under Performance Details shows the MLA clock, the CPU clock,
 and the SoM memory the published result ran with. Read the memory of your own
