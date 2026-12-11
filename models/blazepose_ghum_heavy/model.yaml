@@ -1,5 +1,6 @@
 display_name: BlazePose GHUM Heavy 3D
 description: MediaPipe BlazePose GHUM Heavy landmark model with image-space and world-space 3D pose outputs.
+example_app: https://developer.sima.ai/examples/app/pose-estimation%2Fmulti-stream-blazepose3d
 model_type: vision
 tasks: [pose_estimation]
 
@@ -32,7 +33,7 @@ resources:
 
 conversion:
   # A Hugging Face copy of MediaPipe's file: the same git blob as derived_from, and the SHA-256 that
-  # MediaPipe's third_party/external_files.bzl pins for pose_landmark_heavy.tflite.
+  # MediaPipe's third_party/external_files.bzl pins for pose_landmark_heavy.tflite on master.
   source:
     uri: hf://models/Pictorial/mediapipe@c89ffb465643886fe8a86d9ce771ac3bd239606a/modules/pose_landmark/pose_landmark_heavy.tflite
     sha256: 59e42d71bcd44cbdbabc419f0ff76686595fd265419566bd4009ef703ea8e1fe
@@ -53,9 +54,8 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: its COCO val2017 keypoint mAP of 0.000, measured on a DevKit with Model Compiler 3.0.1.0, is 100%
-  # below the FP32 baseline's 0.2037, more than the 8% that model-registry validate allows. It compiles to one MLA
-  # segment. compile.py keeps its recipe.
+  # No w8a8: its DevKit COCO val2017 keypoint mAP is 0.000, 100% below the FP32 baseline's 0.2037, past the 8% limit.
+  # Requantization mode tflite leaves its landmark cosine at 0.911, below the 0.98 floor; compile.py keeps the recipe.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:
@@ -65,16 +65,14 @@ build_profiles:
 numerical_fidelity:
   status: diagnostic
   dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
-  # The labelled cal2017 people at positions 1 to 5 of the seed-42 shuffled order, each cropped as accuracy.py crops;
-  # the fidelity floors in tests/build/test_compile.py apply to them.
+  # The non-crowd labelled cal2017 people in annotation order, shuffled with seed 42; the first 5, each cropped as
+  # accuracy.py crops. The limits in tests/build/test_compile.py apply to them.
   selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
   outputs: [Identity, Identity_1, Identity_4]
 
 accuracy:
-  # MediaPipe scores single-person Yoga, Dance and HIIT sets it has not released. accuracy.py crops each labelled
-  # COCO val2017 person as a square 1.25 times the longer side of the ground-truth box. MediaPipe builds its square
-  # from two keypoints of its person detector and rotates it upright; the box crop is not rotated, and the package
-  # leaves out the heatmap refinement.
+  # MediaPipe scores unreleased Yoga, Dance and HIIT sets. Each labelled COCO person is cropped from its box, not from
+  # MediaPipe's detector-placed, rotated square, and the package leaves out the heatmap refinement.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
