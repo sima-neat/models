@@ -13,7 +13,6 @@ remeasures every speech model, because fleurs.py is an input of both speech stag
 
 from __future__ import annotations
 
-import random
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,13 +70,6 @@ def recordings(dataset: Path) -> list[Recording]:
             _, size = _pcm16_audio(path)
             listed[utterance] = Recording(path.name, text, size // 2)
     return [listed[utterance] for utterance in sorted(listed)]
-
-
-def sample(available: list[Recording], limit: int | None) -> list[Recording]:
-    """Every recording, or with a limit the same seeded sample of that many, in filename order."""
-    if limit is None:
-        return available
-    return sorted(random.Random(0).sample(available, limit), key=lambda recording: recording.filename)
 
 
 def read_audio(dataset: Path, recording: Recording) -> np.ndarray:

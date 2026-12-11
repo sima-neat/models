@@ -28,7 +28,7 @@ model
 ├── calibrations ─────────── optional: Dataset Registry archives build profiles calibrate on
 ├── build_profiles ───────── each variant's per-component build parameters
 ├── pipeline ─────────────── optional: run order, for the model browser
-├── numerical_fidelity ───── optional: compiled outputs compared during compilation
+├── numerical_fidelity ───── optional: quantized outputs compared during compilation
 ├── accuracy ─────────────── optional: whole-model DevKit accuracy
 ├── performance ──────────── optional: whole-model or independent-component DevKit performance
 └── reference_metrics ────── optional: reference scores shown beside the measured accuracy
@@ -170,6 +170,40 @@ resources:
 A resource is a compile input, so adding or changing a license pin recompiles
 the model and remeasures it. LLiMa packages ship their deployment folder and
 take no resources.
+
+### Models SiMa.ai fine-tuned
+
+When SiMa.ai fine-tuned the weights of a downloadable ONNX model, every package also says
+so and credits the training data. Fine-tuning means training the original weights further.
+Quantizing them without training is not fine-tuning. A customer who passes the
+package on has neither the model page nor the checkpoint's repository. Keep these files
+beside the weights in that repository:
+
+| File | What it holds | When it is needed |
+|---|---|---|
+| `LICENSE` | the original model's license text, with its copyright line | always |
+| `NOTICE` | the original model's name, link, authors, and license, the statement that SiMa.ai changed the weights, and the text of the original's own `NOTICE` file when it has one | always |
+| `CREDITS.md` | the title, author, license, and link of each work in the training data whose license asks for attribution, such as CC-BY-4.0 | when the training data holds such a work |
+
+One `license` resource installs them all from one commit:
+
+```yaml
+resources:
+  license:
+    source:
+      repository: <owner>/<repository>
+      revision: <full commit>
+      files:
+        LICENSE: {sha256: <SHA-256>, size_bytes: <bytes>}
+        NOTICE: {sha256: <SHA-256>, size_bytes: <bytes>}
+        CREDITS.md: {sha256: <SHA-256>, size_bytes: <bytes>}
+    install_path: licenses
+```
+
+Set `upstream.derived_from` to the original model. In `license.attribution`, credit its
+authors and say that SiMa.ai fine-tuned the weights.
+
+### Build on demand
 
 Optional top-level `build-on-demand` is a boolean, default `false`. Only a
 model that LLiMa compiles sets it. When `true`, pushes validate the
@@ -454,7 +488,7 @@ accuracy:
 | Field | Meaning |
 | --- | --- |
 | `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
-| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, so the script evaluates at most that many samples of each dataset. Keep it no larger than the smallest dataset the model evaluates, because most `accuracy.py` scripts draw that many samples at random and stop with an error when a dataset holds fewer. The five models that score LibriSpeech, the three Whisper models, Parakeet TDT 0.6B v3 and Nemotron 3.5 ASR Streaming 0.6B, clamp it to each dataset's size, so FLEURS stays whole beside a capped LibriSpeech sample. Omitted, the script evaluates every sample. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
+| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, and the script scores that many samples of each dataset. Every script draws them with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. The speech models that score LibriSpeech beside FLEURS are the exception: they clamp it to each dataset's size, so FLEURS stays whole beside a capped LibriSpeech sample. Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from

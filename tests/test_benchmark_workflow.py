@@ -482,7 +482,7 @@ else:
         command = binaries / name
         command.write_text(f"#!{sys.executable}\n{body}\n")
         command.chmod(0o755)
-    runtime = {"llima": {"install_target": "llima@develop:abcfe372a575"}}
+    runtime = {"llima": {"install_target": "llima@v0.6.2"}}
     env = {**os.environ, "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
            "REGISTRY_PYTHON": sys.executable, "SIMA_MOLE_VENV_PATH": str(venv),
            "PIP_CACHE_DIR": str(tmp_path / "nvme/pip-cache"), "TMPDIR": str(tmp_path / "nvme/tmp"),
@@ -498,7 +498,7 @@ else:
         assert "Skipping install" in result.stdout
     else:
         assert json.loads(calls.read_text()) == {
-            "args": ["neat", "install", "--env", "production", "llima/mole@develop:abcfe372a575",
+            "args": ["neat", "install", "--env", "production", "llima/mole@v0.6.2",
                      "--install-dir", str(tmp_path / "nvme/work/mole")],
             "venv": str(venv), "cache": env["PIP_CACHE_DIR"], "tmp": env["TMPDIR"],
         }
@@ -1221,6 +1221,7 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     ("tools/model_report/speech_performance.py", "core", True),
     ("tools/model_inputs/fleurs.py", "core", True),
     ("tools/model_inputs/librispeech.py", "core", True),
+    ("tools/model_inputs/subset.py", "llima", True),
     ("tools/model_inputs/genai_transcription.py", "core", True),
 ])
 def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, backend, rejected) -> None:
@@ -1359,7 +1360,10 @@ elif command == 'resolve-accuracy-dataset':
     print({str(dataset)!r})
 elif command == 'model-component-artifacts':
     print({artifacts!r})
-elif command != 'check-report':
+elif command in ('check-report', 'check-accuracy-samples'):
+    with open({str(tmp_path / "checks")!r}, 'a') as checks:
+        print(' '.join(sys.argv[3:]), file=checks)
+else:
     raise AssertionError(command)
 ''')
     board = tmp_path / "board-python"
@@ -1404,6 +1408,16 @@ def test_accuracy_runner_passes_a_deployment_folder_in_place_of_mpks(tmp_path):
     assert "--mpk" not in arguments
     deployment = tmp_path / "compiled with spaces/clip_vit_b_16/w8a16/deployment"
     assert arguments[arguments.index("--deployment") + 1] == str(deployment)
+
+
+def test_accuracy_runner_checks_the_sample_count_after_the_report(tmp_path):
+    accuracy_runner(tmp_path)
+
+    report = tmp_path / "report"
+    assert (tmp_path / "checks").read_text().splitlines() == [
+        f"check-report {report} --repository {ROOT} --stage accuracy --model clip_vit_b_16 --build-profile w8a16",
+        f"check-accuracy-samples {report} --repository {ROOT} --model clip_vit_b_16",
+    ]
 
 
 @pytest.mark.parametrize("samples", [None, 500])

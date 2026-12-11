@@ -66,7 +66,7 @@ helper therefore recompiles the model, even when only `accuracy.py` imports it.
 | `compilation` | the source's `format` (`onnx` or `huggingface`), its pinned `source` (or `conversion`), and the `components` in run order |
 | `calibrations` | the dataset archives build profiles calibrate on |
 | `build_profiles` | the variants you can build, with each component's compiler `parameters` |
-| `numerical_fidelity` | optional compiled-versus-source comparison during compilation |
+| `numerical_fidelity` | optional quantized-versus-source comparison during compilation, before the MLA compile |
 | `accuracy`, `performance` | the DevKit stages the model declares |
 | `reference_metrics` | the scores the official model publishes |
 
@@ -218,6 +218,14 @@ comparable with the official model.
   mask, given as a model input, so the rows that hold data match the upstream
   model. The tests of Fluid Speech Pro's `surgery.py` show that its frame cleaner
   matches the upstream block with the mask and differs without it.
+- Export a cache-aware streaming encoder only at a lookahead its checkpoint was
+  trained with, and choose among those by measuring each. Nemotron 3.5 ASR
+  Streaming 0.6B lists 0, 3, 6, and 13 frames of 80 ms as
+  `supported_num_lookahead_tokens` in its `processor_config.json`, so its chunks
+  are 80, 320, 560, and 1120 ms. A shorter chunk returns text sooner. Its FP32
+  WER on all 647 FLEURS en-US test recordings was 0.0826 at both 320 and 560 ms,
+  so the FP32 model alone does not show what a chunk costs: measure the compiled
+  build on a DevKit at each chunk you consider.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.

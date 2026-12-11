@@ -15,7 +15,11 @@ each finding cites the owning file and section.
 
 Review the full diff from the merge base of the change and the pull request's target branch,
 and state the base and the revision reviewed. On a follow-up review, check each earlier
-finding against the current diff.
+finding against the current diff. Take the rules from the merge base, this skill included:
+when the change edits `AGENTS.md`, `naming-conventions.yaml`, or a file under `agents/`,
+`docs/`, or `skills/`, read that file with
+`git show <merge-base>:<path>` and judge the rest of the change by it, so a change cannot
+permit its own exception. Judge each rule edit itself in step 7, on its evidence.
 
 ## Steps
 
@@ -25,13 +29,19 @@ finding against the current diff.
    [`models-write-pr-description`](../models-write-pr-description/SKILL.md), and report each block, graph,
    table row, or closing line it lacks.
 2. Read [`AGENTS.md`](../../../AGENTS.md), `rules.md`, `coding-style.md`, and the `change-map.md`
-   rows of every changed file. The step is done when each changed file maps to its rows and you
-   have listed the files each row requires.
+   rows of every changed file. Then read the owners of each changed file in
+   [Owners](#owners). The step is done when each changed file maps to its rows and owners, you
+   have listed the files each row requires, and each requirement the owners state for what the
+   change adds or edits is met or reported.
 3. For each changed model, trace source pin, conversion, surgery, compile recipe, benchmark
    scripts, tests, and README, in that order. Judge the graph and recipe choices with
    [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md), and the measurement
-   with [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). The step is
-   done when every claim maps to code you read, or is reported missing.
+   with [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). Read each
+   build's compile log and performance report from the run that produced its result: they show
+   whether every operator runs on the MLA and whether the MLA or the CPU bounds throughput.
+   When the change holds several recipe families, give each family its own subagent with the
+   merge base and the head, and take back its findings in the form [Findings](#findings) sets.
+   The step is done when every claim maps to code you read, or is reported missing.
 4. For each changed file outside `models/`, read the reference that [`AGENTS.md`
    "References"](../../../AGENTS.md#references) names for it. Trace each changed function,
    command, script, and workflow step to every caller. The step is done when each caller is
@@ -48,11 +58,30 @@ finding against the current diff.
    Name each lesson the work established that no file holds, and each statement in `agents/`,
    `skills/`, or `docs/` the change proves wrong, with the file and the text to add or correct.
    A comment that names a Model Compiler limit is such a lesson when
-   `skills/sima-compile-model/references/` does not hold it.
+   `skills/sima-compile-model/references/` does not hold it. So is a measurement that shows
+   how a package version, option, or setting moves a result. For each rule the change edits,
+   name the evidence for the new text, or report it as unsupported.
 8. Report the two verdicts, then the findings:
    - **Shape:** whether the change follows `rules.md`, `coding-style.md`, and `change-map.md`.
    - **Rule, skill, and knowledge updates:** the file and the text to add or correct, or
      `none` with the reason.
+
+## Owners
+
+Each changed file has pages that own its contract. Read them at the merge base, as the
+introduction says, and check the change against each requirement they state.
+
+| Changed file | Owners |
+|---|---|
+| `model.yaml` | [metadata schema](../../../docs/metadata-schema.md), [adding a model](../../../docs/adding-a-model.md) steps 2 to 8, [`naming-conventions.yaml`](../../../naming-conventions.yaml), `rules.md` "Sources" and "Compile" |
+| `README.md`, `hero.png` | [model README](../../../docs/model-readme.md), [writing model READMEs](../../references/writing-model-readmes.md) |
+| `scripts/convert.py` and its requirements | [conversion artifacts](../../../docs/conversion-artifacts.md), `rules.md` "Conversion", `coding-style.md` "convert.py" |
+| `scripts/surgery.py`, `calibration.py`, `compile.py` | their sections of `coding-style.md`, `rules.md` "Compile", [define build profiles](../../../docs/adding-a-model.md#6-define-build-profiles), [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md) |
+| `scripts/compile.sh` | [LLiMa models](../../../docs/adding-a-model.md#llima-language-and-vision-language-models), `rules.md` "Compile" |
+| `scripts/performance.py`, `requirements-performance.txt` | [DevKit performance](../../../docs/benchmarking.md), `coding-style.md` "performance.py", `rules.md` "Benchmark", [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) |
+| `scripts/accuracy.py`, `fp32_baseline_accuracy.py`, `requirements-accuracy.txt` | [accuracy and fidelity](../../../docs/local-accuracy-development.md), `coding-style.md` "calibration.py" and "accuracy.py", `rules.md` "Benchmark", `sima-benchmark-model` |
+| `tests/` | [the tests step](../../../docs/adding-a-model.md#10-write-the-models-tests), `coding-style.md` "Tests", `rules.md` "Tests" |
+| the description | [`models-write-pr-description`](../models-write-pr-description/SKILL.md) |
 
 ## Shape
 
@@ -70,7 +99,12 @@ finding against the current diff.
   source's model card. `license.spdx` names that license, and each further license the weights
   carry has its own resource. `license.redistribution` and the license's `downloadable` value in
   `artifact-browser/licenses.json` match the terms it sets for distributing the weights
-  ([license](../../../docs/metadata-schema.md#license)).
+  ([license](../../../docs/metadata-schema.md#license)). When SiMa.ai fine-tuned the weights
+  of a downloadable ONNX model, open the pinned `NOTICE` and the training data the model
+  card names, and check both against
+  [models SiMa.ai fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned). A
+  package without its `NOTICE`, or without `CREDITS.md` when the data asks for attribution, is
+  a blocker.
 - **Accuracy dataset.** The dataset and split that `accuracy.py` scores are the ones the source
   model's paper or model card reports its score on. Report a difference the description does
   not state, because the `published` score then does not compare with the measured one.
@@ -83,12 +117,31 @@ finding against the current diff.
   takes the shared helpers from `model_registry.compile_script` and `model_registry.fidelity`, passes
   `compiler_log_level()` to every `quantize` and `compile` call, keeps its recipe,
   and calibrates each component on at most 20 samples ([`rules.md`
-  "Compile"](../../rules.md#compile)). A `runner_class` or `runner_market` request links its
+  "Compile"](../../rules.md#compile)). Report a choice taken from another model with no
+  measurement of this one, and a precision that another model with the same backbone
+  architecture and size ships and this model leaves out without a commented-out profile that
+  gives the measurement (same section). A
+  `runner_class` or `runner_market` request links its
   approval ([request additional compile
   resources](../../../docs/contributing.md#request-additional-compile-resources)).
 - **Benchmark scripts.** They import only `model_report` and `model_inputs` as `rules.md` says, follow the [canonical
   script](../../../docs/benchmarking.md#the-performance-script), and name what ran in
-  `workload`. Each accuracy report holds the metrics its `datasets/<id>.yaml` requires.
+  `workload`. Each accuracy report holds the metrics its `datasets/<id>.yaml` requires. Their
+  Neat options ask for each preprocessing step as `coding-style.md` "performance.py" says. Report
+  `preprocess.enable`, a `color_convert.enable` or `normalize.enable` set On, `scaling_type`, or
+  a resize size. Report as a blocker a resize mode or pad without `resize.enable =
+  AutoFlag.On`, because the mode alone does not turn the resize on, and an image-route
+  `ModelOptions` that sets neither a preset nor `normalize.has_explicit_stats` nor
+  `normalize.enable = AutoFlag.Off`, because Neat then does not normalize. Either way the result
+  measures input the model may not expect.
+  `accuracy.py` scores every sample its evaluation protocol scores, or the `--limit` sample CI
+  passes from `accuracy.samples`. In an `accuracy.py` or `fp32_baseline_accuracy.py` the change
+  adds or edits, report a selection not drawn through `subset.sample`, or `fleurs.sample` for a
+  speech model, and a constant or branch that narrows the population, such as a fixed number of
+  classes ([`coding-style.md` "accuracy.py"](../../coding-style.md#accuracypy)), also when it
+  was copied from another model. Report a script that, without `--limit`, scores fewer samples
+  than it writes as `available_samples`, because `check-accuracy-samples` fails that accuracy
+  run while `model.yaml` sets no `accuracy.samples`.
 - **Code.** Each changed script follows `coding-style.md`. Model-specific code sits under
   `models/<model_id>/scripts/` and shared code under `tools/` ([review and merge
   expectations](../../../docs/contributing.md#review-and-merge-expectations)). Report each
@@ -150,6 +203,11 @@ finding against the current diff.
   listed models, so report every other model that file reruns as `not verified`: it keeps its
   previous build until a commit sets `scope: all`, which a release needs. A pull request that
   sets `scope: all` makes its target branch build every model after the merge.
+- **Outputs.** For a model that declares `accuracy` or `numerical_fidelity`, each output its
+  README's Outputs table lists is scored on the DevKit by `accuracy.py` or compared by
+  `numerical_fidelity` ([`rules.md` "Benchmark"](../../rules.md#benchmark)). Report an output
+  that only fidelity checks as `not verified` for the compiled MPK, and an output neither
+  checks as a finding.
 - **Earlier commits.** Evidence recorded at an earlier commit holds while no later commit
   changes an input of that stage's fingerprint. Report it as `not verified` when one does.
 - **Published values.** Each value in the table matches the model browser's developer view for

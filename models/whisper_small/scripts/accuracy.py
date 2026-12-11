@@ -28,7 +28,7 @@ from typing import Any
 
 import model_report
 import numpy as np
-from model_inputs import fleurs, genai_transcription, librispeech
+from model_inputs import fleurs, genai_transcription, librispeech, subset
 from model_report import speech_accuracy, speech_error_rates
 from model_report.speech_transcript import StageClock, Step
 
@@ -106,7 +106,7 @@ def score(
     available = reader.recordings(dataset)
     # --limit caps each dataset, and one with fewer recordings is scored whole, so FLEURS stays whole beside a
     # capped LibriSpeech.
-    recordings = reader.sample(available, None if limit is None else min(limit, len(available)))
+    recordings = subset.sample(available, None if limit is None else min(limit, len(available)))
     # The server drops a recording's audio past the window, so a longer recording is left out and counted.
     window_samples = transcriber.window_seconds * reader.SAMPLE_RATE
     scored = [recording for recording in recordings if recording.sample_count <= window_samples]

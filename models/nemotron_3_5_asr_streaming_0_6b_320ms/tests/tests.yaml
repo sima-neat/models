@@ -1,0 +1,22 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w8a16:
+      fleurs-en-us-test:
+        wer: 0.0856
+        wer_as_written: 0.1110
+        cer: 0.0380
+      # Provisional, from the FP32 baseline: the first published run replaces it.
+      librispeech-val:
+        wer: 0.0760
+        wer_as_written: 0.0790
+        cer: 0.0346
+performance:
+  run_tests: true
+  expected:
+    w8a16:
+      rtfx: 7.5

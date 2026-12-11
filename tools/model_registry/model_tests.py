@@ -117,6 +117,22 @@ def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, repo
     return shortfalls
 
 
+def accuracy_sample_shortfalls(model_dir: str | Path, report: dict[str, Any]) -> list[str]:
+    """Each dataset of an accuracy report that scored fewer samples than it holds while model.yaml declares no
+    accuracy.samples, so the published score covers a subset model.yaml does not show."""
+    # model.py imports this module.
+    from .model import load_model
+
+    if "samples" in load_model(model_dir)["accuracy"]:
+        return []
+    return [
+        f"{name}: evaluated {result['evaluated_samples']} of {result['available_samples']} samples; "
+        "accuracy.samples in model.yaml must declare a subset"
+        for name, result in report["datasets"].items()
+        if result["evaluated_samples"] != result["available_samples"]
+    ]
+
+
 def _shortfalls(label: str, expected: dict[str, float], metrics: dict[str, float], drop: float) -> list[str]:
     shortfalls = []
     for name, value in expected.items():

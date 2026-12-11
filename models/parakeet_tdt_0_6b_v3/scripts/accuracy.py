@@ -28,7 +28,7 @@ from typing import Any
 
 import model_report
 import numpy as np
-from model_inputs import fleurs, librispeech
+from model_inputs import fleurs, librispeech, subset
 from model_report import speech_accuracy, speech_error_rates
 from model_report.speech_transcript import StageClock, Step
 
@@ -284,7 +284,7 @@ def score(
     available = reader.recordings(dataset)
     # --limit caps each dataset, and one with fewer recordings is scored whole, so FLEURS stays whole beside a
     # capped LibriSpeech.
-    recordings = reader.sample(available, None if limit is None else min(limit, len(available)))
+    recordings = subset.sample(available, None if limit is None else min(limit, len(available)))
     audio = (reader.read_audio(dataset, recording) for recording in recordings)
     transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
         transcriber.transcribe, audio, total=len(recordings)

@@ -93,6 +93,11 @@ later or never. Apply them while you write.
   form](../docs/adding-a-model.md#3-pin-every-input), such as an official
   upstream GitHub release asset, only as a fallback, with its SHA-256 and byte
   count, and explain the fallback in a comment in `model.yaml`.
+- **Ship the notices of weights SiMa.ai fine-tuned.** Every package of such a downloadable
+  ONNX model installs `licenses/NOTICE`, which says SiMa.ai changed the original weights, and
+  `licenses/CREDITS.md` when a work in the training data asks for attribution. The model page
+  and the checkpoint's repository do not travel with a package
+  ([models SiMa.ai fine-tuned](../docs/metadata-schema.md#models-simaai-fine-tuned)).
 
 ### Conversion
 
@@ -126,6 +131,13 @@ later or never. Apply them while you write.
   longer declares, so a maintainer first withdraws it on each of those branches
   ([when a promoted profile leaves
   `model.yaml`](references/promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
+- **Back a recipe choice taken from another model with a measurement of this one.** A
+  precision another model leaves out or an option it sets holds for this model only with a
+  measurement of this model behind it, because quantization error depends on the network's
+  operators and value ranges. When another model in `models/` has the same backbone
+  architecture at the same size, whatever its task or head, declare each weight and
+  activation precision it ships. Leave one out as a commented-out profile, as the bullet above
+  says, whose comment gives the measurement that rules it out.
 - **Calibrate on at most 20 samples.** Keep each component's `calibration_samples` at 20 or
   fewer, because each sample adds compile time to every build and nothing validates the
   parameter.
@@ -171,10 +183,15 @@ later or never. Apply them while you write.
   two packages from it, without `model_registry` imports, YAML configuration, registry
   credentials, or downloads. They take verified local paths: `--mpk`, or `--deployment` for
   a build packaged as a deployment folder, `--dataset`, `--output`, and `--resources` when
-  the model declares supporting files. `accuracy.py` also takes `--limit`, the number of
-  samples to score. `model_report` needs only the Python standard library,
+  the model declares supporting files. `accuracy.py` also takes `--limit`, the size of
+  the seeded sample to score. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
+- **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each
+  output the README's Outputs table lists is scored on the DevKit by `accuracy.py` or compared
+  with the source model by `numerical_fidelity`. Fidelity runs on the quantized graph before
+  the MLA compile, so only the DevKit score covers what the compiled MPK returns. The
+  description lists each output that only fidelity checks under `Not verified`.
 - **The benchmark tooling asks who measures a model, not how it is packaged.** A deployment
   folder that transcribes speech is packaged like a language model, and PyNeat measures it
   like a vision model. Shared benchmark code that must tell them apart calls
@@ -183,10 +200,16 @@ later or never. Apply them while you write.
 - **Benchmark code that chooses nothing about the measurement is written once, in a new module
   under `tools/model_inputs`.** List the module in its stage's tooling list in
   `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
-  are inputs of every model. Preprocessing, the sample selection, the decode, and the scorer
-  stay in the model's script, because they show how the number was measured. Move a copy that
-  models already hold only in a change that remeasures every model, because an edit to
-  `accuracy.py` or `performance.py` reruns that model's stage.
+  are inputs of every model. Preprocessing, the decode, and the scorer stay in the model's
+  script, because they show how the number was measured. The loop that runs the model and hands
+  its outputs to scorer threads stays there too, even where several models' loops match, so a
+  reader follows the run and the scoring in one file. Of these choices, only the sample selection
+  is shared. Each `accuracy.py` builds the population its protocol scores and draws from it with
+  `sample` from `tools/model_inputs/subset.py`, because a subset decides the published score and
+  every model must draw it the same declared way ([`coding-style.md`
+  "accuracy.py"](coding-style.md#accuracypy)). Move a copy that models already hold only in a
+  change that remeasures every model, because an edit to `accuracy.py` or `performance.py`
+  reruns that model's stage.
 - **A task whose models must compare measures through one shared module per stage.** Speech
   recognition is that task today. Every model with the task `automatic_speech_recognition`
   times its recordings with `measure_transcription` and writes its report with `report` from
@@ -195,9 +218,10 @@ later or never. Apply them while you write.
   `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
   `tools/model_inputs/fleurs.py`, and one that measures LibriSpeech with
-  `tools/model_inputs/librispeech.py`. The sample selection and the scorer are shared here, unlike the rule
-  above, because two speech models compare only when both transcribe the same recordings and
-  count the same errors. `fleurs.py` is an input of both speech stages of every speech model.
+  `tools/model_inputs/librispeech.py`, and draws its `--limit` sample with `subset.sample`.
+  The sample selection and the scorer are shared here, unlike the rule above,
+  because two speech models compare only when both transcribe the same recordings and count the
+  same errors. `fleurs.py` is an input of both speech stages of every speech model.
   `librispeech.py` is an input of the accuracy stage of a model whose accuracy datasets include
   `librispeech` only (`DATASET_READER_TOOLING` in `fingerprints.py`), so a change to it reruns
   no other model. A model that scores several datasets takes one `--dataset <name>=<directory>`
@@ -251,6 +275,17 @@ later or never. Apply them while you write.
 
 - **Approval comes from the server.** Read `approved_deployments` and
   `branch_deployments` as Vulcan returns them. Never write or infer one.
+
+### Dependency pins
+
+- **Pin only stable releases.** Each pin in `deps/manifest.json`, the platform, Model
+  Compiler, Neat Core, and LLiMa, names a published release, never a branch build such as
+  `develop`, because a customer reproduces the published results with released packages.
+- **Pin the LLiMa release of the Core release's version,** such as `llima@v0.6.2` beside
+  `core@v0.6.2`. Installing Core puts LLiMa's runtime packages of Core's version
+  (`sima-lmm-core`, `sima-lmm-cli`) on the DevKit, but not MoLE. The LLiMa pin installs MoLE
+  separately, and MoLE drives that runtime. Move both pins in one change.
+  `resolve-benchmark-runtime` in `dependencies.py` rejects any other LLiMa pin.
 
 ### Machine-specific values
 

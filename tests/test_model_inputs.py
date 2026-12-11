@@ -4,6 +4,7 @@ requests that model scripts share."""
 from __future__ import annotations
 
 import io
+import random
 import struct
 import tarfile
 import wave
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from model_inputs import fleurs, genai_transcription, librispeech
+from model_inputs import fleurs, genai_transcription, librispeech, subset
 from model_inputs.frame import FILL, FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.images import image_names, read_images
 
@@ -106,8 +107,9 @@ def _wav(samples: np.ndarray, *, rate: int = 16000, channels: int = 1, extra_chu
     floating = samples.dtype == np.float32
     payload = samples.astype("<f4" if floating else "<i2").tobytes()
     width = samples.dtype.itemsize
-    encoding = struct.pack("<HHIIHH", 3 if floating else 1, channels, rate, rate * width * channels,
-                           width * channels, width * 8)
+    encoding = struct.pack(
+        "<HHIIHH", 3 if floating else 1, channels, rate, rate * width * channels, width * channels, width * 8
+    )
     chunks = b"fmt " + struct.pack("<I", len(encoding)) + encoding + extra_chunk
     if floating:
         chunks += b"fact" + struct.pack("<II", 4, len(samples))
@@ -169,6 +171,45 @@ def test_fleurs_sample_is_the_same_seeded_recordings_every_time() -> None:
     assert sampled != available[:10] and sampled[-1].filename > "050.wav"
     assert fleurs.sample(available, None) == available
     assert fleurs.sample(available, 0) == []
+
+
+def test_subset_sample_without_a_limit_is_a_copy_of_every_item() -> None:
+    available = ("b.jpg", "a.jpg")
+
+    sampled = subset.sample(available, None)
+
+    assert sampled == ["b.jpg", "a.jpg"] and isinstance(sampled, list)
+
+
+@pytest.mark.parametrize("limit", [0, -1, 4])
+def test_subset_sample_rejects_a_limit_outside_the_population(limit: int) -> None:
+    with pytest.raises(ValueError, match=f"cannot select {limit} samples from 3"):
+        subset.sample(["a", "b", "c"], limit)
+
+
+def test_subset_sample_keeps_the_populations_order() -> None:
+    available = [f"{index:04}" for index in reversed(range(1000))]
+
+    sampled = subset.sample(available, 100)
+
+    chosen = set(sampled)
+    assert sampled == [name for name in available if name in chosen]
+
+
+@pytest.mark.parametrize(("population", "limit"), [(50000, 5000), (5000, 2000), (1000, 100), (7, 3)])
+def test_subset_sample_selects_what_the_inline_seeded_draw_selected(population: int, limit: int) -> None:
+    available = [f"{index:06}.jpg" for index in range(population)]
+
+    sampled = subset.sample(available, limit)
+
+    # Accuracy scripts drew sorted(random.Random(0).sample(available, limit)) before this module.
+    assert sampled == sorted(random.Random(0).sample(available, limit))
+
+
+def test_subset_sample_draws_the_classes_the_inline_draw_drew() -> None:
+    sampled = subset.sample(list(range(1000)), 100)
+
+    assert set(sampled) == set(random.Random(0).sample(range(1000), 100))
 
 
 def test_fleurs_performance_recordings_are_the_first_that_hold_thirty_seconds(tmp_path: Path) -> None:
@@ -268,10 +309,13 @@ def _write_librispeech(directory: Path, chapters: dict[str, dict[str, tuple[str,
 
 
 def test_librispeech_recordings_come_in_filename_order_with_their_transcripts(tmp_path: Path) -> None:
-    dataset = _write_librispeech(tmp_path, {
-        "7902-96591": {"7902-96591-0000": ("FIRST SENTENCE", 16000), "7902-96591-0001": ("IT'S SECOND", 8000)},
-        "367-130732": {"367-130732-0000": ("THIRD", 4000)},
-    })
+    dataset = _write_librispeech(
+        tmp_path,
+        {
+            "7902-96591": {"7902-96591-0000": ("FIRST SENTENCE", 16000), "7902-96591-0001": ("IT'S SECOND", 8000)},
+            "367-130732": {"367-130732-0000": ("THIRD", 4000)},
+        },
+    )
 
     assert librispeech.recordings(dataset) == [
         librispeech.Recording("367-130732-0000.wav", "THIRD", 4000),
@@ -306,19 +350,6 @@ def test_librispeech_requires_a_transcript_file(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="holds no .trans.txt file"):
         librispeech.recordings(tmp_path)
 
-
-def test_librispeech_sample_is_the_same_seeded_recordings_as_fleurs_draws() -> None:
-    available = [librispeech.Recording(f"1-2-{index:04}.wav", "", 1) for index in range(100)]
-
-    sampled = librispeech.sample(available, 10)
-
-    assert sampled == librispeech.sample(available, 10) and len(set(sampled)) == 10
-    assert sampled == sorted(sampled, key=lambda recording: recording.filename)
-    # The same draw as fleurs.sample, so a model's sample of one dataset is chosen like its sample of the other.
-    assert [recording.filename for recording in sampled] == [
-        recording.filename for recording in fleurs.sample([fleurs.Recording(r.filename, "", 1) for r in available], 10)
-    ]
-    assert librispeech.sample(available, None) == available
 
 
 def test_librispeech_audio_reads_pcm16_as_float32_at_full_scale(tmp_path: Path) -> None:
@@ -361,9 +392,7 @@ def _format(encoding: int, channels: int, rate: int, bits: int) -> bytes:
         (_format(1, 1, 16000, 16) + b"data\x00\x00\x00\x00", "expected nonempty audio"),
     ],
 )
-def test_librispeech_rejects_a_file_that_is_not_a_pcm16_recording(
-    tmp_path: Path, content: bytes, message: str
-) -> None:
+def test_librispeech_rejects_a_file_that_is_not_a_pcm16_recording(tmp_path: Path, content: bytes, message: str) -> None:
     dataset = _write_librispeech(tmp_path, {"1-2": {"1-2-0000": ("A", 4)}})
     (dataset / librispeech.SPLIT / "1/2/1-2-0000.wav").write_bytes(content)
 

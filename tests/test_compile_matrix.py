@@ -959,10 +959,13 @@ def test_native_performance_fingerprint_tracks_core_and_mole(tmp_path, dependenc
     model_dir = _copy_repository(tmp_path, "qwen3_0_6b")
     model = load_and_validate_model(model_dir)
     builds = {"model": {"run_id": "compiled-target"}}
-    before = benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance")
     path = tmp_path / "deps/manifest.json"
     manifest = json.loads(path.read_text())
-    manifest[dependency]["install_target"] = f"{'core' if dependency == 'neat-core' else 'llima'}@develop:{'1' * 12}"
+    # A Core branch package has no release version, so the LLiMa release can change on its own.
+    manifest["neat-core"]["install_target"] = f"core@develop:{'1' * 12}"
+    path.write_text(json.dumps(manifest))
+    before = benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance")
+    manifest[dependency]["install_target"] = f"core@develop:{'2' * 12}" if dependency == "neat-core" else "llima@v0.6.3"
     path.write_text(json.dumps(manifest))
 
     assert benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance") != before
