@@ -53,10 +53,9 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: its COCO val2017 keypoint mAP is 0.000 where FP32 scores 0.235 on the same 50 seeded images (133
-  # people), 100% below, more than the 8% that model-registry validate allows; w16a16 scores 0.233 there. Measured
-  # with Model Compiler 3.0.1.0 in its host simulator, calibrated on 20 COCO train2017 people standing in for
-  # cal2017. It compiles to one MLA segment. compile.py keeps its recipe.
+  # No w8a8: its COCO val2017 keypoint mAP of 0.000, measured on a DevKit with Model Compiler 3.0.1.0, is 100%
+  # below the FP32 baseline's 0.2037, more than the 8% that model-registry validate allows. It compiles to one MLA
+  # segment. compile.py keeps its recipe.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:

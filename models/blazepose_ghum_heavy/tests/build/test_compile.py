@@ -17,11 +17,10 @@ from onnx import helper, numpy_helper
 
 OPSET = onnx_opset_version()
 # The least cosine with the converted ONNX each output of a build keeps on the 5 fidelity people. Model Compiler
-# 3.0.1.0 measured w16a16 at 0.9944, 0.9387 and 0.9972 on 5 COCO train2017 people selected the same way; a floor allows
-# three times the measured loss, 1 - cosine, rounded down to two decimals. The w8a8 recipe, at 0.850 and 0.944 on
-# Identity and Identity_4, fails them.
+# 3.0.1.0 measured w16a16 at 0.9941, 0.9995 and 0.9957; a floor allows three times the measured loss, 1 - cosine,
+# rounded down to two decimals. The w8a8 recipe, at 0.829 and 0.930 on Identity and Identity_4, fails them.
 FIDELITY_FLOORS = {
-    "w16a16": {"Identity": 0.98, "Identity_1": 0.81, "Identity_4": 0.99},
+    "w16a16": {"Identity": 0.98, "Identity_1": 0.99, "Identity_4": 0.98},
 }
 
 
