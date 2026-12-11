@@ -334,8 +334,8 @@ fields of the two reports with the page:
 
 | Report | Field in `model-report.json` | Label on the model page |
 | --- | --- | --- |
-| `results/performance` | `metrics.throughput_fps` | Throughput |
-| `results/performance` | `metrics.latency_avg_ms` | Average latency |
+| `results/performance` | `metrics.throughput_fps` | Pipeline throughput |
+| `results/performance` | `metrics.latency_avg_ms` | Pipeline latency |
 | `results/accuracy` | `datasets["coco-2017-val"].metrics.coco_map` | mAP 50–95, shown as a percentage |
 
 The page's SoC power tile adds up separate power readings and a fixed 0.5 W estimate, and

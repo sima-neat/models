@@ -198,20 +198,28 @@ in this order:
    [README requirements](model-readme.md).
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
-   A speech recognition model shows RTFx, the average latency of one step, and
-   SoC power, and its Performance Details list the step's audio features,
-   encoder, and decoder latency when the report holds them. Other Core models show four tiles: throughput, average latency, average SoC
-   power, and inferences
-   per watt, which is throughput in inferences/s divided by that SoC power
-   in watts and is shown without a unit. SoC power is the MLA rail plus the SoC
-   VDD rail, both measured, plus a fixed 0.5 W estimate for the SoC's interfaces,
-   such as PCIe, Ethernet, DDR, and camera. The estimate stands in for the rails
-   that feed them, which SoC power leaves out. Throughput and average latency are end
-   to end, over the whole execution graph. A single-component model whose report
-   has a `latency_us` above 0 for every MLA stage shows its **MLA-only latency**
-   in place of SoC power: the mean time the MLA spends executing the compiled
-   model, the sum of those `latency_us` values
-   ([MLA profiling](benchmarking.md#mla-profiling)). Energy per
+   The tiles of a model that Core measures are:
+   - **Accelerator-only latency**: the mean time the MLA spends executing the compiled
+     model, the sum of the stages' `latency_us` values
+     ([MLA profiling](benchmarking.md#mla-profiling)). A model measured as a whole across
+     several components, such as RF-DETR, has no single value, and a result can lack
+     the MLA timings. Both show **Pipeline latency** here: the mean time for one
+     inference through the whole pipeline.
+   - **Pipeline throughput**: the mean inferences per second through the whole pipeline.
+     The pipeline readings cover preprocessing, model inference, and postprocessing, the
+     steps the Execution Graph shows. Postprocessing that a model's README leaves to the
+     application, such as a softmax, is not included.
+   - **SoC power**: the MLA rail plus the SoC VDD rail, both measured, plus a
+     fixed 0.5 W estimate for the SoC's interfaces, such as PCIe, Ethernet, DDR,
+     and camera. The estimate stands in for the rails that feed them, which SoC
+     power leaves out.
+   - **Inferences/Watt**: the pipeline throughput in inferences/s divided by SoC
+     power in watts, shown without a unit.
+
+   A speech recognition model shows RTFx and the mean latency of one step in
+   place of the first two, and no inferences per watt. Its Performance
+   Details list the step's audio features, encoder, and decoder latency when the
+   report holds them. Energy per
    inference, which uses SoM power, is in the CSV. The line below them says when the result was
    measured; the workload the report records is in the CSV. In the developer UI it also links the commit and GitHub workflow
    of the run that measured the profile. A benchmark run is reused until its
@@ -282,9 +290,11 @@ in this order:
    measured or simulated, or whose board and simulator stages differ, says so instead.
    Customers do not see this section, because its rates rest on a simulator estimate.
    **Performance Details** has three cards on the left:
-   **Performance** with the throughput, the latency as mean / p50 / p95 / p99
-   in one row, the MLA-only latency, and the MLA-only throughput, which is the
-   batch size of the execution plan divided by the MLA-only latency; **Temperature (Junction)**
+   **Performance** with the pipeline throughput, the pipeline latency as
+   mean / p50 / p95 / p99 in one row, and the accelerator-only throughput and
+   latency. The accelerator-only throughput is the batch size divided by the
+   accelerator-only latency. A component without a `latency_us` above 0 for every MLA stage
+   has neither; **Temperature (Junction)**
    with the SoC temperature, the hottest on-die sensor of each sample;
    and **CPU** with the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak. On the right,
@@ -304,7 +314,7 @@ in this order:
    Sentinel version and the samples behind the board readings, or why they
    are missing) and the runtime. Beside it, **Raw result** downloads the
    model report and **Download CSV** saves one table of the result's context,
-   every metric, SoC power, every SoM rail, every CPU core, and all compiled layer timings.
+   every metric, each component's accelerator-only throughput and latency, SoC power, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
    so a new metric shows up without a browser change. The developer UI lists the
    SoM temperature there.
@@ -332,11 +342,10 @@ in this order:
    LLM or VLM.
    The tiles, context line, and **Performance Details** are the
    [whole-model result](benchmarking.md#multi-component-models), with the
-   components and CPU step running together. Such a model keeps the SoC power
-   tile, and the Performance card lists each component's MLA-only latency and
-   throughput. When each component was also measured alone, with Core's benchmark of
-   that component on its own, the same card lists **Standalone latency** and
-   **Standalone throughput** below them in the same form, one row per component in
+   components and CPU step running together. The Performance card lists each component's
+   accelerator-only throughput and latency. When each component was also measured alone, with Core's benchmark of
+   that component on its own, the same card lists its throughput and latency under the
+   **Pipeline throughput** and **Pipeline latency** rows, one row per component in
    the order it runs. They do not add up to the whole model. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's readings alone and its

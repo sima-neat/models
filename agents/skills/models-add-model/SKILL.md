@@ -16,6 +16,10 @@ Keep the change inside the model's folder. A shared file such as
 `scripts/run_model_compilation.sh` is an input of every model, so an edit to it reruns models
 this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#before-a-push)).
 
+Before a change to what a model publishes, such as its license's `downloadable`, a catalog field,
+or the files in its package, check how [`sima-cli`](https://github.com/sima-neat/sima-cli) reads it
+([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)).
+
 ## Steps
 
 1. Decide what the product contains, as
