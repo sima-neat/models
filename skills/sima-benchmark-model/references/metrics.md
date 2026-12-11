@@ -15,11 +15,11 @@ required metric fails the stage in CI.
 
 | Metric | Label | Unit | Better | Comes from |
 | --- | --- | --- | --- | --- |
-| `latency_avg_ms` (required) | Pipeline latency | ms | lower | Core `latency_ms` |
-| `latency_p50_ms` | Pipeline latency p50 | ms | lower | Core `latency_p50_ms` |
-| `latency_p95_ms` | Pipeline latency p95 | ms | lower | Core `latency_p95_ms` |
-| `latency_p99_ms` | Pipeline latency p99 | ms | lower | Core `latency_p99_ms` |
-| `throughput_fps` (required) | Pipeline throughput | inferences/s | higher | Core `fps` |
+| `latency_avg_ms` (required) | Average latency | ms | lower | Core `latency_ms` |
+| `latency_p50_ms` | Latency p50 | ms | lower | Core `latency_p50_ms` |
+| `latency_p95_ms` | Latency p95 | ms | lower | Core `latency_p95_ms` |
+| `latency_p99_ms` | Latency p99 | ms | lower | Core `latency_p99_ms` |
+| `throughput_fps` (required) | Throughput | inferences/s | higher | Core `fps` |
 | `avg_power_watts` (required) | SoM power | W | lower | mean of telemetry `power_som_watts` |
 | `energy_per_inference_joules` (required) | Energy / inference | J/inference | lower | `avg_power_watts / throughput_fps` |
 | `peak_power_watts` | Peak SoM power | W | lower | maximum of `power_som_watts` |

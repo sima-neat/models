@@ -1429,7 +1429,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "This result format is not supported by this browser." in script
     assert '<p class="muted-message">Not measured at this revision.</p>' in script
     # Each headline tile shows one number; Performance Details has three cards on the left and two on the right.
-    assert "const tiles = kpiTiles(performance) + socPowerTiles(" in script
+    assert "const tiles = kpiTiles(performance.measurements) + socPowerTiles(" in script
     # A speech recognition report's headline is RTFx with the latency of one step.
     assert 'const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];' in script
     assert '"Performance Details", details.markup' in script
@@ -1437,7 +1437,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
                  '["power", "Power"', '["memory", "Memory"']:
         assert card in script
     assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);' in script
-    assert '["Pipeline throughput (mean)", ["throughput_fps"]' in script
+    assert '["Throughput", ["throughput_fps"]' in script
     assert "sync_throughput_fps" not in browser
     assert "batchSize" not in browser
     assert "cpuCores: cpuCores(report.telemetry)" in reports
@@ -1446,7 +1446,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert '<p class="metric-caption core-legend"><span><b></b>Average</span><span><i></i>Peak</span></p>' in script
     assert ".core-load {" in styles
     assert '<span class="qualifier">' in script
-    assert '["Pipeline latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms",' in script
+    assert '["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms",' in script
     assert "`${performance.cpuCores.length} cores`" in script
     assert 'const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];' in script
     assert 'download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV' in script
@@ -1615,9 +1615,7 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     assert 'if (compareLink) state.comparePicks = picksFromUrl(link);' in script
     # The model page the reader came from fills the first empty picker.
     assert "if (viewed && !state.comparePicks.includes(viewed) && empty >= 0)" in script
-    rows = (
-        "Pipeline throughput", "Pipeline latency", "SoM power", "Energy per inference", "Headline metric", "Published",
-    )  # fmt: skip
+    rows = ("Throughput", "Latency", "SoM power", "Energy per inference", "Headline metric", "Published")
     for row in (f'"{label}"' for label in rows):
         assert row in script
     assert '<span class="sr-only"> (best)</span>' in script

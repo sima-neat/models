@@ -466,7 +466,7 @@ async function checkTaskComparison(browser, base) {
         const tooltip = page.getByRole('tooltip');
         await tooltip.waitFor();
         if (!await tooltip.locator('strong').innerText()) throw new Error('tooltip is missing model name');
-        if (JSON.stringify(await tooltip.locator('dt').allTextContents()) !== JSON.stringify(['Variant', 'Pipeline throughput', 'Accuracy'])) throw new Error('tooltip fields are incomplete');
+        if (JSON.stringify(await tooltip.locator('dt').allTextContents()) !== JSON.stringify(['Variant', 'Throughput', 'Accuracy'])) throw new Error('tooltip fields are incomplete');
         const topmostKey = await topmost.getAttribute('data-compare-toggle');
         if (await tooltip.locator('dd').first().innerText() !== topmostKey.split('.').at(-1).toUpperCase()) throw new Error('tooltip names the wrong variant');
         if (!/inferences\/s/.test(await tooltip.innerText()) || !/%/.test(await tooltip.innerText())) throw new Error('tooltip is missing measured throughput or accuracy');
@@ -507,11 +507,11 @@ async function checkTaskComparison(browser, base) {
         const pipelineKey = await pipelinePoints.first().getAttribute('data-compare-toggle');
         if (await add.locator(`option[value="${pipelineKey}"]`).count()) await add.selectOption(pipelineKey);
         const columnKeys = await page.locator('.compare-table thead .compare-remove').evaluateAll(buttons => buttons.map(button => button.dataset.compareToggle));
-        const pipelineThroughput = await page.locator('.compare-table tbody tr', {hasText: 'Pipeline throughput'}).locator('td').nth(columnKeys.indexOf(pipelineKey)).innerText();
+        const pipelineThroughput = await page.locator('.compare-table tbody tr', {hasText: 'Throughput'}).locator('td').nth(columnKeys.indexOf(pipelineKey)).innerText();
         if (!/inferences\/s/.test(pipelineThroughput)) throw new Error('multi-component model shows no throughput');
         if (await page.locator('[data-compare-control="axis"] option[value="latency"]').count()) throw new Error('latency remains selectable as an axis');
         const chartLabels = await page.locator('.compare-axis-title').allTextContents();
-        if (chartLabels[0] !== 'Pipeline throughput (inferences/s)' || !chartLabels[1].includes('mAP')) throw new Error('accuracy/throughput axes changed');
+        if (chartLabels[0] !== 'Throughput (inferences/s)' || !chartLabels[1].includes('mAP')) throw new Error('accuracy/throughput axes changed');
         if (!(await page.locator('.compare-chart-dataset').innerText()).includes('coco-2017')) throw new Error('chart does not identify its accuracy dataset');
         await page.locator('[data-compare-control="task"]').selectOption('image_classification');
         await add.waitFor();

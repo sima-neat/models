@@ -40,8 +40,8 @@ and select the build profile's tab. Compare these fields:
 
 | Report | Field in `model-report.json` | Label on the model page |
 | --- | --- | --- |
-| performance | `metrics.throughput_fps` | Pipeline throughput |
-| performance | `metrics.latency_avg_ms` | Pipeline latency |
+| performance | `metrics.throughput_fps` | Throughput |
+| performance | `metrics.latency_avg_ms` | Average latency |
 | accuracy | `datasets["<source id>"].metrics.<metric>` | the metric's label, such as mAP 50–95 for `coco_map`, shown as a percentage |
 
 The page's SoC power tile adds up separate power readings and a fixed 0.5 W

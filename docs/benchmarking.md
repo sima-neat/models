@@ -358,7 +358,7 @@ whole unless each component also carries `metrics`, `workload` and `telemetry`
 measured alone, so the model's publication fails without them.
 The model page keeps the whole-model result as the headline and lists each
 component's own latency and throughput in the Performance card, under the whole
-model's Pipeline throughput and Pipeline latency rows, in both the customer and developer views.
+model's Throughput and Latency rows, in both the customer and developer views.
 
 Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where `fps_i` is component i's
 throughput alone on the same board and `n_i` the inferences of it one output needs,
@@ -451,7 +451,7 @@ keeps under each component:
 - `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`, the
   time the MLA spends executing the stage, which MLA-RT's `--stats` file reports
   as `tile.lat`. The model browser shows a component's sum as its
-  [accelerator-only latency](model-browser.md#the-model-page).
+  [MLA-only latency](model-browser.md#the-model-page).
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
 A stage index counts all executable stages, including CPU (`A65`) stages, so MLA

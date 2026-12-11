@@ -154,8 +154,8 @@ visitor can see.
 - Show one whole-model result per build profile by default. When
   `performance.scope` is `components`, keep each component's measurements separate.
   A whole-model result of several components keeps its headline, and lists each
-  component measured on its own under the Pipeline throughput and Pipeline
-  latency rows of its Performance card.
+  component measured on its own under the Throughput and Latency rows of its
+  Performance card.
 - Show layer timings and execution plans per component. Never add component
   numbers together, and never mark one component best against a different component.
 - Render the current model report version, version 1. A metric with no tile or card

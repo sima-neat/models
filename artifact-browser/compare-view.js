@@ -48,8 +48,8 @@ function comparableTask(task, variants) {
 }
 
 const PERFORMANCE_ROWS = [
-  ["throughput_fps", "Pipeline throughput"],
-  ["latency_avg_ms", "Pipeline latency"],
+  ["throughput_fps", "Throughput"],
+  ["latency_avg_ms", "Latency"],
   ["avg_power_watts", "SoM power"],
   ["energy_per_inference_joules", "Energy per inference"],
   ["mla_memory_peak_mib", "Peak MLA memory"],
@@ -207,7 +207,7 @@ function comparisonPlot(columns) {
   return measurementChart(columns, plotted.map(point => ({...point,
     label: `${point.column.option.model.display_name || point.column.option.model.model_id} · ${variantLabel(point.column.option.profile)}: ${point.x} inferences/s, accuracy ${point.column.accuracy.value}`,
   })), {
-    title: "Accuracy & speed", xLabel: "Pipeline throughput (inferences/s)", yLabel,
+    title: "Accuracy & speed", xLabel: "Throughput (inferences/s)", yLabel,
     subtitle: accuracy?.dataset ? `Dataset: ${datasetName(accuracy.dataset)}` : "",
     // Every task names its dataset and metric in the same place, also when there is only one to choose.
     controls: axes.length ? selectControl("Dataset & metric", "axis", axes, state.compareAxis) : "",
@@ -300,7 +300,7 @@ export function showComparisonTooltip(point) {
     ${generative ? field("Parameters", parameterText(column.option.model)) +
       field("Workload", comparisonWorkload(column.performance)?.label || "Not measured") +
       field("Generation", measuredText(comparisonWorkload(column.performance)?.measurements.decode_tps, "decode_tps")?.text || "Not measured")
-      : field("Pipeline throughput", throughput?.text || "Not measured") +
+      : field("Throughput", throughput?.text || "Not measured") +
       field("Accuracy", column.accuracy ? `${column.accuracy.value} · ${column.accuracy.label}` : "Not measured")}</dl>`;
   tooltip.hidden = false;
   tooltipPoint = point;
