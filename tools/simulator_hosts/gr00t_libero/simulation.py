@@ -16,6 +16,9 @@ they go under the host's output folder, one folder per episode and attempt.
 
 from __future__ import annotations
 
+import contextlib
+import io
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -52,26 +55,48 @@ def run_episode(evaluate: Callable[..., Any], shim: Shim, episode: dict[str, Any
     record = {name: episode[name] for name in ("suite", "task", "episode", "seed")}
     shim.begin(episode)
     started = time.monotonic()
+    printed = io.StringIO()
     try:
-        result = evaluate(
-            env_name=settings["env_names"][f"{episode['suite']}/{episode['task']}"],
-            n_episodes=1,
-            max_episode_steps=settings["max_episode_steps"],
-            policy_client_host="127.0.0.1",
-            policy_client_port=shim.port,
-            n_envs=1,
-            n_action_steps=settings["action_steps"],
-            video_dir=str(video_folder(videos, episode)),
-            seed=episode["seed"],
-        )
+        with contextlib.redirect_stdout(printed):
+            result = evaluate(
+                env_name=settings["env_names"][f"{episode['suite']}/{episode['task']}"],
+                n_episodes=1,
+                max_episode_steps=settings["max_episode_steps"],
+                policy_client_host="127.0.0.1",
+                policy_client_port=shim.port,
+                n_envs=1,
+                n_action_steps=settings["action_steps"],
+                video_dir=str(video_folder(videos, episode)),
+                seed=episode["seed"],
+            )
         record["success"], record["steps"] = success_and_steps(result)
     except Exception as error:  # recorded; the broker runs the episode again once
-        record.update(success=None, steps=None, error=f"{type(error).__name__}: {error}")
+        record.update(success=None, steps=None, error=error_text(error))
+    finally:
+        # NVIDIA's function prints where it saved the video; the copy's log keeps its prints without paths.
+        print(without_paths(printed.getvalue()), end="", flush=True)
     wall = time.monotonic() - started
     requests, waited = shim.end()
     # Simulation time is the call's time without the DevKit's: building the environment, resets, steps and video.
     record.update(requests=requests, simulator_seconds=round(wall - waited, 3), wall_seconds=round(wall, 3))
     return record
+
+
+def error_text(error: BaseException) -> str:
+    """An episode's error as its record carries it to the DevKit, whose log may be public: without the simulator
+    machine's paths, and naming NVIDIA's 15 s limit when its client gave up waiting for an answer."""
+    if any(kind.__name__ == "Again" for kind in type(error).__mro__):  # ZeroMQ's timeout
+        return "NVIDIA's client gave up after waiting 15 s for the policy server's answer"
+    return without_paths(f"{type(error).__name__}: {error}")
+
+
+# An absolute path: a slash after a start, space, quote or bracket, then at least two path parts.
+_PATH = re.compile(r"(?<![\w.~-])/(?:[\w.+@~-]+/)+([\w.+@~-]*)")
+
+
+def without_paths(text: str) -> str:
+    """`text` with each absolute path replaced by its last part, as <...>/name."""
+    return _PATH.sub(lambda match: f"<...>/{match.group(1)}", text)
 
 
 def success_and_steps(result: Any) -> tuple[bool, int]:

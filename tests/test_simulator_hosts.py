@@ -746,24 +746,83 @@ def test_gr00t_shim_refuses_a_policy_call_outside_an_episode():
         shim.forward(*gr00t_shim.request_arrays(_gr00t_observation()))
 
 
+def _waiting_signal(shim):
+    """An event set when the shim starts waiting for an answer, as end() and begin() do."""
+    waiting = threading.Event()
+    wait_for = shim.state.wait_for
+
+    def signalling(*arguments, **options):
+        waiting.set()
+        return wait_for(*arguments, **options)
+
+    shim.state.wait_for = signalling
+    return waiting
+
+
 def test_gr00t_shim_ends_an_episode_only_after_its_forward_has_an_answer():
     """NVIDIA's client gives up on a request after 15 s; the copy then waits for the DevKit's answer before it
     records the episode and starts the next, so no answer reaches the wrong episode."""
     answer = threading.Event()
     shim = _forwarding_shim([], wait=answer)
+    waiting = _waiting_signal(shim)
     shim.begin({"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000})
+    waiting.clear()
     threading.Thread(target=shim.forward, args=gr00t_shim.request_arrays(_gr00t_observation()), daemon=True).start()
     assert _wait_for(lambda: shim.forwarding)
     ended = []
     ending = threading.Thread(target=lambda: ended.append(shim.end()), daemon=True)
 
     ending.start()
-    time.sleep(0.2)
-    waited = not ended
+    assert waiting.wait(10)
+    unanswered = not ended
     answer.set()
     ending.join(10)
 
-    assert waited and ended[0][0] == 1
+    assert unanswered and ended[0][0] == 1
+
+
+def test_gr00t_shim_claims_a_call_before_nvidias_wrapper_runs_so_a_given_up_call_keeps_its_episode():
+    """NVIDIA's client gives up on a call the server has received but not yet forwarded: the claim made when the
+    call arrived holds the episode open, the late answer goes nowhere, and the next episode starts at index 0
+    with its own observation."""
+    asked, checked = [], threading.Event()
+    shim = _forwarding_shim(asked)
+    waiting = _waiting_signal(shim)
+    observation = _gr00t_observation()
+
+    class Wrapper:  # NVIDIA's wrapper, still checking the observation when the client gives up
+        def get_action(self, observation, options=None):
+            checked.wait(10)
+            return shim.forward(*gr00t_shim.request_arrays(observation)), {}
+
+    served = gr00t_shim.claiming(shim, Wrapper())
+    shim.begin({"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000})
+    late = []
+    threading.Thread(target=lambda: late.append(served.get_action(observation)), daemon=True).start()
+    assert _wait_for(lambda: shim.forwarding)
+    ended = []
+    ending = threading.Thread(target=lambda: ended.append(shim.end()), daemon=True)
+    ending.start()
+    assert waiting.wait(10)
+    unanswered = not ended
+    checked.set()
+    ending.join(10)
+    shim.begin({"suite": "libero_spatial", "task": 0, "episode": 1, "seed": 1001})
+    observation["language"][gr00t_shim.INSTRUCTION] = [["the next episode"]]
+    served.get_action(observation)
+
+    assert unanswered and ended[0][0] == 1 and _wait_for(lambda: late)
+    assert [entry[:3] for entry in asked] == [(0, 0, "put the bowl on the plate"), (1, 0, "the next episode")]
+
+
+def test_gr00t_shim_refuses_to_start_an_episode_when_its_server_has_stopped():
+    shim = _forwarding_shim([])
+    shim.thread = threading.Thread(target=lambda: None)
+    shim.thread.start()
+    shim.thread.join()
+
+    with pytest.raises(RuntimeError, match="server's thread has stopped"):
+        shim.begin({"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000})
 
 
 def test_gr00t_shim_gives_up_on_a_forward_that_never_ends():
@@ -1018,6 +1077,34 @@ def test_gr00t_run_episode_records_the_error_of_a_call_that_fails(tmp_path):
 
     assert (record["success"], record["steps"], record["requests"]) == (None, None, 2)
     assert record["error"] == "RuntimeError: Resource temporarily unavailable"
+
+
+def test_gr00t_episode_errors_name_nvidias_timeout_and_carry_no_path_of_the_simulator_machine():
+    class Again(Exception):  # ZeroMQ's zmq.error.Again, which NVIDIA's client raises after 15 s
+        pass
+
+    missing = FileNotFoundError(2, "No such file", "/home/someone/install/Isaac-GR00T/gr00t/eval/x.bddl")
+
+    assert gr00t_simulation.error_text(Again("Resource temporarily unavailable")) == (
+        "NVIDIA's client gave up after waiting 15 s for the policy server's answer")
+    assert gr00t_simulation.error_text(missing) == "FileNotFoundError: [Errno 2] No such file: '<...>/x.bddl'"
+    assert gr00t_simulation.without_paths("Video saved to:  /srv/runs/host/videos/libero_spatial/task00\n") == (
+        "Video saved to:  <...>/task00\n")
+
+
+def test_gr00t_run_episode_keeps_nvidias_prints_in_the_copy_log_without_paths(tmp_path, capsys):
+    def evaluate(**arguments):
+        print("Video saved to: ", arguments["video_dir"])
+        return "libero_sim/task", [True], {"episode_lengths": [30]}
+
+    shim = _forwarding_shim([])
+    shim.port = 1
+    episode = {"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000}
+    settings = {"env_names": {"libero_spatial/0": "libero_sim/task"}, "max_episode_steps": 720, "action_steps": 8}
+
+    gr00t_simulation.run_episode(evaluate, shim, episode, settings, tmp_path)
+
+    assert capsys.readouterr().out == "Video saved to:  <...>/task00-episode00\n"
 
 
 def test_gr00t_success_and_steps_take_the_one_episode_of_nvidias_result():

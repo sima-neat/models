@@ -23,10 +23,10 @@ one episode at a time and tells the shim which, so each request carries its epis
 
 from __future__ import annotations
 
-import socket
+import contextlib
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import numpy as np
@@ -102,6 +102,10 @@ class Shim:
 
     `ask(episode, index, text, arrays)` sends one request through the broker and returns the DevKit's arrays; the
     copy uses the same broker connection to record episodes, so both go through `exchange`, one at a time.
+
+    The server's thread claims each get_action call for the current episode, with its index, as the call arrives and
+    before NVIDIA's wrapper checks it; the episode does not end before the claimed call has its answer, even when
+    NVIDIA's client gave up on it, so no observation of one episode reaches the DevKit as another's.
     """
 
     def __init__(self, ask: Callable[[Mapping[str, Any], int, str, Mapping[str, np.ndarray]], Mapping[str, Any]],
@@ -111,20 +115,51 @@ class Shim:
         self.exchange = threading.Lock()
         self.state = threading.Condition()
         self.episode: dict[str, Any] | None = None
+        self.generation = 0
         self.requests = 0
         self.forward_seconds = 0.0
         self.forwarding = False
+        self.claim: tuple[int, dict[str, Any], int] | None = None
         self.server: Any = None
+        self.thread: threading.Thread | None = None
         self.port: int | None = None
 
-    def forward(self, arrays: Mapping[str, np.ndarray], text: str) -> dict[str, np.ndarray]:
-        """NVIDIA's reply for one observation of the current episode, from the DevKit."""
+    @contextlib.contextmanager
+    def claimed(self) -> Iterator[tuple[int, dict[str, Any], int]]:
+        """Claim the next request index of the current episode for one call, until the call is answered.
+
+        Raises:
+            RuntimeError: no episode is running.
+        """
         with self.state:
             if self.episode is None:
                 raise RuntimeError("a policy call outside an episode")
-            episode, index = self.episode, self.requests
+            self.claim = (self.generation, self.episode, self.requests)
             self.requests += 1
             self.forwarding = True
+        try:
+            yield self.claim
+        finally:
+            with self.state:
+                self.claim = None
+                self.forwarding = False
+                self.state.notify_all()
+
+    def forward(self, arrays: Mapping[str, np.ndarray], text: str) -> dict[str, np.ndarray]:
+        """NVIDIA's reply for one observation of the claimed call, from the DevKit; a call claims itself if the
+        server did not.
+
+        Raises:
+            RuntimeError: the claim belongs to an episode that is no longer the current one.
+        """
+        if self.claim is None:
+            with self.claimed():
+                return self.forward(arrays, text)
+        generation, episode, index = self.claim
+        with self.state:
+            if generation != self.generation:
+                raise RuntimeError(f"a request of an earlier episode ({episode['suite']} task {episode['task']} "
+                                   f"episode {episode['episode']}) arrived after it ended: refused")
         started = time.perf_counter()
         try:
             with self.exchange:
@@ -133,18 +168,23 @@ class Shim:
         finally:
             with self.state:
                 self.forward_seconds += time.perf_counter() - started
-                self.forwarding = False
-                self.state.notify_all()
 
     def begin(self, episode: Mapping[str, Any]) -> None:
-        """Start forwarding for `episode`, from request index 0."""
+        """Start forwarding for `episode`, from request index 0.
+
+        Raises:
+            RuntimeError: the policy server's thread has stopped, or an earlier call is still unanswered.
+        """
+        if self.thread is not None and not self.thread.is_alive():
+            raise RuntimeError("the policy server's thread has stopped")
         with self.state:
             self._wait_for_forward()
+            self.generation += 1
             self.episode = {name: episode[name] for name in ("suite", "task", "episode", "seed")}
             self.requests, self.forward_seconds = 0, 0.0
 
     def end(self) -> tuple[int, float]:
-        """Stop forwarding for the current episode, once a forward still under way has its answer.
+        """Stop forwarding for the current episode, once a call still under way has its answer.
 
         Returns:
             The episode's requests and the seconds they waited for the DevKit.
@@ -161,31 +201,59 @@ class Shim:
     def start(self) -> int:
         """Serve NVIDIA's PolicyServer on a free loopback port in a thread, and return the port.
 
-        The server lives as long as the copy's process: a ZeroMQ socket must not be closed from another thread
-        than the one blocked on it, and the process's exit ends both.
+        The server binds a port the system chooses and reports it, so copies starting together never race for one.
+        It lives as long as the copy's process: a ZeroMQ socket must not be closed from another thread than the one
+        blocked on it, and the process's exit ends both.
         """
+        import zmq
         from gr00t.policy.gr00t_policy import Gr00tSimPolicyWrapper
         from gr00t.policy.server_client import PolicyServer
 
-        port = _free_loopback_port()
-        policy = Gr00tSimPolicyWrapper(forwarding_policy(self.forward), strict=True)
-        self.server = PolicyServer(policy, host="127.0.0.1", port=port)
-        threading.Thread(target=self.server.run, daemon=True).start()
-        self.port = port
-        return port
+        wrapper = Gr00tSimPolicyWrapper(forwarding_policy(self.forward), strict=True)
+        self.server = PolicyServer(claiming(self, wrapper), host="127.0.0.1", port="*")
+        endpoint = self.server.socket.getsockopt(zmq.LAST_ENDPOINT).decode()
+        self.port = int(endpoint.rsplit(":", 1)[1])
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        return self.port
+
+
+def claiming(shim: Shim, wrapper: Any) -> Any:
+    """NVIDIA's wrapper as the server serves it, with each get_action claimed by `shim` before the wrapper runs."""
+
+    class Claiming:
+        def get_action(self, observation: dict[str, Any], options: dict[str, Any] | None = None) -> Any:
+            with shim.claimed():
+                return wrapper.get_action(observation, options)
+
+        def reset(self, options: dict[str, Any] | None = None) -> Any:
+            return wrapper.reset(options)
+
+        def get_modality_config(self) -> Any:
+            return wrapper.get_modality_config()
+
+    return Claiming()
+
+
+def modality_configs() -> dict[str, Any]:
+    """What NVIDIA's server answers get_modality_config with for its LIBERO checkpoints: the libero_sim modality
+    configuration, here the installed Isaac-GR00T's, without rl_info, which Gr00tPolicy leaves out. A model's FP32
+    baseline checks that its checkpoint's equals this one."""
+    from gr00t.configs.data.embodiment_configs import MODALITY_CONFIGS
+
+    return {name: config for name, config in MODALITY_CONFIGS[EMBODIMENT].items() if name != "rl_info"}
 
 
 def forwarding_policy(forward: Callable[[Mapping[str, np.ndarray], str], dict[str, np.ndarray]]) -> Any:
     """The policy NVIDIA's Gr00tSimPolicyWrapper wraps, with `forward` in the model's place."""
-    from gr00t.configs.data.embodiment_configs import MODALITY_CONFIGS
     from gr00t.policy.policy import BasePolicy
 
     class ForwardingPolicy(BasePolicy):
-        """Answers with the DevKit's chunk; the modality configuration is the installed Isaac-GR00T's."""
+        """Answers with the DevKit's chunk and the modality configuration of NVIDIA's LIBERO server."""
 
         def __init__(self) -> None:
             super().__init__(strict=False)  # Gr00tSimPolicyWrapper, strict, checks both directions
-            self.modality_configs = MODALITY_CONFIGS[EMBODIMENT]
+            self.modality_configs = modality_configs()
 
         def get_modality_config(self) -> dict[str, Any]:
             return self.modality_configs
@@ -204,9 +272,3 @@ def forwarding_policy(forward: Callable[[Mapping[str, np.ndarray], str], dict[st
             return forward(*request_arrays(observation)), {}
 
     return ForwardingPolicy()
-
-
-def _free_loopback_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
