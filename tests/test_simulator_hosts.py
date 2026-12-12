@@ -9,6 +9,7 @@ import re
 import socket
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -349,6 +350,17 @@ def test_installed_mismatches_name_each_package_that_differs_and_ignore_a_local_
     )
 
     assert mismatches == ["mujoco: installed 3.3.6, pinned 3.3.7", "lerobot: installed nothing, pinned 0.7.0"]
+
+
+def test_an_installed_host_keeps_the_files_beside_its_code():
+    tomllib = pytest.importorskip("tomllib")
+    root = Path(__file__).resolve().parents[1]
+    package_data = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]
+    beside = {path.relative_to(root / "tools" / "simulator_hosts").as_posix()
+              for path in (root / "tools" / "simulator_hosts").rglob("*")
+              if path.is_file() and path.suffix not in (".py", ".pyc")}
+
+    assert set(package_data["simulator_hosts"]) == beside
 
 
 def test_physical_cores_counts_at_least_one():
