@@ -622,8 +622,8 @@ encoder when present.
 For speculative decoding, the source file set includes target and draft files
 under their existing checkpoint folder names. `main_file` names the target's
 nested `config.json`, and `parameters.draft_model_path` selects the draft folder.
-A robot policy pins its backbone's configuration and tokenizer files in a folder
-of the file set, and `parameters.tokenizer` names that folder.
+A robot policy pins its backbone's tokenizer files, and its configuration when it
+has one, in a folder of the file set, and `parameters.tokenizer` names that folder.
 Each deployed checkpoint retains its own `devkit/` and `elf_files/` folders.
 
 The compiled component is a `deployment/` folder with a sibling

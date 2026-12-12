@@ -64,7 +64,7 @@ or `--no-<name>`. These parameters are exceptions:
 | `precision`, `speculative_method`, `draft_precision` | not forwarded |
 | `language_group_size` | not forwarded when it is 128 |
 | `draft_model_path` | forwarded as the path of the linked draft checkpoint |
-| `tokenizer` | forwarded as `--tokenizer` with the path of the linked folder of the file set it names, which must hold a pinned `config.json`; the runner fails otherwise |
+| `tokenizer` | forwarded as `--tokenizer` with the path of the linked folder of the file set it names, which must hold at least one pinned file; the runner fails otherwise |
 
 ### Reproduction files
 
@@ -72,8 +72,9 @@ The runner saves the reproduction `compile.sh`. The model's recipe does not.
 `save_llima_recipe` writes a new `compile.sh` that a reader can run outside CI:
 
 - One comment per checkpoint gives its download command, `hf download <repository>
-  --local-dir <name>`, and so does the folder `tokenizer` names. A source that is not a
-  pinned Hugging Face model fails here.
+  --local-dir <name>`, and so does the folder `tokenizer` names, with the repository of its
+  first pinned file in path order. A source that is not a pinned Hugging Face model fails
+  here.
 - One comment per dataset folder gives the Dataset Registry ID and variant to resolve and
   unpack into it, and `--data` names that folder.
 - The command is `llima-compile <checkpoint> -o <output>`, with `-c config.py` when the
@@ -196,8 +197,8 @@ only in `compile.sh` or `config.py` changes the build without changing its finge
 A robot policy compiles from its checkpoint with LLiMa like a VLM, and two inputs reach the
 compiler besides the checkpoint:
 
-- The backbone's configuration and tokenizer files, pinned with their own `hf://` URIs in a
-  folder of the file set. `parameters.tokenizer` names that folder, so the compiler reads
+- The backbone's tokenizer files, and its configuration when it has one, pinned with their
+  own `hf://` URIs in a folder of the file set. `parameters.tokenizer` names that folder, so the compiler reads
   no Hugging Face cache.
 - A LeRobot dataset, pinned as the profile's calibration. The compiler replays frames of
   it through the float policy and ships them in the package as recorded requests with the

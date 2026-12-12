@@ -710,23 +710,22 @@ class WhisperModel:
     assert (output / "compile.py").read_bytes() == recipe.with_suffix(".py").read_bytes()
 
 
-def test_llima_runner_gives_a_policy_its_pinned_backbone_and_dataset(tmp_path):
+def _policy_repository(tmp_path, pinned_backbone):
+    """A copy of the repository whose SmolVLA LIBERO backbone folder pins only the files ``pinned_backbone`` keeps."""
     model_id = "smolvla_libero"
     root = tmp_path / "repository"
     for folder in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools", f"models/{model_id}"):
         shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
-    model = load_and_validate_model(root / "models" / model_id)
-    source = model["components"][0]["source"]
-    parameters = model["build_profiles"][0]["components"][0]["parameters"]
-    checkpoint = tmp_path / "source-sets" / ("9f" + "a" * 62)
-    for item in source["files"]:
-        (checkpoint / item["path"]).parent.mkdir(parents=True, exist_ok=True)
-        (checkpoint / item["path"]).write_text(item["path"])
-    archive = tmp_path / "libero-cal.tar.gz"
-    with tarfile.open(archive, "w:gz") as packed:
-        info = tarfile.TarInfo("meta/info.json")
-        info.size = 2
-        packed.addfile(info, io.BytesIO(b"{}"))
+    metadata = root / "models" / model_id / "model.yaml"
+    backbone = "      SmolVLM2-500M-Video-Instruct/"
+    metadata.write_text("".join(
+        line for line in metadata.read_text().splitlines(keepends=True)
+        if not line.startswith(backbone) or pinned_backbone(line[len(backbone):].split(":", 1)[0])
+    ))
+    return root, model_id
+
+
+def _run_policy_compile(tmp_path, root, model_id, checkpoint, archive):
     tools = tmp_path / "bin"
     tools.mkdir()
     programs = {
@@ -759,14 +758,35 @@ deployment = Path(sys.argv[2])
         executable = tools / name
         executable.write_text(f"#!{sys.executable}\n{code}")
         executable.chmod(0o755)
-    captured = tmp_path / "arguments.json"
-    output = tmp_path / "output"
-    subprocess.run(["bash", str(root / "scripts/run_llima_compilation.sh"), str(root / "models" / model_id),
-                    "w8a16", "w8a16", str(output)], check=True, capture_output=True, text=True, env={
+    return subprocess.run(["bash", str(root / "scripts/run_llima_compilation.sh"), str(root / "models" / model_id),
+                           "w8a16", "w8a16", str(tmp_path / "output")], capture_output=True, text=True, env={
         **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "PYTHONPATH": str(root / "tools"),
         "MODEL_COMPILER_PYTHON": str(tools / "registry-python"), "CHECKPOINT_CONFIG": str(checkpoint / "config.json"),
-        "CALIBRATION": str(archive), "COMPILE_ARGUMENTS": str(captured),
+        "CALIBRATION": str(archive), "COMPILE_ARGUMENTS": str(tmp_path / "arguments.json"),
     })
+
+
+# A backbone folder may hold tokenizer files only (PaliGemma's for π0.5 has no config.json).
+@pytest.mark.parametrize("pinned_backbone", [lambda name: True, lambda name: name != "config.json"],
+                         ids=["with-config", "tokenizer-only"])
+def test_llima_runner_gives_a_policy_its_pinned_backbone_and_dataset(tmp_path, pinned_backbone):
+    root, model_id = _policy_repository(tmp_path, pinned_backbone)
+    model = load_and_validate_model(root / "models" / model_id)
+    source = model["components"][0]["source"]
+    parameters = model["build_profiles"][0]["components"][0]["parameters"]
+    checkpoint = tmp_path / "source-sets" / ("9f" + "a" * 62)
+    for item in source["files"]:
+        (checkpoint / item["path"]).parent.mkdir(parents=True, exist_ok=True)
+        (checkpoint / item["path"]).write_text(item["path"])
+    archive = tmp_path / "libero-cal.tar.gz"
+    with tarfile.open(archive, "w:gz") as packed:
+        info = tarfile.TarInfo("meta/info.json")
+        info.size = 2
+        packed.addfile(info, io.BytesIO(b"{}"))
+    run = _run_policy_compile(tmp_path, root, model_id, checkpoint, archive)
+    assert run.returncode == 0, run.stderr
+    captured = tmp_path / "arguments.json"
+    output = tmp_path / "output"
 
     compiled = json.loads(captured.read_text())
     assert Path(compiled["backbone"]) == checkpoint / parameters["tokenizer"]
@@ -775,13 +795,26 @@ deployment = Path(sys.argv[2])
     recipe = (output / model_id / "w8a16/model/deployment/compile.sh").read_text()
     uris = {item["path"]: item["uri"] for item in source["files"]}
     backbone = parameters["tokenizer"]
-    for name, config in (("smolvla_libero", "config.json"), (backbone, f"{backbone}/config.json")):
-        repository = uris[config].removeprefix("hf://models/").split("@", 1)[0]
+    for name, pinned in (("smolvla_libero", "config.json"), (backbone, f"{backbone}/tokenizer.json")):
+        repository = uris[pinned].removeprefix("hf://models/").split("@", 1)[0]
         assert f"# hf download {repository} --local-dir {name}\n" in recipe
     assert ("# dataset-registry resolve libero --variant cal, then unpack the archive it names into libero-cal\n"
             in recipe)
     assert f"--tokenizer {backbone} --data libero-cal" in recipe
 
+
+def test_llima_runner_refuses_a_tokenizer_folder_with_no_pinned_file(tmp_path):
+    root, model_id = _policy_repository(tmp_path, lambda name: False)
+    model = load_and_validate_model(root / "models" / model_id)
+    checkpoint = tmp_path / "source-sets" / ("9f" + "a" * 62)
+    for item in model["components"][0]["source"]["files"]:
+        (checkpoint / item["path"]).parent.mkdir(parents=True, exist_ok=True)
+        (checkpoint / item["path"]).write_text(item["path"])
+    run = _run_policy_compile(tmp_path, root, model_id, checkpoint, tmp_path / "unused.tar.gz")
+
+    assert run.returncode != 0
+    assert "tokenizer 'SmolVLM2-500M-Video-Instruct' names no pinned folder" in run.stderr
+    assert not (tmp_path / "arguments.json").exists()
 
 def test_llima_recipe_without_datasets_is_unchanged(tmp_path):
     uri = f"hf://models/Qwen/Qwen3-0.6B@{'a' * 40}/config.json"

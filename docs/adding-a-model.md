@@ -725,8 +725,8 @@ individual files, not as a ZIP, and a download restores the same folder. See
 [LLiMa checkpoint and deployment formats](metadata-schema.md#llima-checkpoint-and-deployment-formats).
 
 A robot policy, such as SmolVLA, compiles the same way with two more inputs. Pin the
-backbone's configuration and tokenizer files in a folder of the file set, each with its own
-`hf://` URI, and name that folder in the `tokenizer` parameter, so the compile reads no
+backbone's tokenizer files, and its configuration when it has one, in a folder of the file
+set, each with its own `hf://` URI, and name that folder in the `tokenizer` parameter, so the compile reads no
 Hugging Face cache. Pin a LeRobot dataset as the profile's `calibration_dataset`. For a
 policy it is not quantization input: the compiler replays `num_fixtures` of its frames
 through the float policy, ships them in the package as recorded requests with the float
