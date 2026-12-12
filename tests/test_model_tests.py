@@ -277,7 +277,7 @@ def test_measured_shortfalls_allow_performance_its_own_drop_and_rise(tmp_path: P
         (
             None,
             {"imagenet-val": (5000, 50000), "coco-val": (5000, 5000)},
-            ["imagenet-val: evaluated 5000 of 50000 samples; accuracy.samples in model.yaml must declare a subset"],
+            ["imagenet-val: evaluated 5000 of 50000 samples; its samples in model.yaml must declare a subset"],
         ),
         (5000, {"imagenet-val": (5000, 50000), "coco-val": (5000, 5000)}, []),
     ],
@@ -289,7 +289,7 @@ def test_accuracy_sample_shortfalls_need_a_declared_subset(
     model_dir = accuracy_model_dir(tmp_path, {})
     if samples is not None:
         model = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))
-        model["accuracy"]["samples"] = samples
+        model["accuracy"]["datasets"][0]["samples"] = samples
         (model_dir / "model.yaml").write_text(yaml.safe_dump(model), encoding="utf-8")
     report = {
         "datasets": {

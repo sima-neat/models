@@ -1,7 +1,7 @@
 """Select the samples an accuracy run scores: all of them, or the seeded sample that --limit asks for.
 
 Every accuracy.py draws its --limit sample through this module, and no script seeds a draw of its own, so the
-subset that accuracy.samples in model.yaml declares is the same draw for every model. It is therefore an accuracy
+subset that a dataset's samples in model.yaml declares is the same draw for every model. It is therefore an accuracy
 fingerprint input of every model. A speech model draws from its recordings with fleurs.sample, which selects the
 same way.
 """

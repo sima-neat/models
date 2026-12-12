@@ -282,7 +282,7 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
 
     samples = subcommands.add_parser(
         "check-accuracy-samples",
-        help="fail when an accuracy report scored a subset that accuracy.samples in model.yaml does not declare",
+        help="fail when an accuracy report scored a subset that the dataset's samples in model.yaml does not declare",
     )
     samples.add_argument("output_dir", type=Path, help="the accuracy output check-report accepted")
     samples.add_argument("--repository", type=Path, default=Path.cwd())
@@ -839,10 +839,21 @@ def _benchmark_job(args: argparse.Namespace) -> int:
         "performance" in args.stages.split(",") and args.build_profile in benchmarked_profiles(model, "performance")
     )
     baseline = performance and bool(profile.get("benchmark_baseline"))
+    runner = benchmark_runner(model)
+    genai_accuracy = runner == "mole" and "accuracy" in args.stages.split(",") and (
+        args.build_profile in benchmarked_profiles(model, "accuracy"))
+    # A speculative performance run takes days. A LLiMa run gets 90 minutes for performance and 4 hours for each
+    # accuracy dataset, enough to score a full split such as MMStar's 1,500 questions; every other run gets 45.
+    if native and baseline:
+        minutes = 4320
+    else:
+        minutes = 240 * len(model["accuracy"]["datasets"]) if genai_accuracy else 0
+        if native and performance:
+            minutes += 90
     print(f"backend={'llima' if native else 'core'}")
-    print(f"runner={benchmark_runner(model)}")
+    print(f"runner={runner}")
     print(f"needs_baseline={str(baseline).lower()}")
-    print(f"timeout_minutes={4320 if native and baseline else 90 if native and performance else 45}")
+    print(f"timeout_minutes={minutes or 45}")
     return 0
 
 
@@ -1004,17 +1015,16 @@ def _devkit_accuracy_datasets(args: argparse.Namespace) -> int:
     """Print one JSON line per dataset the profile's accuracy evaluates, in model.yaml order; none without one.
 
     A line holds the dataset's name and archive pin, and ``samples`` when model.yaml caps the samples accuracy.py
-    evaluates on each dataset. It reads no archive."""
+    evaluates on it. It reads no archive."""
     model = load_and_validate_model(args.model_dir, args.schema)
     if args.build_profile not in benchmarked_profiles(model, "accuracy"):
         return 0
-    samples = model["accuracy"].get("samples")
     for name, dataset in model["accuracy"]["datasets"].items():
         print(json.dumps({
             "name": name,
             "sha256": dataset["sha256"],
             "size_bytes": dataset["size_bytes"],
-            **({"samples": samples} if samples is not None else {}),
+            **({"samples": dataset["samples"]} if "samples" in dataset else {}),
         }, sort_keys=True))
     return 0
 
@@ -1031,7 +1041,7 @@ def _check_report(args: argparse.Namespace) -> int:
 
     report = check_report(args.output_dir / REPORT_FILE, args.repository, args.model, args.build_profile, args.stage)
     (args.output_dir / ENVIRONMENT_FILE).write_text(
-        json.dumps(runner_environment(native=True) if "generation" in report else runner_environment(),
+        json.dumps(runner_environment(native=True) if "llima" in report.get("runtime", {}) else runner_environment(),
                    indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     if args.stage == "accuracy":

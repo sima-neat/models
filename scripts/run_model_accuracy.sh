@@ -5,10 +5,11 @@
 #
 # <compiled_dir> holds <model_id>/<build_profile>/compile-outputs.json and the MPKs it lists.
 # unpack_benchmark_datasets.sh unpacks each declared dataset into DATASET_DIR, or reuses the folder an earlier step of
-# the job unpacked there. The script takes them all in one run, with --limit when model.yaml sets accuracy.samples.
+# the job unpacked there. The script takes them all in one run, with --limit for each dataset that sets samples in
+# model.yaml.
 # It writes model-report.json into <output_dir> with tools/model_report; check-report then holds it to model.yaml
 # and records the board in environment.json, and check-accuracy-samples fails a run that scored fewer samples than
-# a dataset holds while model.yaml sets no accuracy.samples.
+# a dataset holds while the dataset sets no samples in model.yaml.
 
 set -euo pipefail
 
@@ -22,6 +23,7 @@ COMPILED_DIR="$3"
 OUTPUT_DIR="$4"
 REGISTRY_PYTHON="${REGISTRY_PYTHON:-python3}"
 PYNEAT_PYTHON="${PYNEAT_PYTHON:-$HOME/pyneat/bin/python}"
+LLIMA_MOLE_PYTHON="${LLIMA_MOLE_PYTHON:-${SIMA_MOLE_VENV_PATH:-/media/nvme/llima/mole-venv}/bin/python}"
 # Scratch space for accuracy wheels; removed on exit. NVMe keeps it off the root filesystem.
 WORK_DIR="${WORK_DIR:-/media/nvme/neat-tests/model-accuracy-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}}"
 # The unpacked datasets, inside WORK_DIR unless the caller shares them between steps.
@@ -58,35 +60,60 @@ else
   while IFS= read -r input; do build+=(--mpk "$input"); done <<< "$listed"
 fi
 
-# Supporting files travel with the compiled package and are verified before the model script reads them.
-resources=()
-runtime_dir="$("$REGISTRY_PYTHON" -m model_registry model-runtime-directory "$COMPILED_DIR" \
-  --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID")"
-if [[ -n "$runtime_dir" ]]; then resources+=(--resources "$runtime_dir"); fi
-
-# The script takes each dataset as <name>=<path>, named as in model.yaml.
+# The script takes each dataset as <name>=<path>, named as in model.yaml. A dataset's samples in model.yaml cap the
+# samples the script evaluates on it; a dataset without samples is evaluated whole.
 mkdir -p "$OUTPUT_DIR"
 datasets=()
+samples=()
 while IFS= read -r resolution; do
-  datasets+=(--dataset "$(json_field name <<< "$resolution")=$(json_field directory <<< "$resolution")")
+  name="$(json_field name <<< "$resolution")"
+  datasets+=(--dataset "$name=$(json_field directory <<< "$resolution")")
+  count="$("$REGISTRY_PYTHON" -c 'import json, sys; print(json.load(sys.stdin).get("samples", ""))' <<< "$resolution")"
+  if [[ -n "$count" ]]; then samples+=("$name=$count"); fi
 done <<< "$resolutions"
 
-# accuracy.samples in model.yaml caps the samples the script evaluates; unset, it evaluates every sample.
-samples="$("$REGISTRY_PYTHON" -c 'import json, sys; print(json.loads(sys.argv[1]).get("samples", ""))' \
-  "${resolutions%%$'\n'*}")"
+# runner is the Python that scores the model: "mole" for a deployment that generates text, "pyneat" for every other
+# model. MoLE's reads its datasets offline, from the unpacked folders.
+runner="$("$REGISTRY_PYTHON" -c '
+import sys
+from model_registry.benchmark_declarations import benchmark_runner
+from model_registry.model import load_model
+print(benchmark_runner(load_model(sys.argv[1])))
+' "$MODEL_DIR")"
+pythonpath="$REPOSITORY/tools"
+resources=()
 limit=()
-if [[ -n "$samples" ]]; then
-  limit=(--limit "$samples")
+if [[ "$runner" == mole ]]; then
+  # genai_accuracy takes each dataset's cap as --limit <name>=<samples>.
+  for cap in "${samples[@]}"; do limit+=(--limit "$cap"); done
+  python="$LLIMA_MOLE_PYTHON"
+  mkdir -p "$WORK_DIR"
+  export TMPDIR="$WORK_DIR" HF_HOME="$WORK_DIR/huggingface" HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
+else
+  # A PyNeat accuracy.py takes one --limit for all its datasets, so they must declare the same samples.
+  counts="$(for cap in "${samples[@]}"; do echo "${cap##*=}"; done | sort -u)"
+  if [[ -n "$counts" ]]; then
+    if [[ "${#samples[@]}" -ne "$((${#datasets[@]} / 2))" || "$(wc -l <<< "$counts")" -ne 1 ]]; then
+      echo "error: $MODEL_ID: every accuracy dataset must declare the same samples" >&2
+      exit 2
+    fi
+    limit=(--limit "$counts")
+  fi
+  python="$PYNEAT_PYTHON"
+  # Supporting files travel with the compiled package and are verified before the model script reads them.
+  runtime_dir="$("$REGISTRY_PYTHON" -m model_registry model-runtime-directory "$COMPILED_DIR" \
+    --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID")"
+  if [[ -n "$runtime_dir" ]]; then resources+=(--resources "$runtime_dir"); fi
+  # Accuracy packages go in a folder beside PyNeat's environment, never into it, so its numpy stays in place.
+  site="$WORK_DIR/site-packages"
+  pythonpath+=":$site"
+  if [[ -f "$REQUIREMENTS" ]]; then
+    "$python" -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
+      --target "$site" -r "$REQUIREMENTS"
+  fi
 fi
 
-# Accuracy packages go in a folder beside PyNeat's environment, never into it, so its numpy stays in place.
-site="$WORK_DIR/site-packages"
-if [[ -f "$REQUIREMENTS" ]]; then
-  "$PYNEAT_PYTHON" -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
-    --target "$site" -r "$REQUIREMENTS"
-fi
-
-PYTHONPATH="$REPOSITORY/tools:$site" PYTHONDONTWRITEBYTECODE=1 "$PYNEAT_PYTHON" "$SCRIPT" "${build[@]}" \
+PYTHONPATH="$pythonpath" PYTHONDONTWRITEBYTECODE=1 "$python" "$SCRIPT" "${build[@]}" \
   "${datasets[@]}" "${resources[@]}" "${limit[@]}" --output "$OUTPUT_DIR" 2>&1 | tee "$OUTPUT_DIR/accuracy.log"
 "$REGISTRY_PYTHON" -m model_registry check-report "$OUTPUT_DIR" --repository "$REPOSITORY" \
   --stage accuracy --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID"

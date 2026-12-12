@@ -330,6 +330,11 @@ changes only `model.yaml`. A test alone does not reach it.
   `if __name__ == "__main__":`, and it ends without `raise SystemExit(main())`, because
   `tests/test_model_report.py` runs each single-component script with `runpy` and checks
   its options.
+- An LLM or VLM that MoLE measures is the exception: its `main(argv=None) -> int` parses
+  `--deployment` and `--output`, a speculative one also `--baseline`, calls `measure` from
+  `model_report.generation_benchmark`, and returns 0 to `raise SystemExit(main())`, because no
+  `runpy` test reads its options. Every ordinary and every speculative one holds the same code,
+  which `tests/test_llima_benchmark.py` checks ([the shared module rule](rules.md#benchmark)).
 - A speech recognition model reads its recordings with `model_inputs.fleurs` and measures
   with `measure_transcription` and `report` from `model_report.speech_performance`, in place
   of the frame and Core's benchmark. Its `pipeline` sentence names the dataset and what the
@@ -367,19 +372,19 @@ changes only `model.yaml`. A test alone does not reach it.
 - It builds the population its evaluation protocol scores, such as each image with keypoint
   labels, in a fixed order, and scores `subset.sample(population, args.limit)` from
   `model_inputs`. Without `--limit` that is the whole population. With `--limit <n>` it is the
-  seeded draw of n that every model shares, because CI passes `accuracy.samples` as `--limit`
+  seeded draw of n that every model shares, because CI passes the datasets' `samples` as `--limit`
   and the sample then decides the published score. `tests/test_accuracy_selection.py` fails an
   `accuracy.py` or `fp32_baseline_accuracy.py` that slices the first n or seeds its own
   `random.Random`. A constant such as a fixed number of classes also hides a subset from
   `model.yaml`, so the population is every sample the protocol scores.
 - A protocol that counts larger units than single samples passes those units to
   `subset.sample` and scores each drawn unit whole. DINO draws ImageNet classes, so
-  `accuracy.samples: 5000` scores 100 classes of 50 images. A pair matcher draws from its usable
+  `samples: 5000` on its ImageNet dataset scores 100 classes of 50 images. A pair matcher draws from its usable
   pairs.
 - `available_samples` counts the population and `evaluated_samples` what it scored. A model
-  whose full split would keep the benchmark job past its limit sets
-  [`accuracy.samples`](../docs/metadata-schema.md#accuracy). Without it,
-  `model-registry check-accuracy-samples` fails the accuracy run when a dataset's
+  whose full split would keep the benchmark job past its limit sets `samples` on its
+  [accuracy datasets](../docs/metadata-schema.md#accuracy). Without it,
+  `model-registry check-accuracy-samples` fails the accuracy run when that dataset's
   `evaluated_samples` is below its `available_samples`.
 - `decode` turns one sample's MPK outputs into the scorer's rows. It first checks the output
   shapes and that every value is finite.
@@ -392,6 +397,13 @@ changes only `model.yaml`. A test alone does not reach it.
   with `speech_accuracy.transcribe_recordings`, and scores with
   `speech_error_rates.error_rates`, in place of its own `decode` and scorer. It holds the
   same `Transcriber` as `performance.py`.
+- An LLM or VLM that MoLE scores parses `--deployment`, one `--dataset <name>=<path>` per
+  dataset, `--output`, and one `--limit <name>=<count>` per dataset that sets `samples`, and
+  passes them to `evaluate` from `model_report.genai_accuracy`, which draws each dataset's seeded
+  subset with `subset.sample`, prompts and scores it, and saves the report, so the script itself
+  writes nothing on stdout. Every such script holds the same code, which
+  `tests/test_genai_accuracy.py` checks, and `tests/test_accuracy_selection.py` accepts the
+  `evaluate` call as its draw ([the shared module rule](rules.md#benchmark)).
 
 ## Tests
 

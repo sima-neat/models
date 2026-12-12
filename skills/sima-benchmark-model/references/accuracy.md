@@ -3,7 +3,9 @@
 Accuracy asks how well the compiled model does its task, such as top-1 accuracy
 for a classifier or COCO mAP for a detector. It needs the model's own decoding
 and scoring, so a model's `scripts/accuracy.py` runs every compiled MPK of a
-build on the DevKit with PyNeat. Two other measurements are not accuracy:
+build on the DevKit with PyNeat. A language or vision-language model is scored
+with MoLE instead ([accuracy of an LLM or VLM](generation-accuracy.md)). Two
+other measurements are not accuracy:
 
 - Numerical fidelity compares the quantized model's numbers with the source
   model's during compilation, before the MLA compile. It is a numerical
@@ -55,7 +57,7 @@ folders, that folder is the dataset directory to pass.
 | `--output <directory>` | where the report goes |
 
 Every script also accepts `--limit <samples>` to score a subset, such as for a
-quick check. CI passes it only when `model.yaml` sets `accuracy.samples`, so
+quick check. CI passes it only when the datasets in `model.yaml` set `samples`, so
 compare a run with the same limit, or none when the field is unset.
 
 The script lists the population its evaluation protocol scores, such as each
@@ -68,8 +70,8 @@ the same way. A protocol that counts classes or pairs passes those to `sample`
 and scores each drawn one whole, so a DINO model's limit is a multiple of the
 50 images in an ImageNet class. Draw no subset any other way, such as the first
 n samples or a fixed number of classes, because `model.yaml` then no longer
-declares what the published score covers. Without `accuracy.samples`, CI fails
-an accuracy run when a dataset's `evaluated_samples` is below its
+declares what the published score covers. When a dataset sets no `samples`, CI fails
+an accuracy run when its `evaluated_samples` is below its
 `available_samples`, so count in `available_samples` the population the script
 draws from. Keep the limit at or below the dataset's sample count, because
 `sample` stops with an error when the dataset holds fewer.
@@ -158,9 +160,14 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | FLEURS | automatic speech recognition | `wer` |
+| GSM8K | text generation | `gsm8k_exact_match` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
+| IFEval | text generation | `ifeval_prompt_strict_accuracy` |
+| MMStar | visual question answering | `mmstar_accuracy` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
+| OCRBench | visual question answering | `ocrbench_accuracy` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
+| RealWorldQA | visual question answering | `realworldqa_accuracy` |
 | Scene Flow | depth estimation | `epe` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 | YFCC100M (SuperPoint Open keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |

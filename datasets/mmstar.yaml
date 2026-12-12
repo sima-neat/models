@@ -1,0 +1,4 @@
+# What every model evaluating its accuracy on MMStar must report, by the model's task.
+name: MMStar
+required_metrics:
+  visual_question_answering: [mmstar_accuracy]

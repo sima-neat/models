@@ -385,8 +385,10 @@ def publish_report(
             raise ValidationError("baseline report does not match its registered compilation")
     fingerprint = benchmark_fingerprint(root, model, build_profile_id, builds, stage)
     run_type = BENCHMARK_RUN_TYPES[stage]
-    native = "generation" in report
+    # LLiMa runs a model that MoLE measures, in both stages, from its deployment folder; PyNeat runs every other.
+    native = "llima" in report["runtime"]
     tool = "llima" if native else "pyneat"
+    generation = "generation" in report
     board = {**_read_json(output / ENVIRONMENT_FILE, "runner environment"), tool: report["runtime"][tool]}
     runtime = resolve_benchmark_runtime(root)
     inputs = catalog_inputs(root)
@@ -494,7 +496,7 @@ def publish_report(
         for name, (filename, artifact_type, media_type) in files.items()
     }
     summary = report
-    if native:
+    if generation:
         # Full-dataset token timings belong in the artifact, not an unbounded inline API response.
         def compact(workload):
             return {key: compact(value) if key == "baseline" else value
@@ -538,7 +540,7 @@ def publish_report(
             for name, value in sorted(result.get("metrics", {}).items())
         ]
     )
-    if native:
+    if generation:
         from model_report import telemetry_metrics
 
         measurements = []

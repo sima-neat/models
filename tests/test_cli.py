@@ -30,6 +30,10 @@ def test_author_parser_exposes_only_supported_model_contributor_commands() -> No
 @pytest.mark.parametrize("model,profile,stages,backend,runner,baseline,timeout", [
     ("resnet_50", "w8a8", "performance,accuracy", "core", "pyneat", "false", "45"),
     ("qwen3_5_0_8b", "w4a16", "performance", "llima", "mole", "false", "90"),
+    ("qwen3_5_0_8b", "w4a16", "accuracy", "llima", "mole", "false", "240"),
+    ("qwen3_5_0_8b", "w4a16", "performance,accuracy", "llima", "mole", "false", "330"),
+    # Each accuracy dataset of an LLM or VLM adds 4 hours.
+    ("qwen3_5_4b", "w4a16", "accuracy", "llima", "mole", "false", "1200"),
     ("gemma_4_e2b_it_mtp", "w4a16", "performance", "llima", "mole", "true", "4320"),
     ("gemma_4_e2b_it_mtp", "w4a16", "accuracy", "llima", "mole", "false", "45"),
     # A speech model is packaged as a deployment folder, and PyNeat measures it.
@@ -476,7 +480,7 @@ def test_devkit_accuracy_datasets_passes_the_declared_sample_cap(tmp_path: Path,
     model_dir = repository_without_w16a16_accuracy(tmp_path) / "models" / "resnet_50"
     model_yaml = model_dir / "model.yaml"
     model = yaml.safe_load(model_yaml.read_text(encoding="utf-8"))
-    model["accuracy"]["samples"] = 500
+    model["accuracy"]["datasets"][0]["samples"] = 500
     model_yaml.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
 
     assert main(["devkit-accuracy-datasets", str(model_dir), "--build-profile", "w8a8"]) == 0

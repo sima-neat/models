@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install pinned MoLE for the GenAI performance stage; Core supplies the runtime.
+# Install pinned MoLE for the GenAI performance and accuracy stages; Core supplies the runtime.
 # Usage: install_mole_benchmark_runtime.sh <runtime-json>
 set -euo pipefail
 if [[ $# -ne 1 ]]; then
@@ -30,5 +30,11 @@ else
   package_dir="${WORK_DIR:-/media/nvme/neat-tests/mole-install-${runtime_target##*:}}/mole"
   sima-cli neat install --env production "$mole_target" --install-dir "$package_dir"
 fi
+# lmms-eval 0.7.3, which scores MoLE's image accuracy, imports filelock._api, which filelock 4 removed.
+"$mole_python" -m pip install --quiet --disable-pip-version-check 'filelock<4'
+# lm-eval's IFEval checks need langdetect and immutabledict, which MoLE does not install, and NLTK's punkt_tab, which
+# goes into MoLE's environment, where NLTK looks, so the scorer never downloads it into the home folder.
+"$mole_python" -m pip install --quiet --disable-pip-version-check 'langdetect==1.0.9' 'immutabledict==4.2.1'
+"$mole_python" -m nltk.downloader -q -d "$("$mole_python" -c 'import sys; print(sys.prefix)')/nltk_data" punkt_tab
 "$mole_python" -c 'from sima_lmm.mole.modalixlm import ModalixLM; print("MoLE ready")'
 dpkg-query -W 'sima-lmm-*'

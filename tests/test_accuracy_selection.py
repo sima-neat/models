@@ -1,4 +1,4 @@
-"""Every accuracy script draws its --limit sample through the shared seeded draw, so accuracy.samples in model.yaml
+"""Every accuracy script draws its --limit sample through the shared seeded draw, so a dataset's samples in model.yaml
 declares the same subset for every model."""
 
 from __future__ import annotations
@@ -11,8 +11,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 ACCURACY_SCRIPTS = sorted(ROOT.glob("models/*/scripts/accuracy.py"))
 SELECTING_SCRIPTS = sorted([*ACCURACY_SCRIPTS, *ROOT.glob("models/*/scripts/fp32_baseline_accuracy.py")])
-# The shared draws. A speech model draws its recordings with fleurs.sample, which selects as subset.sample does.
-SHARED_DRAWS = {"subset.sample", "fleurs.sample"}
+# The shared draws. A speech model draws its recordings with fleurs.sample, which selects as subset.sample does, and
+# an LLM or VLM passes its limits to genai_accuracy.evaluate, which draws each dataset's with subset.sample.
+SHARED_DRAWS = {"subset.sample", "fleurs.sample", "genai_accuracy.evaluate"}
 SEEDED_DRAWS = {"random.Random", "Random"}
 LIMITS = {"limit", "args.limit"}
 # Calls that count off the first --limit items when a limit is among their arguments.
@@ -104,5 +105,5 @@ def test_an_accuracy_script_draws_through_the_shared_sample(script: Path) -> Non
 
     assert not errors, (
         f"{script.relative_to(ROOT)}: {'; '.join(errors)}. Draw the --limit sample through subset.sample, "
-        "as model.yaml's accuracy.samples declares it."
+        "as the dataset's samples in model.yaml declares it."
     )

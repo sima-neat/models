@@ -60,9 +60,13 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    measurement settings with
    [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). The step is done
    when each script runs with only the arguments those pages name, `accuracy.py` draws its
-   sample through `subset.sample`, or `fleurs.sample` for a speech model ([`coding-style.md`
+   sample through `subset.sample`, `fleurs.sample` for a speech model, or `genai_accuracy.evaluate`
+   for an LLM or VLM ([`coding-style.md`
    "accuracy.py"](../../coding-style.md#accuracypy)), and each output is checked as
-   [`rules.md` "Benchmark"](../../rules.md#benchmark) says.
+   [`rules.md` "Benchmark"](../../rules.md#benchmark) says. The accuracy datasets and each one's
+   `samples` live only in `model.yaml`'s `accuracy` block: `accuracy.py` scores the datasets
+   it receives as `--dataset` and `--limit`, and names no dataset, split, or sample count
+   of its own.
 6. Write the tests and `tests/tests.yaml` as [the tests
    step](../../../docs/adding-a-model.md#10-write-the-models-tests) and `coding-style.md`
    "Tests" describe. A measurement stage with no published report to take values from sets

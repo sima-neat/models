@@ -14,6 +14,7 @@ from model_registry.fingerprints import (
     ACCURACY_TOOLING,
     FRAME_TOOLING,
     GENAI_TRANSCRIPTION_TOOLING,
+    LLIMA_ACCURACY_TOOLING,
     LLIMA_PERFORMANCE_TOOLING,
     PERFORMANCE_TOOLING,
     SPEECH_ACCURACY_TOOLING,
@@ -513,7 +514,9 @@ def test_benchmarks_run_only_when_requested() -> None:
     performance = step(steps, "Measure performance on DevKit")
     assert performance["if"] == (
         "${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' && "
-        "(steps.dataset-cache.outcome == 'success' || steps.mole.outcome == 'success') && "
+        # A MoLE model is measured only with the MoLE the pin installs, even when its accuracy dataset was cached.
+        "(env.BENCHMARK_RUNNER == 'mole' && steps.mole.outcome == 'success' || "
+        "env.BENCHMARK_RUNNER != 'mole' && steps.dataset-cache.outcome == 'success') && "
         "steps.stages.outputs.performance == 'true' }}"
     )
     assert performance["run"] == (
@@ -527,7 +530,9 @@ def test_benchmarks_run_only_when_requested() -> None:
     accuracy = step(steps, "Measure accuracy on DevKit")
     assert accuracy["if"] == (
         "${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' && "
-        "steps.dataset-cache.outcome == 'success' && steps.stages.outputs.accuracy == 'true' }}"
+        "steps.dataset-cache.outcome == 'success' && "
+        "(env.BENCHMARK_RUNNER != 'mole' || steps.mole.outcome == 'success') && "
+        "steps.stages.outputs.accuracy == 'true' }}"
     )
     assert accuracy["run"] == (
         'scripts/run_model_accuracy.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _accuracy'
@@ -539,7 +544,7 @@ def test_benchmarks_run_only_when_requested() -> None:
     for name in ("Install trusted dataset tooling", "Configure dataset reader credentials",
                  "Cache the accuracy dataset on NVMe"):
         assert step(steps, name)["if"] == (
-            "env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || "
+            "steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && "
             "steps.stages.outputs.performance == 'true')"
         ), name
 
@@ -1214,6 +1219,9 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     ("tools/model_registry/model.py", "core", True),
     ("tools/model_report/generation_benchmark.py", "core", False),
     ("tools/model_report/generation_benchmark.py", "llima", True),
+    ("tools/model_report/genai_accuracy.py", "core", False),
+    ("tools/model_report/genai_accuracy.py", "llima", True),
+    ("scripts/install_mole_benchmark_runtime.sh", "llima", True),
     ("tools/model_inputs/frame.py", "core", True),
     ("tools/model_inputs/frame.py", "llima", False),
     ("tools/model_report/speech_error_rates.py", "core", True),
@@ -1228,7 +1236,8 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
     assert guard["run"] == 'scripts/require_source_board_tooling.sh _source "${{ steps.settings.outputs.backend }}"'
     assert stage["steps"].index(step(stage["steps"], "Resolve benchmark job settings")) < stage["steps"].index(guard)
     source = tmp_path / "_source"
-    for item in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *LLIMA_PERFORMANCE_TOOLING, *SPEECH_ACCURACY_TOOLING,
+    for item in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *LLIMA_PERFORMANCE_TOOLING, *LLIMA_ACCURACY_TOOLING,
+                 *SPEECH_ACCURACY_TOOLING,
                  *SPEECH_PERFORMANCE_TOOLING, FRAME_TOOLING, GENAI_TRANSCRIPTION_TOOLING,
                  "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}:
         (source / item).parent.mkdir(parents=True, exist_ok=True)
@@ -1314,18 +1323,22 @@ def test_report_command_publishes_both_stages_to_selected_registry(tmp_path, env
 
 
 def accuracy_runner(
-    tmp_path: Path, *, supporting_files: bool = False, samples: int | None = None, deployment: bool = False
+    tmp_path: Path, *, supporting_files: bool = False, samples: int | None = None, deployment: bool = False,
+    model: tuple[str, str] = ("clip_vit_b_16", "w8a16"), dataset_name: str = "imagenet-2012-val",
 ) -> list[str]:
-    """Run run_model_accuracy.sh on clip_vit_b_16/w8a16 with stand-in tools; return accuracy.py's arguments.
+    """Run run_model_accuracy.sh on a model and profile, clip_vit_b_16/w8a16 on imagenet-2012-val by default, with
+    stand-in tools; return accuracy.py's arguments. tmp_path/invocation.json records which Python ran it and its
+    Hugging Face settings.
 
-    With deployment, the build is a deployment folder beside its manifest, as a speech model is packaged.
+    With deployment, the build is a deployment folder beside its manifest, as a speech or LLiMa model is packaged.
     """
+    model_id, profile_id = model
     import hashlib
     import io
     import tarfile
 
     compiled = tmp_path / "compiled with spaces"
-    profile = compiled / "clip_vit_b_16/w8a16"
+    profile = compiled / model_id / profile_id
     profile.mkdir(parents=True)
     manifest = {}
     if supporting_files:
@@ -1349,7 +1362,7 @@ if sys.argv[1] == '-c' or sys.argv[3] == 'model-runtime-directory':
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 command = sys.argv[3]
 if command == 'devkit-accuracy-datasets':
-    print(json.dumps({{"name": "imagenet-2012-val", "sha256": "a" * 64, "size_bytes": 1,
+    print(json.dumps({{"name": {dataset_name!r}, "sha256": "a" * 64, "size_bytes": 1,
                       **({{"samples": {samples!r}}} if {samples!r} else {{}})}}))
 elif command == 'unpack-shared-dataset':
     sys.exit(1)
@@ -1366,19 +1379,26 @@ else:
     board = tmp_path / "board-python"
     captured = tmp_path / "arguments.json"
     board.write_text(f'''#!{sys.executable}
-import json, sys
+import json, os, sys
 from pathlib import Path
 if sys.argv[1:3] != ['-m', 'pip']:
     Path({str(captured)!r}).write_text(json.dumps(sys.argv[2:]))
+    Path({str(tmp_path / "invocation.json")!r}).write_text(json.dumps({{
+        "python": Path(sys.argv[0]).name,
+        "environment": {{key: os.environ.get(key) for key in ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE")}},
+    }}))
 ''')
-    registry.chmod(0o755)
-    board.chmod(0o755)
+    mole = tmp_path / "mole-python"
+    mole.write_text(board.read_text())
+    for script in (registry, board, mole):
+        script.chmod(0o755)
     environment = {
         **os.environ, "PYTHONPATH": str(ROOT / "tools"), "REGISTRY_PYTHON": str(registry),
-        "PYNEAT_PYTHON": str(board), "WORK_DIR": str(tmp_path / "scratch"), **_board_paths(tmp_path),
+        "PYNEAT_PYTHON": str(board), "LLIMA_MOLE_PYTHON": str(mole), "WORK_DIR": str(tmp_path / "scratch"),
+        **_board_paths(tmp_path),
     }
     run = subprocess.run(
-        [ROOT / "scripts/run_model_accuracy.sh", ROOT / "models/clip_vit_b_16", "w8a16", compiled, tmp_path / "report"],
+        [ROOT / "scripts/run_model_accuracy.sh", ROOT / "models" / model_id, profile_id, compiled, tmp_path / "report"],
         cwd=ROOT, env=environment, capture_output=True, text=True,
     )
     assert run.returncode == 0, run.stderr
@@ -1397,6 +1417,19 @@ def test_accuracy_runner_passes_only_verified_local_resources(tmp_path, supporti
     # Unpacked under the runner's scratch folder, looking through the archive's single top-level directory.
     dataset = tmp_path / "scratch/datasets/imagenet-2012-val/val2012"
     assert arguments[arguments.index("--dataset") + 1] == f"imagenet-2012-val={dataset}"
+
+
+def test_accuracy_runner_scores_an_llm_offline_in_moles_python(tmp_path):
+    arguments = accuracy_runner(tmp_path, deployment=True, samples=80, model=("qwen3_0_6b", "w4a16"),
+                                dataset_name="gsm8k-val")
+
+    invocation = json.loads((tmp_path / "invocation.json").read_text())
+    assert invocation == {"python": "mole-python", "environment": {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1"}}
+    deployment = tmp_path / "compiled with spaces/qwen3_0_6b/w4a16/deployment"
+    assert arguments[arguments.index("--deployment") + 1] == str(deployment)
+    # MoLE's scorer takes each dataset's samples by the dataset's name.
+    assert arguments[arguments.index("--limit") + 1] == "gsm8k-val=80"
+    assert "--resources" not in arguments
 
 
 def test_accuracy_runner_passes_a_deployment_folder_in_place_of_mpks(tmp_path):
@@ -1420,7 +1453,7 @@ def test_accuracy_runner_checks_the_sample_count_after_the_report(tmp_path):
 @pytest.mark.parametrize("samples", [None, 500])
 def test_accuracy_runner_caps_samples_only_when_model_yaml_does(tmp_path, samples):
     arguments = accuracy_runner(tmp_path, samples=samples)
-    # accuracy.samples reaches accuracy.py as --limit; without it the script evaluates every sample.
+    # A dataset's samples reach a PyNeat accuracy.py as --limit; without them the script evaluates every sample.
     assert ("--limit" in arguments) == (samples is not None)
     if samples is not None:
         assert arguments[arguments.index("--limit") + 1] == str(samples)

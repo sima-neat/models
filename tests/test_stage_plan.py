@@ -706,7 +706,7 @@ def test_shared_dataset_unpack_change_measures_both_stages(stage_repository: Pat
 def _set_accuracy_samples(repository: Path, samples: int) -> None:
     model_yaml = repository / "models" / PLAN_MODEL / "model.yaml"
     model = yaml.safe_load(model_yaml.read_text(encoding="utf-8"))
-    model["accuracy"]["samples"] = samples
+    model["accuracy"]["datasets"][0]["samples"] = samples
     model_yaml.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
 
 

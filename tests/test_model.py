@@ -314,6 +314,11 @@ def test_benchmark_declaration_requires_its_script(tmp_path: Path, stage: str) -
         ("accuracy", {"required_metrics": ["top1_accuracy"]}, "'required_metrics' was unexpected"),
         ("accuracy", {"build_profiles": ["other"]}, "accuracy names unknown build profiles: other"),
         ("accuracy", {"datasets": [DATASET, DATASET]}, "accuracy lists a dataset twice"),
+        # A PyNeat accuracy.py takes one --limit, so its datasets share one samples value or set none.
+        ("accuracy", {"datasets": [{**DATASET, "samples": 50}, {**DATASET, "variant": "val", "samples": 20}]},
+         r"accuracy datasets declare different samples \(imagenet-2012-mini: 50, imagenet-2012-val: 20\)"),
+        ("accuracy", {"datasets": [{**DATASET, "samples": 50}, {**DATASET, "variant": "val"}]},
+         r"accuracy datasets declare different samples \(imagenet-2012-mini: 50, imagenet-2012-val: none\)"),
         # Published scores live in the top-level reference_metrics.
         ("accuracy", {"reference": {"top1_accuracy": 0.5}}, "'reference' was unexpected"),
         # metrics.json says which metrics every performance report holds.

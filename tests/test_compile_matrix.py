@@ -16,6 +16,7 @@ from model_registry.fingerprints import (
     COMPILE_TOOLING,
     FIDELITY_TOOLING,
     GENAI_TRANSCRIPTION_TOOLING,
+    LLIMA_ACCURACY_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_METRICS,
     SPEECH_PERFORMANCE_TOOLING,
@@ -117,7 +118,7 @@ def test_matrix_entries_carry_the_stages_each_profile_benchmarks() -> None:
 
     assert [(entry["model_id"], entry["compile_invocation_id"], entry["component_ids"], entry["stages"])
             for entry in matrix["include"]] == [
-        ("qwen3_5_0_8b", "w4a16", ["model"], ["performance"]),
+        ("qwen3_5_0_8b", "w4a16", ["model"], ["performance", "accuracy"]),
         ("resnet_50", "w16a16", ["model"], ["performance", "accuracy"]),
         ("resnet_50", "w8a16", ["model"], ["performance", "accuracy"]),
         ("resnet_50", "w8a8", ["model"], ["performance", "accuracy"]),
@@ -504,6 +505,31 @@ def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
     assert after[1] != before[1]
 
 
+@pytest.mark.parametrize("scorer", LLIMA_ACCURACY_TOOLING)
+def test_only_genai_accuracy_reruns_when_the_mole_scorer_changes(tmp_path: Path, scorer: str) -> None:
+    """A change to the MoLE scorer or to the MoLE it installs reruns the accuracy of a model that MoLE measures,
+    and no other model's."""
+    _copy_repository(tmp_path, "qwen3_0_6b")
+    shutil.copytree(ROOT / "models/rf_detr_small", tmp_path / "models/rf_detr_small")
+    schema = tmp_path / "schemas" / "model.schema.json"
+    generator = load_and_validate_model(tmp_path / "models/qwen3_0_6b", schema)
+    detector = load_and_validate_model(tmp_path / "models/rf_detr_small", schema)
+
+    def fingerprints() -> list[str]:
+        return [
+            benchmark_fingerprint(tmp_path, generator, "w4a16", {"model": {"run_id": "run-model"}}, "accuracy"),
+            benchmark_fingerprint(tmp_path, detector, "w8a8_w16a16", RF_DETR_BUILDS, "accuracy"),
+        ]
+
+    before = fingerprints()
+    path = tmp_path / scorer
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    assert after[0] != before[0]
+    assert after[1] == before[1]
+
+
 def test_accuracy_fingerprint_covers_the_model_datasets_and_their_requirements(tmp_path: Path) -> None:
     """Accuracy reruns when what the model must report on its datasets changes, and for nothing else there."""
     model_dir = _copy_repository(tmp_path, "rf_detr_small")
@@ -793,7 +819,7 @@ def test_compile_tooling_is_scoped_to_backend(tmp_path, relative, onnx_changed):
     native = load_and_validate_model(ROOT / "models" / native_id)
     entry = build_matrix({native_id: native}, [native_id])["include"][0]
     assert entry["runner_script"] == "scripts/run_llima_compilation.sh"
-    assert entry["stages"] == ["performance"]
+    assert entry["stages"] == ["performance", "accuracy"]
     repository = tmp_path / "repository"
     for folder in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools"):
         shutil.copytree(ROOT / folder, repository / folder, ignore=shutil.ignore_patterns("__pycache__"))
