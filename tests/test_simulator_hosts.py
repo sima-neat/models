@@ -1,5 +1,5 @@
-"""Tests for the simulator host's broker and the LIBERO host, with stand-in simulator copies and a stand-in DevKit;
-the parts that need LeRobot or PyTorch skip where they are not installed."""
+"""Tests for the simulator host's broker and the LIBERO hosts, with stand-in simulator copies and a stand-in DevKit;
+the parts that need LeRobot, PyTorch or Isaac-GR00T skip where they are not installed."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 from model_inputs import closed_loop
 from simulator_hosts import broker
+from simulator_hosts.gr00t_libero import shim as gr00t_shim
 from simulator_hosts.lerobot_libero import manifest as libero_manifest
 from simulator_hosts.lerobot_libero import serve, simulation
 
@@ -629,3 +630,164 @@ def test_broker_rejects_a_malformed_hello_with_a_reason(tmp_path):
     _devkit(address, results).join(10)  # its hello has no episodes
 
     assert "malformed hello: KeyError" in results.get("exit", "")
+
+
+# ---------------------------------------------------------------------- the Isaac-GR00T LIBERO host
+
+
+def _gr00t_observation(batch=1, steps=1):
+    """A nested observation as NVIDIA's Gr00tSimPolicyWrapper hands its policy, with distinct values per key."""
+    rng = np.random.default_rng(0)
+    video = {name: rng.integers(0, 256, (batch, steps, 4, 4, 3), dtype=np.uint8) for name in gr00t_shim.CAMERAS}
+    state = {name: np.full((batch, steps, size), index, np.float32)
+             for index, (name, size) in enumerate(gr00t_shim.STATES.items())}
+    language = {gr00t_shim.INSTRUCTION: [["put the bowl on the plate"]] * batch}
+    return {"video": video, "state": state, "language": language}
+
+
+def test_gr00t_request_arrays_keep_nvidias_names_without_the_batch_and_time_axes():
+    observation = _gr00t_observation()
+
+    arrays, text = gr00t_shim.request_arrays(observation)
+
+    assert text == "put the bowl on the plate"
+    assert list(arrays) == ["video.image", "video.wrist_image", "state.x", "state.y", "state.z", "state.roll",
+                            "state.pitch", "state.yaw", "state.gripper"]
+    np.testing.assert_array_equal(arrays["video.image"], observation["video"]["image"][0, 0])
+    np.testing.assert_array_equal(arrays["video.wrist_image"], observation["video"]["wrist_image"][0, 0])
+    assert [float(arrays[f"state.{name}"][0]) for name in ("x", "yaw")] == [0.0, 5.0]
+    assert arrays["state.gripper"].shape == (2,) and arrays["state.yaw"].dtype == np.float32
+
+
+def _changed(change):
+    observation = _gr00t_observation()
+    change(observation)
+    return observation
+
+
+@pytest.mark.parametrize(
+    "observation, error",
+    [
+        (_gr00t_observation(batch=2), "image has shape (2, 1, 4, 4, 3): expected a batch of 1 with 1 time step"),
+        (_gr00t_observation(steps=2), "image has shape (1, 2, 4, 4, 3): expected a batch of 1"),
+        (_changed(lambda o: o["video"].pop("wrist_image")), "the observation has no 'wrist_image'"),
+        (_changed(lambda o: o["video"].update(image=o["video"]["image"].astype(np.float32))),
+         "video.image is float32 (1, 1, 4, 4, 3): expected uint8"),
+        (_changed(lambda o: o["state"].update(gripper=np.zeros((1, 1, 1), np.float32))),
+         "state.gripper has shape (1, 1, 1): expected (1, 1, 2)"),
+        (_changed(lambda o: o["language"].update({gr00t_shim.INSTRUCTION: [["lift", "it"]]})),
+         "expected one instruction of one step"),
+    ],
+)
+def test_gr00t_request_arrays_reject_what_one_request_cannot_carry(observation, error):
+    with pytest.raises(ValueError, match=re.escape(error)):
+        gr00t_shim.request_arrays(observation)
+
+
+def test_gr00t_action_chunk_splits_the_first_16_rows_into_nvidias_action_keys():
+    actions = np.arange(18 * 7, dtype=np.float32).reshape(18, 7)
+
+    chunk = gr00t_shim.action_chunk(actions)
+
+    assert list(chunk) == ["x", "y", "z", "roll", "pitch", "yaw", "gripper"]
+    assert all(value.shape == (1, 16, 1) and value.dtype == np.float32 for value in chunk.values())
+    np.testing.assert_array_equal(chunk["x"][0, :, 0], actions[:16, 0])
+    np.testing.assert_array_equal(chunk["gripper"][0, :, 0], actions[:16, 6])
+
+
+@pytest.mark.parametrize(
+    "actions, error",
+    [
+        (np.zeros((15, 7), np.float32), "at least 16 rows of 7"),
+        (np.zeros((16, 8), np.float32), "at least 16 rows of 7"),
+        (np.zeros(16 * 7, np.float32), "at least 16 rows of 7"),
+        (np.full((16, 7), np.inf, np.float32), "not finite"),
+    ],
+)
+def test_gr00t_action_chunk_rejects_a_chunk_the_client_cannot_execute(actions, error):
+    with pytest.raises(ValueError, match=error):
+        gr00t_shim.action_chunk(actions)
+
+
+def _forwarding_shim(asked, wait=None, **options):
+    def ask(episode, index, text, arrays):
+        asked.append((episode["episode"], index, text, sorted(arrays)))
+        if wait is not None:
+            wait.wait(10)
+        return {"actions": np.zeros((16, 7), np.float32)}
+
+    return gr00t_shim.Shim(ask, **options)
+
+
+def test_gr00t_shim_numbers_each_episodes_requests_from_zero():
+    asked = []
+    shim = _forwarding_shim(asked)
+    arrays, text = gr00t_shim.request_arrays(_gr00t_observation())
+
+    shim.begin({"suite": "libero_spatial", "task": 0, "episode": 3, "seed": 1003})
+    first = [shim.forward(arrays, text) for _ in range(2)]
+    requests, _ = shim.end()
+    shim.begin({"suite": "libero_spatial", "task": 0, "episode": 4, "seed": 1004})
+    shim.forward(arrays, text)
+
+    assert requests == 2 and set(first[0]) == set(gr00t_shim.ACTIONS)
+    assert [entry[:3] for entry in asked] == [(3, 0, text), (3, 1, text), (4, 0, text)]
+    assert asked[0][3] == sorted(arrays)
+
+
+def test_gr00t_shim_refuses_a_policy_call_outside_an_episode():
+    shim = _forwarding_shim([])
+
+    with pytest.raises(RuntimeError, match="outside an episode"):
+        shim.forward(*gr00t_shim.request_arrays(_gr00t_observation()))
+
+
+def test_gr00t_shim_ends_an_episode_only_after_its_forward_has_an_answer():
+    """NVIDIA's client gives up on a request after 15 s; the copy then waits for the DevKit's answer before it
+    records the episode and starts the next, so no answer reaches the wrong episode."""
+    answer = threading.Event()
+    shim = _forwarding_shim([], wait=answer)
+    shim.begin({"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000})
+    threading.Thread(target=shim.forward, args=gr00t_shim.request_arrays(_gr00t_observation()), daemon=True).start()
+    assert _wait_for(lambda: shim.forwarding)
+    ended = []
+    ending = threading.Thread(target=lambda: ended.append(shim.end()), daemon=True)
+
+    ending.start()
+    time.sleep(0.2)
+    waited = not ended
+    answer.set()
+    ending.join(10)
+
+    assert waited and ended[0][0] == 1
+
+
+def test_gr00t_shim_gives_up_on_a_forward_that_never_ends():
+    shim = _forwarding_shim([], wait=threading.Event(), forward_wait_s=0.2)
+    shim.begin({"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000})
+    threading.Thread(target=shim.forward, args=gr00t_shim.request_arrays(_gr00t_observation()), daemon=True).start()
+    assert _wait_for(lambda: shim.forwarding)
+
+    with pytest.raises(RuntimeError, match="still unanswered after 0 s"):
+        shim.end()
+
+
+def test_gr00t_shim_serves_nvidias_client_through_nvidias_server():
+    pytest.importorskip("gr00t")
+    server_client = pytest.importorskip("gr00t.policy.server_client")
+    asked = []
+    shim = _forwarding_shim(asked)
+    port = shim.start()
+    client = server_client.PolicyClient(host="127.0.0.1", port=port)
+    flat = {f"video.{name}": np.zeros((1, 1, 256, 256, 3), np.uint8) for name in gr00t_shim.CAMERAS}
+    flat.update({f"state.{name}": np.zeros((1, 1, size), np.float32) for name, size in gr00t_shim.STATES.items()})
+    flat[gr00t_shim.INSTRUCTION] = ("put the bowl on the plate",)
+
+    shim.begin({"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000})
+    modality = client.get_modality_config()
+    action, _ = client.get_action(flat)
+
+    assert len(modality["action"].delta_indices) == gr00t_shim.ACTION_HORIZON
+    assert {name: value.shape for name, value in action.items()} == {
+        f"action.{name}": (1, 16, 1) for name in gr00t_shim.ACTIONS}
+    assert [entry[:3] for entry in asked] == [(0, 0, "put the bowl on the plate")]
