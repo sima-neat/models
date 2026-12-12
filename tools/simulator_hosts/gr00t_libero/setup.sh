@@ -27,6 +27,10 @@ ISAAC_GR00T_COMMIT=83485ee431d67abd90f3d7032e917df368bef05f
 LIBERO_COMMIT=8f1084e3132a39270c3a13ebe37270a43ece2a01
 # NVIDIA's README asks for uv without a version; this release built the verified environment.
 UV_VERSION=0.13.14
+# Its PyPI wheels for Linux on x86_64 and aarch64; pip refuses any other file.
+UV_HASHES=(85c4e2d5f0523ada5960ac12795462083e0b5a28a32498637563704d7bff4632
+  98ca7cfb83b47c85dd565ff4f208d35abdfaca98c62ed71a49262108ee51b63d
+  d20f7c69d247b180edd988d8b2cab0c209f059b6225572a3b417c0567d3f1ac6)
 CLONE="$ROOT/Isaac-GR00T"
 VENV="$CLONE/gr00t/eval/sim/LIBERO/libero_uv/.venv"
 
@@ -37,7 +41,8 @@ fi
 DRIVER="$(cat /sys/module/nvidia/version)"
 BRANCH="${DRIVER%%.*}"
 # The driver's packages end in -server on some images; the GL library must come from the same flavour.
-FLAVOUR="$(dpkg-query -W -f '${Package}\n' 'nvidia-utils-*' 2>/dev/null \
+# No nvidia-utils package at all leaves the flavour empty: the check below then names libnvidia-gl-<branch>.
+FLAVOUR="$( (dpkg-query -W -f '${Package}\n' 'nvidia-utils-*' 2>/dev/null || true) \
   | sed -n "s/^nvidia-utils-$BRANCH//p" | head -n 1)"
 # libnvidia-gl: the driver's own EGL and GL at the loaded driver's version; libegl1, libopengl0, libgl1: the dispatch
 # libraries MuJoCo loads; libglu1-mesa: asked for by NVIDIA's README; libegl-dev, cmake, g++, make: LIBERO's
@@ -64,7 +69,9 @@ export PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" XDG_CACHE_HOME="$ROOT/cache" UV_
   MUJOCO_GL=egl PYOPENGL_PLATFORM=egl HF_HUB_DISABLE_TELEMETRY=1
 if [[ "$("$ROOT/bin/uv" --version 2>/dev/null)" != "uv $UV_VERSION"* ]]; then
   [[ -x "$ROOT/uv-venv/bin/python" ]] || python3.12 -m venv "$ROOT/uv-venv"
-  "$ROOT/uv-venv/bin/python" -m pip install --quiet --disable-pip-version-check "uv==$UV_VERSION"
+  printf 'uv==%s%s\n' "$UV_VERSION" "$(printf ' --hash=sha256:%s' "${UV_HASHES[@]}")" > "$ROOT/tmp/uv-requirements.txt"
+  "$ROOT/uv-venv/bin/python" -m pip install --quiet --disable-pip-version-check --only-binary :all: \
+    --require-hashes --requirement "$ROOT/tmp/uv-requirements.txt"
   ln -sf "$ROOT/uv-venv/bin/uv" "$ROOT/bin/uv"
 fi
 
@@ -107,7 +114,6 @@ cat > "$ROOT/env.sh" <<EOF
 export XDG_CACHE_HOME=$ROOT/cache TMPDIR=$ROOT/tmp LIBERO_CONFIG_PATH=$ROOT/libero
 export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-export POLICY_PYTHON=$ROOT/policy-venv/bin/python
 . $VENV/bin/activate
 EOF
 echo "installed; before serve.py run: . $ROOT/env.sh"

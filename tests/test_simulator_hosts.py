@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -890,10 +891,10 @@ def test_gr00t_assets_digest_covers_each_files_name_and_bytes(tmp_path):
     assert gr00t_manifest.assets_digest(tmp_path) != digest
 
 
-def _git_answers(head=gr00t_serve.ISAAC_GR00T_COMMIT, changed="", libero=gr00t_serve.LIBERO_COMMIT):
+def _git_answers(head=gr00t_serve.ISAAC_GR00T_COMMIT, changed="", libero=gr00t_serve.LIBERO_COMMIT, libero_changed=""):
     def git(folder, *arguments):
         if arguments[0] == "status":
-            return changed
+            return libero_changed if folder.name == "LIBERO" else changed
         return libero if folder.name == "LIBERO" else head
 
     return git
@@ -908,6 +909,8 @@ def _git_answers(head=gr00t_serve.ISAAC_GR00T_COMMIT, changed="", libero=gr00t_s
         (_git_answers(changed=" M gr00t/eval/rollout_policy.py"), "/usr/bin/ffmpeg",
          ["Isaac-GR00T: tracked files differ from the commit: [' M gr00t/eval/rollout_policy.py']"]),
         (_git_answers(libero=""), "/usr/bin/ffmpeg", [f"LIBERO: at no commit, pinned {gr00t_serve.LIBERO_COMMIT}"]),
+        (_git_answers(libero_changed=" M libero/libero/bddl_files/libero_spatial/a.bddl"), "/usr/bin/ffmpeg",
+         ["LIBERO: tracked files differ from the commit: [' M libero/libero/bddl_files/libero_spatial/a.bddl']"]),
         (_git_answers(), None, ["ffmpeg: not found; NVIDIA's client records each episode's video with it"]),
     ],
 )
@@ -925,6 +928,27 @@ def test_gr00t_setup_clones_the_commits_serve_checks():
 
     assert f"ISAAC_GR00T_COMMIT={gr00t_serve.ISAAC_GR00T_COMMIT}\n" in setup
     assert f"LIBERO_COMMIT={gr00t_serve.LIBERO_COMMIT}\n" in setup
+
+
+def test_gr00t_setup_names_the_gl_package_when_no_nvidia_utils_package_is_installed(tmp_path):
+    setup = (Path(gr00t_serve.__file__).parent / "setup.sh").read_text()
+    flavour = setup[setup.index('FLAVOUR="$('):setup.index("\n", setup.index("head -n 1"))]
+    (tmp_path / "dpkg-query").write_text("#!/bin/sh\necho 'dpkg-query: no packages found' >&2\nexit 1\n")
+    (tmp_path / "dpkg-query").chmod(0o755)
+
+    script = f"set -euo pipefail; BRANCH=615; {flavour}; echo \"gl=libnvidia-gl-$BRANCH$FLAVOUR\""
+    shell = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                           env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, check=False)
+
+    assert (shell.returncode, shell.stdout) == (0, "gl=libnvidia-gl-615\n")
+
+
+def test_gr00t_setup_installs_uv_only_from_a_pinned_wheel():
+    setup = (Path(gr00t_serve.__file__).parent / "setup.sh").read_text()
+
+    assert "--require-hashes" in setup and "--only-binary :all:" in setup
+    hashes = setup[setup.index("UV_HASHES=(") + len("UV_HASHES=("):].split(")", 1)[0].split()
+    assert hashes and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in hashes)
 
 
 def test_gr00t_installed_pins_every_package_once_with_an_exact_version():
