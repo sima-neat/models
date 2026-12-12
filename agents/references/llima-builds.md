@@ -32,12 +32,17 @@ A LLiMa model that sets `build-on-demand: true` publishes as a candidate. See
 1. Resolve the invocation's component with `model-registry matrix`. Fail unless the
    invocation has exactly one component.
 2. Download the pinned file set with `model-registry fetch`, which verifies each file's
-   SHA-256 and size. `MODEL_REGISTRY_CACHE_DIR` sets the cache.
+   SHA-256 and size. `MODEL_REGISTRY_CACHE_DIR` sets the cache. When the profile names a
+   `calibration_dataset`, resolve its archive with `model-registry fetch-calibration`, which
+   checks its SHA-256 and size.
 3. Delete `<output_root>/<model>/<profile>` and create a temporary work directory beside
    it. The script removes the work directory on exit.
 4. Link the checkpoint directory under the last path segment of `upstream.repository`.
    LLiMa names its output files after the checkpoint directory.
-5. Turn the component's `parameters` into compiler options, as listed below.
+5. Turn the component's `parameters` into compiler options, as listed below. Unpack the
+   calibration archive, when there is one, into a folder named after its `calibrations` ID
+   and pass it as `--data`: LLiMa records an action model's requests from that LeRobot
+   dataset ([action models](#action-models)).
 6. Run `bash models/<model>/scripts/compile.sh <checkpoint> <output> <options>` with
    `BUILD_PROFILE_ID` in the environment. The recipe only compiles.
 7. Save the reproduction files into the compiled output with `save_llima_recipe` in
@@ -59,6 +64,7 @@ or `--no-<name>`. These parameters are exceptions:
 | `precision`, `speculative_method`, `draft_precision` | not forwarded |
 | `language_group_size` | not forwarded when it is 128 |
 | `draft_model_path` | forwarded as the path of the linked draft checkpoint |
+| `tokenizer` | forwarded as `--tokenizer` with the path of the linked folder of the file set it names, which must hold at least one pinned file; the runner fails otherwise |
 
 ### Reproduction files
 
@@ -66,7 +72,11 @@ The runner saves the reproduction `compile.sh`. The model's recipe does not.
 `save_llima_recipe` writes a new `compile.sh` that a reader can run outside CI:
 
 - One comment per checkpoint gives its download command, `hf download <repository>
-  --local-dir <name>`. A source that is not a pinned Hugging Face model fails here.
+  --local-dir <name>`, and so does the folder `tokenizer` names, with the repository of its
+  first pinned file in path order. A source that is not a pinned Hugging Face model fails
+  here.
+- One comment per dataset folder gives the Dataset Registry ID and variant to resolve and
+  unpack into it, and `--data` names that folder.
 - The command is `llima-compile <checkpoint> -o <output>`, with `-c config.py` when the
   model has `scripts/config.py`. A model with `scripts/compile.py` gets
   `python3 compile.py <checkpoint> <output>` instead.
@@ -165,6 +175,7 @@ component. It hashes exactly these inputs:
 | target | the build profile's `target` |
 | checkpoint content | `source_identity`: each file's path, SHA-256, size, and media type, and the `main_file` |
 | graph parameters | the component's `parameters` in the build profile |
+| calibration | the profile's `calibrations` entry, only when it names one: a profile without one keeps its fingerprint |
 
 A change to anything else keeps the fingerprint and recompiles nothing:
 
@@ -173,13 +184,27 @@ A change to anything else keeps the fingerprint and recompiles nothing:
 - `scripts/run_llima_compilation.sh` and the `COMPILE_TOOLING` files
 - the model, build profile, and compile invocation IDs
 - `runner_class` and `runner_market`
-- `numerical_fidelity`, `resources`, and calibration
+- `numerical_fidelity`, `resources`, and a `calibrations` entry no profile names
 - the `llima` pin in `deps/manifest.json`, which enters the model's benchmark fingerprints
   only
 - the README and the hero
 
 A graph-changing option therefore belongs in the component's `parameters`. An option set
 only in `compile.sh` or `config.py` changes the build without changing its fingerprint.
+
+## Action models
+
+A robot policy compiles from its checkpoint with LLiMa like a VLM, and two inputs reach the
+compiler besides the checkpoint:
+
+- The backbone's tokenizer files, and its configuration when it has one, pinned with their
+  own `hf://` URIs in a folder of the file set. `parameters.tokenizer` names that folder, so the compiler reads
+  no Hugging Face cache.
+- A LeRobot dataset, pinned as the profile's calibration. The compiler replays frames of
+  it through the float policy and ships them in the package as recorded requests with the
+  float policy's actions, and reads the robot's joint and action names, frame rate and rest
+  pose from it. `parameters.num_fixtures` sets how many requests; `llima-compile` refuses
+  it without `--data`.
 
 ## Speculative pairs
 

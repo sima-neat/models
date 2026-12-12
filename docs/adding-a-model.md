@@ -345,7 +345,7 @@ separate request. See [on-demand builds](#on-demand-builds).
 | --- | --- |
 | conversion | the model's own conversion inputs: the upstream checkpoint, `conversion.outputs`, `convert.py` with its requirements and the files it uses, and the ONNX opset `deps/manifest.json` sets. No shared file is an input. See [when to run Convert again](conversion-artifacts.md#when-to-run-convert-again) |
 | compile (ONNX) | the model and profile IDs, the target, each component's ID and the source identity and layout, each component's `parameters`, the model's pinned `resources`, the profile's calibration pin, the `numerical_fidelity` section, compile/surgery code, the Model Compiler version, the ONNX opset `deps/manifest.json` sets, `scripts/run_model_compilation.sh`, the shared model loader, the shared compile helpers (`tools/model_registry/compile_script.py`), the shared image listing (`tools/model_inputs/images.py`), the MLA stage simulation (`tools/model_registry/mla_stage_simulation.py`), and, for a model that declares `numerical_fidelity`, the fidelity measurement (`tools/model_registry/fidelity.py`) |
-| compile (LLiMa) | checkpoint content hashes, the target, component graph `parameters`, and the pinned Model Compiler identity including its build revision |
+| compile (LLiMa) | checkpoint content hashes, the target, component graph `parameters`, the profile's calibration pin when it names one, and the pinned Model Compiler identity including its build revision |
 | performance | each component's compile run (plus its MPK digest for ONNX), the `performance` declaration, the optional `benchmark_baseline` and its compile fingerprint, `performance.py` and its requirements, shared benchmark tooling and runner scripts, including `scripts/unpack_benchmark_datasets.sh`, the shared benchmark frame (`tools/model_inputs/frame.py`) for a model that PyNeat measures, the shared speech measurement (`SPEECH_PERFORMANCE_TOOLING`) for a model with the task `automatic_speech_recognition`, and the Core/MoLE runtime pins |
 | accuracy | the compile run and MPK digest of every component, each `accuracy` dataset's name, pin, and the metrics its `datasets/<id>.yaml` requires for the model's tasks, `accuracy.samples`, `accuracy.py` and `requirements-accuracy.txt`, the shared benchmark tooling, `scripts/run_model_accuracy.sh`, `scripts/unpack_benchmark_datasets.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py` (verified supporting-file inputs), the shared sample draw (`tools/model_inputs/subset.py`), the shared speech reader, loop and scorer (`SPEECH_ACCURACY_TOOLING`) when a dataset requires `wer`, `wer_as_written` or `cer`, the simulator host and the DevKit's end of its connection (`SIMULATOR_HOST_TOOLING`) when a dataset is one a host serves, and the DevKit runtime pin |
 
@@ -723,6 +723,15 @@ for Qwen's `model` component and `artifact_sha256` for that manifest's hash.
 ONNX outputs keep their MPK fields. CI publishes the deployment folder as
 individual files, not as a ZIP, and a download restores the same folder. See
 [LLiMa checkpoint and deployment formats](metadata-schema.md#llima-checkpoint-and-deployment-formats).
+
+A robot policy, such as SmolVLA, compiles the same way with two more inputs. Pin the
+backbone's tokenizer files, and its configuration when it has one, in a folder of the file
+set, each with its own `hf://` URI, and name that folder in the `tokenizer` parameter, so the compile reads no
+Hugging Face cache. Pin a LeRobot dataset as the profile's `calibration_dataset`. For a
+policy it is not quantization input: the compiler replays `num_fixtures` of its frames
+through the float policy, ships them in the package as recorded requests with the float
+policy's actions, and takes the robot's joint and action names, frame rate and rest pose
+from it. The runner passes the unpacked dataset as `--data`.
 
 Whisper sets `entrypoint: transcribe` and uses a model-specific recipe calling
 `WhisperModel` directly instead of `llima-compile`. Its profile selects A16W8

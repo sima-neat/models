@@ -886,6 +886,29 @@ def test_llima_compile_fingerprint_tracks_source_compiler_and_graph_settings(tmp
     assert compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler) != before
 
 
+def test_llima_compile_fingerprint_tracks_a_calibration_only_when_a_profile_names_one(tmp_path):
+    model_id = "qwen3_5_0_8b"
+    for folder in ("schemas", "taxonomies", "datasets", f"models/{model_id}"):
+        shutil.copytree(ROOT / folder, tmp_path / folder)
+    manifest = tmp_path / "models" / model_id / "model.yaml"
+    model = yaml.safe_load(manifest.read_text())
+    compiler = "3.0.0+develop.000000000000"
+    before = compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler)
+    dataset = {"id": "libero", "variant": "cal", "sha256": "a" * 64, "size_bytes": 1}
+    model["calibrations"] = [{"id": "libero-cal", "dataset": dataset}]
+    manifest.write_text(yaml.safe_dump(model, sort_keys=False))
+    assert compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler) == before
+
+    model["build_profiles"]["w4a16"]["calibration_dataset"] = "libero-cal"
+    manifest.write_text(yaml.safe_dump(model, sort_keys=False))
+    named = compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler)
+    assert named != before
+
+    dataset["sha256"] = "b" * 64
+    manifest.write_text(yaml.safe_dump(model, sort_keys=False))
+    assert compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler) not in {before, named}
+
+
 def test_market_inheritance_and_fingerprint_stability(model_repository):
     path = model_repository / "models/alpha/model.yaml"
     authored = yaml.safe_load(path.read_text())

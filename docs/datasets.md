@@ -89,7 +89,7 @@ pins:
 
 | Declaration | Used by | Resolved with |
 | --- | --- | --- |
-| a `calibrations` entry, named by a build profile's `calibration_dataset` | `compile.py --dataset` | `model-registry fetch-calibration` |
+| a `calibrations` entry, named by a build profile's `calibration_dataset` | `compile.py --dataset`, or `llima-compile --data` for a robot policy | `model-registry fetch-calibration` |
 | `numerical_fidelity.dataset` | `compile.py --fidelity-dataset` | `model-registry fetch-fidelity-dataset` |
 | each pin in `accuracy.datasets` | `accuracy.py --dataset <source id>=<path>` | `scripts/run_model_accuracy.sh` |
 

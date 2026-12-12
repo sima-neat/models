@@ -247,6 +247,13 @@ def compile_fingerprint(
                 {
                     "source_sha256": source_identity(components[component_id]["source"]),
                     "parameters": bindings[component_id]["parameters"],
+                    # The dataset an action model records its package's requests from. Models that name none
+                    # keep their fingerprints.
+                    **(
+                        {"calibration": _calibration_projection(model, bindings[component_id])}
+                        if bindings[component_id].get("calibration") is not None
+                        else {}
+                    ),
                 }
                 for component_id in invocation["components"]
             ],
