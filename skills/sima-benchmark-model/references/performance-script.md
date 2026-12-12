@@ -361,6 +361,14 @@ report.save(output)
 - `performance.py` and `accuracy.py` each hold the code that runs the model, such
   as the frontend, the encoder calls, and the decoder. Keep the two copies the
   same, so the timed model is the scored one.
+- When the decoder stage dominates the latency, profile one decoder step on the
+  DevKit before changing the graph: time the ONNX Runtime session alone at 1, 2,
+  4 and 8 intra-op threads, then run it with `SessionOptions.enable_profiling`
+  and sum each node's `kernel_time` by `op_name`. Cohere Transcribe 2.0 Nano's
+  step spent 55% of its time in `Einsum` and 9% in `Split`; the CPU decoder
+  layout in the `sima-compile-model` skill's model recipe took its RTFx on single
+  FLEURS recordings from 3.3 to 9.3. Name the thread count the script uses beside
+  the step times that chose it.
 - A streaming model's second audio window reaches back before the recording
   when the first call's mel frames times the hop are fewer samples than half
   the FFT size. Nemotron 3.5 ASR Streaming at 80 ms reads 1 frame of 160

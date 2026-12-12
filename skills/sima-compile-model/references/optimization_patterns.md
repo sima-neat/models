@@ -192,3 +192,18 @@
 - **Guards:** Reject trainable or mutable tables, device-state-dependent lookups,
   or cases where transfer cost outweighs the removed graph/storage. Include the
   runtime consumer because this changes the model contract.
+
+## `cross-attention-kv-hoisting`
+
+- **Match:** An encoder-decoder model whose compiled encoder feeds a decoder that runs
+  elsewhere, one token per call, such as a speech recognizer with a CPU decoder. Each
+  decoder layer projects the same encoder output to cross-attention keys and values,
+  optionally through a shared linear bridge and a per-head key norm.
+- **Rewrite:** End the compiled encoder with every layer's keys and values, concatenated
+  on the channel axis, and give the decoder step that tensor as an input. Fold a
+  bias-free bridge into each key and value weight with `constant-affine-fold`, and keep
+  the key norm after its projection, on the channel axis of a `[1, head size, heads,
+  rows]` tensor ([RMSNorm](composite_patterns.md#rmsnorm-onnx-opset-22-and-earlier)).
+- **Guards:** The decoder must read the keys and values unchanged for every token of the
+  clip. Check that the output width, layers × 2 × decoder width, fits the transfer per
+  clip, and mask padded encoder rows in the decoder's cross-attention bias.

@@ -1,0 +1,85 @@
+display_name: Cohere Transcribe 2.0 Nano
+description: Transcribes recorded speech in 14 languages, one clip of up to 35 seconds at a time, with an attention decoder.
+model_type: audio
+tasks:
+- automatic_speech_recognition
+modalities:
+  inputs:
+  - audio
+  outputs:
+  - text
+architecture: cohere_asr
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: Cohere Transcribe 2.0 Nano weights are distributed under the Apache License 2.0.
+upstream:
+  repository: https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+  revision: 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8
+conversion:
+  outputs: [weights.pth]
+  source:
+    repository: CohereLabs/cohere-transcribe-2.0-nano
+    revision: 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8
+    main_file: model.safetensors
+    files:
+      model.safetensors:
+        sha256: 4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14
+        size_bytes: 912147414
+      config.json:
+        sha256: 257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95
+        size_bytes: 1936
+      generation_config.json:
+        sha256: 66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4
+        size_bytes: 250
+      processor_config.json:
+        sha256: c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773
+        size_bytes: 1187
+      tokenizer.json:
+        sha256: e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5
+        size_bytes: 1816684
+      tokenizer_config.json:
+        sha256: 9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3
+        size_bytes: 4238
+compilation:
+  format: onnx
+  source: conversion
+resources:
+  license:
+    # The checkpoint repository has no LICENSE file; this is SPDX's Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/spdx/license-list-data/31846481de7ea17d92f2f46fad76abe58b2e9bb0/text/Apache-2.0.txt
+      sha256: 074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff
+      size_bytes: 10280
+    install_path: licenses/LICENSE
+build_profiles:
+  w8a16:
+    # A compile with Model Compiler 3.0.1.0 peaked at 48.5 GiB and took 101 min, above the default runner's 32 GiB.
+    # Moderate gives 64 GiB, and on-demand keeps Spot reclamation from discarding a compile that long. Both need a
+    # Vulcan grant for this model.
+    runner_class: moderate
+    runner_market: on-demand
+    components:
+      model:
+        parameters:
+          precision: w8a16
+pipeline:
+- cpu: 16 kHz audio split at quiet points into clips of up to 35 s, each to 128-bin log-mel features
+- component: model
+- cpu: INT8 ONNX decoder writes each clip's text token by token
+
+accuracy:
+  datasets:
+  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+
+performance: {}
+
+# The model card's FLEURS score lets the model detect the language and normalizes text its own way, so it does not
+# match this package's measurement. scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the package's
+# own pipeline.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: fleurs, split: test}
+  conditions: FP32 ONNX encoder and decoder on ONNX Runtime CPU; recordings split at quiet points into clips of up to 35 seconds; language en given; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0405, wer_as_written: 0.0462, cer: 0.0177}

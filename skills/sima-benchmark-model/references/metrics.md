@@ -89,6 +89,8 @@ transcribes one fixed window per request, such as Whisper's 30 s window, pads
 shorter audio with silence. Its encoder then costs the same for a 10 s and a
 30 s request, and only its decoder grows with the text. Whisper's `rtfx` on a
 DevKit rose 1.3 to 1.7 times between requests of about 10 s and of about 25 s.
+Cohere Transcribe 2.0 Nano's, whose decoder dominates, rose from 9.3 to 11.4
+between requests of about 10 s and requests that fill its 35 s clip.
 Measure such a model on requests that fill its window, and give that length
 with the result.
 
