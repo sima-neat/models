@@ -737,6 +737,18 @@ def test_policy_recipe_reads_the_backbone_from_its_pinned_folder(tmp_path):
     assert arguments[-2:] == ["--num_fixtures", "8"]
 
 
+def test_llima_recipe_without_datasets_is_unchanged(tmp_path):
+    uri = f"hf://models/Qwen/Qwen3-0.6B@{'a' * 40}/config.json"
+    save_llima_recipe(tmp_path, tmp_path / "plain", ["Qwen3-0.6B", "Qwen3-0.6B-a16w8"], {"Qwen3-0.6B": uri})
+    save_llima_recipe(tmp_path, tmp_path / "empty", ["Qwen3-0.6B", "Qwen3-0.6B-a16w8"], {"Qwen3-0.6B": uri}, {})
+
+    assert (tmp_path / "plain/compile.sh").read_text() == (
+        "#!/usr/bin/env bash\n\n# hf download Qwen/Qwen3-0.6B --local-dir Qwen3-0.6B\n\n"
+        "llima-compile Qwen3-0.6B \\\n    -o Qwen3-0.6B-a16w8 \\\n    --jobs 4 \"$@\"\n"
+    )
+    assert (tmp_path / "empty/compile.sh").read_text() == (tmp_path / "plain/compile.sh").read_text()
+
+
 def _compiled_candidate(tmp_path, environment, components):
     """A repository whose on-demand fixture_model compiled components, with their compile output."""
     root = tmp_path / "repository"

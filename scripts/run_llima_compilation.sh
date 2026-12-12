@@ -35,6 +35,12 @@ checkpoint="$("$PYTHON" -m model_registry fetch "$MODEL_DIR" --component "$compo
 import json, sys
 print(json.load(sys.stdin)["path"])
 ')"
+# An action model's profile names its LeRobot dataset as its calibration; other models have none.
+calibration="$("$PYTHON" -m model_registry fetch-calibration "$MODEL_DIR" --build-profile "$BUILD_PROFILE_ID" \
+  --component "$component_id" ${cache_args[@]+"${cache_args[@]}"} --json | "$PYTHON" -c '
+import json, sys
+print(json.load(sys.stdin)["path"])
+')"
 
 rm -rf "$PROFILE_OUTPUT_DIR"
 mkdir -p "$(dirname "$PROFILE_OUTPUT_DIR")"
@@ -42,15 +48,16 @@ work="$(mktemp -d "$(dirname "$PROFILE_OUTPUT_DIR")/.llima-XXXXXXXX")"
 trap 'rm -rf "$work"' EXIT
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 BUILD_PROFILE_ID="$BUILD_PROFILE_ID" "$PYTHON" - \
-  "$MODEL_DIR" "$BUILD_PROFILE_ID" "$component_id" "$checkpoint" "$work/compiled" <<'PY'
+  "$MODEL_DIR" "$BUILD_PROFILE_ID" "$component_id" "$checkpoint" "$work/compiled" "$calibration" <<'PY'
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from urllib.parse import urlsplit
 from model_registry.artifact import save_llima_recipe
 from model_registry.model import load_and_validate_model
 
-model_dir, profile_id, component_id, checkpoint, output = sys.argv[1:]
+model_dir, profile_id, component_id, checkpoint, output, calibration = sys.argv[1:]
 model = load_and_validate_model(model_dir)
 # LLiMa derives artifact names from the checkpoint directory's basename.
 named_checkpoint = Path(output).parent / "source" / Path(urlsplit(model["upstream"]["repository"]).path).name
@@ -59,10 +66,13 @@ named_checkpoint.symlink_to(Path(checkpoint).parent.resolve(), target_is_directo
 profile = next(item for item in model["build_profiles"] if item["id"] == profile_id)
 component = next(item for item in model["components"] if item["id"] == component_id)
 source = component["source"]
-parameters = next(item["parameters"] for item in profile["components"] if item["id"] == component_id)
+binding = next(item for item in profile["components"] if item["id"] == component_id)
+parameters = binding["parameters"]
+files = {item["path"]: item["uri"] for item in source["files"]}
+source_root = Path(checkpoint).parents[len(Path(source["entrypoint"]).parts) - 1]
 arguments = []
 for name, value in parameters.items():
-    if name in {"precision", "speculative_method", "draft_precision", "draft_model_path"} or (
+    if name in {"precision", "speculative_method", "draft_precision", "draft_model_path", "tokenizer"} or (
         name == "language_group_size" and value == 128
     ):
         continue
@@ -71,13 +81,27 @@ for name, value in parameters.items():
     else:
         arguments.extend([f"--{name}", str(value)])
 if "draft_model_path" in parameters:
-    source_root = Path(checkpoint).parents[len(Path(source["entrypoint"]).parts) - 1]
     draft = Path(parameters["draft_model_path"])
     named_draft = named_checkpoint.parent / draft.name
     named_draft.symlink_to((source_root / draft).resolve(), target_is_directory=True)
     arguments.extend(["--draft_model_path", str(named_draft)])
+if "tokenizer" in parameters:
+    # A policy's backbone configuration and tokenizer files, pinned in a folder of the file set.
+    if parameters["tokenizer"] + "/config.json" not in files:
+        raise SystemExit(f"tokenizer {parameters['tokenizer']!r} names no pinned folder with a config.json")
+    named_tokenizer = named_checkpoint.parent / Path(parameters["tokenizer"]).name
+    named_tokenizer.symlink_to((source_root / parameters["tokenizer"]).resolve(), target_is_directory=True)
+    arguments.extend(["--tokenizer", str(named_tokenizer)])
+datasets = {}
+if calibration:
+    # LLiMa records an action model's requests, with the float model's actions, from a LeRobot dataset folder.
+    pin = next(item for item in model["calibrations"] if item["id"] == binding["calibration"])["dataset"]
+    data = named_checkpoint.parent / binding["calibration"]
+    with tarfile.open(calibration) as archive:
+        archive.extractall(data, filter="data")
+    arguments.extend(["--data", str(data)])
+    datasets[data.name] = (pin["id"], pin["variant"])
 subprocess.run(["bash", str(Path(model_dir) / "scripts/compile.sh"), str(named_checkpoint), output, *arguments], check=True)
-files = {item["path"]: item["uri"] for item in source["files"]}
 checkpoints = {named_checkpoint.name: files[source["entrypoint"]]}
 output_name = named_checkpoint.name.removesuffix("-Safetensors")
 if output_name == named_checkpoint.name:
@@ -87,7 +111,12 @@ if "draft_model_path" in parameters:
     saved_arguments[saved_arguments.index("--draft_model_path") + 1] = named_draft.name
     saved_arguments[1] += "-DFlash" if parameters.get("speculative_method") == "dflash" else "-MTP"
     checkpoints[named_draft.name] = files[parameters["draft_model_path"] + "/config.json"]
-save_llima_recipe(Path(model_dir) / "scripts", Path(output), saved_arguments, checkpoints)
+if "tokenizer" in parameters:
+    saved_arguments[saved_arguments.index("--tokenizer") + 1] = named_tokenizer.name
+    checkpoints[named_tokenizer.name] = files[parameters["tokenizer"] + "/config.json"]
+if calibration:
+    saved_arguments[saved_arguments.index("--data") + 1] = data.name
+save_llima_recipe(Path(model_dir) / "scripts", Path(output), saved_arguments, checkpoints, datasets)
 PY
 mkdir -p "$PROFILE_OUTPUT_DIR/$component_id"
 llima-deploy "$work/compiled" "$PROFILE_OUTPUT_DIR/$component_id/deployment"

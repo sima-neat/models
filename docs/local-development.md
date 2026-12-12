@@ -409,6 +409,9 @@ parameters explicitly set `max_num_tokens: 4096` and `language_group_size`.
 Add `input_height` and `input_width` only for VLMs needing a resolution override;
 omit them for LLMs and fixed-resolution VLMs. The runner forwards declared
 settings to the recipe. Additional compiled configurations use separate profiles.
+A robot policy's profile also names a LeRobot dataset as its calibration; the
+runner resolves it through Dataset Registry, as [Datasets for local model
+development](datasets.md) describes, and passes it to the compiler as `--data`.
 
 See [on-demand builds](adding-a-model.md#on-demand-builds)
 for how to request a CI build of a model that sets `build-on-demand`.
