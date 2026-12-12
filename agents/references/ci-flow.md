@@ -328,17 +328,21 @@ and runs `check-report`. It then runs `check-accuracy-samples`, which fails the 
 `available_samples`.
 
 A closed-loop accuracy, such as a robot policy's on LIBERO, also needs a simulator host
-([closed-loop accuracy](../../docs/closed-loop-accuracy.md)). The job that provides it runs on a
-GPU machine prepared by the host's `setup.sh` of the measured commit, checks out the same source
-revision, and starts `python -m simulator_hosts.<host>.serve --listen <address>:<port> --output
-<folder>` with `SIMULATOR_HOST_TOKEN` set; it prints `listening <port>` when ready, serves one
-DevKit run, and exits 0 when every episode has a result, 2 for an installation or token problem,
-3 when no DevKit came within `--first-wait` or the DevKit did not come back, and 4 when an
-episode failed twice or every copy exited. The DevKit job then needs `SIMULATOR_HOST_ENDPOINT`
-and `SIMULATOR_HOST_TOKEN` in its environment and nothing else; `run_model_accuracy.sh` passes
-the environment through. Without them the accuracy stage fails with an error naming them, and
-the performance stage publishes on its own. An edit to `vulcan-model-benchmarking.yml` reruns
-every model's benchmarks, because the workflow is in `BOARD_STAGE_TOOLING`.
+([closed-loop accuracy](../../docs/closed-loop-accuracy.md)). No workflow starts one yet: until
+the infrastructure wiring exists, the run is manual, and the accuracy stage of such a model
+fails with an error naming `SIMULATOR_HOST_ENDPOINT` and `SIMULATOR_HOST_TOKEN`. A job that
+provides the host would run on a GPU machine prepared by the host's `setup.sh` of the measured
+commit, check out the same source revision, and start `python -m simulator_hosts.<host>.serve
+--listen <address>:<port> --output <folder>` with `SIMULATOR_HOST_TOKEN` set. The host prints
+`listening <port>` when ready, serves one DevKit run, and exits 0 when every episode has a
+result; 2 when its own installation differs from its pins or its token is not set; 3 when no
+DevKit run was accepted within `--first-wait`, which includes a DevKit rejected for another
+token or another manifest, or when the DevKit did not come back; and 4 when an episode failed
+twice or every copy exited. The DevKit job then needs `SIMULATOR_HOST_ENDPOINT` and
+`SIMULATOR_HOST_TOKEN` in its environment and nothing else; `run_model_accuracy.sh` passes the
+environment through. Without them the performance stage still publishes on its own. An edit to
+`vulcan-model-benchmarking.yml` reruns every model's benchmarks, because the workflow is in
+`BOARD_STAGE_TOOLING`.
 
 ### `publish` and `check`
 

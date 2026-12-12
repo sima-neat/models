@@ -7,10 +7,12 @@ Run it from a clone of this repository on a machine with an NVIDIA GPU, prepared
 
 It checks the installed packages against constraints.txt, prints `listening <port>`, waits for the DevKit's
 accuracy script to dial in, runs the drawn episodes in several simulator copies, sends the records to the DevKit,
-writes episodes.jsonl and summary.json into the output folder, and exits: 0 when every episode has a result, 2 when
-the installation or the token is wrong, 3 when no DevKit came or it was lost, and 4 when an episode still failed
-after its second attempt or every copy exited. `--write-manifest <directory>` writes the files of the accuracy
-dataset, the episode manifest and LIBERO's licence, from this installation, and exits.
+writes episodes.jsonl and summary.json into the output folder, and exits: 0 when every episode has a result; 2 when
+this host's installation differs from constraints.txt or its token is not set; 3 when no DevKit run was accepted
+within --first-wait, which includes a DevKit rejected for another token or manifest, or when the DevKit was lost;
+and 4 when an episode still failed after its second attempt or every copy exited. No CI workflow starts a host
+yet: the run is manual until the infrastructure wiring exists. `--write-manifest <directory>` writes the files of
+the accuracy dataset, the episode manifest and LIBERO's licence, from this installation, and exits.
 """
 
 from __future__ import annotations
