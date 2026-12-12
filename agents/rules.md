@@ -252,11 +252,17 @@ later or never. Apply them while you write.
   `subset.sample`, turns each request into the package's input, and scores the host's records
   through `model_inputs.closed_loop`. Draw any randomness the policy takes, such as flow-matching
   noise, from the episode's seed and the request's index, so the result does not depend on how
-  many simulator copies run. An episode without a result fails the run, so the score never
+  many simulator copies run. When the float policy draws that noise inside the model and takes
+  no argument for it, as Isaac-GR00T's does, its `fp32_baseline_accuracy.py` replaces only that
+  draw, only while a request runs, and fails on a draw of another shape, without changing the
+  upstream files. When the loop seeds only an environment's first episode, as Isaac-GR00T's
+  does, the host runs each episode as its own call with the episode's seed, so each episode
+  repeats alone. An episode without a result fails the run, so the score never
   covers fewer episodes than `model.yaml` declares. A benchmark under another evaluation loop,
   with other step caps or initial states, is another dataset variant, served by another host
-  and listed in `SIMULATOR_HOST_TOOLING` by that variant, because its scores do not compare
-  ([closed-loop accuracy](../docs/closed-loop-accuracy.md)).
+  and listed in `SIMULATOR_HOST_TOOLING` by that variant, because its scores do not compare:
+  LIBERO is the `lerobot` variant under LeRobot's loop and the `gr00t` variant under
+  Isaac-GR00T's ([closed-loop accuracy](../docs/closed-loop-accuracy.md)).
 
 ### Tests
 

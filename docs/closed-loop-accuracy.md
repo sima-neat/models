@@ -14,7 +14,7 @@ published score with one GPU machine and one DevKit.
 
 | Machine | Runs | From this repository |
 | --- | --- | --- |
-| Simulator host: Ubuntu with Python 3.12 and an NVIDIA GPU with its driver | the benchmark's evaluation loop in several simulator copies, with a stand-in policy that forwards each request to the DevKit | `tools/simulator_hosts/<host>/`, such as `lerobot_libero` for LIBERO under LeRobot's protocol |
+| Simulator host: Ubuntu with Python 3.12 and an NVIDIA GPU with its driver | the benchmark's evaluation loop in several simulator copies, with a stand-in policy that forwards each request to the DevKit | `tools/simulator_hosts/<host>/`: `lerobot_libero` for LIBERO under LeRobot's protocol, `gr00t_libero` for LIBERO under Isaac-GR00T's |
 | DevKit | the compiled policy | the model's `scripts/accuracy.py`, with `tools/model_inputs` and `tools/model_report` |
 
 Both machines use the same commit of this repository. The DevKit connects to the
@@ -39,7 +39,9 @@ size their compiled packages take.
 
 ## 1. Install the simulator host
 
-On the GPU machine, from a clone of this repository at the commit you measure:
+The steps below use `lerobot_libero`; [the Isaac-GR00T LIBERO
+host](#the-isaac-gr00t-libero-host) says what differs for `gr00t_libero`. On
+the GPU machine, from a clone of this repository at the commit you measure:
 
 ```bash
 tools/simulator_hosts/lerobot_libero/setup.sh <install-directory>
@@ -130,3 +132,66 @@ identical DevKit runs of all 400 LIBERO episodes with SmolVLA LIBERO ended the
 same way in 399 of them, 397 after the same number of steps, and scored 338 and
 337. The success rate moved by a quarter of a point, far inside the 5% that a
 model's tests allow; a suite of 100 episodes moves more.
+
+## The Isaac-GR00T LIBERO host
+
+NVIDIA scores its GR00T LIBERO checkpoints with Isaac-GR00T's own client,
+`gr00t/eval/rollout_policy.py`, which asks a policy server over ZeroMQ for each
+chunk of actions. Its protocol differs from LeRobot's, so its episodes are the
+`gr00t` variant of LIBERO: each task runs in the environment Isaac-GR00T
+registers, with the objects placed at random by the episode's seed instead of
+LIBERO's fixed initial states, for at most 720 steps, executing the first 8 of
+each 16 actions. The manifest lists 20 seeded episodes for each task of the four
+suites, and each GR00T model scores the 200 of the suite its checkpoint was
+fine-tuned on.
+
+`gr00t_libero` runs NVIDIA's evaluation function unchanged, one episode per
+call with the episode's seed, because the function seeds only the first episode
+of each environment and lets later episodes start unseeded. The policy server
+is NVIDIA's own server class with NVIDIA's LIBERO policy wrapper, which checks
+every observation and reply; only the model behind it forwards each request to
+the DevKit. Each simulator copy keeps one such server on a loopback port for the
+whole run.
+
+Install it without root, from a clone of this repository at the commit you
+measure:
+
+```bash
+tools/simulator_hosts/gr00t_libero/setup.sh <install-directory> [--policy]
+```
+
+The script needs the GL libraries of the loaded NVIDIA driver, `libglu1-mesa`,
+`libegl-dev`, `cmake`, `g++`, `make`, `ffmpeg`, `git` and `curl` on the machine,
+and names those missing for an administrator. It installs uv, clones Isaac-GR00T
+and its LIBERO submodule at the pinned commits, and runs NVIDIA's
+`gr00t/eval/sim/LIBERO/setup_libero.sh` unchanged, with `constraints.txt` for the
+one package that script leaves unpinned. It then compares the installed
+packages with `installed.txt`, which `serve.py` checks again at every start, with
+the two commits and `ffmpeg`. `--policy` also installs Isaac-GR00T's own
+environment from its lock file, which the FP32 baseline runs in.
+
+Start it as in step 2, with `. <install-directory>/env.sh` and
+`python -m simulator_hosts.gr00t_libero.serve`. The default is at most 4 copies:
+a DevKit answers a GR00T N1.7 request in about 192 ms, once per 8 steps of a
+copy, so a few copies keep it busy, and NVIDIA's client gives up on a request
+after 15 s. No copy starts an episode before the host has accepted the DevKit's
+hello. When the DevKit drops and dials again, the episodes waiting on it fail
+and run once more from their start.
+
+NVIDIA's client records a video of every episode. The host writes them into
+`<host-output-directory>/videos/<suite>/`, one folder per episode and attempt;
+an episode that runs to the 720-step cap takes about 1 MB, so a suite's 200
+episodes take at most about 200 MB.
+
+The FP32 baseline takes the DevKit's place on the GPU machine, in the
+environment `setup.sh --policy` installed:
+
+```bash
+SIMULATOR_HOST_ENDPOINT=127.0.0.1:<port> SIMULATOR_HOST_TOKEN=<token> PYTHONPATH=tools \
+  <install-directory>/policy-venv/bin/python models/<model-id>/scripts/fp32_baseline_accuracy.py \
+  --source <fetched source folder> --dataset libero-gr00t=<dataset-directory> --output <directory>
+```
+
+It runs NVIDIA's own policy in FP32 instead of the BF16 that NVIDIA's server
+uses, and gives the action head the DevKit's noise for each request, which
+NVIDIA's policy otherwise draws inside the model.
