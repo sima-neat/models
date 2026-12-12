@@ -410,6 +410,17 @@ def test_physical_cores_counts_at_least_one():
     assert serve.physical_cores() >= 1
 
 
+def test_an_episodes_error_carries_no_path_of_the_simulator_machine():
+    missing = FileNotFoundError(2, "No such file", "/home/someone/install/venv/lib/libero/assets/scene.xml")
+    devkit = RuntimeError("DevKit: ValueError: no input at /tmp/run/model/deployment for camera image")
+
+    assert simulation.error_text(missing) == "FileNotFoundError: [Errno 2] No such file: '<...>/scene.xml'"
+    assert simulation.error_text(devkit) == (
+        "RuntimeError: DevKit: ValueError: no input at <...>/deployment for camera image")
+    assert simulation.error_text(ValueError("actions of shape (3, 7)")) == "ValueError: actions of shape (3, 7)"
+    assert simulation.without_paths("a/b and 1/2 s stay; ./run/x too") == "a/b and 1/2 s stay; ./run/x too"
+
+
 def test_success_and_steps_follows_lerobot_evals_rule():
     torch = pytest.importorskip("torch")
     done = torch.tensor([[False, False, True, True, True]])
