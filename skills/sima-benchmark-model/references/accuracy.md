@@ -218,9 +218,10 @@ gives the commands for one GPU machine and one DevKit.
   right, where the gripper closes or opens a few steps apart from the FP32
   chunk's, so the mean and the minimum mislead. A wrong feed otherwise shows
   only as a lower success rate.
-- Episodes do not repeat exactly from run to run. Two identical FP32 runs of 80
-  LIBERO episodes ended the same way in 76 of them, so a 400-episode score moves
-  by well under one point between runs, while a suite of 100 episodes moves more.
+- Episodes do not repeat exactly from run to run. Two identical DevKit runs of
+  all 400 LIBERO episodes ended the same way in 399 of them and scored 338 and
+  337, so a 400-episode score moves by well under one point between runs, while a
+  suite of 100 episodes moves more.
 
 ## FP32 baseline
 

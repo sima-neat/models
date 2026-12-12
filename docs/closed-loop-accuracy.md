@@ -64,10 +64,13 @@ PYTHONPATH=tools python -m simulator_hosts.lerobot_libero.serve \
 
 It prints `listening <port>` and waits for one DevKit run. `--copies` sets how
 many simulator copies run episodes side by side. The default is the machine's
-physical cores, at most 8. One DevKit answering a SmolVLA LIBERO request in
-about 130 ms is about 85 % busy with eight copies, so more copies only lengthen
-its queue. The number of copies does not change the result: the episodes, their
-seeds and initial states, and the policy's noise are the same for any number.
+physical cores, at most 8. A DevKit answers a SmolVLA LIBERO request in about
+131 ms. It was 83 % busy with eight copies on a host whose simulator took 77 ms a
+step, and 95 % busy with four copies on one that took 19 ms a step; there all
+400 episodes, 7,616 requests, took 18 minutes. Once the DevKit is busy, more
+copies only lengthen its queue. The number of copies does not change the result:
+the episodes, their seeds and initial states, and the policy's noise are the same
+for any number.
 
 ## 3. Run the accuracy script on the DevKit
 
@@ -123,6 +126,7 @@ that does not come back within a minute, or a host that exits fails the run.
 
 The episodes of a closed-loop benchmark are not repeatable one by one: physics
 and rendering on another GPU can turn a narrow success into a failure. Two
-identical FP32 runs of 80 LIBERO episodes ended the same way in 76 of them. Over
-the full protocol of 400 episodes this moves the success rate by well under a
-point, far inside the 5% that a model's tests allow.
+identical DevKit runs of all 400 LIBERO episodes with SmolVLA LIBERO ended the
+same way in 399 of them, 397 after the same number of steps, and scored 338 and
+337. The success rate moved by a quarter of a point, far inside the 5% that a
+model's tests allow; a suite of 100 episodes moves more.
