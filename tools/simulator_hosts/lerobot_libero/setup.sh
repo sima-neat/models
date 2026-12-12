@@ -62,9 +62,11 @@ fi
 export PIP_CACHE_DIR="$ROOT/cache/pip" HF_HOME="$ROOT/cache/huggingface" HF_HUB_DISABLE_TELEMETRY=1
 [[ -x "$VENV/bin/python" ]] || python3.12 -m venv "$VENV"
 "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check pip==25.3
-# The policy runs on the DevKit, so PyTorch's CPU build is enough; the simulator renders through EGL.
+# The policy runs on the DevKit, so PyTorch's CPU build is enough; the simulator renders through EGL. PyTorch's index
+# has the CPU build but not every pinned dependency, so PyPI serves the rest; the CPU build's local label ranks it
+# above PyPI's build of the same version.
 "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -c "$HERE/constraints.txt" \
-  --index-url https://download.pytorch.org/whl/cpu torch torchvision
+  --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple torch torchvision
 "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -c "$HERE/constraints.txt" \
   "lerobot[smolvla,libero]"
 
