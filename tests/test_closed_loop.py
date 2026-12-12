@@ -137,8 +137,9 @@ def test_answer_requests_answers_in_arrival_order_and_returns_the_records():
         replies.append(closed_loop.receive_frame(connection))
         return True
 
-    _host(listener, script, hellos)
+    host = _host(listener, script, hellos)
     run = closed_loop.answer_requests(address, TOKEN, {"benchmark": "libero", "episodes": [[1, 2, 3]]}, _echo_policy)
+    host.join(10)
 
     assert hellos[0]["protocol"] == closed_loop.PROTOCOL
     assert (hellos[0]["token"], hellos[0]["resume"], hellos[0]["episodes"]) == (TOKEN, False, [[1, 2, 3]])
@@ -167,8 +168,9 @@ def test_answer_requests_turns_a_policy_failure_into_an_error_reply_and_continue
         closed_loop.receive_frame(connection)
         return True
 
-    _host(listener, script, [])
+    host = _host(listener, script, [])
     run = closed_loop.answer_requests(address, TOKEN, {}, failing_policy)
+    host.join(10)
 
     assert replies[0] == {"op": "error", "id": 0, "message": "RuntimeError: model timed out"}
     assert replies[1]["op"] == "reply" and replies[1]["id"] == 1
@@ -196,8 +198,9 @@ def test_answer_requests_resumes_the_same_session_after_a_drop():
         closed_loop.receive_frame(connection)
         return True
 
-    _host(listener, script, hellos)
+    host = _host(listener, script, hellos)
     run = closed_loop.answer_requests(address, TOKEN, {}, policy)
+    host.join(10)
 
     assert [hello["resume"] for hello in hellos] == [False, True]
     assert hellos[0]["session"] == hellos[1]["session"]

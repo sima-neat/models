@@ -1,0 +1,180 @@
+"""Serve one closed-loop LIBERO accuracy run, in LeRobot's evaluation loop, for the policy on one DevKit.
+
+Run it from a clone of this repository on a machine with an NVIDIA GPU, prepared by setup.sh beside this file:
+
+    SIMULATOR_HOST_TOKEN=<token> PYTHONPATH=tools python -m simulator_hosts.lerobot_libero.serve \\
+        --listen 0.0.0.0:<port> --output <directory>
+
+It checks the installed packages against constraints.txt, prints `listening <port>`, waits for the DevKit's
+accuracy script to dial in, runs the drawn episodes in several simulator copies, sends the records to the DevKit,
+writes episodes.jsonl and summary.json into the output folder, and exits: 0 when every episode has a result, 2 when
+the installation or the token is wrong, 3 when no DevKit came or it was lost, and 4 when an episode still failed
+after its second attempt or every copy exited. `--write-manifest <directory>` writes the files of the accuracy
+dataset, the episode manifest and LIBERO's licence, from this installation, and exits.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+from importlib import metadata
+from pathlib import Path
+from typing import Any
+
+from model_inputs.closed_loop import TOKEN_VARIABLE
+
+from simulator_hosts.broker import EXIT_INSTALL, Broker, Plan, Rejected, run_copy
+from simulator_hosts.lerobot_libero import manifest as libero_manifest
+
+CONSTRAINTS = Path(__file__).with_name("constraints.txt")
+# One DevKit answers a SmolVLA request in about 130 ms and eight copies keep it about 85 % busy, so more copies
+# only lengthen the DevKit's queue. Each copy needs about one physical core.
+MAX_COPIES = 8
+# The image sizes a request may ask for: LeRobot renders square or rectangular camera images of this range.
+IMAGE_SIDES = range(64, 1025)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--listen", help="<address>:<port> the DevKit dials, such as 0.0.0.0:47333")
+    parser.add_argument("--output", type=Path, help="folder for episodes.jsonl and summary.json")
+    parser.add_argument("--copies", type=int, default=min(MAX_COPIES, physical_cores()),
+                        help=f"simulator copies; default: the physical cores, at most {MAX_COPIES}")
+    parser.add_argument("--first-wait", type=float, default=1800.0, help="seconds to wait for the DevKit")
+    parser.add_argument("--rejoin-wait", type=float, default=60.0, help="seconds a dropped DevKit has to dial again")
+    parser.add_argument("--write-manifest", type=Path, metavar="DIRECTORY",
+                        help="write the episode manifest of this installation and exit")
+    parser.add_argument("--copy", type=int, help=argparse.SUPPRESS)  # one simulator copy, started by serve
+    args = parser.parse_args(argv)
+    if args.copy:
+        from simulator_hosts.lerobot_libero.simulation import run_unit
+
+        run_copy(args.copy, run_unit)
+        return 0
+
+    mismatches = installed_mismatches(_pins(CONSTRAINTS.read_text()), _installed_version)
+    if mismatches:
+        print("the installation differs from constraints.txt; run setup.sh of this commit:\n  " +
+              "\n  ".join(mismatches), file=sys.stderr)
+        return EXIT_INSTALL
+    from lerobot.sim.integrations.libero import TASK_SUITE_MAX_STEPS
+
+    manifest = libero_manifest.build_manifest(TASK_SUITE_MAX_STEPS)
+    if args.write_manifest:
+        libero_manifest.write_dataset(args.write_manifest, manifest)
+        print(f"wrote {libero_manifest.MANIFEST} and {libero_manifest.LICENSE} into {args.write_manifest}")
+        return 0
+    if not args.listen or not args.output:
+        parser.error("--listen and --output are required to serve a run")
+    if args.copies < 1:
+        parser.error(f"--copies {args.copies}: expected at least 1")
+    token = os.environ.get(TOKEN_VARIABLE, "")
+    if not token:
+        print(f"{TOKEN_VARIABLE} is not set: expected the token the DevKit will send", file=sys.stderr)
+        return EXIT_INSTALL
+    return serve(args, token, manifest)
+
+
+def serve(args: argparse.Namespace, token: str, manifest: dict[str, Any]) -> int:
+    address, _, port = args.listen.rpartition(":")
+    devkit_listener = socket.create_server((address.strip("[]"), int(port)))
+    copy_listener = socket.create_server(("127.0.0.1", 0))
+    accept = {"benchmark": "libero", "host": "lerobot_libero", "copies": args.copies,
+              "versions": {name: metadata.version(name) for name in ("lerobot", "hf_libero", "mujoco", "robosuite")}}
+    broker = Broker(token, lambda hello: check_hello(manifest, hello), accept, args.output,
+                    first_wait_s=args.first_wait, rejoin_wait_s=args.rejoin_wait)
+    threading.Thread(target=broker.serve_devkit, args=(devkit_listener,), daemon=True).start()
+    threading.Thread(target=broker.serve_copies, args=(copy_listener,), daemon=True).start()
+    args.output.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, "-m", "simulator_hosts.lerobot_libero.serve", "--copy",
+               str(copy_listener.getsockname()[1])]
+    copies = [
+        subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        for log in (open(args.output / f"copy-{index}.log", "w") for index in range(1, args.copies + 1))
+    ]
+    print(f"listening {devkit_listener.getsockname()[1]}", flush=True)
+    try:
+        return broker.run()
+    finally:
+        for copy in copies:
+            copy.terminate()
+
+
+def check_hello(manifest: dict[str, Any], hello: dict[str, Any]) -> Plan:
+    """The units a DevKit's hello asks for: each task's drawn episodes, longest suites first so copies end together.
+
+    Raises:
+        Rejected: the hello names another benchmark, another manifest, an unknown or repeated episode, or settings
+            outside what LeRobot's LIBERO environment takes.
+    """
+    if hello.get("benchmark") != "libero":
+        raise Rejected(f"benchmark {hello.get('benchmark')!r}: this host runs libero")
+    expected = hashlib.sha256(libero_manifest.manifest_bytes(manifest)).hexdigest()
+    if hello.get("manifest_sha256") != expected:
+        raise Rejected(f"manifest sha256 {hello.get('manifest_sha256')!r} differs from this host's LIBERO and "
+                       f"LeRobot, {expected}: run setup.sh of the commit that pins the dataset")
+    action_steps, image_size = hello.get("action_steps"), hello.get("image_size")
+    if not isinstance(action_steps, int) or action_steps < 1:
+        raise Rejected(f"action_steps {action_steps!r}: expected a positive integer")
+    if not (isinstance(image_size, list) and len(image_size) == 2 and all(side in IMAGE_SIDES for side in image_size)):
+        raise Rejected(f"image_size {image_size!r}: expected [height, width] from 64 to 1024")
+    known = {(episode["suite"], episode["task"], episode["episode"]): episode
+             for episode in libero_manifest.episodes(manifest)}
+    drawn = [tuple(key) for key in hello.get("episodes") or []]
+    unknown = [key for key in drawn if key not in known]
+    if not drawn or unknown or len(set(drawn)) != len(drawn):
+        raise Rejected(f"episodes must be distinct [suite, task, episode] of the manifest; unknown: {unknown[:3]}")
+    units: dict[tuple, list[dict[str, Any]]] = {}
+    for key in drawn:
+        episode = known[key]
+        units.setdefault(key[:2], []).append({name: episode[name] for name in ("suite", "task", "episode", "seed")})
+    order = sorted(units, key=lambda task: -known[(*task, 0)]["max_steps"])
+    return Plan(units=[units[task] for task in order],
+                settings={"action_steps": action_steps, "image_size": image_size})
+
+
+def installed_mismatches(pins: dict[str, str], installed_version) -> list[str]:
+    """Each pinned package whose installed version differs, ignoring a local label such as +cpu."""
+    mismatches = []
+    for name, version in pins.items():
+        installed = installed_version(name)
+        if installed is None or installed.split("+")[0] != version:
+            mismatches.append(f"{name}: installed {installed or 'nothing'}, pinned {version}")
+    return mismatches
+
+
+def physical_cores() -> int:
+    """The machine's physical cores, counting each group of hyperthreads once."""
+    groups = {path.read_text().strip()
+              for path in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology/core_cpus_list")}
+    return len(groups) or os.cpu_count() or 1
+
+
+def _pins(constraints: str) -> dict[str, str]:
+    pins = {}
+    for line in constraints.splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, version = line.split("==")
+            pins[_normalized(name)] = version.strip()
+    return pins
+
+
+def _installed_version(name: str) -> str | None:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _normalized(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
