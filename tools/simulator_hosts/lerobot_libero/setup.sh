@@ -32,7 +32,8 @@ fi
 DRIVER="$(cat /sys/module/nvidia/version)"
 BRANCH="${DRIVER%%.*}"
 # The driver's packages end in -server on some images; the GL library must come from the same flavour.
-FLAVOUR="$(dpkg-query -W -f '${Package}\n' 'nvidia-utils-*' 2>/dev/null \
+# No nvidia-utils package at all leaves the flavour empty: the check below then names libnvidia-gl-<branch>.
+FLAVOUR="$( (dpkg-query -W -f '${Package}\n' 'nvidia-utils-*' 2>/dev/null || true) \
   | sed -n "s/^nvidia-utils-$BRANCH//p" | head -n 1)"
 # libnvidia-gl: the driver's own EGL and GL, at the loaded driver's version; libegl1, libopengl0, libgl1: the
 # dispatch libraries MuJoCo loads; python3.12-venv: the virtual environment.
@@ -50,7 +51,9 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   fi
   sudo apt-get update -qq
   # A GL library of another version would not match the loaded kernel module.
-  gl_version="$(apt-cache madison "libnvidia-gl-$BRANCH$FLAVOUR" | awk -v d="$DRIVER" '$3 ~ "^"d {print $3; exit}')"
+  # An archive without the package leaves the version empty, which the check below names.
+  gl_version="$( (apt-cache madison "libnvidia-gl-$BRANCH$FLAVOUR" 2>/dev/null || true) \
+    | awk -v d="$DRIVER" '$3 ~ "^"d {print $3; exit}')"
   if [[ -z "$gl_version" ]]; then
     echo "no libnvidia-gl-$BRANCH$FLAVOUR package for driver $DRIVER" >&2
     exit 2

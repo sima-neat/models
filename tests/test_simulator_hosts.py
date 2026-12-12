@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -372,6 +373,37 @@ def test_cv2_mismatch_checks_the_module_both_opencv_pins_install(imported, misma
     pins = {"opencv-python": "5.1.0.95", "opencv-python-headless": "4.13.0.92"}
 
     assert serve.cv2_mismatch(pins, imported) == mismatches
+
+
+def _setup_statement(start: str, end: str) -> str:
+    """The statement of setup.sh that begins with `start`, up to the end of the line that holds `end`."""
+    setup = (Path(serve.__file__).parent / "setup.sh").read_text()
+    first = setup.index(start)
+    return setup[first:setup.index("\n", setup.index(end, first))]
+
+
+def _run_with_failing(program: str, script: str, folder: Path) -> subprocess.CompletedProcess:
+    (folder / program).write_text(f"#!/bin/sh\necho '{program}: no packages found' >&2\nexit 1\n")
+    (folder / program).chmod(0o755)
+    return subprocess.run(["bash", "-c", f"set -euo pipefail; {script}"], capture_output=True, text=True,
+                          env={"PATH": f"{folder}:/usr/bin:/bin"}, check=False)
+
+
+def test_setup_names_the_gl_package_when_no_nvidia_utils_package_is_installed(tmp_path):
+    flavour = _setup_statement('FLAVOUR="$(', "head -n 1")
+
+    shell = _run_with_failing("dpkg-query", f'BRANCH=615; {flavour}; echo "gl=libnvidia-gl-$BRANCH$FLAVOUR"', tmp_path)
+
+    assert (shell.returncode, shell.stdout) == (0, "gl=libnvidia-gl-615\n")
+
+
+def test_setup_names_the_driver_when_the_archive_has_no_gl_package(tmp_path):
+    version = _setup_statement('gl_version="$(', "exit}")
+
+    shell = _run_with_failing("apt-cache", f'BRANCH=615; FLAVOUR=; DRIVER=615.1; {version}; echo "v=$gl_version"',
+                              tmp_path)
+
+    assert (shell.returncode, shell.stdout) == (0, "v=\n")
 
 
 def test_physical_cores_counts_at_least_one():
