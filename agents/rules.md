@@ -253,9 +253,14 @@ later or never. Apply them while you write.
   through `model_inputs.closed_loop`. Draw any randomness the policy takes, such as flow-matching
   noise, from the episode's seed and the request's index, so the result does not depend on how
   many simulator copies run. When the float policy draws that noise inside the model and takes
-  no argument for it, as Isaac-GR00T's does, its `fp32_baseline_accuracy.py` replaces only that
-  draw, only while a request runs, and fails on a draw of another shape, without changing the
-  upstream files. When the loop seeds only an environment's first episode, as Isaac-GR00T's
+  no argument for it, as Isaac-GR00T's does, its `fp32_baseline_accuracy.py` may replace, in its
+  own process and without changing the upstream files, only these: that draw, while a request
+  runs; the cast to a lower precision, while the policy loads and while a request runs; and the
+  loaders of a gated backbone, while the policy loads, by the pinned files that are byte for byte
+  the gated ones. Each replacement accepts only the call the upstream code makes today and fails
+  on any other (another shape, dtype, argument or number of calls), and after the policy loads
+  the baseline checks that every weight equals the checkpoint's, with no weight missing or left
+  over. When the loop seeds only an environment's first episode, as Isaac-GR00T's
   does, the host runs each episode as its own call with the episode's seed, so each episode
   repeats alone. An episode without a result fails the run, so the score never
   covers fewer episodes than `model.yaml` declares. A benchmark under another evaluation loop,
