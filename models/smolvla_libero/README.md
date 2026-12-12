@@ -13,6 +13,7 @@ Two camera frames, the arm's state, and an instruction.
 - Camera frames: two RGB images with values from 0 to 255, the scene camera first and the wrist camera second. The policy was trained on 256×256×3 (height, width, channel) frames, which are the LIBERO simulator's camera images turned by 180 degrees. The package resizes, pads and normalizes each frame as in training.
 - State: 8 values in the training dataset's `observation.state` order: the end effector's position (3) and orientation (3), then the two gripper finger positions (2).
 - Instruction: the task in plain English. The package tokenizes it and keeps at most 48 tokens.
+- Noise, optional: 50×32 standard normal values where the action chunk's flow matching starts. The accuracy run draws them from each episode's seed and the request's index, so its result does not depend on how many simulator copies run.
 
 ## Outputs
 

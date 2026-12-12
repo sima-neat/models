@@ -49,3 +49,12 @@ build_profiles:
         # scripts/config.py sets each graph's precision: INT8 weights with BF16 activations, and the attention
         # cache graph in BF16. num_fixtures recorded requests, with the FP32 policy's actions, ship in the package.
         parameters: {precision: a16w8, num_fixtures: 8}
+
+# accuracy.py scores task success in LIBERO's simulator, which LeRobot's evaluation loop runs on a GPU machine
+# (tools/simulator_hosts/lerobot_libero) while the DevKit drives the robot. The dataset is the manifest of the 400
+# episodes of LeRobot's protocol, which simulator_hosts.lerobot_libero.serve --write-manifest writes.
+accuracy:
+  datasets:
+  - {id: libero, variant: lerobot, sha256: 2f1543cb396f7e72b12fb58dacdff89d6025ce1b1997787924b8e0a0416a7ec1, size_bytes: 5564}
+
+performance: {}
