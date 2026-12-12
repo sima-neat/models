@@ -14,17 +14,23 @@ on the GPU, in FP32. Population, draw, records and score come from accuracy.py, 
 DevKit measurement. `--save-requests` also saves each request with the FP32 actions, which accuracy.py
 --feeding-proof reads on the DevKit.
 
-Three things differ from NVIDIA's server, each only inside this process and without a change to NVIDIA's files:
+Three things differ from NVIDIA's server, each only inside this process, each accepting only the call NVIDIA's code
+makes today and failing on any other, and without a change to NVIDIA's files:
 
 - The checkpoint names its backbone by the gated repository nvidia/Cosmos-Reason2-2B, whose weights it holds itself.
   While the policy loads, the backbone's processor is read from the pinned Qwen3-VL-2B-Instruct folder, whose files
   are the gated repository's byte for byte, and the backbone is built from that folder's configuration, with
   PyTorch's attention, before the checkpoint's weights are loaded into it.
-- NVIDIA's server runs the policy in BF16: Gr00tPolicy moves the model to BF16 and casts each request to BF16. Here
-  the model is moved back to FP32, and while a request runs, Gr00tPolicy's cast keeps FP32.
+- NVIDIA's server runs the policy in BF16: Gr00tPolicy moves the loaded model to BF16 and casts each request to BF16.
+  Here the move keeps FP32, so no weight or buffer is rounded, and while a request runs, Gr00tPolicy's cast keeps
+  FP32.
 - NVIDIA's action head draws its flow-matching noise inside the model with torch.randn and takes no noise argument.
   While a request runs, and only then, the action head's module sees a torch whose randn returns the request's noise
   from accuracy.request_noise, as on the DevKit: it accepts one call, of shape (1, 40, 132), and fails on any other.
+
+After loading, every weight of the model must equal the checkpoint's, in FP32, with none missing or left over, and
+the checkpoint's modality keys and delta indices must equal those the simulator host's policy server answers with.
+It needs a CUDA GPU: on the CPU a request takes longer than NVIDIA's client waits.
 """
 
 from __future__ import annotations
@@ -55,19 +61,24 @@ INSTRUCTION = "annotation.human.action.task_description"
 
 
 class Fp32Policy:
-    """NVIDIA's policy for this checkpoint in FP32, on the GPU when there is one."""
+    """NVIDIA's policy for this checkpoint in FP32, on the GPU."""
 
     def __init__(self, source: Path) -> None:
         import torch
         from gr00t.policy import gr00t_policy
 
+        if not torch.cuda.is_available():
+            raise SystemExit("no CUDA GPU: on the CPU a request takes longer than the 15 s NVIDIA's client waits")
         self.torch = torch
         self.gr00t_policy = gr00t_policy
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        with _backbone_from(source / BACKBONE_FOLDER):
-            policy = gr00t_policy.Gr00tPolicy(embodiment_tag=EMBODIMENT, model_path=str(source / CHECKPOINT_FOLDER),
+        self.device = "cuda"
+        checkpoint = source / CHECKPOINT_FOLDER
+        with _backbone_from(source / BACKBONE_FOLDER, torch), _fp32_load(gr00t_policy, torch):
+            policy = gr00t_policy.Gr00tPolicy(embodiment_tag=EMBODIMENT, model_path=str(checkpoint),
                                               device=self.device)
-        policy.model.float()
+        self.weights = check_weights(policy.model.state_dict(), dict(policy.model.named_buffers()), checkpoint,
+                                     torch)
+        check_modality_configs(policy.modality_configs, served_modality_configs())
         self.policy = gr00t_policy.Gr00tSimPolicyWrapper(policy, strict=True)
 
     def act(self, images: list[np.ndarray], state: np.ndarray, instruction: str, noise: np.ndarray) -> np.ndarray:
@@ -85,24 +96,148 @@ class Fp32Policy:
 
 
 @contextlib.contextmanager
-def _backbone_from(folder: Path) -> Iterator[None]:
-    """While the policy loads, read the gated backbone's processor and configuration from the pinned folder."""
+def _backbone_from(folder: Path, torch: Any) -> Iterator[None]:
+    """While the policy loads, read the gated backbone's processor and configuration from the pinned folder.
+
+    Each loader accepts only the call Isaac-GR00T makes, the gated name with the keyword arguments below, and fails
+    on any other, so a change upstream cannot pass unnoticed.
+    """
     from transformers import AutoConfig, Qwen3VLForConditionalGeneration, Qwen3VLProcessor
 
     read_processor = Qwen3VLProcessor.from_pretrained.__func__
 
     def processor(cls, name, *args, **kwargs):
-        return read_processor(cls, str(folder) if str(name) == GATED_BACKBONE else name, *args, **kwargs)
+        if str(name) != GATED_BACKBONE:
+            return read_processor(cls, name, *args, **kwargs)
+        _expect_call("the backbone's processor", args, kwargs, PROCESSOR_ARGUMENTS)
+        return read_processor(cls, str(folder), **kwargs)
 
     def backbone(cls, name, *args, **kwargs):
         if str(name) != GATED_BACKBONE:
             raise RuntimeError(f"the policy asked for backbone {name}: expected {GATED_BACKBONE}")
-        # FP32 rules out flash attention; the checkpoint's own weights replace these after it loads.
-        return cls._from_config(AutoConfig.from_pretrained(folder), attn_implementation="sdpa")
+        _expect_call("the backbone", args, kwargs, BACKBONE_ARGUMENTS)
+        if kwargs.get("attn_implementation") != "sdpa":
+            raise RuntimeError(f"the backbone asked for attention {kwargs.get('attn_implementation')!r}: FP32 runs "
+                               "PyTorch's sdpa")
+        # As from_pretrained without a dtype, the backbone is built in FP32 (built from the configuration alone,
+        # its language model would take the configuration's BF16); check_weights later finds every weight equal to
+        # the checkpoint's, so nothing of this random initialisation is left.
+        config = AutoConfig.from_pretrained(folder, trust_remote_code=kwargs.get("trust_remote_code", False))
+        return cls._from_config(config, attn_implementation="sdpa", dtype=torch.float32).to(torch.float32)
 
     with _replaced(Qwen3VLProcessor, "from_pretrained", classmethod(processor)), \
             _replaced(Qwen3VLForConditionalGeneration, "from_pretrained", classmethod(backbone)):
         yield
+
+
+# The keyword arguments Isaac-GR00T passes the gated backbone's loaders for this checkpoint (load_bf16 false; no
+# flash-attn installed, so sdpa), with the values each may take.
+PROCESSOR_ARGUMENTS = {"trust_remote_code": (True,)}
+BACKBONE_ARGUMENTS = {"trust_remote_code": (True,), "attn_implementation": ("sdpa",)}
+
+
+def _expect_call(what: str, args: tuple, kwargs: dict[str, Any], allowed: dict[str, tuple]) -> None:
+    unknown = sorted(name for name in kwargs if name not in allowed or kwargs[name] not in allowed[name])
+    if args or unknown:
+        raise RuntimeError(f"Isaac-GR00T loads {what} with {len(args)} positional arguments and "
+                           f"{ {name: kwargs[name] for name in unknown} }: expected only {allowed}")
+
+
+@contextlib.contextmanager
+def _fp32_load(gr00t_policy: Any, torch: Any) -> Iterator[None]:
+    """While Gr00tPolicy loads, its move of the model to BF16 moves it to the device only, keeping FP32.
+
+    Gr00tPolicy loads the model with AutoModel.from_pretrained(folder), in FP32, then calls
+    model.to(device=..., dtype=torch.bfloat16) once; any other call fails.
+    """
+    loaded = []
+    auto_model = gr00t_policy.AutoModel
+
+    class Loader:
+        @staticmethod
+        def from_pretrained(*args: Any, **kwargs: Any) -> Any:
+            if len(args) != 1 or kwargs:
+                raise RuntimeError(f"Gr00tPolicy loads its model with {args[1:]} {kwargs}: expected only the folder")
+            model = auto_model.from_pretrained(args[0])
+            moves = []
+
+            def to(*to_args: Any, **to_kwargs: Any) -> Any:
+                if to_args or set(to_kwargs) != {"device", "dtype"} or to_kwargs["dtype"] is not torch.bfloat16:
+                    raise RuntimeError(f"Gr00tPolicy moves its model with {to_args} {to_kwargs}: expected "
+                                       "device and dtype=torch.bfloat16")
+                moves.append(to_kwargs["device"])
+                return torch.nn.Module.to(model, device=to_kwargs["device"])
+
+            model.to = to
+            loaded.append((model, moves))
+            return model
+
+    with _replaced(gr00t_policy, "AutoModel", Loader):
+        yield
+    for model, moves in loaded:
+        del model.to
+    if len(loaded) != 1 or len(loaded[0][1]) != 1:
+        raise RuntimeError(f"Gr00tPolicy loaded {len(loaded)} models and moved them "
+                           f"{[len(moves) for _, moves in loaded]} times: expected one model moved once")
+
+
+def check_weights(state: dict[str, Any], buffers: dict[str, Any], checkpoint: Path, torch: Any) -> dict[str, Any]:
+    """Every tensor of the loaded model equals the checkpoint's, in FP32, with none missing or left over.
+
+    Returns:
+        The checkpoint's tensor count by stored dtype.
+
+    Raises:
+        RuntimeError: a tensor missing on either side, a value that differs, or a floating tensor not in FP32.
+    """
+    from safetensors import safe_open
+
+    files = json.loads((checkpoint / "model.safetensors.index.json").read_text())["weight_map"]
+    missing, unexpected = sorted(set(state) - set(files)), sorted(set(files) - set(state))
+    if missing or unexpected:
+        raise RuntimeError(f"the model's weights differ from the checkpoint's: {len(missing)} missing from it "
+                           f"({missing[:3]}), {len(unexpected)} not loaded ({unexpected[:3]})")
+    stored: dict[str, int] = {}
+    differ = []
+    for file in sorted(set(files.values())):
+        with safe_open(str(checkpoint / file), framework="pt", device=str(next(iter(state.values())).device)) as f:
+            for name in f.keys():
+                value = f.get_tensor(name)
+                stored[str(value.dtype)] = stored.get(str(value.dtype), 0) + 1
+                if state[name].dtype != torch.float32 or not torch.equal(state[name], value.to(torch.float32)):
+                    differ.append(name)
+    not_fp32 = [name for name, value in {**state, **buffers}.items()
+                if value.is_floating_point() and value.dtype != torch.float32]
+    if differ or not_fp32:
+        raise RuntimeError(f"{len(differ)} weights differ from the checkpoint's ({differ[:3]}) and {len(not_fp32)} "
+                           f"tensors are not FP32 ({not_fp32[:3]})")
+    return {"tensors": len(files), "stored": stored}
+
+
+def served_modality_configs() -> dict[str, Any]:
+    """The modality configuration the simulator host's policy server answers with."""
+    from simulator_hosts.gr00t_libero.shim import modality_configs
+
+    return modality_configs()
+
+
+def check_modality_configs(checkpoint: dict[str, Any], served: dict[str, Any]) -> None:
+    """The checkpoint's modality configuration, which NVIDIA's server answers with, matches the one the host serves
+    in what NVIDIA's evaluation client and LIBERO policy wrapper read: each modality's keys and delta indices, which
+    set the observation's cameras, state and history and the action chunk's horizon. The rest, such as the action
+    representation the checkpoint's own processor applies, stays inside the policy.
+
+    Raises:
+        RuntimeError: they differ, so the host's episodes would not run as NVIDIA's do with this checkpoint.
+    """
+    def read(configs: dict[str, Any]) -> dict[str, Any]:
+        return {name: (list(config.modality_keys), list(config.delta_indices)) for name, config in configs.items()}
+
+    if read(checkpoint) != read(served):
+        differ = sorted(name for name in set(checkpoint) | set(served)
+                        if read(checkpoint).get(name) != read(served).get(name))
+        raise RuntimeError(f"the checkpoint's {EMBODIMENT} modality configuration differs from the simulator host's "
+                           f"in the keys or delta indices of {differ}")
 
 
 @contextlib.contextmanager
@@ -190,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
                      text=request.text, noise=noise, actions=actions)
         return {"actions": actions}
 
+    log(f"checkpoint loaded in FP32 and checked: {policy.weights}")
     log(f"scoring the FP32 checkpoint on {len(drawn)} of {len(available)} episodes on {policy.device}")
     started = time.monotonic()
     run = closed_loop.answer_requests(address, token, accuracy.hello(drawn, manifest), answer)
