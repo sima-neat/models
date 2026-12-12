@@ -54,6 +54,11 @@
     "summary": "Noncommercial research use only. The license does not permit redistribution, so SiMa.ai does not offer this model for download.",
     "downloadable": false
   },
+  "LicenseRef-NVIDIA-Open-Model-License": {
+    "name": "NVIDIA Open Model License",
+    "summary": "Commercial use and redistribution of the model and its derivatives are allowed. Redistribution must include the agreement and a notice file saying “Licensed by NVIDIA Corporation under the NVIDIA Open Model License”; a product built on an NVIDIA Cosmos model says “Built on NVIDIA Cosmos”. Bypassing the model’s safety guardrails ends the license.",
+    "downloadable": true
+  },
   "LicenseRef-NVIDIA-Source-Code-License-SegFormer": {
     "name": "NVIDIA Source Code License for SegFormer",
     "summary": "Noncommercial research and evaluation use only, including for derivative works. Redistribution must include the license and retain existing copyright, patent, trademark and attribution notices.",

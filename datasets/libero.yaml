@@ -1,6 +1,7 @@
 # What every model evaluating its accuracy on LIBERO must report, by the model's task: the share of episodes whose
-# task the policy completed in the simulator. Each evaluated variant is one evaluation loop's protocol, such as
-# lerobot; the cal variant is the LeRobot dataset a policy's compile records its package's requests from.
+# task the policy completed in the simulator. Each evaluated variant is one evaluation loop's protocol: lerobot for
+# LeRobot's, gr00t for Isaac-GR00T's. The cal variants are LeRobot datasets a policy's compile records its package's
+# requests from: cal for the LeRobot checkpoints, cal-gr00t-<suite> for the GR00T checkpoint fine-tuned on that suite.
 name: LIBERO
 required_metrics:
   robot_manipulation: [libero_success_rate]
