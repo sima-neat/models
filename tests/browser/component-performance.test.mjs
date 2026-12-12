@@ -16,16 +16,18 @@ const base = {schema: 'sima.model-report', schema_version: 1, stage: 'performanc
 const humanize = id => id.replaceAll('_', ' ');
 
 function page(report) {
-  const summaries = [], panels = [];
+  const summaries = [], panels = [], alone = [];
   const modelPerformance = render(readPerformance, () => ['image_encoder', 'text_encoder'], humanize,
     (labels, markup) => {panels.push(labels); return markup.join('');},
     (result, run, modelId, componentId = '') => {
       summaries.push({rate: result.measurements.throughput_fps.value, componentId,
         componentCount: result.components.length, workload: result.workload});
+      alone.push(...result.components.filter(component => component.measurements && result.components.length > 1)
+        .map(component => [component.id, component.measurements.throughput_fps.value, component.workload]));
       return String(result.measurements.throughput_fps.value);
     }, () => '', () => '', () => null, () => ({}), () => '');
   const html = modelPerformance({performance: {run: {id: 'run'}, report}}, 'clip');
-  return {html, summaries, panels};
+  return {html, summaries, panels, alone};
 }
 
 test('the page presents each independent component with its own readings and workload', () => {
@@ -45,6 +47,46 @@ test('a composed two-component model keeps one combined performance summary', ()
     components: {backbone: stats, decoder: stats}});
   assert.deepEqual(result.panels, []);
   assert.deepEqual(result.summaries, [{rate: 160, componentId: '', componentCount: 2, workload: 'composed pipeline'}]);
+});
+
+test('a composed model shows its whole-model summary first, then each component measured alone', () => {
+  const result = page({...base, metrics: {throughput_fps: 30}, workload: 'composed pipeline', telemetry: {},
+    components: {
+      backbone: {...stats, metrics: {throughput_fps: 120}, workload: 'backbone alone', telemetry: {}},
+      decoder: {...stats, metrics: {throughput_fps: 300}, workload: 'decoder alone', telemetry: {}},
+    }});
+  // The headline stays the whole model's, never a sum or mean of the components'.
+  assert.deepEqual(result.summaries, [{rate: 30, componentId: '', componentCount: 2, workload: 'composed pipeline'}]);
+  // The summary receives each component's readings measured alone, for its detail cards.
+  assert.deepEqual(result.alone, [['backbone', 120, 'backbone alone'], ['decoder', 300, 'decoder alone']]);
+});
+
+test('the Performance card lists each component under the whole model\'s pipeline throughput and latency, in run order', async () => {
+  const {metricDefinition, metricDisplay} = await import('../../artifact-browser/metrics.js');
+  const slice = (from, to) => performanceSource.slice(performanceSource.indexOf(from), performanceSource.indexOf(to));
+  const rows = new Function('metricDefinition', 'metricDisplay', 'escapeHtml', 'humanize', `
+    ${slice('function measuredValue(', '\nfunction metricRow(')}
+    ${slice('const PER_COMPONENT_INFO', '\nfunction railDot(')}
+    ${slice('function joinedCell(', '\n// The SoM rails')}
+    return perComponentRows;`)(metricDefinition, metricDisplay, String, humanize);
+  // The registry may store the components in any order; the rows follow the order the model runs them.
+  const report = {...base, metrics: {throughput_fps: 30}, workload: 'w', telemetry: {}, components: {
+    decoder: {...stats, metrics: {throughput_fps: 300}, workload: 'alone', telemetry: {}},
+    backbone: {...stats, metrics: {throughput_fps: 120, latency_avg_ms: 8.25}, workload: 'alone', telemetry: {}},
+  }};
+  const {components} = readPerformance({run: {id: 'run'}, report}, ['backbone', 'decoder']).value;
+  const {'Pipeline throughput (mean)': throughput, 'Pipeline latency (mean / p50 / p95 / p99)': latency} = rows(components);
+  // Each row it follows ends its explanation with what a component's reading leaves out.
+  assert.match(throughput.info, /do not add up to the whole model's/);
+  assert.equal(latency.info, throughput.info);
+  assert.equal(throughput.rows, '<tr class="depth-1"><th scope="row">backbone</th><td>120.0<small>inferences/s</small></td></tr>'
+    + '<tr class="depth-1"><th scope="row">decoder</th><td>300.0<small>inferences/s</small></td></tr>');
+  assert.equal(latency.rows, '<tr class="depth-1"><th scope="row">backbone</th><td>8.25 / — / — / —<small>ms</small></td></tr>'
+    + '<tr class="depth-1"><th scope="row">decoder</th><td>— / — / — / —<small></small></td></tr>');
+  // A result from before components were measured on their own, or of one component, adds no rows.
+  const earlier = {...report, components: {backbone: stats, decoder: stats}};
+  assert.deepEqual(rows(readPerformance({run: {id: 'run'}, report: earlier}).value.components), {});
+  assert.deepEqual(rows(components.slice(0, 1)), {});
 });
 
 test('comparison does not turn independent component rates into whole-model throughput', () => {
@@ -129,4 +171,19 @@ test('a speculative subset shows each dataset as measured of available prompts',
     ...report.generation, workloads: fixture.preview_speculative_workloads}}}).value, {id: 'run'}, 'gemma4_mtp');
   assert.match(full, /Full datasets/);
   assert.doesNotMatch(full, /<td>[0-9,]+ of [0-9,]+<\/td>/);
+});
+
+test('a performance result shows the DevKit it recorded, and nothing when it recorded none', () => {
+  const report = {...base, metrics: {throughput_fps: 100}, telemetry: {}, components: {model: stats}};
+  const devkit = report => readPerformance({run: {id: 'run', finished_at: '2026-12-01T00:00:00Z'}, report}).value.devkit;
+  const recorded = {mla_frequency_hz: 800000000, cpu_frequency_khz: 1200000, som_memory_gb: 8};
+  const begin = performanceSource.indexOf('const DEVKIT_READINGS = ');
+  const end = performanceSource.indexOf('\nfunction devkitCard(', begin);
+  const rows = new Function(`${performanceSource.slice(begin, end)}\nreturn devkitRows;`)();
+
+  assert.deepEqual(rows(devkit({...report, devkit: recorded})).map(row => row.slice(0, 3)),
+    [['MLA clock', '0.8', 'GHz'], ['CPU clock', '1.2', 'GHz'], ['SoM memory', '8', 'GB']]);
+  assert.deepEqual(rows(devkit(report)), []);
+  // A reading the DevKit could not give is left out.
+  assert.deepEqual(rows({...recorded, som_memory_gb: null}).map(([label]) => label), ['MLA clock', 'CPU clock']);
 });

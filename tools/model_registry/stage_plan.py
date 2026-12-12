@@ -11,10 +11,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import yaml
+
 from .compile_matrix import build_matrix
 from .errors import ModelRegistryError, ValidationError
 from .fingerprints import BENCHMARK_RUN_TYPES, benchmark_fingerprint
 from .model import load_models
+from .model_tests import TESTS_DIR
 
 REPOSITORY_API_PATH = "/v1/repositories/sima-neat/models"
 DEFAULT_BRANCH = "develop"
@@ -22,6 +25,12 @@ DEFAULT_BRANCH = "develop"
 PRODUCTION_BRANCH = "main"
 # Besides the default branch, branches are cut only from release and integration branches.
 BASE_BRANCH_PREFIXES = ("release-", "integration/")
+# Names the models every push builds and benchmarks, and whether a long-lived branch builds every other model too.
+REPRESENTATIVE_MODELS_FILE = "representative-models.yaml"
+# `representative` plans the listed models and the changed ones. `all` plans every model.
+SCOPES = ("representative", "all")
+# The entries of a model folder that no compile or benchmark fingerprint reads.
+UNBUILT_MODEL_ENTRIES = ("README.md", "hero.png", TESTS_DIR)
 
 ReadRequest = Callable[[str], dict[str, Any]]
 
@@ -39,6 +48,34 @@ def _git(repository: Path, *arguments: str) -> str:
         detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
         raise ValidationError(f"git {' '.join(arguments)} failed: {detail}") from exc
     return result.stdout.strip()
+
+
+def load_representative_models(repository: str | Path, models: dict[str, Any]) -> dict[str, Any]:
+    """Return representative-models.yaml: its `scope`, and the `models` every push builds and benchmarks."""
+    path = Path(repository).expanduser().resolve() / REPRESENTATIVE_MODELS_FILE
+    try:
+        content = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValidationError(f"could not read {REPRESENTATIVE_MODELS_FILE}: {exc}") from exc
+    if not isinstance(content, dict) or set(content) != {"scope", "models"}:
+        raise ValidationError(f"{REPRESENTATIVE_MODELS_FILE} must hold exactly `scope` and `models`")
+    if content["scope"] not in SCOPES:
+        raise ValidationError(f"{REPRESENTATIVE_MODELS_FILE}: scope must be one of {', '.join(SCOPES)}")
+    model_ids = content["models"]
+    if not isinstance(model_ids, list) or not all(isinstance(model_id, str) for model_id in model_ids):
+        raise ValidationError(f"{REPRESENTATIVE_MODELS_FILE}: models must be a list of model IDs")
+    repeated = sorted({model_id for model_id in model_ids if model_ids.count(model_id) > 1})
+    if repeated:
+        raise ValidationError(f"{REPRESENTATIVE_MODELS_FILE} lists a model more than once: {', '.join(repeated)}")
+    unknown = sorted(set(model_ids) - set(models))
+    if unknown:
+        raise ValidationError(f"{REPRESENTATIVE_MODELS_FILE} lists unknown model id(s): {', '.join(unknown)}")
+    on_demand = sorted(model_id for model_id in model_ids if models[model_id].get("build-on-demand", False))
+    if on_demand:
+        raise ValidationError(
+            f"{REPRESENTATIVE_MODELS_FILE} lists on-demand model(s), which no push builds: {', '.join(on_demand)}"
+        )
+    return content
 
 
 def is_long_lived(branch: str) -> bool:
@@ -280,6 +317,67 @@ def stage_run_exists(read: ReadRequest, read_api_url: str, run_type: str, finger
     return True
 
 
+def _models_listed_on(repository: Path, catalog: dict[str, Any]) -> set[str]:
+    """The representative models of the branch that published `catalog`, which it builds on every push.
+
+    A feature branch may list a model its base branch does not list yet, so the base branch's own file decides.
+    """
+    branch = str(catalog.get("git_ref", "")).removeprefix("refs/heads/")
+    try:
+        content = yaml.safe_load(_git(repository, "show", f"origin/{branch}:{REPRESENTATIVE_MODELS_FILE}"))
+    except (ValidationError, yaml.YAMLError):
+        return set()
+    return set(content.get("models") or []) if isinstance(content, dict) else set()
+
+
+def models_changed_since(repository: Path, revision: str, models: dict[str, Any]) -> set[str]:
+    """The models with a changed file that a build or benchmark reads, since the checkout left `revision`."""
+    branch_point = _git(repository, "merge-base", revision, "HEAD")
+    changed_files = _git(repository, "diff", "--name-only", "--no-renames", branch_point, "HEAD", "--", "models")
+    changed = set()
+    for path in changed_files.splitlines():
+        _, model_id, *entries = path.split("/")
+        if model_id in models and entries and entries[0] not in UNBUILT_MODEL_ENTRIES:
+            changed.add(model_id)
+    return changed
+
+
+def models_planned_by_push(
+    repository: Path,
+    models: dict[str, Any],
+    representative: dict[str, Any],
+    *,
+    branch: str,
+    base_branches: list[str] | None,
+    catalog_revision: str | None,
+    models_without_a_build: set[str],
+) -> set[str] | None:
+    """The models a push to `branch` builds and benchmarks, or None when it plans every model.
+
+    The production branch plans every model, so a merge takes each build the default branch made. Every
+    other branch plans the representative models and the models it changed: a long-lived branch since the
+    revision of its catalog, a feature branch since it left its closest base branch. A rerun of a commit
+    its catalog is already at compares with the parent commit, so it plans the models the first run
+    planned. A long-lived branch with a catalog also plans each model that catalog has no build of, so a
+    new model or a failed compile is built by the next push. A long-lived branch plans every model while
+    the scope is `all`. A feature branch ignores that scope, because the commit that sets it reaches the
+    long-lived branch through a pull request.
+    """
+    if branch == PRODUCTION_BRANCH:
+        return None
+    if is_long_lived(branch) and representative["scope"] == "all":
+        return None
+    planned = set(representative["models"])
+    if is_long_lived(branch) and catalog_revision:
+        # A rerun finds the catalog at this commit already, so it compares with the parent as the first run did.
+        rerun = catalog_revision == _git(repository, "rev-parse", "HEAD")
+        since = "HEAD^" if rerun else catalog_revision
+        return planned | models_without_a_build | models_changed_since(repository, since, models)
+    if base_branches:
+        return planned | models_changed_since(repository, f"origin/{base_branches[0]}", models)
+    return planned
+
+
 def plan_promoted_benchmarks(
     *, branch: str, stages: list[str], read: ReadRequest, read_api_url: str,
 ) -> dict[str, Any]:
@@ -344,7 +442,7 @@ def find_main_merge_blockers(
     `repository` is checked out at the merge result. A blocker means the production branch would compile,
     would show a model without the results it shows today, would be asked to promote a build that has no
     results on the default branch, or would keep offering a promoted build of a build profile the merge result
-    no longer declares. A warning names a promoted build the merge leaves without results until it is promoted
+    no longer builds on demand. A warning names a promoted build the merge leaves without results until it is promoted
     on the production branch too.
     """
     root = Path(repository).expanduser().resolve()
@@ -363,7 +461,8 @@ def find_main_merge_blockers(
             f"wait for the {DEFAULT_BRANCH} run of this commit"
         )
     blockers.extend(
-        f"{item['model_id']}/{item['build_profile_id']} is still compiling on {DEFAULT_BRANCH}"
+        f"{item['model_id']}/{item['build_profile_id']} has no build of this commit on {DEFAULT_BRANCH}: wait for "
+        f"its compile, or merge a commit that sets scope `all` in {REPRESENTATIVE_MODELS_FILE}"
         for item in document.get("pending_builds", [])
     )
     _, production = read_current_catalog(read, read_api_url, PRODUCTION_BRANCH)
@@ -393,18 +492,21 @@ def find_main_merge_blockers(
             for profile_id in shown
             for stage in _missing_results(read, read_api_url, model, profile_id)
         )
-    declared = {
+    # The build profiles the merge result still builds on demand. Only those may keep a promoted build.
+    on_demand = {
         model_id: {profile["id"] for profile in model["build_profiles"]}
         for model_id, model in load_models(root).items()
+        if model.get("build-on-demand", False)
     }
-    # Only a withdrawal takes a promoted build out of a catalog, so the registry keeps offering this one.
+    # Only a withdrawal takes a promoted build out of a catalog. Until then the registry keeps offering it,
+    # and rejects the catalog of a commit that builds the model on every push.
     blockers.extend(
-        f"{model['id']}/{profile_id} is promoted on {branch}, and model.yaml no longer declares it: "
-        f"withdraw the promotion on {branch}"
+        f"{model['id']}/{profile_id} is promoted on {branch}, and model.yaml no longer declares it as an "
+        f"on-demand build: withdraw the promotion on {branch}"
         for branch, catalog in ((DEFAULT_BRANCH, document), (PRODUCTION_BRANCH, production or {}))
         for model in catalog.get("models", [])
         for profile_id in sorted(model.get("approved_deployments", {}))
-        if profile_id not in declared.get(model["id"], set())
+        if profile_id not in on_demand.get(model["id"], set())
     )
     return {"blockers": blockers, "warnings": warnings}
 
@@ -443,15 +545,17 @@ def plan_stages(
 
     A feature branch leaves to its closest base branch every build profile that branch is compiling at the head
     fingerprints and every benchmark whose fingerprint its catalog records, so a merged base branch's work is not
-    repeated.
+    repeated. It leaves only representative models, because a base branch may never plan another model.
 
-    On-demand models require explicit model/profile selection and include_on_demand.
-    Without a reader, every selected automatic invocation compiles.
+    A push plans the models `models_planned_by_push` returns. A run that names its models or forces a rebuild
+    plans what it names. On-demand models require explicit model/profile selection and include_on_demand.
+    Without a reader, every planned automatic invocation compiles.
     """
     root = Path(repository).expanduser().resolve()
     models = load_models(root)
     from .conversion import plan_conversions
 
+    representative = load_representative_models(root, models)
     selected_ids = model_ids or sorted(models)
     unknown = sorted(set(selected_ids) - set(models))
     if unknown:
@@ -475,6 +579,7 @@ def plan_stages(
         raise ValidationError("on-demand builds require explicit --models and --profiles")
     document = None
     base: dict[str, Any] = {}
+    revision = None
     if read is not None:
         if not read_api_url:
             raise ValidationError("a registry read URL is required to plan against published runs")
@@ -489,7 +594,23 @@ def plan_stages(
         if base_sources and not is_long_lived(branch) and not force_rebuild_all:
             base = base_sources[0]
     builds = catalog_builds(document)
+    planned_ids = None
+    if not model_ids and not force_rebuild_all:
+        models_without_a_build = {
+            entry["model_id"]
+            for entry in head
+            if not entry.get("build_on_demand", False)
+            and any(
+                (entry["model_id"], entry["build_profile_id"], component_id) not in builds
+                for component_id in entry["component_ids"]
+            )
+        }
+        planned_ids = models_planned_by_push(
+            root, models, representative, branch=branch, base_branches=base_branches, catalog_revision=revision,
+            models_without_a_build=models_without_a_build,
+        )
     base_pending = _pending_fingerprints(base)
+    base_models = _models_listed_on(root, base) if base else set()
     base_benchmarks = {
         (model["id"], profile_id): fingerprints
         for model in base.get("models", [])
@@ -501,9 +622,13 @@ def plan_stages(
     for entry in head:
         if entry.get("build_on_demand", False) and not include_on_demand:
             continue
+        if planned_ids is not None and entry["model_id"] not in planned_ids:
+            continue
         key = (entry["model_id"], entry["build_profile_id"])
         fingerprints = {component_id: entry["compile_fingerprint"] for component_id in entry["component_ids"]}
-        if base_pending.get(key) == fingerprints:
+        # The base branch plans every model it lists, and may never plan another one.
+        base_plans_model = entry["model_id"] in base_models
+        if base_plans_model and base_pending.get(key) == fingerprints:
             continue
         prior = {
             component_id: builds.get((entry["model_id"], entry["build_profile_id"], component_id))
@@ -516,7 +641,7 @@ def plan_stages(
             compile_entries.append(entry)
             continue
         model = models[entry["model_id"]]
-        base_benchmark_fingerprints = base_benchmarks.get(key, {})
+        base_benchmark_fingerprints = base_benchmarks.get(key, {}) if base_plans_model else {}
         stages = []
         for stage in entry["stages"]:
             fingerprint = benchmark_fingerprint(root, model, entry["build_profile_id"], prior, stage)

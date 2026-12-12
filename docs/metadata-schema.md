@@ -28,7 +28,7 @@ model
 ├── calibrations ─────────── optional: Dataset Registry archives build profiles calibrate on
 ├── build_profiles ───────── each variant's per-component build parameters
 ├── pipeline ─────────────── optional: run order, for the model browser
-├── numerical_fidelity ───── optional: compiled outputs compared during compilation
+├── numerical_fidelity ───── optional: quantized outputs compared during compilation
 ├── accuracy ─────────────── optional: whole-model DevKit accuracy
 ├── performance ──────────── optional: whole-model or independent-component DevKit performance
 └── reference_metrics ────── optional: reference scores shown beside the measured accuracy
@@ -125,7 +125,8 @@ asks from someone who redistributes the model, and `downloadable`. The model
 page shows the name and summary in its License section and offers the model's
 downloads only when `downloadable` is `true`. A model whose license forbids
 redistribution still compiles and benchmarks in CI, and its page shows **Not
-available for download**.
+available for download**. CI also publishes `downloadable` in the branch's catalog,
+so that `sima-cli models download` can apply the same decision.
 
 Read the license at the source model's repository before declaring it. When it
 is not listed, add an entry, validated by
@@ -171,8 +172,42 @@ A resource is a compile input, so adding or changing a license pin recompiles
 the model and remeasures it. LLiMa packages ship their deployment folder and
 take no resources.
 
-Optional top-level `build-on-demand` is a boolean, default `false`, for any
-model requiring explicit build selection. When `true`, pushes validate the
+### Models SiMa.ai fine-tuned
+
+When SiMa.ai fine-tuned the weights of a downloadable ONNX model, every package also says
+so and credits the training data. Fine-tuning means training the original weights further.
+Quantizing them without training is not fine-tuning. A customer who passes the
+package on has neither the model page nor the checkpoint's repository. Keep these files
+beside the weights in that repository:
+
+| File | What it holds | When it is needed |
+|---|---|---|
+| `LICENSE` | the original model's license text, with its copyright line | always |
+| `NOTICE` | the original model's name, link, authors, and license, the statement that SiMa.ai changed the weights, and the text of the original's own `NOTICE` file when it has one | always |
+| `CREDITS.md` | the title, author, license, and link of each work in the training data whose license asks for attribution, such as CC-BY-4.0 | when the training data holds such a work |
+
+One `license` resource installs them all from one commit:
+
+```yaml
+resources:
+  license:
+    source:
+      repository: <owner>/<repository>
+      revision: <full commit>
+      files:
+        LICENSE: {sha256: <SHA-256>, size_bytes: <bytes>}
+        NOTICE: {sha256: <SHA-256>, size_bytes: <bytes>}
+        CREDITS.md: {sha256: <SHA-256>, size_bytes: <bytes>}
+    install_path: licenses
+```
+
+Set `upstream.derived_from` to the original model. In `license.attribution`, credit its
+authors and say that SiMa.ai fine-tuned the weights.
+
+### Build on demand
+
+Optional top-level `build-on-demand` is a boolean, default `false`. Only a
+model that LLiMa compiles sets it. When `true`, pushes validate the
 model and publish its metadata but never compile or measure it. Manual
 selection requires model and profile IDs. This field changes scheduling and
 catalog metadata only; it is excluded from compilation fingerprints. See
@@ -191,9 +226,9 @@ conversion:
     size_bytes: 123456
 ```
 
-The checkpoint is a pinned Hugging Face file or a release file of a public
-GitHub repository. [Pin every input](adding-a-model.md#3-pin-every-input) lists
-the approved forms.
+The checkpoint is a pinned Hugging Face file or, as a fallback, a file on
+another approved host, such as a release file of a public GitHub repository.
+[Pin every input](adding-a-model.md#3-pin-every-input) lists the approved forms.
 
 A model that declares `conversion` must also provide `scripts/convert.py` and
 `scripts/requirements-convert.txt`, which the **Vulcan Model Convert** workflow
@@ -405,8 +440,9 @@ accuracy runner passes the profile's output directory as `--resources`. Accuracy
 evaluation generates the class embeddings, so the package does not hold them.
 
 A multi-component model can add `pipeline` so the model browser shows the
-order its components run in. List each component once, in run order, and
-name any CPU step between them:
+order its components run in. List each component once, in run order. Add a
+`cpu` entry for each step the application runs on the CPU before, between, or
+after the components, and describe what that step does:
 
 ```yaml
 pipeline:
@@ -453,7 +489,7 @@ accuracy:
 | Field | Meaning |
 | --- | --- |
 | `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
-| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, so the script evaluates at most that many samples of each dataset. Keep it no larger than the smallest dataset the model evaluates, because most `accuracy.py` scripts draw that many samples at random and stop with an error when a dataset holds fewer. Omitted, the script evaluates every sample. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
+| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, and the script scores that many samples of each dataset. Every script draws them with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from
@@ -473,7 +509,8 @@ performance: {}
 
 The optional `build_profiles` selects the measured profiles, as for `accuracy`.
 The optional `scope` is `model` by default: one measurement of the whole model,
-including composed pipelines such as RF-DETR. Independent encoders declare:
+including composed pipelines such as RF-DETR, whose report also measures each
+component alone beside it. Independent encoders declare:
 
 ```yaml
 performance:
@@ -483,7 +520,7 @@ performance:
 Each component then has separate metrics, workload, telemetry and execution
 statistics in the report's `components` map, with no combined metrics. Both
 scopes write one report per build profile. Core reports must hold the metrics
-[`metrics.json`](../tools/model_report/metrics.json) marks `required`. Decoder selection and measurement settings stay in the script, which
+[`metrics.json`](../tools/model_report/metrics.json) marks `required`, and a speech recognition report `rtfx`, average latency, and average SoM power in their place. Decoder selection and measurement settings stay in the script, which
 customers can copy and run with PyNeat; YAML does not duplicate them.
 
 LLMs and VLMs use [MoLE workloads](benchmarking.md#llima-text-and-image-performance)

@@ -311,8 +311,11 @@ def test_preview_resolves_each_benchmark_fingerprint_to_a_model_report(preview: 
         assert set(measured["parameters"]) == {stage, "builds", "runtime"}
         [test] = measured["tests"]
         assert (test["suite"], test["name"], test["status"]) == (stage, "model", "passed")
-        validator.validate(test["summary"])
-        assert test["summary"]["stage"] == stage
+        # A performance summary is the model report with the DevKit the result ran on.
+        report = dict(test["summary"])
+        assert (report.pop("devkit", None) is not None) == (stage == "performance")
+        validator.validate(report)
+        assert report["stage"] == stage
     metrics = accuracy["tests"][0]["summary"]["datasets"]["imagenet-2012-val"]["metrics"]
     assert set(metrics) == {"top1_accuracy", "top5_accuracy"}
     assert accuracy["parameters"]["accuracy"]["datasets"]["imagenet-2012-val"]["id"] == "imagenet-2012"
@@ -329,6 +332,9 @@ def test_preview_measures_a_multi_component_model_as_one_report(preview: str) ->
     assert list(report["components"]) == ["decoder", "backbone"]
     assert all(component["mla_layer_stats"]["layers"] and component["mla_stage_stats"]["stages"]
                for component in report["components"].values())
+    # Each component also carries its readings measured alone, faster than the whole model.
+    assert all(component["metrics"]["throughput_fps"] > report["metrics"]["throughput_fps"]
+               and component["workload"] and component["telemetry"] for component in report["components"].values())
     assert report["workload"] == "Backbone, Top 300 proposals on the CPU, decoder"
     assert measured["parameters"]["builds"] == {
         build["component_id"]: {"run_id": build["run_id"], "artifact_sha256": build["artifact_sha256"]}
@@ -479,6 +485,24 @@ console.log(JSON.stringify({{
     assert policies["developer"] == {"enabled": False, "defaultBranch": "main"}
 
 
+def test_only_staging_html_holds_the_release_notice(tmp_path: Path, monkeypatch) -> None:
+    html = {}
+    for environment in ("staging", "production"):
+        root = tmp_path / environment
+        shutil.copytree(BROWSER, root / "artifact-browser")
+        monkeypatch.setenv("MODEL_BROWSER_ENVIRONMENT", environment)
+        result = assemble_portal(root)
+        assert result.returncode == 0, result.stderr
+        html[environment] = (root / "website" / "portal-build" / "index.html").read_text(encoding="utf-8")
+
+    notice = re.search(r'\s*<aside id="release-notice".*?</aside>', html["staging"], re.S)
+    assert notice is not None
+    assert "Unofficial release" in notice.group()
+    # The two pages load different config files, and the notice is their only other difference.
+    without_config = {name: re.sub(r"config\.[a-f0-9]+\.js", "config.js", page) for name, page in html.items()}
+    assert without_config["production"] == without_config["staging"].replace(notice.group(), "")
+
+
 def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> None:
     shutil.copytree(BROWSER, tmp_path / "artifact-browser")
     assert assemble_portal(tmp_path).returncode == 0
@@ -555,6 +579,10 @@ def test_browser_performance_metrics_match_the_model_report_metrics() -> None:
         for name, metric in _report_metrics("performance").items()
     }
     assert json.loads(definitions.stdout) == expected
+    # Core names the DSP EV74 and the CPU A65. The page and the CSV say DSP and CPU.
+    assert expected["ev74_memory_avg_mib"]["label"] == "DSP memory"
+    assert expected["ev74_memory_peak_mib"]["label"] == "Peak DSP memory"
+    assert not [m["label"] for m in expected.values() if re.search(r"\b(EV74|A65)\b", m["label"])]
 
 
 def test_browser_telemetry_readings_match_the_model_report_metrics() -> None:
@@ -674,6 +702,18 @@ def test_every_expandable_area_is_the_shared_disclosure_row() -> None:
     assert '<details class="disclosure" data-disclosure=' in browser
     assert "<details" not in html
     assert ".disclosure[open] > summary > .chevron { transform: rotate(90deg); }" in styles
+    # A closed row reads as something to open: the chevron leads, the label says so, and the card's
+    # outline turns blue under the pointer.
+    assert '<summary>${icons.chevron}<span class="disclosure-label">' in browser
+    assert '<span class="disclosure-show">Show details</span>' in browser
+    assert '<span class="disclosure-hide">Hide details</span>' in browser
+    assert ".disclosure:has(> summary:hover) { border-color: var(--blue); }" in styles
+    assert ".disclosure[open] > summary .disclosure-show, .disclosure:not([open]) > summary .disclosure-hide" in styles
+    # The closed Performance Details row shows readings from inside it, and each component's totals
+    # stand in the closed rows of a pipeline.
+    assert '["p99", "latency_p99_ms"]' in browser
+    assert "`${source.label} ${layerTime(source.analysis.totalUs)} µs`" in browser
+    assert "`${label} ${graph.steps.length} steps`" in browser
     # Re-rendering keeps the rows the reader opened, keyed by the row rather than by its section.
     assert "state.openDisclosures.has(key)" in browser
     assert "if (event.target.open) state.openDisclosures.add(key);" in browser
@@ -1064,6 +1104,22 @@ def test_browser_has_persistent_dual_theme_and_accessibility_controls() -> None:
     assert "prefers-reduced-motion: reduce" in styles
 
 
+def test_browser_never_stores_a_theme_from_the_url() -> None:
+    # sima-neat/models#1246: ?theme=dark|light (tests/browser/theme.test.mjs covers index.html)
+    # is shown without being stored; the toggle and a stored header theme still store it.
+    script = _browser_source("app.js", "download-dialog.js")
+    initialize = script.split("async function initialize()", 1)[1].split("const link", 1)[0]
+
+    assert "function setTheme(theme, { persist = true } = {})" in script
+    set_theme = script.split("function setTheme(", 1)[1].split("\n}\n", 1)[0]
+    assert set_theme.index("if (persist) {") < set_theme.index('localStorage.setItem("theme", theme)')
+    assert set_theme.index("if (persist) {") < set_theme.index("document.cookie = `sima-neat-theme=")
+    assert "delete document.documentElement.dataset.themeSource;" in set_theme
+    assert 'persist: document.documentElement.dataset.themeSource !== "url"' in initialize
+    assert "setTheme(theme, { persist: event.detail.persist !== false })" in script
+    assert 'setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"))' in script
+
+
 def test_browser_uses_refined_search_first_layout() -> None:
     html = (BROWSER / "index.html").read_text(encoding="utf-8")
     styles = (BROWSER / "styles.css").read_text(encoding="utf-8")
@@ -1391,13 +1447,14 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "This result format is not supported by this browser." in script
     assert '<p class="muted-message">Not measured at this revision.</p>' in script
     # Each headline tile shows one number; Performance Details has three cards on the left and two on the right.
-    assert 'KPI_METRICS.map((key) => kpiTile(key, performance.measurements[key])).join("") + socPowerTiles(' in script
+    assert "const tiles = kpiTiles(performance) + socPowerTiles(" in script
+    # A speech recognition report's headline is RTFx with the latency of one step.
+    assert 'const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];' in script
     assert '"Performance Details", details.markup' in script
-    for card in ['["performance", "Performance"', '["heat", "Heat"', '["cpu", "CPU"', '["power", "Power"',
-                 '["memory", "Memory"']:
+    for card in ['["performance", "Performance"', '["temperature", "Temperature (Junction)"', '["cpu", "CPU"',
+                 '["power", "Power"', '["memory", "Memory"']:
         assert card in script
-    assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);' in script
-    assert '["Throughput", ["throughput_fps"]' in script
+    assert '["Pipeline throughput (mean)", ["throughput_fps"]' in script
     assert "sync_throughput_fps" not in browser
     assert "batchSize" not in browser
     assert "cpuCores: cpuCores(report.telemetry)" in reports
@@ -1406,16 +1463,16 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert '<p class="metric-caption core-legend"><span><b></b>Average</span><span><i></i>Peak</span></p>' in script
     assert ".core-load {" in styles
     assert '<span class="qualifier">' in script
-    assert '["Latency (p50 / p95 / p99)", ["latency_p50_ms", "latency_p95_ms", "latency_p99_ms"]' in script
+    assert '["Pipeline latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms",' in script
     assert "`${performance.cpuCores.length} cores`" in script
     assert 'const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];' in script
     assert 'download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV' in script
     assert "data:text/csv;charset=utf-8," in script
-    # SoC power is the sum of its MLA and Non-MLA rails, nested under SoM; its peak is an upper bound.
-    assert '["SoC", "soc", "MLA plus Non-MLA.' in script
+    # SoC power is its two rails plus a fixed estimate for its PHYs, nested under SoM. Only developers see the rails.
+    assert "const PHY_WATTS = 0.5;" in script
+    assert "...(shows.internalReadings ? RAIL_ROWS : [])," in script
     assert '["Non-MLA", "power_rail_soc_ddr_vdd_watts",' in script
     assert 'const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts"];' in script
-    assert 'return [reading(sum("mean")), reading(sum("maximum"))];' in script
     assert "≤" not in script
     # The other SoM rails are rows at the SoC's level, and the bar above the table replaces the legend.
     assert (
@@ -1428,8 +1485,8 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert ".rail-split > .rail-soc {" in styles
     assert "repeating-linear-gradient(135deg, var(--red) 0 2px" in script
     assert ".detail-card tbody tr.depth-2 th" in styles
-    assert '["SoM", ["avg_board_temperature_c", "peak_board_temperature_c"]' in script
-    assert '["EV74", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
+    assert '"avg_board_temperature_c"' not in script
+    assert '["DSP", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
     assert '["Linux (board)", ["avg_linux_memory_mib", "peak_linux_memory_mib"]' in script
     assert "cma_memory" not in script
     assert "power: { lead: railSplit(measurements) }" in script
@@ -1561,6 +1618,7 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     for removed in ("compare-dialog", "compare-tray", "catalog-compare", "data-compare-variant", "compareSelection"):
         assert removed not in html + browser + styles
     assert "export const MAX_COMPARED_BUILDS = 3;" in script
+    assert '["ev74_memory_peak_mib", "Peak DSP memory"]' in script
     assert 'comparePicks: ["", "", ""]' in script
     assert 'selectControl("Task", "task"' in script
     assert 'const options = taskOptions;' in script
@@ -1574,7 +1632,9 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     assert 'if (compareLink) state.comparePicks = picksFromUrl(link);' in script
     # The model page the reader came from fills the first empty picker.
     assert "if (viewed && !state.comparePicks.includes(viewed) && empty >= 0)" in script
-    rows = ("Throughput", "Latency", "SoM power", "Energy per inference", "Headline metric", "Published")
+    rows = (
+        "Pipeline throughput", "Pipeline latency", "SoM power", "Energy per inference", "Headline metric", "Published",
+    )  # fmt: skip
     for row in (f'"{label}"' for label in rows):
         assert row in script
     assert '<span class="sr-only"> (best)</span>' in script
@@ -1917,13 +1977,14 @@ def test_variant_page_shows_build_facts_once_and_one_row_per_component() -> None
     assert "details.flatMap((detail) => detail.provenance.inputs || [])" in render_detail
     assert "(input) => input.sha256 || input.name" in render_detail
     assert "details.map((detail) => componentRow(detail, singleComponent))" in render_detail
-    # The whole model is measured once, whatever its components; a declared pipeline adds a strip above it.
-    assert "This model runs as ${details.length} components, measured running together." in render_detail
+    # The whole model is measured once, whatever its components; a declared pipeline adds a closed row after it.
+    assert "This model runs as ${details.length} components, measured running together${" in render_detail
+    assert '.some((component) => component?.metrics) ? " and per component" : ""}.' in render_detail
     assert "section-note" not in script
-    strip, performance = (render_detail.index(marker) for marker in (
-        '${order ? pipelineStrip(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
+    orchestration, performance = (render_detail.index(marker) for marker in (
+        '${order ? orchestrationDetails(variant.pipeline) : ""}', "${modelPerformance(variant, model)}",
     ))
-    assert strip < performance
+    assert performance < orchestration
     model_performance = script.split("function modelPerformance(", 1)[1].split("\nfunction ", 1)[0]
     # One layer analysis and one execution graph disclosure, each switching between the components.
     assert (

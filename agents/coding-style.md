@@ -9,12 +9,14 @@ it in one pass. Two model folders are the reference:
 - [`models/rf_detr_nano`](../models/rf_detr_nano) for several components with host work
   between them: the backbone, the top 300 proposals on the CPU, then the decoder.
 
+Keep the code simple and keep the structure of the two references. Add a helper, option, guard,
+or fallback only when you can name the build, stage, or reader that breaks without it.
+
 Read both before writing or reviewing a model script. Where a reference script or another
 model's script differs from a rule on this page, the rule wins, because some older recipes
-predate the rules: a `compile.py` without a temporary directory or an `audit_mpk`, or an
-`accuracy.py` that takes the first `--limit` images. These rules cover ONNX models. An LLM or
-VLM recipe follows [LLiMa language and vision-language
-models](../docs/adding-a-model.md#llima-language-and-vision-language-models).
+predate the rules, such as a `compile.py` without a temporary directory or an `audit_mpk`.
+These rules cover ONNX models. An LLM or VLM recipe follows [LLiMa language and
+vision-language models](../docs/adding-a-model.md#llima-language-and-vision-language-models).
 [`rules.md` "Rules no check catches"](rules.md#rules-no-check-catches) owns what `convert.py`
 exports and what `surgery.py` rewrites, what a shared helper may hold and what stays in
 the recipe, the calibration sample limit, where board-only code lives, what the benchmark scripts
@@ -22,6 +24,9 @@ may import, how scripts read conversion output names, and how DevKit tests impor
 below assume those.
 
 ## How the code reads
+
+This section also holds for shared Python under `tools/`. The sections after it cover model
+scripts.
 
 A violation is code a reader misreads or cannot follow. A name that only differs from the one
 you would pick is not one. Each pair below shows one piece of code twice, and code that matches
@@ -133,6 +138,14 @@ number or a source, beside the value it explains. Use plain words. One line when
 when the reason needs them. Leave code that reads on its own without one.
 
 - Never restate what the code does or what a name says.
+- A function gets a docstring only when its name and signature leave something unclear. Every
+  script keeps its module docstring, because `argparse` prints it as the help text.
+- Comment a constraint the reader would otherwise break, such as a rewrite that must run
+  before another.
+- A failure the script tolerates by design, such as a sample it skips, carries a one-line
+  comment saying so.
+- A workaround for something the Model Compiler rejects carries a one-line comment that names
+  the limit in the words of the compiler's output.
 - Describe the code as it is. How it got this way, a failed attempt, and a measurement from an
   investigation that chose nothing go in the pull request description or the issue. A comment
   may name the issue instead.
@@ -161,7 +174,8 @@ LOGIT_FLOOR = -7.0  # sigmoid(-7) is about 0.0009.
 
 ### Every branch, option, and constant is reached
 
-Each one runs from this model's entry point. Remove a branch for a precision no profile in
+Each one runs from this model's entry point, or for shared code from a `model-registry` command,
+a runner script, or a workflow. Remove a branch for a precision no profile in
 `model.yaml` names, declared or commented out, and a helper a copy from another model left
 unused. A commented-out profile keeps its branch and its `tests.yaml` entries, so restoring it
 changes only `model.yaml`. A test alone does not reach it.
@@ -192,6 +206,10 @@ changes only `model.yaml`. A test alone does not reach it.
 - `validate_export` checks the written ONNX: the opset with
   `require_onnx_opset_version(model)`, the input and output names in order, their float
   dtypes and static shapes, and that the file holds every tensor itself.
+- When upstream ships its model code only as a file in its repository, not in a package
+  `requirements-convert.txt` can pin, the conversion file set pins that file at the
+  checkpoint's commit, and `convert.py` imports it from beside the checkpoint with
+  `importlib`, so the reference is upstream's own code (`models/superpoint_open`).
 - The script runs the upstream framework and ONNX Runtime on seeded random inputs (`SEEDS`),
   compares the tensors the package keeps with `np.testing.assert_allclose`, and prints one line
   that names the passed check and the output path.
@@ -208,6 +226,17 @@ changes only `model.yaml`. A test alone does not reach it.
 - Module constants name the component interface: `INPUT`, `INPUT_SHAPE`, `OUTPUT_SHAPES`, and
   `OUTPUTS`, plus the boundary tensors of a split, such as RF-DETR's `BOUNDARY_SHAPES`.
 - Each graph it writes passes `onnx.checker.check_model` before `prepare_model` returns.
+- A rewrite made in PyTorch is a class inside the function that builds and returns its
+  `nn.Module`, and that function imports `torch`, as `encoder_parts` of
+  [`models/parakeet_tdt_0_6b_v3`](../models/parakeet_tdt_0_6b_v3/scripts/surgery.py) does.
+  `surgery.py` then loads on a host without PyTorch, where the model's tests read its constants
+  and shapes. When the script deletes the checkpoint before a later step, the class takes the
+  checkpoint as a constructor argument. A class that reads it from the enclosing function keeps
+  it in memory after `del` until the garbage collector runs.
+- Code that `surgery.py` alone uses stays in `surgery.py`, such as a rewrite's classes and the
+  functions that export them and join the exported parts, so a reader of `surgery.py` sees the
+  whole rewrite. A helper file holds only what a second script imports. A model whose helper
+  predates this rule moves it in a change that already recompiles the model.
 
 ## compile.py
 
@@ -285,11 +314,48 @@ changes only `model.yaml`. A test alone does not reach it.
 - It takes `read_rgb`, `letterbox_to_720p`, and the frame size from `model_inputs.frame`, and
   keeps `sample_image`, which says which image the model is measured on.
 - `workload` is one line that names the dataset, the image, the frame, the preprocessing, and
-  the decoder settings the script chose.
+  the decoder settings the script chose. When the result needs CPU steps the Model does not
+  run, such as a matcher's match extraction, it ends with `Not timed:` and names them.
+- Its Neat options, and those of `accuracy.py`, ask for each preprocessing step with the
+  settings that describe it: a color format, a preset or `normalize.has_explicit_stats = True`,
+  and `resize.mode` or `pad_value` with `resize.enable = AutoFlag.On`, so the resize runs with
+  that mode. They set no
+  `preprocess.enable` and no `color_convert.enable` or `normalize.enable` On, because those
+  settings already turn each step on, no resize size, because Neat takes it from the MPK, and no
+  `scaling_type`, Core's legacy spelling of `resize.interpolation`
+  ([performance-script.md](../skills/sima-benchmark-model/references/performance-script.md)).
+  On the image route, normalization with neither a preset nor explicit statistics stays off,
+  so a model that takes raw pixels says so with `normalize.enable = AutoFlag.Off`. `tests/test_model_report.py` fails each of these in every model script.
 - It runs at module level, as the canonical script does, or under
   `if __name__ == "__main__":`, and it ends without `raise SystemExit(main())`, because
   `tests/test_model_report.py` runs each single-component script with `runpy` and checks
   its options.
+- A speech recognition model reads its recordings with `model_inputs.fleurs` and measures
+  with `measure_transcription` and `report` from `model_report.speech_performance`, in place
+  of the frame and Core's benchmark. Its `pipeline` sentence names the dataset and what the
+  model runs on each recording, with each size read from the runtime files.
+- A speech model's `Transcriber` takes what stays the same for every recording, such as a
+  language prompt, in its constructor. Its `transcribe(audio)` takes one recording's samples,
+  starts from fresh model state, and yields a `Step` after each step, such as a window or a
+  chunk, because the shared speech modules call it that way
+  ([the shared speech rule](rules.md#benchmark)). A `StageClock` from
+  `model_report.speech_transcript` builds the `Step`: the function calls `clock.mark("features")`
+  after the audio features and `clock.mark("encoder")` after the encoder call with its tensors,
+  and yields `clock.step(text)` with the text so far. A model that cannot time the stages
+  apart, such as one that sends each recording to a server, marks none and yields
+  `clock.step_without_stages(text)`. It
+  reads each size the compile fixed, such as a window length or a tensor shape, from the
+  runtime files the package ships, and restates none of them as a number.
+- A speech model's `performance.py` and `accuracy.py` each hold that class and the code it
+  calls, under the comment `# From here to <last function>, the code that runs the model is
+  the same as in <the other script>.` `tests/test_speech_models.py` compares the two copies
+  from that comment to that function. The code imports `pyneat`, ONNX Runtime, SciPy, and
+  `tokenizers` inside the function that uses each, because the DevKit test environment has
+  only NumPy and pytest, and `fp32_baseline_accuracy.py` imports `accuracy.py` on a host
+  without PyNeat.
+- A script runs each MPK through `pyneat.Model`. A hand-built `Graph` needs a reason in the
+  module docstring that a reader can check, such as state tensors that stay on the device
+  between calls.
 
 ## accuracy.py
 
@@ -298,16 +364,34 @@ changes only `model.yaml`. A test alone does not reach it.
   `raise SystemExit(main())`.
 - `parse_mpks` accepts exactly the component IDs `model.yaml` declares and exits with them:
   `--mpk must name exactly backbone=<path> and decoder=<path>`.
-- `--limit <n>` scores `random.Random(0).sample(available, n)`, a seeded sample in place of
-  the first n, because CI passes `accuracy.samples` as `--limit` and the sample then decides
-  the published score. Correct a script that takes the first n before setting
-  `accuracy.samples` on its model.
+- It builds the population its evaluation protocol scores, such as each image with keypoint
+  labels, in a fixed order, and scores `subset.sample(population, args.limit)` from
+  `model_inputs`. Without `--limit` that is the whole population. With `--limit <n>` it is the
+  seeded draw of n that every model shares, because CI passes `accuracy.samples` as `--limit`
+  and the sample then decides the published score. `tests/test_accuracy_selection.py` fails an
+  `accuracy.py` or `fp32_baseline_accuracy.py` that slices the first n or seeds its own
+  `random.Random`. A constant such as a fixed number of classes also hides a subset from
+  `model.yaml`, so the population is every sample the protocol scores.
+- A protocol that counts larger units than single samples passes those units to
+  `subset.sample` and scores each drawn unit whole. DINO draws ImageNet classes, so
+  `accuracy.samples: 5000` scores 100 classes of 50 images. A pair matcher draws from its usable
+  pairs.
+- `available_samples` counts the population and `evaluated_samples` what it scored. A model
+  whose full split would keep the benchmark job past its limit sets
+  [`accuracy.samples`](../docs/metadata-schema.md#accuracy). Without it,
+  `model-registry check-accuracy-samples` fails the accuracy run when a dataset's
+  `evaluated_samples` is below its `available_samples`.
 - `decode` turns one sample's MPK outputs into the scorer's rows. It first checks the output
   shapes and that every value is finite.
 - Progress and scorer messages go to stderr through `log()` from `model_report`. The last line on stdout is the
   rounded metrics as one JSON object.
 - Each dataset's report entry holds `metrics`, `split`, `evaluated_samples`,
   `available_samples`, and `details` with `inference_seconds`.
+- A speech recognition model takes the `--limit` sample from `fleurs.sample`, the speech form
+  of `subset.sample`, transcribes
+  with `speech_accuracy.transcribe_recordings`, and scores with
+  `speech_error_rates.error_rates`, in place of its own `decode` and scorer. It holds the
+  same `Transcriber` as `performance.py`.
 
 ## Tests
 

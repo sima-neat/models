@@ -81,7 +81,8 @@ telemetry and power rails are real readings; the preview varies only speed,
 energy, and MLA memory per build, and generates illustrative layer timings
 covering all ten recognized operation families in each profiling panel. A
 multi-component model, such as RF-DETR, reports each component's layers and
-execution graph in the order its pipeline runs them. These synthetic
+execution graph in the order its pipeline runs them, and each component's
+readings measured alone, faster than the whole model. These synthetic
 layer names include fused operations, nested reshapes, segmentation helpers,
 outputs, zero-time entries and several MLA stages, to exercise the analysis
 controls. Input placeholders are omitted, matching the
@@ -152,10 +153,14 @@ visitor can see.
 
 - Show one whole-model result per build profile by default. When
   `performance.scope` is `components`, keep each component's measurements separate.
+  A whole-model result of several components keeps its headline, and lists each
+  component measured on its own under the Pipeline throughput and Pipeline
+  latency rows of its Performance card.
 - Show layer timings and execution plans per component. Never add component
   numbers together, and never mark one component best against a different component.
 - Render the current model report version, version 1. A metric with no tile or card
-  goes under Other measurements, so every reported metric stays visible.
+  goes under Other measurements, so every reported metric stays visible in the
+  developer view. `CUSTOMER_HIDDEN_METRICS` lists the metrics the customer view leaves out.
 - Add a new metric to `tools/model_report/metrics.json` and to `metrics.js` or
   `accuracy-metrics.js`. Tests keep their labels, units, and directions in step.
 
@@ -208,7 +213,7 @@ delegation.
 | `hero-images.js` | Hero image URLs, and retries from the CDN to the registry API |
 | `audience.js` | What the customer and the developer view each show |
 | `model-view.js` | The model page: header, variants, overview, details, and license |
-| `performance-section.js` | Performance: tiles, detail cards, power rails, and the CSV |
+| `performance-section.js` | Performance: tiles, detail cards, per-component rows, power rails, and the CSV |
 | `execution-section.js` | Execution Graph, Runtime Layer Analysis, and MLA Utilization |
 | `accuracy-section.js` | Accuracy: measured scores, coverage, and reference scores |
 | `page-parts.js` | Markup and helpers the model page's sections share |
@@ -224,8 +229,9 @@ delegation.
 | `ui.js` | Icons, escaping, toasts, and the `disclosure()` row |
 
 Every expandable area is a `disclosure(key, label, body, meta)` row from
-`ui.js`: a full-width row with the label on the left, an optional summary
-(`meta`) and a › that turns down when open. The open rows are kept in
+`ui.js`: a full-width card with a › that turns down when open, the label, an
+optional summary of values from inside (`meta`), and a **Show details** label
+that reads **Hide details** when open. The open rows are kept in
 `state.openDisclosures` by key, so a rerender keeps them open; the set is
 cleared when the page moves to another model. A link opened with `run`
 opens that component's row (`component:<run id>`). Opening the
@@ -424,9 +430,11 @@ The view and the environment are independent. Customer view hides contributor
 navigation, the branch filter, build history and the Details section while
 retaining browsing, comparison, measurements and downloads.
 `customerPerformanceReport` in `model-report.js` also
-removes the board's Linux memory from each performance report as it is loaded,
-so no view of the customer page shows it. The registry still serves that reading;
-the customer page only leaves it out.
+removes MLA power, the SoM temperature, and the board's Linux memory from each
+performance report as it is loaded, so no view of the customer page shows them.
+The SoM rails stay in the report, because the page adds up SoC power from them,
+and `performance-section.js` draws them only in the developer view. The registry
+still serves every reading; the customer page only leaves them out.
 
 For a local customer build, use `MODEL_BROWSER_UI_MODE=customer` with
 `npm run build:portal --prefix website`; pass the same variable to
@@ -495,7 +503,9 @@ including the connected backend environment and the frontend's source branch and
 commit. These are the browser build's details, independent of the selected model
 catalog branch. A staging browser previewing production data keeps the notice
 and identifies the production backend. Local builds with uncommitted changes
-say so beside the commit. Production builds omit the staging notice.
+say so beside the commit. `website/scripts/assemble-portal.mjs` removes the notice
+from the HTML of a production build, because search engines and link previews read
+hidden text.
 
 ### Hero image CDN
 

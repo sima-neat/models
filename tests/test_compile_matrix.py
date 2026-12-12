@@ -15,11 +15,15 @@ from model_registry.errors import ValidationError
 from model_registry.fingerprints import (
     COMPILE_TOOLING,
     FIDELITY_TOOLING,
+    GENAI_TRANSCRIPTION_TOOLING,
+    SPEECH_ACCURACY_TOOLING,
+    SPEECH_METRICS,
+    SPEECH_PERFORMANCE_TOOLING,
     benchmark_fingerprint,
     compile_fingerprint,
 )
 from model_registry.model import load_and_validate_model, load_models
-from model_registry.registry import RegistryPublicationError, publish_catalog
+from model_registry.registry import LICENSES_RELATIVE_PATH, RegistryPublicationError, publish_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "fixture_model"
@@ -76,6 +80,8 @@ def model_repository(tmp_path: Path) -> Path:
         TAXONOMY.read_text(encoding="utf-8"), encoding="utf-8"
     )
     shutil.copytree(ROOT / "datasets", tmp_path / "datasets")
+    (tmp_path / "artifact-browser").mkdir()
+    shutil.copyfile(ROOT / LICENSES_RELATIVE_PATH, tmp_path / LICENSES_RELATIVE_PATH)
     (tmp_path / "deps").mkdir()
     (tmp_path / "deps" / "manifest.json").write_text(
         (ROOT / "deps" / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
@@ -423,6 +429,79 @@ def _copy_repository(repository: Path, model_id: str) -> Path:
                      f"models/{model_id}"):
         shutil.copytree(ROOT / relative, repository / relative, ignore=shutil.ignore_patterns("__pycache__"))
     return repository / "models" / model_id
+
+
+@pytest.mark.parametrize("measurement", SPEECH_PERFORMANCE_TOOLING)
+def test_only_speech_performance_reruns_when_the_shared_speech_measurement_changes(
+    tmp_path: Path, measurement: str
+) -> None:
+    """A change to the timed passes or the recording reader reruns the performance of models that recognize
+    speech, and no other model's."""
+    model_dir = _copy_repository(tmp_path, "rf_detr_small")
+    detector = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
+    transcriber = {**copy.deepcopy(detector), "tasks": ["automatic_speech_recognition"]}
+
+    def fingerprints() -> list[str]:
+        return [benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, "performance")
+                for model in (detector, transcriber)]
+
+    before = fingerprints()
+    path = tmp_path / measurement
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    assert after[0] == before[0]
+    assert after[1] != before[1]
+
+
+@pytest.mark.parametrize("stage", ["performance", "accuracy"])
+def test_only_speech_deployments_rerun_when_the_genai_server_client_changes(tmp_path: Path, stage: str) -> None:
+    """A change to the GenAI server client reruns both stages of a speech model that transcribes through the
+    server, and no stage of a speech model that runs its own graphs."""
+    _copy_repository(tmp_path, "whisper_small")
+    shutil.copytree(ROOT / "models/parakeet_tdt_0_6b_v3", tmp_path / "models/parakeet_tdt_0_6b_v3")
+    schema = tmp_path / "schemas" / "model.schema.json"
+    models = [load_and_validate_model(tmp_path / "models" / model_id, schema)
+              for model_id in ("whisper_small", "parakeet_tdt_0_6b_v3")]
+
+    builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
+
+    def fingerprints() -> list[str]:
+        return [benchmark_fingerprint(tmp_path, model, "w8a16", builds, stage) for model in models]
+
+    before = fingerprints()
+    path = tmp_path / GENAI_TRANSCRIPTION_TOOLING
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    assert after[0] != before[0]
+    assert after[1] == before[1]
+
+
+@pytest.mark.parametrize("metric", sorted(SPEECH_METRICS))
+@pytest.mark.parametrize("scorer", SPEECH_ACCURACY_TOOLING)
+def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
+    tmp_path: Path, scorer: str, metric: str
+) -> None:
+    """A change to the scorer, the transcription loop or the recording reader reruns the accuracy of models
+    reporting any speech metric, and no other model's."""
+    model_dir = _copy_repository(tmp_path, "rf_detr_small")
+    detector = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
+    transcriber = copy.deepcopy(detector)
+    for dataset in transcriber["accuracy"]["datasets"].values():
+        dataset["required_metrics"] = [metric]
+
+    def fingerprints() -> list[str]:
+        return [benchmark_fingerprint(tmp_path, model, "w8a8_w16a16", RF_DETR_BUILDS, "accuracy")
+                for model in (detector, transcriber)]
+
+    before = fingerprints()
+    path = tmp_path / scorer
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    assert after[0] == before[0]
+    assert after[1] != before[1]
 
 
 def test_accuracy_fingerprint_covers_the_model_datasets_and_their_requirements(tmp_path: Path) -> None:
@@ -853,10 +932,13 @@ def test_native_performance_fingerprint_tracks_core_and_mole(tmp_path, dependenc
     model_dir = _copy_repository(tmp_path, "qwen3_0_6b")
     model = load_and_validate_model(model_dir)
     builds = {"model": {"run_id": "compiled-target"}}
-    before = benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance")
     path = tmp_path / "deps/manifest.json"
     manifest = json.loads(path.read_text())
-    manifest[dependency]["install_target"] = f"{'core' if dependency == 'neat-core' else 'llima'}@develop:{'1' * 12}"
+    # A Core branch package has no release version, so the LLiMa release can change on its own.
+    manifest["neat-core"]["install_target"] = f"core@develop:{'1' * 12}"
+    path.write_text(json.dumps(manifest))
+    before = benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance")
+    manifest[dependency]["install_target"] = f"core@develop:{'2' * 12}" if dependency == "neat-core" else "llima@v0.6.3"
     path.write_text(json.dumps(manifest))
 
     assert benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance") != before

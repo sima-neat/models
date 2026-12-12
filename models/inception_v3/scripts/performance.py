@@ -34,11 +34,9 @@ options.preprocess.kind = pyneat.InputKind.Image
 # Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
 options.preprocess.input_max_width = FRAME_WIDTH
 options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
-# Without explicit statistics Neat only scales pixels to [0, 1]; the model expects mean and std 0.5.
+options.preprocess.resize.enable = pyneat.AutoFlag.On
+# The model expects mean and std 0.5, which explicit statistics set and turn on.
 options.preprocess.normalize.mean = [0.5, 0.5, 0.5]
 options.preprocess.normalize.stddev = [0.5, 0.5, 0.5]
 options.preprocess.normalize.has_explicit_stats = True

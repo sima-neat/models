@@ -78,7 +78,8 @@ Open with the task in words a non-specialist uses. Then name two or three applic
 Rules for the rest of the overview:
 
 - Give the result as the application sees it, not as tensors.
-- Do not say who made the model. The model page links the original model and shows its license.
+- Do not say who made the model. The model page links the original model and shows its license. The next rule is the only exception.
+- Always say when SiMa.ai fine-tuned the model. After the task, state that SiMa.ai fine-tuned it, for which use, and on which data, and what may work less well outside that data, as `lightglue_sima` does. The customer needs it to tell the model from the original and to judge whether it fits.
 - Do not restate what the name already says: the size, the family, or the version.
 - Do not compare sizes. "The larger sizes are more accurate and slower" is true of every family, so it tells the reader nothing, and it reads wrongly on the largest size.
 - Before keeping a sentence, ask what the reader would lose without it. Remove it when the answer is nothing.
@@ -102,7 +103,7 @@ returns, and how to decode it. They are brief, precise, and the same shape on ev
 - One step per line, in the order the application performs it. A step that needs a formula gives the formula.
 - Write each step so that it works for every input, not only the usual one. Do not tell the reader to cut a token list to the input length, because that drops the end token of a long prompt. Say to set the tokenizer's truncation instead, as `clip_vit_b_16` does.
 - Do not squeeze steps to save words. "Repeat step 5's drop across windows with 0.3" is shorter than the full rule and useless to someone implementing it. The limit is 400 words so that dense models can state each step in full.
-- A language or speech model has no tensors to show. It keeps the two sections and gives one short list under each: what to supply, and what comes back.
+- A model packaged as a deployment folder has no tensors to show. It keeps the two sections and gives one short list under each: what to supply, and what comes back.
 
 ## Keeping a family consistent
 

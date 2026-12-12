@@ -66,6 +66,7 @@ JsonObject = dict[str, Any]
 Request = Callable[[str, str, JsonObject | None, str], JsonObject]
 # Catalog fields the registry owns for each ref: a snapshot may omit them but not carry another ref's.
 SERVER_OWNED_SELECTIONS = ("approved_deployments", "branch_deployments")
+LICENSES_RELATIVE_PATH = Path("artifact-browser/licenses.json")
 
 
 def canonical_sha256(value: Any) -> str:
@@ -383,6 +384,12 @@ def _catalog_models(models: dict[str, Any]) -> dict[str, Any]:
             if model["components"][0]["source"]["type"] != "conversion" or key in selected}
 
 
+def _catalog_license(model: JsonObject, licenses: JsonObject) -> JsonObject:
+    """The model's license with the download decision for `sima-cli`. Like the browser, it refuses an unlisted one."""
+    listed = licenses.get(model["license"]["spdx"], {})
+    return {**model["license"], "downloadable": listed.get("downloadable", False)}
+
+
 def _head_matrix(root: Path, models: dict[str, Any]) -> list[JsonObject]:
     """Every compile invocation the checkout declares, with its compile fingerprint."""
     models = _catalog_models(models)
@@ -398,7 +405,10 @@ def _catalog_outputs(model: JsonObject) -> tuple[list[JsonObject], list[JsonObje
     builds = [item for item in model.get("builds", []) if item.get("build_profile_id") not in selections]
     packages = [item for item in model.get("packages", []) if item.get("build_profile_id") not in selections]
     for profile_id, selection in selections.items():
-        requirements = selection["requirements"]
+        # The registry leaves requirements out of a branch selection. It keeps the selection only
+        # while the profile's build_requirements equal them.
+        requirements = (selection["requirements"] if "requirements" in selection
+                        else model["build_requirements"][profile_id])
         components = [item for item in selection["artifacts"] if item.get("component_id")]
         for component in components:
             invocation = next(item for item in requirements["invocations"]
@@ -495,6 +505,7 @@ def build_catalog_snapshot(
     deferred = set(all_models) - set(models)
     taxonomy = canonical_taxonomy_document(load_taxonomy(root / TAXONOMY_RELATIVE_PATH))
     taxonomy_digest = taxonomy_sha256(taxonomy)
+    licenses = json.loads((root / LICENSES_RELATIVE_PATH).read_text(encoding="utf-8"))
     matrix = _head_matrix(root, models) if matrix is None else matrix
     receipts = _publication_receipts(Path(compiled_dir).expanduser().resolve() if compiled_dir else None)
     package_receipts = _package_publication_receipts(
@@ -698,7 +709,7 @@ def build_catalog_snapshot(
             "id": model_id,
             "display_name": model["display_name"],
             "description": model["description"],
-            "license": model["license"],
+            "license": _catalog_license(model, licenses),
             "maturity": model["maturity"],
             "categories": validate_model_categorization(model, taxonomy),
             "builds": sorted(
@@ -753,6 +764,8 @@ def build_catalog_snapshot(
         # Categories follow this checkout's taxonomy, which may have renamed IDs
         # since the carried entry was published.
         entry["categories"] = validate_model_categorization(all_models[model["id"]], taxonomy)
+        # The license follows this checkout too: a carried entry may predate `downloadable`.
+        entry["license"] = _catalog_license(all_models[model["id"]], licenses)
         if documentation_receipts is not None:
             documentation = documentation_receipts.get(model["id"])
             if not isinstance(documentation, dict):
@@ -1080,6 +1093,11 @@ def publish_catalog(
 ) -> JsonObject:
     client = SigV4RegistryClient(api_url, aws_region, request=request)
     read = read_request or _public_registry_json
+    # Everything the checkout alone decides is computed once, before the catalog is read.
+    root = Path(repository).expanduser().resolve()
+    models = load_models(root)
+    matrix = _head_matrix(root, models)
+    deferred_models = set(models) - set(_catalog_models(models))
     documentation_receipts = None
     if bucket is not None:
         if not environment:
@@ -1091,8 +1109,11 @@ def publish_catalog(
             for model in catalog_models
             if isinstance(model.get("documentation"), dict)
         }
+        # A run that selected fewer models may have cataloged this revision. Its receipts then lack the
+        # models this run adds, so the revision's receipts are reused only when they cover each of them.
         if (record and record.get("catalog_revision") == git_sha.lower()
-                and previous_receipts and len(previous_receipts) == len(catalog_models)):
+                and len(previous_receipts) == len(catalog_models)
+                and set(models) - deferred_models <= set(previous_receipts)):
             documentation_receipts = previous_receipts
         else:
             documentation_receipts = publish_model_documentation(
@@ -1111,11 +1132,6 @@ def publish_catalog(
                 read_request=read,
                 previous_receipts=previous_receipts,
             )
-    # Everything the checkout alone decides is computed once, before the catalog is read.
-    root = Path(repository).expanduser().resolve()
-    models = load_models(root)
-    matrix = _head_matrix(root, models)
-    deferred_models = set(models) - set(_catalog_models(models))
     digests: dict[str, str] = {}
     deadline = time.monotonic() + CATALOG_CONFLICT_RETRY_SECONDS
     # The registry accepts a snapshot only if the catalog it replaces is the one read here. Each pass keeps
