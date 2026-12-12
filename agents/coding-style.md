@@ -389,9 +389,9 @@ changes only `model.yaml`. A test alone does not reach it.
   `available_samples`, and `details` with `inference_seconds`.
 - A closed-loop model, such as a robot policy on LIBERO, draws whole episodes from the pinned
   episode manifest and answers the simulator host's requests through
-  `closed_loop.answer_requests`, as the [closed-loop rule](rules.md#benchmark) says. Its `decode`
-  is the check of each reply, the action chunk's shape and finite values, and its scorer counts the
-  host's records. It writes those records as `episodes.jsonl` beside the report.
+  `closed_loop.answer_requests`, as the [closed-loop rule](rules.md#benchmark) says. In place of
+  `decode`, its `act` runs the policy for one request and checks the action chunk's shape and
+  finite values, and its scorer counts the host's records. It writes those records as `episodes.jsonl` beside the report.
 - A speech recognition model takes the `--limit` sample from `fleurs.sample`, the speech form
   of `subset.sample`, transcribes
   with `speech_accuracy.transcribe_recordings`, and scores with
