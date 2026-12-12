@@ -41,14 +41,23 @@ compilation:
       SmolVLM2-500M-Video-Instruct/vocab.json: {uri: hf://models/HuggingFaceTB/SmolVLM2-500M-Video-Instruct@4cde9d208e19519c36917aa170fffc7e381aa0ad/vocab.json, sha256: 82b84012e3add4d01d12ba14442026e49b8cbbaead1f79ecf3d919784f82dc79, size_bytes: 800662}
   entrypoint: act
 
+# The LeRobot dataset the compile records the package's requests from: frames of LIBERO episodes 0 to 35 of
+# lerobot/libero, replayed through the FP32 policy for the actions the package ships beside them, and the robot's
+# joint names, action names, frame rate and rest pose for the package's contract.
+calibrations:
+- id: libero-cal
+  dataset: {id: libero, variant: cal, sha256: 99a3ce7e18ed61339e0423a0bb2d13ea2294d8ab2c8bdb1c9008536c3ffa062f, size_bytes: 62985944}
+
 build_profiles:
   w8a16:
     runner_class: expensive
+    calibration_dataset: libero-cal
     components:
       model:
         # scripts/config.py sets each graph's precision: INT8 weights with BF16 activations, and the attention
         # cache graph in BF16. num_fixtures recorded requests, with the FP32 policy's actions, ship in the package.
-        parameters: {precision: a16w8, num_fixtures: 8}
+        # tokenizer names the pinned folder of the backbone's configuration and tokenizer files.
+        parameters: {precision: a16w8, num_fixtures: 8, tokenizer: SmolVLM2-500M-Video-Instruct}
 
 # accuracy.py scores task success in LIBERO's simulator, which LeRobot's evaluation loop runs on a GPU machine
 # (tools/simulator_hosts/lerobot_libero) while the DevKit drives the robot. The dataset is the manifest of the 400

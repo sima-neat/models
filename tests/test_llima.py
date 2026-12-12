@@ -710,31 +710,77 @@ class WhisperModel:
     assert (output / "compile.py").read_bytes() == recipe.with_suffix(".py").read_bytes()
 
 
-def test_policy_recipe_reads_the_backbone_from_its_pinned_folder(tmp_path):
+def test_llima_runner_gives_a_policy_its_pinned_backbone_and_dataset(tmp_path):
     model_id = "smolvla_libero"
-    source = load_and_validate_model(ROOT / "models" / model_id)["components"][0]["source"]
-    checkpoint = tmp_path / "source with spaces" / "smolvla_libero"
+    root = tmp_path / "repository"
+    for folder in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools", f"models/{model_id}"):
+        shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
+    model = load_and_validate_model(root / "models" / model_id)
+    source = model["components"][0]["source"]
+    parameters = model["build_profiles"][0]["components"][0]["parameters"]
+    checkpoint = tmp_path / "source-sets" / ("9f" + "a" * 62)
     for item in source["files"]:
         (checkpoint / item["path"]).parent.mkdir(parents=True, exist_ok=True)
-        (checkpoint / item["path"]).write_text("{}")
+        (checkpoint / item["path"]).write_text(item["path"])
+    archive = tmp_path / "libero-cal.tar.gz"
+    with tarfile.open(archive, "w:gz") as packed:
+        info = tarfile.TarInfo("meta/info.json")
+        info.size = 2
+        packed.addfile(info, io.BytesIO(b"{}"))
     tools = tmp_path / "bin"
     tools.mkdir()
-    executable = tools / "llima-compile"
-    executable.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
-                          'open(os.environ["COMPILE_ARGUMENTS"], "w").write(json.dumps(sys.argv[1:]))\n')
-    executable.chmod(0o755)
+    programs = {
+        "registry-python": '''import json, os, sys
+if sys.argv[1:4] == ["-m", "model_registry", "fetch"]:
+    print(json.dumps({"path": os.environ["CHECKPOINT_CONFIG"]}))
+elif sys.argv[1:4] == ["-m", "model_registry", "fetch-calibration"]:
+    print(json.dumps({"path": os.environ["CALIBRATION"]}))
+else:
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+''',
+        "llima-compile": '''import json, os, sys
+from pathlib import Path
+arguments = sys.argv[1:]
+backbone = Path(arguments[arguments.index("--tokenizer") + 1])
+data = Path(arguments[arguments.index("--data") + 1])
+Path(os.environ["COMPILE_ARGUMENTS"]).write_text(json.dumps({
+    "arguments": arguments, "backbone": str(backbone.resolve()), "data": (data / "meta/info.json").read_text(),
+}))
+Path(arguments[arguments.index("-o") + 1]).mkdir()
+''',
+        "llima-deploy": '''import sys
+from pathlib import Path
+deployment = Path(sys.argv[2])
+(deployment / "elf_files").mkdir(parents=True)
+(deployment / "elf_files/policy.elf").write_bytes(b"\\x7fELFsynthetic-policy")
+''',
+    }
+    for name, code in programs.items():
+        executable = tools / name
+        executable.write_text(f"#!{sys.executable}\n{code}")
+        executable.chmod(0o755)
     captured = tmp_path / "arguments.json"
-    subprocess.run(["bash", str(ROOT / "models" / model_id / "scripts/compile.sh"), str(checkpoint),
-                    str(tmp_path / "out"), "--num_fixtures", "8"], check=True, env={
-        **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "COMPILE_ARGUMENTS": str(captured),
+    output = tmp_path / "output"
+    subprocess.run(["bash", str(root / "scripts/run_llima_compilation.sh"), str(root / "models" / model_id),
+                    "w8a16", "w8a16", str(output)], check=True, capture_output=True, text=True, env={
+        **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "PYTHONPATH": str(root / "tools"),
+        "MODEL_COMPILER_PYTHON": str(tools / "registry-python"), "CHECKPOINT_CONFIG": str(checkpoint / "config.json"),
+        "CALIBRATION": str(archive), "COMPILE_ARGUMENTS": str(captured),
     })
 
-    arguments = json.loads(captured.read_text())
-    backbone = Path(arguments[arguments.index("--tokenizer") + 1])
-    assert backbone.parent == checkpoint
-    pinned = {item["path"] for item in source["files"]}
-    assert {f"{backbone.name}/config.json", f"{backbone.name}/tokenizer.json"} <= pinned
-    assert arguments[-2:] == ["--num_fixtures", "8"]
+    compiled = json.loads(captured.read_text())
+    assert Path(compiled["backbone"]) == checkpoint / parameters["tokenizer"]
+    assert compiled["data"] == "{}"
+    assert compiled["arguments"][compiled["arguments"].index("--num_fixtures") + 1] == "8"
+    recipe = (output / model_id / "w8a16/model/deployment/compile.sh").read_text()
+    uris = {item["path"]: item["uri"] for item in source["files"]}
+    backbone = parameters["tokenizer"]
+    for name, config in (("smolvla_libero", "config.json"), (backbone, f"{backbone}/config.json")):
+        repository = uris[config].removeprefix("hf://models/").split("@", 1)[0]
+        assert f"# hf download {repository} --local-dir {name}\n" in recipe
+    assert ("# dataset-registry resolve libero --variant cal, then unpack the archive it names into libero-cal\n"
+            in recipe)
+    assert f"--tokenizer {backbone} --data libero-cal" in recipe
 
 
 def test_llima_recipe_without_datasets_is_unchanged(tmp_path):
