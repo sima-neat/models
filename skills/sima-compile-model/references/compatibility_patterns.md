@@ -1,8 +1,9 @@
 # MLA Compatibility Rewrite Patterns
 
-Use these rewrites only after `supported_operators.json` shows that the original
-operator form cannot run on MLA. Keep a natively supported operator unless a
-separate, measured optimization justifies changing it.
+Use these rewrites only after `supported_operators.json` or the Model
+Compiler's log shows that the original operator form does not run on MLA. Keep
+a natively supported operator unless a separate, measured optimization
+justifies changing it.
 
 ## Unsupported-stride ConvTranspose1D polyphase shuffle
 
@@ -49,3 +50,31 @@ fan-out or layout-sensitive operation interrupts the region.
 Validate the isolated rewrite with impulse inputs that expose phase and tap
 ordering, compare full-model outputs after the crop, and inspect the AFE graph to
 confirm the transpose pair was absorbed.
+
+## Channel-padding Pad as a 1×1 Conv
+
+A TFLite model can widen a tensor by appending zero channels with a `Pad`. The
+`Pad` entry of `supported_operators.json` notes that a Pad in the channel
+dimension "can be supported in Model Compiler", not that it is. Model Compiler
+3.0.1.0 logs `Cannot assign node nn.pad_<n> ... to MLA` with the reasons
+`Input is not 4D tensor` and `Pad mode must be constant and pad width must be 0`,
+and splits the model there.
+
+Replace each with a 1×1 `Conv` without bias whose weight
+`[C + appended, C, 1, 1]` holds an identity matrix in its first `C` rows and
+zeros below. It copies the input channels and appends zero channels, the same
+tensor. MediaPipe BlazePose GHUM Heavy has three such Pads: with them the model
+is split into 7 MLA and APU segments, and with the rewrite it compiles to one
+MLA segment.
+
+Apply it only when:
+
+- the `pads` input is a constant initializer;
+- the Pad has no `constant_value` input and no attribute other than
+  `mode` set to `constant`, so it pads with zeros; and
+- every pad is zero except the end of axis 1 of an NCHW tensor.
+
+Find each Pad by its tensor name, not by this shape, so an upstream change that
+moves a Pad fails the check. Validate the rewrite in ONNX Runtime on several
+random inputs: it only copies values and appends zeros, so the outputs should
+match exactly.

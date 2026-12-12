@@ -50,6 +50,11 @@ architectures:
     description: Detects objects described by text prompts in images.
     paradigm: cnn
     allowed_model_types: [vlm]
+  blazepose:
+    display_name: BlazePose
+    description: Finds one person's body landmarks in 3D from a crop around that person.
+    paradigm: cnn
+    allowed_model_types: [vision]
   clip:
     display_name: CLIP
     description: Encodes images and text into shared embeddings for similarity search and classification.

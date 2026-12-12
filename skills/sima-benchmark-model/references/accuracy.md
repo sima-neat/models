@@ -187,6 +187,17 @@ word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
 
+## A model that takes one object's crop
+
+When a model takes a crop around one object, such as a single-person landmark
+model behind a detector, crop each labelled object from its ground-truth box as
+the model's own crop step would, and score it by the model's presence or
+confidence output. The score leaves out detection, so it does not compare with
+a detector's score on the same split.
+[BlazePose GHUM Heavy](https://github.com/sima-neat/models/tree/develop/models/blazepose_ghum_heavy)
+crops each labelled COCO val2017 person this way and scores keypoint mAP 0.2037
+in FP32.
+
 ## FP32 baseline
 
 When no published score matches the package's setup, a model can report an FP32

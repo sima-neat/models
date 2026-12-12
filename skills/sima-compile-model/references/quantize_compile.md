@@ -62,7 +62,10 @@ skill's folder when you run the command from there.
 
 INT8 quantization defaults to `--requant_mode sima` for faster quantization.
 If the resulting accuracy is insufficient, retry with `--requant_mode tflite`.
-It is slower but may improve accuracy.
+It is slower but may improve accuracy. It does not always close a large INT8
+loss: on Model Compiler 3.0.1.0 it raised BlazePose GHUM Heavy's `w8a8`
+landmark cosine only from 0.83 to 0.91, short of its 0.98 floor, where
+`w16a16` kept 0.994.
 
 ## Outputs
 

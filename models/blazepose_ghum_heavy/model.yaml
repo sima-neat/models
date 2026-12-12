@@ -1,0 +1,88 @@
+display_name: BlazePose GHUM Heavy 3D
+description: Finds 33 body landmarks of one person in 2D and 3D from an image crop around that person.
+example_app: https://developer.sima.ai/examples/app/pose-estimation%2Fmulti-stream-blazepose3d
+model_type: vision
+tasks: [pose_estimation]
+
+modalities:
+  inputs: [image]
+  outputs: [landmarks]
+
+architecture: blazepose
+
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: BlazePose GHUM Heavy was created by the MediaPipe authors and is distributed under Apache-2.0.
+
+upstream:
+  repository: https://github.com/google-ai-edge/mediapipe
+  # MediaPipe v0.8.9, whose tree holds the TFLite that conversion.source copies.
+  revision: e6c19885c6d3c6f410c730952aeed2852790d306
+  model_card: https://developers.google.com/ml-kit/images/vision/pose-detection/pose_model_card.pdf
+  derived_from: https://github.com/google-ai-edge/mediapipe/blob/e6c19885c6d3c6f410c730952aeed2852790d306/mediapipe/modules/pose_landmark/pose_landmark_heavy.tflite
+
+resources:
+  license:
+    # Apache-2.0 asks for a copy of the license with every redistribution. MediaPipe has no NOTICE file.
+    source:
+      uri: https://raw.githubusercontent.com/google-ai-edge/mediapipe/e6c19885c6d3c6f410c730952aeed2852790d306/LICENSE
+      sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+      size_bytes: 11357
+    install_path: licenses/LICENSE
+
+conversion:
+  # A byte-identical Hugging Face copy of derived_from, with the SHA-256 that MediaPipe's third_party/external_files.bzl
+  # pins for pose_landmark_heavy.tflite at commit b5e808b030f030db13187d75da8e12f0a64fcd99.
+  source:
+    uri: hf://models/Pictorial/mediapipe@c89ffb465643886fe8a86d9ce771ac3bd239606a/modules/pose_landmark/pose_landmark_heavy.tflite
+    sha256: 59e42d71bcd44cbdbabc419f0ff76686595fd265419566bd4009ef703ea8e1fe
+    size_bytes: 27709200
+
+compilation:
+  format: onnx
+  source: conversion
+
+# The w8a8 profile, commented out below, calibrates on it.
+calibrations:
+- id: coco-2017-cal
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  # No w8a8: its DevKit COCO val2017 keypoint mAP is 0.000, 100% below the FP32 baseline's 0.2037, past the 8% limit.
+  # Requantization mode tflite does not lift its landmark cosine to the 0.98 floor. compile.py keeps its w8a8 branch.
+  # w8a8:
+  #   calibration_dataset: coco-2017-cal
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: coco-2017, variant: cal, sha256: 54c64d84122eba371ac014d7b43849a461551c2e6c5c430b5ead90ec1dec12b1, size_bytes: 187510866}
+  # The non-crowd labelled cal2017 people, listed in annotation order and shuffled with seed 42. The first 5 are each
+  # cropped as accuracy.py crops, and the limits in tests/build/test_compile.py apply to them. Identity.visibility and
+  # Identity.landmark_presence are the sigmoid of Identity's two logits for its 33 landmarks (compile.py).
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
+  outputs: [Identity, Identity_1, Identity_4, Identity.visibility, Identity.landmark_presence]
+
+accuracy:
+  # MediaPipe scores its own single-person Yoga, Dance and HIIT validation sets. Each labelled COCO person is cropped
+  # from its box, not from MediaPipe's detector-placed, rotated square, and the package leaves out the heatmap
+  # refinement.
+  datasets:
+  - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
+
+performance: {}
+
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: coco-2017, split: val}
+  conditions: FP32 ONNX on ONNX Runtime CPU; each of the 6352 labelled non-crowd val2017 people cropped from its ground-truth box as a square 1.25 times its longer side, edge pixels repeated, resized to 256x256 in [0, 1]; scored by pose presence
+  metrics: {coco_keypoint_map: 0.2037, coco_keypoint_ap50: 0.4267, coco_keypoint_ap75: 0.1759, coco_keypoint_ar: 0.3174}
