@@ -24,13 +24,18 @@ must hold. Run it on a private network or through a tunnel, such as
 `ssh -L`, because neither end encrypts it.
 
 The dataset that `model.yaml` pins for such a model is the benchmark's episode
-manifest: every episode the protocol scores, with each task's step cap and the
-SHA-256 of the simulator's task files. `accuracy.py` lists the episodes from it
+manifest: every episode the protocol scores, with each task's step cap, the
+SHA-256 of the simulator's task files and scene assets, and the size at which
+the simulator renders the cameras. `accuracy.py` lists the episodes from it
 and draws them with the same seeded `--limit` sample as every model. The host
 compares the manifest with its own installation and refuses a run whose
 episodes it would not run identically. The same benchmark under another
-evaluation loop, with other step caps or initial states, is another dataset
-variant, because its scores do not compare.
+evaluation loop, with other step caps, initial states or render size, is another
+dataset variant, because its scores do not compare. For example, LeRobot's
+documented `lerobot-eval` command for LIBERO renders the cameras at 360 x 360 by
+default, while the `lerobot` variant of LIBERO here renders them at 256 x 256,
+the camera size of the dataset the LeRobot checkpoints were trained on and the
+size their compiled packages take.
 
 ## 1. Install the simulator host
 

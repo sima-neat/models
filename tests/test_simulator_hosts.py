@@ -250,7 +250,7 @@ def _manifest():
               "bddl_sha256": "0" * 64, "init_states_sha256": "1" * 64}
              for suite, steps in (("libero_spatial", 280), ("libero_10", 520)) for task in (0, 1)]
     return {"benchmark": "libero", "protocol": "lerobot", "lerobot": "0.7.0", "episodes_per_task": 10,
-            "seed_base": 1000, "tasks": tasks}
+            "seed_base": 1000, "image_size": [256, 256], "assets_sha256": "2" * 64, "tasks": tasks}
 
 
 def _hello(**changes):
@@ -277,8 +277,8 @@ def test_check_hello_groups_each_tasks_episodes_with_the_longest_suite_first():
         ({"benchmark": "robocasa"}, "this host runs libero"),
         ({"manifest_sha256": "f" * 64}, "differs from this host's"),
         ({"action_steps": 0}, "action_steps 0"),
-        ({"image_size": [256]}, "image_size [256]"),
-        ({"image_size": [32, 256]}, "image_size [32, 256]"),
+        ({"action_steps": True}, "action_steps True"),
+        ({"image_size": [360, 360]}, "renders the cameras at [256, 256]"),
         ({"episodes": []}, "episodes must be distinct"),
         ({"episodes": [["libero_spatial", 0, 10]]}, "unknown: [('libero_spatial', 0, 10)]"),
         ({"episodes": [["libero_spatial", 0, 1], ["libero_spatial", 0, 1]]}, "episodes must be distinct"),
@@ -295,6 +295,27 @@ def test_manifest_episodes_list_every_task_episode_with_its_seed_in_order():
     assert len(episodes) == 40
     assert episodes[0] == {"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000, "max_steps": 280}
     assert episodes[-1] == {"suite": "libero_10", "task": 1, "episode": 9, "seed": 1009, "max_steps": 520}
+
+
+def test_check_hello_takes_the_render_size_from_the_manifest():
+    hello = _hello()
+    del hello["image_size"]
+
+    assert serve.check_hello(_manifest(), hello).settings["image_size"] == [256, 256]
+
+
+def test_assets_digest_covers_each_files_name_and_bytes(tmp_path):
+    (tmp_path / "scenes").mkdir()
+    (tmp_path / "scenes" / "table.xml").write_text("<mujoco/>")
+    (tmp_path / "bowl.stl").write_bytes(b"solid")
+    digest = libero_manifest.assets_digest(tmp_path)
+
+    (tmp_path / "bowl.stl").write_bytes(b"solid!")
+    changed = libero_manifest.assets_digest(tmp_path)
+    (tmp_path / "bowl.stl").write_bytes(b"solid")
+    (tmp_path / "bowl.stl").rename(tmp_path / "cup.stl")
+
+    assert len({digest, changed, libero_manifest.assets_digest(tmp_path)}) == 3
 
 
 def test_manifest_bytes_do_not_depend_on_key_order():

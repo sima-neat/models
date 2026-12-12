@@ -37,8 +37,6 @@ CONSTRAINTS = Path(__file__).with_name("constraints.txt")
 # One DevKit answers a SmolVLA request in about 130 ms and eight copies keep it about 85 % busy, so more copies
 # only lengthen the DevKit's queue. Each copy needs about one physical core.
 MAX_COPIES = 8
-# The image sizes a request may ask for: LeRobot renders square or rectangular camera images of this range.
-IMAGE_SIDES = range(64, 1025)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -120,11 +118,11 @@ def check_hello(manifest: dict[str, Any], hello: dict[str, Any]) -> Plan:
     if hello.get("manifest_sha256") != expected:
         raise Rejected(f"manifest sha256 {hello.get('manifest_sha256')!r} differs from this host's LIBERO and "
                        f"LeRobot, {expected}: run setup.sh of the commit that pins the dataset")
-    action_steps, image_size = hello.get("action_steps"), hello.get("image_size")
-    if not isinstance(action_steps, int) or action_steps < 1:
+    action_steps, image_size = hello.get("action_steps"), manifest["image_size"]
+    if not isinstance(action_steps, int) or isinstance(action_steps, bool) or action_steps < 1:
         raise Rejected(f"action_steps {action_steps!r}: expected a positive integer")
-    if not (isinstance(image_size, list) and len(image_size) == 2 and all(side in IMAGE_SIDES for side in image_size)):
-        raise Rejected(f"image_size {image_size!r}: expected [height, width] from 64 to 1024")
+    if "image_size" in hello and hello["image_size"] != image_size:
+        raise Rejected(f"image_size {hello['image_size']!r}: the manifest renders the cameras at {image_size}")
     known = {(episode["suite"], episode["task"], episode["episode"]): episode
              for episode in libero_manifest.episodes(manifest)}
     drawn = [tuple(key) for key in hello.get("episodes") or []]
