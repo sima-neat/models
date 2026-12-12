@@ -165,10 +165,12 @@ The script needs the GL libraries of the loaded NVIDIA driver, `libglu1-mesa`,
 and names those missing for an administrator. It installs uv, clones Isaac-GR00T
 and its LIBERO submodule at the pinned commits, and runs NVIDIA's
 `gr00t/eval/sim/LIBERO/setup_libero.sh` unchanged, with `constraints.txt` for the
-one package that script leaves unpinned. It then compares the installed
+packages that script installs without a version. It then compares the installed
 packages with `installed.txt`, which `serve.py` checks again at every start, with
-the two commits and `ffmpeg`. `--policy` also installs Isaac-GR00T's own
-environment from its lock file, which the FP32 baseline runs in.
+the two commits, their unchanged files and `ffmpeg`. `--policy` also installs
+Isaac-GR00T's own environment from its lock file, which the FP32 baseline runs
+in. On a machine with every system package in place, both take about 6 minutes
+and 18 GB, most of it uv's cache.
 
 Start it as in step 2, with `. <install-directory>/env.sh` and
 `python -m simulator_hosts.gr00t_libero.serve`. The default is at most 4 copies:
@@ -180,8 +182,8 @@ and run once more from their start.
 
 NVIDIA's client records a video of every episode. The host writes them into
 `<host-output-directory>/videos/<suite>/`, one folder per episode and attempt;
-an episode that runs to the 720-step cap takes about 1 MB, so a suite's 200
-episodes take at most about 200 MB.
+an episode that runs to the 720-step cap takes about 1 MB, and a suite's 200
+episodes of GR00T N1.7 LIBERO Spatial took 51 MB.
 
 The FP32 baseline takes the DevKit's place on the GPU machine, in the
 environment `setup.sh --policy` installed:
@@ -194,4 +196,8 @@ SIMULATOR_HOST_ENDPOINT=127.0.0.1:<port> SIMULATOR_HOST_TOKEN=<token> PYTHONPATH
 
 It runs NVIDIA's own policy in FP32 instead of the BF16 that NVIDIA's server
 uses, and gives the action head the DevKit's noise for each request, which
-NVIDIA's policy otherwise draws inside the model.
+NVIDIA's policy otherwise draws inside the model. It checks that every weight it
+loaded equals the checkpoint's, and answers one blank request before it dials
+the host, since the GPU's first request takes about as long as NVIDIA's client
+waits. With 4 simulator copies, GR00T N1.7 LIBERO Spatial's 200 episodes took
+9 minutes and 19 GB of GPU memory.
