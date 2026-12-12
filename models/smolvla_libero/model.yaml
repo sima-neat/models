@@ -55,6 +55,6 @@ build_profiles:
 # episodes of LeRobot's protocol, which simulator_hosts.lerobot_libero.serve --write-manifest writes.
 accuracy:
   datasets:
-  - {id: libero, variant: lerobot, sha256: 2f1543cb396f7e72b12fb58dacdff89d6025ce1b1997787924b8e0a0416a7ec1, size_bytes: 5564}
+  - {id: libero, variant: lerobot, sha256: 2847e1f298667c8e9b22fd3e5697453f996583c7e2e1063b4223d7f0a0a2f899, size_bytes: 5631}
 
 performance: {}
