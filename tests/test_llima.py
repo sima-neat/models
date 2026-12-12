@@ -12,6 +12,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 from threading import Lock
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -710,14 +711,14 @@ class WhisperModel:
     assert (output / "compile.py").read_bytes() == recipe.with_suffix(".py").read_bytes()
 
 
-def _policy_repository(tmp_path, pinned_backbone):
-    """A copy of the repository whose SmolVLA LIBERO backbone folder pins only the files ``pinned_backbone`` keeps."""
-    model_id = "smolvla_libero"
+def _policy_repository(tmp_path, pinned_backbone, model_id="smolvla_libero"):
+    """A copy of the repository whose policy's tokenizer folder pins only the files ``pinned_backbone`` keeps."""
     root = tmp_path / "repository"
     for folder in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools", f"models/{model_id}"):
         shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
     metadata = root / "models" / model_id / "model.yaml"
-    backbone = "      SmolVLM2-500M-Video-Instruct/"
+    tokenizer = load_and_validate_model(metadata.parent)["build_profiles"][0]["components"][0]["parameters"]
+    backbone = f"      {tokenizer['tokenizer']}/"
     metadata.write_text("".join(
         line for line in metadata.read_text().splitlines(keepends=True)
         if not line.startswith(backbone) or pinned_backbone(line[len(backbone):].split(":", 1)[0])
@@ -766,11 +767,14 @@ deployment = Path(sys.argv[2])
     })
 
 
-# A backbone folder may hold tokenizer files only (PaliGemma's for π0.5 has no config.json).
-@pytest.mark.parametrize("pinned_backbone", [lambda name: True, lambda name: name != "config.json"],
-                         ids=["with-config", "tokenizer-only"])
-def test_llima_runner_gives_a_policy_its_pinned_backbone_and_dataset(tmp_path, pinned_backbone):
-    root, model_id = _policy_repository(tmp_path, pinned_backbone)
+# A backbone folder may hold tokenizer files only: PaliGemma's, which π0.5 reads, has no config.json.
+@pytest.mark.parametrize("model_id, pinned_backbone", [
+    ("smolvla_libero", lambda name: True),
+    ("smolvla_libero", lambda name: name != "config.json"),
+    ("pi05_libero", lambda name: True),
+], ids=["smolvla", "smolvla-tokenizer-only", "pi05"])
+def test_llima_runner_gives_a_policy_its_pinned_backbone_and_dataset(tmp_path, model_id, pinned_backbone):
+    root, model_id = _policy_repository(tmp_path, pinned_backbone, model_id)
     model = load_and_validate_model(root / "models" / model_id)
     source = model["components"][0]["source"]
     parameters = model["build_profiles"][0]["components"][0]["parameters"]
@@ -795,7 +799,8 @@ def test_llima_runner_gives_a_policy_its_pinned_backbone_and_dataset(tmp_path, p
     recipe = (output / model_id / "w8a16/model/deployment/compile.sh").read_text()
     uris = {item["path"]: item["uri"] for item in source["files"]}
     backbone = parameters["tokenizer"]
-    for name, pinned in (("smolvla_libero", "config.json"), (backbone, f"{backbone}/tokenizer.json")):
+    named_checkpoint = Path(urlsplit(model["upstream"]["repository"]).path).name
+    for name, pinned in ((named_checkpoint, "config.json"), (backbone, f"{backbone}/tokenizer.json")):
         repository = uris[pinned].removeprefix("hf://models/").split("@", 1)[0]
         assert f"# hf download {repository} --local-dir {name}\n" in recipe
     assert ("# dataset-registry resolve libero --variant cal, then unpack the archive it names into libero-cal\n"

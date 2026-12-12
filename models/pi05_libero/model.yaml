@@ -30,8 +30,8 @@ compilation:
       policy_preprocessor.json: {sha256: 3d669ffc18d0364536735d8203076dcc69d3a6523aa5956ccaada3f9e1e6b748, size_bytes: 1903}
       policy_preprocessor_step_2_normalizer_processor.safetensors: {sha256: a002c0df7f79c5b169c5a899ad151d4ea1bed246c7d82bd93ed1556558d517a9, size_bytes: 7668}
       train_config.json: {sha256: 199518b79faeaef0877e9a1eb5f2df6884902476a7d4491c7f865142c3fe90fd, size_bytes: 5621}
-      # The policy's preprocessor names its PaliGemma tokenizer (tokenizer_name), which compile.sh passes to the
-      # compiler with --tokenizer. With tokenizer.json present the compiler reads these four files and no
+      # The policy's preprocessor names its PaliGemma tokenizer (tokenizer_name); the profile's tokenizer parameter
+      # names this folder. With tokenizer.json present the compiler reads these four files and no
       # tokenizer.model. The repository asks each user to accept Google's terms before a download, so a fetch
       # needs a copy of these exact bytes that the registry can download.
       paligemma-3b-pt-224/added_tokens.json: {uri: hf://models/google/paligemma-3b-pt-224@35e4f46485b4d07967e7e9935bc3786aad50687c/added_tokens.json, sha256: 7d0bad90030d638a4bf89a82e91206e25f1fbe0012f14bca21666a64b643bc49, size_bytes: 24}
@@ -40,14 +40,24 @@ compilation:
       paligemma-3b-pt-224/tokenizer_config.json: {uri: hf://models/google/paligemma-3b-pt-224@35e4f46485b4d07967e7e9935bc3786aad50687c/tokenizer_config.json, sha256: 3259402b1d1802e02417d7bff75a889ec61d359d15be6050a957b307c48edbbe, size_bytes: 39968}
   entrypoint: act
 
+# The LeRobot dataset the compile records the package's requests from: frames of LIBERO episodes 0 to 35 of
+# lerobot/libero, replayed through the FP32 policy for the actions the package ships beside them, and the robot's
+# joint names, action names, frame rate and rest pose for the package's contract. Its cameras, state and actions are
+# the checkpoint's inputs and outputs, and its statistics are the ones the checkpoint normalizes with.
+calibrations:
+- id: libero-cal
+  dataset: {id: libero, variant: cal, sha256: 99a3ce7e18ed61339e0423a0bb2d13ea2294d8ab2c8bdb1c9008536c3ffa062f, size_bytes: 62985944}
+
 build_profiles:
   w8a16:
     runner_class: expensive
+    calibration_dataset: libero-cal
     components:
       model:
         # scripts/config.py sets each graph's precision: INT8 weights with BF16 activations, and the attention
         # cache graph in BF16. num_fixtures recorded requests, with the FP32 policy's actions, ship in the package.
-        parameters: {precision: a16w8, num_fixtures: 8}
+        # tokenizer names the pinned folder of the PaliGemma tokenizer files.
+        parameters: {precision: a16w8, num_fixtures: 8, tokenizer: paligemma-3b-pt-224}
 
 # accuracy.py scores task success in LIBERO's simulator, which LeRobot's evaluation loop runs on a GPU machine
 # (tools/simulator_hosts/lerobot_libero) while the DevKit drives the robot. The dataset is the manifest of the 400
