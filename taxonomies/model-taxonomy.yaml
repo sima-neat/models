@@ -110,6 +110,11 @@ architectures:
     description: Segments an object through a video from a click or a box on one frame, with a memory of earlier frames.
     paradigm: transformer
     allowed_model_types: [vision]
+  fluid_speech_pro:
+    display_name: Fluid Speech Pro
+    description: Transcribes multilingual speech verbatim or removes fillers and repeated words for a cleaner transcript.
+    paradigm: transformer
+    allowed_model_types: [audio]
   gemma4:
     display_name: Gemma4
     description: Generates text and supports conversational tasks with text and multimodal inputs.

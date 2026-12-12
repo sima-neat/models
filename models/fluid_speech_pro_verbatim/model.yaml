@@ -8,7 +8,7 @@ modalities:
   - audio
   outputs:
   - text
-architecture: parakeet
+architecture: fluid_speech_pro
 license:
   spdx: CC-BY-4.0
   redistribution: allowed
