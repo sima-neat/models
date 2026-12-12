@@ -47,6 +47,9 @@ class Fp32Policy:
         config = PreTrainedConfig.from_pretrained(CHECKPOINT, revision=REVISION)
         # The checkpoint's configuration runs the policy in BF16; the baseline computes in FP32.
         config.dtype = torch.float32
+        # The checkpoint's configuration also compiles the model with max-autotune, which takes minutes on the first
+        # request, longer than the simulator host waits for an answer; eager mode computes the same actions.
+        config.compile_model = False
         self.policy = PI05Policy.from_pretrained(CHECKPOINT, config=config, revision=REVISION).to(self.device).eval()
         self.policy.config.device = self.device
         self.preprocess, self.postprocess = make_pre_post_processors(
