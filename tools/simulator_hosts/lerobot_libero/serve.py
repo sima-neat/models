@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -30,9 +29,9 @@ from pathlib import Path
 from typing import Any
 
 from model_inputs.closed_loop import TOKEN_VARIABLE
-from packaging.version import InvalidVersion, Version
 
 from simulator_hosts.broker import EXIT_INSTALL, Broker, Plan, Rejected, run_copy
+from simulator_hosts.installation import installed_mismatches, installed_version, physical_cores, pins
 from simulator_hosts.lerobot_libero import manifest as libero_manifest
 
 CONSTRAINTS = Path(__file__).with_name("constraints.txt")
@@ -63,8 +62,8 @@ def main(argv: list[str] | None = None) -> int:
         run_copy(args.copy, run_unit)
         return 0
 
-    pins = _pins(CONSTRAINTS.read_text())
-    mismatches = installed_mismatches(pins, _installed_version) + cv2_mismatch(pins, _imported_cv2_version())
+    pinned = pins(CONSTRAINTS.read_text())
+    mismatches = installed_mismatches(pinned, installed_version) + cv2_mismatch(pinned, _imported_cv2_version())
     if mismatches:
         print("the installation differs from constraints.txt; run setup.sh of this commit:\n  " +
               "\n  ".join(mismatches), file=sys.stderr)
@@ -155,50 +154,14 @@ def _is_episode_key(entry: Any) -> bool:
             and all(isinstance(index, int) and not isinstance(index, bool) for index in entry[1:]))
 
 
-def installed_mismatches(pins: dict[str, str], installed_version) -> list[str]:
-    """Each pinned package whose installed version differs, ignoring a local label such as +cpu.
-
-    Versions compare as pip compares them: a package may record 0.1.1-2209072238 for the pinned 0.1.1.post2209072238.
-    """
-    mismatches = []
-    for name, version in pins.items():
-        installed = installed_version(name)
-        if installed is None or _public(installed) != _public(version):
-            mismatches.append(f"{name}: installed {installed or 'nothing'}, pinned {version}")
-    return mismatches
-
-
-def _public(version: str) -> str:
-    try:
-        return Version(version).public
-    except InvalidVersion:
-        return version.split("+")[0]
-
-
-def physical_cores() -> int:
-    """The machine's physical cores, counting each group of hyperthreads once."""
-    groups = {path.read_text().strip()
-              for path in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology/core_cpus_list")}
-    return len(groups) or os.cpu_count() or 1
-
-
-def _pins(constraints: str) -> dict[str, str]:
-    pins = {}
-    for line in constraints.splitlines():
-        if line.strip() and not line.startswith("#"):
-            name, version = line.split("==")
-            pins[_normalized(name)] = version.strip()
-    return pins
-
-
-def cv2_mismatch(pins: dict[str, str], imported: str | None) -> list[str]:
+def cv2_mismatch(pinned: dict[str, str], imported: str | None) -> list[str]:
     """The cv2 that imports, when it is not opencv-python's pinned release.
 
     The pins hold two distributions of the same cv2 module, because LeRobot requires opencv-python-headless below
     4.14 while robosuite and LIBERO require opencv-python. Both install into one cv2 folder, so which one imports
     depends on the order pip installed them; the host checks the module itself.
     """
-    expected = ".".join(pins["opencv-python"].split(".")[:3])
+    expected = ".".join(pinned["opencv-python"].split(".")[:3])
     return [] if imported == expected else [f"cv2: imports {imported or 'nothing'}, pinned opencv-python {expected}"]
 
 
@@ -208,17 +171,6 @@ def _imported_cv2_version() -> str | None:
     except ImportError:
         return None
     return str(cv2.__version__)
-
-
-def _installed_version(name: str) -> str | None:
-    try:
-        return metadata.version(name)
-    except metadata.PackageNotFoundError:
-        return None
-
-
-def _normalized(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name.strip()).lower()
 
 
 if __name__ == "__main__":

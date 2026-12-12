@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from model_inputs import closed_loop
-from simulator_hosts import broker
+from simulator_hosts import broker, installation
 from simulator_hosts.lerobot_libero import manifest as libero_manifest
 from simulator_hosts.lerobot_libero import serve, simulation
 
@@ -337,7 +337,7 @@ def test_manifest_bytes_do_not_depend_on_key_order():
 
 
 def test_constraints_pin_every_package_once_with_an_exact_version():
-    pins = serve._pins(serve.CONSTRAINTS.read_text())
+    pins = installation.pins(serve.CONSTRAINTS.read_text())
 
     assert {"lerobot", "hf-libero", "mujoco", "robosuite", "torch"} <= set(pins)
     assert all(version and "*" not in version for version in pins.values())
@@ -346,7 +346,7 @@ def test_constraints_pin_every_package_once_with_an_exact_version():
 def test_installed_mismatches_name_each_package_that_differs_and_ignore_a_local_label():
     installed = {"torch": "2.15.0+cpu", "mujoco": "3.3.6", "thop": "0.1.1-2209072238"}
 
-    mismatches = serve.installed_mismatches(
+    mismatches = installation.installed_mismatches(
         {"torch": "2.15.0", "mujoco": "3.3.7", "lerobot": "0.7.0", "thop": "0.1.1.post2209072238"}, installed.get
     )
 
@@ -423,11 +423,21 @@ def test_setup_gives_back_opencv_pythons_cv2_when_another_owns_it(tmp_path, impo
     assert (tmp_path / "pip").exists() == reinstalls
     if reinstalls:
         assert (tmp_path / "pip").read_text().split()[-1] == "opencv-python==5.1.0.95"
-    assert serve.cv2_mismatch(serve._pins((tmp_path / "constraints.txt").read_text()), "5.1.0") == []
+    assert serve.cv2_mismatch(installation.pins((tmp_path / "constraints.txt").read_text()), "5.1.0") == []
 
 
 def test_physical_cores_counts_at_least_one():
-    assert serve.physical_cores() >= 1
+    assert installation.physical_cores() >= 1
+
+
+def test_pins_key_each_package_by_its_normalized_name_and_skip_comments():
+    assert installation.pins("# a comment\nhf_libero==0.1.6\n\nPyYAML==6.0.4\nzope.interface == 7.1 \n") == {
+        "hf-libero": "0.1.6", "pyyaml": "6.0.4", "zope-interface": "7.1"}
+
+
+def test_installed_version_names_an_installed_package_and_none_for_a_missing_one():
+    assert installation.installed_version("pytest") == pytest.__version__
+    assert installation.installed_version("no-such-package-installed-here") is None
 
 
 def test_an_episodes_error_carries_no_path_of_the_simulator_machine():

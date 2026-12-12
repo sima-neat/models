@@ -155,6 +155,7 @@ The GPU machine's end of a closed-loop accuracy run, which no DevKit and no auth
 | Module | Owns |
 | --- | --- |
 | `broker.py` | What every host shares: one DevKit run with its handshake and resumed sessions, the units of drawn episodes the simulator copies take, the first-in first-out stream of their requests to the DevKit, one more attempt for an errored episode, and `episodes.jsonl` and `summary.json` with per-request timing. `run_copy` is a copy's side. |
+| `installation.py` | What every host checks before it serves: its installed packages against its pin file, by PEP 440 public version (`pins`, `installed_mismatches`, `installed_version`), and the physical cores that bound its copies (`physical_cores`). |
 | `lerobot_libero/` | LIBERO under LeRobot's evaluation loop: `serve.py` checks the installation against `constraints.txt`, checks the hello against the episode manifest (`check_hello`), and starts the copies; `simulation.py` runs a unit's episodes with LeRobot's `rollout` and a policy that forwards each call (`Forwarder`); `manifest.py` describes the protocol's 400 episodes; `setup.sh` installs the host. |
 
 ## Stages and fingerprints
