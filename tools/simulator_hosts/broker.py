@@ -96,6 +96,7 @@ class Broker:
         self.copies_connected = 0
         self.copies_seen = 0
         self.failure: tuple[int, str] | None = None
+        self.delivered = False
         self.sessions: list[dict[str, Any]] = []
         self.timings: list[dict[str, Any]] = []
 
@@ -186,9 +187,11 @@ class Broker:
                     call.answer = (header, arrays)
                 if header.get("op") == "reply":
                     self._time(call, header, answered_at)
+                self.delivered = header.get("op") == "bye"
                 call.finished.set()
         except (OSError, ConnectionError, ValueError) as error:
-            _log(f"DevKit connection lost: {error}")
+            _log("the DevKit closed the connection after the run" if self.delivered else
+                 f"DevKit connection lost: {error}")
             with self.lock:
                 if self.devkit is connection:
                     self.devkit, self.down_since = None, time.monotonic()
