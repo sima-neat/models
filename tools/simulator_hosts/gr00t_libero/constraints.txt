@@ -3,3 +3,11 @@
 # only the mujoco package and leaves the newer release's split libraries behind, and `import mujoco` then fails.
 # Pinning it from the first install keeps one release.
 mujoco==3.3.1
+# The script installs these without a version, so each install would take PyPI's newest release and differ from
+# installed.txt as soon as one is published; they are pinned at the versions of installed.txt.
+av==19.0.2
+dm-tree==0.1.10
+pandas==3.1.2
+pydantic==2.14.4
+tyro==1.0.17
+zmq==0.0.0

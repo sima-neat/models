@@ -91,6 +91,7 @@ fi
 if ! diff <(grep -v '^#' "$HERE/installed.txt") \
     <(VIRTUAL_ENV="$VENV" "$ROOT/bin/uv" pip freeze 2>/dev/null | grep -v '^-e '); then
   echo "the simulator's packages differ from installed.txt (lines above: < pinned, > installed)" >&2
+  rm -f "$ROOT/.simulator-installed"  # a run after a fix of constraints.txt installs the environment again
   exit 2
 fi
 

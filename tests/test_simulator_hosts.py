@@ -933,8 +933,16 @@ def test_gr00t_installed_pins_every_package_once_with_an_exact_version():
 
     assert {"mujoco", "robosuite", "torch", "pyzmq", "msgpack-numpy", "gymnasium", "packaging", "numpy"} <= set(pins)
     assert len(pins) == len(lines) and all(version and "*" not in version for version in pins.values())
-    assert pins["mujoco"] == gr00t_serve._pins(
-        (Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())["mujoco"]
+    constraints = gr00t_serve._pins((Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())
+    assert {name: pins.get(name) for name in constraints} == constraints
+
+
+def test_gr00t_constraints_pin_what_nvidias_script_installs_without_a_version():
+    setup_libero_unpinned = {"pydantic", "av", "tyro", "pandas", "dm-tree", "zmq", "mujoco"}
+
+    constraints = gr00t_serve._pins((Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())
+
+    assert set(constraints) == setup_libero_unpinned
 
 
 def _stand_in_evaluate(shim, calls=None, failure=None):
