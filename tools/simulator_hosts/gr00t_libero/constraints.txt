@@ -1,0 +1,5 @@
+# Passed to every install of NVIDIA's gr00t/eval/sim/LIBERO/setup_libero.sh through UV_CONSTRAINT. LIBERO's
+# requirements leave mujoco unpinned, so PyPI's newest release installs first; the script's later mujoco==3.3.1 replaces
+# only the mujoco package and leaves the newer release's split libraries behind, and `import mujoco` then fails.
+# Pinning it from the first install keeps one release.
+mujoco==3.3.1

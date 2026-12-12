@@ -15,7 +15,10 @@ import numpy as np
 import pytest
 from model_inputs import closed_loop
 from simulator_hosts import broker
+from simulator_hosts.gr00t_libero import manifest as gr00t_manifest
+from simulator_hosts.gr00t_libero import serve as gr00t_serve
 from simulator_hosts.gr00t_libero import shim as gr00t_shim
+from simulator_hosts.gr00t_libero import simulation as gr00t_simulation
 from simulator_hosts.lerobot_libero import manifest as libero_manifest
 from simulator_hosts.lerobot_libero import serve, simulation
 
@@ -791,3 +794,263 @@ def test_gr00t_shim_serves_nvidias_client_through_nvidias_server():
     assert {name: value.shape for name, value in action.items()} == {
         f"action.{name}": (1, 16, 1) for name in gr00t_shim.ACTIONS}
     assert [entry[:3] for entry in asked] == [(0, 0, "put the bowl on the plate")]
+
+
+def _gr00t_manifest():
+    tasks = [{"suite": "libero_spatial", "task": task, "name": f"task_{task}", "env_name": f"libero_sim/task_{task}",
+              "instruction": "pick it up", "bddl_sha256": "0" * 64, "seeds": [1000, 1001, 1002]} for task in (0, 1)]
+    return {"benchmark": "libero", "protocol": "isaac-gr00t", "isaac_gr00t": gr00t_serve.ISAAC_GR00T_COMMIT,
+            "libero": gr00t_serve.LIBERO_COMMIT, "max_episode_steps": 720, "action_steps": 8, "action_horizon": 16,
+            "terminate_on_success": True, "image_size": [256, 256], "episodes_per_task": 3, "assets_sha256": "2" * 64,
+            "tasks": tasks}
+
+
+def _gr00t_hello(**changes):
+    sha256 = hashlib.sha256(gr00t_manifest.manifest_bytes(_gr00t_manifest())).hexdigest()
+    hello = {"benchmark": "libero", "manifest_sha256": sha256, "action_steps": 8, "action_horizon": 16,
+             "image_size": [256, 256], "episodes": [["libero_spatial", 1, 2], ["libero_spatial", 0, 1]]}
+    return {**hello, **changes}
+
+
+def test_gr00t_check_hello_gives_each_drawn_episode_its_own_unit_in_the_manifests_order():
+    plan = gr00t_serve.check_hello(_gr00t_manifest(), _gr00t_hello())
+
+    assert plan.units == [[{"suite": "libero_spatial", "task": 0, "episode": 1, "seed": 1001}],
+                          [{"suite": "libero_spatial", "task": 1, "episode": 2, "seed": 1002}]]
+    assert plan.settings == {"action_steps": 8, "max_episode_steps": 720,
+                             "env_names": {"libero_spatial/0": "libero_sim/task_0",
+                                           "libero_spatial/1": "libero_sim/task_1"}}
+    assert plan.episode_limit_s == 720 * gr00t_serve.SLOW_STEP_S
+
+
+@pytest.mark.parametrize(
+    "changes, reason",
+    [
+        ({"benchmark": "robocasa"}, "this host runs libero"),
+        ({"manifest_sha256": "f" * 64}, "differs from this host's"),
+        ({"action_steps": 10}, "action_steps 10: NVIDIA's evaluation of these checkpoints uses 8"),
+        ({"action_horizon": 50}, "action_horizon 50"),
+        ({"action_horizon": None}, "action_horizon None"),
+        ({"image_size": [224, 224]}, "renders the cameras at [256, 256]"),
+        ({"episodes": []}, "episodes must be distinct"),
+        ({"episodes": [["libero_spatial", 0, 3]]}, "unknown: [('libero_spatial', 0, 3)]"),
+        ({"episodes": [["libero_spatial", 0, 1], ["libero_spatial", 0, 1]]}, "episodes must be distinct"),
+        ({"episodes": [["libero_spatial", 0, True]]}, "episodes must be a list of [suite, task, episode]"),
+    ],
+)
+def test_gr00t_check_hello_rejects_what_the_host_cannot_run(changes, reason):
+    with pytest.raises(broker.Rejected, match=re.escape(reason)):
+        gr00t_serve.check_hello(_gr00t_manifest(), _gr00t_hello(**changes))
+
+
+def test_gr00t_manifest_tasks_record_the_file_the_registered_environment_loads_and_each_episodes_seed(tmp_path):
+    for name in ("spatial.bddl", "ninety.bddl", "object.bddl"):
+        (tmp_path / name).write_text(name)
+    suites = {"libero_spatial": ["bowl_on_plate"], "libero_object": ["soup_in_basket"]}
+    # Isaac-GR00T registers libero_90 last: a task name it shares runs libero_90's file.
+    registered = {"libero_sim/bowl_on_plate": {"task_bddl_file": str(tmp_path / "ninety.bddl"),
+                                               "task_description": "put the bowl on the plate"},
+                  "libero_sim/soup_in_basket": {"task_bddl_file": str(tmp_path / "object.bddl"),
+                                                "task_description": "put the soup in the basket"}}
+
+    tasks = gr00t_manifest.manifest_tasks(suites, registered)
+
+    assert [(task["suite"], task["task"], task["env_name"]) for task in tasks] == [
+        ("libero_spatial", 0, "libero_sim/bowl_on_plate"), ("libero_object", 0, "libero_sim/soup_in_basket")]
+    assert tasks[0]["bddl_sha256"] == hashlib.sha256(b"ninety.bddl").hexdigest()
+    assert tasks[0]["instruction"] == "put the bowl on the plate"
+    assert tasks[1]["seeds"] == list(range(1000, 1000 + gr00t_manifest.EPISODES_PER_TASK))
+
+
+def test_gr00t_manifest_episodes_list_every_tasks_seeded_episodes_in_order():
+    episodes = gr00t_manifest.episodes(_gr00t_manifest())
+
+    assert len(episodes) == 6
+    assert episodes[0] == {"suite": "libero_spatial", "task": 0, "episode": 0, "seed": 1000}
+    assert episodes[-1] == {"suite": "libero_spatial", "task": 1, "episode": 2, "seed": 1002}
+
+
+def test_gr00t_manifest_bytes_do_not_depend_on_key_order_and_the_dataset_carries_liberos_licence(tmp_path):
+    manifest = _gr00t_manifest()
+    licence = tmp_path / "LICENSE"
+    licence.write_text("MIT License")
+
+    gr00t_manifest.write_dataset(tmp_path / "dataset", dict(reversed(list(manifest.items()))), licence)
+
+    assert (tmp_path / "dataset" / "manifest.json").read_bytes() == gr00t_manifest.manifest_bytes(manifest)
+    assert (tmp_path / "dataset" / "LICENSE").read_text() == "MIT License"
+
+
+def test_gr00t_assets_digest_covers_each_files_name_and_bytes(tmp_path):
+    (tmp_path / "bowl.stl").write_bytes(b"solid")
+    digest = gr00t_manifest.assets_digest(tmp_path)
+
+    (tmp_path / "bowl.stl").rename(tmp_path / "cup.stl")
+
+    assert gr00t_manifest.assets_digest(tmp_path) != digest
+
+
+def _git_answers(head=gr00t_serve.ISAAC_GR00T_COMMIT, changed="", libero=gr00t_serve.LIBERO_COMMIT):
+    def git(folder, *arguments):
+        if arguments[0] == "status":
+            return changed
+        return libero if folder.name == "LIBERO" else head
+
+    return git
+
+
+@pytest.mark.parametrize(
+    "git, which, mismatches",
+    [
+        (_git_answers(), "/usr/bin/ffmpeg", []),
+        (_git_answers(head="0" * 40), "/usr/bin/ffmpeg",
+         [f"Isaac-GR00T: at {'0' * 40}, pinned {gr00t_serve.ISAAC_GR00T_COMMIT}"]),
+        (_git_answers(changed=" M gr00t/eval/rollout_policy.py"), "/usr/bin/ffmpeg",
+         ["Isaac-GR00T: tracked files differ from the commit: [' M gr00t/eval/rollout_policy.py']"]),
+        (_git_answers(libero=""), "/usr/bin/ffmpeg", [f"LIBERO: at no commit, pinned {gr00t_serve.LIBERO_COMMIT}"]),
+        (_git_answers(), None, ["ffmpeg: not found; NVIDIA's client records each episode's video with it"]),
+    ],
+)
+def test_gr00t_installation_mismatches_name_what_differs_from_the_clone_setup_makes(git, which, mismatches):
+    assert gr00t_serve.installation_mismatches(Path("/isaac"), git, lambda program: which) == mismatches
+
+
+def test_gr00t_installation_mismatches_need_an_importable_gr00t():
+    assert gr00t_serve.installation_mismatches(None, None, None) == [
+        "gr00t: not importable; source env.sh of the folder setup.sh installed"]
+
+
+def test_gr00t_setup_clones_the_commits_serve_checks():
+    setup = (Path(gr00t_serve.__file__).parent / "setup.sh").read_text()
+
+    assert f"ISAAC_GR00T_COMMIT={gr00t_serve.ISAAC_GR00T_COMMIT}\n" in setup
+    assert f"LIBERO_COMMIT={gr00t_serve.LIBERO_COMMIT}\n" in setup
+
+
+def test_gr00t_installed_pins_every_package_once_with_an_exact_version():
+    pins = gr00t_serve._pins(gr00t_serve.INSTALLED.read_text())
+    lines = [line for line in gr00t_serve.INSTALLED.read_text().splitlines() if not line.startswith("#")]
+
+    assert {"mujoco", "robosuite", "torch", "pyzmq", "msgpack-numpy", "gymnasium", "packaging", "numpy"} <= set(pins)
+    assert len(pins) == len(lines) and all(version and "*" not in version for version in pins.values())
+    assert pins["mujoco"] == gr00t_serve._pins(
+        (Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())["mujoco"]
+
+
+def _stand_in_evaluate(shim, calls=None, failure=None):
+    """NVIDIA's run_gr00t_sim_policy as a copy calls it: two policy calls through the copy's shim, then the result of
+    one episode of 30 steps, or `failure`."""
+
+    def evaluate(**arguments):
+        if calls is not None:
+            calls.append(arguments)
+        for _ in range(2):
+            shim().forward(*gr00t_shim.request_arrays(_gr00t_observation()))
+        if failure:
+            raise failure
+        return arguments["env_name"], [True], {"episode_lengths": [30], "episode_rewards": [1.0]}
+
+    return evaluate
+
+
+def _ask_and_answer(episode, index, text, arrays):
+    return {"actions": np.zeros((16, 7), np.float32)}
+
+
+def test_gr00t_run_episode_calls_nvidias_function_with_the_episodes_seed_and_records_it(tmp_path):
+    calls = []
+    shim = gr00t_shim.Shim(_ask_and_answer)
+    shim.port = 5555
+    episode = {"suite": "libero_spatial", "task": 1, "episode": 2, "seed": 1002}
+    settings = gr00t_serve.check_hello(_gr00t_manifest(), _gr00t_hello()).settings
+
+    record = gr00t_simulation.run_episode(_stand_in_evaluate(lambda: shim, calls), shim, episode, settings, tmp_path)
+
+    assert calls == [{"env_name": "libero_sim/task_1", "n_episodes": 1, "max_episode_steps": 720,
+                      "policy_client_host": "127.0.0.1", "policy_client_port": 5555, "n_envs": 1,
+                      "n_action_steps": 8, "video_dir": str(tmp_path / "libero_spatial" / "task01-episode02"),
+                      "seed": 1002}]
+    assert {name: record[name] for name in ("suite", "task", "episode", "seed", "success", "steps", "requests")} == {
+        **episode, "success": True, "steps": 30, "requests": 2}
+    assert "error" not in record and record["wall_seconds"] >= record["simulator_seconds"] >= 0
+
+
+def test_gr00t_run_episode_records_the_error_of_a_call_that_fails(tmp_path):
+    shim = gr00t_shim.Shim(_ask_and_answer)
+    settings = gr00t_serve.check_hello(_gr00t_manifest(), _gr00t_hello()).settings
+    failure = RuntimeError("Resource temporarily unavailable")
+
+    record = gr00t_simulation.run_episode(_stand_in_evaluate(lambda: shim, failure=failure), shim,
+                                          {"suite": "libero_spatial", "task": 0, "episode": 1, "seed": 1001},
+                                          settings, tmp_path)
+
+    assert (record["success"], record["steps"], record["requests"]) == (None, None, 2)
+    assert record["error"] == "RuntimeError: Resource temporarily unavailable"
+
+
+def test_gr00t_success_and_steps_take_the_one_episode_of_nvidias_result():
+    assert gr00t_simulation.success_and_steps(("env", [np.True_], {"episode_lengths": [123]})) == (True, 123)
+    with pytest.raises(ValueError, match="2 results and 2 lengths: expected one episode"):
+        gr00t_simulation.success_and_steps(("env", [True, False], {"episode_lengths": [1, 2]}))
+
+
+def test_gr00t_video_folder_keeps_an_earlier_attempts_video(tmp_path):
+    episode = {"suite": "libero_spatial", "task": 3, "episode": 7, "seed": 1007}
+
+    first = gr00t_simulation.video_folder(tmp_path, episode)
+    second = gr00t_simulation.video_folder(tmp_path, episode)
+
+    assert first == tmp_path / "libero_spatial" / "task03-episode07"
+    assert second == tmp_path / "libero_spatial" / "task03-episode07-attempt2" and second.is_dir()
+
+
+def test_gr00t_copies_start_no_episode_before_the_devkits_hello_is_accepted(tmp_path, monkeypatch):
+    """NVIDIA's client gives up on a request after 15 s, so no copy may start an episode while the DevKit is not
+    there yet: the broker hands out units only after it accepted the DevKit's hello."""
+    monkeypatch.setattr(gr00t_shim.Shim, "start", lambda self: 0)
+    accepted_at_start = []
+
+    class StandInCopy(gr00t_simulation.Copy):
+        def __call__(self, episodes, settings, client):
+            accepted_at_start.append(host.session is not None)
+            super().__call__(episodes, settings, client)
+
+    copies = [StandInCopy(tmp_path / "videos") for _ in range(2)]
+    for copy in copies:
+        copy.evaluate = _stand_in_evaluate(lambda copy=copy: copy.shim)
+    host, address = _start(tmp_path, copies=0, run_unit=None,
+                           plan=lambda hello: gr00t_serve.check_hello(_gr00t_manifest(), hello))
+    for copy in copies:
+        threading.Thread(target=broker.run_copy, args=(host.copy_port, copy), daemon=True).start()
+    assert _wait_for(lambda: host.copies_connected == 2)
+    time.sleep(0.3)
+    started_before_hello = list(accepted_at_start)
+    results = {}
+
+    def devkit():
+        results["run"] = closed_loop.answer_requests(
+            address, TOKEN, _gr00t_hello(), lambda request: {"actions": np.full((16, 7), request.index, np.float32)})
+
+    thread = threading.Thread(target=devkit, daemon=True)
+    thread.start()
+    code = host.run()
+    thread.join(10)
+
+    assert started_before_hello == [] and accepted_at_start == [True, True]
+    assert code == broker.EXIT_OK
+    assert [(record["task"], record["episode"], record["success"], record["steps"], record["requests"])
+            for record in results["run"].records] == [(0, 1, True, 30, 2), (1, 2, True, 30, 2)]
+    summary = json.loads((tmp_path / "host" / "summary.json").read_text())
+    assert summary["requests"] == 4 and summary["simulator_ms_per_step"] is not None
+
+
+def test_gr00t_copy_calls_nvidias_evaluation_with_the_arguments_it_takes():
+    pytest.importorskip("gr00t")
+    import inspect
+
+    from gr00t.eval.rollout_policy import run_gr00t_sim_policy
+
+    parameters = inspect.signature(run_gr00t_sim_policy).parameters
+
+    assert {"env_name", "n_episodes", "max_episode_steps", "policy_client_host", "policy_client_port", "n_envs",
+            "n_action_steps", "video_dir", "seed"} <= set(parameters)
