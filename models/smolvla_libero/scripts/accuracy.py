@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     available = episodes(json.loads(manifest))
     drawn = subset.sample(available, args.limit)
     model = load_model(deployment)
-    log(f"scoring {len(drawn)} of {len(available)} episodes on the simulator host {address[0]}:{address[1]}")
+    log(f"scoring {len(drawn)} of {len(available)} episodes on the simulator host")
     started = time.monotonic()
     run = closed_loop.answer_requests(address, token, hello(drawn, manifest), lambda request: answer(model, request))
     records = drawn_records(drawn, run.records)

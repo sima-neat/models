@@ -4,7 +4,8 @@ A closed-loop benchmark, such as LIBERO, scores a robot policy by the tasks it c
 simulator and the benchmark's own evaluation loop run on a GPU machine, the simulator host, from
 `tools/simulator_hosts`; the policy runs on the DevKit in the model's `accuracy.py`. The DevKit dials out to the host
 named by SIMULATOR_HOST_ENDPOINT, so it accepts no connection, and both ends prove the run is theirs with
-SIMULATOR_HOST_TOKEN. The connection is plain TCP: run it on a private network or through a tunnel.
+SIMULATOR_HOST_TOKEN. The connection is plain TCP: run it on a private network or through a tunnel. Logs and reports
+call the machine "the simulator host" and never carry its address, because a run's log may be public.
 
 One connection carries the whole run. The DevKit sends `hello` with the episodes it drew and the policy's settings;
 the host answers `accept` or `reject`, then sends one `request` per policy call of every episode, from all its
@@ -160,18 +161,18 @@ def answer_requests(
                                     "session": session, "resume": timing["sessions"] > 1})
             accepted, _ = receive_frame(connection)
             if accepted.get("op") == "reject":
-                raise SystemExit(f"simulator host {_name(address)} rejected the run: {accepted.get('reason')}")
+                raise SystemExit(f"the simulator host rejected the run: {accepted.get('reason')}")
             if accepted.get("op") != "accept":
                 raise ProtocolError(f"expected accept or reject, got {accepted.get('op')!r}")
-            _log(f"simulator host {_name(address)} accepted session {session} ({timing['sessions']})")
+            _log(f"the simulator host accepted session {session} ({timing['sessions']})")
             records = _serve(connection, answer, timing)
             return Run(records=records, host=accepted, devkit=_devkit_timing(timing))
         except (OSError, ConnectionError) as error:
             if isinstance(error, TimeoutError):
                 error = ConnectionError(f"the host sent nothing for {idle_limit_s:.0f} s")
             if timing["sessions"] > redials:
-                raise SystemExit(f"lost simulator host {_name(address)}: {error}") from error
-            _log(f"connection to {_name(address)} lost after {timing['requests']} requests ({error}); dialling again")
+                raise SystemExit(f"lost the simulator host: {error}") from error
+            _log(f"connection to the simulator host lost after {timing['requests']} requests ({error}); dialling again")
             wait_s = REDIAL_WAIT_S
         finally:
             connection.close()
@@ -228,7 +229,7 @@ def _dial(address: tuple[str, int], wait_s: float, idle_limit_s: float) -> socke
             return connection
         except OSError as error:
             if time.monotonic() >= deadline:
-                raise SystemExit(f"cannot reach simulator host {_name(address)} in {wait_s:.0f} s: {error}") from error
+                raise SystemExit(f"cannot reach the simulator host in {wait_s:.0f} s: {error}") from error
             time.sleep(min(5.0, max(0.1, deadline - time.monotonic())))
 
 
@@ -246,10 +247,6 @@ def _dtype(name: str) -> np.dtype:
     if name not in DTYPES:
         raise ValueError(f"dtype {name!r} is not one of {sorted(DTYPES)}")
     return np.dtype(name).newbyteorder("<")
-
-
-def _name(address: tuple[str, int]) -> str:
-    return f"{address[0]}:{address[1]}"
 
 
 def _log(message: str) -> None:

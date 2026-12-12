@@ -104,10 +104,10 @@ class Broker:
     def serve_devkit(self, listener: socket.socket) -> None:
         """Accept DevKit connections: the run's first, its resumed sessions, and others, which are rejected."""
         while True:
-            connection, peer = listener.accept()
-            threading.Thread(target=self._serve_devkit_connection, args=(connection, peer[0]), daemon=True).start()
+            connection, _ = listener.accept()  # its address stays out of the logs, which may be public
+            threading.Thread(target=self._serve_devkit_connection, args=(connection,), daemon=True).start()
 
-    def _serve_devkit_connection(self, connection: socket.socket, peer: str) -> None:
+    def _serve_devkit_connection(self, connection: socket.socket) -> None:
         connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             connection.settimeout(HANDSHAKE_TIMEOUT_S)
@@ -115,11 +115,11 @@ class Broker:
             connection.settimeout(None)
             reason = self._admit(hello)
         except (OSError, ConnectionError) as error:
-            _log(f"DevKit {peer} handshake failed: {error}")
+            _log(f"the DevKit handshake failed: {error}")
             connection.close()
             return
         if reason:
-            _log(f"DevKit {peer} rejected: {reason}")
+            _log(f"the DevKit rejected: {reason}")
             _send_quietly(connection, {"op": "reject", "reason": reason})
             connection.close()
             return
@@ -127,7 +127,7 @@ class Broker:
             try:
                 send_frame(connection, {"op": "accept", **self.accept, "episodes": self._total()})
             except OSError as error:
-                _log(f"DevKit {peer} left during the handshake: {error}")
+                _log(f"the DevKit left during the handshake: {error}")
                 connection.close()
                 return
             with self.lock:
@@ -141,7 +141,7 @@ class Broker:
                     send_frame(connection, call.header, call.arrays)
             except OSError as error:  # the reader below notices the drop and waits for the next session
                 _log(f"sending again to the DevKit failed: {error}")
-        _log(f"DevKit {peer} ready (session {len(self.sessions)}, {len(resend)} frames sent again)")
+        _log(f"the DevKit ready (session {len(self.sessions)}, {len(resend)} frames sent again)")
         self._read_answers(connection)
 
     def _admit(self, hello: dict[str, Any]) -> str | None:

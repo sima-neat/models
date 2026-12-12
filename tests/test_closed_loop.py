@@ -252,7 +252,7 @@ def test_answer_requests_gives_up_after_its_redials():
 
     _host(listener, script, [])
 
-    with pytest.raises(SystemExit, match="lost simulator host"):
+    with pytest.raises(SystemExit, match="lost the simulator host"):
         closed_loop.answer_requests(address, TOKEN, {}, _echo_policy, redials=2)
 
 
@@ -260,5 +260,6 @@ def test_answer_requests_reports_an_unreachable_host():
     listener, address = _listener()
     listener.close()
 
-    with pytest.raises(SystemExit, match="cannot reach simulator host"):
+    with pytest.raises(SystemExit, match="cannot reach the simulator host") as stopped:
         closed_loop.answer_requests(address, TOKEN, {}, _echo_policy, connect_wait_s=0.2)
+    assert address[0] not in str(stopped.value) and str(address[1]) not in str(stopped.value)

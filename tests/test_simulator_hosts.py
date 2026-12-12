@@ -112,7 +112,7 @@ def test_forwarder_rejects_a_chunk_it_cannot_execute(actions, error):
         forwarder.next_action({}, "")
 
 
-def test_broker_runs_every_drawn_episode_and_returns_the_records_and_evidence(tmp_path):
+def test_broker_runs_every_drawn_episode_and_returns_the_records_and_evidence(tmp_path, capfd):
     host, address = _start(tmp_path, copies=2, run_unit=_stand_in_unit())
     results = {}
     devkit = _devkit(address, results)
@@ -133,6 +133,11 @@ def test_broker_runs_every_drawn_episode_and_returns_the_records_and_evidence(tm
     assert set(summary["per_request"][0]) == {"episode", "index", "waited_ms", "round_trip_ms", "devkit_ms",
                                               "queue_and_network_ms"}
     assert len((tmp_path / "host" / "episodes.jsonl").read_text().splitlines()) == 6
+    # Neither end logs or reports the other's address: a run's log and report may be public.
+    logged = "".join(capfd.readouterr())
+    assert "ready" in logged and "accepted" in logged
+    for text in (logged, json.dumps(summary), json.dumps(results["run"].host)):
+        assert address[0] not in text and f":{address[1]}" not in text
 
 
 def test_broker_runs_an_errored_episode_once_more_from_its_start(tmp_path):
