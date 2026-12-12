@@ -379,7 +379,7 @@ def _setup_statement(start: str, end: str) -> str:
     """The statement of setup.sh that begins with `start`, up to the end of the line that holds `end`."""
     setup = (Path(serve.__file__).parent / "setup.sh").read_text()
     first = setup.index(start)
-    return setup[first:setup.index("\n", setup.index(end, first))]
+    return setup[first:setup.index("\n", setup.index(end, first) + len(end))]
 
 
 def _run_with_failing(program: str, script: str, folder: Path) -> subprocess.CompletedProcess:
@@ -404,6 +404,26 @@ def test_setup_names_the_driver_when_the_archive_has_no_gl_package(tmp_path):
                               tmp_path)
 
     assert (shell.returncode, shell.stdout) == (0, "v=\n")
+
+
+@pytest.mark.parametrize("imported, reinstalls", [("5.1.0", False), ("4.13.0", True), ("", True)])
+def test_setup_gives_back_opencv_pythons_cv2_when_another_owns_it(tmp_path, imported, reinstalls):
+    reinstall = _setup_statement('OPENCV="$(', "\nfi")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "python").write_text(
+        f"#!/bin/sh\nif [ \"$1\" = -c ]; then [ -n '{imported}' ] && echo '{imported}' && exit 0; exit 1; fi\n"
+        f"echo \"$*\" > {tmp_path}/pip\n")
+    (tmp_path / "bin" / "python").chmod(0o755)
+    (tmp_path / "constraints.txt").write_text("opencv-python-headless==4.13.0.92\nopencv-python==5.1.0.95\n")
+
+    shell = subprocess.run(["bash", "-c", f"set -euo pipefail; HERE={tmp_path}; VENV={tmp_path}; {reinstall}"],
+                           capture_output=True, text=True, check=False)
+
+    assert shell.returncode == 0, shell.stderr
+    assert (tmp_path / "pip").exists() == reinstalls
+    if reinstalls:
+        assert (tmp_path / "pip").read_text().split()[-1] == "opencv-python==5.1.0.95"
+    assert serve.cv2_mismatch(serve._pins((tmp_path / "constraints.txt").read_text()), "5.1.0") == []
 
 
 def test_physical_cores_counts_at_least_one():

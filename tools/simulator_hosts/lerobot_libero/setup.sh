@@ -72,6 +72,14 @@ export PIP_CACHE_DIR="$ROOT/cache/pip" HF_HOME="$ROOT/cache/huggingface" HF_HUB_
   --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple torch torchvision
 "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -c "$HERE/constraints.txt" \
   "lerobot[smolvla,libero]"
+# LeRobot's opencv-python-headless and robosuite's opencv-python install the same cv2 folder, so the one pip installed
+# last owns it, and a changed pin of either can leave the other's cv2, which serve refuses and pip, seeing both pins
+# met, never replaces. Installing opencv-python again then gives the cv2 serve checks.
+OPENCV="$(sed -n 's/^opencv-python==//p' "$HERE/constraints.txt")"
+if [[ "$("$VENV/bin/python" -c 'import cv2; print(cv2.__version__)' 2>/dev/null || true)" != "${OPENCV%.*}" ]]; then
+  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --force-reinstall --no-deps \
+    "opencv-python==$OPENCV"
+fi
 
 ASSETS="$("$VENV/bin/python" -c 'import importlib.util, os; print(os.path.join(os.path.dirname(
   importlib.util.find_spec("libero").origin), "libero", "assets"))')"
