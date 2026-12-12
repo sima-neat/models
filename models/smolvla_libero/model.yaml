@@ -57,4 +57,23 @@ accuracy:
   datasets:
   - {id: libero, variant: lerobot, sha256: 2847e1f298667c8e9b22fd3e5697453f996583c7e2e1063b4223d7f0a0a2f899, size_bytes: 5631}
 
+# LeRobot's documented lerobot-eval command renders LIBERO's cameras at 360x360 by default; the lerobot variant of the
+# dataset renders them at 256x256, the camera size of the dataset the checkpoint was trained on and the size the
+# package takes, so this baseline does not compare with scores at the default size.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: libero, split: lerobot}
+  conditions: >-
+    FP32 checkpoint lerobot/smolvla_libero at 1611e7bf with LeRobot 0.7.0's pre- and post-processors on a CUDA GPU;
+    LeRobot's LIBERO protocol, 4 suites x 10 tasks x 10 episodes, cameras rendered at 256x256, the first 10 actions
+    of each 50-action chunk executed; flow-matching noise drawn from each episode's seed and the request's index, as
+    on the DevKit; all 400 episodes
+  metrics:
+    libero_success_rate: 0.8325
+    libero_spatial_success_rate: 0.86
+    libero_object_success_rate: 0.93
+    libero_goal_success_rate: 0.87
+    libero_10_success_rate: 0.67
+
 performance: {}
