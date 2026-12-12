@@ -83,7 +83,11 @@ fi
 
 ASSETS="$("$VENV/bin/python" -c 'import importlib.util, os; print(os.path.join(os.path.dirname(
   importlib.util.find_spec("libero").origin), "libero", "assets"))')"
-if [[ "$(find "$ASSETS" -type f 2>/dev/null | wc -l)" -lt "$ASSET_FILES" ]]; then
+# The revision downloaded last, kept outside the asset folder that the manifest digests: a changed revision downloads
+# again, which the count of files alone would skip.
+ASSETS_DOWNLOADED="$ROOT/libero-assets.revision"
+if [[ "$(find "$ASSETS" -type f 2>/dev/null | wc -l)" -lt "$ASSET_FILES" \
+    || "$(cat "$ASSETS_DOWNLOADED" 2>/dev/null || true)" != "$ASSETS_REVISION" ]]; then
   "$VENV/bin/python" - "$ASSETS" "$ASSETS_REPOSITORY" "$ASSETS_REVISION" <<'PY'
 import sys
 from huggingface_hub import snapshot_download
@@ -91,6 +95,7 @@ from huggingface_hub import snapshot_download
 snapshot_download(repo_id=sys.argv[2], repo_type="dataset", revision=sys.argv[3], local_dir=sys.argv[1])
 PY
   rm -rf "$ASSETS/.cache"
+  echo "$ASSETS_REVISION" > "$ASSETS_DOWNLOADED"
 fi
 
 cat > "$ROOT/env.sh" <<EOF

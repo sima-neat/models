@@ -426,6 +426,26 @@ def test_setup_gives_back_opencv_pythons_cv2_when_another_owns_it(tmp_path, impo
     assert serve.cv2_mismatch(installation.pins((tmp_path / "constraints.txt").read_text()), "5.1.0") == []
 
 
+@pytest.mark.parametrize("files, downloaded, downloads", [
+    (3, "rev-b", False), (2, "rev-b", True), (3, "rev-a", True), (3, None, True),
+])
+def test_setup_downloads_the_assets_again_for_a_changed_revision(tmp_path, files, downloaded, downloads):
+    condition = _setup_statement('ASSETS_DOWNLOADED="$ROOT', "then")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    for index in range(files):
+        (assets / f"{index}.xml").write_text("")
+    if downloaded:
+        (tmp_path / "libero-assets.revision").write_text(f"{downloaded}\n")
+
+    shell = subprocess.run(
+        ["bash", "-c", f"set -euo pipefail; ROOT={tmp_path}; ASSETS={assets}; ASSET_FILES=3; ASSETS_REVISION=rev-b; "
+                       f"{condition} echo download; fi"],
+        capture_output=True, text=True, check=False)
+
+    assert (shell.returncode, shell.stdout) == (0, "download\n" if downloads else "")
+
+
 def test_physical_cores_counts_at_least_one():
     assert installation.physical_cores() >= 1
 
