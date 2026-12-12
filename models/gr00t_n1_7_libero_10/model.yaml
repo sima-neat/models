@@ -1,0 +1,82 @@
+build-on-demand: true
+display_name: GR00T N1.7 LIBERO 10
+parameter_count_billion: 3.14
+description: Turns two camera images, the robot's state and a task instruction into a chunk of robot arm actions.
+model_type: vla
+tasks: [robot_manipulation]
+
+modalities:
+  inputs: [image, robot_state, text]
+  outputs: [robot_actions]
+
+architecture: gr00t_n1_7
+
+license:
+  spdx: LicenseRef-NVIDIA-Open-Model-License
+  redistribution: allowed
+  attribution: >-
+    Derived from nvidia/GR00T-N1.7-LIBERO. Licensed by NVIDIA Corporation under the NVIDIA Open Model License.
+    Built on NVIDIA Cosmos. The backbone's configuration and tokenizer files are Qwen/Qwen3-VL-2B-Instruct's, under
+    Apache-2.0.
+
+compilation:
+  format: huggingface
+  source:
+    repository: nvidia/GR00T-N1.7-LIBERO
+    revision: 658540327860f93dd2cb9c1ed3e3b10fb792a0eb
+    # The repository holds one checkpoint per LIBERO suite; this model is the one fine-tuned on libero_10.
+    # Its training states are left out: the compile reads the weights, configuration, processor, statistics and
+    # the experiment configuration that names the embodiment, libero_sim.
+    main_file: libero_10/config.json
+    files:
+      libero_10/config.json: {sha256: ce763f74ad1cda2ca9e67491229cbc5810d83cae675cb4dad839a69a9731fd97, size_bytes: 2266}
+      libero_10/embodiment_id.json: {sha256: abc4a749389837416a102d9455a8c089336f2e417afb18565703b9944974bc35, size_bytes: 2145}
+      libero_10/experiment_cfg/conf.yaml: {sha256: 08e94919f44f7e1dcf6fd117fd98a3088acea2525b9b4db878e6fb4a32b5c49c, size_bytes: 7637}
+      libero_10/experiment_cfg/config.yaml: {sha256: 9002e05ae23f1094884696ce180534284f47cfeb8d9d9af3d1590c4df72e7b80, size_bytes: 9655}
+      libero_10/model-00001-of-00002.safetensors: {sha256: 39b7beaadd9a06c87502f2b741a36f939b84941f37fef757c6177e54e34a5eff, size_bytes: 4990519232}
+      libero_10/model-00002-of-00002.safetensors: {sha256: 8c4fa56f1b4f25a1a842c811e8a12d2bf6d77d73942f9a04f5b876a11bd6d703, size_bytes: 1919980184}
+      libero_10/model.safetensors.index.json: {sha256: 407804ea5a62f4f8823f48811ae0edbb82fac101e9cf4d7273e6e2f692bb4d59, size_bytes: 104985}
+      libero_10/processor_config.json: {sha256: 545bb44c7d8caaf5ac82df55b90831271a1469a4e48adcc9a5f469f064f4e121, size_bytes: 26935}
+      libero_10/statistics.json: {sha256: cbd3765acaec31fb65109304fa0c2ebd637732ddbe1b3cab0cc11bf244a498e1, size_bytes: 4298413}
+      # config.json names the backbone nvidia/Cosmos-Reason2-2B, whose weights the checkpoint holds. The compiler
+      # reads only the backbone's configuration and tokenizer, and those files of the gated Cosmos repository are
+      # byte for byte the public Qwen/Qwen3-VL-2B-Instruct files it was built from, so those are pinned.
+      Qwen3-VL-2B-Instruct/chat_template.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/chat_template.json, sha256: 6f8a6a55027e3da5160105556cda5dd69f6423f1c32645f6730d32de7773d0c4, size_bytes: 5502}
+      Qwen3-VL-2B-Instruct/config.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/config.json, sha256: bec4b3d446efa05807365c9e1cec03ac590836879d02f3a6da879971154bdd3b, size_bytes: 1505}
+      Qwen3-VL-2B-Instruct/merges.txt: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/merges.txt, sha256: 599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3, size_bytes: 1671839}
+      Qwen3-VL-2B-Instruct/preprocessor_config.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/preprocessor_config.json, sha256: 27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516, size_bytes: 390}
+      Qwen3-VL-2B-Instruct/tokenizer.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/tokenizer.json, sha256: a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7, size_bytes: 7032403}
+      Qwen3-VL-2B-Instruct/tokenizer_config.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/tokenizer_config.json, sha256: c2da771801886ad9ae98181793ffd3dfb7f1af30f6f7c6a4e15d7dbba52e2399, size_bytes: 10868}
+      Qwen3-VL-2B-Instruct/vocab.json: {uri: hf://models/Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203/vocab.json, sha256: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910, size_bytes: 2776833}
+  entrypoint: act
+
+# The LeRobot dataset the compile records the package's requests from: frames of libero_10 demonstrations of
+# lerobot/libero, the demonstrations NVIDIA fine-tuned this checkpoint on, with the wrist camera named wrist_image as
+# the checkpoint names it, replayed through the FP32 policy for the actions the package ships beside them.
+calibrations:
+- id: libero-cal-gr00t-10
+  dataset: {id: libero, variant: cal-gr00t-10, sha256: 624dc1611d515457a7ffac54dfe054ca3d60af3760d674a48fb156e5893a3952, size_bytes: 63018704}
+
+build_profiles:
+  w4a16:
+    runner_class: expensive
+    calibration_dataset: libero-cal-gr00t-10
+    components:
+      model:
+        # scripts/config.py sets each graph's precision: INT4 weights in the action head's diffusion transformer
+        # blocks, INT8 weights in the vision encoder, the language model and the action head's other transformer
+        # graphs, all with BF16 activations, and BF16 for the rest. Built so, the package's 16 x 7 action chunks
+        # followed the FP32 policy's on a DevKit with a mean cosine of 0.9996 over 48 recorded requests. num_fixtures
+        # recorded requests, with the FP32 policy's actions, ship in the package, as many as SmolVLA LIBERO's, since
+        # each adds compile time; tokenizer names the pinned backbone folder.
+        parameters: {precision: a16w4, num_fixtures: 8, tokenizer: Qwen3-VL-2B-Instruct}
+
+# accuracy.py scores task success in LIBERO's simulator, which Isaac-GR00T's evaluation loop runs on a GPU machine
+# (tools/simulator_hosts/gr00t_libero) while the DevKit drives the robot. The dataset is the manifest of the 800
+# episodes of that protocol, which simulator_hosts.gr00t_libero.serve --write-manifest writes; this model scores the
+# 200 of libero_10, the suite its checkpoint was fine-tuned on.
+accuracy:
+  datasets:
+  - {id: libero, variant: gr00t, sha256: deda9b77f366ddb0db9f458053e00a7375bc69e4a574e6333eda9dc26730971b, size_bytes: 4338}
+
+performance: {}
