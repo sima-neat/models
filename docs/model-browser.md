@@ -289,14 +289,12 @@ in this order:
    A component whose stages were not
    measured or simulated, or whose board and simulator stages differ, says so instead.
    Customers do not see this section, because its rates rest on a simulator estimate.
-   **Performance Details** has three cards on the left:
-   **Performance** with the pipeline throughput, the pipeline latency as
+   **Performance Details** has two cards on the left.
+   **Performance** shows the pipeline throughput, the pipeline latency as
    mean / p50 / p95 / p99 in one row, and the accelerator-only throughput and
    latency. The accelerator-only throughput is the batch size divided by the
    accelerator-only latency. A component without a `latency_us` above 0 for every MLA stage
-   has neither; **Temperature (Junction)**
-   with the SoC temperature, the hottest on-die sensor of each sample;
-   and **CPU** with the core count, the load over all cores and on the
+   has neither. **CPU** shows the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak. On the right,
    **Power** shows the average and peak of SoM power, the sum of all SoM rails
    with the SoC included, and of SoC power, as two lines. Rails peak at different
@@ -305,7 +303,9 @@ in this order:
    power by rail, with the two SoC rails in one block outlined like the SoC
    row's mark. MLA and Non-MLA (the VDD rail) are rows under SoC, and add up to
    SoC power with the 0.5 W estimate. The other SoM rails follow at the SoC's
-   level, each coloured like its part of the bar. **Memory** has MLA and
+   level, each coloured like its part of the bar. Below **Power**, **Temperature (Junction)**
+   shows the hottest on-die SoC sensor reading for each sample as an average and a peak.
+   **Memory** has MLA and
    DSP memory, which add up, and the board's Linux memory. The customer UI
    leaves out Linux memory, MLA and rail power, and SoM temperature, here and in the CSV.
    Readings other than latency and throughput cover
