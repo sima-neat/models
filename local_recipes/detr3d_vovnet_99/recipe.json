@@ -1,0 +1,21 @@
+{
+  "model_id": "detr3d_vovnet_99",
+  "status": "local recipe; catalog source and dataset pins pending",
+  "source": {
+    "file": "model/model.onnx",
+    "sha256": "f98ceb68e6334346bdfb184fa0b17ca7ce0fba4bdffa0be6c408c6155dfd9321",
+    "size_bytes": 312142191,
+    "upstream": "https://github.com/WangYueFt/detr3d/tree/34a47673011fe13593a3e594a376668acca8bddb"
+  },
+  "core": "core@v0.6.2",
+  "platform": "3.0.1",
+  "model_compiler": "3.0.1.0",
+  "grid_sample_kernels": "https://github.com/sima-neat/kernels/tree/fd86aa96224c31ced415e6156688bfc8560f2a81",
+  "profiles": {
+    "w16a16": {"backbone": "w16a16", "decoder": "w16a16"},
+    "w8a16_w16a16": {"backbone": "w8a16", "decoder": "w16a16"}
+  },
+  "excluded_profiles": {
+    "w8a8_w16a16": "The earlier INT8 backbone lost 13.26 mAP points on mini_val; do not enable without accuracy recovery."
+  }
+}
