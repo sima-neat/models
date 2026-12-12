@@ -363,6 +363,17 @@ def test_an_installed_host_keeps_the_files_beside_its_code():
     assert set(package_data["simulator_hosts"]) == beside
 
 
+@pytest.mark.parametrize(
+    "imported, mismatches",
+    [("5.1.0", []), ("4.13.0", ["cv2: imports 4.13.0, pinned opencv-python 5.1.0"]),
+     (None, ["cv2: imports nothing, pinned opencv-python 5.1.0"])],
+)
+def test_cv2_mismatch_checks_the_module_both_opencv_pins_install(imported, mismatches):
+    pins = {"opencv-python": "5.1.0.95", "opencv-python-headless": "4.13.0.92"}
+
+    assert serve.cv2_mismatch(pins, imported) == mismatches
+
+
 def test_physical_cores_counts_at_least_one():
     assert serve.physical_cores() >= 1
 

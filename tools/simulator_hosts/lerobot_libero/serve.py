@@ -63,7 +63,8 @@ def main(argv: list[str] | None = None) -> int:
         run_copy(args.copy, run_unit)
         return 0
 
-    mismatches = installed_mismatches(_pins(CONSTRAINTS.read_text()), _installed_version)
+    pins = _pins(CONSTRAINTS.read_text())
+    mismatches = installed_mismatches(pins, _installed_version) + cv2_mismatch(pins, _imported_cv2_version())
     if mismatches:
         print("the installation differs from constraints.txt; run setup.sh of this commit:\n  " +
               "\n  ".join(mismatches), file=sys.stderr)
@@ -188,6 +189,25 @@ def _pins(constraints: str) -> dict[str, str]:
             name, version = line.split("==")
             pins[_normalized(name)] = version.strip()
     return pins
+
+
+def cv2_mismatch(pins: dict[str, str], imported: str | None) -> list[str]:
+    """The cv2 that imports, when it is not opencv-python's pinned release.
+
+    The pins hold two distributions of the same cv2 module, because LeRobot requires opencv-python-headless below
+    4.14 while robosuite and LIBERO require opencv-python. Both install into one cv2 folder, so which one imports
+    depends on the order pip installed them; the host checks the module itself.
+    """
+    expected = ".".join(pins["opencv-python"].split(".")[:3])
+    return [] if imported == expected else [f"cv2: imports {imported or 'nothing'}, pinned opencv-python {expected}"]
+
+
+def _imported_cv2_version() -> str | None:
+    try:
+        import cv2
+    except ImportError:
+        return None
+    return str(cv2.__version__)
 
 
 def _installed_version(name: str) -> str | None:
