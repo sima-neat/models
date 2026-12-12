@@ -64,6 +64,11 @@ export const ACCURACY_METRIC_LABELS = {
   wer: "WER",
   wer_as_written: "WER as written",
   cer: "CER",
+  libero_success_rate: "LIBERO success rate",
+  libero_spatial_success_rate: "LIBERO-Spatial success rate",
+  libero_object_success_rate: "LIBERO-Object success rate",
+  libero_goal_success_rate: "LIBERO-Goal success rate",
+  libero_10_success_rate: "LIBERO-Long success rate",
 };
 
 // Accuracy metrics with non-default units, directions or display settings; matches metrics.json.

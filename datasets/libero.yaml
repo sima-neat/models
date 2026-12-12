@@ -1,0 +1,5 @@
+# What every model evaluating its accuracy on LIBERO must report, by the model's task: the share of episodes whose
+# task the policy completed in the simulator. Each variant is one evaluation loop's protocol, such as lerobot.
+name: LIBERO
+required_metrics:
+  robot_manipulation: [libero_success_rate]
