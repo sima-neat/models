@@ -177,7 +177,7 @@ def _is_episode_key(entry: Any) -> bool:
 
 
 def installation_mismatches(root: Path | None, git, which) -> list[str]:
-    """What differs from the clone setup.sh makes: the Isaac-GR00T commit, a changed tracked file, LIBERO's commit,
+    """What differs from the clone setup.sh makes: the Isaac-GR00T or LIBERO commit, a changed tracked file of either,
     or the ffmpeg program NVIDIA's client records each episode's video with.
 
     `git(folder, *arguments)` returns git's output in `folder`; `which(program)` returns its path or None.
@@ -194,6 +194,9 @@ def installation_mismatches(root: Path | None, git, which) -> list[str]:
     libero = git(root / LIBERO_SUBMODULE, "rev-parse", "HEAD")
     if libero != LIBERO_COMMIT:
         mismatches.append(f"LIBERO: at {libero or 'no commit'}, pinned {LIBERO_COMMIT}")
+    changed = git(root / LIBERO_SUBMODULE, "status", "--porcelain", "--untracked-files=no")
+    if changed:
+        mismatches.append(f"LIBERO: tracked files differ from the commit: {changed.splitlines()[:3]}")
     if which("ffmpeg") is None:
         mismatches.append("ffmpeg: not found; NVIDIA's client records each episode's video with it")
     return mismatches
