@@ -5,7 +5,7 @@
 # Usage: setup.sh <directory> [--policy]
 #
 # Needs an NVIDIA GPU with its driver loaded, Ubuntu 24.04, the system packages below, and internet access to
-# github.com, PyPI and download.pytorch.org. It installs into <directory>: uv at a pinned release, a clone of
+# github.com and PyPI. It installs into <directory>: uv at a pinned release from PyPI, a clone of
 # Isaac-GR00T at the pinned commit with its LIBERO submodule, the simulator's virtual environment that NVIDIA's own
 # gr00t/eval/sim/LIBERO/setup_libero.sh builds inside the clone, and env.sh, which a shell sources before serve.py.
 # --policy also installs Isaac-GR00T's own environment from its lock file into <directory>/policy-venv, where a
@@ -27,7 +27,6 @@ ISAAC_GR00T_COMMIT=83485ee431d67abd90f3d7032e917df368bef05f
 LIBERO_COMMIT=8f1084e3132a39270c3a13ebe37270a43ece2a01
 # NVIDIA's README asks for uv without a version; this release built the verified environment.
 UV_VERSION=0.13.14
-UV_SHA256=7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595
 CLONE="$ROOT/Isaac-GR00T"
 VENV="$CLONE/gr00t/eval/sim/LIBERO/libero_uv/.venv"
 
@@ -44,9 +43,9 @@ FLAVOUR="$(dpkg-query -W -f '${Package}\n' 'nvidia-utils-*' 2>/dev/null \
 # libraries MuJoCo loads; libglu1-mesa: asked for by NVIDIA's README; libegl-dev, cmake, g++, make: LIBERO's
 # requirements build egl-probe from source, which needs the EGL headers (NVIDIA's README asks for libegl1-mesa-dev,
 # which only depends on libegl-dev) and a C++ toolchain; ffmpeg: NVIDIA's client records every episode's video with
-# it; git and curl: the clone and uv.
+# it; git: the clone; python3.12-venv: the environment uv is installed into.
 PACKAGES=("libnvidia-gl-$BRANCH$FLAVOUR" libegl1 libopengl0 libgl1 libglu1-mesa libegl-dev cmake g++ make ffmpeg git
-  curl)
+  python3.12-venv)
 missing=()
 for package in "${PACKAGES[@]}"; do
   dpkg-query -W -f '${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || missing+=("$package")
@@ -64,11 +63,9 @@ export PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" XDG_CACHE_HOME="$ROOT/cache" UV_
   UV_PYTHON_INSTALL_DIR="$ROOT/uv-python" TMPDIR="$ROOT/tmp" UV_NO_PROGRESS=1 LIBERO_CONFIG_PATH="$ROOT/libero" \
   MUJOCO_GL=egl PYOPENGL_PLATFORM=egl HF_HUB_DISABLE_TELEMETRY=1
 if [[ "$("$ROOT/bin/uv" --version 2>/dev/null)" != "uv $UV_VERSION"* ]]; then
-  curl -fsSL --retry 3 -o "$ROOT/tmp/uv.tar.gz" \
-    "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz"
-  echo "$UV_SHA256  $ROOT/tmp/uv.tar.gz" | sha256sum --check --quiet
-  tar -xzf "$ROOT/tmp/uv.tar.gz" -C "$ROOT/bin" --strip-components 1 uv-x86_64-unknown-linux-gnu/uv
-  rm "$ROOT/tmp/uv.tar.gz"
+  [[ -x "$ROOT/uv-venv/bin/python" ]] || python3.12 -m venv "$ROOT/uv-venv"
+  "$ROOT/uv-venv/bin/python" -m pip install --quiet --disable-pip-version-check "uv==$UV_VERSION"
+  ln -sf "$ROOT/uv-venv/bin/uv" "$ROOT/bin/uv"
 fi
 
 # The demonstration data and videos of the repository are in Git LFS; the evaluation needs none of them.

@@ -161,7 +161,7 @@ tools/simulator_hosts/gr00t_libero/setup.sh <install-directory> [--policy]
 ```
 
 The script needs the GL libraries of the loaded NVIDIA driver, `libglu1-mesa`,
-`libegl-dev`, `cmake`, `g++`, `make`, `ffmpeg`, `git` and `curl` on the machine,
+`libegl-dev`, `cmake`, `g++`, `make`, `ffmpeg`, `git` and `python3.12-venv` on the machine,
 and names those missing for an administrator. It installs uv, clones Isaac-GR00T
 and its LIBERO submodule at the pinned commits, and runs NVIDIA's
 `gr00t/eval/sim/LIBERO/setup_libero.sh` unchanged, with `constraints.txt` for the
