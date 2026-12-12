@@ -208,6 +208,28 @@ def test_answer_requests_resumes_the_same_session_after_a_drop():
     assert run.records == [{"episode": 7, "success": False}] and run.devkit["sessions"] == 2
 
 
+def test_answer_requests_dials_again_when_the_host_goes_silent():
+    listener, address = _listener()
+    hellos, held = [], []
+
+    def script(connection, hello):
+        closed_loop.send_frame(connection, {"op": "accept"})
+        if not hello["resume"]:
+            held.append(connection.dup())  # a hung host: the connection stays open and nothing arrives
+            return False
+        closed_loop.send_frame(connection, {"op": "done", "records": [{"episode": 7, "success": True}]})
+        closed_loop.receive_frame(connection)
+        return True
+
+    host = _host(listener, script, hellos)
+    run = closed_loop.answer_requests(address, TOKEN, {}, _echo_policy, idle_limit_s=0.3)
+    host.join(10)
+    held[0].close()
+
+    assert [hello["resume"] for hello in hellos] == [False, True]
+    assert run.records == [{"episode": 7, "success": True}] and run.devkit["sessions"] == 2
+
+
 def test_answer_requests_stops_on_a_reject_with_the_reason():
     listener, address = _listener()
 

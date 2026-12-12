@@ -45,6 +45,9 @@ CONNECT_WAIT_S = 900.0
 # After a dropped connection the host keeps the run for a minute, so a new dial must come sooner.
 REDIAL_WAIT_S = 30.0
 REDIALS = 3
+# A host that stays silent this long without closing the connection, such as a hung host or a dead tunnel, counts as
+# a lost connection. The host sends a request at least every few seconds while it runs episodes.
+IDLE_LIMIT_S = 600.0
 
 
 class ProtocolError(ConnectionError):
@@ -134,13 +137,14 @@ def answer_requests(
     *,
     connect_wait_s: float = CONNECT_WAIT_S,
     redials: int = REDIALS,
+    idle_limit_s: float = IDLE_LIMIT_S,
 ) -> Run:
     """Dial the simulator host, send `hello`, answer each request with `answer` in arrival order until `done`.
 
     `hello` holds the benchmark's fields, such as the drawn episodes; the protocol, token, session and resume flag
     are added here. An exception `answer` raises becomes that request's `error` reply, and the host decides what
-    the episode then records. A dropped connection is dialled again up to `redials` times; the caller keeps the
-    model loaded across them.
+    the episode then records. A dropped connection, or one on which the host sends nothing for `idle_limit_s`, is
+    dialled again up to `redials` times; the caller keeps the model loaded across them.
 
     Raises:
         SystemExit: the host is unreachable, rejects the run, or is lost for good.
@@ -149,7 +153,7 @@ def answer_requests(
     timing: dict[str, Any] = {"requests": 0, "errors": 0, "answer_ms": [], "first_request": None, "sessions": 0}
     wait_s = connect_wait_s
     while True:
-        connection = _dial(address, wait_s)
+        connection = _dial(address, wait_s, idle_limit_s)
         timing["sessions"] += 1
         try:
             send_frame(connection, {"op": "hello", **hello, "protocol": PROTOCOL, "token": token,
@@ -163,6 +167,8 @@ def answer_requests(
             records = _serve(connection, answer, timing)
             return Run(records=records, host=accepted, devkit=_devkit_timing(timing))
         except (OSError, ConnectionError) as error:
+            if isinstance(error, TimeoutError):
+                error = ConnectionError(f"the host sent nothing for {idle_limit_s:.0f} s")
             if timing["sessions"] > redials:
                 raise SystemExit(f"lost simulator host {_name(address)}: {error}") from error
             _log(f"connection to {_name(address)} lost after {timing['requests']} requests ({error}); dialling again")
@@ -212,13 +218,13 @@ def _devkit_timing(timing: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _dial(address: tuple[str, int], wait_s: float) -> socket.socket:
+def _dial(address: tuple[str, int], wait_s: float, idle_limit_s: float) -> socket.socket:
     deadline = time.monotonic() + wait_s
     while True:
         try:
             connection = socket.create_connection(address, timeout=30)
             connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            connection.settimeout(None)
+            connection.settimeout(idle_limit_s)
             return connection
         except OSError as error:
             if time.monotonic() >= deadline:
