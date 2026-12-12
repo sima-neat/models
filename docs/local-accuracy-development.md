@@ -156,7 +156,7 @@ A speech recognition model reads, transcribes, and scores its recordings with
 the shared speech modules, so every model is measured the same way:
 
 ```python
-from model_inputs import fleurs, librispeech
+from model_inputs import fleurs, librispeech, subset
 from model_report import speech_accuracy, speech_error_rates
 
 DATASETS = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}  # as model.yaml names them

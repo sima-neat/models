@@ -92,7 +92,7 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: librispeech, split: test-other}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk; no language given; the seeded sample of 2,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores; wer and cer after Whisper's English text normalization
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk; no language given; the seeded sample of 2,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores, re-scored with the shared scorer from the whole-split run's saved transcripts; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0477, wer_as_written: 0.0503, cer: 0.0253}
 # The model card's Open ASR Leaderboard table scores LibriSpeech test-other with offline decoding of whole
 # recordings, so it does not match this package's buffered windows either.

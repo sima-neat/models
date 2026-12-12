@@ -206,7 +206,10 @@ a protocol the package cannot match, such as offline decoding of whole
 recordings against a streaming package. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
 with ONNX Runtime on a host and scores it with the model's own `accuracy.py`, so
 only the model execution differs from the DevKit measurement. Its docstring
-names the ONNX it reads.
+names the ONNX it reads. Measure the baseline with the same `--limit` the stage
+uses, because a model whose greedy decoder loops on a few recordings scores the
+whole split differently from the sample: Whisper Small's FP32 WER on LibriSpeech
+test-other is 0.1148 on the 2,939 recordings and 0.0957 on the seeded 2,000.
 
 A model packaged as a deployment folder has no ONNX to run on a host. Its
 `fp32_baseline_accuracy.py` runs the pinned checkpoint in FP32 with

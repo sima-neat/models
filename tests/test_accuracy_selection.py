@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 ACCURACY_SCRIPTS = sorted(ROOT.glob("models/*/scripts/accuracy.py"))
 SELECTING_SCRIPTS = sorted([*ACCURACY_SCRIPTS, *ROOT.glob("models/*/scripts/fp32_baseline_accuracy.py")])
-# The shared draws. A speech model draws its recordings with fleurs.sample, which selects as subset.sample does.
+# The shared draws. Every script draws with subset.sample; fleurs.sample wraps it for callers outside the scripts.
 SHARED_DRAWS = {"subset.sample", "fleurs.sample"}
 SEEDED_DRAWS = {"random.Random", "Random"}
 LIMITS = {"limit", "args.limit"}
