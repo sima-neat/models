@@ -84,6 +84,13 @@ def _framed(body: bytes) -> bytes:
         (_framed(b"not json"), "malformed"),
         (_framed(b'{"arrays":[{"name":"x","dtype":"object","shape":[1]}]}'), "malformed"),
         (_framed(b'{"arrays":[{"name":"x","dtype":"uint8","shape":[99999999]}]}'), "payload of"),
+        (_framed(b'{"arrays":[{"name":"x","dtype":"uint8","shape":[4294967296,4294967296]}]}'), "payload of"),
+        (_framed(b"[]"), "malformed"),
+        (_framed(b'"text"'), "malformed"),
+        (_framed(b'{"arrays":{}}'), "malformed"),
+        (_framed(b'{"arrays":[{"name":"x","dtype":"uint8","shape":[-1]}]}'), "malformed"),
+        (_framed(b'{"arrays":[{"name":"x","dtype":"uint8","shape":[1.5]}]}'), "malformed"),
+        (_framed(b'{"arrays":[7]}'), "malformed"),
     ],
 )
 def test_receive_frame_rejects_a_broken_or_oversized_frame(frame, error):
@@ -92,6 +99,18 @@ def test_receive_frame_rejects_a_broken_or_oversized_frame(frame, error):
 
     with pytest.raises(closed_loop.ProtocolError, match=error):
         closed_loop.receive_frame(right)
+
+
+def test_receive_frame_applies_the_callers_limits():
+    left, right = socket.socketpair()
+    closed_loop.send_frame(left, {"op": "hello"}, {"x": np.zeros(1, np.uint8)})
+
+    with pytest.raises(closed_loop.ProtocolError, match="payload of 1 bytes is above 0"):
+        closed_loop.receive_frame(right, max_payload_bytes=0)
+    left, right = socket.socketpair()
+    closed_loop.send_frame(left, {"op": "hello", "pad": "x" * 100})
+    with pytest.raises(closed_loop.ProtocolError, match="is above 64"):
+        closed_loop.receive_frame(right, max_header_bytes=64)
 
 
 def test_send_frame_rejects_an_unsupported_dtype():
@@ -105,8 +124,8 @@ def test_send_frame_rejects_an_unsupported_dtype():
     "environment, error",
     [
         ({}, "SIMULATOR_HOST_ENDPOINT is not set"),
-        ({"SIMULATOR_HOST_ENDPOINT": "simhost"}, "expected <simulator-host>:<port>"),
-        ({"SIMULATOR_HOST_ENDPOINT": "simhost:0"}, "expected <simulator-host>:<port>"),
+        ({"SIMULATOR_HOST_ENDPOINT": "simhost"}, "is not <simulator-host>:<port>$"),
+        ({"SIMULATOR_HOST_ENDPOINT": "simhost:0"}, "is not <simulator-host>:<port>$"),
         ({"SIMULATOR_HOST_ENDPOINT": "simhost:4000"}, "SIMULATOR_HOST_TOKEN is not set"),
     ],
 )

@@ -21,6 +21,7 @@ A frame is a 4-byte big-endian header length, a UTF-8 JSON header, then the arra
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import struct
@@ -45,6 +46,8 @@ DTYPES = {"bool", "uint8", "int32", "int64", "float16", "float32", "float64"}
 CONNECT_WAIT_S = 900.0
 # After a dropped connection the host keeps the run for a minute, so a new dial must come sooner.
 REDIAL_WAIT_S = 30.0
+# Enough for a tunnel or a network path that drops and comes back a few times in a row; a host that drops the
+# connection more often without answering anything in between is broken, and waiting longer only delays the failure.
 REDIALS = 3
 # A host that stays silent this long without closing the connection, such as a hung host or a dead tunnel, counts as
 # a lost connection. The host sends a request at least every few seconds while it runs episodes.
@@ -90,22 +93,27 @@ def send_frame(connection: socket.socket, header: Mapping[str, Any], arrays: Map
     connection.sendall(struct.pack(">I", len(body)) + body + b"".join(payload))
 
 
-def receive_frame(connection: socket.socket) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+def receive_frame(
+    connection: socket.socket, max_header_bytes: int = MAX_HEADER_BYTES, max_payload_bytes: int = MAX_PAYLOAD_BYTES
+) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """One frame. Raises ProtocolError for a frame outside the protocol or above the given sizes."""
     (length,) = struct.unpack(">I", _receive_exactly(connection, 4))
-    if length > MAX_HEADER_BYTES:
-        raise ProtocolError(f"frame header of {length} bytes is above {MAX_HEADER_BYTES}")
+    if length > max_header_bytes:
+        raise ProtocolError(f"frame header of {length} bytes is above {max_header_bytes}")
     try:
         header = json.loads(_receive_exactly(connection, length))
+        if not isinstance(header, dict) or not isinstance(header.get("arrays"), list):
+            raise TypeError("expected a JSON object with a list of arrays")
         listed = header.pop("arrays")
         layouts = [
-            (str(entry["name"]), _dtype(entry["dtype"]), tuple(int(size) for size in entry["shape"]))
+            (str(entry["name"]), _dtype(entry["dtype"]), tuple(_size(size) for size in entry["shape"]))
             for entry in listed
         ]
     except (ValueError, KeyError, TypeError) as error:
         raise ProtocolError(f"malformed frame header: {error}") from error
-    sizes = [dtype.itemsize * int(np.prod(shape, dtype=np.int64)) for _, dtype, shape in layouts]
-    if any(size < 0 for size in sizes) or sum(sizes) > MAX_PAYLOAD_BYTES:
-        raise ProtocolError(f"frame payload of {sum(sizes)} bytes is outside 0 to {MAX_PAYLOAD_BYTES}")
+    sizes = [dtype.itemsize * math.prod(shape) for _, dtype, shape in layouts]  # Python integers do not overflow
+    if sum(sizes) > max_payload_bytes:
+        raise ProtocolError(f"frame payload of {sum(sizes)} bytes is above {max_payload_bytes}")
     arrays = {
         name: np.frombuffer(_receive_exactly(connection, size), dtype).reshape(shape)
         for (name, dtype, shape), size in zip(layouts, sizes, strict=True)
@@ -124,7 +132,7 @@ def host_from_environment(environment: Mapping[str, str] = os.environ) -> tuple[
         )
     host, _, port = endpoint.rpartition(":")
     if not host or not port.isdigit() or not 0 < int(port) < 65536:
-        raise SystemExit(f"{ENDPOINT_VARIABLE}={endpoint!r}: expected <simulator-host>:<port>")
+        raise SystemExit(f"{ENDPOINT_VARIABLE} is not <simulator-host>:<port>")  # the value stays out of the log
     if not token:
         raise SystemExit(f"{TOKEN_VARIABLE} is not set: expected the token the simulator host was started with")
     return (host.strip("[]"), int(port)), token
@@ -145,13 +153,16 @@ def answer_requests(
     `hello` holds the benchmark's fields, such as the drawn episodes; the protocol, token, session and resume flag
     are added here. An exception `answer` raises becomes that request's `error` reply, and the host decides what
     the episode then records. A dropped connection, or one on which the host sends nothing for `idle_limit_s`, is
-    dialled again up to `redials` times; the caller keeps the model loaded across them.
+    dialled again, up to `redials` times in a row without an answered request between them; the caller keeps the
+    model loaded across them.
 
     Raises:
         SystemExit: the host is unreachable, rejects the run, or is lost for good.
     """
     session = uuid.uuid4().hex
-    timing: dict[str, Any] = {"requests": 0, "errors": 0, "answer_ms": [], "first_request": None, "sessions": 0}
+    # "drops" counts the connections lost since the last answered request: the re-dial budget is per outage.
+    timing: dict[str, Any] = {"requests": 0, "errors": 0, "answer_ms": [], "first_request": None, "sessions": 0,
+                              "drops": 0}
     wait_s = connect_wait_s
     while True:
         connection = _dial(address, wait_s, idle_limit_s)
@@ -170,7 +181,8 @@ def answer_requests(
         except (OSError, ConnectionError) as error:
             if isinstance(error, TimeoutError):
                 error = ConnectionError(f"the host sent nothing for {idle_limit_s:.0f} s")
-            if timing["sessions"] > redials:
+            timing["drops"] += 1
+            if timing["drops"] > redials:
                 raise SystemExit(f"lost the simulator host: {error}") from error
             _log(f"connection to the simulator host lost after {timing['requests']} requests ({error}); dialling again")
             wait_s = REDIAL_WAIT_S
@@ -201,6 +213,7 @@ def _serve(connection: socket.socket, answer: Callable[[Request], Mapping[str, n
             continue
         milliseconds = (time.perf_counter() - started) * 1e3
         timing["requests"] += 1
+        timing["drops"] = 0
         timing["answer_ms"].append(milliseconds)
         send_frame(connection, {"op": "reply", "id": request.id, "ms": round(milliseconds, 3)}, outputs)
 
@@ -241,6 +254,12 @@ def _receive_exactly(connection: socket.socket, size: int) -> bytes:
             raise ConnectionError("peer closed the connection")
         data += chunk
     return bytes(data)
+
+
+def _size(value: Any) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"array dimension {value!r} is not a non-negative integer")
+    return value
 
 
 def _dtype(name: str) -> np.dtype:
