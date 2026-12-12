@@ -174,11 +174,13 @@ and 18 GB, most of it uv's cache.
 
 Start it as in step 2, with `. <install-directory>/env.sh` and
 `python -m simulator_hosts.gr00t_libero.serve`. The default is at most 4 copies:
-a DevKit answers a GR00T N1.7 request in about 192 ms, once per 8 steps of a
+a DevKit answers a GR00T N1.7 request in about 193 ms, once per 8 steps of a
 copy, so a few copies keep it busy, and NVIDIA's client gives up on a request
-after 15 s. No copy starts an episode before the host has accepted the DevKit's
-hello. When the DevKit drops and dials again, the episodes waiting on it fail
-and run once more from their start.
+after 15 s. With four copies on a host whose simulator took 54 ms a step, the
+DevKit was about 90 % busy and GR00T N1.7 LIBERO Spatial's 200 episodes, 3,429
+requests, took 12 minutes. No copy starts an episode before the host has
+accepted the DevKit's hello. When the DevKit drops and dials again, the episodes
+waiting on it fail and run once more from their start.
 
 NVIDIA's client records a video of every episode. The host writes them into
 `<host-output-directory>/videos/<suite>/`, one folder per episode and attempt;

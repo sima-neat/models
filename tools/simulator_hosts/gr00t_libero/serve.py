@@ -51,7 +51,7 @@ LIBERO_SUBMODULE = "external_dependencies/LIBERO"
 # share of waiting for the DevKit behind the other copies, and each episode first builds its environment in about
 # 5 s. An episode slower than 2 s a step is a copy hung inside the simulator; the 720-step cap gives 24 minutes.
 SLOW_STEP_S = 2.0
-# One DevKit answers a GR00T N1.7 request in about 192 ms, once per 8 steps of a copy, so about three copies keep it
+# One DevKit answers a GR00T N1.7 request in about 193 ms, once per 8 steps of a copy, so about three copies keep it
 # busy; more only lengthen its queue, against NVIDIA's client, which gives up on a request after 15 s.
 MAX_COPIES = 4
 
