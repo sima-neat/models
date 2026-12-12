@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from model_inputs.closed_loop import TOKEN_VARIABLE
+from packaging.version import InvalidVersion, Version
 
 from simulator_hosts.broker import EXIT_INSTALL, Broker, Plan, Rejected, run_copy
 from simulator_hosts.lerobot_libero import manifest as libero_manifest
@@ -140,13 +141,23 @@ def check_hello(manifest: dict[str, Any], hello: dict[str, Any]) -> Plan:
 
 
 def installed_mismatches(pins: dict[str, str], installed_version) -> list[str]:
-    """Each pinned package whose installed version differs, ignoring a local label such as +cpu."""
+    """Each pinned package whose installed version differs, ignoring a local label such as +cpu.
+
+    Versions compare as pip compares them: a package may record 0.1.1-2209072238 for the pinned 0.1.1.post2209072238.
+    """
     mismatches = []
     for name, version in pins.items():
         installed = installed_version(name)
-        if installed is None or installed.split("+")[0] != version:
+        if installed is None or _public(installed) != _public(version):
             mismatches.append(f"{name}: installed {installed or 'nothing'}, pinned {version}")
     return mismatches
+
+
+def _public(version: str) -> str:
+    try:
+        return Version(version).public
+    except InvalidVersion:
+        return version.split("+")[0]
 
 
 def physical_cores() -> int:

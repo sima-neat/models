@@ -313,9 +313,11 @@ def test_constraints_pin_every_package_once_with_an_exact_version():
 
 
 def test_installed_mismatches_name_each_package_that_differs_and_ignore_a_local_label():
-    installed = {"torch": "2.15.0+cpu", "mujoco": "3.3.6"}
+    installed = {"torch": "2.15.0+cpu", "mujoco": "3.3.6", "thop": "0.1.1-2209072238"}
 
-    mismatches = serve.installed_mismatches({"torch": "2.15.0", "mujoco": "3.3.7", "lerobot": "0.7.0"}, installed.get)
+    mismatches = serve.installed_mismatches(
+        {"torch": "2.15.0", "mujoco": "3.3.7", "lerobot": "0.7.0", "thop": "0.1.1.post2209072238"}, installed.get
+    )
 
     assert mismatches == ["mujoco: installed 3.3.6, pinned 3.3.7", "lerobot: installed nothing, pinned 0.7.0"]
 
