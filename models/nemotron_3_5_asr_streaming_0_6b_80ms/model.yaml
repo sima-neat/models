@@ -70,7 +70,8 @@ pipeline:
 accuracy:
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
-  # 80 ms chunks took about 3.7 s per recording on a DevKit, so all 647 would take 40 of the benchmark job's 45 minutes.
+  # Each 80 ms chunk runs the whole encoder, four times the calls of the 320 ms package, so 80 ms chunks took about 3.7 s
+  # per recording on a DevKit and all 647 would take 40 of the benchmark job's 45 minutes.
   # A seeded 200 take about 12.
   samples: 200
 

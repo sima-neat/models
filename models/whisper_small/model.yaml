@@ -45,7 +45,8 @@ build_profiles:
 
 accuracy:
   # Caps each dataset at a seeded sample, so the accuracy stage fits the job's time: FLEURS's 647 recordings are
-  # all scored, and 2,000 of LibriSpeech test-other's 2,939, the same sample Parakeet scores.
+  # all scored, and 2,000 of LibriSpeech test-other's 2,939, the same sample Parakeet scores. The FP32 baseline scores 0.1148 wer on the whole split and 0.0957 on
+  # this sample, because greedy decoding loops on a few recordings outside it; the DevKit is judged against the sample.
   samples: 2000
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}

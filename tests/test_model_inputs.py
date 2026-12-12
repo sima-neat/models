@@ -351,7 +351,6 @@ def test_librispeech_requires_a_transcript_file(tmp_path: Path) -> None:
         librispeech.recordings(tmp_path)
 
 
-
 def test_librispeech_audio_reads_pcm16_as_float32_at_full_scale(tmp_path: Path) -> None:
     dataset = _write_librispeech(tmp_path, {"1-2": {"1-2-0000": ("A", 3), "1-2-0001": ("B", 2)}})
     # An unknown chunk of odd size, with its padding byte, sits between the format and the audio.
