@@ -167,7 +167,7 @@ def test_feeding_proof_scores_each_feed_against_the_saved_fp32_actions(script: M
     cosines = script.feeding_proof(StandInPolicy(), tmp_path)
 
     assert set(cosines) == {"as_run", "images_not_turned", "cameras_swapped"}
-    assert cosines["as_run"] == {"mean": 1.0, "min": 1.0}
+    assert cosines["as_run"] == {"median": 1.0, "mean": 1.0, "min": 1.0, "share_at_least_0.999": 1.0}
 
 
 def test_feeding_proof_needs_saved_requests(script: ModuleType, tmp_path: Path) -> None:

@@ -88,6 +88,19 @@ SmolVLA LIBERO's flow-matching noise for each request is drawn from the
 episode's seed and the request's index, so the result does not depend on how
 many simulator copies run, and its FP32 baseline uses the same noise.
 
+Before the first run of a new build, check that the DevKit feeds the policy as
+the FP32 baseline does. Run `fp32_baseline_accuracy.py --limit 4
+--save-requests <folder>` against the host on a machine with a GPU, copy the
+folder to the DevKit, and run `accuracy.py --deployment <deployment-folder>
+--feeding-proof <folder>`. It prints, for the feed as in a run and for two wrong
+feeds, the median, mean and minimum cosine between the DevKit's and the FP32
+action chunks, and the share of requests at or above 0.999. Fed correctly, the
+median is near 1 and most requests are at or above 0.999; the wrong feeds are
+far below. A few low requests are expected: where the gripper closes or opens a
+few steps apart in the two chunks, the cosine of that chunk is about 0.96. For
+SmolVLA LIBERO, 84 requests of four episodes gave a median of 0.99988 as run,
+with 78 of them at or above 0.999, against 0.50 and 0.70 for the wrong feeds.
+
 ## 4. Read the result
 
 The DevKit writes `results/accuracy/model-report.json` with the success rate

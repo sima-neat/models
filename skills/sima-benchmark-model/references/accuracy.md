@@ -211,9 +211,12 @@ gives the commands for one GPU machine and one DevKit.
   many simulator copies run, and the FP32 baseline can use the same noise.
 - Check the feed before the episodes: run the same saved observations and noise
   through the FP32 policy and the compiled one, and compare their action chunks.
-  The cosine of a SmolVLA LIBERO chunk is about 0.9996 when fed as in training,
-  and clearly lower with the camera images not turned by 180 degrees or with the
-  cameras swapped. A wrong feed otherwise shows only as a lower success rate.
+  Judge by the median over the requests: for SmolVLA LIBERO it is 0.99988 when
+  fed as in training, and 0.50 with the camera images not turned by 180 degrees
+  or 0.70 with the cameras swapped. A few chunks score about 0.96 even when fed
+  right, where the gripper closes or opens a few steps apart from the FP32
+  chunk's, so the mean and the minimum mislead. A wrong feed otherwise shows
+  only as a lower success rate.
 - Episodes do not repeat exactly from run to run. Two identical FP32 runs of 80
   LIBERO episodes ended the same way in 76 of them, so a 400-episode score moves
   by well under one point between runs, while a suite of 100 episodes moves more.

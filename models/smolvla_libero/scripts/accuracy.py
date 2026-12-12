@@ -193,7 +193,10 @@ def feeding_proof(model: Any, folder: Path) -> dict[str, dict[str, float]]:
     """How closely the compiled policy's actions follow the FP32 policy's on the same saved requests, per feed.
 
     Fed as in a run, the cosine of each 50 x 7 chunk is near 1; with the images not turned or the cameras swapped
-    it must be clearly lower, or a wrong feed would show only as a lower success rate.
+    it must be clearly lower, or a wrong feed would show only as a lower success rate. Each feed reports the median,
+    mean and minimum cosine and the share of requests at or above 0.999. A correct feed has a median near 1 and most
+    requests at or above 0.999, while the wrong feeds are far below. A few low requests are expected even when fed
+    right: where the gripper closes or opens a few steps apart from the FP32 chunk's, the cosine is about 0.96.
     """
     saved = sorted(folder.glob("*.npz"))
     if not saved:
@@ -206,7 +209,9 @@ def feeding_proof(model: Any, folder: Path) -> dict[str, dict[str, float]]:
             for feed in FEEDS:
                 actions = act(model, fed_images(images, feed), request[STATE], str(request["text"]), request["noise"])
                 cosines[feed].append(_cosine(actions.reshape(-1), reference))
-    return {feed: {"mean": round(float(np.mean(values)), 5), "min": round(float(np.min(values)), 5)}
+    return {feed: {"median": round(float(np.median(values)), 5), "mean": round(float(np.mean(values)), 5),
+                   "min": round(float(np.min(values)), 5),
+                   "share_at_least_0.999": round(float(np.mean(np.asarray(values) >= 0.999)), 4)}
             for feed, values in cosines.items()}
 
 
