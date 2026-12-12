@@ -160,6 +160,59 @@ calibrates `w8a8` from the registered `coco-2017-cal` archive, so other images i
 `cal2017` give a different INT8 model. The `w16a16` and `w8a16` build profiles use no
 calibration dataset.
 
+Other models differ here:
+
+- A model whose `calibrations` entry names another dataset reads another layout. `models/<model id>/scripts/calibration.py` gives the folder name, the file extensions, and the number of images that model's `compile.py` takes.
+- A model whose `accuracy.datasets` pins another dataset reads another layout there too. `models/<model id>/scripts/accuracy.py` gives the folders and files it reads.
+- SuperPoint calibrates from the HPatches sequences, which the rest of this step prepares.
+
+**Prepare SuperPoint's calibration archive.**
+[`models/superpoint/scripts/calibration.py`](../models/superpoint/scripts/calibration.py)
+opens a `.tar.gz` archive and takes the `.ppm` members two folders under a folder named
+`cal`, so each image sits at `hpatches/cal/<sequence>/<n>.ppm`. It then picks 20 of them
+with a fixed seed, the `calibration_samples` value that
+[`models/superpoint/model.yaml`](../models/superpoint/model.yaml) sets for `w8a8`. Build an
+equivalent archive from the public HPatches sequences release, a 1.3 GB download:
+
+```bash
+hpatches=/data/hpatches
+mkdir -p "$hpatches"
+curl -L -o "$hpatches/hpatches-sequences-release.zip" \
+  https://huggingface.co/datasets/vbalnt/hpatches/resolve/main/hpatches-sequences-release.zip
+unzip -q "$hpatches/hpatches-sequences-release.zip" -d "$hpatches"
+mkdir -p "$hpatches/hpatches/cal"
+for sequence in i_kurhaus i_lionday i_table i_whitebuilding i_zion \
+  v_apprentices v_calder v_dogman v_graffiti v_home; do
+  cp -R "$hpatches/hpatches-sequences-release/$sequence" "$hpatches/hpatches/cal/"
+done
+tar -czf "$hpatches/hpatches-cal.tar.gz" -C "$hpatches" hpatches
+```
+
+Count the images the archive holds:
+
+```bash
+tar -tzf "$hpatches/hpatches-cal.tar.gz" | grep -c '\.ppm$'
+```
+
+The command prints `60`, the six images of each of the ten sequences. Then point
+`calibration` at the archive, which step 5 passes as `compile.py --dataset`:
+
+```bash
+calibration="$hpatches/hpatches-cal.tar.gz"
+```
+
+These ten sequences are the ones the registered `hpatches-cal` archive holds, so an archive
+built from them holds the calibration images of the published `w8a8` model. `calibration.py`
+reads no other member, so an archive whose other files differ calibrates the same model. Any
+other set of at least 20 `.ppm` files under `hpatches/cal/<sequence>/` also calibrates a
+working model, but the compiler chooses its INT8 ranges from those images, so the result
+differs from the published model.
+
+HPatches states no terms for its sequence images. Its
+[`references.txt`](https://github.com/hpatches/hpatches-dataset/blob/master/references.txt)
+names the sources the sequences come from and asks you to cite them. Satisfy yourself about
+the terms that apply to your own use before you download the release.
+
 ### 4. Convert the checkpoint to ONNX
 
 Run this on the machine with your clone:
@@ -385,6 +438,7 @@ describes that run.
 | `No module named 'model_registry'` | `PYTHONPATH` lacks `tools`, or the command runs outside the repository root. | Run the command from the repository root with `PYTHONPATH=tools`. |
 | `the INT8 build requires --dataset from dataset-registry` | `compile.py` ran for `w8a8` without `--dataset`. | Pass the calibration archive or directory from step 3. |
 | `cannot select 20 calibration images from 0 cal2017 images` | The calibration input has no folder named `cal2017`, or the folder holds fewer than 20 images. | Put at least 20 images in a folder named `cal2017`. |
+| `cannot select 20 calibration images from 0 cal images` | SuperPoint's calibration archive has no `.ppm` files at `hpatches/cal/<sequence>/`, or it holds fewer than 20 of them. | Rebuild the archive as [step 3](#3-get-the-datasets) describes, then count its images again. |
 | `--model must be the verified ONNX source, not <path>` | The `--model` path does not end in `.onnx`. | Pass `build/yolo26n/onnx/model.onnx`. |
 | `has no images under val2017/` | The dataset directory does not hold `val2017/` directly. | Pass the folder that contains `val2017/` and `annotations/`. |
 | `No module named 'model_report'` | `PYTHONPATH` lacks `tools`, or the command runs outside the folder that holds `tools/`. | Run from `/media/nvme/neat-tests/yolo26n` with `PYTHONPATH=tools`. |
