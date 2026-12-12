@@ -710,6 +710,33 @@ class WhisperModel:
     assert (output / "compile.py").read_bytes() == recipe.with_suffix(".py").read_bytes()
 
 
+def test_policy_recipe_reads_the_backbone_from_its_pinned_folder(tmp_path):
+    model_id = "smolvla_libero"
+    source = load_and_validate_model(ROOT / "models" / model_id)["components"][0]["source"]
+    checkpoint = tmp_path / "source with spaces" / "smolvla_libero"
+    for item in source["files"]:
+        (checkpoint / item["path"]).parent.mkdir(parents=True, exist_ok=True)
+        (checkpoint / item["path"]).write_text("{}")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    executable = tools / "llima-compile"
+    executable.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                          'open(os.environ["COMPILE_ARGUMENTS"], "w").write(json.dumps(sys.argv[1:]))\n')
+    executable.chmod(0o755)
+    captured = tmp_path / "arguments.json"
+    subprocess.run(["bash", str(ROOT / "models" / model_id / "scripts/compile.sh"), str(checkpoint),
+                    str(tmp_path / "out"), "--num_fixtures", "8"], check=True, env={
+        **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "COMPILE_ARGUMENTS": str(captured),
+    })
+
+    arguments = json.loads(captured.read_text())
+    backbone = Path(arguments[arguments.index("--tokenizer") + 1])
+    assert backbone.parent == checkpoint
+    pinned = {item["path"] for item in source["files"]}
+    assert {f"{backbone.name}/config.json", f"{backbone.name}/tokenizer.json"} <= pinned
+    assert arguments[-2:] == ["--num_fixtures", "8"]
+
+
 def _compiled_candidate(tmp_path, environment, components):
     """A repository whose on-demand fixture_model compiled components, with their compile output."""
     root = tmp_path / "repository"
