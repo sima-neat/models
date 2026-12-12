@@ -10,11 +10,10 @@ accuracy:
         wer: 0.0470
         wer_as_written: 0.0548
         cer: 0.0200
-      # Provisional: the FP32 baseline, until the first DevKit run measures the W8A16 build.
       librispeech-val:
-        wer: 0.0401
-        wer_as_written: 0.0428
-        cer: 0.0175
+        wer: 0.0391
+        wer_as_written: 0.0419
+        cer: 0.0166
 performance:
   run_tests: true
   expected:
