@@ -34,6 +34,11 @@
     "summary": "Use and redistribution of the model and its derivatives are subject to Meta’s DINOv3 License, which must accompany every copy and bars military, nuclear, espionage, weapons and other uses that trade controls prohibit. Include the license.",
     "downloadable": true
   },
+  "LicenseRef-Gemma": {
+    "name": "Gemma Terms of Use",
+    "summary": "Use and redistribution of the model and its derivatives are subject to Google’s Gemma Terms of Use and its Prohibited Use Policy, whose use restrictions every recipient must also accept. Include a copy of the terms, the notice that Gemma is provided under them, and a statement of any change made.",
+    "downloadable": true
+  },
   "LicenseRef-LFM-Open-1.0": {
     "name": "LFM Open License v1.0",
     "summary": "Use and redistribution are subject to Liquid AI's license. Commercial use by organizations meeting its revenue threshold requires a separate license. Include the license and notices.",

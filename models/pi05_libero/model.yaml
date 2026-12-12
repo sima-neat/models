@@ -1,0 +1,50 @@
+build-on-demand: true
+display_name: π0.5 LIBERO
+parameter_count_billion: 3.62
+description: Turns camera images, the robot's state and a task instruction into a chunk of robot arm actions.
+model_type: vla
+tasks: [robot_manipulation]
+
+modalities:
+  inputs: [image, robot_state, text]
+  outputs: [robot_actions]
+
+architecture: pi05
+
+license:
+  spdx: LicenseRef-Gemma
+  redistribution: allowed
+  attribution: Derived from lerobot/pi05_libero_finetuned_v044 and google/paligemma-3b-pt-224. Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms.
+
+compilation:
+  format: huggingface
+  source:
+    repository: lerobot/pi05_libero_finetuned_v044
+    revision: 7152f13e34c6c115d808aea0e5d08aca74eac14b
+    main_file: config.json
+    files:
+      config.json: {sha256: 2f6d4b96b032593e1de65b391ee7252a70227bff398ef1b94658fea17818142f, size_bytes: 2170}
+      model.safetensors: {sha256: 877b3ec1130548b69af7f8aeef3ec9d3fc7738040f0b9beb490857ec970997ae, size_bytes: 7473096344}
+      policy_postprocessor.json: {sha256: 37d719a6584600988e6c343306d2eaee0575109f235ad500313577f73e47e8a1, size_bytes: 660}
+      policy_postprocessor_step_0_unnormalizer_processor.safetensors: {sha256: a002c0df7f79c5b169c5a899ad151d4ea1bed246c7d82bd93ed1556558d517a9, size_bytes: 7668}
+      policy_preprocessor.json: {sha256: 3d669ffc18d0364536735d8203076dcc69d3a6523aa5956ccaada3f9e1e6b748, size_bytes: 1903}
+      policy_preprocessor_step_2_normalizer_processor.safetensors: {sha256: a002c0df7f79c5b169c5a899ad151d4ea1bed246c7d82bd93ed1556558d517a9, size_bytes: 7668}
+      train_config.json: {sha256: 199518b79faeaef0877e9a1eb5f2df6884902476a7d4491c7f865142c3fe90fd, size_bytes: 5621}
+      # The policy's preprocessor names its PaliGemma tokenizer (tokenizer_name), which compile.sh passes to the
+      # compiler with --tokenizer. With tokenizer.json present the compiler reads these four files and no
+      # tokenizer.model. The repository asks each user to accept Google's terms before a download, so a fetch
+      # needs a copy of these exact bytes that the registry can download.
+      paligemma-3b-pt-224/added_tokens.json: {uri: hf://models/google/paligemma-3b-pt-224@35e4f46485b4d07967e7e9935bc3786aad50687c/added_tokens.json, sha256: 7d0bad90030d638a4bf89a82e91206e25f1fbe0012f14bca21666a64b643bc49, size_bytes: 24}
+      paligemma-3b-pt-224/special_tokens_map.json: {uri: hf://models/google/paligemma-3b-pt-224@35e4f46485b4d07967e7e9935bc3786aad50687c/special_tokens_map.json, sha256: 5ef37093ae4236587b6e8266acb815b46e2db8ce656c66552bfa574d32880405, size_bytes: 607}
+      paligemma-3b-pt-224/tokenizer.json: {uri: hf://models/google/paligemma-3b-pt-224@35e4f46485b4d07967e7e9935bc3786aad50687c/tokenizer.json, sha256: ef6773c135b77b834de1d13c75a4c98ab7a3684ffd602d1831e1f1bf5467c563, size_bytes: 17549604}
+      paligemma-3b-pt-224/tokenizer_config.json: {uri: hf://models/google/paligemma-3b-pt-224@35e4f46485b4d07967e7e9935bc3786aad50687c/tokenizer_config.json, sha256: 3259402b1d1802e02417d7bff75a889ec61d359d15be6050a957b307c48edbbe, size_bytes: 39968}
+  entrypoint: act
+
+build_profiles:
+  w8a16:
+    runner_class: expensive
+    components:
+      model:
+        # scripts/config.py sets each graph's precision: INT8 weights with BF16 activations, and the attention
+        # cache graph in BF16. num_fixtures recorded requests, with the FP32 policy's actions, ship in the package.
+        parameters: {precision: a16w8, num_fixtures: 8}

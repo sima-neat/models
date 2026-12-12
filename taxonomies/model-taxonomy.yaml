@@ -191,6 +191,11 @@ architectures:
     description: Generates text for conversational and reasoning tasks.
     paradigm: transformer
     allowed_model_types: [llm]
+  pi05:
+    display_name: π0.5
+    description: Turns camera images, the robot's state and an instruction into a chunk of robot actions.
+    paradigm: transformer
+    allowed_model_types: [vla]
   qwen3:
     display_name: Qwen3
     description: Generates text for conversational, reasoning and instruction-following tasks.
