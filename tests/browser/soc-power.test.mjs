@@ -25,6 +25,12 @@ const card = (html, title) => html.slice(html.indexOf(`>${title}</h4>`)).split('
 const rows = (markup) => [...markup.matchAll(/<tr(?: class="depth-(\d)")?><th scope="row">(?:<i[^>]*><\/i>)?([^<]+)[^]*?<\/th><td>([^<]*)<[^]*?<td>([^<]*)</g)]
   .map(([, depth = 0, label, average, peak]) => [Number(depth), label, average, peak]);
 
+test('Performance Details groups temperature with power in the right column', () => {
+  const columns = page(report => { report.devkit = {som_memory_gb: 16}; }).split('<div class="detail-column">').slice(1);
+  const titles = columns.map(column => [...column.matchAll(/<h4>[^]*?<\/i>([^<]+)</g)].map(match => match[1]));
+  assert.deepEqual(titles, [['Performance', 'CPU'], ['Power', 'Temperature (Junction)', 'Memory', 'Other measurements', 'DevKit']]);
+});
+
 // Fixture rails, mean and peak: MLA 1.9333 and 2.0 W, VDD 3.5 and 3.75 W.
 test('SoC power is the MLA rail plus the VDD rail plus 0.5 W', () => {
   const html = page();

@@ -150,9 +150,6 @@ function devkitCard(rows) {
   };
 }
 
-// Performance, temperature, and CPU fill the left column; power, memory, any other measurements, and the DevKit the right.
-const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);
-
 // The tiles and cards place these metrics; any other measured metric is listed under Other measurements.
 const PLACED_METRICS = new Set([
   ...KPI_METRICS,
@@ -367,9 +364,9 @@ function performanceDetails(performance, run) {
   }
   const devkit = devkitRows(performance.devkit);
   if (devkit.length) cards.push(devkitCard(devkit));
-  const column = (right) => `<div class="detail-column">${cards
-    .filter((card) => RIGHT_COLUMN_CARDS.has(card.id) === right)
-    .map((card) => card.markup).join("")}</div>`;
+  // Keep the display order independent of the CSV order in DETAIL_CARDS.
+  const markup = new Map(cards.map((card) => [card.id, card.markup]));
+  const column = (...ids) => `<div class="detail-column">${ids.map((id) => markup.get(id)).join("")}</div>`;
   const provenance = [
     ["Telemetry", telemetryText(performance.telemetry)],
     ["Runtime", performance.tool],
@@ -384,7 +381,7 @@ function performanceDetails(performance, run) {
   return {
     // The closed row names its cards when the report holds none of the summary readings.
     summary: (readings.length ? readings : cards.map((card) => card.title)).join(" · "),
-    markup: `<div class="detail-cards">${column(false)}${column(true)}</div>
+    markup: `<div class="detail-cards">${column("performance", "cpu")}${column("power", "temperature", "memory", "other", "devkit")}</div>
     <footer class="performance-footer"><dl class="performance-provenance">${provenance}</dl><div class="performance-actions">${raw}${csv}</div></footer>`,
   };
 }
