@@ -188,6 +188,36 @@ word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
 
+## Closed-loop benchmarks
+
+A robot policy scored by the tasks it completes in a simulator, such as LIBERO,
+needs a GPU to render the simulator, which a DevKit lacks. The benchmark's own
+evaluation loop then runs on a GPU machine, the simulator host, from
+[`tools/simulator_hosts`](https://github.com/sima-neat/models/tree/main/tools/simulator_hosts),
+and the model's `accuracy.py` drives the robot from the DevKit: it dials out to
+the host named by `SIMULATOR_HOST_ENDPOINT`, sends `SIMULATOR_HOST_TOKEN`, and
+answers each request with the compiled policy. Both machines run the same commit
+of the Models repository, and the connection is plain TCP, so keep it on a
+private network or in a tunnel.
+[Closed-loop accuracy](https://github.com/sima-neat/models/blob/main/docs/closed-loop-accuracy.md)
+gives the commands for one GPU machine and one DevKit.
+
+- The dataset is the benchmark's episode manifest, and the script draws whole
+  episodes with `subset.sample`. The host refuses a manifest that differs from
+  its own installation, because other step caps or initial states make a score
+  that does not compare.
+- Draw any randomness the policy takes, such as flow-matching noise, from the
+  episode's seed and the request's index. The result then does not depend on how
+  many simulator copies run, and the FP32 baseline can use the same noise.
+- Check the feed before the episodes: run the same saved observations and noise
+  through the FP32 policy and the compiled one, and compare their action chunks.
+  The cosine of a SmolVLA LIBERO chunk is about 0.9996 when fed as in training,
+  and clearly lower with the camera images not turned by 180 degrees or with the
+  cameras swapped. A wrong feed otherwise shows only as a lower success rate.
+- Episodes do not repeat exactly from run to run. Two identical FP32 runs of 80
+  LIBERO episodes ended the same way in 76 of them, so a 400-episode score moves
+  by well under one point between runs, while a suite of 100 episodes moves more.
+
 ## FP32 baseline
 
 When no published score matches the package's setup, a model can report an FP32

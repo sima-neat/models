@@ -314,9 +314,9 @@ non-production Core index needs `--artifacts-base-url` or `NEAT_ARTIFACTS_BASE_U
 7. runs `check-report`, which validates the report and writes `environment.json`
 
 For the `mole` runner it skips steps 2 to 4 and passes `--deployment`, plus `--baseline`
-when the staged input holds `benchmark-baseline.json`. For a deployment folder that
-transcribes speech, which PyNeat measures, it keeps steps 2 to 4 and passes `--deployment`
-and the dataset, without the MPKs or `--resources`.
+when the staged input holds `benchmark-baseline.json`. For any other deployment folder,
+which PyNeat measures, such as a speech model or a robot policy, it keeps steps 2 to 4 and
+passes `--deployment` and the dataset, without the MPKs or `--resources`.
 
 `run_model_accuracy.sh` takes every declared dataset from `DATASET_DIR` with the same script.
 It lists the build with `model-component-artifacts` and passes each MPK as `--mpk`, or
@@ -326,6 +326,19 @@ It lists the build with `model-component-artifacts` and passes each MPK as `--mp
 and runs `check-report`. It then runs `check-accuracy-samples`, which fails the run when
 `model.yaml` sets no `accuracy.samples` and a dataset's `evaluated_samples` is below its
 `available_samples`.
+
+A closed-loop accuracy, such as a robot policy's on LIBERO, also needs a simulator host
+([closed-loop accuracy](../../docs/closed-loop-accuracy.md)). The job that provides it runs on a
+GPU machine prepared by the host's `setup.sh` of the measured commit, checks out the same source
+revision, and starts `python -m simulator_hosts.<host>.serve --listen <address>:<port> --output
+<folder>` with `SIMULATOR_HOST_TOKEN` set; it prints `listening <port>` when ready, serves one
+DevKit run, and exits 0 when every episode has a result, 2 for an installation or token problem,
+3 when no DevKit came within `--first-wait` or the DevKit did not come back, and 4 when an
+episode failed twice or every copy exited. The DevKit job then needs `SIMULATOR_HOST_ENDPOINT`
+and `SIMULATOR_HOST_TOKEN` in its environment and nothing else; `run_model_accuracy.sh` passes
+the environment through. Without them the accuracy stage fails with an error naming them, and
+the performance stage publishes on its own. An edit to `vulcan-model-benchmarking.yml` reruns
+every model's benchmarks, because the workflow is in `BOARD_STAGE_TOOLING`.
 
 ### `publish` and `check`
 

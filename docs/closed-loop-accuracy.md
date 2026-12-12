@@ -1,0 +1,109 @@
+# Closed-loop accuracy of robot policies
+
+A robot policy's accuracy is the share of tasks it completes when it drives a
+robot. For a benchmark such as LIBERO, the robot is simulated: the benchmark's
+own evaluation loop runs the simulator, asks the policy for actions, executes
+them, and decides whether each episode succeeded. The simulator needs a GPU to
+render the cameras, and a DevKit has none, so the measurement uses two
+machines. A GPU machine, the simulator host, runs the benchmark's loop. The
+DevKit runs the compiled policy in the model's `accuracy.py`, which dials out to
+the host and answers each of its requests. This page shows how to reproduce a
+published score with one GPU machine and one DevKit.
+
+## What runs where
+
+| Machine | Runs | From this repository |
+| --- | --- | --- |
+| Simulator host: Ubuntu with Python 3.12 and an NVIDIA GPU with its driver | the benchmark's evaluation loop in several simulator copies, with a stand-in policy that forwards each request to the DevKit | `tools/simulator_hosts/<host>/`, such as `lerobot_libero` for LIBERO under LeRobot's protocol |
+| DevKit | the compiled policy | the model's `scripts/accuracy.py`, with `tools/model_inputs` and `tools/model_report` |
+
+Both machines use the same commit of this repository. The DevKit connects to the
+host, so the host needs one TCP port that the DevKit can reach, and the DevKit
+needs no open port. The connection is plain TCP with a token that both ends
+must hold. Run it on a private network or through a tunnel, such as
+`ssh -L`, because neither end encrypts it.
+
+The dataset that `model.yaml` pins for such a model is the benchmark's episode
+manifest: every episode the protocol scores, with each task's step cap and the
+SHA-256 of the simulator's task files. `accuracy.py` lists the episodes from it
+and draws them with the same seeded `--limit` sample as every model. The host
+compares the manifest with its own installation and refuses a run whose
+episodes it would not run identically. The same benchmark under another
+evaluation loop, with other step caps or initial states, is another dataset
+variant, because its scores do not compare.
+
+## 1. Install the simulator host
+
+On the GPU machine, from a clone of this repository at the commit you measure:
+
+```bash
+tools/simulator_hosts/lerobot_libero/setup.sh <install-directory>
+```
+
+The script installs the pinned Python packages into a virtual environment, the
+GL libraries that match the loaded NVIDIA driver, and the LIBERO scene assets at
+a pinned revision. Installing the GL libraries needs `sudo`. Without it, the
+script names the missing packages for an administrator and stops. Run it again
+afterwards; it skips what is already in place. The host refuses to start when an
+installed package differs from `constraints.txt`, so run `setup.sh` again after
+you change commits.
+
+## 2. Start the host
+
+```bash
+. <install-directory>/env.sh
+export SIMULATOR_HOST_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+PYTHONPATH=tools python -m simulator_hosts.lerobot_libero.serve \
+  --listen 0.0.0.0:<port> --output <host-output-directory>
+```
+
+It prints `listening <port>` and waits for one DevKit run. `--copies` sets how
+many simulator copies run episodes side by side. The default is the machine's
+physical cores, at most 8. One DevKit answering a SmolVLA LIBERO request in
+about 130 ms is about 85 % busy with eight copies, so more copies only lengthen
+its queue. The number of copies does not change the result: the episodes, their
+seeds and initial states, and the policy's noise are the same for any number.
+
+## 3. Run the accuracy script on the DevKit
+
+Copy the model folder, `tools/model_report`, `tools/model_inputs`, the build and
+the extracted dataset to the DevKit, as [getting
+started](getting-started.md#6-copy-the-build-and-the-dataset-to-the-devkit)
+shows. Then pass the host's address and the token in the environment:
+
+```bash
+SIMULATOR_HOST_ENDPOINT=<simulator-host>:<port> SIMULATOR_HOST_TOKEN=<token> \
+PYTHONPATH=tools ~/pyneat/bin/python models/<model-id>/scripts/accuracy.py \
+  --deployment <deployment-folder> --dataset <source id>=<dataset-directory> \
+  --output results/accuracy
+```
+
+`--limit <episodes>` scores the seeded sample of that many episodes, for a
+first check. Without the two variables the script stops and says what is
+missing. It loads the model, connects, and answers requests until the host sends
+the result of every episode. A dropped connection is dialled again, and the host
+sends the unanswered requests again.
+
+SmolVLA LIBERO's flow-matching noise for each request is drawn from the
+episode's seed and the request's index, so the result does not depend on how
+many simulator copies run, and its FP32 baseline uses the same noise.
+
+## 4. Read the result
+
+The DevKit writes `results/accuracy/model-report.json` with the success rate
+over all scored episodes and per suite, and `episodes.jsonl` with each episode's
+suite, task, episode, seed, success, steps, requests and attempts. The host
+writes the same records and `summary.json`, which gives the time of each request
+spent queued and on the network, on the DevKit, and in the simulator per control
+step.
+
+The run fails instead of reporting a smaller sample when an episode has no
+result. The host runs an episode that errored once more from its start, with the
+same seed and initial state, and records its attempts. A second error, a DevKit
+that does not come back within a minute, or a host that exits fails the run.
+
+The episodes of a closed-loop benchmark are not repeatable one by one: physics
+and rendering on another GPU can turn a narrow success into a failure. Two
+identical FP32 runs of 80 LIBERO episodes ended the same way in 76 of them. Over
+the full protocol of 400 episodes this moves the success rate by well under a
+point, far inside the 5% that a model's tests allow.

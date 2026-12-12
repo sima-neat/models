@@ -65,7 +65,9 @@ declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 shared speech timing and recording reader, that of each model with the task
 `automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
 transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
-datasets require `wer`, `wer_as_written` or `cer`. An edit to one of them, even a comment made
+datasets require `wer`, `wer_as_written` or `cer`, and `SIMULATOR_HOST_TOOLING`, a simulator host with
+its broker and the DevKit's end of the connection, that of each model whose accuracy dataset is the ID
+and variant the host serves. An edit to one of them, even a comment made
 while working on one model, recompiles or remeasures models the pull request has nothing to do
 with: the listed models on each push, and every other model once a commit sets `scope: all`,
 which a release needs. Until then the catalog lists those builds as pending
@@ -184,7 +186,9 @@ later or never. Apply them while you write.
   credentials, or downloads. They take verified local paths: `--mpk`, or `--deployment` for
   a build packaged as a deployment folder, `--dataset`, `--output`, and `--resources` when
   the model declares supporting files. `accuracy.py` also takes `--limit`, the size of
-  the seeded sample to score. `model_report` needs only the Python standard library,
+  the seeded sample to score. A closed-loop accuracy also reads `SIMULATOR_HOST_ENDPOINT` and
+  `SIMULATOR_HOST_TOKEN` from the environment, which the job that starts the simulator host sets,
+  and stops with an error naming them when they are unset. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
 - **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each
@@ -237,6 +241,22 @@ later or never. Apply them while you write.
   test fails a model whose two copies differ, so the timed model is the scored one. The shared
   modules are in `SPEECH_PERFORMANCE_TOOLING` and `SPEECH_ACCURACY_TOOLING`, so an edit
   remeasures the speech models and no other model.
+
+- **A closed-loop benchmark runs its own evaluation loop on a simulator host.** When a model's
+  accuracy is a task success rate in a simulator, such as LIBERO for a robot policy, the
+  benchmark's evaluation loop runs unchanged on a GPU machine from a host under
+  `tools/simulator_hosts/`, which replaces only the policy with one that forwards each request,
+  because a DevKit has no GPU to render the simulator and a loop rewritten for the DevKit would
+  measure a different protocol. Both machines run the same commit. `accuracy.py` stays the
+  model's: it lists the episodes from the pinned episode manifest, draws them with
+  `subset.sample`, turns each request into the package's input, and scores the host's records
+  through `model_inputs.closed_loop`. Draw any randomness the policy takes, such as flow-matching
+  noise, from the episode's seed and the request's index, so the result does not depend on how
+  many simulator copies run. An episode without a result fails the run, so the score never
+  covers fewer episodes than `model.yaml` declares. A benchmark under another evaluation loop,
+  with other step caps or initial states, is another dataset variant, served by another host
+  and listed in `SIMULATOR_HOST_TOOLING` by that variant, because its scores do not compare
+  ([closed-loop accuracy](../docs/closed-loop-accuracy.md)).
 
 ### Tests
 
