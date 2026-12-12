@@ -211,9 +211,10 @@ gives the commands for one GPU machine and one DevKit.
   many simulator copies run, and the FP32 baseline can use the same noise.
 - Check the feed before the episodes: run the same saved observations and noise
   through the FP32 policy and the compiled one, and compare their action chunks.
-  Judge by the median over the requests: for SmolVLA LIBERO it is 0.99988 when
-  fed as in training, and 0.50 with the camera images not turned by 180 degrees
-  or 0.70 with the cameras swapped. A few chunks score about 0.96 even when fed
+  Judge by the median over the requests and the share at or above 0.999: for
+  SmolVLA LIBERO they are 0.99988 and 93 % when fed as in training, 0.76 and 0
+  with the camera images not turned by 180 degrees, and 0.85 and 0 with the
+  cameras swapped. A few chunks score about 0.96 even when fed
   right, where the gripper closes or opens a few steps apart from the FP32
   chunk's, so the mean and the minimum mislead. A wrong feed otherwise shows
   only as a lower success rate.

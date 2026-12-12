@@ -104,7 +104,8 @@ median is near 1 and most requests are at or above 0.999; the wrong feeds are
 far below. A few low requests are expected: where the gripper closes or opens a
 few steps apart in the two chunks, the cosine of that chunk is about 0.96. For
 SmolVLA LIBERO, 84 requests of four episodes gave a median of 0.99988 as run,
-with 78 of them at or above 0.999, against 0.50 and 0.70 for the wrong feeds.
+with 78 of them at or above 0.999, against medians of 0.76 with the images not
+turned and 0.85 with the cameras swapped, where no request reached 0.999.
 
 ## 4. Read the result
 
