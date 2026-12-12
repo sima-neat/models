@@ -55,7 +55,7 @@ compilation:
 # the checkpoint names it, replayed through the FP32 policy for the actions the package ships beside them.
 calibrations:
 - id: libero-cal-gr00t-spatial
-  dataset: {id: libero, variant: cal-gr00t-spatial, sha256: '0000000000000000000000000000000000000000000000000000000000000000', size_bytes: 1}
+  dataset: {id: libero, variant: cal-gr00t-spatial, sha256: 302faf4d80534d73918d267bae87cf2ed9c9aba978c5ba3a783c69dc87eaf227, size_bytes: 43754767}
 
 build_profiles:
   w4a16:
@@ -77,6 +77,6 @@ build_profiles:
 # 200 of libero_spatial, the suite its checkpoint was fine-tuned on.
 accuracy:
   datasets:
-  - {id: libero, variant: gr00t, sha256: '0000000000000000000000000000000000000000000000000000000000000000', size_bytes: 1}
+  - {id: libero, variant: gr00t, sha256: deda9b77f366ddb0db9f458053e00a7375bc69e4a574e6333eda9dc26730971b, size_bytes: 4338}
 
 performance: {}
