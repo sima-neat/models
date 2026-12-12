@@ -278,8 +278,9 @@ Core's evidence files are named `<component>-benchmark-report.json`.
 
 ## Models with CPU stages around one MPK
 
-A speech recognition model runs a log-mel frontend and a token decoder on the
-CPU around its encoder MPK. Its `performance.py` times the whole path from audio
+A speech recognition model runs an audio frontend, such as log-mel features or
+a convolutional feature encoder, and a token decoder on the CPU around its
+encoder MPK. Its `performance.py` times the whole path from audio
 to text with the shared speech measurement, as Parakeet TDT 0.6B v3 does:
 
 ```python
