@@ -496,14 +496,14 @@ into `main`, with `develop`'s own platform and Core instead of the selections `m
 publication URL. The last publication wins; the catalog branch selector does not
 change the site's view.
 
-### Staging release notice
+### Staging environment notice
 
-Staging builds show an unofficial-release notice above the browser navigation,
-including the connected backend environment and the frontend's source branch and
-commit. These are the browser build's details, independent of the selected model
-catalog branch. A staging browser previewing production data keeps the notice
-and identifies the production backend. Local builds with uncommitted changes
-say so beside the commit. `website/scripts/assemble-portal.mjs` removes the notice
+The **Staging environment** notice above the browser navigation shows the
+connected backend and the browser's source branch and commit. Selecting another
+catalog branch leaves these details unchanged. A staging browser previewing
+production data keeps the notice and identifies the production backend. Local
+builds with uncommitted changes say so beside the commit.
+`website/scripts/assemble-portal.mjs` removes the notice
 from the HTML of a production build, because search engines and link previews read
 hidden text.
 

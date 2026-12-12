@@ -485,7 +485,7 @@ console.log(JSON.stringify({{
     assert policies["developer"] == {"enabled": False, "defaultBranch": "main"}
 
 
-def test_only_staging_html_holds_the_release_notice(tmp_path: Path, monkeypatch) -> None:
+def test_only_staging_html_holds_the_environment_notice(tmp_path: Path, monkeypatch) -> None:
     html = {}
     for environment in ("staging", "production"):
         root = tmp_path / environment
@@ -497,7 +497,9 @@ def test_only_staging_html_holds_the_release_notice(tmp_path: Path, monkeypatch)
 
     notice = re.search(r'\s*<aside id="release-notice".*?</aside>', html["staging"], re.S)
     assert notice is not None
-    assert "Unofficial release" in notice.group()
+    assert "Staging environment" in notice.group()
+    assert "Unofficial release" not in notice.group()
+    assert "Features may change before release" not in notice.group()
     # The two pages load different config files, and the notice is their only other difference.
     without_config = {name: re.sub(r"config\.[a-f0-9]+\.js", "config.js", page) for name, page in html.items()}
     assert without_config["production"] == without_config["staging"].replace(notice.group(), "")
