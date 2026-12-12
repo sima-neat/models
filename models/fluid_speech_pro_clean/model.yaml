@@ -83,8 +83,13 @@ pipeline:
 - cpu: INT8 ONNX predictor and joiner decode to text
 
 accuracy:
+  # Caps each dataset at a seeded sample, so the accuracy stage stays near FLEURS's time: FLEURS's 647 recordings are
+  # all scored, and 2,000 of LibriSpeech test-other's 2,939, the sample Parakeet scores, whose whole-split and sample
+  # FP32 baselines agree within 0.1 wer points, so the sample stands for the split.
+  samples: 2000
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591}
 
 performance: {}
 
@@ -98,3 +103,8 @@ reference_metrics:
   dataset: {id: fleurs, split: test}
   conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; clean mode; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; word-for-word references; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0492, wer_as_written: 0.0593, cer: 0.0203}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: librispeech, split: test-other}
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; clean mode; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; word-for-word references; the seeded sample of 2,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0399, wer_as_written: 0.0430, cer: 0.0170}

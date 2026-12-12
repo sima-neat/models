@@ -10,6 +10,10 @@ accuracy:
         wer: 0.0558
         wer_as_written: 0.0677
         cer: 0.0277
+      librispeech-val:
+        wer: 0.0511
+        wer_as_written: 0.0538
+        cer: 0.0287
 performance:
   run_tests: true
   expected:

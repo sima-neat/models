@@ -159,6 +159,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | FLEURS | automatic speech recognition | `wer` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
+| LibriSpeech | automatic speech recognition | `wer` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
 | Scene Flow | depth estimation | `epe` |
@@ -167,7 +168,14 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 
 A speech recognition model measures with the shared speech modules, so every
 model is scored the same way. `model_inputs.fleurs` reads the FLEURS recordings
-in filename order and takes the seeded `--limit` sample.
+and `model_inputs.librispeech` the LibriSpeech ones, each in filename order, and
+each takes the seeded `--limit` sample. A model that scores both takes one
+`--dataset <name>=<directory>` per dataset, maps the name to its reader, and
+clamps `--limit` to each dataset's size, so FLEURS's 647 recordings stay whole
+beside a capped LibriSpeech test-other sample. A model behind Neat's GenAI
+server leaves out a recording longer than its 30 s window, which the server
+would cut, and records the count in the dataset's `details` as
+`longer_than_window`. test-other holds 7 such recordings.
 `model_report.speech_accuracy.transcribe_recordings(transcribe, audio, total=...)`
 runs them and returns the transcripts with the seconds they took. `transcribe`
 is the model's own function: it takes one recording's samples, starts from fresh
@@ -179,7 +187,7 @@ uses Whisper's English normalizer. `wer_as_written` lowercases and strips
 punctuation only, so it also counts a number written as digits against one
 written as words.
 
-FLEURS references are word for word. A model mode that edits its text, for
+FLEURS and LibriSpeech references are word for word. A model mode that edits its text, for
 example one that rewrites numbers and units and drops asides, therefore scores
 worse on them than the same model's word-for-word mode. Score an
 editing mode against references edited the same way, or report it beside the
@@ -191,10 +199,17 @@ mode.
 
 When no published score matches the package's setup, a model can report an FP32
 baseline: what the unquantized source model scores on the same inputs and
-protocol. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
+protocol. The baseline is also what the DevKit accuracy test judges the package
+against. Without one, the published score on the evaluated split is, so declare
+the baseline before the first run on a dataset whose published score comes from
+a protocol the package cannot match, such as offline decoding of whole
+recordings against a streaming package. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
 with ONNX Runtime on a host and scores it with the model's own `accuracy.py`, so
 only the model execution differs from the DevKit measurement. Its docstring
-names the ONNX it reads.
+names the ONNX it reads. Measure the baseline with the same `--limit` the stage
+uses, because a model whose greedy decoder loops on a few recordings scores the
+whole split differently from the sample: Whisper Small's FP32 WER on LibriSpeech
+test-other is 0.1148 on the 2,939 recordings and 0.0957 on the seeded 2,000.
 
 A model packaged as a deployment folder has no ONNX to run on a host. Its
 `fp32_baseline_accuracy.py` runs the pinned checkpoint in FP32 with

@@ -99,6 +99,10 @@ SPEECH_PERFORMANCE_TOOLING = (
 # The client of Neat's GenAI server, which a speech model packaged as a deployment folder transcribes through in
 # both stages. Hashed only for those models, so a change there reruns no speech model that runs its own graphs.
 GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
+# The reader of a dataset that only some speech models evaluate, by the dataset's registry ID. Hashed into the
+# accuracy fingerprint of a model whose accuracy datasets include that dataset, so a change to the reader reruns
+# their accuracy and no other model's. fleurs.py stays in the speech lists: every speech model reads it.
+DATASET_READER_TOOLING = {"librispeech": "tools/model_inputs/librispeech.py"}
 
 
 def _hash_files(digest: Any, root: Path, paths: set[Path] | list[Path]) -> None:
@@ -303,6 +307,9 @@ def benchmark_fingerprint(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):
         required.extend(SPEECH_ACCURACY_TOOLING)
+    if stage == "accuracy":
+        evaluated = {dataset["id"] for dataset in model[stage]["datasets"].values()}
+        required.extend(reader for dataset_id, reader in DATASET_READER_TOOLING.items() if dataset_id in evaluated)
     if native and recognizes_speech(model):
         required.append(GENAI_TRANSCRIPTION_TOOLING)
     runtime = resolve_benchmark_runtime(root)

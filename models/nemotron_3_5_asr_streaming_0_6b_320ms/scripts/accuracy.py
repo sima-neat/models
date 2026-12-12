@@ -1,14 +1,16 @@
-"""Measure Nemotron 3.5 ASR Streaming's word and character error rates on FLEURS English test with its MPK on a
-Modalix board.
+"""Measure Nemotron 3.5 ASR Streaming's word and character error rates on FLEURS English test and LibriSpeech
+test-other with its MPK on a Modalix board.
 
 Usage: PYTHONPATH=tools python accuracy.py --mpk model=encoder_mpk.tar.gz --resources package \
-    --dataset fleurs-en-us-test=extracted-dataset --output results [--limit 20]
+    --dataset fleurs-en-us-test=extracted-dataset --dataset librispeech-val=extracted-dataset \
+    --output results [--limit 1000]
 
-Transcribes the recordings of the test split in filename order with the en-US prompt, each from fresh encoder
-states, and scores the transcripts against FLEURS's raw transcriptions, as every speech model does:
-model_inputs.fleurs reads the recordings, model_report.speech_accuracy runs them, and
+Transcribes the recordings of each split in filename order with the en-US prompt, each from fresh encoder
+states, and scores the transcripts against the dataset's own transcriptions, as every speech model does:
+model_inputs.fleurs and model_inputs.librispeech read the recordings, model_report.speech_accuracy runs them, and
 model_report.speech_error_rates gives the word and character error rates with the shared English normalization
-and the word error rate as written.
+and the word error rate as written. --limit caps each dataset at a seeded sample, and a dataset with fewer
+recordings is scored whole.
 
 Transcriber runs the model: log-mel features, the cached BF16 encoder and the INT8 CPU decoder. The encoder runs
 through a hand-built Graph with BF16 tensor input and accelerator-only inference, because its state tensors then
@@ -24,15 +26,17 @@ import argparse
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import model_report
 import numpy as np
-from model_inputs import fleurs
+from model_inputs import fleurs, librispeech, subset
 from model_report import speech_accuracy, speech_error_rates
 from model_report.speech_transcript import StageClock, Step
 
-DATASET = "fleurs-en-us-test"
+# The reader of each dataset model.yaml declares, by the dataset's name.
+DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}
 # The prompt the model runs with, one of processor_config.json's prompt_dictionary.
 PROMPT_LANGUAGE = "en-US"
 # The language of the references, which the shared normalization needs.
@@ -337,44 +341,80 @@ def parse_mpks(values: list[str]) -> Path:
     return Path(mpks["model"])
 
 
+def parse_datasets(values: list[str], parser: argparse.ArgumentParser) -> dict[str, Path]:
+    """Each --dataset as <name>=<directory>, for the names model.yaml declares, each at most once."""
+    datasets: dict[str, Path] = {}
+    for value in values:
+        name, separator, directory = value.partition("=")
+        if name not in DATASETS or not separator:
+            parser.error(f"--dataset must be <name>=<directory> with a name among {', '.join(DATASETS)}, not {value!r}")
+        if name in datasets:
+            parser.error(f"--dataset names {name} twice")
+        datasets[name] = Path(directory)
+    return datasets
+
+
+def score(
+    transcriber: Any, name: str, dataset: Path, limit: int | None
+) -> tuple[dict[str, Any], list[tuple[Any, str]]]:
+    """One dataset's report entry, and each scored recording with its transcript.
+
+    `transcriber` is a Transcriber, or fp32_baseline_accuracy.py's FP32Transcriber with the same transcribe().
+    """
+    reader = DATASETS[name]
+    available = reader.recordings(dataset)
+    # --limit caps each dataset, and one with fewer recordings is scored whole, so FLEURS stays whole beside a
+    # capped LibriSpeech.
+    recordings = subset.sample(available, None if limit is None else min(limit, len(available)))
+    audio = (reader.read_audio(dataset, recording) for recording in recordings)
+    transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
+        transcriber.transcribe, audio, total=len(recordings)
+    )
+    references = [recording.transcription for recording in recordings]
+    entry = {
+        "metrics": speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGE),
+        "split": reader.SPLIT,
+        "evaluated_samples": len(recordings),
+        "available_samples": len(available),
+        "details": {"language": PROMPT_LANGUAGE, "inference_seconds": round(inference_seconds, 1)},
+    }
+    return entry, list(zip(recordings, transcripts, strict=True))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--resources", type=Path, help="the build's output folder; defaults to the MPK's folder")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
+    parser.add_argument(
+        "--dataset",
+        action="append",
+        required=True,
+        metavar="NAME=DIRECTORY",
+        help=f"one per dataset to score, among {', '.join(DATASETS)}",
+    )
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of recordings")
+    parser.add_argument("--limit", type=int, help="measure a seeded sample of this many recordings of each dataset")
     args = parser.parse_args(argv)
-    dataset_id, separator, dataset_dir = args.dataset.partition("=")
-    if dataset_id != DATASET or not separator:
-        parser.error(f"--dataset must be {DATASET}=<extracted directory>")
-    dataset = Path(dataset_dir)
+    datasets = parse_datasets(args.dataset, parser)
+    if args.limit is not None and args.limit < 1:
+        # Before the model loads, where subset.sample would raise after it.
+        parser.error("--limit must be at least 1")
     mpk = parse_mpks(args.mpk).resolve(strict=True)
     package = runtime_directory(mpk, args.resources.resolve(strict=True) if args.resources else None)
 
-    available = fleurs.recordings(dataset)
-    recordings = fleurs.sample(available, args.limit)
-    audio = (fleurs.read_audio(dataset, recording) for recording in recordings)
     with Transcriber(mpk, package, PROMPT_LANGUAGE) as transcriber:
-        transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
-            transcriber.transcribe, audio, total=len(recordings)
-        )
-    references = [recording.transcription for recording in recordings]
-
-    report = model_report.from_accuracy(
-        {
-            dataset_id: {
-                "metrics": speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGE),
-                "split": fleurs.SPLIT,
-                "evaluated_samples": len(recordings),
-                "available_samples": len(available),
-                "details": {"language": PROMPT_LANGUAGE, "inference_seconds": round(inference_seconds, 1)},
-            },
-        }
-    )
+        results = {name: score(transcriber, name, dataset, args.limit)[0] for name, dataset in datasets.items()}
+    report = model_report.from_accuracy(results)
     report.save(args.output)
-    measured = report.document["datasets"][dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
+    measured = report.document["datasets"]
+    print(
+        json.dumps(
+            {
+                name: {metric: round(value, 4) for metric, value in result["metrics"].items()}
+                for name, result in measured.items()
+            }
+        )
+    )
     return 0
 
 

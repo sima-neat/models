@@ -387,9 +387,10 @@ changes only `model.yaml`. A test alone does not reach it.
   rounded metrics as one JSON object.
 - Each dataset's report entry holds `metrics`, `split`, `evaluated_samples`,
   `available_samples`, and `details` with `inference_seconds`.
-- A speech recognition model takes the `--limit` sample from `fleurs.sample`, the speech form
-  of `subset.sample`, transcribes
-  with `speech_accuracy.transcribe_recordings`, and scores with
+- A speech recognition model maps each dataset name `model.yaml` declares to its reader,
+  `model_inputs.fleurs` or `model_inputs.librispeech`, takes the `--limit` sample from
+  `subset.sample`, clamped to the dataset's size, transcribes with
+  `speech_accuracy.transcribe_recordings`, and scores with
   `speech_error_rates.error_rates`, in place of its own `decode` and scorer. It holds the
   same `Transcriber` as `performance.py`.
 

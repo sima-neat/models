@@ -14,6 +14,7 @@ from model_registry.dependencies import resolve_model_compiler
 from model_registry.errors import ValidationError
 from model_registry.fingerprints import (
     COMPILE_TOOLING,
+    DATASET_READER_TOOLING,
     FIDELITY_TOOLING,
     GENAI_TRANSCRIPTION_TOOLING,
     SPEECH_ACCURACY_TOOLING,
@@ -502,6 +503,38 @@ def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
 
     assert after[0] == before[0]
     assert after[1] != before[1]
+
+
+@pytest.mark.parametrize(("dataset_id", "reader"), sorted(DATASET_READER_TOOLING.items()))
+def test_only_models_that_evaluate_a_dataset_rerun_when_its_reader_changes(
+    tmp_path: Path, dataset_id: str, reader: str
+) -> None:
+    """A change to a dataset's reader reruns the accuracy of the speech models that evaluate the dataset, and no
+    stage of a speech model that evaluates only FLEURS."""
+    model_dir = _copy_repository(tmp_path, "fluid_speech_pro_verbatim")
+    fleurs_only = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
+    # Every speech model scores LibriSpeech beside FLEURS, so the FLEURS-only model is built from one of them.
+    fleurs_only["accuracy"]["datasets"] = {
+        name: dataset for name, dataset in fleurs_only["accuracy"]["datasets"].items() if dataset["id"] == "fleurs"
+    }
+    assert fleurs_only["accuracy"]["datasets"]
+    both = copy.deepcopy(fleurs_only)
+    both["accuracy"]["datasets"][f"{dataset_id}-test"] = {
+        "id": dataset_id, "variant": "test", "sha256": "c" * 64, "size_bytes": 1, "required_metrics": ["wer"],
+    }
+    builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
+
+    def fingerprints() -> list[str]:
+        return [benchmark_fingerprint(tmp_path, model, "w8a16", builds, stage)
+                for model in (fleurs_only, both) for stage in ("performance", "accuracy")]
+
+    before = fingerprints()
+    path = tmp_path / reader
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    # Only the accuracy of the model that evaluates the dataset moves.
+    assert [current == previous for current, previous in zip(after, before, strict=True)] == [True, True, True, False]
 
 
 def test_accuracy_fingerprint_covers_the_model_datasets_and_their_requirements(tmp_path: Path) -> None:

@@ -1,0 +1,6 @@
+# What every model evaluating its accuracy on LibriSpeech must report, by the model's task.
+# The registered variant, val, is test-other, the harder English test split, which the Open ASR leaderboard scores and
+# model cards report. Requirements apply to every variant of a dataset ID, so a test-clean variant would share this file.
+name: LibriSpeech
+required_metrics:
+  automatic_speech_recognition: [wer]
