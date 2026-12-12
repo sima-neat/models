@@ -247,3 +247,14 @@ def test_the_baselines_modality_check_compares_the_keys_and_delta_indices_nvidia
         baseline.check_modality_configs({**served, "action": config(["x", "gripper"], list(range(40)))}, served)
     with pytest.raises(RuntimeError, match=r"of \['video'\]"):
         baseline.check_modality_configs({**served, "video": config(["wrist_image", "image"], [0])}, served)
+
+
+def test_the_baselines_warm_up_answers_one_blank_request_of_the_runs_shapes(monkeypatch):
+    baseline = _baseline(monkeypatch)
+    policy = object.__new__(baseline.Fp32Policy)
+    calls = []
+    policy.act = lambda images, state, text, noise: calls.append(
+        ([image.shape for image in images], state.shape, noise.shape))
+
+    assert policy.warm_up() >= 0
+    assert calls == [([(256, 256, 3), (256, 256, 3)], (8,), (40, 132))]

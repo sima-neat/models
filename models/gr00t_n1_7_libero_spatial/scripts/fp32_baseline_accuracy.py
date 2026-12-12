@@ -81,6 +81,14 @@ class Fp32Policy:
         check_modality_configs(policy.modality_configs, served_modality_configs())
         self.policy = gr00t_policy.Gr00tSimPolicyWrapper(policy, strict=True)
 
+    def warm_up(self) -> float:
+        """Answer one request of blank images before the run and return its seconds: the GPU's first request takes
+        about as long as NVIDIA's client waits, so the first episode of every copy would otherwise time out."""
+        started = time.monotonic()
+        blank = np.zeros((*accuracy.IMAGE_SIZE, 3), np.uint8)
+        self.act([blank, blank], np.zeros(8, np.float32), "warm up", np.zeros(accuracy.NOISE_SHAPE, np.float32))
+        return time.monotonic() - started
+
     def act(self, images: list[np.ndarray], state: np.ndarray, instruction: str, noise: np.ndarray) -> np.ndarray:
         """The 16 x 7 chunk in robot units for one request, as NVIDIA's server would answer it, in FP32."""
         observation = {name: image[None, None] for name, image in zip(accuracy.CAMERAS, images, strict=True)}
@@ -312,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     available = accuracy.episodes(json.loads(manifest))
     drawn = subset.sample(available, args.limit)
     policy = Fp32Policy(args.source.resolve(strict=True))
+    log(f"first request answered in {policy.warm_up():.1f} s before the run")
     if args.save_requests:
         args.save_requests.mkdir(parents=True, exist_ok=True)
 
