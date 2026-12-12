@@ -36,7 +36,14 @@ EXIT_EPISODES = 4
 ATTEMPTS = 2
 # What each episode record holds, in the DevKit's copy and in episodes.jsonl.
 RECORD_FIELDS = ("suite", "task", "episode", "seed", "success", "steps", "requests", "attempts", "error")
+# The whole handshake, from a connection to its hello: the DevKit sends the hello at once, so 30 s covers a slow path,
+# and a connection that sends nothing stops holding a thread.
 HANDSHAKE_TIMEOUT_S = 30.0
+# A hello lists the drawn episodes and the policy's settings, a few KiB even for every episode of a benchmark, and
+# carries no arrays: the host reads no more than this before it checks the token.
+HELLO_MAX_BYTES = 64 << 10
+# Connections in the handshake at once: a run has one DevKit and its re-dials, so more are closed unread.
+MAX_HANDSHAKES = 4
 
 
 class Rejected(Exception):
@@ -49,6 +56,9 @@ class Plan:
 
     units: list[list[dict[str, Any]]]
     settings: dict[str, Any]
+    # The longest an episode may run, from its start to its record, before its copy counts as hung: the episode then
+    # errors and runs once more. None: no limit.
+    episode_limit_s: float | None = None
 
 
 @dataclass
@@ -72,8 +82,11 @@ class Broker:
         accept: Mapping[str, Any],
         output: Path,
         *,
+        # A DevKit job may wait for the board and load the model before it dials.
         first_wait_s: float = 1800.0,
+        # The DevKit re-dials within its 30 s re-dial wait, twice over.
         rejoin_wait_s: float = 60.0,
+        # One answer takes well under a second; two minutes means the DevKit is stuck, not slow.
         reply_wait_s: float = 120.0,
     ) -> None:
         self.token = token
@@ -99,6 +112,9 @@ class Broker:
         self.delivered = False
         self.sessions: list[dict[str, Any]] = []
         self.timings: list[dict[str, Any]] = []
+        self.handshakes = threading.BoundedSemaphore(MAX_HANDSHAKES)
+        # Each connected copy's unit in progress: its socket, episodes, the ones recorded, and when the current began.
+        self.copies: dict[int, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ the DevKit
     def serve_devkit(self, listener: socket.socket) -> None:
@@ -108,21 +124,34 @@ class Broker:
             threading.Thread(target=self._serve_devkit_connection, args=(connection,), daemon=True).start()
 
     def _serve_devkit_connection(self, connection: socket.socket) -> None:
-        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if not self.handshakes.acquire(blocking=False):
+            _log("a DevKit connection closed unread: too many handshakes at once")
+            connection.close()
+            return
+        deadline = threading.Timer(HANDSHAKE_TIMEOUT_S, _shut_down, args=(connection,))
         try:
+            deadline.start()
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             connection.settimeout(HANDSHAKE_TIMEOUT_S)
-            hello, _ = receive_frame(connection)
-            connection.settimeout(None)
+            hello, _ = receive_frame(connection, HELLO_MAX_BYTES, 0)
             reason = self._admit(hello)
         except (OSError, ConnectionError) as error:
             _log(f"the DevKit handshake failed: {error}")
             connection.close()
             return
+        finally:
+            deadline.cancel()
+            self.handshakes.release()
+        connection.settimeout(None)
         if reason:
             _log(f"the DevKit rejected: {reason}")
             _send_quietly(connection, {"op": "reject", "reason": reason})
             connection.close()
             return
+        with self.lock:
+            previous = self.devkit
+        if previous is not None:  # a resume: a send blocked on the old, silently dead path must give the lock back
+            _shut_down(previous)
         with self.send_lock:
             try:
                 send_frame(connection, {"op": "accept", **self.accept, "episodes": self._total()})
@@ -160,6 +189,8 @@ class Broker:
                 plan = self.check_hello(hello)
             except Rejected as error:
                 return str(error)
+            except Exception as error:  # a malformed hello gets a reason, not a silent close
+                return f"malformed hello: {type(error).__name__}: {error}"
             self.session, self.plan = str(hello.get("session")), plan
             self.units.extend(plan.units)
             self.lock.notify_all()
@@ -172,6 +203,8 @@ class Broker:
                 header, arrays = receive_frame(connection)
                 answered_at = time.monotonic()
                 with self.lock:
+                    if _stale(header, self.pending[0] if self.pending else None, self.next_id):
+                        continue  # answered already: a duplicate the DevKit sent before a resume
                     if not self.pending:
                         raise ProtocolError(f"unexpected {header.get('op')!r} with nothing pending")
                     call = self.pending[0]
@@ -232,14 +265,17 @@ class Broker:
             threading.Thread(target=self._serve_copy, args=(connection,), daemon=True).start()
 
     def _serve_copy(self, connection: socket.socket) -> None:
-        unit: list[dict[str, Any]] = []
-        reported: set[tuple] = set()
+        state: dict[str, Any] = {"connection": connection, "unit": [], "reported": set(), "since": 0.0, "hung": False}
+        with self.lock:
+            self.copies[id(state)] = state
         try:
             while True:
                 header, arrays = receive_frame(connection)
                 operation = header.get("op")
                 if operation == "next":
-                    unit, reported = self._next_unit(), set()
+                    unit = self._next_unit()
+                    with self.lock:
+                        state.update(unit=unit, reported=set(), since=time.monotonic())
                     if unit:
                         send_frame(connection, {"op": "unit", "episodes": unit, "settings": self.plan.settings})
                     else:
@@ -253,7 +289,9 @@ class Broker:
                         send_frame(connection, {"op": "error", "message": call.failure})
                 elif operation == "record":
                     self._record(header["record"])
-                    reported.add(_key(header["record"]))
+                    with self.lock:
+                        state["reported"].add(_key(header["record"]))
+                        state["since"] = time.monotonic()
                     send_frame(connection, {"op": "ok"})
                 else:
                     raise ProtocolError(f"unknown copy operation {operation!r}")
@@ -263,14 +301,22 @@ class Broker:
             connection.close()
             with self.lock:
                 self.copies_connected -= 1
-                lost = [episode for episode in unit if _key(episode) not in reported]
-            for episode in lost:  # the copy died inside its unit: each episode it did not finish errored
-                self._record({**episode, "success": None, "steps": None, "requests": 0,
-                              "error": "the simulator copy exited during the episode"})
+                del self.copies[id(state)]
+                lost = [episode for episode in state["unit"] if _key(episode) not in state["reported"]]
+                if lost[1:]:  # episodes the copy had not started go back to the queue, without an attempt
+                    self.units.appendleft(lost[1:])
+                self.lock.notify_all()
+            if lost:  # the copy died, or hung, inside its unit: the episode it was running errored
+                limit = self.plan.episode_limit_s if self.plan else None
+                error = f"the episode ran longer than {limit:.0f} s" if state["hung"] else \
+                    "the simulator copy exited during the episode"
+                self._record({**lost[0], "success": None, "steps": None, "requests": 0, "error": error})
 
     def _next_unit(self) -> list[dict[str, Any]]:
+        """The next unit, or [] to stop. An idle copy waits while records are outstanding: an episode that errors at
+        the end of the run then still has a copy to run it again."""
         with self.lock:
-            while self.plan is None and not self.failure:
+            while not self.failure and not self._complete() and (self.plan is None or not self.units):
                 self.lock.wait(1.0)
             return self.units.popleft() if self.units and not self.failure else []
 
@@ -294,7 +340,8 @@ class Broker:
                 self.lock.wait(1.0)
         bye = None
         if not self.failure:
-            records = [{name: record.get(name) for name in RECORD_FIELDS} for record in self._ordered_records()]
+            with self.lock:
+                records = [{name: record.get(name) for name in RECORD_FIELDS} for record in self._ordered_records()]
             done = self._call({"op": "done", "records": records}, {})
             if done.answer is None:
                 self.failure = (EXIT_DEVKIT, f"the records did not reach the DevKit: {done.failure}")
@@ -304,7 +351,8 @@ class Broker:
         if self.failure:
             _log(f"run failed: {self.failure[1]}")
             return self.failure[0]
-        errored = [_key(record) for record in self.records.values() if record.get("error")]
+        with self.lock:
+            errored = [_key(record) for record in self.records.values() if record.get("error")]
         if errored:
             _log(f"{len(errored)} episodes errored on every attempt: {errored}")
             return EXIT_EPISODES
@@ -324,6 +372,14 @@ class Broker:
             self.failure = (EXIT_EPISODES, "every simulator copy exited before the run finished")
         if self.failure:
             self.lock.notify_all()
+            return
+        limit = self.plan.episode_limit_s if self.plan else None
+        for state in self.copies.values():
+            running = [episode for episode in state["unit"] if _key(episode) not in state["reported"]]
+            if limit and running and not state["hung"] and now - state["since"] > limit:
+                state["hung"] = True
+                _log(f"episode {_key(running[0])} ran longer than {limit:.0f} s; dropping its simulator copy")
+                _shut_down(state["connection"])
 
     def _complete(self) -> bool:
         return self.plan is not None and len(self.records) == self._total()
@@ -348,7 +404,9 @@ class Broker:
 
     def _write_evidence(self, bye: dict[str, Any] | None) -> None:
         self.output.mkdir(parents=True, exist_ok=True)
-        records = self._ordered_records() if self.plan else []
+        with self.lock:  # copies may still record after a failure
+            records = self._ordered_records() if self.plan else []
+            timings, sessions = list(self.timings), list(self.sessions)
         (self.output / "episodes.jsonl").write_text("".join(json.dumps(record) + "\n" for record in records))
         per_step = [record["simulator_seconds"] * 1e3 / record["steps"] for record in records
                     if record.get("steps") and record.get("simulator_seconds") is not None]
@@ -361,14 +419,14 @@ class Broker:
             "errored": sum(bool(record.get("error")) for record in records),
             "failure": self.failure[1] if self.failure else None,
             "wall_s": round(self._elapsed(), 1),
-            "devkit_sessions": self.sessions,
+            "devkit_sessions": sessions,
             "devkit_bye": bye,
-            "requests": len(self.timings),
-            "round_trip_ms": _percentiles([timing["round_trip_ms"] for timing in self.timings]),
-            "devkit_ms": _percentiles([timing["devkit_ms"] for timing in self.timings]),
-            "queue_and_network_ms": _percentiles([timing["queue_and_network_ms"] for timing in self.timings]),
+            "requests": len(timings),
+            "round_trip_ms": _percentiles([timing["round_trip_ms"] for timing in timings]),
+            "devkit_ms": _percentiles([timing["devkit_ms"] for timing in timings]),
+            "queue_and_network_ms": _percentiles([timing["queue_and_network_ms"] for timing in timings]),
             "simulator_ms_per_step": _percentiles(per_step),
-            "per_request": self.timings,
+            "per_request": timings,
         }
         (self.output / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
 
@@ -425,6 +483,24 @@ def _percentiles(values: list[float]) -> dict[str, float] | None:
     array = np.asarray(values, dtype=float)
     return {"p50": round(float(np.percentile(array, 50)), 2), "p90": round(float(np.percentile(array, 90)), 2),
             "max": round(float(array.max()), 2)}
+
+
+def _stale(header: dict[str, Any], head: _Call | None, next_id: int) -> bool:
+    """Whether an answer is for a request answered before: its id is below the oldest unanswered request's."""
+    answer_id = header.get("id")
+    if header.get("op") not in ("reply", "error") or not isinstance(answer_id, int) or isinstance(answer_id, bool):
+        return False
+    if head is None or head.header["op"] == "done":
+        return 0 <= answer_id < next_id
+    return 0 <= answer_id < head.header["id"]
+
+
+def _shut_down(connection: socket.socket) -> None:
+    """End a connection for both sides, waking a thread blocked on it."""
+    try:
+        connection.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
 
 
 def _send_quietly(connection: socket.socket, header: dict[str, Any]) -> None:

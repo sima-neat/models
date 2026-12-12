@@ -34,6 +34,10 @@ from simulator_hosts.broker import EXIT_INSTALL, Broker, Plan, Rejected, run_cop
 from simulator_hosts.lerobot_libero import manifest as libero_manifest
 
 CONSTRAINTS = Path(__file__).with_name("constraints.txt")
+# A wall-clock budget per control step for the episode limit: a step takes about 0.1 s, simulation plus its share of
+# waiting for the DevKit behind the other copies, so an episode slower than 2 s a step, ten times the slowest seen,
+# is a copy hung inside the simulator. The longest LIBERO suite's cap of 520 steps gives about 17 minutes.
+SLOW_STEP_S = 2.0
 # One DevKit answers a SmolVLA request in about 130 ms and eight copies keep it about 85 % busy, so more copies
 # only lengthen the DevKit's queue. Each copy needs about one physical core.
 MAX_COPIES = 8
@@ -125,7 +129,10 @@ def check_hello(manifest: dict[str, Any], hello: dict[str, Any]) -> Plan:
         raise Rejected(f"image_size {hello['image_size']!r}: the manifest renders the cameras at {image_size}")
     known = {(episode["suite"], episode["task"], episode["episode"]): episode
              for episode in libero_manifest.episodes(manifest)}
-    drawn = [tuple(key) for key in hello.get("episodes") or []]
+    entries = hello.get("episodes")
+    if not isinstance(entries, list) or not all(_is_episode_key(entry) for entry in entries):
+        raise Rejected("episodes must be a list of [suite, task, episode] with a text suite and integer indices")
+    drawn = [tuple(key) for key in entries]
     unknown = [key for key in drawn if key not in known]
     if not drawn or unknown or len(set(drawn)) != len(drawn):
         raise Rejected(f"episodes must be distinct [suite, task, episode] of the manifest; unknown: {unknown[:3]}")
@@ -134,8 +141,15 @@ def check_hello(manifest: dict[str, Any], hello: dict[str, Any]) -> Plan:
         episode = known[key]
         units.setdefault(key[:2], []).append({name: episode[name] for name in ("suite", "task", "episode", "seed")})
     order = sorted(units, key=lambda task: -known[(*task, 0)]["max_steps"])
+    longest = max(known[(*task, 0)]["max_steps"] for task in units)
     return Plan(units=[units[task] for task in order],
-                settings={"action_steps": action_steps, "image_size": image_size})
+                settings={"action_steps": action_steps, "image_size": image_size},
+                episode_limit_s=longest * SLOW_STEP_S)
+
+
+def _is_episode_key(entry: Any) -> bool:
+    return (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str)
+            and all(isinstance(index, int) and not isinstance(index, bool) for index in entry[1:]))
 
 
 def installed_mismatches(pins: dict[str, str], installed_version) -> list[str]:

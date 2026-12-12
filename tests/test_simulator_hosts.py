@@ -8,6 +8,7 @@ import json
 import re
 import socket
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -49,10 +50,10 @@ def _stand_in_unit(failures=None):
     return run_unit
 
 
-def _start(tmp_path, copies, run_unit, **waits):
+def _start(tmp_path, copies, run_unit, plan=_plan, **waits):
     devkit_listener = socket.create_server(("127.0.0.1", 0))
     copy_listener = socket.create_server(("127.0.0.1", 0))
-    host = broker.Broker(TOKEN, _plan, {"copies": copies}, tmp_path / "host", **waits)
+    host = broker.Broker(TOKEN, plan, {"copies": copies}, tmp_path / "host", **waits)
     host.copy_port = copy_listener.getsockname()[1]
     threading.Thread(target=host.serve_devkit, args=(devkit_listener,), daemon=True).start()
     threading.Thread(target=host.serve_copies, args=(copy_listener,), daemon=True).start()
@@ -210,7 +211,8 @@ def test_broker_gives_an_exited_copys_episodes_to_another_copy(tmp_path):
     devkit.join(10)
 
     assert code == broker.EXIT_OK
-    assert sorted(record["attempts"] for record in results["run"].records) == [1, 1, 1, 2, 2, 2]
+    # Only the episode the copy was running is charged; its unit's other episodes run once, elsewhere.
+    assert sorted(record["attempts"] for record in results["run"].records) == [1, 1, 1, 1, 1, 2]
 
 
 @pytest.mark.parametrize(
@@ -229,11 +231,12 @@ def test_broker_rejects_a_hello_with_its_reason(tmp_path, token, benchmark, reas
 def test_broker_rejects_a_second_run_while_one_is_in_progress(tmp_path):
     host, address = _start(tmp_path, copies=0, run_unit=None)
     first, second = {}, {}
-    _devkit(address, first).join(0.5)
+    _devkit(address, first)
+    assert _wait_for(lambda: host.sessions)  # the first run is accepted
 
     _devkit(address, second).join(10)
 
-    assert "serving another run" in second["exit"]
+    assert "serving another run" in second.get("exit", "")
 
 
 def test_broker_exits_when_no_devkit_comes(tmp_path):
@@ -269,6 +272,7 @@ def test_check_hello_groups_each_tasks_episodes_with_the_longest_suite_first():
          {"suite": "libero_spatial", "task": 0, "episode": 4, "seed": 1004}],
     ]
     assert plan.settings == {"action_steps": 10, "image_size": [256, 256]}
+    assert plan.episode_limit_s == 520 * serve.SLOW_STEP_S
 
 
 @pytest.mark.parametrize(
@@ -282,6 +286,10 @@ def test_check_hello_groups_each_tasks_episodes_with_the_longest_suite_first():
         ({"episodes": []}, "episodes must be distinct"),
         ({"episodes": [["libero_spatial", 0, 10]]}, "unknown: [('libero_spatial', 0, 10)]"),
         ({"episodes": [["libero_spatial", 0, 1], ["libero_spatial", 0, 1]]}, "episodes must be distinct"),
+        ({"episodes": [[["libero_spatial"], 0, 1]]}, "episodes must be a list of [suite, task, episode]"),
+        ({"episodes": [3]}, "episodes must be a list of [suite, task, episode]"),
+        ({"episodes": [["libero_spatial", 0.0, 1]]}, "episodes must be a list of [suite, task, episode]"),
+        ({"episodes": "libero_spatial"}, "episodes must be a list of [suite, task, episode]"),
     ],
 )
 def test_check_hello_rejects_what_the_host_cannot_run(changes, reason):
@@ -376,3 +384,225 @@ def _quietly(function, *args):
         function(*args)
     except (SystemExit, OSError):
         pass
+
+
+# ---------------------------------------------------------------------- failure paths
+
+
+def _wait_for(condition, timeout_s=10.0):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _closed(connection):
+    try:
+        return connection.recv(1) == b""
+    except ConnectionResetError:
+        return True
+
+
+def _raw_devkit(address, session="raw-session", resume=False):
+    """A DevKit connection driven frame by frame: the hello is sent and the accept read."""
+    connection = socket.create_connection(address)
+    closed_loop.send_frame(connection, {"op": "hello", "benchmark": "stand-in", "protocol": closed_loop.PROTOCOL,
+                                        "token": TOKEN, "session": session, "resume": resume})
+    accepted, _ = closed_loop.receive_frame(connection)
+    assert accepted["op"] == "accept"
+    return connection
+
+
+def _reply(connection, request_id):
+    closed_loop.send_frame(connection, {"op": "reply", "id": request_id, "ms": 1.0},
+                           {"actions": np.zeros((50, 7), np.float32)})
+
+
+def _answer_until_done(connection):
+    while True:
+        header, _ = closed_loop.receive_frame(connection)
+        if header["op"] == "done":
+            closed_loop.send_frame(connection, {"op": "bye"})
+            return header["records"]
+        _reply(connection, header["id"])
+
+
+def test_broker_sends_unanswered_requests_again_and_ignores_a_stale_answer_after_a_resume(tmp_path):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
+    first = _raw_devkit(address)
+    request, _ = closed_loop.receive_frame(first)
+    _reply(first, request["id"])
+    unanswered, _ = closed_loop.receive_frame(first)
+    first.close()  # the connection drops with a request unanswered
+    records = {}
+
+    def resume():
+        second = _raw_devkit(address, resume=True)
+        _reply(second, request["id"])  # a duplicate of an answer the host already has
+        again, _ = closed_loop.receive_frame(second)
+        records["sent_again"] = again["id"]
+        _reply(second, again["id"])
+        records["done"] = _answer_until_done(second)
+
+    devkit = threading.Thread(target=resume, daemon=True)
+    devkit.start()
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_OK
+    assert records["sent_again"] == unanswered["id"] and len(records["done"]) == 6
+    assert [session["resume"] for session in host.sessions] == [False, True]
+
+
+def test_broker_fails_the_run_when_the_devkit_does_not_come_back(tmp_path):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit(), rejoin_wait_s=0.3)
+    connection = _raw_devkit(address)
+    closed_loop.receive_frame(connection)
+    connection.close()
+
+    assert host.run() == broker.EXIT_DEVKIT
+    assert "did not come back within" in json.loads((tmp_path / "host" / "summary.json").read_text())["failure"]
+
+
+def test_broker_fails_the_run_when_the_devkit_does_not_answer(tmp_path):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit(), reply_wait_s=0.3)
+    connection = _raw_devkit(address)
+    closed_loop.receive_frame(connection)  # and never answer
+
+    assert host.run() == broker.EXIT_DEVKIT
+    assert "no DevKit answer to request 0" in json.loads((tmp_path / "host" / "summary.json").read_text())["failure"]
+    connection.close()
+
+
+def _dying_unit(episodes, settings, client):
+    client.connection.close()  # the copy dies inside its unit
+    raise SystemExit
+
+
+def test_broker_fails_the_run_when_every_copy_exited(tmp_path):
+    host, address = _start(tmp_path, copies=0, run_unit=None)
+    results = {}
+    devkit = _devkit(address, results)
+    threading.Thread(target=lambda: _quietly(broker.run_copy, host.copy_port, _dying_unit), daemon=True).start()
+
+    code = host.run()
+
+    assert code == broker.EXIT_EPISODES and devkit.is_alive()  # the DevKit learns it when the host process exits
+    assert "every simulator copy exited" in json.loads((tmp_path / "host" / "summary.json").read_text())["failure"]
+
+
+def test_broker_keeps_an_idle_copy_for_an_episode_that_errors_at_the_end_of_the_run(tmp_path):
+    first_unit_done = threading.Event()
+    stand_in = _stand_in_unit()
+
+    def finishing_unit(episodes, settings, client):
+        stand_in(episodes, settings, client)
+        first_unit_done.set()
+
+    def last_unit(episodes, settings, client):
+        first_unit_done.wait(10)  # the other copy is idle: the queue is empty when this one dies
+        _dying_unit(episodes, settings, client)
+
+    host, address = _start(tmp_path, copies=0, run_unit=None)
+    results = {}
+    devkit = _devkit(address, results)
+    threading.Thread(target=lambda: _quietly(broker.run_copy, host.copy_port, last_unit), daemon=True).start()
+    assert _wait_for(lambda: any(state["unit"] for state in list(host.copies.values())))
+    threading.Thread(target=broker.run_copy, args=(host.copy_port, finishing_unit), daemon=True).start()
+
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_OK
+    assert sorted(record["attempts"] for record in results["run"].records) == [1, 1, 1, 1, 1, 2]
+
+
+def test_broker_gives_a_hung_episode_to_another_copy_after_the_episode_limit(tmp_path):
+    hung = threading.Event()
+    stand_in = _stand_in_unit()
+
+    def hanging_unit(episodes, settings, client):
+        if not hung.is_set():
+            hung.set()
+            time.sleep(30)  # inside the simulator, without a word to the broker
+        stand_in(episodes, settings, client)
+
+    def limited_plan(hello):
+        return broker.Plan(units=[EPISODES[:3], EPISODES[3:]], settings={"action_steps": 2}, episode_limit_s=0.5)
+
+    host, address = _start(tmp_path, copies=0, run_unit=None, plan=limited_plan)
+    results = {}
+    devkit = _devkit(address, results)
+    threading.Thread(target=lambda: _quietly(broker.run_copy, host.copy_port, hanging_unit), daemon=True).start()
+    assert _wait_for(hung.is_set)
+    threading.Thread(target=broker.run_copy, args=(host.copy_port, stand_in), daemon=True).start()
+
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_OK
+    retried = [record for record in results["run"].records if record["attempts"] == 2]
+    assert len(retried) == 1 and len(results["run"].records) == 6
+
+
+def test_broker_resumes_while_a_send_is_blocked_on_a_dead_path(tmp_path):
+    def large_request_unit(episodes, settings, client):
+        for episode in episodes:
+            client.ask(episode, 0, "lift it", {"observation.state": np.zeros(8 << 20, np.float32)})  # 32 MiB
+            client.record({**episode, "success": True, "steps": 1, "requests": 1})
+
+    host, address = _start(tmp_path, copies=1, run_unit=large_request_unit)
+    silent = _raw_devkit(address)  # reads nothing more: the host's send fills the buffers and blocks
+    assert _wait_for(lambda: host.pending and host.pending[0].sent_at)
+    records = {}
+
+    def resume():
+        records["done"] = _answer_until_done(_raw_devkit(address, resume=True))
+
+    devkit = threading.Thread(target=resume, daemon=True)
+    devkit.start()
+    code = host.run()
+    devkit.join(10)
+    silent.close()
+
+    assert code == broker.EXIT_OK and len(records["done"]) == 6
+
+
+def test_broker_refuses_a_hello_with_arrays_and_a_connection_that_stays_silent(tmp_path, monkeypatch):
+    monkeypatch.setattr(broker, "HANDSHAKE_TIMEOUT_S", 0.3)
+    host, address = _start(tmp_path, copies=0, run_unit=None)
+    with_arrays = socket.create_connection(address)
+    closed_loop.send_frame(with_arrays, {"op": "hello", "token": TOKEN}, {"x": np.zeros(4, np.uint8)})
+    silent = socket.create_connection(address)
+    silent.settimeout(5)
+    with_arrays.settimeout(5)
+
+    assert _closed(with_arrays) and _closed(silent)  # without an answer
+    assert host.session is None
+
+
+def test_broker_closes_connections_beyond_its_handshake_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(broker, "MAX_HANDSHAKES", 2)
+    host, address = _start(tmp_path, copies=0, run_unit=None)
+    waiting = [socket.create_connection(address) for _ in range(2)]
+    assert _wait_for(lambda: host.handshakes._value == 0)
+    extra = socket.create_connection(address)
+    extra.settimeout(5)
+
+    assert _closed(extra)
+    for connection in waiting:
+        connection.close()
+
+
+def test_broker_rejects_a_malformed_hello_with_a_reason(tmp_path):
+    def fragile_plan(hello):
+        return broker.Plan(units=[[{"suite": key[0]} for key in hello["episodes"]]], settings={})
+
+    host, address = _start(tmp_path, copies=0, run_unit=None, plan=fragile_plan)
+    results = {}
+
+    _devkit(address, results).join(10)  # its hello has no episodes
+
+    assert "malformed hello: KeyError" in results.get("exit", "")
