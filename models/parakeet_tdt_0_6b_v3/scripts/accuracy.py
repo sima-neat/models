@@ -312,6 +312,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, help="score a seeded sample of this many recordings of each dataset")
     args = parser.parse_args(argv)
     datasets = parse_datasets(args.dataset, parser)
+    if args.limit is not None and args.limit < 1:
+        # Before the model loads, where subset.sample would raise after it.
+        parser.error("--limit must be at least 1")
     mpk = parse_mpks(args.mpk).resolve(strict=True)
     package = runtime_directory(mpk, args.resources.resolve(strict=True) if args.resources else None)
 

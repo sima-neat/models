@@ -114,6 +114,9 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     sampled = json.loads((tmp_path / "sampled/model-report.json").read_text(encoding="utf-8"))
     assert sampled["datasets"]["fleurs-en-us-test"]["evaluated_samples"] == 2
     assert sampled["datasets"]["fleurs-en-us-test"]["available_samples"] == 3
+    # A cap below 1 is refused before the model loads.
+    with pytest.raises(SystemExit):
+        accuracy.main([*arguments, "--limit", "0"])
     assert sampled["datasets"]["librispeech-val"]["evaluated_samples"] == 2
 
 

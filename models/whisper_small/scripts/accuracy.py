@@ -139,6 +139,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, help="score a seeded sample of this many recordings of each dataset")
     args = parser.parse_args(argv)
     datasets = parse_datasets(args.dataset, parser)
+    if args.limit is not None and args.limit < 1:
+        # Before the model loads, where subset.sample would raise after it.
+        parser.error("--limit must be at least 1")
 
     with Transcriber(args.deployment.resolve(strict=True)) as transcriber:
         results = {name: score(transcriber, name, dataset, args.limit)[0] for name, dataset in datasets.items()}

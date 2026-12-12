@@ -291,3 +291,14 @@ def test_accuracy_takes_each_declared_dataset_once(model, deployment, tmp_path, 
         accuracy.main(arguments)
 
     assert message in capsys.readouterr().err
+
+
+def test_accuracy_refuses_a_cap_below_one_before_loading(model, deployment, tmp_path, capsys):
+    accuracy = load_script(model, "accuracy")
+    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path}",
+                 "--output", str(tmp_path), "--limit", "0"]
+
+    with pytest.raises(SystemExit):
+        accuracy.main(arguments)
+
+    assert "--limit must be at least 1" in capsys.readouterr().err

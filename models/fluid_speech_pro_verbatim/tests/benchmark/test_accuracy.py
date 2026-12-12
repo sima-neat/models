@@ -113,6 +113,9 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(
     # The cap applies to each dataset, and one with fewer recordings is scored whole.
     heard = iter(["good morning", "it is done"])
     assert accuracy.main([*arguments, "--limit", "1"]) == 0
+    # A cap below 1 is refused before the model loads.
+    with pytest.raises(SystemExit):
+        accuracy.main([*arguments, "--limit", "0"])
     sampled = reported["fleurs-en-us-test"]
     assert (sampled["evaluated_samples"], sampled["available_samples"]) == (1, 2)
     assert reported["librispeech-val"]["evaluated_samples"] == 1
