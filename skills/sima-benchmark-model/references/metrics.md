@@ -101,7 +101,7 @@ a value outside its bounds.
 
 | Metrics | Reported by | Unit | Better |
 | --- | --- | --- | --- |
-| `top1_accuracy`, `top5_accuracy` | image classification and image-text embedding on ImageNet 2012 | ratio | higher |
+| `top1_accuracy`, `top5_accuracy` | image classification and image-text embedding on ImageNet 2012, video classification on Kinetics-400 | ratio | higher |
 | `knn_top1_accuracy` | image embedding on ImageNet 2012 | ratio | higher |
 | `coco_map`, `coco_ap50`, `coco_ap75`, `coco_ap_small`, `coco_ap_medium`, `coco_ap_large`, `coco_ar1`, `coco_ar10`, `coco_ar100`, `coco_ar_small`, `coco_ar_medium`, `coco_ar_large` | object detection on COCO 2017 | ratio | higher |
 | `coco_mask_map`, `coco_mask_ap50`, `coco_mask_ap75`, `coco_mask_ap_small`, `coco_mask_ap_medium`, `coco_mask_ap_large`, `coco_mask_ar1`, `coco_mask_ar10`, `coco_mask_ar100`, `coco_mask_ar_small`, `coco_mask_ar_medium`, `coco_mask_ar_large` | instance segmentation on COCO 2017 | ratio | higher |
