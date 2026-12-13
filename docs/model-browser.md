@@ -21,6 +21,10 @@ stays as it was. Other values are ignored. The theme toggle still stores the
 reader's choice.
 Standalone previews retain local navigation when the shared header is unavailable.
 
+On staging, the **Staging environment** banner shows which backend the browser uses
+and which branch and commit built the browser. The banner stays visible when you
+preview production data on staging.
+
 The browser has two views. The customer view shows the catalog of a release that main
 published, one per platform and Neat Core version, and shows Main's catalog until main
 publishes one. On staging, a customer view deployed from `develop` shows `develop`'s catalog
