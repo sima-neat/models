@@ -727,32 +727,18 @@ jobs:
       environment: production
       ui_mode: customer
 
-  resolve-production-browser-config:
-    name: Resolve production model browser publication config
-    needs: select
-    if: >-
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      needs.select.outputs.vulcan_environment == 'production'
-    permissions:
-      contents: read
-      id-token: write
-    uses: sima-neat/.github/.github/workflows/vulcan-resolve-config.yml@main
-    with:
-      vulcan_env: production
-    secrets: inherit
-
   # The manual deploy publishes to the same group, so the two never upload at once. Like it, this keeps files
   # the new site no longer has, for pages a visitor's cache still points at.
   publish-production-model-browser:
     name: Publish the production customer model browser
-    needs: [production-portal, resolve-production-browser-config, publish-selection]
+    # production-portal runs only in production, so resolve-vulcan-config resolved the production settings.
+    needs: [production-portal, resolve-vulcan-config, publish-selection]
     # publish-selection runs after builds or benchmarks that may be skipped, and a skipped ancestor would skip
-    # this job under the default condition, so the condition names the three results it needs.
+    # this job under the default condition, so the condition names the results it needs. A published selection
+    # means resolve-vulcan-config succeeded.
     if: >-
       !cancelled() &&
       needs.production-portal.result == 'success' &&
-      needs.resolve-production-browser-config.result == 'success' &&
       needs.publish-selection.result == 'success'
     concurrency:
       group: ${{ github.repository }}-model-browser-production
@@ -763,13 +749,13 @@ jobs:
       id-token: write
     uses: sima-neat/.github/.github/workflows/vulcan-publish-static-site.yml@main
     with:
-      environment_name: ${{ needs.resolve-production-browser-config.outputs.vulcan_env }}
+      environment_name: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
       site_key: DOCS
-      aws_region: ${{ needs.resolve-production-browser-config.outputs.aws_region }}
-      bucket: ${{ needs.resolve-production-browser-config.outputs.docs_bucket }}
-      role_to_assume: ${{ needs.resolve-production-browser-config.outputs.docs_publisher_role_arn }}
-      sse_kms_key_id: ${{ needs.resolve-production-browser-config.outputs.docs_kms_key_id }}
-      cloudfront_distribution_id: ${{ needs.resolve-production-browser-config.outputs.sysdoc_cloudfront_distribution_id }}
+      aws_region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
+      bucket: ${{ needs.resolve-vulcan-config.outputs.docs_bucket }}
+      role_to_assume: ${{ needs.resolve-vulcan-config.outputs.docs_publisher_role_arn }}
+      sse_kms_key_id: ${{ needs.resolve-vulcan-config.outputs.docs_kms_key_id }}
+      cloudfront_distribution_id: ${{ needs.resolve-vulcan-config.outputs.sysdoc_cloudfront_distribution_id }}
       artifact_pattern: model-browser-site-production
       s3_prefix: models
       cloudfront_paths: "/models /models/*"

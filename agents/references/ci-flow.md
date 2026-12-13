@@ -130,8 +130,7 @@ publishes the catalog.
 | `benchmark-without-compiles` | nothing compiles, after `publish-catalog` | The same call, for a run with no pending catalog. |
 | `publish-selection` | on `main`, after `publish-catalog` and the benchmarks | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
 | `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
-| `resolve-production-browser-config` | the same | Resolves the production site settings. |
-| `publish-production-model-browser` | after `production-portal`, `resolve-production-browser-config`, and a successful `publish-selection` | Publishes the checked site to production, so customers get the browser of the release whose selection they now read. |
+| `publish-production-model-browser` | after `production-portal` and a successful `publish-selection` | Publishes the checked site to production with the production settings `resolve-vulcan-config` resolved, so customers get the browser of the release whose selection they now read. |
 | `report-partial-publication` | the plan compiles something | Lists each `Compile` or `Publish` job that did not succeed and fails the run. |
 
 Three orderings matter:
@@ -406,7 +405,7 @@ The package holds `model_registry` without the CI-only modules, plus `model_repo
 | Path | Jobs | Destination |
 | --- | --- | --- |
 | Automatic | `portal`, `resolve-staging-browser-config`, `publish-model-browser` in the orchestrator | Staging, on every orchestrator run whose ref is `main` or `develop`, push or dispatch, whatever `VULCAN_ENV` is |
-| Automatic | `production-portal`, `resolve-production-browser-config`, `publish-production-model-browser` in the orchestrator | Production, for the customer audience, on a push to `main` in production whose `publish-selection` succeeds |
+| Automatic | `production-portal` and `publish-production-model-browser` in the orchestrator | Production, for the customer audience, on a push to `main` in production whose `publish-selection` succeeds |
 | Manual | `authorize`, `resolve-vulcan-config`, `build`, `publish` in `deploy-model-browser.yml` | Staging or production, for the `developer` or `customer` audience |
 
 Every path publishes the checked site artifact, `model-browser-site-<environment>`, under the `models` prefix and
@@ -499,7 +498,7 @@ The shared workflow and GitHub's issue events both read the default branch, `mai
 | Conversion | the `environment` input | |
 | Registry package | `vars.VULCAN_ENV`, or staging when unset | |
 | Portal build and automatic publication | staging | `portal` and `publish-model-browser`. |
-| Production browser publication | production | `production-portal`, `resolve-production-browser-config`, and `publish-production-model-browser`, on a push to `main` in production after `publish-selection` succeeds. |
+| Production browser publication | production | `production-portal` and `publish-production-model-browser`, on a push to `main` in production after `publish-selection` succeeds. |
 | Registry release state, Main metadata | production | |
 | Branch lifecycle | staging and production, one job each | A branch can hold runs in either registry. |
 

@@ -180,7 +180,6 @@ def test_compile_workflow_has_independent_build_stages() -> None:
         "benchmark-without-compiles",
         "publish-selection",
         "production-portal",
-        "resolve-production-browser-config",
         "publish-production-model-browser",
         "report-partial-publication",
     }
@@ -597,9 +596,7 @@ def test_production_browser_builds_only_for_a_push_to_main_in_production(event, 
         "needs.select.outputs.vulcan_environment": environment,
     }
 
-    for job_id in ("production-portal", "resolve-production-browser-config"):
-        assert evaluate(jobs[job_id]["if"], values) is expected, job_id
-    assert jobs["resolve-production-browser-config"]["with"]["vulcan_env"] == "production"
+    assert evaluate(jobs["production-portal"]["if"], values) is expected
 
 
 @pytest.mark.parametrize("selection, expected", [("success", True), ("failure", False), ("skipped", False)])
@@ -608,11 +605,11 @@ def test_production_browser_publishes_only_after_the_selection(selection, expect
     values = {
         "!cancelled()": True,
         "needs.production-portal.result": "success",
-        "needs.resolve-production-browser-config.result": "success",
         "needs.publish-selection.result": selection,
     }
 
-    assert set(job["needs"]) == {"production-portal", "resolve-production-browser-config", "publish-selection"}
+    # It reads resolve-vulcan-config's outputs, which are production's because production-portal ran.
+    assert set(job["needs"]) == {"production-portal", "resolve-vulcan-config", "publish-selection"}
     # Without it, a release run whose compiles and benchmarks are skipped would skip the deploy.
     assert job["if"].startswith("!cancelled()")
     assert evaluate(job["if"], values) is expected

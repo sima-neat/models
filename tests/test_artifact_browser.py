@@ -185,8 +185,7 @@ def test_main_publishes_the_production_customer_site_like_the_manual_deploy() ->
     job = jobs["publish-production-model-browser"]
 
     def production(value: str) -> str:
-        return (value.replace("needs.resolve-vulcan-config.", "needs.resolve-production-browser-config.")
-                .replace("${{ inputs.environment }}", "production"))
+        return value.replace("${{ inputs.environment }}", "production")
 
     # The same destination, settings, and upload group as a manual production deploy, so the two never overlap.
     assert job["uses"] == manual["uses"]
