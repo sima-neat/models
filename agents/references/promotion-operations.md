@@ -241,8 +241,9 @@ its model build automatically, `withdraw` each of its promotions, on `develop` a
 - For a model that becomes automatic, withdraw before the commit reaches the branch. The
   registry rejects a branch's whole catalog while the branch promotes a build of a model
   without the flag (the comment in `find_main_merge_blockers`).
-- For a profile that leaves `model.yaml`, withdraw before the customer portal is deployed,
-  because the customer view lists `main`'s promoted builds.
+- For a profile that leaves `model.yaml`, withdraw before the merge into `main`, because the
+  customer view lists `main`'s promoted builds and the merge's run deploys it.
+  `check-main-merge` blocks the merge until then.
 
 Nothing else takes a promoted build out of a catalog:
 
