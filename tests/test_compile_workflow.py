@@ -599,12 +599,20 @@ def test_production_browser_builds_only_for_a_push_to_main_in_production(event, 
     assert evaluate(jobs["production-portal"]["if"], values) is expected
 
 
-@pytest.mark.parametrize("selection, expected", [("success", True), ("failure", False), ("skipped", False)])
-def test_production_browser_publishes_only_after_the_selection(selection, expected) -> None:
+@pytest.mark.parametrize("attempt, portal, selection, expected", [
+    (1, "success", "success", True),
+    (1, "success", "failure", False),
+    (1, "success", "skipped", False),
+    (1, "failure", "success", False),
+    (1, "skipped", "success", False),
+    (2, "success", "success", False),
+])
+def test_production_browser_publishes_only_on_the_first_attempt(attempt, portal, selection, expected) -> None:
     job = load(WORKFLOW)["jobs"]["publish-production-model-browser"]
     values = {
         "!cancelled()": True,
-        "needs.production-portal.result": "success",
+        "github.run_attempt": attempt,
+        "needs.production-portal.result": portal,
         "needs.publish-selection.result": selection,
     }
 

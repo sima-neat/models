@@ -479,18 +479,17 @@ the next run publishes its portal. To publish it sooner, run
 and the `developer` audience.
 
 A manual dispatch of the orchestrator on either branch also republishes it.
-The frontend build and publication always use staging, independently of
+The staging jobs always use staging settings, independently of
 `VULCAN_ENV` and the selected model build/registry environment. The separate
 `resolve-staging-browser-config` job resolves the bucket, publisher role, KMS key,
 and CloudFront distribution from the shared staging Vulcan configuration.
 [agents/references/ci-flow.md](../agents/references/ci-flow.md#model-browser-publication)
 lists the jobs of both publication paths.
 
-Every push and pull request builds the developer view,
-so staging always shows it after a push to Main or Develop. Only a manual
-[**Deploy Model Browser & Docs**](#deploy-from-github-actions) dispatch with the
-`customer` audience builds the
-customer view, of the dispatched branch's catalog on staging and of Main's in production. A
+Every push and pull request builds the developer view. A push to `main` or `develop`
+publishes that view to staging. To show the customer view on staging, dispatch
+[**Deploy Model Browser & Docs**](#deploy-from-github-actions) with the `customer`
+audience. It shows the dispatched branch's catalog. A
 staging customer deployment from `develop` shows what customers will see once `develop` merges
 into `main`, with `develop`'s own platform and Core instead of the selections `main` published. Both use the same staging API and
 publication URL. The last publication wins; the catalog branch selector does not
@@ -569,10 +568,14 @@ The production browser is hosted at <https://developer.sima.ai/models/> and read
 promote, or rebuild model catalogs. An unpublished branch remains empty, and the
 browser never substitutes staging data.
 
-A push to `main` deploys the production customer browser after it publishes the
-release's selection, so customers get the page and the data of one release in the same
-run. When the selection does not publish, production keeps its browser. To ship a
-browser fix between releases, deploy from GitHub Actions or with the operator script.
+On the first attempt of a push to `main` with `VULCAN_ENV=production`, the orchestrator
+deploys the customer browser once the site build and selection publication both succeed.
+Reruns skip production deployment to preserve any newer release or manual fix.
+
+If a release needs [manual recovery](../agents/references/ci-flow.md#model-browser-publication),
+check the live revision and any newer deployments first. To deploy the release browser,
+run **Deploy Model Browser & Docs** from `main` with `production` and `customer`.
+For a browser fix between releases, use GitHub Actions or the operator script.
 
 ### Deploy from GitHub Actions
 
