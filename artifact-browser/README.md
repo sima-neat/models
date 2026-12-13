@@ -567,8 +567,12 @@ production Main. That catalog must be published before it can display models.
 The production browser is hosted at <https://developer.sima.ai/models/> and reads
 `https://models-registry.neat.sima.ai`. Deploying the frontend does not publish,
 promote, or rebuild model catalogs. An unpublished branch remains empty, and the
-browser never substitutes staging data. No push publishes the production frontend.
-Deploy it from GitHub Actions or with the operator script.
+browser never substitutes staging data.
+
+A push to `main` deploys the production customer browser after it publishes the
+release's selection, so customers get the page and the data of one release in the same
+run. When the selection does not publish, production keeps its browser. To ship a
+browser fix between releases, deploy from GitHub Actions or with the operator script.
 
 ### Deploy from GitHub Actions
 
@@ -619,8 +623,9 @@ portal, publishes only the production docs bucket's `models/` prefix, and
 invalidates only `/models` paths. It retains old assets and uploads the entry
 point last.
 
-Before deployment, record the prior root index object version and
-source revision. Roll back by restoring that index version and invalidating
+Before a manual deployment, record the prior root index object version and
+source revision. An automatic deployment from a push to `main` records neither; find
+the prior root index among the bucket's object versions. Roll back by restoring that index version and invalidating
 `/models` and `/models/*`; for a first deployment with no prior page, remove only
 the newly created root index to disable the entry point. Restore the previous
 full build from its source revision if documentation routes also need rollback.

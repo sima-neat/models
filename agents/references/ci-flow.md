@@ -12,7 +12,7 @@ is in [branch catalogs](branch-catalogs.md).
 | --- | --- | --- | --- |
 | Target Branch Checks | `target-branch-checks.yml` | pull request | Lints, tests, builds the author package, and checks the model browser. |
 | PR Sanitization | `pr-sanitization.yml` | pull request opened, edited, reopened, or updated | Calls the `pr-sanitization.yml` workflow of `sima-neat/.github`. What it checks is defined there. |
-| Vulcan Model Orchestrator | `vulcan-model-orchestrator.yml` | every push, manual dispatch | Plans, compiles, benchmarks, and publishes the branch catalog. |
+| Vulcan Model Orchestrator | `vulcan-model-orchestrator.yml` | every push, manual dispatch | Plans, compiles, benchmarks, and publishes the branch catalog. On `main` it also publishes the selection and the production customer browser. |
 | Vulcan Model Compile | `vulcan-model-compile.yml` | called by the orchestrator | Compiles, tests, publishes, and benchmarks one build. |
 | Vulcan Model Benchmarking | `vulcan-model-benchmarking.yml` | called by the compile workflow and the orchestrator, manual dispatch | Runs the requested stages of one build on a DevKit and publishes each report. |
 | Vulcan Model Convert | `vulcan-model-convert.yml` | manual dispatch | Converts one model and publishes the bundle. |
@@ -20,7 +20,7 @@ is in [branch catalogs](branch-catalogs.md).
 | Model Registry Package | `model-registry-package.yml` | called | Lints, tests, and builds the author package. Publishes nothing. |
 | Main Merge Check | `main-merge-check.yml` | called | Checks that a merge into `main` changes nothing customers see. Publishes nothing. |
 | Developer Docs Validation | `developer-docs.yml` | called, manual dispatch | Builds and smoke-tests the portal. |
-| Deploy Model Browser & Docs | `deploy-model-browser.yml` | manual dispatch | Publishes the portal to staging or production after an owner approves. |
+| Deploy Model Browser & Docs | `deploy-model-browser.yml` | manual dispatch | Publishes the portal to staging or production after an owner approves, for a browser fix between releases. |
 | Model branch lifecycle | `model-branch-lifecycle.yml` | branch created or deleted, manual dispatch | Cancels a deleted branch's runs and purges or restores its registry state. |
 | Vulcan Model Registry State | `vulcan-model-state.yml` | push to `main` that changes `state.json`, the workflow, or its script, manual dispatch | Publishes `state.json`. |
 | Promote model | `model-promotion.yml` | manual dispatch | [Promotion operations](promotion-operations.md) |
@@ -129,6 +129,9 @@ publishes the catalog.
 | `benchmark` | `publishable`, after `initialize-catalog`, for each reused build that lacks a benchmark | Calls `vulcan-model-benchmarking.yml`. Runs while the changed builds compile. |
 | `benchmark-without-compiles` | nothing compiles, after `publish-catalog` | The same call, for a run with no pending catalog. |
 | `publish-selection` | on `main`, after `publish-catalog` and the benchmarks | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
+| `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
+| `resolve-production-browser-config` | the same | Resolves the production site settings. |
+| `publish-production-model-browser` | after `production-portal`, `resolve-production-browser-config`, and a successful `publish-selection` | Publishes the checked site to production, so customers get the browser of the release whose selection they now read. |
 | `report-partial-publication` | the plan compiles something | Lists each `Compile` or `Publish` job that did not succeed and fails the run. |
 
 Three orderings matter:
@@ -403,9 +406,10 @@ The package holds `model_registry` without the CI-only modules, plus `model_repo
 | Path | Jobs | Destination |
 | --- | --- | --- |
 | Automatic | `portal`, `resolve-staging-browser-config`, `publish-model-browser` in the orchestrator | Staging, on every orchestrator run whose ref is `main` or `develop`, push or dispatch, whatever `VULCAN_ENV` is |
+| Automatic | `production-portal`, `resolve-production-browser-config`, `publish-production-model-browser` in the orchestrator | Production, for the customer audience, on a push to `main` in production whose `publish-selection` succeeds |
 | Manual | `authorize`, `resolve-vulcan-config`, `build`, `publish` in `deploy-model-browser.yml` | Staging or production, for the `developer` or `customer` audience |
 
-Both paths publish the checked `model-browser-site` artifact under the `models` prefix and
+Every path publishes the checked site artifact, `model-browser-site-<environment>`, under the `models` prefix and
 invalidate `/models` and `/models/*`. They share the concurrency group
 `<repository>-model-browser-<environment>` without cancellation, so two uploads never
 overlap. A newer push to `main` or `develop` waits for that ref's running push run, so it
@@ -416,8 +420,18 @@ portal. The manual path publishes it sooner. An orchestrator dispatch publishes 
 unless it names profiles or components it also moves the catalog
 ([concurrency](#concurrency-and-cancellation)).
 
-No push publishes to production. Production is reached through the manual workflow, or
-through `scripts/deploy-production-model-browser.sh` from an operator's machine.
+A push to `main` publishes the production customer browser right after its selection, so the
+data and the page customers read change in the same run. The merge into `main` is the
+approval: the branch rule requires a review by a code owner, `@sima-neat/owners-models`,
+the team that approves a manual deploy. When `publish-selection` fails or is skipped,
+production keeps its browser. A dispatch on `main` does not deploy production. A browser
+fix between releases goes through the manual workflow, or through
+`scripts/deploy-production-model-browser.sh` from an operator's machine.
+
+When `production-portal` or `publish-production-model-browser` fails after the selection
+published, customers read the new data through the previous browser. Rerun the failed
+jobs within a day, while the run's site artifact exists. After that, run the manual
+workflow from `main` for production and the customer audience.
 
 The manual workflow runs from `main` or `develop`. `authorize` waits on the
 `model-browser-deploy` environment and runs
@@ -484,7 +498,8 @@ The shared workflow and GitHub's issue events both read the default branch, `mai
 | Benchmark, manual | the `environment` input | See [manual dispatch](#manual-dispatch). |
 | Conversion | the `environment` input | |
 | Registry package | `vars.VULCAN_ENV`, or staging when unset | |
-| Portal build and automatic publication | staging | |
+| Portal build and automatic publication | staging | `portal` and `publish-model-browser`. |
+| Production browser publication | production | `production-portal`, `resolve-production-browser-config`, and `publish-production-model-browser`, on a push to `main` in production after `publish-selection` succeeds. |
 | Registry release state, Main metadata | production | |
 | Branch lifecycle | staging and production, one job each | A branch can hold runs in either registry. |
 

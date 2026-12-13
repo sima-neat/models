@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BROWSER = ROOT / "artifact-browser"
 ORCHESTRATOR_WORKFLOW = ROOT / ".github" / "workflows" / "vulcan-model-orchestrator.yml"
 DOCS_WORKFLOW = ROOT / ".github" / "workflows" / "developer-docs.yml"
+DEPLOY_WORKFLOW = ROOT / ".github" / "workflows" / "deploy-model-browser.yml"
 PORTAL_ASSEMBLER = ROOT / "website" / "scripts" / "assemble-portal.mjs"
 DOCUSAURUS_CONFIG = ROOT / "website" / "docusaurus.config.ts"
 DOCS_STYLES = ROOT / "website" / "src" / "css" / "custom.css"
@@ -168,7 +169,32 @@ def test_staging_deployment_publishes_models_to_docs_origin() -> None:
     docs = yaml.load(DOCS_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     upload = docs["jobs"]["build"]["steps"][-1]
     assert upload["with"]["path"] == "website/portal-build/"
-    assert publish["artifact_pattern"] == upload["with"]["name"]
+    assert publish["artifact_pattern"] == site_artifact("staging")
+
+
+def site_artifact(environment: str) -> str:
+    """The artifact name developer-docs.yml uploads the checked site under, for one environment."""
+    docs = yaml.load(DOCS_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    name = docs["jobs"]["build"]["steps"][-1]["with"]["name"]
+    return name.replace("${{ inputs.environment || 'staging' }}", environment)
+
+
+def test_main_publishes_the_production_customer_site_like_the_manual_deploy() -> None:
+    jobs = yaml.load(ORCHESTRATOR_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+    manual = yaml.load(DEPLOY_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]["publish"]
+    job = jobs["publish-production-model-browser"]
+
+    def production(value: str) -> str:
+        return (value.replace("needs.resolve-vulcan-config.", "needs.resolve-production-browser-config.")
+                .replace("${{ inputs.environment }}", "production"))
+
+    # The same destination, settings, and upload group as a manual production deploy, so the two never overlap.
+    assert job["uses"] == manual["uses"]
+    assert job["permissions"] == manual["permissions"]
+    assert job["concurrency"] == {key: production(value) for key, value in manual["concurrency"].items()}
+    assert job["with"] == {key: production(value) for key, value in manual["with"].items()}
+    assert job["with"]["artifact_pattern"] == site_artifact("production")
+    assert jobs["production-portal"]["with"] == {"environment": "production", "ui_mode": "customer"}
 
 
 def test_portal_is_uploaded_only_after_its_checks_pass() -> None:
