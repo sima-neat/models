@@ -1,4 +1,3 @@
-build-on-demand: true
 display_name: DINOv3 ViT-L/16
 description: Embeds an image as one vector and a 14×14 grid of patch vectors for image search and dense tasks.
 model_type: vision
@@ -77,6 +76,9 @@ numerical_fidelity:
 accuracy:
   datasets:
   - {id: imagenet-2012, variant: val, sha256: 018bf95eb75b8b7f1d7766303cdecf3c45ecb02ccf4cf161122ae885c4d7a36f, size_bytes: 6666407650}
+  # The leave-one-out k-NN scores whole classes: a seeded 5,000 images are all 50 val images of 100 classes, which
+  # keeps a DevKit run short.
+  samples: 5000
 
 performance: {}
 

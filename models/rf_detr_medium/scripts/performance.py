@@ -1,9 +1,10 @@
 """Benchmark RF-DETR Medium with Neat Core and save its report.
 
-Given --mpk backbone=<path> --mpk decoder=<path> and --dataset coco-2017-val=<extracted directory>, the
-script measures the whole model as it runs on one COCO image in a 720p frame: Neat's preprocessing and the
-backbone, the top 300 proposals on the CPU, and the decoder, each stage working on a different frame at the
-same time. It also records each MPK's MLA layer and stage stats and its execution plan.
+Given --mpk backbone=<path> --mpk decoder=<path> and --dataset coco-2017-val=<extracted directory>, the script
+measures the whole model as it runs on one COCO image in a 720p frame: Neat's preprocessing and the backbone, the
+top 300 proposals on the CPU, and the decoder, each stage working on a different frame at the same time. Then it
+measures each component alone with Core's benchmark and synthetic inputs, for its own latency, throughput, power and
+MLA stats beside the whole model's, and records each MPK's execution plan.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ IMAGE_SIZE = 576
 QUERY_COUNT = 300
 WARMUP_FRAMES = 100
 MEASURED_FRAMES = 1000
+# Core's runs of each component alone, after the whole model, measure as many samples as a single-component benchmark.
+COMPONENT_SAMPLES = 1000
 MIN_DURATION_S = 60
 TIMEOUT_MS = 10000
 # Frames each runner may queue; deeper queues add latency without adding throughput.
@@ -39,11 +42,9 @@ def image_options() -> pyneat.ModelOptions:
     # Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
     options.preprocess.input_max_width = FRAME_WIDTH
     options.preprocess.input_max_height = FRAME_HEIGHT
-    options.preprocess.enable = pyneat.AutoFlag.On
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-    options.preprocess.normalize.enable = pyneat.AutoFlag.On
-    # Without a preset Neat only scales pixels to [0, 1]; the model expects ImageNet mean and std.
+    options.preprocess.resize.enable = pyneat.AutoFlag.On
+    # The model expects ImageNet mean and std, which the preset sets and turns on.
     options.preprocess.preset = pyneat.NormalizePreset.ImageNet
     return options
 
@@ -63,20 +64,24 @@ def percentile_ms(seconds: list[float], percentile: float) -> float:
     return float(np.percentile(seconds, percentile) * 1000)
 
 
-def mla_stats(mpk: Path) -> tuple[dict[str, object], dict[str, object]]:
-    """Core's MLA layer and stage stats for one MPK, in the shape Core saves them. Their throughput is not the
-    model's, so Core's default run serves."""
+def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
+    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
+    options and Core's synthetic inputs, giving its latency, throughput, power and MLA stats. These never enter the
+    whole model's numbers."""
     options = pyneat.BenchmarkOptions()
+    options.num_samples = COMPONENT_SAMPLES
+    options.min_duration_ms = MIN_DURATION_S * 1000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    report = pyneat.Model(str(mpk)).benchmark(options)
-    layer_stats, stage_stats = report.mla_layer_stats, report.mla_stage_stats
-    layers = [
-        {"stage_index": layer.stage_index, "name": layer.name, "latency_us": layer.latency_us}
-        for layer in layer_stats.layers
-    ]
-    stages = [{"stage_index": stage.stage_index, "latency_us": stage.latency_us} for stage in stage_stats.stages]
-    return {"status": layer_stats.status, "layers": layers}, {"status": stage_stats.status, "stages": stages}
+    model_report.log(f"measuring {name} alone")
+    benchmark = model.benchmark(options)
+    model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
+    return model_report.from_performance(
+        benchmark,
+        {name: model},
+        workload=f"{name} alone: Core's synthetic inputs through the options the whole model loads it with, without "
+        "the CPU work between components",
+    )
 
 
 def sample_image(dataset: Path) -> Path:
@@ -244,8 +249,7 @@ def write_report(
     latencies: list[float],
     throughput: Throughput,
     models: dict[str, pyneat.Model],
-    mla_layer_stats: dict[str, dict[str, object]],
-    mla_stage_stats: dict[str, dict[str, object]],
+    components: dict[str, model_report.Report],
 ) -> None:
     benchmark = pyneat.BenchmarkReport()
     benchmark.latency_ms = float(np.mean(latencies) * 1000)
@@ -264,8 +268,7 @@ def write_report(
             f"{QUEUE_DEPTH} frames deep"
         ),
         telemetry=throughput.telemetry,
-        mla_layer_stats=mla_layer_stats,
-        mla_stage_stats=mla_stage_stats,
+        components=components,
     )
     report.save(output)
     print(
@@ -275,9 +278,6 @@ def write_report(
 
 
 def benchmark_pipeline(mpks: dict[str, Path], dataset_id: str, dataset: Path, output: Path) -> None:
-    mla_layer_stats, mla_stage_stats = {}, {}
-    for name, mpk in mpks.items():
-        mla_layer_stats[name], mla_stage_stats[name] = mla_stats(mpk)
     models = {
         "backbone": pyneat.Model(str(mpks["backbone"]), image_options()),
         "decoder": pyneat.Model(str(mpks["decoder"])),
@@ -287,7 +287,9 @@ def benchmark_pipeline(mpks: dict[str, Path], dataset_id: str, dataset: Path, ou
     backbone, decoder = build_runners(models, image)
     latencies = measure_latency(backbone, decoder, image)
     throughput = measure_throughput(backbone, decoder, image)
-    write_report(output, f"{dataset_id} {path.name}", latencies, throughput, models, mla_layer_stats, mla_stage_stats)
+    # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
+    components = {name: measure_component(name, model) for name, model in models.items()}
+    write_report(output, f"{dataset_id} {path.name}", latencies, throughput, models, components)
 
 
 def parse_mpks(values: list[str]) -> dict[str, Path]:

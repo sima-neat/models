@@ -222,5 +222,7 @@ A LLiMa benchmark fingerprint holds each component's compile run ID and no file 
 
 MoLE measures only a deployment that generates text. PyNeat measures a speech deployment:
 `benchmark_runner` in `benchmark_declarations.py` returns `pyneat` for it, so the job
-unpacks its dataset, `check_report` holds its report to the whole-model requirements, and
-its performance fingerprint hashes `FRAME_TOOLING` in place of `LLIMA_PERFORMANCE_TOOLING`.
+unpacks its dataset, `check_report` holds its report to the speech recognition requirements
+([publication](publication.md)), and
+its performance fingerprint hashes `FRAME_TOOLING` and `SPEECH_PERFORMANCE_TOOLING` in place of
+`LLIMA_PERFORMANCE_TOOLING`.

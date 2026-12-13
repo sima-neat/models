@@ -1,0 +1,89 @@
+display_name: DINO ResNet-50
+description: Embeds an image as one 2,048-value vector and a 7×7 grid of feature vectors for image search and re-identification.
+model_type: vision
+tasks: [image_embedding]
+
+modalities:
+  inputs: [image]
+  outputs: [embeddings]
+
+architecture: dino
+
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: Derived from facebookresearch/dino's ResNet-50 checkpoint and distributed under Apache-2.0.
+
+upstream:
+  repository: https://github.com/facebookresearch/dino
+  revision: 7c446df5b9f45747937fb0d72314eb9f7b66930a
+
+# facebookresearch/dino publishes its checkpoints only on dl.fbaipublicfiles.com. The checkpoint is torchvision's
+# resnet50 state dict without the classifier. This package takes 224x224, stretched, with ImageNet's normalization.
+conversion:
+  source:
+    uri: https://dl.fbaipublicfiles.com/dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth
+    sha256: 156f8c4166a23dc2951ae811e39d76a06269c565932edf647c0187e65cd7aa7c
+    size_bytes: 94345885
+  outputs: [weights.pth, reference.onnx]
+
+resources:
+  license:
+    # Apache-2.0 asks for a copy of the license with every redistribution.
+    source:
+      uri: https://raw.githubusercontent.com/facebookresearch/dino/7c446df5b9f45747937fb0d72314eb9f7b66930a/LICENSE
+      sha256: 50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a
+      size_bytes: 11324
+    install_path: licenses/LICENSE
+
+compilation:
+  format: onnx
+  source: conversion
+
+# BF16 activations take no ranges from calibration images, so w16a16 and w8a16 skip calibration.
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  w8a16:
+    components:
+      model:
+        parameters: {precision: w8a16}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: imagenet-2012, variant: cal, sha256: e6c18b281f5ac5fc7cf6d36ef9a5f486ce95eb43ead99ee8523bd8162bc49a6f, size_bytes: 112710756}
+  # The cal images at positions 51 to 55 of the seed-42 shuffled order; the fidelity floors in
+  # tests/build/test_compile.py apply to them.
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 5}
+  outputs: [class_embedding, patch_embeddings]
+
+accuracy:
+  datasets:
+  - {id: imagenet-2012, variant: val, sha256: 018bf95eb75b8b7f1d7766303cdecf3c45ecb02ccf4cf161122ae885c4d7a36f, size_bytes: 6666407650}
+  # The leave-one-out k-NN scores whole classes: a seeded 5,000 images are all 50 val images of 100 classes, which
+  # keeps a DevKit run short.
+  samples: 5000
+
+performance: {}
+
+# facebookresearch/dino's k-NN and linear top-1 on the full ImageNet val set, as its eval_knn.py and eval_linear.py
+# measure them; scripts/fp32_baseline_accuracy.py measures the baseline on this package's own inputs and protocol.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: imagenet-2012, split: val}
+  conditions: FP32 ONNX on ONNX Runtime CPU; 224x224 antialiased bilinear stretch; leave-one-out k-NN on the class embedding with cosine similarity, 20 neighbours and temperature 0.07; 5,000 images, all 50 of 100 classes drawn with seed 0
+  metrics: {knn_top1_accuracy: 0.8002}
+- source: https://github.com/facebookresearch/dino/blob/7c446df5b9f45747937fb0d72314eb9f7b66930a/README.md
+  dataset: {id: imagenet-2012, split: val}
+  conditions: 256 bicubic shorter-side resize and 224x224 center crop; 20-NN classifier on the pooled embedding over the ImageNet-1k train set
+  metrics: {knn_top1_accuracy: 0.675}
+- source: https://github.com/facebookresearch/dino/blob/7c446df5b9f45747937fb0d72314eb9f7b66930a/README.md
+  dataset: {id: imagenet-2012, split: val}
+  conditions: 256 bicubic shorter-side resize and 224x224 center crop; linear classifier on the frozen pooled embedding, trained on ImageNet-1k train
+  note: >-
+    Meta's linear classifier is not part of these weights.
+  metrics: {top1_accuracy: 0.753}

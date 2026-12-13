@@ -45,16 +45,19 @@ package and portal build. It compiles nothing, verifies no MPK, and measures not
 `main` takes its builds and results from `develop`
 ([merge into main](branch-catalogs.md#merge-into-main)). The `main-merge` job therefore
 fails a pull request into `main` when the merge would make `main` compile, show fewer
-results, promote a build without results, or keep a promoted build of a profile that is no
-longer declared. It runs `model-registry check-main-merge` (`find_main_merge_blockers` in
-`stage_plan.py`), which reads the production registry without credentials and prints one
-line for each of these blockers:
+results, promote a build without results, or keep a promoted build of a profile that no
+longer builds on demand. It runs `model-registry check-main-merge`
+(`find_main_merge_blockers` in `stage_plan.py`), which reads the production registry
+without credentials and prints one line for each of these blockers:
 
 1. The merge result differs from the pull request's head. `main` has a change that
    `develop` lacks, so its compile or benchmark fingerprints could differ from `develop`'s.
 2. `develop`'s catalog is not at the head commit. The orchestrator run of that commit has
    not published yet, or the commit skipped CI.
-3. `develop`'s catalog lists a pending build.
+3. `develop`'s catalog lists a pending build: one whose compile is running or failed, or
+   one of a model that no run has planned since its fingerprint changed
+   ([which models a push plans](branch-catalogs.md#which-models-a-push-plans)). The line
+   asks to wait for the compile, or to merge a commit that sets scope `all`.
 4. An automatic profile in `develop`'s catalog has a benchmark fingerprint without a
    completed run.
 5. An on-demand profile that `main` and `develop` promote to the same deployment has a
@@ -63,8 +66,9 @@ line for each of these blockers:
    benchmark fingerprint without a completed run. `main` promotes that deployment after the
    merge and then shows `develop`'s results, so the line asks to measure it or withdraw the
    promotion on `develop`.
-7. `develop`'s or `main`'s catalog promotes a profile that the merge result's `model.yaml`
-   no longer declares, or whose model folder is gone. The line names the branch to
+7. `develop`'s or `main`'s catalog promotes a profile that the merge result no longer
+   builds on demand: `model.yaml` no longer declares the profile, the model folder is gone,
+   or the model no longer sets `build-on-demand: true`. The line names the branch to
    withdraw the promotion on
    ([when a promoted profile leaves `model.yaml`](promotion-operations.md#when-a-promoted-profile-leaves-modelyaml)).
 
@@ -77,17 +81,24 @@ which needs the merged definition first.
 To merge `develop` into `main`:
 
 1. Merge every change into `develop` first, and do not skip CI on a commit you will merge.
-2. Open the pull request from `develop` into `main`. The first run of the check usually
-   fails, because `develop`'s orchestrator has not finished.
-3. Measure each missing on-demand result on `develop`. `promoted_missing` queues every
+2. Merge a pull request into `develop` that sets `scope: all` in
+   `representative-models.yaml`. Wait until the `develop` run of that commit has built and
+   measured every model, because `develop` otherwise builds only the models
+   [a push plans](branch-catalogs.md#which-models-a-push-plans).
+3. Open the pull request from `develop` into `main`. The check fails until `develop`'s
+   orchestrator has finished.
+4. Measure each missing on-demand result on `develop`. `promoted_missing` queues every
    profile except LLMs and VLMs, and each of those needs a single-model dispatch
    ([manual dispatch](#manual-dispatch)).
-4. Confirm that no accuracy test failed on `develop`, and comment out each profile that
+5. Withdraw each promotion that blocker 7 names, on the branch it names.
+6. Confirm that no accuracy test failed on `develop`, and comment out each profile that
    fails the reference test, because the check accepts a completed result whatever its test
    outcome ([`rules.md` "Tests"](../rules.md#tests)).
-5. Re-run the failed `main-merge` job. Nothing re-runs it for you when a benchmark finishes.
-6. Merge. The orchestrator on `main` compiles and measures nothing and publishes one
+7. Re-run the failed `main-merge` job. Nothing re-runs it for you when a benchmark finishes.
+8. Merge. The orchestrator on `main` compiles and measures nothing and publishes one
    catalog snapshot.
+9. Merge a pull request into `develop` that sets `scope: representative` again. No
+   fingerprint reads the file, so this reruns nothing.
 
 After a forced rebuild on `develop`, merge into `main` within 30 days. The registry
 deletes the files of a replaced compile run after that time, and `main`'s catalog may
@@ -95,20 +106,23 @@ still list it. To undo a release, revert on `develop` and merge again.
 
 ## Push: Vulcan Model Orchestrator
 
-Every push runs the orchestrator on the pushed revision. A push that changes no fingerprint
-compiles and benchmarks nothing and still publishes the catalog.
+Every push runs the orchestrator on the pushed revision. It plans the representative
+models and the models the branch changed, and `main` plans every model
+([which models a push plans](branch-catalogs.md#which-models-a-push-plans)). A push that
+changes no fingerprint of a planned model compiles and benchmarks nothing and still
+publishes the catalog.
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `select` | always | Runs `validate-models`. Reads `vars.VULCAN_ENV`. Resolves the Model Compiler pin (`resolve-compiler`) and the base branches (`resolve-base`). Sets `publishable` to false when the dispatch names profiles or components. |
+| `select` | always | Runs `validate-models`, which also checks `representative-models.yaml` and the number of compile invocations that build automatically ([Limits](../rules.md#limits)). Reads `vars.VULCAN_ENV`. Resolves the Model Compiler pin (`resolve-compiler`) and the base branches (`resolve-base`). Sets `publishable` to false when the dispatch names profiles or components. |
 | `portal` | always, in parallel | Calls `developer-docs.yml` with the staging configuration and uploads the checked site. |
 | `resolve-vulcan-config` | after `select` | Resolves the selected environment's region, buckets, and role settings with the shared resolver. |
 | `resolve-benchmark-runner` | always | Resolves the DevKit runner once. Every benchmark of the run receives it. |
 | `resolve-staging-browser-config` | `main` and `develop` | Resolves the staging site settings. |
 | `publish-model-browser` | `main` and `develop`, after `portal` and `resolve-staging-browser-config` | Publishes the checked site to staging. |
-| `plan` | after `select` and `resolve-vulcan-config` | Assumes the publisher role and runs `plan-stages`. Outputs the compile matrix, the benchmark matrix of reused builds, the candidate matrix, and the conversion selections. It also writes: `plan_conversions` creates and finalizes one `model_compile_plan` run per conversion-backed model, through `--api-url`, which defaults to `VULCAN_ARTIFACT_REGISTRY_API_URL`. |
+| `plan` | after `select` and `resolve-vulcan-config` | Checks out the full history (`fetch-depth: 0`), because the plan compares the commit with its base branch or with the revision of its previous catalog. Assumes the publisher role and runs `plan-stages`. Outputs the compile matrix, the benchmark matrix of reused builds, the candidate matrix, and the conversion selections. It also writes: `plan_conversions` creates and finalizes one `model_compile_plan` run per conversion-backed model, through `--api-url`, which defaults to `VULCAN_ARTIFACT_REGISTRY_API_URL`. |
 | `authorize-runner-classes` | the plan compiles something | Reads the environment specification with the config reader role. Runs `authorize-runner-matrix`, which rejects a runner class or market the model has no approval for. |
-| `initialize-catalog` | after authorization, when `publishable`, or on any branch except `develop`, `main`, and `master` whose run builds an on-demand model | Runs `publish-catalog --selected-matrix`. The catalog moves to this revision and lists each build whose fingerprint changed as pending. |
+| `initialize-catalog` | after authorization, when `publishable`, or on any branch except `develop`, `main`, and `master` whose run builds an on-demand model | Runs `publish-catalog --selected-matrix`. The catalog moves to this revision and lists each build whose fingerprint changed as pending, whether or not the run plans its model. |
 | `compile` | one matrix entry per selected build, `fail-fast: false` | Calls `vulcan-model-compile.yml`. |
 | `publish-candidates` | the plan holds on-demand builds that are not LLiMa, after `compile` succeeds or fails | [On-demand builds](on-demand-builds.md) |
 | `publish-catalog` | `publishable`, after every `compile` call ends | Publishes the final snapshot for the revision. |
@@ -134,10 +148,10 @@ can succeed while its benchmark jobs fail, so read each build's benchmark jobs t
 
 | Input | Effect |
 | --- | --- |
-| `models` | Limits planning to those models. Only a dispatch that names models passes `--include-on-demand`. |
+| `models` | Plans those models, whatever `representative-models.yaml` lists. Left empty, the run plans the models a push plans. Only a dispatch that names models passes `--include-on-demand`. |
 | `profiles`, `components` | Limit the plan further. The run publishes compile runs but no package, no catalog entry, and no benchmark. An on-demand model needs both `models` and `profiles`, and still publishes its candidate. |
 | `base_branch` | Replaces the resolved base branches with this one branch. |
-| `force_rebuild_all` | Recompiles every selected build whatever its fingerprint. [Forced rebuilds](publication.md#forced-rebuilds) need a new commit once a package is published. |
+| `force_rebuild_all` | Recompiles every selected build whatever its fingerprint. Without `models`, it selects every automatic model. [Forced rebuilds](publication.md#forced-rebuilds) need a new commit once a package is published. |
 
 A forced rebuild of one model also applies a changed model test at once. Without it, a
 changed test runs the next time its stage runs.
@@ -300,16 +314,18 @@ non-production Core index needs `--artifacts-base-url` or `NEAT_ARTIFACTS_BASE_U
 7. runs `check-report`, which validates the report and writes `environment.json`
 
 For the `mole` runner it skips steps 2 to 4 and passes `--deployment`, plus `--baseline`
-when the staged input holds `benchmark-baseline.json`. A speech model is a deployment
-folder that PyNeat measures: it keeps steps 2 to 4 and passes `--deployment` and the
-dataset, without the MPKs or `--resources`.
+when the staged input holds `benchmark-baseline.json`. For a deployment folder that
+transcribes speech, which PyNeat measures, it keeps steps 2 to 4 and passes `--deployment`
+and the dataset, without the MPKs or `--resources`.
 
 `run_model_accuracy.sh` takes every declared dataset from `DATASET_DIR` with the same script.
 It lists the build with `model-component-artifacts` and passes each MPK as `--mpk`, or
 `--deployment` for a build that is a deployment folder. It passes the build's `runtime_files` folder as
 `--resources` when the compile declared any, and passes `--limit` when `model.yaml` sets
 `accuracy.samples`. It installs `scripts/requirements-accuracy.txt`, runs `accuracy.py`,
-and runs `check-report`.
+and runs `check-report`. It then runs `check-accuracy-samples`, which fails the run when
+`model.yaml` sets no `accuracy.samples` and a dataset's `evaluated_samples` is below its
+`available_samples`.
 
 ### `publish` and `check`
 
@@ -323,8 +339,8 @@ successful DevKit job it deletes the run's `benchmark-input`, `performance`, and
 `accuracy` artifacts. A failed stage keeps its evidence.
 
 Each stage publishes on its own outcome. A failed measurement publishes nothing, and the
-next push runs only the stage that has no run. A failed test still publishes its report,
-so the stage is not measured again.
+next push that plans the model runs only the stage that has no run. A failed test still
+publishes its report, so the stage is not measured again.
 
 ### Manual dispatch
 
@@ -505,11 +521,11 @@ the stage read, without credentials, so that URL must serve unsigned reads, and
 
 A merge into `develop` or `main` therefore never cancels compiles in flight. A cancelled
 orchestrator, on another branch, leaves published builds and benchmark runs in place. The
-next run plans the builds left pending and the benchmarks without a completed run. A
-dispatch runs beside a waiting or running push run of its ref, and a catalog it publishes
-at another commit fails that push run's later benchmark staging. [Concurrent
-pushes](branch-catalogs.md#concurrent-pushes) owns both effects on the catalog. Deleting a
-branch cancels its unfinished runs.
+next run plans the builds left pending and the benchmarks without a completed run, for
+the models it plans. A dispatch runs beside a waiting or running push run of its ref, and
+a catalog it publishes at another commit fails that push run's later benchmark staging.
+[Concurrent pushes](branch-catalogs.md#concurrent-pushes) owns both effects on the
+catalog. Deleting a branch cancels its unfinished runs.
 
 ## Trust boundary
 

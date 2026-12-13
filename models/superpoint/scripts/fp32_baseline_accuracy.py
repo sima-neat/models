@@ -18,6 +18,7 @@ from pathlib import Path
 import accuracy
 import numpy as np
 from keypoints import CELL
+from model_inputs import subset
 
 # Magic Leap's demo decode (SuperPointPretrainedNetwork's SuperPointFrontend).
 THRESHOLD = 0.015
@@ -85,10 +86,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
     parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score the first sequences only, for a quick check")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many sequences")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
-    sequences = accuracy.sequence_dirs(Path(directory))[: args.limit]
+    sequences = subset.sample(accuracy.sequence_dirs(Path(directory)), args.limit)
 
     import onnxruntime
 

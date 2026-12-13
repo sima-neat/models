@@ -16,8 +16,9 @@ export function audienceFacts(uiMode) {
     measurementSource: developer,
     // The model report as the registry stores it.
     rawResult: developer,
-    // Memory every process on the board uses, which describes the board rather than the model.
-    boardMemory: developer,
+    // Board readings for SiMa only: MLA power, each SoM rail, SoM temperature, and the memory every process on
+    // the board uses. Customers see total SoC and SoM power and the SoC's junction temperature.
+    internalReadings: developer,
     // MLA Utilization under Performance.
     mlaUtilization: developer,
     // How an accuracy run was evaluated, and the tables of published and FP32 baseline scores.

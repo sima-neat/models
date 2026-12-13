@@ -47,6 +47,7 @@ def test_benchmark_job_scopes_baseline_and_timeout(model, profile, stages, backe
     [
         "model-component-mpks",
         "check-report",
+        "check-accuracy-samples",
         "publish",
         "promotion",
         "conversion-entrypoint",
@@ -214,6 +215,16 @@ def test_validate_models_checks_every_manifest(capsys) -> None:
     assert f'"model_count": {len(list((ROOT / "models").glob("*/model.yaml")))}' in output
     assert '"yolo26n"' in output
     assert '"valid": true' in output
+
+
+def test_validate_models_rejects_more_automatic_invocations_than_one_matrix_runs(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    repository = repository_without_w16a16_accuracy(tmp_path)
+    monkeypatch.setattr("model_registry.cli.MATRIX_JOB_LIMIT", 2)
+
+    assert main(["validate-models", "--repository", str(repository)]) == 2
+    assert "3 compile invocations build automatically" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ("validate", "validate-models"))
@@ -414,7 +425,7 @@ def test_reference_metrics_writes_each_models_published_scores(tmp_path: Path) -
     assert main(["reference-metrics", "--repository", str(ROOT), "--output", str(output)]) == 0
 
     reference = json.loads(output.read_text(encoding="utf-8"))
-    assert "whisper_small" not in reference
+    assert "gpt_oss_20b" not in reference
     assert reference["resnet_50"][0]["dataset"] == {"id": "imagenet-2012", "split": "val"}
     assert reference["resnet_50"][0]["metrics"] == {"top1_accuracy": 0.80382, "top5_accuracy": 0.94598}
 
@@ -618,6 +629,17 @@ def test_check_report_records_the_devkit_beside_the_checked_report(monkeypatch, 
     assert calls == [(tmp_path / "model-report.json", ROOT, "resnet_50", "w8a8", "performance")]
     assert json.loads((tmp_path / "environment.json").read_text(encoding="utf-8")) == {"board_model": "Modalix"}
     assert capsys.readouterr().out == "Checked the performance report: latency_avg_ms, throughput_fps\n"
+
+
+@pytest.mark.parametrize(("evaluated", "code"), [(50000, 0), (5000, 1)])
+def test_check_accuracy_samples_fails_an_undeclared_subset(tmp_path: Path, capsys, evaluated: int, code: int) -> None:
+    report = {"datasets": {"imagenet-2012-val": {"evaluated_samples": evaluated, "available_samples": 50000}}}
+    (tmp_path / "model-report.json").write_text(json.dumps(report), encoding="utf-8")
+
+    result = main(["check-accuracy-samples", str(tmp_path), "--repository", str(ROOT), "--model", "resnet_50"])
+
+    assert result == code
+    assert ("must declare a subset" in capsys.readouterr().err) == bool(code)
 
 
 def test_check_report_accepts_independent_components_without_top_level_metrics(monkeypatch, tmp_path, capsys):

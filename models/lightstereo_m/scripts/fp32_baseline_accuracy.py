@@ -16,6 +16,7 @@ from pathlib import Path
 
 import accuracy
 import numpy as np
+from model_inputs import subset
 from scene_flow import INPUT
 
 
@@ -30,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     if dataset_id != accuracy.DATASET:
         raise SystemExit(f"--dataset must be {accuracy.DATASET}, got {dataset_id}")
     dataset = Path(directory)
-    pairs = accuracy.sampled_pairs(accuracy.listed_pairs(dataset), args.limit)
+    pairs = subset.sample(accuracy.listed_pairs(dataset), args.limit)
 
     import onnxruntime
 

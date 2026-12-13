@@ -28,11 +28,27 @@ const plan = {
 test('names each step by its node kind, the MLA step as the compiled model, and keeps the graph ends', () => {
   assert.deepEqual(executionGraph(plan).steps, [
     {name: 'Input', runsOn: null},
-    {name: 'Quant', runsOn: 'EV74'},
+    {name: 'Quant', runsOn: 'DSP'},
     {name: 'Compiled Model', runsOn: 'MLA'},
-    {name: 'SimaBoxDecode', runsOn: 'A65'},
+    {name: 'SimaBoxDecode', runsOn: 'CPU'},
     {name: 'Output', runsOn: null},
   ]);
+});
+
+// The browser's name and description of each processor, and the accent colour of its steps.
+const section = readFileSync(new URL('../../artifact-browser/execution-section.js', import.meta.url), 'utf8');
+const descriptions = new Function(`return ${section.match(/const PROCESSOR_LABELS = (\{[^}]*\});/)[1]}`)();
+const styles = readFileSync(new URL('../../artifact-browser/styles.css', import.meta.url), 'utf8');
+const accent = (processor) => styles.match(
+  new RegExp(`\\.execution-step\\[data-runs-on="${processor}"\\][^{]*\\{ --accent: var\\(--([a-z]+)\\)`))?.[1];
+
+test('shows the processors Core writes as EV74 and A65 as DSP and CPU, and keeps DSP, CPU, and MLA', () => {
+  const runsOn = (values) => executionGraph({...plan, edges: [], nodes: values.map((value, index) => (
+    {id: `p${index}`, kind: 'Step', runs_on: value}))}).steps.map((step) => step.runsOn);
+  assert.deepEqual(runsOn(['EV74', 'A65', 'DSP', 'CPU', 'MLA', 'X1']), ['DSP', 'CPU', 'DSP', 'CPU', 'MLA', 'X1']);
+  assert.deepEqual(descriptions, {DSP: 'Vector Processor', MLA: 'Machine Learning Accelerator', CPU: 'Arm CPU'});
+  assert.deepEqual(['DSP', 'MLA', 'CPU'].map(accent), ['violet', 'blue', 'amber']);
+  assert.doesNotMatch(styles, /data-runs-on="(EV74|A65)"/);
 });
 
 test('lists each connection once above its tensors and skips a connection that reports none', () => {

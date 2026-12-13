@@ -648,7 +648,7 @@ def test_model_tests_set_up_every_stage_the_model_has(tmp_path: Path) -> None:
         ("accuracy", {**EXPECTED["accuracy"], "allowed_drop": "50%"}, "accuracy: Unevaluated properties"),
         ("accuracy", {**EXPECTED["accuracy"], "unknown": 1}, "accuracy: Unevaluated properties"),
         ("performance", {**EXPECTED["performance"], "expected": {"fixture": {"latency_avg_ms": 1.0}}},
-         "performance.expected.fixture: 'throughput_fps' is a required property"),
+         "performance.expected.fixture lacks throughput_fps"),
         (
             "performance",
             {**EXPECTED["performance"], "expected": {"fixture": {"throughput_fps": 9.0, "top1_accuracy": 0.5}}},

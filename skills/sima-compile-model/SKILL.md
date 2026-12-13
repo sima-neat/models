@@ -1,6 +1,6 @@
 ---
 name: sima-compile-model
-description: Compile an ONNX or PyTorch model into an MPK for a SiMa Modalix DevKit with the Model Compiler. Use to audit an ONNX graph's operators against MLA support, rewrite unsupported operators or detection outputs for BoxDecode, optimize a compatible graph when performance work is requested, quantize and compile with calibration, or lay out a reproducible model recipe the way the Models repository does.
+description: Compile an ONNX or PyTorch model into an MPK for a SiMa Modalix DevKit with the Model Compiler. Use to freeze dynamic ONNX input shapes to fixed ones, audit an ONNX graph's operators against MLA support, rewrite unsupported operators, out-of-range operator attributes, or detection outputs for BoxDecode, optimize a compatible graph when performance work is requested, quantize and compile with calibration, or lay out a reproducible model recipe the way the Models repository does. An LLM or VLM that the Models repository does not publish compiles with LLiMa through the `sima-llima-compile-run` skill.
 ---
 
 # SiMa Compile Model
@@ -12,6 +12,10 @@ Choose the path before step 2:
   model's own scripts already hold its audited graph surgery and quantization,
   and the recipe's commands run from the root of a clone of the Models
   repository.
+- To compile any other LLM or VLM, such as a Hugging Face or GGUF checkpoint,
+  use the [`sima-llima-compile-run`](https://github.com/sima-neat/llima/tree/main/skills/sima-llima-compile-run)
+  skill, because LLiMa compiles a language model into a deployment folder, not
+  an MPK.
 - For any other model, take the steps in order and stop where the request
   ends. An audit ends at step 2 and changes nothing. A graph rewrite ends at
   step 3 or 4 with its step 6 evidence. A compile runs to step 6. Run these
@@ -40,7 +44,9 @@ Choose the path before step 2:
    - Inspect the source model, its static shapes, dtypes, opset, public tensor
      contract, and any compiler logs. A tensor contract is each input and
      output's name, shape, order, dtype, layout, and score domain.
-   - Freeze symbolic dimensions before screening:
+   - Freeze symbolic dimensions before screening. Pass one
+     `--replace <name>=<value>` for each symbolic dimension, with the name the
+     graph's inputs use, such as `batch` or `N`:
 
      ```bash
      python3 scripts/onnx_static_simplify.py \
@@ -48,6 +54,13 @@ Choose the path before step 2:
        --output /abs/path/model.static.sim.onnx \
        --replace batch=1
      ```
+
+     The script prints `Frozen dimensions: <count>` and the input and output
+     shapes. If the count is 0 or an input shape still shows a name, that
+     dimension is still symbolic, so run the script again with that name. If
+     the script fails with `onnxsim not found in PATH`, add `--skip-simplify`,
+     which freezes the dimensions without simplifying. If every dimension is
+     already static, audit the source ONNX.
 
    - Audit with the precision the build will use. If the target is unspecified,
      assume Modalix, and screen both `int8` and `bfloat16` when that difference
@@ -96,8 +109,9 @@ Choose the path before step 2:
      domain unless the requested contract changes them on purpose. A changed
      output is an API change, so report the new output contract.
 
-   Done when the changed graph has been audited again and step 6 holds its
-   equivalence evidence.
+   Done when the changed graph has been audited again, the `query-op`
+   constraints of every operator the rewrite adds or changes hold for the
+   graph, and step 6 holds its equivalence evidence.
 
 4. **Optimize a compatible graph.** Run this step only when performance work is
    requested or compiler evidence identifies a relevant bottleneck. A request to
@@ -113,9 +127,10 @@ Choose the path before step 2:
    - A mathematically proven graph-only rewrite needs no compile to apply.
      Confirming placement or a hardware-dependent benefit needs one.
 
-   Done when each applied pattern names its proven match and guards, the graph
-   has been audited again, and step 6 holds its equivalence evidence. A measured
-   request also holds its baseline and resulting measurements.
+   Done when each applied pattern names its proven match and guards, the
+   changed graph meets step 3's audit and `query-op` checks, and step 6 holds
+   its equivalence evidence. A measured request also holds its baseline and
+   resulting measurements.
 
 5. **Quantize and compile.** For an ONNX model with FP32 4D image inputs, run:
 

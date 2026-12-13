@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from model_inputs import subset
 
 DATASET = "ade20k-val"
 SPLIT = "validation"
@@ -189,9 +190,7 @@ def parse_dataset(parser: argparse.ArgumentParser, value: str, limit: int | None
     root, available = samples(Path(directory))
     if len(available) != IMAGES:
         parser.error(f"expected all {IMAGES} ADE20K validation images, found {len(available)}")
-    if limit is not None and not 1 <= limit <= len(available):
-        parser.error(f"--limit must be between 1 and {len(available)}")
-    return root, available[:limit], len(available)
+    return root, subset.sample(available, limit), len(available)
 
 
 def model_logits(path: Path, images: Sequence[Path]) -> Iterator[np.ndarray]:
@@ -205,12 +204,10 @@ def model_logits(path: Path, images: Sequence[Path]) -> Iterator[np.ndarray]:
             sizes.append(source.size)
     options = pyneat.ModelOptions()
     options.preprocess.kind = pyneat.InputKind.Image
-    options.preprocess.enable = pyneat.AutoFlag.On
     options.preprocess.input_max_width = max(width for width, _ in sizes)
     options.preprocess.input_max_height = max(height for _, height in sizes)
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-    options.preprocess.normalize.enable = pyneat.AutoFlag.On
+    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.preset = pyneat.NormalizePreset.ImageNet
     run_options = pyneat.RunOptions()
     run_options.queue_depth = QUEUE_DEPTH
@@ -240,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
     parser.add_argument("--resources", type=Path, help="package resource directory (license only)")
-    parser.add_argument("--limit", type=int, help="measure the first images only")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     root, images, available = parse_dataset(parser, args.dataset, args.limit)
 

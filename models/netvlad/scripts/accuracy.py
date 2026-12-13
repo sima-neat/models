@@ -15,6 +15,7 @@ import model_report
 import numpy as np
 import pyneat
 from calibration import preprocess_image
+from model_inputs import subset
 from model_report import log
 
 # pitts30k-val holds the official test split; pitts30k_test.tsv lists role, image path, UTM easting and northing
@@ -138,17 +139,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="pitts30k-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first queries only, against the whole database")
+    parser.add_argument(
+        "--limit", type=int, help="score a seeded sample of this many queries, against the whole database"
+    )
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     dataset = Path(dataset_dir)
 
     listing = read_listing(dataset)
-    measured = slice(0, args.limit)
+    measured = subset.sample(range(len(listing.queries)), args.limit)
     model = pyneat.Model(str(parse_mpks(args.mpk)), tensor_options())
     started = time.monotonic()
     database_descriptors = describe(model, dataset, listing.database, "database")
-    query_descriptors = describe(model, dataset, listing.queries[measured], "queries")
+    query_descriptors = describe(model, dataset, [listing.queries[index] for index in measured], "queries")
     predictions = nearest(database_descriptors, query_descriptors, max(RECALL_AT))
     recalls = recall_at(predictions, positives(listing.database_utm, listing.query_utm[measured]))
 

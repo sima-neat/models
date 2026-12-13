@@ -5,7 +5,7 @@
 #
 # Run it in a checkout of the pull request's merge result that also holds <develop commit>. It reads the
 # registry without credentials and prints one line for each reason main would compile, show fewer results, or keep
-# a promoted build of a build profile that is no longer declared.
+# a promoted build of a build profile that no longer builds on demand.
 # REGISTRY_API_URL selects another registry than production.
 
 set -euo pipefail

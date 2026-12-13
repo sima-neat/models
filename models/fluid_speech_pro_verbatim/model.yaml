@@ -1,0 +1,100 @@
+display_name: Fluid Speech Pro Verbatim
+description: Transcribes multilingual speech word for word, fillers and repeats included, in overlapping buffered windows using a token-and-duration decoder.
+model_type: audio
+tasks:
+- automatic_speech_recognition
+modalities:
+  inputs:
+  - audio
+  outputs:
+  - text
+architecture: fluid_speech_pro
+license:
+  spdx: CC-BY-4.0
+  redistribution: allowed
+  attribution: Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra. Distributed under Creative Commons Attribution 4.0.
+upstream:
+  repository: https://huggingface.co/FluidVoice-Labs/fluid-speech-pro
+  revision: 46027a3bffc5817ce8f9b29add0a062610134a90
+  derived_from: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+conversion:
+  outputs: [weights.pth]
+  source:
+    # The NeMo checkpoint is the full model. The repository's model.safetensors leaves out the frame cleaner block
+    # between the subsampling and the first Conformer block.
+    repository: FluidVoice-Labs/fluid-speech-pro
+    revision: 46027a3bffc5817ce8f9b29add0a062610134a90
+    main_file: fluid-speech-pro.nemo
+    files:
+      fluid-speech-pro.nemo:
+        sha256: f3e377b792ae5a52a3c071adb7eba5504306f2f4bdcf933ae9da2cbcab6f0449
+        size_bytes: 2628075520
+      config.json:
+        sha256: 0ef420b97383345b897746a9efb2529ebe09dbc4db35f5b51050ad1683eb6c00
+        size_bytes: 1154
+      generation_config.json:
+        sha256: fbfdd36a5d8549067d62c03f17733eb364cf92d394d341de9b653ea26b95f31b
+        size_bytes: 269
+      processor_config.json:
+        sha256: 7d1787398cffb800fa2cb58750781a78fe668dc02469750ee290840bd54cd8f1
+        size_bytes: 417
+      tokenizer.json:
+        sha256: 45a7f44c5e012cfd09e72b333274370ba7785740d27fb1486364e0bb7bbf8b1a
+        size_bytes: 1159960
+      tokenizer_config.json:
+        sha256: 5e04ae3487a5533224c295622cb206cc6e53914be527503978ce81f2cc75c559
+        size_bytes: 258
+compilation:
+  format: onnx
+  source: conversion
+resources:
+  license:
+    source:
+      repository: FluidVoice-Labs/fluid-speech-pro
+      revision: 46027a3bffc5817ce8f9b29add0a062610134a90
+      files:
+        LICENSE: {sha256: 9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411, size_bytes: 18657}
+    install_path: licenses
+  notice:
+    # The attribution CC BY 4.0 asks for: FluidVoice and both base models.
+    source:
+      repository: FluidVoice-Labs/fluid-speech-pro
+      revision: 46027a3bffc5817ce8f9b29add0a062610134a90
+      files:
+        NOTICE: {sha256: fb46bca8b337792a755ec6c77e0e33ebd27d181f46540e4b88382d179942625c, size_bytes: 451}
+    install_path: licenses
+build_profiles:
+  w8a16:
+    # Parakeet TDT 0.6B v3's encoder plus the frame cleaner block. Parakeet's compile finished only on the expensive
+    # class, and this build's took 60 minutes there.
+    # The expensive class and the on-demand market need the grant in sima-neat/vulcan#680.
+    runner_class: expensive
+    runner_market: on-demand
+    components:
+      model:
+        parameters:
+          precision: w8a16
+          left_seconds: 10
+          chunk_seconds: 2
+          right_seconds: 2
+pipeline:
+- cpu: 16 kHz audio to 128-bin log-mel features
+- component: model
+- cpu: INT8 ONNX predictor and joiner decode to text
+
+accuracy:
+  datasets:
+  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+
+performance: {}
+
+# The model card reports a 6.06 average word error rate on the Open ASR Leaderboard, from NeMo with 4-beam decoding of
+# whole recordings. The average includes two private test sets and scores SPGISpeech in clean mode, and it matches
+# neither this package's buffered windows, its greedy decoding, nor one of its accuracy datasets.
+# scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the package's own pipeline.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: fleurs, split: test}
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0462, wer_as_written: 0.0547, cer: 0.0196}

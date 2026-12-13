@@ -1,3 +1,16 @@
 compile:
   run_tests: false
   skip_reason: Model-specific tests are deferred; the shared LLiMa artifact verifier checks deployment files and checksums.
+accuracy:
+  run_tests: true
+  expected:
+    w8a16:
+      fleurs-en-us-test:
+        wer: 0.0451
+        wer_as_written: 0.0498
+        cer: 0.0189
+performance:
+  run_tests: true
+  expected:
+    w8a16:
+      rtfx: 29.0

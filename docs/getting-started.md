@@ -281,8 +281,9 @@ PYTHONPATH=tools ~/pyneat/bin/python models/yolo26n/scripts/performance.py \
 
 `PYTHONPATH=tools` lets the script import `model_report`, which writes the report, and
 `model_inputs`, which builds the benchmark frame. The
-script places one `val2017` image in a 1280x720 frame. It measures latency over 1000
-inferences and throughput over at least 60 seconds, then writes
+script places one `val2017` image in a 1280x720 frame. It measures latency over at least
+1000 inferences, with the latency and throughput passes each lasting at least 60 seconds,
+then writes
 `results/performance/model-report.json`.
 
 Other models differ here:
@@ -333,18 +334,18 @@ fields of the two reports with the page:
 
 | Report | Field in `model-report.json` | Label on the model page |
 | --- | --- | --- |
-| `results/performance` | `metrics.throughput_fps` | Throughput |
-| `results/performance` | `metrics.latency_avg_ms` | Average latency |
+| `results/performance` | `metrics.throughput_fps` | Pipeline throughput |
+| `results/performance` | `metrics.latency_avg_ms` | Pipeline latency |
 | `results/accuracy` | `datasets["coco-2017-val"].metrics.coco_map` | mAP 50–95, shown as a percentage |
 
-The page's SoC power tile adds up separate power readings and matches no single field
-of the report, so compare throughput, latency, and accuracy.
+The page's SoC power tile adds up separate power readings and a fixed 0.5 W estimate, and
+matches no single field of the report, so compare throughput, latency, and accuracy.
 
 The clone also holds the published values. `models/yolo26n/tests/tests.yaml` lists the
 expected values of a build profile once CI has published its report. For `w8a8` they are
 `throughput_fps: 964.5` and `coco_map: 0.3808`. CI fails a model's accuracy test when a
 score falls more than 5% below its expected value, and its performance test when
-throughput falls more than 10%.
+its performance value falls more than 10%.
 
 ## Language models
 
@@ -367,7 +368,7 @@ the details.
 
 The result is a folder, not an MPK, so the DevKit commands of steps 7 and 8 do not apply.
 A language model's `performance.py` takes the folder with `--deployment` and writes its report
-to `--output`. The speech models have no `performance.py`.
+to `--output`. The speech deployment folders have no `performance.py`.
 [LLiMa text and image performance](benchmarking.md#llima-text-and-image-performance)
 describes that run.
 

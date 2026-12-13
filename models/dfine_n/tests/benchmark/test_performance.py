@@ -30,10 +30,10 @@ def test_native_normalization_declares_rgb_over_255_and_the_benchmark_frame(perf
     assert actual is options
     assert actual.advanced_execution.postprocess_target == "EV74"
     assert actual.preprocess.kind == "Image"
-    assert actual.preprocess.resize.mode == "Stretch"
+    assert (actual.preprocess.resize.mode, actual.preprocess.resize.enable) == ("Stretch", "On")
     assert (actual.preprocess.input_max_width, actual.preprocess.input_max_height) == (1280, 720)
     norm = actual.preprocess.normalize
-    assert norm.enable == "On" and norm.has_explicit_stats is True
+    assert norm.has_explicit_stats is True and not hasattr(norm, "enable")
     assert norm.mean == [0.0, 0.0, 0.0] and norm.stddev == [1.0, 1.0, 1.0]
 
 
@@ -147,9 +147,15 @@ def test_mla_stats_collected(performance: dict[str, Any]) -> None:
         assert stage_stats["stages"], component_id
 
 
+def test_each_component_is_measured_alone(performance: dict[str, Any]) -> None:
+    for component_id, item in performance["components"].items():
+        assert item["metrics"]["throughput_fps"] > 0, component_id
+        assert item["workload"].startswith(f"{component_id} alone:"), component_id
+
+
 def test_failed_output_setup_never_builds_runners(performance_script, monkeypatch):
     called = []
-    monkeypatch.setattr(performance_script, "mla_stats", lambda *args: called.append("hardware"))
+    monkeypatch.setattr(performance_script, "measure_component", lambda *args: called.append("hardware"))
     monkeypatch.setattr(performance_script, "build_runners", lambda *args: called.append("build"))
     with pytest.raises(OSError):
         performance_script.benchmark_pipeline({}, "coco-2017-val", Path("/unused"), Path("/dev/null/not-a-directory"))
@@ -192,7 +198,7 @@ def test_benchmark_owns_runner_cleanup_once_on_success_and_failure(performance_s
     closed, reported, error = [], [], ValueError(failure)
     backbone = types.SimpleNamespace(close=lambda: closed.append("backbone"))
     decoder = types.SimpleNamespace(close=lambda: closed.append("decoder"))
-    monkeypatch.setattr(performance_script, "mla_stats", lambda path: ({}, {}))
+    monkeypatch.setattr(performance_script, "measure_component", lambda name, model: object())
     monkeypatch.setattr(performance_script.pyneat, "Model", lambda *args: object(), raising=False)
     monkeypatch.setattr(performance_script, "image_options", lambda: None)
     monkeypatch.setattr(performance_script, "tensor_options", lambda: None)

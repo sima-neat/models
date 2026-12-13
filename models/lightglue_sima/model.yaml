@@ -1,0 +1,117 @@
+display_name: LightGlue (SiMa)
+description: Matches keypoints between two images. Fine-tuned by SiMa.ai for SuperPoint Open's keypoints and descriptors, on drone-camera renders.
+model_type: vision
+tasks: [feature_matching]
+
+modalities:
+  inputs: [keypoints, embeddings]
+  outputs: [keypoint_matches]
+
+architecture: lightglue
+
+# The official SuperPoint LightGlue weights (Apache-2.0) fine-tuned for SuperPoint Open's descriptors; the checkpoint
+# holds the matcher only. Its training images are Isaac Sim renders of an airfield scene built only from CC0 and
+# CC-BY-4.0 assets.
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: LightGlue is developed by ETH Zurich's Computer Vision and Geometry Lab and distributed under Apache-2.0. These weights are SiMa.ai's fine-tune of the official SuperPoint LightGlue weights for SuperPoint Open, under Apache-2.0. The package holds the matcher only, not SuperPoint.
+
+upstream:
+  repository: https://huggingface.co/onat-inak/lightglue-sima
+  revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
+  derived_from: https://github.com/cvg/LightGlue/tree/5a650c444718caffc2669dc0094cde908f42dd73
+
+resources:
+  # NOTICE says that SiMa.ai changed the original weights. CREDITS.md credits the training scene's CC-BY-4.0 works.
+  license:
+    source:
+      repository: onat-inak/lightglue-sima
+      revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
+      files:
+        LICENSE: {sha256: 0e6031ed3e62dc91dc8b1c8f240abd200b1083f60773362e64e339fe01d1bf18, size_bytes: 11340}
+        NOTICE: {sha256: 328fa57bb652a16a76f05605b99ad02ef39e497e0618d058b56fb91d3866c384, size_bytes: 552}
+        CREDITS.md: {sha256: ca6b3cc4967624449072a1b77f4341336723b8558819654a3a03fd6995c2ca74, size_bytes: 3871}
+    install_path: licenses
+
+conversion:
+  source:
+    repository: onat-inak/lightglue-sima
+    revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
+    main_file: model.safetensors
+    files:
+      model.safetensors: {sha256: 289522512e0b98538d1e27a3b98e7bcbe134d37ef79831d7e38bf5835eb1808a, size_bytes: 49809620}
+      config.json: {sha256: adea6db482a567b4f01c342b5771f18a0cdcdef047a44974f22e3bf490714471, size_bytes: 898}
+  outputs: [weights.pth]
+
+compilation:
+  format: onnx
+  source: conversion
+
+# The pairs of yfcc100m-keypoints with SuperPoint Open's keypoints and descriptors, the inputs this checkpoint is tuned
+# for: yfcc100m-keypoints itself holds Magic Leap SuperPoint's.
+calibrations:
+- id: yfcc100m-superpoint-open-cal
+  dataset: {id: yfcc100m-superpoint-open, variant: cal, sha256: 0a40dc014361b4edf2420e5e76ac8ca84cd79b21ba26dd49282911dcbd4ce0bd, size_bytes: 120612041}
+
+build_profiles:
+  # No w16a16: on yfcc100m-superpoint-open val its pose AUC at 5, 10 and 20 degrees, 0.1494 / 0.2841 / 0.4311, is no
+  # better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304, and it runs 90.7 pairs/s against 134.0. compile.py keeps its
+  # recipe.
+  # w16a16:
+  #   components:
+  #     model:
+  #       parameters: {precision: w16a16}
+
+  w8a8:
+    calibration_dataset: yfcc100m-superpoint-open-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+
+  # W8A8 whose attention and residual sums run BF16; surgery.BF16_REGIONS lists each region's operations. It keeps
+  # w16a16's accuracy, where plain w8a8 is faster and loses 1.5% of the pose AUC at 5 degrees on
+  # yfcc100m-superpoint-open val (6% in lightglue_superpoint, with the same recipe).
+  w8a8_mixed:
+    calibration_dataset: yfcc100m-superpoint-open-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20, bf16_regions: [attention, residual]}
+
+  # Inherited from lightglue_superpoint, not measured on this checkpoint: there W8A16 keeps 95.7% of the ONNX's matches,
+  # but Model Compiler 3.0.0's simulator check rejects it ("Check FAILED", no MPK) with per-token quantization on.
+  # compile.py keeps its recipe; uncomment the profile once the check passes.
+  # w8a16:
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a16}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: yfcc100m-superpoint-open, variant: cal, sha256: 0a40dc014361b4edf2420e5e76ac8ca84cd79b21ba26dd49282911dcbd4ce0bd, size_bytes: 120612041}
+  # Calibration takes the first pairs of the same seeded order, so the fidelity pairs start after the largest sample.
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 32, samples: 5}
+  outputs: [assignment]
+
+# yfcc100m-keypoints val's 4,000 pairs and ground truth with SuperPoint Open's keypoints and descriptors. Every image
+# has the 512 keypoints the matcher takes, so no pair is left out.
+accuracy:
+  datasets:
+  - {id: yfcc100m-superpoint-open, variant: val, sha256: ffc3e4d2510f84927db5fb864ead23771274a2dae83d84ebb7164084404b356c, size_bytes: 713800646}
+
+performance: {}
+
+# No published score is comparable to this package: the checkpoint's model card reports none on this dataset, and the
+# authors of the weights it derives from evaluate Magic Leap SuperPoint keypoints. The builds compare with the FP32
+# baseline instead, which scripts/fp32_baseline_accuracy.py measures on this package's own inputs, on the ONNX
+# surgery.py exports from the converted weights.
+# These weights were tuned on keypoints decoded with NMS radius 2 and no score threshold. On the same pairs in FP32,
+# that decode scores pose AUC 0.1520 / 0.2850 / 0.4352, and descriptors sampled as Neat's LightGlueV1 decode samples
+# them, at ((x - 3.5) / 635.5 * 79, (y - 3.5) / 475.5 * 59), score 0.1524 / 0.2875 / 0.4369, against the baseline's
+# 0.1539 / 0.2854 / 0.4327: neither changes the result by more than 0.005.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: yfcc100m-superpoint-open, split: val}
+  conditions: FP32 ONNX on ONNX Runtime CPU; 512 SuperPoint Open keypoints per image from the image stretched to 640x480, threshold 0.0005 and NMS radius 4; mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 4000 of 4000 pairs
+  metrics: {pose_auc_5: 0.1539, pose_auc_10: 0.2854, pose_auc_20: 0.4327}

@@ -14,6 +14,7 @@ import model_report
 import numpy as np
 import pyneat
 from calibration import VALIDATION_SPLIT, preprocess_image, validation_labels
+from model_inputs import subset
 from model_report import log
 
 # Images decode on worker threads while the MPK runs; Pillow releases the GIL while it decodes and resizes.
@@ -44,14 +45,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure the first images only")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     dataset = Path(dataset_dir)
 
     labels = validation_labels(dataset)
     available = sorted(labels)
-    names = available[: args.limit] if args.limit else available
+    names = subset.sample(available, args.limit)
 
     model = pyneat.Model(str(parse_mpks(args.mpk)))
     runner = None

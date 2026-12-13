@@ -395,7 +395,8 @@ function workloadRange(workloads, key) {
   return low === high ? low : `${low}–${high}`;
 }
 
-// Show token rates per task for generation, or inference throughput and latency for other models.
+// Show token rates per task for generation, RTFx and step latency for speech recognition, or inference
+// throughput and latency for other models.
 export function tablePerformance(performance, task, componentOrder) {
   const result = readPerformance(performance, componentOrder);
   if (result.kind === "supported" && result.value.generation) {
@@ -419,7 +420,8 @@ export function tablePerformance(performance, task, componentOrder) {
     }).join("");
   }
   const measurements = result.kind === "supported" ? result.value.measurements : {};
-  const rate = catalogMetric(measurements, "throughput_fps");
+  const rtfx = metricDisplay(measurements.rtfx, metricDefinition("rtfx"));
+  const rate = rtfx ? `RTFx: ${rtfx.value.toFixed(1)}` : catalogMetric(measurements, "throughput_fps");
   const latency = catalogMetric(measurements, "latency_avg_ms");
   return `<span class="catalog-reading"><span>${escapeHtml(rate || "Not measured")}</span>${latency ? `<small>${escapeHtml(latency)}</small>` : ""}</span>`;
 }
