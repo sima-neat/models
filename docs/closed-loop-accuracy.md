@@ -208,21 +208,26 @@ tools/simulator_hosts/gr00t_libero/setup.sh <install-directory> [--policy]
 ```
 
 The script needs the GL libraries of the loaded NVIDIA driver, `libglu1-mesa`,
-`libegl-dev`, `cmake`, `g++`, `make`, `ffmpeg`, `git` and `python3.12-venv` on the machine,
-and names those missing for an administrator. It installs uv, clones Isaac-GR00T
-and its LIBERO submodule at the pinned commits, and runs NVIDIA's
-`gr00t/eval/sim/LIBERO/setup_libero.sh` unchanged, with `constraints.txt` for the
-packages that script installs without a version. It then compares the installed
-packages with `installed.txt`, which `serve.py` checks again at every start, with
-the two commits, their unchanged files and `ffmpeg`. `--policy` also installs
-Isaac-GR00T's own environment from its lock file, which the FP32 baseline runs
-in. On a machine with every system package in place, both take about 6 minutes
-and 18 GB, most of it uv's cache.
+`libglib2.0-0t64`, `libgomp1`, `libegl-dev`, `cmake`, `g++`, `make`, `git` and
+`python3.12-venv` on the machine, and names those missing for an administrator.
+It clones Isaac-GR00T and its LIBERO submodule at the pinned commits, with their
+history, and installs exactly the packages of `installed.txt` into a virtual
+environment, the same list as the simulator container image: PyTorch's CPU
+build, since the simulator renders with OpenGL and never computes on the GPU,
+and `ffmpeg` from the `imageio-ffmpeg` package. It then compares the installed
+packages with `installed.txt`, which `serve.py` checks again at every start,
+with the two commits, their unchanged files, `git` and `ffmpeg`. `--policy` also
+installs Isaac-GR00T's own environment from its lock file, which the FP32
+baseline runs in. Without `--policy` the script took about a minute and a half
+and 4.5 GB on a machine with every system package in place.
 
 Start it as in step 3, with `. <install-directory>/env.sh` and
 `python -m simulator_hosts.gr00t_libero.serve`; in a container image that holds
-the same installation, its Isaac-GR00T clone and `ffmpeg` included, mount the
-clone of this repository read-only as for the other host. The default is one
+the same installation, mount the clone of this repository read-only as for the
+other host. The host checks the git checkouts that `gr00t` and `libero` import
+from, so the image keeps their `.git` folders and `git`, and LIBERO may be a
+separate checkout. A checkout that belongs to another user than the one who
+runs the host must be marked safe in git's system configuration. The default is one
 copy per physical core, at most 8: a DevKit answers a GR00T N1.7 request in
 about 193 ms, once per 8 steps of a copy, so a few copies keep it busy, and 8
 copies queue at most about 1.5 s of requests, far inside the 15 s after which
