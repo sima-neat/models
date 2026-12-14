@@ -79,4 +79,19 @@ accuracy:
   datasets:
   - {id: libero, variant: gr00t, sha256: deda9b77f366ddb0db9f458053e00a7375bc69e4a574e6333eda9dc26730971b, size_bytes: 4338}
 
+# NVIDIA's own server runs this checkpoint in BF16 and draws its own noise; this baseline runs NVIDIA's policy in FP32
+# with the DevKit's noise, so it measures the checkpoint the compile starts from on the same episodes.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: libero, split: gr00t}
+  conditions: >-
+    FP32 checkpoint nvidia/GR00T-N1.7-LIBERO libero_10 at 65854032 with Isaac-GR00T 83485ee4's Gr00tPolicy and
+    LIBERO policy wrapper on a CUDA GPU; Isaac-GR00T's LIBERO evaluation loop, objects placed by each episode's seed,
+    at most 720 steps, the first 8 actions of each 16-action chunk executed; flow-matching noise drawn from each
+    episode's seed and the request's index, as on the DevKit; the 200 libero_10 episodes
+  metrics:
+    libero_success_rate: 0.925
+    libero_10_success_rate: 0.925
+
 performance: {}
