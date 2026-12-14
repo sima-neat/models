@@ -500,6 +500,21 @@ def test_answer_requests_answers_in_arrival_order_and_sends_the_report_in_bye():
     assert results["run"].host["copies"] == 3
 
 
+@pytest.mark.skipif(not socket.has_ipv6, reason="no IPv6")
+def test_answer_requests_serves_on_an_ipv6_address():
+    try:
+        with socket.create_server(("::1", 0), family=socket.AF_INET6) as probe:
+            address = probe.getsockname()[:2]
+    except OSError:
+        pytest.skip("no IPv6 loopback")
+    devkit, results = _devkit(address)
+    connection, _ = _join(address)
+    _finish(connection, [])
+    devkit.join(10)
+
+    assert results["run"].devkit["sessions"] == 1
+
+
 def test_answer_requests_turns_a_policy_failure_into_an_error_reply_and_continues():
     def failing_policy(request):
         if request.id == 0:

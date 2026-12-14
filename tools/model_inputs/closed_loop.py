@@ -213,7 +213,9 @@ class _Link:
 
     def __init__(self, address: tuple[str, int], hello: dict[str, Any], timing: dict[str, Any],
                  idle_limit_s: float) -> None:
-        self.listener = socket.create_server(address, backlog=4)  # exactly this address: the link has no login
+        family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
+        # Exactly this address, never every interface: the connection has no login.
+        self.listener = socket.create_server(address, family=family, backlog=4)
         self.hello = {**hello, "session": uuid.uuid4().hex}
         self.timing, self.idle_limit_s = timing, idle_limit_s
         self.connection: socket.socket | None = None
