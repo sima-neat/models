@@ -194,6 +194,77 @@ jobs:
           "$MODEL_COMPILER_PYTHON" -c 'import certifi, jsonschema, yaml'
           echo "PYTHONPATH=$tooling${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
 
+      # For a one-off try only, not to be merged: no Model Compiler build contains this LLiMa branch, so its
+      # published compiler wheel is laid over the image, as LLiMa's own CI does. activate-model-compiler puts the
+      # image's site-packages and bin first again, so the compile step sources the overlay after activating.
+      - name: Lay the LLiMa compiler of a branch over the read-only compiler image
+        if: ${{ env.COMPILE_RUNNER == 'scripts/run_llima_compilation.sh' }}
+        env:
+          LLIMA_BRANCH: feature/vla-action-models
+          SIMA_CLI_CHECK_FOR_UPDATE: "0"
+        run: |
+          set -euo pipefail
+          sima_cli="${HOME}/.sima-cli/.venv/bin/sima-cli"
+          test -x "$sima_cli"
+          package_spec="llima/compiler@${LLIMA_BRANCH}"
+          download="$RUNNER_TEMP/llima-compiler-wheel"
+          overlay="$RUNNER_TEMP/llima-compiler"
+          if ! "$sima_cli" neat install --env production --type wheel --json "$package_spec"; then
+            echo "No LLiMa compiler wheel is published for branch ${LLIMA_BRANCH}" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if "$sima_cli" neat install --env production --type wheel --install-dir "$download" "$package_spec"; then
+              break
+            fi
+            if (( attempt == 3 )); then
+              echo "Could not download the LLiMa compiler wheel of branch ${LLIMA_BRANCH}" >&2
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+          mapfile -t wheels < <(find "$download" -type f -name 'sima_lmm-*.whl' -print)
+          if (( ${#wheels[@]} != 1 )); then
+            echo "Expected one LLiMa compiler wheel for branch ${LLIMA_BRANCH}, found ${#wheels[@]}" >&2
+            exit 1
+          fi
+          "$MODEL_COMPILER_PYTHON" -m pip install --disable-pip-version-check --no-deps \
+            --target "$overlay" "${wheels[0]}"
+          test -x "$overlay/bin/llima-compile"
+          test -x "$overlay/bin/llima-deploy"
+          cat > "$RUNNER_TEMP/llima-compiler.sh" <<EOF
+          export PYTHONPATH="$overlay\${PYTHONPATH:+:\$PYTHONPATH}"
+          export PATH="$overlay/bin:\$PATH"
+          EOF
+          source "$RUNNER_TEMP/llima-compiler.sh"
+          "$MODEL_COMPILER_PYTHON" - "$overlay" <<'PY'
+          import importlib.metadata
+          import sys
+          from pathlib import Path
+
+          import sima_lmm
+          from sima_lmm.utils import llima_versions
+
+          overlay = Path(sys.argv[1]).resolve()
+          module = Path(sima_lmm.__file__).resolve()
+          print(f"LLiMa compiler wheel: sima-lmm {importlib.metadata.version('sima-lmm')}")
+          _, _, commit = llima_versions()["llima"].partition("+")
+          if not commit:
+              raise SystemExit("The LLiMa compiler wheel does not record the commit it was built from")
+          print(f"Built from commit: {commit}")
+          print(f"sima_lmm imports from: {module}")
+          if overlay not in module.parents:
+              raise SystemExit(f"sima_lmm does not import from the overlay {overlay}")
+          PY
+          for tool in llima-compile llima-deploy; do
+            test "$(command -v "$tool")" = "$overlay/bin/$tool"
+          done
+          {
+            echo "LLIMA_COMPILER_OVERLAY=$RUNNER_TEMP/llima-compiler.sh"
+            echo "PYTHONPATH=$PYTHONPATH"
+          } >> "$GITHUB_ENV"
+          echo "$overlay/bin" >> "$GITHUB_PATH"
+
       # Installed before compiling, so an install failure cannot discard a finished build. Only the test step
       # puts it on PYTHONPATH, so it cannot shadow a compiler package during compilation.
       - name: Install pytest for the model's compile tests
@@ -227,6 +298,10 @@ jobs:
           source /etc/profile.d/vulcan-model-compiler.sh
           type activate-model-compiler
           activate-model-compiler
+          if [[ -n "${LLIMA_COMPILER_OVERLAY:-}" ]]; then
+            source "$LLIMA_COMPILER_OVERLAY"
+            command -v llima-compile
+          fi
           command -v mla-masm
           "$COMPILE_RUNNER" "$MODEL_DIR" "$BUILD_PROFILE_ID" "$COMPILE_INVOCATION_ID" "$ARTIFACT_ROOT"
           BASH
