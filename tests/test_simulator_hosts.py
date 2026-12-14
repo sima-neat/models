@@ -15,8 +15,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from model_inputs import closed_loop
-from simulator_hosts import broker, installation
+from model_inputs import closed_loop, subset
+from simulator_hosts import broker, installation, stand_in_policy
 from simulator_hosts.lerobot_libero import manifest as libero_manifest
 from simulator_hosts.lerobot_libero import serve, simulation
 
@@ -861,3 +861,54 @@ def test_broker_rejects_a_malformed_hello_with_a_reason(tmp_path):
     devkit.join(10)
 
     assert "malformed hello: KeyError" in results.get("exit", "")
+
+
+# ---------------------------------------------------------------------- the stand-in policy
+
+
+def test_stand_in_policy_runs_a_libero_host_with_zero_actions_and_delivers_its_report(tmp_path, monkeypatch):
+    manifest = _manifest()
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "manifest.json").write_bytes(libero_manifest.manifest_bytes(manifest))
+    asked = []
+
+    def zero_checking_unit(episodes, settings, client):
+        for episode in episodes:
+            answer = client.ask(episode, 0, "pick it up", {"observation.state": np.zeros(8, np.float32)})
+            asked.append((settings["action_steps"], answer["actions"].shape, float(np.abs(answer["actions"]).sum())))
+            client.record({**episode, "success": False, "steps": 280, "requests": 1})
+
+    host, address = _start(tmp_path, copies=2, run_unit=zero_checking_unit,
+                           plan=lambda hello: serve.check_hello(manifest, hello))
+    monkeypatch.setenv("POLICY_HOST", address[0])
+    monkeypatch.setenv("POLICY_PORT", str(address[1]))
+    monkeypatch.setenv("SIMULATOR_HOST_TOKEN", TOKEN)
+    devkit = threading.Thread(target=stand_in_policy.main, daemon=True,
+                              args=(["--dataset", str(dataset), "--output", str(tmp_path / "devkit"), "--limit", "5"],))
+    devkit.start()
+
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_OK and not devkit.is_alive()
+    assert asked == [(10, (50, 7), 0.0)] * 5
+    report = json.loads((tmp_path / "host" / "devkit" / "stand-in-report.json").read_text())
+    assert (report["episodes"], report["available_episodes"], report["with_result"]) == (5, 40, 5)
+    assert report["request_arrays"] == {"observation.state": ["float32", [8]]}
+    assert (tmp_path / "host" / "devkit" / "stand-in-report.json").read_bytes() == (
+        tmp_path / "devkit" / "stand-in-report.json").read_bytes()
+    drawn = [tuple(key) for key in subset.sample(stand_in_policy.episodes(manifest), 5)]
+    hosted = [(record["suite"], record["task"], record["episode"])
+              for record in map(json.loads, (tmp_path / "host" / "devkit" / "episodes.jsonl").read_text().splitlines())]
+    assert sorted(hosted) == sorted(drawn)
+
+
+def test_stand_in_policy_sends_the_hello_a_libero_policy_sends():
+    manifest = libero_manifest.manifest_bytes(_manifest())
+
+    hello = stand_in_policy.hello([("libero_10", 1, 9)], manifest, 10)
+
+    assert hello == {"benchmark": "libero", "episodes": [["libero_10", 1, 9]], "action_steps": 10,
+                     "image_size": [256, 256], "manifest_sha256": hashlib.sha256(manifest).hexdigest()}
+    assert serve.check_hello(_manifest(), hello).settings == {"action_steps": 10, "image_size": [256, 256]}
