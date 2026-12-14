@@ -53,8 +53,9 @@ LIBERO_COMMIT = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
 # 5 s. An episode slower than 2 s a step is a copy hung inside the simulator; the 720-step cap gives 24 minutes.
 SLOW_STEP_S = 2.0
 # One DevKit answers a GR00T N1.7 request in about 193 ms, once per 8 steps of a copy, so about three copies keep it
-# busy; more only lengthen its queue, against NVIDIA's client, which gives up on a request after 15 s.
-MAX_COPIES = 4
+# busy and the DevKit bounds the run. Eight copies, as a GPU machine with eight physical cores runs, queue at most
+# eight requests, about 1.5 s, far inside the 15 s after which NVIDIA's client gives up on a request.
+MAX_COPIES = 8
 
 
 def main(argv: list[str] | None = None) -> int:

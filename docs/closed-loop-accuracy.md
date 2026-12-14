@@ -222,10 +222,11 @@ and 18 GB, most of it uv's cache.
 Start it as in step 3, with `. <install-directory>/env.sh` and
 `python -m simulator_hosts.gr00t_libero.serve`; in a container image that holds
 the same installation, its Isaac-GR00T clone and `ffmpeg` included, mount the
-clone of this repository read-only as for the other host. The default is at most 4 copies:
-a DevKit answers a GR00T N1.7 request in about 193 ms, once per 8 steps of a
-copy, so a few copies keep it busy, and NVIDIA's client gives up on a request
-after 15 s. With four copies on a host whose simulator took 54 ms a step, the
+clone of this repository read-only as for the other host. The default is one
+copy per physical core, at most 8: a DevKit answers a GR00T N1.7 request in
+about 193 ms, once per 8 steps of a copy, so a few copies keep it busy, and 8
+copies queue at most about 1.5 s of requests, far inside the 15 s after which
+NVIDIA's client gives up on one. With four copies on a host whose simulator took 54 ms a step, the
 DevKit was about 90 % busy and GR00T N1.7 LIBERO Spatial's 200 episodes, 3,429
 requests, took 12 minutes; LIBERO Object's and Goal's took 10 to 13 minutes.
 LIBERO 10's tasks are longer: its 200 episodes, 7,565 requests, took 26
