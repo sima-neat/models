@@ -239,6 +239,12 @@ with the official model.
   such as a tokenizer or lookup tables, `compile.py` copies it under the
   profile's output directory and lists each `path` and `sha256` as
   `runtime_files` in `compile-outputs.json`.
+- If the compiler tries to reshape attention weights to include the token
+  count, check whether `onnxsim` fused a batched `MatMul` and `Add` into `Gemm`.
+  For Depth Anything V2 Small, the compiler tried to reshape 384 × 384 weights
+  to `(384, 1814, 6, 64)`. With `onnxsim==0.7.3`, pass
+  `skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"]` to `simplify`
+  to keep the batched projection and still fold constants.
 - One ONNX file holds at most 2 GiB without external data, so one export of a
   larger graph cannot be simplified as a whole. Export each part, such as one
   encoder block, join the parts with `onnx.compose`, and save the result with

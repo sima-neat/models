@@ -29,7 +29,12 @@ def fold(source: Path) -> onnx.ModelProto:
     """Fix the export's dynamic shapes to one 518x686 image and fold every shape computation."""
     from onnxsim import simplify
 
-    model, valid = simplify(onnx.load(source), overwrite_input_shapes={INPUT: INPUT_SHAPE})
+    # With fused Gemm, the compiler tries to reshape 384x384 attention weights to (384, 1814, 6, 64).
+    model, valid = simplify(
+        onnx.load(source),
+        overwrite_input_shapes={INPUT: INPUT_SHAPE},
+        skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"],
+    )
     _require(valid, "onnxsim could not validate the folded graph")
     model = onnx.shape_inference.infer_shapes(model)
     shapes = _shapes(model)

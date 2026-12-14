@@ -61,12 +61,13 @@ def test_converted_graphs_are_folded_and_one_batches_its_projections(
         return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
 
     for model in graphs.values():
-        # No full_check: onnxsim leaves rank-0 value_info on the folded Gemm outputs, which strict inference rejects.
-        onnx.checker.check_model(model)
+        onnx.checker.check_model(model, full_check=True)
         assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OFFICIAL_OPSET)]
         assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
         assert shapes(model.graph.output) == {surgery.OUTPUT: surgery.OUTPUT_SHAPE}
         assert not {node.op_type for node in model.graph.node} & {"Shape", "ScatterND", "Range", "Where"}
+        projections = [node for node in model.graph.node if any(".attn.proj.bias" in name for name in node.input)]
+        assert [node.op_type for node in projections] == ["Add"] * 12
     batched = {name: [node for node in model.graph.node if "/batched/" in node.name] for name, model in graphs.items()}
     assert converted.name == folded_name
     assert batched[folded_name] == []
