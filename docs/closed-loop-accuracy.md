@@ -143,7 +143,8 @@ registers, with the objects placed at random by the episode's seed instead of
 LIBERO's fixed initial states, for at most 720 steps, executing the first 8 of
 each 16 actions. The manifest lists 20 seeded episodes for each task of the four
 suites, and each GR00T model scores the 200 of the suite its checkpoint was
-fine-tuned on.
+fine-tuned on: `gr00t_n1_7_libero_spatial`, `gr00t_n1_7_libero_object`,
+`gr00t_n1_7_libero_goal` and `gr00t_n1_7_libero_10`.
 
 `gr00t_libero` runs NVIDIA's evaluation function unchanged, one episode per
 call with the episode's seed, because the function seeds only the first episode
@@ -178,9 +179,11 @@ a DevKit answers a GR00T N1.7 request in about 193 ms, once per 8 steps of a
 copy, so a few copies keep it busy, and NVIDIA's client gives up on a request
 after 15 s. With four copies on a host whose simulator took 54 ms a step, the
 DevKit was about 90 % busy and GR00T N1.7 LIBERO Spatial's 200 episodes, 3,429
-requests, took 12 minutes. No copy starts an episode before the host has
-accepted the DevKit's hello. When the DevKit drops and dials again, the episodes
-waiting on it fail and run once more from their start.
+requests, took 12 minutes; LIBERO Object's and Goal's took 10 to 13 minutes.
+LIBERO 10's tasks are longer: its 200 episodes, 7,565 requests, took 26
+minutes, measured as two runs of 100 episodes. No copy starts an episode before
+the host has accepted the DevKit's hello. When the DevKit drops and dials again,
+the episodes waiting on it fail and run once more from their start.
 
 NVIDIA's client records a video of every episode. The host writes them into
 `<host-output-directory>/videos/<suite>/`, one folder per episode and attempt;
@@ -202,4 +205,5 @@ NVIDIA's policy otherwise draws inside the model. It checks that every weight it
 loaded equals the checkpoint's, and answers one blank request before it dials
 the host, since the GPU's first request takes about as long as NVIDIA's client
 waits. With 4 simulator copies, GR00T N1.7 LIBERO Spatial's 200 episodes took
-9 minutes and 19 GB of GPU memory.
+9 minutes and 19 GB of GPU memory; Object's and Goal's took 7 to 8 minutes and
+LIBERO 10's 14 minutes.
