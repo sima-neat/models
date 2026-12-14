@@ -646,6 +646,40 @@ def test_answer_requests_tells_the_host_why_there_is_no_report():
     assert results["exit"] == "2 of 6 episodes have no result"
 
 
+def test_answer_requests_raises_a_failed_reports_os_error_at_once_after_telling_the_host():
+    def report(run):
+        raise PermissionError("cannot write model-report.json")
+
+    address = _free_address()
+    devkit, results = _devkit(address, report=report, rejoin_wait_s=30)
+    connection, _ = _join(address)
+    bye, files = _finish(connection, [])
+    devkit.join(5)  # not after the rejoin wait: a failed report is no lost connection
+
+    assert not devkit.is_alive()
+    assert bye["report_error"] == "cannot write model-report.json" and files == {}
+    assert isinstance(results["error"], PermissionError)
+
+
+def test_answer_requests_keeps_serving_while_a_second_connection_stays_silent(monkeypatch):
+    monkeypatch.setattr(closed_loop, "RECONNECT_HANDSHAKE_TIMEOUT_S", 0.3)
+    address = _free_address()
+    devkit, results = _devkit(address)
+    connection, _ = _join(address)
+    silent = _connect(address)  # sends no accept: it may hold the DevKit only for the short limit
+    time.sleep(0.1)
+    started = time.monotonic()
+    _request(connection, 0, 1.0)
+    reply, _ = closed_loop.receive_frame(connection)
+    waited = time.monotonic() - started
+    _finish(connection, [])
+    devkit.join(10)
+    silent.close()
+
+    assert reply["id"] == 0 and waited < 5
+    assert results["run"].devkit["sessions"] == 1
+
+
 def test_answer_requests_stops_on_a_reject_with_the_reason():
     address = _free_address()
     devkit, results = _devkit(address, token="other")

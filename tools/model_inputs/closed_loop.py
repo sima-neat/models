@@ -62,6 +62,9 @@ REJOIN_WAIT_S = 120.0
 # From a connection to the host's accept: the host answers a hello at once, so 30 s covers a slow path, and a peer
 # that sends nothing stops holding the DevKit.
 HANDSHAKE_TIMEOUT_S = 30.0
+# The same for a connection that arrives while the host is connected: the DevKit answers no request meanwhile, so a
+# silent peer may hold it only briefly.
+RECONNECT_HANDSHAKE_TIMEOUT_S = 5.0
 # A host that stays silent this long without closing the connection, such as a hung host or a dead tunnel, counts as
 # a lost connection. The host sends a request at least every few seconds while it runs episodes.
 IDLE_LIMIT_S = 600.0
@@ -190,9 +193,7 @@ def answer_requests(
                     run = Run(records=list(header["records"]), host=link.accepted, devkit=_devkit_timing(timing))
                     bye = bye or _bye(report, run, timing)  # a `done` sent again after a drop gets the same bye
                     send_frame(link.connection, bye[0], bye[1])
-                    if bye[2] is not None:
-                        raise bye[2]
-                    return run
+                    break
                 if header.get("op") != "request":
                     raise ProtocolError(f"expected request or done, got {header.get('op')!r}")
                 _answer(link.connection, header, arrays, answer, timing)
@@ -206,6 +207,9 @@ def answer_requests(
                 waiting_for = f"the simulator host did not come back within {rejoin_wait_s:.0f} s"
     finally:
         link.close()
+    if bye[2] is not None:  # outside the handler above: a report that failed is no lost connection
+        raise bye[2]
+    return run
 
 
 class _Link:
@@ -236,7 +240,7 @@ class _Link:
                 candidate, _ = self.listener.accept()  # its address stays out of the logs, which may be public
             except TimeoutError:
                 continue
-            self._handshake(candidate)
+            self._handshake(candidate, HANDSHAKE_TIMEOUT_S)
 
     def next_frame(self) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
         """The host's next frame. A new connection that the host accepts meanwhile replaces the current one: the
@@ -250,15 +254,15 @@ class _Link:
             if self.connection in ready:
                 return receive_frame(self.connection)
             if self.listener in ready:
-                self.listener.settimeout(HANDSHAKE_TIMEOUT_S)
+                self.listener.settimeout(RECONNECT_HANDSHAKE_TIMEOUT_S)
                 try:
                     candidate, _ = self.listener.accept()
                 except TimeoutError:
                     continue
-                if self._handshake(candidate):
+                if self._handshake(candidate, RECONNECT_HANDSHAKE_TIMEOUT_S):
                     deadline = time.monotonic() + self.idle_limit_s
 
-    def _handshake(self, candidate: socket.socket) -> bool:
+    def _handshake(self, candidate: socket.socket, timeout_s: float) -> bool:
         """Send the hello on a new connection and keep it when the host accepts; ignore a peer that closes or
         answers outside the protocol, such as a check that the port answers.
 
@@ -268,7 +272,7 @@ class _Link:
         hello = {**self.hello, "resume": self.timing["sessions"] > 0}
         try:
             candidate.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            candidate.settimeout(HANDSHAKE_TIMEOUT_S)
+            candidate.settimeout(timeout_s)
             send_frame(candidate, hello)
             accepted, _ = receive_frame(candidate, MAX_HEADER_BYTES, 0)
         except (OSError, ConnectionError) as error:
