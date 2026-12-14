@@ -336,8 +336,9 @@ with an error naming `POLICY_HOST` and `POLICY_PORT`. The infrastructure's share
 `vulcan-devkit-link.yml` pairs one GPU machine with one DevKit through a private tunnel and runs one
 command on each. The GPU machine reaches only `POLICY_HOST:POLICY_PORT` on the DevKit, the DevKit
 cannot connect to the GPU machine, the link has no login, carries at most 100 Mbit/s and lasts at
-most 75 minutes, and each side gives up after 15 minutes without the other. Only files on the GPU
-machine are uploaded. The link also takes a DevKit setup command, which runs before the tunnel
+most 75 minutes, and each side gives up after 15 minutes without the other. `artifact_path` uploads
+files from the GPU machine and `devkit_artifact_path` files from the DevKit, both also after a
+failure. The link also takes a DevKit setup command, which runs before the tunnel
 opens: downloads and installation belong there. A CI DevKit has Python but no NumPy, so the
 stand-in policy below needs NumPy installed in that setup step. The run fits these limits as
 follows, with the values this repository passes for each input:
