@@ -59,11 +59,13 @@ exported, so the published graph keeps the official opset.
 this way. An official ONNX that compiles as it is needs no conversion: pin it under
 `compilation.source`, as [`resnet_50`](../models/resnet_50/model.yaml) does.
 
-Each conversion then compares the graphs it publishes with the official model on
-seeded random inputs, because the conversion has no dataset. Its last line names the
-check that passed and the path of the first output. The export and every other
-work file stay in a temporary directory. The declared outputs reach `--output-dir`
-only after every check passed, so a failed conversion leaves no output to publish.
+Conversions use seeded inputs for numerical checks because they have no dataset.
+Check the converter's last line for the comparison it ran and the first output path.
+
+Use the files in `--output-dir` only if the conversion command succeeded. Some
+converters, including [ResNet-18](../models/resnet_18/scripts/convert.py), write
+the graph there before checking it. If the command fails, discard its outputs
+and retry in a new directory. CI publishes nothing when conversion fails.
 
 ## What to keep in Git
 

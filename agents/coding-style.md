@@ -302,10 +302,11 @@ changes only `model.yaml`. A test alone does not reach it.
 - `convert` prints one line that names the passed check and the path of the first output.
   When the check measures a difference, the line prints the measured value, not the
   tolerance, as [`models/vit_b_16`](../models/vit_b_16/scripts/convert.py) does.
-- The export and every other work file stay in a `tempfile.TemporaryDirectory`. `convert`
-  moves the declared outputs into the output directory only after every check passed, and
-  writes nothing else there besides the external-data file of a declared `.onnx`
-  ([`models/nemotron_3_5_asr_streaming_0_6b_80ms`](../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/convert.py)).
+- When writing a converter, keep work files in a `tempfile.TemporaryDirectory`. Move the
+  declared outputs and any ONNX external data into the output directory only after all
+  checks pass, as [Nemotron](../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/convert.py)
+  does. Some existing converters, such as [ResNet-18](../models/resnet_18/scripts/convert.py),
+  write the graph before checking it. Callers must check the exit status before using any file.
 
 ## surgery.py
 

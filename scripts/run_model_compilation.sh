@@ -68,13 +68,21 @@ IFS=',' read -ra components <<< "$COMPONENT_IDS"
 
 # compile.py receives one --model per file of the first component's source: each conversion output, or the one
 # pinned ONNX. Components of one invocation share that source.
-source_paths="$("$PYTHON" -m model_registry fetch "$MODEL_DIR" --component "${components[0]}" \
-  ${cache_args[@]+"${cache_args[@]}"} --json | json_field paths)"
+source_json="$("$PYTHON" -m model_registry fetch "$MODEL_DIR" --component "${components[0]}" \
+  ${cache_args[@]+"${cache_args[@]}"} --json)"
+# Only NUL cannot occur in a path. Keep fetch outside the process substitution so a failed fetch stops the build.
 model_args=()
-IFS=',' read -ra paths <<< "$source_paths"
-for path in "${paths[@]}"; do
+while IFS= read -r -d '' path; do
   model_args+=(--model "$path")
-done
+done < <("$PYTHON" -c '
+import json, os, sys
+paths = json.load(sys.stdin)["paths"]
+sys.stdout.buffer.write(b"".join(os.fsencode(path) + b"\0" for path in paths))
+' <<< "$source_json")
+if (( ${#model_args[@]} == 0 )); then
+  echo "model-registry fetch returned no model paths for $MODEL_ID" >&2
+  exit 1
+fi
 dataset_args=()
 resolve_single_dataset fetch-calibration
 if [[ -n "$DATASET" ]]; then

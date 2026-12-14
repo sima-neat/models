@@ -172,14 +172,12 @@ calls `surgery.py` and publishes the graphs after surgery.
   `conversion.source` pins that graph, and `convert.py` passes it to `surgery.py`
   without an export. The published graph keeps the official opset. ViT-B/16
   fuses its attention projections this way.
-- It compares the graphs it publishes with the official model on seeded random
-  inputs, because the conversion has no dataset. Its last line names the check
-  that passed and the path of the first output.
-- The export and every work file stay in a temporary directory. The declared
-  outputs reach `--output-dir` only after every check passed, so a failed
-  conversion publishes nothing. Besides them, only the external-data file of a
-  declared `.onnx`, such as `model.onnx.ext`, goes there, because ONNX loads it
-  from beside the graph.
+- Conversions use seeded inputs for numerical checks because they have no dataset.
+  Read the last line for the check that passed and the first output path.
+- Check the conversion command's exit status before using any file in `--output-dir`.
+  Some converters write the graph before checking it. On failure, discard the
+  outputs and retry in a new directory. On success, keep any external data file,
+  such as `model.onnx.ext`, beside its ONNX graph so the loader can find it.
 - `requirements-convert.txt` pins every package `convert.py` and `surgery.py`
   import, because the conversion environment comes from that file.
   `requirements-convert-nodeps.txt` optionally pins packages to install without

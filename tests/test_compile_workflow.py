@@ -1217,7 +1217,7 @@ FAKE_REGISTRY_PYTHON = """#!/usr/bin/env bash
 if [[ "$1" == "-m" && "$2" == "model_registry" ]]; then
   case "$3" in
     matrix) echo '{"include": [{"compile_invocation_id": "model", "component_ids": ["model"]}]}' ;;
-    fetch) echo '{"path": "/sources/backbone.onnx", "paths": ["/sources/backbone.onnx", "/sources/decoder.onnx"]}' ;;
+    fetch) printf '%s\\n' "$FETCH_JSON" ;;
     fetch-calibration | fetch-fidelity-dataset) echo '{"path": "/datasets/coco"}' ;;
   esac
   exit 0
@@ -1254,7 +1254,12 @@ def test_compile_runner_leaves_the_output_directory_to_the_recipe(tmp_path: Path
     subprocess.run(
         [ROOT / "scripts" / "run_model_compilation.sh", model_dir, "fixture", "model", output_root],
         check=True,
-        env={**os.environ, "MODEL_COMPILER_PYTHON": str(python), "MODEL_REGISTRY_CACHE_DIR": str(tmp_path / "cache")},
+        env={
+            **os.environ,
+            "MODEL_COMPILER_PYTHON": str(python),
+            "MODEL_REGISTRY_CACHE_DIR": str(tmp_path / "cache"),
+            "FETCH_JSON": json.dumps({"path": "/sources/model.onnx", "paths": ["/sources/model.onnx"]}),
+        },
     )
 
     assert sorted(path.name for path in stale.parent.iterdir()) == ["compile-outputs.json", "compile-timing.json"]
@@ -1274,11 +1279,14 @@ args.output_dir.mkdir(parents=True)
 """
 
 
-def test_compile_runner_passes_one_model_per_fetched_path(tmp_path: Path) -> None:
+@pytest.mark.parametrize("names", [["model.onnx"], ["backbone.onnx", "decoder.onnx"]])
+def test_compile_runner_passes_one_model_per_fetched_path(tmp_path: Path, names: list[str]) -> None:
     model_dir = tmp_path / "repository" / "models" / "alpha"
     (model_dir / "scripts").mkdir(parents=True)
     (model_dir / "scripts" / "compile.py").write_text(RECORDING_RECIPE, encoding="utf-8")
     python = tmp_path / "python"
+    cache = tmp_path / "cache, with spaces\nand a newline"
+    paths = [str(cache / name) for name in names]
     python.write_text(FAKE_REGISTRY_PYTHON, encoding="utf-8")
     python.chmod(0o755)
     output_root = tmp_path / "output"
@@ -1286,11 +1294,16 @@ def test_compile_runner_passes_one_model_per_fetched_path(tmp_path: Path) -> Non
     subprocess.run(
         [ROOT / "scripts" / "run_model_compilation.sh", model_dir, "fixture", "model", output_root],
         check=True,
-        env={**os.environ, "MODEL_COMPILER_PYTHON": str(python), "MODEL_REGISTRY_CACHE_DIR": str(tmp_path / "cache")},
+        env={
+            **os.environ,
+            "MODEL_COMPILER_PYTHON": str(python),
+            "MODEL_REGISTRY_CACHE_DIR": str(cache),
+            "FETCH_JSON": json.dumps({"path": paths[0], "paths": paths}),
+        },
     )
 
     received = json.loads((output_root / "alpha" / "fixture" / "compile-outputs.json").read_text(encoding="utf-8"))
-    assert received == ["/sources/backbone.onnx", "/sources/decoder.onnx"]
+    assert received == paths
 
 
 def test_resnet_recipe_is_python_and_uses_the_standard_cli_contract() -> None:
