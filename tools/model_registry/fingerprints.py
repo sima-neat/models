@@ -99,9 +99,8 @@ SPEECH_PERFORMANCE_TOOLING = (
 # The client of Neat's GenAI server, which a speech model packaged as a deployment folder transcribes through in
 # both stages. Hashed only for those models, so a change there reruns no speech model that runs its own graphs.
 GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
-# The reader of a dataset that only some speech models evaluate, by the dataset's registry ID. Hashed into the
-# accuracy fingerprint of a model whose accuracy datasets include that dataset, so a change to the reader reruns
-# their accuracy and no other model's. fleurs.py stays in the speech lists: every speech model reads it.
+# Readers of datasets only some speech models evaluate, by registry ID: hashed into the accuracy fingerprint of the
+# models that declare the dataset, so a reader change reruns only them. fleurs.py stays in the speech lists.
 DATASET_READER_TOOLING = {"librispeech": "tools/model_inputs/librispeech.py"}
 
 
