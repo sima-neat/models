@@ -21,6 +21,10 @@ stays as it was. Other values are ignored. The theme toggle still stores the
 reader's choice.
 Standalone previews retain local navigation when the shared header is unavailable.
 
+On staging, the **Staging environment** banner shows which backend the browser uses
+and which branch and commit built the browser. The banner stays visible when you
+preview production data on staging.
+
 The browser has two views. The customer view shows the catalog of a release that main
 published, one per platform and Neat Core version, and shows Main's catalog until main
 publishes one. On staging, a customer view deployed from `develop` shows `develop`'s catalog
@@ -289,14 +293,12 @@ in this order:
    A component whose stages were not
    measured or simulated, or whose board and simulator stages differ, says so instead.
    Customers do not see this section, because its rates rest on a simulator estimate.
-   **Performance Details** has three cards on the left:
-   **Performance** with the pipeline throughput, the pipeline latency as
+   **Performance Details** has two cards on the left.
+   **Performance** shows the pipeline throughput, the pipeline latency as
    mean / p50 / p95 / p99 in one row, and the accelerator-only throughput and
    latency. The accelerator-only throughput is the batch size divided by the
    accelerator-only latency. A component without a `latency_us` above 0 for every MLA stage
-   has neither; **Temperature (Junction)**
-   with the SoC temperature, the hottest on-die sensor of each sample;
-   and **CPU** with the core count, the load over all cores and on the
+   has neither. **CPU** shows the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak. On the right,
    **Power** shows the average and peak of SoM power, the sum of all SoM rails
    with the SoC included, and of SoC power, as two lines. Rails peak at different
@@ -305,7 +307,9 @@ in this order:
    power by rail, with the two SoC rails in one block outlined like the SoC
    row's mark. MLA and Non-MLA (the VDD rail) are rows under SoC, and add up to
    SoC power with the 0.5 W estimate. The other SoM rails follow at the SoC's
-   level, each coloured like its part of the bar. **Memory** has MLA and
+   level, each coloured like its part of the bar. Below **Power**, **Temperature (Junction)**
+   shows the hottest on-die SoC sensor reading for each sample as an average and a peak.
+   **Memory** has MLA and
    DSP memory, which add up, and the board's Linux memory. The customer UI
    leaves out Linux memory, MLA and rail power, and SoM temperature, here and in the CSV.
    Readings other than latency and throughput cover
@@ -328,7 +332,8 @@ in this order:
    Input and Output boxes and **Details** beside it. This button opens a
    table of the tensors passed between steps with their data type, shape,
    scale, and zero point. Hover, focus or tap a processing stage for a short explanation of
-   what it does, with its processor named in a badge at the bottom. The top accent
+   what it does. The badge at the bottom shows **CPU** alone or pairs **DSP** or **MLA**
+   with its description. The top accent
    line and badge use the same colour as the graph. Input and Output have no tooltips.
    Tensor information stays under Details. A
    multi-component model whose `model.yaml` declares a `pipeline` also shows

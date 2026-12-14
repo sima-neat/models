@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BROWSER = ROOT / "artifact-browser"
 ORCHESTRATOR_WORKFLOW = ROOT / ".github" / "workflows" / "vulcan-model-orchestrator.yml"
 DOCS_WORKFLOW = ROOT / ".github" / "workflows" / "developer-docs.yml"
+DEPLOY_WORKFLOW = ROOT / ".github" / "workflows" / "deploy-model-browser.yml"
 PORTAL_ASSEMBLER = ROOT / "website" / "scripts" / "assemble-portal.mjs"
 DOCUSAURUS_CONFIG = ROOT / "website" / "docusaurus.config.ts"
 DOCS_STYLES = ROOT / "website" / "src" / "css" / "custom.css"
@@ -168,7 +169,31 @@ def test_staging_deployment_publishes_models_to_docs_origin() -> None:
     docs = yaml.load(DOCS_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     upload = docs["jobs"]["build"]["steps"][-1]
     assert upload["with"]["path"] == "website/portal-build/"
-    assert publish["artifact_pattern"] == upload["with"]["name"]
+    assert publish["artifact_pattern"] == site_artifact("staging")
+
+
+def site_artifact(environment: str) -> str:
+    """The artifact name developer-docs.yml uploads the checked site under, for one environment."""
+    docs = yaml.load(DOCS_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    name = docs["jobs"]["build"]["steps"][-1]["with"]["name"]
+    return name.replace("${{ inputs.environment || 'staging' }}", environment)
+
+
+def test_main_publishes_the_production_customer_site_like_the_manual_deploy() -> None:
+    jobs = yaml.load(ORCHESTRATOR_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+    manual = yaml.load(DEPLOY_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]["publish"]
+    job = jobs["publish-production-model-browser"]
+
+    def production(value: str) -> str:
+        return value.replace("${{ inputs.environment }}", "production")
+
+    # The same destination, settings, and upload group as a manual production deploy, so the two never overlap.
+    assert job["uses"] == manual["uses"]
+    assert job["permissions"] == manual["permissions"]
+    assert job["concurrency"] == {key: production(value) for key, value in manual["concurrency"].items()}
+    assert job["with"] == {key: production(value) for key, value in manual["with"].items()}
+    assert job["with"]["artifact_pattern"] == site_artifact("production")
+    assert jobs["production-portal"]["with"] == {"environment": "production", "ui_mode": "customer"}
 
 
 def test_portal_is_uploaded_only_after_its_checks_pass() -> None:
@@ -485,7 +510,7 @@ console.log(JSON.stringify({{
     assert policies["developer"] == {"enabled": False, "defaultBranch": "main"}
 
 
-def test_only_staging_html_holds_the_release_notice(tmp_path: Path, monkeypatch) -> None:
+def test_only_staging_html_holds_the_environment_notice(tmp_path: Path, monkeypatch) -> None:
     html = {}
     for environment in ("staging", "production"):
         root = tmp_path / environment
@@ -497,7 +522,9 @@ def test_only_staging_html_holds_the_release_notice(tmp_path: Path, monkeypatch)
 
     notice = re.search(r'\s*<aside id="release-notice".*?</aside>', html["staging"], re.S)
     assert notice is not None
-    assert "Unofficial release" in notice.group()
+    assert "Staging environment" in notice.group()
+    assert "Unofficial release" not in notice.group()
+    assert "Features may change before release" not in notice.group()
     # The two pages load different config files, and the notice is their only other difference.
     without_config = {name: re.sub(r"config\.[a-f0-9]+\.js", "config.js", page) for name, page in html.items()}
     assert without_config["production"] == without_config["staging"].replace(notice.group(), "")
@@ -1454,7 +1481,6 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     for card in ['["performance", "Performance"', '["temperature", "Temperature (Junction)"', '["cpu", "CPU"',
                  '["power", "Power"', '["memory", "Memory"']:
         assert card in script
-    assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);' in script
     assert '["Pipeline throughput (mean)", ["throughput_fps"]' in script
     assert "sync_throughput_fps" not in browser
     assert "batchSize" not in browser

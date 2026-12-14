@@ -895,7 +895,6 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 }
 .release-notice-inner { max-width: 1440px; margin: 0 auto; padding: 12px 32px; }
 .release-notice strong { font-size: 14px; font-weight: 700; }
-.release-notice-description { margin-left: 10px; }
 .release-notice-meta { display: flex; flex-wrap: wrap; gap: 4px 28px; margin-top: 3px; }
 .release-notice-meta > span { overflow-wrap: anywhere; min-width: 0; }
 .release-notice-meta b { font-weight: 600; }
@@ -903,7 +902,6 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 [data-theme="dark"] .release-notice { color: #f4d79b; background: #31291b; border-color: #625031; }
 @media (max-width: 700px) {
   .release-notice-inner { padding: 12px 20px; }
-  .release-notice-description { display: block; margin-left: 0; }
   .release-notice-meta { flex-direction: column; gap: 3px; margin-top: 6px; }
 }
 
