@@ -328,21 +328,39 @@ and runs `check-report`. It then runs `check-accuracy-samples`, which fails the 
 `available_samples`.
 
 A closed-loop accuracy, such as a robot policy's on LIBERO, also needs a simulator host
-([closed-loop accuracy](../../docs/closed-loop-accuracy.md)). No workflow starts one yet: until
-the infrastructure wiring exists, the run is manual, and the accuracy stage of such a model
-fails with an error naming `SIMULATOR_HOST_ENDPOINT` and `SIMULATOR_HOST_TOKEN`. A job that
-provides the host would run on a GPU machine prepared by the host's `setup.sh` of the measured
-commit, check out the same source revision, and start `python -m simulator_hosts.<host>.serve
---listen <address>:<port> --output <folder>` with `SIMULATOR_HOST_TOKEN` set. The host prints
-`listening <port>` when ready, serves one DevKit run, and exits 0 when every episode has a
-result; 2 when its own installation differs from its pins or its token is not set; 3 when no
-DevKit run was accepted within `--first-wait`, which includes a DevKit rejected for another
-token or another manifest, or when the DevKit did not come back; and 4 when an episode failed
-twice or every copy exited. The DevKit job then needs `SIMULATOR_HOST_ENDPOINT` and
-`SIMULATOR_HOST_TOKEN` in its environment and nothing else; `run_model_accuracy.sh` passes the
-environment through. Without them the performance stage still publishes on its own. An edit to
-`vulcan-model-benchmarking.yml` reruns every model's benchmarks, because the workflow is in
-`BOARD_STAGE_TOOLING`.
+([closed-loop accuracy](../../docs/closed-loop-accuracy.md)). No workflow of this repository
+starts one yet: until it does, the run is manual, and the accuracy stage of such a model fails
+with an error naming `POLICY_HOST` and `POLICY_PORT`. The infrastructure's shared workflow
+`vulcan-devkit-link.yml` pairs one GPU machine with one DevKit through a private tunnel and runs one
+command on each. The GPU machine reaches only `POLICY_HOST:POLICY_PORT` on the DevKit, the DevKit
+cannot connect to the GPU machine, the link has no login, carries at most 100 Mbit/s and lasts at
+most 75 minutes, and each side gives up after 15 minutes without the other. Only files on the GPU
+machine are uploaded. The run fits these limits as follows, with the values this repository
+passes for each input:
+
+| Input | What this repository passes |
+| --- | --- |
+| `devkit_command` | the model's `accuracy.py` with `--deployment`, `--dataset` and `--output`, as `run_model_accuracy.sh` passes them, followed by `&& exec sleep infinity`. The script loads the policy, then serves on `POLICY_HOST:POLICY_PORT`, so the port answers only when the policy is ready; it ignores the workflow's check that the port answers. It exits after the host has its report, and the workflow counts a DevKit command that ends before the GPU command as a failure, so the command then waits to be stopped; a failure still ends it at once |
+| `gpu_command` | `docker run --rm --init --runtime=nvidia --gpus all --network host -e POLICY_HOST -e POLICY_PORT -e PYTHONPATH=/repo/tools -v "$PWD:/repo:ro" -v "$PWD/out:/out" "$IMAGE" python -m simulator_hosts.<host>.serve --copies 8 --output /out`, after `mkdir -p out`. Its exit code is the run's result |
+| `image` | the simulator image of the host's evaluation loop, by digest, such as `libero-lerobot` for `lerobot_libero` |
+| `artifact_path` | `out`: the host's `episodes.jsonl` and `summary.json`, its copies' logs, and the DevKit's report under `out/devkit/` |
+| `timeout_minutes` | 30 for SmolVLA LIBERO's 400 episodes, which took 18 minutes at about 24 Mbit/s |
+| `ready_seconds` | the default 300: loading a policy takes seconds once the DevKit is prepared |
+| `devkit_labels` | the firmware and memory the compiled package needs |
+
+The host connects to the DevKit, again after a dropped connection for a minute, and resumes the
+same session; it exits 0 when every episode has a result and the DevKit's report arrived; 2 when
+its own installation differs from its pins or `POLICY_HOST` and `POLICY_PORT` are not set; 3 when
+the DevKit was not reached within `--first-wait`, rejected the run's token or manifest, was lost,
+or sent no report; and 4 when an episode failed twice or every copy exited. `SIMULATOR_HOST_TOKEN`
+is optional: the link's tunnel is the access control, and when it is set on either machine both
+must hold the same token. The image must hold the packages of the host's pin file at their pinned
+versions, because the host checks them before it serves, and its scene assets at the pinned
+revision, because the hello's manifest digest covers them; `serve --write-manifest` in the image
+reproduces the pinned dataset when both match. `tools/simulator_hosts/stand_in_policy.py` can take
+the DevKit's place without a compiled policy, to test the machines and the link. Without the link
+the performance stage still publishes on its own. An edit to `vulcan-model-benchmarking.yml`
+reruns every model's benchmarks, because the workflow is in `BOARD_STAGE_TOOLING`.
 
 ### `publish` and `check`
 

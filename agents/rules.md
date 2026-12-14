@@ -186,9 +186,9 @@ later or never. Apply them while you write.
   credentials, or downloads. They take verified local paths: `--mpk`, or `--deployment` for
   a build packaged as a deployment folder, `--dataset`, `--output`, and `--resources` when
   the model declares supporting files. `accuracy.py` also takes `--limit`, the size of
-  the seeded sample to score. A closed-loop accuracy also reads `SIMULATOR_HOST_ENDPOINT` and
-  `SIMULATOR_HOST_TOKEN` from the environment, which the job that starts the simulator host sets,
-  and stops with an error naming them when they are unset. `model_report` needs only the Python standard library,
+  the seeded sample to score. A closed-loop accuracy also reads the address it serves the
+  simulator host on from `POLICY_HOST` and `POLICY_PORT`, which the job that pairs the DevKit with
+  the GPU machine sets, and stops with an error naming them when they are unset. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
 - **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each
@@ -250,7 +250,10 @@ later or never. Apply them while you write.
   measure a different protocol. Both machines run the same commit. `accuracy.py` stays the
   model's: it lists the episodes from the pinned episode manifest, draws them with
   `subset.sample`, turns each request into the package's input, and scores the host's records
-  through `model_inputs.closed_loop`. Draw any randomness the policy takes, such as flow-matching
+  through `model_inputs.closed_loop`, which serves the host on the DevKit and sends the finished
+  report to it, so the GPU machine, which the host's job uploads from, holds the whole result. Load
+  the policy before `answer_requests` opens the port, so a port that answers means a ready policy.
+  Draw any randomness the policy takes, such as flow-matching
   noise, from the episode's seed and the request's index, so the result does not depend on how
   many simulator copies run. An episode without a result fails the run, so the score never
   covers fewer episodes than `model.yaml` declares. A benchmark under another evaluation loop,
