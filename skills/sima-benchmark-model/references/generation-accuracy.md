@@ -68,12 +68,18 @@ for each IFEval prompt, 2 to 3 for each RealWorldQA or OCRBench question, and
 6 to 7 for each MMStar question, model load included. To fit a time limit,
 score a seeded subset, the same for every model you compare.
 
+Size the subset for repeatability as well as the clock. The same compiled 3B
+model scored 0.8625, 0.825 and 0.8 on three runs of the same 80 GSM8K questions,
+so a change smaller than 5 answers in 80 is noise at that size. Score enough
+questions that the difference you want to detect is several times that spread:
+on 200 GSM8K questions, a 5% change is 4 to 8 answers.
+
 ## Compare with published scores
 
 Published GSM8K scores are often 4-shot or 8-shot with chain-of-thought
 examples, or come from the base model before instruction tuning. Published
-RealWorldQA scores may use thinking mode. At 95% confidence, a score on 80
-questions varies by up to 11 points either way, near 50%, and by about 8 near
+RealWorldQA scores may use thinking mode. At 95% confidence, a score on 200
+questions varies by up to 7 points either way, near 50%, and by about 5 near
 85%; on 500 questions, by up to 4.4. Compare models on the same questions and
 settings, and read a gap to a published score, or between two models, smaller
 than that as noise.

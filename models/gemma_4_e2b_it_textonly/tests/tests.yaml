@@ -2,8 +2,11 @@ compile:
   run_tests: false
   skip_reason: Model-specific tests are deferred; the shared LLiMa artifact verifier checks the deployment.
 accuracy:
-  run_tests: false
-  skip_reason: Initial GenAI accuracy measurements establish the baseline; enable regression limits after publication.
+  run_tests: true
+  expected:
+    w4a16:
+      gsm8k-val:
+        gsm8k_exact_match: 0.57
 performance:
   run_tests: false
   skip_reason: Initial GenAI measurements establish the baseline; enable regression limits after publication.
