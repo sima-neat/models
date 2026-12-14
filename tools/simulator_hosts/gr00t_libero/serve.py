@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import re
 import shutil
 import socket
 import subprocess
@@ -43,10 +44,10 @@ from simulator_hosts.installation import installed_mismatches, installed_version
 # serve.py refuses to start when one differs.
 INSTALLED = Path(__file__).with_name("installed.txt")
 # Isaac-GR00T's commit whose evaluation loop and LIBERO environments the host runs, and its LIBERO submodule's;
-# setup.sh clones the same two.
+# setup.sh clones the same two. The host checks the checkouts gr00t and libero import from, wherever they are: LIBERO
+# as Isaac-GR00T's submodule or as a separate checkout.
 ISAAC_GR00T_COMMIT = "83485ee431d67abd90f3d7032e917df368bef05f"
 LIBERO_COMMIT = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
-LIBERO_SUBMODULE = "external_dependencies/LIBERO"
 # A wall-clock budget per environment step for the episode limit: a step takes 30 to 40 ms on one core, plus its
 # share of waiting for the DevKit behind the other copies, and each episode first builds its environment in about
 # 5 s. An episode slower than 2 s a step is a copy hung inside the simulator; the 720-step cap gives 24 minutes.
@@ -75,8 +76,8 @@ def main(argv: list[str] | None = None) -> int:
         run_copy(args.copy, Copy(args.videos))
         return 0
 
-    root = _isaac_gr00t_root()
-    mismatches = installation_mismatches(root, _git, shutil.which) + installed_mismatches(
+    gr00t, libero = _package_folder("gr00t"), _package_folder("libero")
+    mismatches = installation_mismatches(gr00t, libero, _git, shutil.which) + installed_mismatches(
         pins(INSTALLED.read_text()), installed_version)
     if mismatches:
         print("the installation differs from what setup.sh of this commit installs; run it again:\n  " +
@@ -87,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
     manifest = gr00t_manifest.build_manifest({"isaac_gr00t": ISAAC_GR00T_COMMIT, "libero": LIBERO_COMMIT},
                                              DEFAULT_MAX_EPISODE_STEPS)
     if args.write_manifest:
-        gr00t_manifest.write_dataset(args.write_manifest, manifest, root / LIBERO_SUBMODULE / "LICENSE")
+        licence = Path(_git(libero, "rev-parse", "--show-toplevel")) / "LICENSE"
+        gr00t_manifest.write_dataset(args.write_manifest, manifest, licence)
         print(f"wrote {gr00t_manifest.MANIFEST} and {gr00t_manifest.LICENSE} into {args.write_manifest}")
         return 0
     if not args.output:
@@ -175,41 +177,71 @@ def _is_episode_key(entry: Any) -> bool:
             and all(isinstance(index, int) and not isinstance(index, bool) for index in entry[1:]))
 
 
-def installation_mismatches(root: Path | None, git, which) -> list[str]:
-    """What differs from the clone setup.sh makes: the Isaac-GR00T or LIBERO commit, a changed tracked file of either,
-    or the ffmpeg program NVIDIA's client records each episode's video with.
+class GitError(Exception):
+    """git refused a command; the message is git's own."""
 
-    `git(folder, *arguments)` returns git's output in `folder`; `which(program)` returns its path or None.
+
+def installation_mismatches(gr00t: Path | None, libero: Path | None, git, which) -> list[str]:
+    """What differs from the installation setup.sh makes: git itself, the Isaac-GR00T or LIBERO commit, a changed
+    tracked file of either, or the ffmpeg program NVIDIA's client records each episode's video with.
+
+    `gr00t` and `libero` are the folders the two packages import from, None when one is not importable.
+    `git(folder, *arguments)` returns git's output in `folder` or raises GitError; `which(program)` returns its path
+    or None.
     """
-    if root is None:
-        return ["gr00t: not importable; source env.sh of the folder setup.sh installed"]
     mismatches = []
-    head = git(root, "rev-parse", "HEAD")
-    if head != ISAAC_GR00T_COMMIT:
-        mismatches.append(f"Isaac-GR00T: at {head or 'no commit'}, pinned {ISAAC_GR00T_COMMIT}")
-    changed = git(root, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
-    if changed:
-        mismatches.append(f"Isaac-GR00T: tracked files differ from the commit: {changed.splitlines()[:3]}")
-    libero = git(root / LIBERO_SUBMODULE, "rev-parse", "HEAD")
-    if libero != LIBERO_COMMIT:
-        mismatches.append(f"LIBERO: at {libero or 'no commit'}, pinned {LIBERO_COMMIT}")
-    changed = git(root / LIBERO_SUBMODULE, "status", "--porcelain", "--untracked-files=no")
-    if changed:
-        mismatches.append(f"LIBERO: tracked files differ from the commit: {changed.splitlines()[:3]}")
+    if which("git") is None:
+        mismatches.append("git: not found; the host checks the Isaac-GR00T and LIBERO checkouts with it")
+    else:
+        for name, package, folder, commit in (("Isaac-GR00T", "gr00t", gr00t, ISAAC_GR00T_COMMIT),
+                                              ("LIBERO", "libero", libero, LIBERO_COMMIT)):
+            if folder is None:
+                mismatches.append(f"{package}: not importable; source env.sh of the folder setup.sh installed")
+            else:
+                mismatches += checkout_mismatches(name, folder, commit, git)
     if which("ffmpeg") is None:
         mismatches.append("ffmpeg: not found; NVIDIA's client records each episode's video with it")
     return mismatches
 
 
-def _isaac_gr00t_root() -> Path | None:
-    """The Isaac-GR00T clone the installed gr00t package comes from, found without importing it."""
-    spec = importlib.util.find_spec("gr00t")
-    return Path(spec.origin).resolve().parents[1] if spec and spec.origin else None
+def checkout_mismatches(name: str, folder: Path, commit: str, git) -> list[str]:
+    """What differs in the git checkout that holds `folder` from `commit`: its HEAD, or a tracked file.
+
+    Only tracked files that are checked out count: a sparse checkout leaves the others out, and untracked files, such
+    as Python's caches, are not part of the commit.
+    """
+    try:
+        head = git(folder, "rev-parse", "HEAD")
+        changed = git(folder, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
+    except GitError as error:
+        refused = re.search(r"dubious ownership in repository at '([^']+)'", str(error))
+        if refused:
+            return [f"{name}: the checkout at {refused[1]} belongs to another user, so git refuses to read it; mark it "
+                    f"safe in git's system configuration (git config --system --add safe.directory {refused[1]}) or "
+                    "give it to the user who runs the host"]
+        return [f"{name}: {folder} is not in a git checkout ({str(error).splitlines()[0]}); "
+                "setup.sh clones it with its history"]
+    mismatches = []
+    if head != commit:
+        mismatches.append(f"{name}: at {head}, pinned {commit}")
+    if changed:
+        mismatches.append(f"{name}: tracked files differ from the commit: {changed.splitlines()[:3]}")
+    return mismatches
+
+
+def _package_folder(name: str) -> Path | None:
+    """The folder an installed package imports from, found without importing it; a namespace package's first one."""
+    spec = importlib.util.find_spec(name)
+    locations = spec.submodule_search_locations if spec else None
+    folder = next(iter(locations), None) if locations is not None else None
+    return Path(folder).resolve() if folder else None
 
 
 def _git(folder: Path, *arguments: str) -> str:
     result = subprocess.run(["git", "-C", str(folder), *arguments], capture_output=True, text=True)
-    return result.stdout.strip() if result.returncode == 0 else ""
+    if result.returncode != 0:
+        raise GitError(result.stderr.strip() or f"git {arguments[0]} exited with {result.returncode}")
+    return result.stdout.rstrip("\n")
 
 
 if __name__ == "__main__":

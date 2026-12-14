@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -1316,36 +1317,85 @@ def test_gr00t_assets_digest_covers_each_files_name_and_bytes(tmp_path):
     assert gr00t_manifest.assets_digest(tmp_path) != digest
 
 
-def _git_answers(head=gr00t_serve.ISAAC_GR00T_COMMIT, changed="", libero=gr00t_serve.LIBERO_COMMIT, libero_changed=""):
+def _git_answers(head=gr00t_serve.ISAAC_GR00T_COMMIT, changed="", libero=gr00t_serve.LIBERO_COMMIT, libero_changed="",
+                 refused=""):
     def git(folder, *arguments):
+        if refused and folder.name == refused:
+            raise gr00t_serve.GitError("fatal: not a git repository (or any of the parent directories): .git")
         if arguments[0] == "status":
-            return libero_changed if folder.name == "LIBERO" else changed
-        return libero if folder.name == "LIBERO" else head
+            return libero_changed if folder.name == "libero" else changed
+        return libero if folder.name == "libero" else head
 
     return git
+
+
+def _which(ffmpeg="/usr/bin/ffmpeg", git="/usr/bin/git"):
+    return {"ffmpeg": ffmpeg, "git": git}.get
 
 
 @pytest.mark.parametrize(
     "git, which, mismatches",
     [
-        (_git_answers(), "/usr/bin/ffmpeg", []),
-        (_git_answers(head="0" * 40), "/usr/bin/ffmpeg",
+        (_git_answers(), _which(), []),
+        (_git_answers(head="0" * 40), _which(),
          [f"Isaac-GR00T: at {'0' * 40}, pinned {gr00t_serve.ISAAC_GR00T_COMMIT}"]),
-        (_git_answers(changed=" M gr00t/eval/rollout_policy.py"), "/usr/bin/ffmpeg",
+        (_git_answers(changed=" M gr00t/eval/rollout_policy.py"), _which(),
          ["Isaac-GR00T: tracked files differ from the commit: [' M gr00t/eval/rollout_policy.py']"]),
-        (_git_answers(libero=""), "/usr/bin/ffmpeg", [f"LIBERO: at no commit, pinned {gr00t_serve.LIBERO_COMMIT}"]),
-        (_git_answers(libero_changed=" M libero/libero/bddl_files/libero_spatial/a.bddl"), "/usr/bin/ffmpeg",
+        (_git_answers(libero="0" * 40), _which(), [f"LIBERO: at {'0' * 40}, pinned {gr00t_serve.LIBERO_COMMIT}"]),
+        (_git_answers(libero_changed=" M libero/libero/bddl_files/libero_spatial/a.bddl"), _which(),
          ["LIBERO: tracked files differ from the commit: [' M libero/libero/bddl_files/libero_spatial/a.bddl']"]),
-        (_git_answers(), None, ["ffmpeg: not found; NVIDIA's client records each episode's video with it"]),
+        (_git_answers(refused="libero"), _which(),
+         ["LIBERO: /opt/LIBERO/libero is not in a git checkout (fatal: not a git repository (or any of the parent "
+          "directories): .git); setup.sh clones it with its history"]),
+        (_git_answers(), _which(ffmpeg=None),
+         ["ffmpeg: not found; NVIDIA's client records each episode's video with it"]),
+        (None, _which(git=None), ["git: not found; the host checks the Isaac-GR00T and LIBERO checkouts with it"]),
     ],
 )
-def test_gr00t_installation_mismatches_name_what_differs_from_the_clone_setup_makes(git, which, mismatches):
-    assert gr00t_serve.installation_mismatches(Path("/isaac"), git, lambda program: which) == mismatches
+def test_gr00t_installation_mismatches_name_what_differs_from_the_checkouts_setup_makes(git, which, mismatches):
+    folders = (Path("/opt/Isaac-GR00T/gr00t"), Path("/opt/LIBERO/libero"))
+
+    assert gr00t_serve.installation_mismatches(*folders, git, which) == mismatches
 
 
-def test_gr00t_installation_mismatches_need_an_importable_gr00t():
-    assert gr00t_serve.installation_mismatches(None, None, None) == [
-        "gr00t: not importable; source env.sh of the folder setup.sh installed"]
+def test_gr00t_installation_mismatches_need_importable_gr00t_and_libero():
+    assert gr00t_serve.installation_mismatches(None, None, _git_answers(), _which()) == [
+        "gr00t: not importable; source env.sh of the folder setup.sh installed",
+        "libero: not importable; source env.sh of the folder setup.sh installed"]
+
+
+def _checkout(folder):
+    """A git checkout with one committed file in a package folder; its commit."""
+    package = folder / "libero"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    identity = ["-c", "user.name=test", "-c", "user.email=test@example.com"]
+    for command in (["init", "-q"], ["add", "."], [*identity, "commit", "-q", "-m", "pinned"]):
+        subprocess.run(["git", "-C", str(folder), *command], check=True, capture_output=True)
+    return package, subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], check=True, capture_output=True,
+                                   text=True).stdout.strip()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_gr00t_checkout_of_another_user_is_named_with_what_to_do_until_git_marks_it_safe(tmp_path, monkeypatch):
+    package, commit = _checkout(tmp_path / "LIBERO")
+    checkout = (tmp_path / "LIBERO").resolve()
+    configuration = tmp_path / "gitconfig"
+    configuration.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(configuration))
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+
+    assert gr00t_serve.checkout_mismatches("LIBERO", package, commit, gr00t_serve._git) == [
+        f"LIBERO: the checkout at {checkout} belongs to another user, so git refuses to read it; mark it safe in git's "
+        f"system configuration (git config --system --add safe.directory {checkout}) or give it to the user who runs "
+        "the host"]
+    configuration.write_text(f"[safe]\n\tdirectory = {checkout}\n")
+    assert gr00t_serve.checkout_mismatches("LIBERO", package, commit, gr00t_serve._git) == []
+    (package / "__init__.py").write_text("changed = True\n")
+    (package / "untracked.py").write_text("")
+    assert gr00t_serve.checkout_mismatches("LIBERO", package, commit, gr00t_serve._git) == [
+        "LIBERO: tracked files differ from the commit: [' M libero/__init__.py']"]
 
 
 def test_gr00t_setup_clones_the_commits_serve_checks():
