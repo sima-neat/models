@@ -552,9 +552,13 @@ feeds the fingerprints.
 - `published` (the default): scores the source model's authors published,
   copied by hand from a pinned page.
 - `fp32_baseline`: what the FP32 source model scores on the package's own
-  inputs and protocol, measured on a host by the model's
-  `scripts/fp32_baseline_accuracy.py`. Use it when no published score matches
-  the package's setup. No stage runs the script, and it is not a compile input.
+  inputs, measured on a host by the model's `scripts/fp32_baseline_accuracy.py`.
+  Use it when no published score matches the package's setup. Match the
+  deployment's protocol when possible; when the baseline uses a different
+  protocol (such as OpenAI beam decoding beside a greedy deployment), set
+  `accuracy_gate: false` with a `note` and code owner approval so it displays
+  without gating the 8% reference check. No stage runs the script, and it is
+  not a compile input.
 
 The model page shows each origin beside the measured scores under its own label,
 **Published** or **FP32 baseline**, and on their own when no build has an
