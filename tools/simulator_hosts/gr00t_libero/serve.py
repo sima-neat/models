@@ -1,20 +1,22 @@
 """Serve one closed-loop LIBERO accuracy run, in Isaac-GR00T's evaluation loop, for the policy on one DevKit.
 
-Run it from a clone of this repository on a machine with an NVIDIA GPU, prepared by setup.sh beside this file:
+Run it on a machine with an NVIDIA GPU, from a clone of this repository after setup.sh beside this file, or in a
+container image that holds the same pinned installation, with the clone mounted read-only:
 
     . <install-directory>/env.sh
-    SIMULATOR_HOST_TOKEN=<token> PYTHONPATH=tools python -m simulator_hosts.gr00t_libero.serve \\
-        --listen 0.0.0.0:<port> --output <directory>
+    POLICY_HOST=<devkit-address> POLICY_PORT=<port> PYTHONPATH=<repository>/tools \\
+        python -m simulator_hosts.gr00t_libero.serve --copies <copies> --output <directory>
 
-It checks the installation, the Isaac-GR00T and LIBERO commits and the packages of installed.txt, prints `listening
-<port>`, waits for the DevKit's accuracy script to dial in, runs the drawn episodes in several simulator copies,
-sends the records to the DevKit, writes episodes.jsonl, summary.json and one video per episode into the output
-folder, and exits: 0 when every episode has a result; 2 when this host's installation differs from what setup.sh of
-this commit installs or its token is not set; 3 when no DevKit run was accepted within --first-wait, which includes
-a DevKit rejected for another token or manifest, or when the DevKit was lost; and 4 when an episode still failed
-after its second attempt or every copy exited. No CI workflow starts a host yet: the run is manual until the
-infrastructure wiring exists. `--write-manifest <directory>` writes the files of the accuracy dataset, the episode
-manifest and LIBERO's licence, from this installation, and exits.
+It checks the installation, the Isaac-GR00T and LIBERO commits and the packages of installed.txt, connects to the
+DevKit's accuracy script at POLICY_HOST:POLICY_PORT, again until the port answers, runs the drawn episodes in several
+simulator copies, sends the records to the DevKit, saves the report the DevKit answers with under devkit/ in the
+output folder beside episodes.jsonl, summary.json and one video per episode, and exits: 0 when every episode has a
+result and the report arrived; 2 when this host's installation differs from what setup.sh of this commit installs or
+POLICY_HOST and POLICY_PORT are not set; 3 when no DevKit run started within --first-wait, the DevKit's hello was
+rejected, for example for another token or manifest, the DevKit was lost, or no report arrived; and 4 when an episode
+still failed after its second attempt or every copy exited. SIMULATOR_HOST_TOKEN, when set, must match the DevKit's.
+`--write-manifest <directory>` writes the files of the accuracy dataset, the episode manifest and LIBERO's licence,
+from this installation, and exits.
 """
 
 from __future__ import annotations
@@ -22,8 +24,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
-import os
-import re
 import shutil
 import socket
 import subprocess
@@ -33,11 +33,11 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from model_inputs.closed_loop import TOKEN_VARIABLE
-from packaging.version import InvalidVersion, Version
+from model_inputs.closed_loop import address_from_environment
 
 from simulator_hosts.broker import EXIT_INSTALL, Broker, Plan, Rejected, run_copy
 from simulator_hosts.gr00t_libero import manifest as gr00t_manifest
+from simulator_hosts.installation import installed_mismatches, installed_version, physical_cores, pins
 
 # The packages of the simulator's environment as NVIDIA's setup_libero.sh installs them with constraints.txt,
 # verified to run the evaluation; setup.sh installs them and serve.py refuses to start when one differs.
@@ -58,12 +58,12 @@ MAX_COPIES = 4
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--listen", help="<address>:<port> the DevKit dials, such as 0.0.0.0:47333")
     parser.add_argument("--output", type=Path, help="folder for episodes.jsonl, summary.json and the videos")
     parser.add_argument("--copies", type=int, default=min(MAX_COPIES, physical_cores()),
                         help=f"simulator copies; default: the physical cores, at most {MAX_COPIES}")
-    parser.add_argument("--first-wait", type=float, default=1800.0, help="seconds to wait for the DevKit")
-    parser.add_argument("--rejoin-wait", type=float, default=60.0, help="seconds a dropped DevKit has to dial again")
+    parser.add_argument("--first-wait", type=float, default=1800.0, help="seconds to wait for the DevKit's run")
+    parser.add_argument("--rejoin-wait", type=float, default=60.0,
+                        help="seconds to connect to the DevKit again after a dropped connection")
     parser.add_argument("--write-manifest", type=Path, metavar="DIRECTORY",
                         help="write the episode manifest of this installation and exit")
     parser.add_argument("--copy", type=int, help=argparse.SUPPRESS)  # one simulator copy, started by serve
@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
 
     root = _isaac_gr00t_root()
     mismatches = installation_mismatches(root, _git, shutil.which) + installed_mismatches(
-        _pins(INSTALLED.read_text()), _installed_version)
+        pins(INSTALLED.read_text()), installed_version)
     if mismatches:
         print("the installation differs from what setup.sh of this commit installs; run it again:\n  " +
               "\n  ".join(mismatches), file=sys.stderr)
@@ -90,27 +90,26 @@ def main(argv: list[str] | None = None) -> int:
         gr00t_manifest.write_dataset(args.write_manifest, manifest, root / LIBERO_SUBMODULE / "LICENSE")
         print(f"wrote {gr00t_manifest.MANIFEST} and {gr00t_manifest.LICENSE} into {args.write_manifest}")
         return 0
-    if not args.listen or not args.output:
-        parser.error("--listen and --output are required to serve a run")
+    if not args.output:
+        parser.error("--output is required to serve a run")
     if args.copies < 1:
         parser.error(f"--copies {args.copies}: expected at least 1")
-    token = os.environ.get(TOKEN_VARIABLE, "")
-    if not token:
-        print(f"{TOKEN_VARIABLE} is not set: expected the token the DevKit will send", file=sys.stderr)
+    try:
+        address, token = address_from_environment()
+    except SystemExit as error:
+        print(error, file=sys.stderr)
         return EXIT_INSTALL
-    return serve(args, token, manifest)
+    return serve(args, address, token, manifest)
 
 
-def serve(args: argparse.Namespace, token: str, manifest: dict[str, Any]) -> int:
-    address, _, port = args.listen.rpartition(":")
-    devkit_listener = socket.create_server((address.strip("[]"), int(port)))
+def serve(args: argparse.Namespace, address: tuple[str, int], token: str, manifest: dict[str, Any]) -> int:
     copy_listener = socket.create_server(("127.0.0.1", 0))
     accept = {"benchmark": "libero", "host": "gr00t_libero", "copies": args.copies,
               "versions": {"isaac_gr00t": ISAAC_GR00T_COMMIT, "libero": LIBERO_COMMIT,
                            **{name: metadata.version(name) for name in ("mujoco", "robosuite")}}}
     broker = Broker(token, lambda hello: check_hello(manifest, hello), accept, args.output,
                     first_wait_s=args.first_wait, rejoin_wait_s=args.rejoin_wait)
-    threading.Thread(target=broker.serve_devkit, args=(devkit_listener,), daemon=True).start()
+    threading.Thread(target=broker.connect_devkit, args=(address,), daemon=True).start()
     threading.Thread(target=broker.serve_copies, args=(copy_listener,), daemon=True).start()
     videos = args.output / "videos"
     videos.mkdir(parents=True, exist_ok=True)
@@ -120,7 +119,7 @@ def serve(args: argparse.Namespace, token: str, manifest: dict[str, Any]) -> int
         subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         for log in (open(args.output / f"copy-{index}.log", "w") for index in range(1, args.copies + 1))
     ]
-    print(f"listening {devkit_listener.getsockname()[1]}", flush=True)
+    print(f"connecting to the DevKit with {args.copies} simulator copies", flush=True)
     try:
         return broker.run()
     finally:
@@ -211,53 +210,6 @@ def _isaac_gr00t_root() -> Path | None:
 def _git(folder: Path, *arguments: str) -> str:
     result = subprocess.run(["git", "-C", str(folder), *arguments], capture_output=True, text=True)
     return result.stdout.strip() if result.returncode == 0 else ""
-
-
-def installed_mismatches(pins: dict[str, str], installed_version) -> list[str]:
-    """Each pinned package whose installed version differs, ignoring a local label such as +cpu.
-
-    Versions compare as pip compares them: a package may record 0.1.1-2209072238 for the pinned 0.1.1.post2209072238.
-    """
-    mismatches = []
-    for name, version in pins.items():
-        installed = installed_version(name)
-        if installed is None or _public(installed) != _public(version):
-            mismatches.append(f"{name}: installed {installed or 'nothing'}, pinned {version}")
-    return mismatches
-
-
-def _public(version: str) -> str:
-    try:
-        return Version(version).public
-    except InvalidVersion:
-        return version.split("+")[0]
-
-
-def physical_cores() -> int:
-    """The machine's physical cores, counting each group of hyperthreads once."""
-    groups = {path.read_text().strip()
-              for path in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology/core_cpus_list")}
-    return len(groups) or os.cpu_count() or 1
-
-
-def _pins(constraints: str) -> dict[str, str]:
-    pins = {}
-    for line in constraints.splitlines():
-        if line.strip() and not line.startswith("#"):
-            name, version = line.split("==")
-            pins[_normalized(name)] = version.strip()
-    return pins
-
-
-def _installed_version(name: str) -> str | None:
-    try:
-        return metadata.version(name)
-    except metadata.PackageNotFoundError:
-        return None
-
-
-def _normalized(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name.strip()).lower()
 
 
 if __name__ == "__main__":

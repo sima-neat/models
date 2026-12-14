@@ -1312,19 +1312,19 @@ def test_gr00t_setup_installs_uv_only_from_a_pinned_wheel():
 
 
 def test_gr00t_installed_pins_every_package_once_with_an_exact_version():
-    pins = gr00t_serve._pins(gr00t_serve.INSTALLED.read_text())
+    pins = installation.pins(gr00t_serve.INSTALLED.read_text())
     lines = [line for line in gr00t_serve.INSTALLED.read_text().splitlines() if not line.startswith("#")]
 
     assert {"mujoco", "robosuite", "torch", "pyzmq", "msgpack-numpy", "gymnasium", "packaging", "numpy"} <= set(pins)
     assert len(pins) == len(lines) and all(version and "*" not in version for version in pins.values())
-    constraints = gr00t_serve._pins((Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())
+    constraints = installation.pins((Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())
     assert {name: pins.get(name) for name in constraints} == constraints
 
 
 def test_gr00t_constraints_pin_what_nvidias_script_installs_without_a_version():
     setup_libero_unpinned = {"pydantic", "av", "tyro", "pandas", "dm-tree", "zmq", "mujoco"}
 
-    constraints = gr00t_serve._pins((Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())
+    constraints = installation.pins((Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())
 
     assert set(constraints) == setup_libero_unpinned
 
@@ -1449,7 +1449,8 @@ def test_gr00t_copies_start_no_episode_before_the_devkits_hello_is_accepted(tmp_
 
     def devkit():
         results["run"] = closed_loop.answer_requests(
-            address, TOKEN, _gr00t_hello(), lambda request: {"actions": np.full((16, 7), request.index, np.float32)})
+            address, TOKEN, _gr00t_hello(), lambda request: {"actions": np.full((16, 7), request.index, np.float32)},
+            _report)
 
     thread = threading.Thread(target=devkit, daemon=True)
     thread.start()

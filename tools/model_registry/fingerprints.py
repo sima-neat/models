@@ -111,10 +111,11 @@ LEROBOT_LIBERO_HOST_TOOLING = (
     "tools/simulator_hosts/lerobot_libero/simulation.py",
 )
 # The same for LIBERO under Isaac-GR00T's protocol: the host that runs NVIDIA's evaluation loop, with its pinned
-# installation, beside the shared broker and the DevKit's end of the connection.
+# installation, beside the shared broker and installation checks and the DevKit's end of the connection.
 GR00T_LIBERO_HOST_TOOLING = (
     "tools/model_inputs/closed_loop.py",
     "tools/simulator_hosts/broker.py",
+    "tools/simulator_hosts/installation.py",
     "tools/simulator_hosts/gr00t_libero/constraints.txt",
     "tools/simulator_hosts/gr00t_libero/installed.txt",
     "tools/simulator_hosts/gr00t_libero/manifest.py",
