@@ -226,3 +226,74 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(
     served.transcripts = ["sentence"]
     assert accuracy.main([*arguments, "--output", str(tmp_path), "--limit", "1"]) == 0
     assert reported["fleurs-en-us-test"]["evaluated_samples"] == 1
+
+
+def test_fp32_baseline_uses_openai_decoding_options_and_enforces_the_window(load_script, monkeypatch, tmp_path):
+    baseline = load_script("fp32_baseline_accuracy")
+    calls = types.SimpleNamespace(threads=None, seeds=[], generate=[], decoded=[])
+
+    class InferenceMode:
+        def __enter__(self):
+            return None
+
+        def __exit__(self, *_):
+            pass
+
+    class FeatureExtractor:
+        n_samples = 480000
+        sampling_rate = 16000
+
+        @classmethod
+        def from_pretrained(cls, _checkpoint):
+            return cls()
+
+        def __call__(self, audio, sampling_rate, return_tensors):
+            assert sampling_rate == 16000 and return_tensors == "pt"
+            return types.SimpleNamespace(input_features="features")
+
+    class Tokenizer:
+        @classmethod
+        def from_pretrained(cls, _checkpoint):
+            return cls()
+
+        def decode(self, tokens, skip_special_tokens):
+            calls.decoded.append((tokens, skip_special_tokens))
+            return "  Hello world.  "
+
+    class WhisperModel:
+        @classmethod
+        def from_pretrained(cls, _checkpoint, dtype):
+            assert dtype == "float32"
+            return cls()
+
+        def eval(self):
+            return self
+
+        def generate(self, features, **kwargs):
+            calls.generate.append((features, kwargs))
+            return [[1, 2, 3]]
+
+    torch_stub = types.SimpleNamespace(
+        float32="float32",
+        set_num_threads=lambda threads: setattr(calls, "threads", threads),
+        inference_mode=InferenceMode,
+        manual_seed=lambda seed: calls.seeds.append(seed),
+    )
+    transformers_stub = types.SimpleNamespace(
+        AutoTokenizer=Tokenizer,
+        WhisperFeatureExtractor=FeatureExtractor,
+        WhisperForConditionalGeneration=WhisperModel,
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch_stub)
+    monkeypatch.setitem(sys.modules, "transformers", transformers_stub)
+
+    with baseline.FP32Transcriber(tmp_path, threads=4) as transcriber:
+        [step] = transcriber.transcribe(np.zeros(1600, np.float32))
+        with pytest.raises(ValueError, match="30.0 s is longer than the 30 s window"):
+            list(transcriber.transcribe(np.zeros(480001, np.float32)))
+
+    assert calls.threads == 4
+    assert calls.seeds == [0]
+    assert calls.generate == [("features", baseline.DECODE_OPTIONS)]
+    assert calls.decoded == [([1, 2, 3], True)]
+    assert step.text == "Hello world." and step.stage_seconds == {}
