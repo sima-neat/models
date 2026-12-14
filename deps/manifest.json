@@ -5,7 +5,9 @@
     "os_type": "elxr"
   },
   "model-compiler": {
-    "version": "3.0.1.0"
+    "version": "3.0.1",
+    "channel": "develop",
+    "revision": "3740c8eccacb"
   },
   "onnx": {
     "opset": 17
