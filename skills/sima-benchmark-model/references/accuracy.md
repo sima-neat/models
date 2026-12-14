@@ -190,13 +190,15 @@ mode.
 ## A model that takes one object's crop
 
 When a model takes a crop around one object, such as a single-person landmark
-model behind a detector, crop each labelled object from its ground-truth box as
-the model's own crop step would, and score it by the model's presence or
-confidence output. The score leaves out detection, so it does not compare with
-a detector's score on the same split.
+model behind a detector, crop each labelled object from its ground-truth box
+with the scale the application that runs the model uses. Score each crop by the
+model's presence or confidence output, and state the scale. The scale moves the
+score, and the score leaves out detection, so it does not compare with a
+detector's score on the same split.
 [BlazePose GHUM Heavy](https://github.com/sima-neat/models/tree/develop/models/blazepose_ghum_heavy)
-crops each labelled COCO val2017 person this way and scores keypoint mAP 0.2037
-in FP32.
+crops each labelled COCO val2017 person as a square 1.65 times its box's longer
+side, as the Apps example that runs it does. It scores keypoint mAP 0.2234 in
+FP32 there, and 0.2037 at 1.25 times.
 
 ## FP32 baseline
 
@@ -220,6 +222,13 @@ the FP32 baseline of
 [DINO ResNet-50](https://github.com/sima-neat/models/tree/develop/models/dino_resnet_50)
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
+
+OpenCV changes a crop's pixels the same way. Its bilinear `warpAffine` rounds
+differently in 4.x and 5.x, and a DevKit scores with the system OpenCV 4.10.
+Score local DevKit runs with that OpenCV, not a newer wheel, and run the FP32
+baseline with the same major version. The same BlazePose GHUM Heavy `w16a16`
+MPK scored keypoint mAP 0.1977 on a DevKit with OpenCV 4.10 and 0.2004 with
+5.1.
 
 Before you record a speech baseline, read the transcripts with the most errors.
 Greedy decoding can repeat one token until the decoder's last position. In the

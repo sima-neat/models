@@ -309,7 +309,7 @@ its components in one invocation named after it. The recipe does this:
   compares the small values as named parts of the output, such as
   `Identity.visibility`, and the compile test limits their absolute error. Limit
   the mean error when a good build's largest error already spans much of the
-  range: BlazePose's `w16a16` visibility moved by up to 0.48 and by 0.068 on
+  range: BlazePose's `w16a16` visibility moved by up to 0.28 and by 0.028 on
   average. A score output of one value per sample gets a limit on its largest
   error, because a cosine over a few values ignores their scale.
 - The MPK audit identifies the model's outputs by their order and byte sizes,

@@ -152,8 +152,11 @@ Choose the path before step 2:
 
    [Quantize and compile](references/quantize_compile.md) covers PyTorch, dynamic
    shapes, calibration images, precision, QAT QDQ exports, memory errors, and the
-   import API for other inputs. Done when `<build_dir>/<model_basename>/` holds
-   the compiled `*_mpk.tar.gz` archive and `quantization_manifest.json`.
+   import API for other inputs. When the compile log reports
+   `Cannot assign node ... to MLA` or splits the model into several segments
+   for MLA and APU, return to step 3 with that log. Done when
+   `<build_dir>/<model_basename>/` holds the compiled `*_mpk.tar.gz` archive and
+   `quantization_manifest.json`.
 
 6. **Verify.** Run each check that applies:
    - For a rewrite, run the ONNX checker and shape inference, then compare the
