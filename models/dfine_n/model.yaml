@@ -41,6 +41,8 @@ conversion:
       preprocessor_config.json:
         sha256: cd38cd59999e7a95d68e487fbe5132df3d4e5c32a0836add57e6126ba0c4eaf1
         size_bytes: 444
+  # The graph of each component, split and rewritten by surgery.py.
+  outputs: [backbone.onnx, decoder.onnx]
 compilation:
   format: onnx
   source: conversion

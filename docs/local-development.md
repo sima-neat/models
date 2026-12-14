@@ -18,7 +18,8 @@ before opening a pull request:
 
 1. Validate the model directory and the complete catalog, and run the
    model's tests.
-2. Fetch and checksum the declared source, calibration, and fidelity inputs.
+2. Convert the model locally or fetch its pinned ONNX file. Fetch any calibration
+   and fidelity datasets the build needs.
 3. Confirm the pinned compiler and the builds the matrix derives from
    `model.yaml`.
 4. Compile the build in the pinned Model Compiler environment.
@@ -110,8 +111,22 @@ where each test runs.
 
 ## Fetch and verify immutable inputs
 
+Check `compilation.source` in `model.yaml` before fetching the model.
+If it is `conversion`, skip `model-registry fetch`. That command needs CI's
+saved conversion plan and registry access. Instead, [convert the model
+locally](getting-started.md#4-convert-the-checkpoint-to-onnx). The dataset
+and resource commands below work independently of the conversion.
+
+For a pinned ONNX file, `fetch` checks the byte count and SHA-256 before
+installing the file in the cache.
+
 ```bash
 model-registry fetch models/<model-id> --component <component-id>
+```
+
+Fetch the declared datasets and resources for either source type.
+
+```bash
 model-registry fetch-calibration models/<model-id> \
   --build-profile <profile-id> --component <component-id>
 model-registry fetch-fidelity-dataset models/<model-id> \
@@ -119,14 +134,11 @@ model-registry fetch-fidelity-dataset models/<model-id> \
 model-registry fetch-resources models/<model-id> --output-dir <directory>
 ```
 
-`fetch` checks the exact byte size and SHA-256 before installing the source
-into a checksum-addressed cache. `fetch-calibration` does the same for the
-profile's calibration dataset, which belongs to the profile's first component,
-and `fetch-fidelity-dataset` for the `numerical_fidelity` dataset. Both report
-`kind: none` when the build needs no such input. `fetch-resources` verifies a
-model's pinned `resources` and lays them out under the directory as its package
-installs them, then prints the directory; it prints nothing for a model without
-resources.
+`fetch-calibration` and `fetch-fidelity-dataset` verify the datasets for the
+selected profile and component. With `--json`, they report `kind: none` when
+the build needs no such input. `fetch-resources` verifies the pinned `resources`
+and lays them out as the package installs them. It prints the directory for a
+model with resources and nothing otherwise.
 
 The default cache is `~/.cache/model-registry`. For an isolated cache, use
 either form:
@@ -154,7 +166,8 @@ Each entry names its `compile_invocation_id`, which is the profile ID, its
 `component_ids`, and the benchmark `stages` that measure it. Narrow it with
 `--profiles` and `--components`.
 
-Pass the compiler identity to see each build's compile fingerprint:
+Pass the compiler identity to see each build's compile fingerprint
+(`--compiler-version` requires a pinned source or CI's saved conversion plan):
 
 ```bash
 model-registry matrix --repository . --models <model-id> \
@@ -179,11 +192,12 @@ command -v mla-masm
 ```
 
 Model Compiler does not read `model.yaml`. The model's recipe reads its build
-profile from `model.yaml` and turns it into importer, quantization, surgery,
-and compiler calls. Compilation is intentionally model-owned; `model-registry`
+profile from `model.yaml` and turns it into importer, quantization, and
+compiler calls. Compilation is intentionally model-owned; `model-registry`
 does not provide a public compile command.
 
-`scripts/run_model_compilation.sh` runs one build the way CI does:
+For a model with a pinned `compilation.source`, `scripts/run_model_compilation.sh`
+runs one build the way CI does:
 
 ```bash
 scripts/run_model_compilation.sh models/<model-id> <profile-id> <profile-id> <output-root>
@@ -198,27 +212,43 @@ validates every declared MPK. Results land in
 Set `MODEL_COMPILER_PYTHON` when the compiler's Python is not `python3`, and
 `MODEL_REGISTRY_CACHE_DIR` to choose the download cache.
 
-To run the same steps by hand, take the verified paths from the fetch
-commands:
+For a local conversion, skip the runner and call `compile.py` directly.
+Set `source_paths` to the files your conversion wrote, one per name in
+`conversion.outputs`. If the list is absent, use `model.onnx`, as in the
+[YOLO26n example](getting-started.md#4-convert-the-checkpoint-to-onnx).
+Leave external data such as `model.onnx.ext` beside its graph and out of the list.
 
 ```bash
-source_path="$(model-registry fetch models/<model-id> \
-  --component <component-id> --json | jq -r .path)"
+source_paths=(build/yolo26n/onnx/model.onnx)
+```
+
+For a pinned ONNX file, set `source_paths` from `fetch` instead. Use the first
+component when the model has several.
+
+```bash
+mapfile -t source_paths < <(model-registry fetch models/<model-id> \
+  --component <component-id> --json | jq -r '.paths[]')
+```
+
+For either source, resolve the datasets for each component. Use the nonempty
+paths for the build. The recipe takes at most one calibration dataset and one
+fidelity dataset across all components.
+
+```bash
 calibration_path="$(model-registry fetch-calibration \
   models/<model-id> --build-profile <profile-id> --component <component-id> --json | jq -r .path)"
 fidelity_path="$(model-registry fetch-fidelity-dataset \
   models/<model-id> --build-profile <profile-id> --component <component-id> --json | jq -r .path)"
 ```
 
-For several components, fetch the source with the first component and
-resolve the datasets for each component; the runner script does this and
-rejects a profile whose components resolve different datasets.
-
-A calibration resolves to a registered dataset archive, which the recipe
-receives as `--dataset`. An empty path means the build needs no such input. Then invoke the
-recipe once for the profile, with a new output directory:
+Pass each file as a separate `--model`, in any order. Invoke the recipe once
+for the profile with a new output directory.
 
 ```bash
+model_args=()
+for path in "${source_paths[@]}"; do
+  model_args+=(--model "$path")
+done
 recipe_args=()
 if [[ -n "$calibration_path" ]]; then
   recipe_args=(--dataset "$calibration_path")
@@ -228,17 +258,17 @@ if [[ -n "$fidelity_path" ]]; then
 fi
 
 python models/<model-id>/scripts/compile.py \
-  --model "$source_path" \
+  "${model_args[@]}" \
   --output-dir <new-output-directory> \
   --build-profile <profile-id> \
   --compile-invocation <profile-id> \
   "${recipe_args[@]}"
 ```
 
-In short, the interface is `compile.py --model <verified-entrypoint>
---output-dir <directory> --build-profile <profile-id> --compile-invocation
-<profile-id>`, plus the optional dataset flags. The recipe runs once and
-writes every component's MPK.
+In short, the interface is `compile.py --model <verified-entrypoint>`, with one
+`--model` per conversion output, then `--output-dir <directory> --build-profile
+<profile-id> --compile-invocation <profile-id>`, plus the optional dataset flags.
+The recipe runs once and writes every component's MPK.
 
 ### Check the compile outputs
 

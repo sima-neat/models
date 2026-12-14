@@ -25,7 +25,6 @@ conversion:
     uri: https://dl.fbaipublicfiles.com/dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth
     sha256: 156f8c4166a23dc2951ae811e39d76a06269c565932edf647c0187e65cd7aa7c
     size_bytes: 94345885
-  outputs: [weights.pth, reference.onnx]
 
 resources:
   license:

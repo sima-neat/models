@@ -1,34 +1,35 @@
-"""Export the MIT-licensed SuperPoint's forward pass to its dense outputs and check them against upstream.
+"""Export the MIT-licensed SuperPoint's forward pass, cut it at its raw heads with surgery.py, and check the converted
+ONNX against upstream.
 
 The weights and the PyTorch model come from rpautrat/SuperPoint at one commit: superpoint_v6_from_tf.pth and
-superpoint_pytorch.py, which model.yaml pins as one file set. The exported graph takes one 640x480 grayscale image
-in [0, 1] and runs upstream's forward pass as far as its outputs keep a fixed shape: the 640x480 keypoint score map
-after softmax, NMS and border removal, and the unit-length 256-channel descriptor map on the 80x60 grid of 8x8 cells.
-Upstream then keeps the pixels above its threshold, a data-dependent count, and samples the descriptors there;
-keypoints.select_keypoints does both on the CPU. Upstream's own forward pass is the reference the export is checked
-against. surgery.py cuts the graph back to the raw heads the package ships.
+superpoint_pytorch.py, which model.yaml pins as one file set. The initial export runs upstream's forward pass to its
+dense score and unit-descriptor maps, and surgery.py cuts it back to the raw heads the package ships: the 65 keypoint
+logits and 256 descriptor channels on the 80x60 grid. Upstream's own forward pass is the reference the cut ONNX is
+checked against, through keypoints.decode.
 """
 
 import argparse
 import importlib.util
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
 import onnx
 from keypoints import (
     BORDER,
-    CELL,
     DESCRIPTOR_SIZE,
     HEIGHT,
     KEYPOINT_THRESHOLD,
     NMS_RADIUS,
     WIDTH,
-    select_keypoints,
+    decode,
     synthetic_image,
 )
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -45,12 +46,8 @@ CONFIG = {
     "descriptor_dim": DESCRIPTOR_SIZE,
     "channels": [64, 64, 128, 128, 256],
 }
-INPUT = {"image": [1, 1, HEIGHT, WIDTH]}
-OUTPUTS = {
-    "scores": [1, HEIGHT, WIDTH],
-    "descriptors": [1, DESCRIPTOR_SIZE, HEIGHT // CELL, WIDTH // CELL],
-}
-INTERFACE = {**INPUT, **OUTPUTS}
+# The export's interface, before surgery.py cuts it at the raw heads.
+INTERFACE = {INPUT: INPUT_SHAPE, **SOURCE_OUTPUT_SHAPES}
 SEEDS = range(11, 17)
 SCORE_TOLERANCE = 1e-4
 DESCRIPTOR_TOLERANCE = 1e-4
@@ -128,8 +125,21 @@ def build_dense(upstream, model):
     return Dense().eval()
 
 
-def compare_with_reference(model, image, scores, descriptors):
-    """Require the keypoints selected from the exported dense outputs to be upstream's, with its scores and
+def export_dense(upstream, model, export):
+    """Export upstream's dense forward pass to ONNX and check its interface."""
+    import torch
+
+    with torch.inference_mode():
+        torch.onnx.export(
+            build_dense(upstream, model), torch.zeros(INPUT_SHAPE), str(export), input_names=[INPUT],
+            output_names=list(SOURCE_OUTPUT_SHAPES), opset_version=onnx_opset_version(), do_constant_folding=True,
+            dynamo=False,
+        )
+    validate_export(export)
+
+
+def compare_with_reference(model, image, logits, descriptors):
+    """Require the keypoints decoded from the cut graph's raw heads to be upstream's, with its scores and
     descriptors."""
     import torch
 
@@ -137,10 +147,10 @@ def compare_with_reference(model, image, scores, descriptors):
         expected = model({"image": torch.from_numpy(image[None, None])})
     expected_keypoints = expected["keypoints"][0].numpy()
     threshold = model.conf.detection_threshold
-    actual_keypoints, actual_scores, actual_descriptors = select_keypoints(scores[0], descriptors[0], threshold)
+    actual_keypoints, actual_scores, actual_descriptors = decode(logits[0], descriptors[0], threshold)
     count = len(expected_keypoints)
     if count == 0 or not np.array_equal(actual_keypoints, expected_keypoints):
-        raise AssertionError(f"keypoints differ: {len(actual_keypoints)} selected, {count} from upstream")
+        raise AssertionError(f"keypoints differ: {len(actual_keypoints)} decoded, {count} from upstream")
     np.testing.assert_allclose(actual_scores, expected["keypoint_scores"][0].numpy(), rtol=SCORE_TOLERANCE, atol=1e-6)
     error = float(np.abs(actual_descriptors - expected["descriptors"][0].numpy()).max())
     if error > DESCRIPTOR_TOLERANCE:
@@ -148,31 +158,42 @@ def compare_with_reference(model, image, scores, descriptors):
     return count, error
 
 
-def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
+def compare_graph_with_pytorch(model, graph):
+    """Run the cut graph on each seeded image and require its decoded keypoints to match upstream."""
     import onnxruntime as ort
+
+    session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
+    errors = []
+    for seed in SEEDS:
+        image = synthetic_image(seed)
+        logits, descriptors = session.run(OUTPUTS, {INPUT: image[None, None]})
+        count, error = compare_with_reference(model, image, logits, descriptors)
+        errors.append(error)
+        print(f"seed {seed}: {count} keypoints identical to upstream, descriptors within {error:.1e}")
+    return max(errors)
+
+
+def convert(source, output_dir):
     import torch
 
     if torch.__version__.split("+")[0] != EXPORTER:
         raise RuntimeError(f"Expected torch {EXPORTER}, found {torch.__version__}")
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
     torch.set_num_threads(4)
     upstream, model = load_superpoint(source)
-    with torch.inference_mode():
-        torch.onnx.export(
-            build_dense(upstream, model), torch.zeros(INPUT["image"]), str(output), input_names=list(INPUT),
-            output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
-        )
-    validate_export(output)
-
-    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        image = synthetic_image(seed)
-        scores, descriptors = session.run(None, {"image": image[None, None]})
-        count, error = compare_with_reference(model, image, scores, descriptors)
-        print(f"seed {seed}: {count} keypoints identical to upstream, descriptors within {error:.1e}")
-    print(f"Synthetic-input PyTorch/ONNX keypoint check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
-    return output
+    with tempfile.TemporaryDirectory(prefix="superpoint_open-") as temporary:
+        export = Path(temporary) / "dense.onnx"
+        export_dense(upstream, model, export)
+        # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
+        cut_graph = prepare_model(export, Path(temporary) / "graphs")
+        max_error = compare_graph_with_pytorch(model, cut_graph)
+        shutil.move(cut_graph, output_graph)
+    print(
+        f"Synthetic-input PyTorch/ONNX keypoint check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest descriptor error {max_error:.1e}: {output_graph}"
+    )
+    return output_graph
 
 
 def main():

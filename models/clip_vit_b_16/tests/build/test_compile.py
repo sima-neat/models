@@ -13,6 +13,7 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
+from model_registry.model import conversion_outputs
 from onnx import numpy_helper
 from PIL import Image
 
@@ -258,6 +259,45 @@ def test_compile_main_rejects_an_invocation_not_named_after_the_build_profile(
     assert stopped.value.code == 2
     assert "a build profile compiles in one invocation named after it" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+def test_compile_main_requires_one_model_per_conversion_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    recipe = load_script("compile")
+    image_encoder_graph = tmp_path / "image_encoder.onnx"
+    image_encoder_graph.write_bytes(b"graph")
+    arguments = ["--model", str(image_encoder_graph), "--output-dir", str(tmp_path / "out"), "--fidelity-dataset"]
+    arguments += [str(tmp_path), "--build-profile", "w16a16", "--compile-invocation", "w16a16"]
+    monkeypatch.setattr("sys.argv", ["compile.py", *arguments])
+
+    with pytest.raises(SystemExit):
+        recipe.main()
+
+    expected = "pass one --model per conversion output: " + ", ".join(conversion_outputs(MODEL_DIR))
+    assert expected in capsys.readouterr().err
+
+
+def test_the_package_ships_the_converted_tokenizer_and_table_unchanged(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    tokenizer_file, table_file = recipe.RUNTIME_FILES
+    converted = {name: tmp_path / name for name in recipe.RUNTIME_FILES}
+    # Windows line ends must survive: the tokenizer ships as upstream wrote it.
+    converted[tokenizer_file].write_bytes(b'{"model": "clip"}\r\n')
+    np.save(converted[table_file], np.arange(12, dtype=np.float32).reshape(3, 4), allow_pickle=False)
+    component_dir = tmp_path / "text_encoder"
+    component_dir.mkdir()
+
+    recipe.ship_application_files(converted, component_dir)
+
+    assert sorted(path.name for path in component_dir.iterdir()) == sorted(recipe.RUNTIME_FILES)
+    for name, path in converted.items():
+        assert (component_dir / name).read_bytes() == path.read_bytes()
 
 
 def _check_fidelity(fidelity: dict, build_profile: str) -> None:

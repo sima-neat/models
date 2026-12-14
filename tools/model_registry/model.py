@@ -35,6 +35,7 @@ DEFAULT_PACKAGE = "default"
 # vulcan-model-convert.yml names the one conversion a model declares.
 DEFAULT_CONVERSION = "default"
 RECIPES = {"onnx": "scripts/compile.py", "huggingface": "scripts/compile.sh"}
+DEFAULT_CONVERSION_OUTPUTS = ["model.onnx"]
 
 
 def component_for(model: dict[str, Any], component_id: str) -> dict[str, Any]:
@@ -112,6 +113,12 @@ def _read_model(model_dir: str | Path) -> dict[str, Any]:
 
 def load_model(model_dir: str | Path) -> dict[str, Any]:
     return normalize_model(_read_model(model_dir), model_file(model_dir).parent)
+
+
+def conversion_outputs(model_dir: str | Path) -> list[str]:
+    """Return the files a model's conversion publishes, in order. compile.py receives each as a --model."""
+    # Here rather than in conversion.py: compile_script.py reads it, and model.py is a compile input.
+    return _read_model(model_dir)["conversion"].get("outputs", DEFAULT_CONVERSION_OUTPUTS)
 
 
 def normalize_model(value: dict[str, Any], directory: Path) -> dict[str, Any]:

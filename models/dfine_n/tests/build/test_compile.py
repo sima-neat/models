@@ -277,7 +277,9 @@ def test_backbone_phase_calibrates_only_w8a8_and_saves_owned_evaluation_outputs(
     else:
         parameters = {"precision": "w16a16"}
     names = ("cal",) if backbone_calibrates else ()
-    compiler.backbone_phase("profile", parameters, tmp_path, names, ("eval",), tmp_path)
+    graph = tmp_path / "backbone.onnx"
+    compiler.backbone_phase(graph, "profile", parameters, tmp_path, names, ("eval",), tmp_path)
+    assert calls[0][0] == graph
     assert calls[0][1] == "dfine_n_profile_backbone"
     assert calls[0][2] is parameters
     if backbone_calibrates:
@@ -762,8 +764,9 @@ def test_sdk_system_exit_cannot_look_like_a_successful_phase(compiler):
 @pytest.mark.parametrize("invocation", ["w16a16", "other"])
 def test_registry_compile_cli_requires_the_profile_invocation(compiler, monkeypatch, tmp_path, invocation):
     calls = []
-    model = tmp_path / "model.onnx"
-    model.touch()
+    backbone, decoder = tmp_path / "backbone.onnx", tmp_path / "decoder.onnx"
+    backbone.touch()
+    decoder.touch()
     monkeypatch.setattr(compiler, "compile_model", lambda *args: calls.append(args))
     monkeypatch.setattr(
         sys,
@@ -771,7 +774,9 @@ def test_registry_compile_cli_requires_the_profile_invocation(compiler, monkeypa
         [
             "compile.py",
             "--model",
-            str(model),
+            str(backbone),
+            "--model",
+            str(decoder),
             "--build-profile",
             "w16a16",
             "--compile-invocation",
@@ -791,7 +796,7 @@ def test_registry_compile_cli_requires_the_profile_invocation(compiler, monkeypa
         assert calls == []
     else:
         assert compiler.main() == 0
-        assert calls == [(model, invocation, tmp_path, tmp_path, tmp_path / "compiled")]
+        assert calls == [(backbone, decoder, invocation, tmp_path, tmp_path, tmp_path / "compiled")]
 
 
 def test_compiled_packages_have_native_placement_and_real_checksums(compiler, model_dir, compiled, build_profile):

@@ -14,11 +14,10 @@ files that change together.
 | accuracy | DevKit | `scripts/accuracy.py` + `requirements-accuracy.txt` | `scripts/run_model_accuracy.sh` |
 
 Conversion comes before the stages when a model declares it: `scripts/convert.py`,
-run by `scripts/run_model_conversion.sh`, produces the files in
-`conversion.outputs`, and `compile.py` receives the first as `--model`. That is
-the ONNX in most models, and the checkpoint `weights.pth` where `surgery.py`
-exports the graph itself, as in `clip_vit_b_16`, `dino_resnet_50` and the DINOv3
-models.
+run by `scripts/run_model_conversion.sh`, exports the official model, rewrites it with
+`scripts/surgery.py`, checks it, and produces the files in `conversion.outputs`.
+`compile.py` receives one `--model` per conversion output and compiles the graphs
+the build profile needs.
 
 Each stage's registry run carries its fingerprint, and CI runs a stage only
 when no completed run carries the current fingerprint. A change therefore
@@ -109,11 +108,34 @@ later or never. Apply them while you write.
   one. That includes a cut: an export that ends at an inner tensor, such as raw
   heads before the upstream decode, or starts after an upstream step
   ([what `convert.py` exports](../docs/conversion-artifacts.md#what-convertpy-exports)).
-- **Read conversion output names from `model.yaml`.** When a model declares
-  `conversion.outputs`, `convert.py`, `compile.py`, and the build tests read
-  the names with `conversion_outputs()`, so renaming a file changes only
-  `model.yaml`. The benchmark scripts take their paths as arguments, because
-  they run without `model_registry`.
+- **`convert.py` is the one entry point to the compiler-ready model.** `convert.py` imports
+  `prepare_model` from `surgery.py`, and the conversion publishes the graphs after surgery.
+  `compile.py` never rewrites, exports, or loads a checkpoint. A shared test fails for a
+  `surgery.py` that `convert.py` does not import. `surgery.py` is then a conversion input and
+  stays a compile input. After editing it, push the commit so Vulcan Model Convert can
+  check it out. Run Convert on that branch in each environment that builds the model.
+  If Vulcan Model Orchestrator stopped with `no matching validated conversion`, rerun it
+  after Convert publishes the outputs.
+- **One environment runs the conversion.** `requirements-convert.txt` pins every package
+  `convert.py` and `surgery.py` import, because `scripts/run_model_conversion.sh` builds the
+  conversion environment from that file.
+- **A published graph does not depend on a build profile.** A value that fixes the exported
+  graph's shapes, such as a streaming chunk size, is a constant in `surgery.py`, not a build
+  parameter, because a build parameter cannot change a conversion output. When a profile needs a
+  structurally different graph, the conversion publishes both and `compile.py` picks one from
+  the profile's parameters. Precision marks that depend on the profile stay a compile step on a
+  copy of the published graph. A module that holds only such marks is `precision.py`, not
+  `surgery.py`.
+- **Publish what only the official model can produce.** A file the package ships that only the
+  official model can produce, such as a tokenizer or a token table, is a conversion output under
+  the name the package ships it with. The first conversion output is an `.onnx` graph, which the
+  schema requires.
+- **Read conversion output names from `model.yaml`.** In `convert.py` and build tests,
+  use `conversion_outputs()` to read the declared names in order. In `compile.py`,
+  `parse_arguments` checks the `--model` file names and returns the paths in that order.
+  When renaming an output, update `conversion.outputs` and any scripts or tests that
+  refer to the old name. Check the benchmark scripts too, because they run without
+  `model_registry` and may open a packaged file by name.
 
 ### Compile
 
@@ -154,7 +176,8 @@ later or never. Apply them while you write.
 - **Every model exports at the opset `deps/manifest.json` sets.** An export passes
   `onnx_opset_version()` as its opset, and `validate_export` calls
   `require_onnx_opset_version(model)`, both from `model_registry.dependencies`. A model
-  script or test writes no opset number, so one edit to the manifest moves every model.
+  script writes no opset number, so one edit to the manifest moves every model. A conversion
+  that rewrites a pinned official ONNX exports nothing and keeps the official opset.
 - **A recipe takes its compiler log level from `compiler_log_level()`.** It passes the
   result to every `quantize` and `compile` call as `log_level`, so CI keeps the full log
   of a failed compile and a local compile stays readable. A hard-coded level loses one of

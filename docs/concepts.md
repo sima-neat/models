@@ -91,10 +91,11 @@ Example: the package of the `w8a8` build is `resnet_50_w8a8_default.zip`. It hol
 
 ## Conversion
 
-Conversion exports the official checkpoint of a model to ONNX, the format the compile
-stage reads. The model's `scripts/convert.py` does it, started by
-`scripts/run_model_conversion.sh`. A model needs no conversion when its `model.yaml` pins
-an ONNX file.
+Conversion makes the official model ready for the compiler. It exports the official
+checkpoint to ONNX, the format the compile stage reads, and rewrites the graph with the
+model's `scripts/surgery.py` when the compiler needs a rewrite. The model's
+`scripts/convert.py` does it, started by `scripts/run_model_conversion.sh`. A model needs
+no conversion when its `model.yaml` pins an ONNX file that compiles as it is.
 
 Example: `resnet_50` has no conversion. Its `compilation.source` pins `onnx/model.onnx`
 from a Hugging Face repository, with the file's SHA-256 and size.

@@ -26,7 +26,6 @@ conversion:
     uri: hf://models/XiandaGuo/OpenStereo@cac6f81baeb0099522adc72859b1bda46bfcf6e7/checkpoint/LightStereo/LightStereo-M-SceneFlow.ckpt
     sha256: 82d9982b4c6e653d258f009ea9deb25cadd5a3ec6315e858dd0637d5ca58eca4
     size_bytes: 31319921
-  outputs: [weights.pth]
 
 compilation:
   format: onnx

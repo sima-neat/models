@@ -12,3 +12,6 @@ llvmlite==0.50.0
 scikit-learn==1.9.1
 soundfile==0.14.0
 soxr==1.2.0
+onnx==1.17.0
+onnxruntime==1.21.1
+onnxsim==0.7.3

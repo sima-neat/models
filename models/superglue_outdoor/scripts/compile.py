@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build SuperGlue outdoor's matcher from the converted weights with surgery.py and compile it into one Modalix MPK.
+"""Compile SuperGlue outdoor's converted matcher ONNX into one Modalix MPK.
 
 A W8A8 build calibrates its INT8 activations on yfcc100m-keypoints cal pairs, and runs the operations of its
 bf16_regions, if it declares any, in BF16.
@@ -7,7 +7,6 @@ bf16_regions, if it declares any, in BF16.
 
 from __future__ import annotations
 
-import argparse
 import math
 import os
 import shutil
@@ -33,9 +32,9 @@ from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import calibration_inputs
-from model_registry.compile_script import compiler_log_level, component_parameters, read_mpk_manifest
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from sima_utils.data.data_generator import DataGenerator
-from surgery import BF16_REGIONS, annotate_bf16_regions, export_matcher
+from surgery import BF16_REGIONS, annotate_bf16_regions
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "superglue_outdoor"
@@ -207,6 +206,8 @@ def _calibration_data(parameters: dict[str, Any], dataset: Path | None) -> Any:
     """The calibration pairs of a build with INT8 activations; BF16 activations take none."""
     if parameters["precision"] != "w8a8":
         return None
+    if dataset is None:
+        raise ValueError(f"a {parameters['precision']} build calibrates; pass --dataset")
     samples = calibration_inputs(dataset, int(parameters["calibration_samples"]))
     print(f"Calibrating on {int(parameters['calibration_samples'])} yfcc100m-keypoints cal pairs", flush=True)
     return convert_data_generator_to_iterable(DataGenerator({InputName(name): samples[name] for name in INPUT_SHAPES}))
@@ -261,27 +262,9 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--dataset", type=Path, help="dataset-registry calibration archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    parameters = component_parameters(MODEL_DIR, args.build_profile, COMPONENT_ID)
-    if parameters["precision"] == "w8a8" and args.dataset is None:
-        parser.error(f"{args.build_profile} calibrates; pass --dataset")
-    dataset = args.dataset.expanduser().resolve() if args.dataset else None
-    weights = args.model.expanduser().resolve()
-    if weights.suffix != ".pth":
-        parser.error("--model must be the verified weights.pth from the conversion workflow")
-    if not weights.is_file():
-        parser.error(f"model does not exist: {weights}")
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-onnx-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        source = export_matcher(weights, Path(temporary) / "model.onnx")
-        archive = compile_model(source, args.output_dir.expanduser().resolve(), args.build_profile, dataset)
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    (model,) = arguments.models
+    archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     print(f"Compiled MPK: {archive}", flush=True)
     return 0
 

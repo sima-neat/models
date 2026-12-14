@@ -403,10 +403,9 @@ or `<model_id>_<profile_id>_<component_id>_mpk.tar.gz`, and downloads it unchang
 Registry run timestamps cover artifact publication, which happens after compilation.
 The UI labels this interval **Registry publication duration**. **Compile recipe
 duration** comes from `metadata.compile_timing`, captured around the compilation
-recipe by the compile workflow. It includes surgery and any validation performed
-inside that recipe; it excludes runner queue/setup, separate accuracy jobs,
-publication, and subsequent benchmarks. Components compiled together share this
-invocation timing.
+recipe by the compile workflow. It includes any validation performed inside that
+recipe, and excludes runner queue/setup, separate accuracy jobs, publication, and
+subsequent benchmarks. Components compiled together share this invocation timing.
 
 The publisher requires `compile-timing.json` alongside `compile-outputs.json`,
 validates its timezone-aware start/end timestamps before any registry writes,

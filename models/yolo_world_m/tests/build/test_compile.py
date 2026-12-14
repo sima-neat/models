@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 import pytest
+from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 
 OPSET = onnx_opset_version()
@@ -163,7 +164,6 @@ def test_compiled_components_are_entirely_on_mla(compiled: Path, load_script):
 def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load_script):
     import hashlib
     import io
-    import shutil
     import tarfile
     from unittest.mock import patch
 
@@ -171,12 +171,14 @@ def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load
     from model_registry.errors import ValidationError
 
     compiler = load_script("compile")
-    prepared = tmp_path / "graphs"
-    prepared.mkdir()
-    for component in compiler.COMPONENTS:
-        (prepared / f"{component}.onnx").write_bytes(f"{component} graph".encode())
-    np.save(prepared / "token_embedding_table.npy", np.zeros((1, 512), np.float32))
-    (prepared / "tokenizer.json").write_text("{}")
+    surgery = load_script("surgery")
+    converted_dir = tmp_path / "converted"
+    converted_dir.mkdir()
+    converted = {name: converted_dir / name for name in conversion_outputs(compiler.MODEL_DIR)}
+    converted[surgery.TEXT_ENCODER_GRAPH].write_bytes(b"text_encoder graph")
+    converted[surgery.DETECTOR_GRAPH].write_bytes(b"unmarked detector graph")
+    np.save(converted[surgery.TOKEN_TABLE_FILE], np.zeros((1, 512), np.float32))
+    converted[surgery.TOKENIZER_FILE].write_text("{}")
 
     compiler_archives = {}
 
@@ -197,17 +199,19 @@ def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load
                     archive.addfile(member, io.BytesIO(content))
             compiler_archives[directory.name] = (directory / "fixture_mpk.tar.gz").read_bytes()
 
-    def prepare(source, directory, *, bf16_regions):
-        assert source == tmp_path / "weights.pth"
-        assert bf16_regions == ["projection_attention"]
-        shutil.copytree(prepared, directory, dirs_exist_ok=True)
+    def mark(detector_graph, directory, selected):
+        assert detector_graph == converted[surgery.DETECTOR_GRAPH]
+        assert selected == ["projection_attention"]
+        marked = directory / surgery.DETECTOR_GRAPH
+        marked.write_bytes(b"detector graph")
+        return marked
 
     output = tmp_path / "build"
     profile = "w16a16_w8a8_mixed"
     with patch.object(compiler, "load_model", return_value=Backend()), \
             patch.object(compiler, "onnx_source"), patch.object(compiler, "calibration_inputs"), \
-            patch.object(compiler, "prepare_model", side_effect=prepare):
-        compiler.compile_model(tmp_path / "weights.pth", output, profile, dataset=tmp_path / "calibration.tgz")
+            patch.object(compiler, "mark_bf16_regions", side_effect=mark):
+        compiler.compile_model(converted, output, profile, dataset=tmp_path / "calibration.tgz")
     identity = dict(model_id=compiler.MODEL_DIR.name, build_profile_id=profile,
                     compile_invocation_id=profile, component_ids=list(compiler.COMPONENTS))
     manifest = output / "compile-outputs.json"
@@ -220,11 +224,13 @@ def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load
     for component, payload in compiler_archives.items():
         assert (output / component / "fixture_mpk.tar.gz").read_bytes() == payload
     assert result["runtime_files"] == [
-        {"path": f"prompt_assets/{name}", "sha256": hashlib.sha256((prepared / name).read_bytes()).hexdigest()}
+        {"path": f"prompt_assets/{name}", "sha256": hashlib.sha256((converted_dir / name).read_bytes()).hexdigest()}
         for name in ("token_embedding_table.npy", "tokenizer.json")
     ]
     for item in result["runtime_files"]:
-        assert (output / item["path"]).read_bytes() == (prepared / Path(item["path"]).name).read_bytes()
+        assert (output / item["path"]).read_bytes() == (converted_dir / Path(item["path"]).name).read_bytes()
+    # The mixed profile compiled a marked copy; the converted detector stays as published.
+    assert converted[surgery.DETECTOR_GRAPH].read_bytes() == b"unmarked detector graph"
     table = output / "prompt_assets/token_embedding_table.npy"
     payload = table.read_bytes()
     table.write_bytes(b"changed runtime file")
@@ -234,3 +240,32 @@ def test_compile_recipe_records_grouped_graphs_and_final_archives(tmp_path, load
     (output / "detector" / "fixture_mpk.tar.gz").write_bytes(b"changed after manifest")
     with pytest.raises(ValidationError, match="MPK SHA-256 does not match"):
         validate_compile_outputs(manifest, output, **identity)
+
+
+def test_mark_bf16_regions_writes_declared_detector_name_for_content_addressed_source(
+    tmp_path, load_script, monkeypatch
+):
+    compiler = load_script("compile")
+    surgery = load_script("surgery")
+    source = tmp_path / "sha256_detector"
+    h = onnx.helper
+    model = h.make_model(
+        h.make_graph(
+            [h.make_node("Relu", ["x"], ["y"], name="proj")],
+            "detector",
+            [h.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [1])],
+            [h.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [1])],
+        ),
+        opset_imports=[h.make_opsetid("", OPSET)],
+        ir_version=10,
+    )
+    onnx.save(model, source)
+    monkeypatch.setattr(compiler, "regions", lambda _graph: {"projection_attention": {"proj"}})
+    monkeypatch.setattr(compiler, "annotate", lambda graph, nodes: (graph, nodes))
+    target_dir = tmp_path / "marked"
+    target_dir.mkdir()
+
+    marked = compiler.mark_bf16_regions(source, target_dir, ["projection_attention"])
+
+    assert marked == target_dir / surgery.DETECTOR_GRAPH
+    assert marked.is_file()

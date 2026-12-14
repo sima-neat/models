@@ -66,9 +66,15 @@ print(json.dumps(matches[0]))
 COMPONENT_IDS="$(json_field component_ids <<< "$invocation")"
 IFS=',' read -ra components <<< "$COMPONENT_IDS"
 
-# compile.py receives the first component's source; multi-component recipes derive the rest from it.
-source_path="$("$PYTHON" -m model_registry fetch "$MODEL_DIR" --component "${components[0]}" \
-  ${cache_args[@]+"${cache_args[@]}"} --json | json_field path)"
+# compile.py receives one --model per file of the first component's source: each conversion output, or the one
+# pinned ONNX. Components of one invocation share that source.
+source_paths="$("$PYTHON" -m model_registry fetch "$MODEL_DIR" --component "${components[0]}" \
+  ${cache_args[@]+"${cache_args[@]}"} --json | json_field paths)"
+model_args=()
+IFS=',' read -ra paths <<< "$source_paths"
+for path in "${paths[@]}"; do
+  model_args+=(--model "$path")
+done
 dataset_args=()
 resolve_single_dataset fetch-calibration
 if [[ -n "$DATASET" ]]; then
@@ -84,7 +90,7 @@ rm -rf "$PROFILE_OUTPUT_DIR"
 mkdir -p "$(dirname "$PROFILE_OUTPUT_DIR")"
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$PYTHON" "$MODEL_DIR/scripts/compile.py" \
-  --model "$source_path" \
+  "${model_args[@]}" \
   --output-dir "$PROFILE_OUTPUT_DIR" \
   --build-profile "$BUILD_PROFILE_ID" \
   --compile-invocation "$COMPILE_INVOCATION_ID" \

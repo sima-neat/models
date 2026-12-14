@@ -1,4 +1,4 @@
-"""Fold static shapes, preserve batched attention projections and apply the mixed-precision regions."""
+"""Fold Depth Anything V2 Small to static shapes, and write a second folded graph with batched attention projections."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 import numpy as np
 import onnx
 from onnx import helper, numpy_helper
-from precision import annotate_bf16_regions
 
 INPUT = "pixel_values"
 OUTPUT = "predicted_depth"
@@ -107,23 +106,15 @@ def batched_attention_projections(model: onnx.ModelProto) -> onnx.ModelProto:
     return onnx.shape_inference.infer_shapes(model)
 
 
-def prepare_model(source: Path, output: Path, bf16_regions: list[str] | None = None) -> Path:
-    """Write the graph the recipe imports."""
+def prepare_model(source: Path, output_dir: Path) -> tuple[Path, Path]:
+    """Write the folded graph and the folded graph with batched attention projections, and return their paths."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    folded_graph, batched_graph = output_dir / "folded.onnx", output_dir / "batched.onnx"
     model = fold(source)
-    if bf16_regions:
-        model = batched_attention_projections(model)
-        annotate_bf16_regions(model, bf16_regions)
     onnx.checker.check_model(model)
-    onnx.save(model, output)
-    return output
-
-
-def max_difference(source: Path, prepared: Path, image: np.ndarray) -> float:
-    """Largest depth difference between the source and the prepared graph on one NCHW image."""
-    import onnxruntime as ort
-
-    outputs = [
-        ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run([OUTPUT], {INPUT: image})[0]
-        for path in (source, prepared)
-    ]
-    return float(np.max(np.abs(outputs[0] - outputs[1])))
+    onnx.save(model, folded_graph)
+    # batched_attention_projections edits the model it receives, so the folded graph is saved first.
+    model = batched_attention_projections(model)
+    onnx.checker.check_model(model)
+    onnx.save(model, batched_graph)
+    return folded_graph, batched_graph

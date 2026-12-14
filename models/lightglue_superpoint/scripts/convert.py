@@ -1,17 +1,20 @@
-"""Publish LightGlue's matcher weights from the pinned Hugging Face checkpoint as the weights.pth surgery.py reads.
+"""Export LightGlue's matcher from the pinned Hugging Face checkpoint with surgery.py, and check the ONNX against
+transformers' LightGlue.
 
-Conversion only changes the file format: surgery.py rebuilds the matcher for the MLA at compile time. The checkpoint
-also holds SuperPoint, its keypoint detector, which the weights leave out. config.json must declare the architecture
-surgery.py writes out.
+surgery.py rebuilds the matcher for the MLA in PyTorch and exports it. The checkpoint also holds SuperPoint, its
+keypoint detector, which the export leaves out. config.json must declare the architecture surgery.py writes out. The
+export is written to a temporary directory and moved into --output-dir only once it matched transformers' matcher.
 """
 
 import argparse
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
-from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import SEEDS, load_lightglue, prepare_model, upstream_parity_errors
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -29,7 +32,6 @@ ARCHITECTURE = {
     "attention_bias": True,
     "filter_threshold": 0.1,
 }
-DETECTOR_PREFIX = "keypoint_detector."
 
 
 def validate_source(source):
@@ -46,17 +48,19 @@ def validate_config(directory):
 
 
 def convert(checkpoint, output_dir):
-    import torch
-    from safetensors.torch import load_file
-
     validate_config(checkpoint.parent)
     output_dir.mkdir(parents=True, exist_ok=False)
-    (weights,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / weights
-    tensors = load_file(str(checkpoint))
-    torch.save({name: value for name, value in tensors.items() if not name.startswith(DETECTOR_PREFIX)}, output)
-    print(f"Wrote {output}")
-    return output
+    output_graph = output_dir / "model.onnx"
+    lightglue = load_lightglue(checkpoint)
+    with tempfile.TemporaryDirectory(prefix="lightglue_superpoint-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        parity_errors = upstream_parity_errors(lightglue, graph)
+        shutil.move(graph, output_graph)
+    print(
+        f"Seeded-pair transformers/ONNX assignment and match check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest assignment error {max(parity_errors):.1e}: {output_graph}"
+    )
+    return output_graph
 
 
 def main():

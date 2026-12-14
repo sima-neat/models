@@ -97,7 +97,7 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     conversion.add_argument("--validation", required=True, choices=["passed"])
 
     entrypoint = subcommands.add_parser(
-        "conversion-entrypoint", help="print the conversion output compile.py receives as --model"
+        "conversion-entrypoint", help="print the first conversion output, which the conversion tests receive"
     )
     entrypoint.add_argument("model_dir", type=Path)
 
@@ -611,13 +611,16 @@ def _fetch_resources(args: argparse.Namespace) -> int:
 def _fetch(args: argparse.Namespace) -> int:
     model = load_and_validate_model(args.model_dir, args.schema)
     component = _selected_component(model, args.component)
-    from .conversion import apply_selection, fetch_conversion
+    from .conversion import apply_selection, conversion_outputs, fetch_conversion
 
     apply_selection(model, root=args.model_dir.resolve().parents[1])
+    # compile.py receives each of paths as a --model: every conversion output, or the one pinned source.
     if component["source"]["type"] == "conversion":
         path, cache_hit, source_sha256, size_bytes = fetch_conversion(component["source"], args.cache_dir)
+        paths = [path.parent / name for name in conversion_outputs(args.model_dir)]
     else:
         path, cache_hit, source_sha256, size_bytes = Fetcher(args.cache_dir).fetch_source(component["source"])
+        paths = [path]
     source_root = path.parent
     if component["source"]["type"] == "file_set":
         source_root = path
@@ -628,6 +631,7 @@ def _fetch(args: argparse.Namespace) -> int:
         "component_id": component["id"],
         "model_id": model["id"],
         "path": str(path),
+        "paths": [str(item) for item in paths],
         "root": str(source_root),
         "sha256": source_sha256,
         "size_bytes": size_bytes,

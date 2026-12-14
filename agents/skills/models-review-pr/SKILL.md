@@ -75,8 +75,8 @@ introduction says, and check the change against each requirement they state.
 |---|---|
 | `model.yaml` | [metadata schema](../../../docs/metadata-schema.md), [adding a model](../../../docs/adding-a-model.md) steps 2 to 8, [`naming-conventions.yaml`](../../../naming-conventions.yaml), `rules.md` "Sources" and "Compile" |
 | `README.md`, `hero.png` | [model README](../../../docs/model-readme.md), [writing model READMEs](../../references/writing-model-readmes.md) |
-| `scripts/convert.py` and its requirements | [conversion artifacts](../../../docs/conversion-artifacts.md), `rules.md` "Conversion", `coding-style.md` "convert.py" |
-| `scripts/surgery.py`, `calibration.py`, `compile.py` | their sections of `coding-style.md`, `rules.md` "Compile", [define build profiles](../../../docs/adding-a-model.md#6-define-build-profiles), [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md) |
+| `scripts/convert.py`, `surgery.py`, and their requirements | [conversion artifacts](../../../docs/conversion-artifacts.md), `rules.md` "Conversion", `coding-style.md` "convert.py" and "surgery.py", [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md) |
+| `scripts/calibration.py`, `compile.py`, `precision.py` | their sections of `coding-style.md`, `rules.md` "Compile", [define build profiles](../../../docs/adding-a-model.md#6-define-build-profiles), [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md) |
 | `scripts/compile.sh` | [LLiMa models](../../../docs/adding-a-model.md#llima-language-and-vision-language-models), `rules.md` "Compile" |
 | `scripts/performance.py`, `requirements-performance.txt` | [DevKit performance](../../../docs/benchmarking.md), `coding-style.md` "performance.py", `rules.md` "Benchmark", [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) |
 | `scripts/accuracy.py`, `fp32_baseline_accuracy.py`, `requirements-accuracy.txt` | [accuracy and fidelity](../../../docs/local-accuracy-development.md), `coding-style.md` "calibration.py" and "accuracy.py", `rules.md` "Benchmark", `sima-benchmark-model` |
@@ -112,7 +112,9 @@ introduction says, and check the change against each requirement they state.
   `accuracy.py`. Report any difference the description omits. For an FP32 baseline, check
   that it scores the same inputs with the same protocol as the build.
 - **Conversion and surgery.** `convert.py` exports and `surgery.py` rewrites as `rules.md`
-  splits them. Each rewrite has a purpose in the description and a test.
+  splits them, `convert.py` calls `surgery.py` and publishes the graphs after surgery, and
+  `compile.py` compiles each conversion output as it is. Each rewrite has a purpose in the
+  description and a test.
 - **Recipe.** Compiler parameters live in the build profile, and profile IDs follow
   [`naming-conventions.yaml`](../../../naming-conventions.yaml). Each choice away from the
   compiler default carries its reason, and no `**kwargs` compiler argument is passed at its

@@ -261,7 +261,7 @@ def compile_fingerprint(
             for item in package_resources(model)
         ]} if model.get("resources") else {}),
         "compiler_version": compiler,
-        # surgery.py exports at this opset.
+        # convert.py exports the graph compile.py compiles at this opset.
         "onnx_opset": onnx_opset_version(root),
     }
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode())

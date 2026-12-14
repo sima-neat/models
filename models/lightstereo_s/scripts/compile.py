@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build LightStereo-S from the converted weights with surgery.py, compile it into one Modalix MPK, and measure its
+"""Compile the LightStereo-S ONNX that convert.py exported with surgery.py into one Modalix MPK, and measure its
 disparity fidelity.
 
 Calibration and numerical fidelity use one seeded order of the scene-flow cal pairs: calibration takes the first pairs,
@@ -10,7 +10,6 @@ fidelity.json record the difference from the ONNX, and score both disparities ag
 
 from __future__ import annotations
 
-import argparse
 import gc
 import json
 import logging
@@ -37,12 +36,12 @@ from afe.apis.model import L2CachingMode
 from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from model_registry.compile_script import compiler_log_level, component_parameters, read_mpk_manifest
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import fidelity_report
 from model_registry.model import load_model as load_metadata
 from scene_flow import INPUT, end_point_error, read_pairs, selected_pairs
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INTERFACE, OUTPUT, annotate_bf16_regions, export_network
+from surgery import INTERFACE, OUTPUT, annotate_bf16_regions
 
 # Importing afe leaves the root logger at WARNING, so the recipe logs through its own INFO logger.
 LOG = logging.getLogger("lightstereo_s.compile")
@@ -230,39 +229,25 @@ def measure_fidelity(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--dataset", type=Path, required=True, help="dataset-registry calibration archive")
-    parser.add_argument("--fidelity-dataset", type=Path, required=True, help="dataset-registry fidelity archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    weights = args.model.expanduser().resolve()
-    if weights.suffix != ".pth":
-        parser.error("--model must be the verified weights.pth from the conversion workflow")
-    if not weights.is_file():
-        parser.error(f"model does not exist: {weights}")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    if arguments.dataset is None:
+        raise ValueError("every build calibrates; pass the dataset-registry --dataset")
+    (source,) = arguments.models
     fidelity = _metadata()["numerical_fidelity"]
-    output_dir = args.output_dir.expanduser().resolve()
+    output_dir = arguments.output_dir
     seed = int(fidelity["selection"]["seed"])
-    regions = _bf16_regions(args.build_profile)
+    regions = _bf16_regions(arguments.build_profile)
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-onnx-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        source = export_network(weights, Path(temporary) / "model.onnx")
-        # Fidelity runs the unmarked export in ONNX Runtime, so the marks go on a copy.
+        # Fidelity runs the unmarked published graph in ONNX Runtime, so the marks go on a copy.
         graph = source
         if regions:
             graph = Path(temporary) / "model-bf16-regions.onnx"
             LOG.info("Marked %d operations BF16 for %s", annotate_bf16_regions(source, graph, regions), regions)
-        quantized = quantize(graph, args.build_profile, args.dataset.expanduser().resolve(), seed)
+        quantized = quantize(graph, arguments.build_profile, arguments.dataset, seed)
         if regions:
             _require_bf16_readout(quantized)
         LOG.info("Measuring numerical fidelity on %d pairs", fidelity["selection"]["samples"])
-        report = measure_fidelity(
-            source, quantized, args.fidelity_dataset.expanduser().resolve(), fidelity, args.build_profile
-        )
+        report = measure_fidelity(source, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile)
         LOG.info("Fidelity: %s", report["metrics"][0])
         output_dir.mkdir(parents=True, exist_ok=False)
         (output_dir / "fidelity.json").write_text(
@@ -271,7 +256,7 @@ def main() -> int:
         # The calibration frames and the float graph are released; collecting them lowers the compile's peak memory.
         gc.collect()
         # Inside the block: the MPK manifest records the checksum of the ONNX it compiled from.
-        LOG.info("Compiled MPK: %s", compile_model(quantized, output_dir, args.build_profile))
+        LOG.info("Compiled MPK: %s", compile_model(quantized, output_dir, arguments.build_profile))
     return 0
 
 
