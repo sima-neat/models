@@ -2,20 +2,27 @@
 
 A closed-loop benchmark, such as LIBERO, scores a robot policy by the tasks it completes in a simulator. The
 simulator and the benchmark's own evaluation loop run on a GPU machine, the simulator host, from
-`tools/simulator_hosts`; the policy runs on the DevKit in the model's `accuracy.py`. The DevKit dials out to the host
-named by SIMULATOR_HOST_ENDPOINT, so it accepts no connection, and both ends prove the run is theirs with
-SIMULATOR_HOST_TOKEN. The connection is plain TCP: run it on a private network or through a tunnel. Logs and reports
-call the machine "the simulator host" and never carry its address, because a run's log may be public.
+`tools/simulator_hosts`; the policy runs on the DevKit in the model's `accuracy.py`. The DevKit serves TCP on the
+address in POLICY_HOST and POLICY_PORT, which both machines read, and the host connects to it, so the DevKit opens no
+connection. The DevKit loads its model before it listens, so a port that answers means a policy that is ready. The
+connection is plain TCP without a login: run it on a private network or through a tunnel, and set POLICY_HOST to the
+address on that network, because the DevKit binds exactly that address and never all interfaces. When
+SIMULATOR_HOST_TOKEN is set on either machine, both must hold the same token, which proves that both ends belong to
+the same run; it is no password, because the DevKit sends it to the host that connects. Logs and reports call the
+machine "the simulator host" and never carry an address, because a run's log may be public.
 
-One connection carries the whole run. The DevKit sends `hello` with the episodes it drew and the policy's settings;
-the host answers `accept` or `reject`, then sends one `request` per policy call of every episode, from all its
-simulator copies, and the DevKit answers each with `reply` or `error`, strictly in arrival order. At the end the host
-sends `done` with one record per episode, and the DevKit answers `bye` with its own timing. After a dropped
-connection the DevKit dials again with the same session and `resume`, and the host sends the unanswered requests
-again in their order.
+One connection carries the whole run. Once the host connects, the DevKit sends `hello` with the episodes it drew and
+the policy's settings; the host answers `accept` or `reject`, then sends one `request` per policy call of every
+episode, from all its simulator copies, and the DevKit answers each with `reply` or `error`, strictly in arrival
+order. At the end the host sends `done` with one record per episode; the DevKit writes its report and answers `bye`
+with its own timing and the report's files, which the host saves beside its own evidence. A connection that closes
+before the host's first frame, or whose first frame is not `accept` or `reject`, such as a check that the port
+answers, is ignored. After a dropped connection the host connects again; the DevKit sends `hello` with the same
+session and `resume`, and the host sends the unanswered requests again in their order.
 
 A frame is a 4-byte big-endian header length, a UTF-8 JSON header, then the arrays the header lists under `arrays`
-(`[{"name", "dtype", "shape"}]`) as C-order little-endian bytes, in that order.
+(`[{"name", "dtype", "shape"}]`) as C-order little-endian bytes, in that order. In `bye`, each array is one file of
+the report: its name is the file's name and its bytes are the file's, as uint8.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import select
 import socket
 import struct
 import sys
@@ -35,20 +43,25 @@ from typing import Any
 import numpy as np
 
 PROTOCOL = 1
-ENDPOINT_VARIABLE = "SIMULATOR_HOST_ENDPOINT"
+# The DevKit's address, the same on both machines: the DevKit serves on it and the host connects to it.
+HOST_VARIABLE = "POLICY_HOST"
+PORT_VARIABLE = "POLICY_PORT"
 TOKEN_VARIABLE = "SIMULATOR_HOST_TOKEN"
+# Addresses that bind every interface, which a server without a login must not do.
+WILDCARD_HOSTS = {"", "0.0.0.0", "::", "*"}
 # A header holds at most the episode list and records of one run, far below this.
 MAX_HEADER_BYTES = 1 << 20
-# A request holds a few camera images, far below this; a larger length is a broken or foreign peer.
+# A request holds a few camera images and a report a few files, far below this; a larger length is a broken or
+# foreign peer.
 MAX_PAYLOAD_BYTES = 64 << 20
 DTYPES = {"bool", "uint8", "int32", "int64", "float16", "float32", "float64"}
-# The host may still be starting when the DevKit job begins.
+# The host may still be starting when the DevKit is ready.
 CONNECT_WAIT_S = 900.0
-# After a dropped connection the host keeps the run for a minute, so a new dial must come sooner.
-REDIAL_WAIT_S = 30.0
-# Enough for a tunnel or a network path that drops and comes back a few times in a row; a host that drops the
-# connection more often without answering anything in between is broken, and waiting longer only delays the failure.
-REDIALS = 3
+# After a dropped connection the host connects again for a minute, so the DevKit waits twice as long.
+REJOIN_WAIT_S = 120.0
+# From a connection to the host's accept: the host answers a hello at once, so 30 s covers a slow path, and a peer
+# that sends nothing stops holding the DevKit.
+HANDSHAKE_TIMEOUT_S = 30.0
 # A host that stays silent this long without closing the connection, such as a hung host or a dead tunnel, counts as
 # a lost connection. The host sends a request at least every few seconds while it runs episodes.
 IDLE_LIMIT_S = 600.0
@@ -121,21 +134,21 @@ def receive_frame(
     return header, arrays
 
 
-def host_from_environment(environment: Mapping[str, str] = os.environ) -> tuple[tuple[str, int], str]:
-    """The simulator host's address and the run's token, from SIMULATOR_HOST_ENDPOINT and SIMULATOR_HOST_TOKEN."""
-    endpoint = environment.get(ENDPOINT_VARIABLE, "")
-    token = environment.get(TOKEN_VARIABLE, "")
-    if not endpoint:
+def address_from_environment(environment: Mapping[str, str] = os.environ) -> tuple[tuple[str, int], str]:
+    """The DevKit's address from POLICY_HOST and POLICY_PORT, and the run's token from SIMULATOR_HOST_TOKEN, empty
+    when it is unset. Both machines read the same three."""
+    host, port = environment.get(HOST_VARIABLE, "").strip("[]"), environment.get(PORT_VARIABLE, "")
+    if not host or not port:
         raise SystemExit(
-            f"{ENDPOINT_VARIABLE} is not set: this accuracy runs its benchmark on a simulator host started from "
-            f"tools/simulator_hosts; set it to <simulator-host>:<port> and {TOKEN_VARIABLE} to the host's token"
+            f"{HOST_VARIABLE} and {PORT_VARIABLE} must be set: this accuracy runs its benchmark on a simulator host "
+            f"from tools/simulator_hosts, which connects to the DevKit at that address"
         )
-    host, _, port = endpoint.rpartition(":")
-    if not host or not port.isdigit() or not 0 < int(port) < 65536:
-        raise SystemExit(f"{ENDPOINT_VARIABLE} is not <simulator-host>:<port>")  # the value stays out of the log
-    if not token:
-        raise SystemExit(f"{TOKEN_VARIABLE} is not set: expected the token the simulator host was started with")
-    return (host.strip("[]"), int(port)), token
+    if host in WILDCARD_HOSTS:
+        raise SystemExit(f"{HOST_VARIABLE} names every interface: set the DevKit's address on the network the "
+                         f"simulator host reaches it through")
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        raise SystemExit(f"{PORT_VARIABLE} is not a port number")  # the value stays out of the log
+    return (host, int(port)), environment.get(TOKEN_VARIABLE, "")
 
 
 def answer_requests(
@@ -143,79 +156,176 @@ def answer_requests(
     token: str,
     hello: Mapping[str, Any],
     answer: Callable[[Request], Mapping[str, np.ndarray]],
+    report: Callable[[Run], Mapping[str, bytes]],
     *,
     connect_wait_s: float = CONNECT_WAIT_S,
-    redials: int = REDIALS,
+    rejoin_wait_s: float = REJOIN_WAIT_S,
     idle_limit_s: float = IDLE_LIMIT_S,
 ) -> Run:
-    """Dial the simulator host, send `hello`, answer each request with `answer` in arrival order until `done`.
+    """Serve on `address` until the simulator host connects, send `hello`, answer each request with `answer` in
+    arrival order, and at `done` call `report`, which writes the DevKit's report and returns its files by name.
 
     `hello` holds the benchmark's fields, such as the drawn episodes; the protocol, token, session and resume flag
     are added here. An exception `answer` raises becomes that request's `error` reply, and the host decides what
-    the episode then records. A dropped connection, or one on which the host sends nothing for `idle_limit_s`, is
-    dialled again, up to `redials` times in a row without an answered request between them; the caller keeps the
+    the episode then records. The files `report` returns travel to the host in `bye`; when `report` raises, `bye`
+    carries the reason instead, and the exception propagates. A connection that drops, or on which the host sends
+    nothing for `idle_limit_s`, is replaced by the host's next one within `rejoin_wait_s`; the caller keeps the
     model loaded across them.
 
     Raises:
-        SystemExit: the host is unreachable, rejects the run, or is lost for good.
+        SystemExit: no host connects within `connect_wait_s`, it rejects the run, or it does not come back.
     """
-    session = uuid.uuid4().hex
-    # "drops" counts the connections lost since the last answered request: the re-dial budget is per outage.
-    timing: dict[str, Any] = {"requests": 0, "errors": 0, "answer_ms": [], "first_request": None, "sessions": 0,
-                              "drops": 0}
-    wait_s = connect_wait_s
-    while True:
-        connection = _dial(address, wait_s, idle_limit_s)
-        timing["sessions"] += 1
+    timing: dict[str, Any] = {"requests": 0, "errors": 0, "answer_ms": [], "first_request": None, "sessions": 0}
+    link = _Link(address, {"op": "hello", **hello, "protocol": PROTOCOL, "token": token}, timing, idle_limit_s)
+    _log("ready for the simulator host")
+    deadline, waiting_for = time.monotonic() + connect_wait_s, f"no simulator host connected in {connect_wait_s:.0f} s"
+    bye: tuple[dict[str, Any], dict[str, np.ndarray], BaseException | None] | None = None
+    try:
+        while True:
+            if link.connection is None:
+                link.wait_for_host(deadline, waiting_for)
+            try:
+                header, arrays = link.next_frame()
+                if header.get("op") == "done":
+                    run = Run(records=list(header["records"]), host=link.accepted, devkit=_devkit_timing(timing))
+                    bye = bye or _bye(report, run, timing)  # a `done` sent again after a drop gets the same bye
+                    send_frame(link.connection, bye[0], bye[1])
+                    if bye[2] is not None:
+                        raise bye[2]
+                    return run
+                if header.get("op") != "request":
+                    raise ProtocolError(f"expected request or done, got {header.get('op')!r}")
+                _answer(link.connection, header, arrays, answer, timing)
+            except (OSError, ConnectionError) as error:
+                if isinstance(error, TimeoutError):
+                    error = ConnectionError(f"the host sent nothing for {idle_limit_s:.0f} s")
+                _log(f"connection to the simulator host lost after {timing['requests']} requests ({error}); "
+                     f"waiting for it to connect again")
+                link.drop()
+                deadline = time.monotonic() + rejoin_wait_s
+                waiting_for = f"the simulator host did not come back within {rejoin_wait_s:.0f} s"
+    finally:
+        link.close()
+
+
+class _Link:
+    """The DevKit's listener and its one connection to the simulator host."""
+
+    def __init__(self, address: tuple[str, int], hello: dict[str, Any], timing: dict[str, Any],
+                 idle_limit_s: float) -> None:
+        self.listener = socket.create_server(address, backlog=4)  # exactly this address: the link has no login
+        self.hello = {**hello, "session": uuid.uuid4().hex}
+        self.timing, self.idle_limit_s = timing, idle_limit_s
+        self.connection: socket.socket | None = None
+        self.accepted: dict[str, Any] = {}
+
+    def wait_for_host(self, deadline: float, waiting_for: str) -> None:
+        """Take the first connection whose peer accepts the hello, ignoring the ones that do not.
+
+        Raises:
+            SystemExit: `deadline` passed first, with `waiting_for` as the reason, or the host rejected the run.
+        """
+        while self.connection is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SystemExit(waiting_for)
+            self.listener.settimeout(remaining)
+            try:
+                candidate, _ = self.listener.accept()  # its address stays out of the logs, which may be public
+            except TimeoutError:
+                continue
+            self._handshake(candidate)
+
+    def next_frame(self) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+        """The host's next frame. A new connection that the host accepts meanwhile replaces the current one: the
+        host connected again after losing it, and this side may not have seen it close."""
+        deadline = time.monotonic() + self.idle_limit_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            ready, _, _ = select.select([self.connection, self.listener], [], [], remaining)
+            if self.connection in ready:
+                return receive_frame(self.connection)
+            if self.listener in ready:
+                self.listener.settimeout(HANDSHAKE_TIMEOUT_S)
+                try:
+                    candidate, _ = self.listener.accept()
+                except TimeoutError:
+                    continue
+                if self._handshake(candidate):
+                    deadline = time.monotonic() + self.idle_limit_s
+
+    def _handshake(self, candidate: socket.socket) -> bool:
+        """Send the hello on a new connection and keep it when the host accepts; ignore a peer that closes or
+        answers outside the protocol, such as a check that the port answers.
+
+        Raises:
+            SystemExit: the host rejected the run.
+        """
+        hello = {**self.hello, "resume": self.timing["sessions"] > 0}
         try:
-            send_frame(connection, {"op": "hello", **hello, "protocol": PROTOCOL, "token": token,
-                                    "session": session, "resume": timing["sessions"] > 1})
-            accepted, _ = receive_frame(connection)
-            if accepted.get("op") == "reject":
-                raise SystemExit(f"the simulator host rejected the run: {accepted.get('reason')}")
-            if accepted.get("op") != "accept":
-                raise ProtocolError(f"expected accept or reject, got {accepted.get('op')!r}")
-            _log(f"the simulator host accepted session {session} ({timing['sessions']})")
-            records = _serve(connection, answer, timing)
-            return Run(records=records, host=accepted, devkit=_devkit_timing(timing))
+            candidate.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            candidate.settimeout(HANDSHAKE_TIMEOUT_S)
+            send_frame(candidate, hello)
+            accepted, _ = receive_frame(candidate, MAX_HEADER_BYTES, 0)
         except (OSError, ConnectionError) as error:
-            if isinstance(error, TimeoutError):
-                error = ConnectionError(f"the host sent nothing for {idle_limit_s:.0f} s")
-            timing["drops"] += 1
-            if timing["drops"] > redials:
-                raise SystemExit(f"lost the simulator host: {error}") from error
-            _log(f"connection to the simulator host lost after {timing['requests']} requests ({error}); dialling again")
-            wait_s = REDIAL_WAIT_S
-        finally:
-            connection.close()
+            _log(f"ignored a connection that sent no accept ({error})")
+            candidate.close()
+            return False
+        if accepted.get("op") == "reject":
+            candidate.close()
+            raise SystemExit(f"the simulator host rejected the run: {accepted.get('reason')}")
+        if accepted.get("op") != "accept":
+            _log(f"ignored a connection whose first frame was {accepted.get('op')!r}, not accept")
+            candidate.close()
+            return False
+        candidate.settimeout(self.idle_limit_s)
+        if self.connection is not None:
+            self.connection.close()
+        self.connection, self.accepted = candidate, accepted
+        self.timing["sessions"] += 1
+        _log(f"the simulator host accepted session {hello['session']} ({self.timing['sessions']})")
+        return True
+
+    def drop(self) -> None:
+        if self.connection is not None:
+            self.connection.close()
+        self.connection = None
+
+    def close(self) -> None:
+        self.drop()
+        self.listener.close()
 
 
-def _serve(connection: socket.socket, answer: Callable[[Request], Mapping[str, np.ndarray]],
-           timing: dict[str, Any]) -> list[dict[str, Any]]:
-    while True:
-        header, arrays = receive_frame(connection)
-        operation = header.get("op")
-        if operation == "done":
-            send_frame(connection, {"op": "bye", **_devkit_timing(timing)})
-            return list(header["records"])
-        if operation != "request":
-            raise ProtocolError(f"expected request or done, got {operation!r}")
-        request = Request(id=int(header["id"]), episode=dict(header["episode"]), index=int(header["index"]),
-                          text=str(header.get("text", "")), arrays=arrays)
-        started = time.perf_counter()
-        timing["first_request"] = timing["first_request"] or started
-        try:
-            outputs = dict(answer(request))
-        except Exception as error:  # the policy's failure belongs to this episode, not to the connection
-            timing["errors"] += 1
-            _log(f"request {request.id} of {request.episode}: {type(error).__name__}: {error}")
-            send_frame(connection, {"op": "error", "id": request.id, "message": f"{type(error).__name__}: {error}"})
-            continue
-        milliseconds = (time.perf_counter() - started) * 1e3
-        timing["requests"] += 1
-        timing["drops"] = 0
-        timing["answer_ms"].append(milliseconds)
-        send_frame(connection, {"op": "reply", "id": request.id, "ms": round(milliseconds, 3)}, outputs)
+def _answer(connection: socket.socket, header: dict[str, Any], arrays: dict[str, np.ndarray],
+            answer: Callable[[Request], Mapping[str, np.ndarray]], timing: dict[str, Any]) -> None:
+    request = Request(id=int(header["id"]), episode=dict(header["episode"]), index=int(header["index"]),
+                      text=str(header.get("text", "")), arrays=arrays)
+    started = time.perf_counter()
+    timing["first_request"] = timing["first_request"] or started
+    try:
+        outputs = dict(answer(request))
+    except Exception as error:  # the policy's failure belongs to this episode, not to the connection
+        timing["errors"] += 1
+        _log(f"request {request.id} of {request.episode}: {type(error).__name__}: {error}")
+        send_frame(connection, {"op": "error", "id": request.id, "message": f"{type(error).__name__}: {error}"})
+        return
+    milliseconds = (time.perf_counter() - started) * 1e3
+    timing["requests"] += 1
+    timing["answer_ms"].append(milliseconds)
+    send_frame(connection, {"op": "reply", "id": request.id, "ms": round(milliseconds, 3)}, outputs)
+
+
+def _bye(report: Callable[[Run], Mapping[str, bytes]], run: Run,
+         timing: dict[str, Any]) -> tuple[dict[str, Any], dict[str, np.ndarray], BaseException | None]:
+    """The `bye` frame: the DevKit's timing and its report's files, or the reason it wrote none."""
+    try:
+        files = {name: np.frombuffer(bytes(data), np.uint8) for name, data in report(run).items()}
+    except (Exception, SystemExit) as error:  # SystemExit included: a run without a report still tells the host why
+        _log(f"no report: {error}")
+        return {"op": "bye", **_devkit_timing(timing), "report_error": str(error) or type(error).__name__}, {}, error
+    return {"op": "bye", **_devkit_timing(timing)}, files, None
 
 
 def _devkit_timing(timing: dict[str, Any]) -> dict[str, Any]:
@@ -230,20 +340,6 @@ def _devkit_timing(timing: dict[str, Any]) -> dict[str, Any]:
         "answer_ms_max": round(float(answered.max()), 2),
         "busy_fraction": round(float(answered.sum()) / 1e3 / wall_s, 4) if wall_s > 0 else None,
     }
-
-
-def _dial(address: tuple[str, int], wait_s: float, idle_limit_s: float) -> socket.socket:
-    deadline = time.monotonic() + wait_s
-    while True:
-        try:
-            connection = socket.create_connection(address, timeout=30)
-            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            connection.settimeout(idle_limit_s)
-            return connection
-        except OSError as error:
-            if time.monotonic() >= deadline:
-                raise SystemExit(f"cannot reach the simulator host in {wait_s:.0f} s: {error}") from error
-            time.sleep(min(5.0, max(0.1, deadline - time.monotonic())))
 
 
 def _receive_exactly(connection: socket.socket, size: int) -> bytes:

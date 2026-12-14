@@ -4,13 +4,14 @@ end of closed-loop accuracy runs that model scripts share."""
 from __future__ import annotations
 
 import io
+import json
 import random
 import socket
 import struct
 import tarfile
 import threading
+import time
 import wave
-from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -323,28 +324,56 @@ TOKEN = "run-token"
 EPISODE = {"suite": "libero_goal", "task": 3, "episode": 7, "seed": 1007}
 
 
-def _listener() -> tuple[socket.socket, tuple[str, int]]:
-    listener = socket.create_server(("127.0.0.1", 0))
-    return listener, listener.getsockname()[:2]
+def _free_address() -> tuple[str, int]:
+    with socket.create_server(("127.0.0.1", 0)) as probe:
+        return probe.getsockname()[:2]
 
 
-def _host(
-    listener: socket.socket, script: Callable[[socket.socket, dict], bool], hellos: list[dict]
-) -> threading.Thread:
-    """A stand-in simulator host: accept each dial and hand it with its hello to `script` until `script` is done."""
+def _report(run: closed_loop.Run) -> dict[str, bytes]:
+    return {"episodes.jsonl": b"".join(json.dumps(record).encode() + b"\n" for record in run.records)}
+
+
+def _devkit(address, policy=None, report=_report, hello=None, token=TOKEN, **limits):
+    """The DevKit's end in a thread: its Run, its SystemExit message or another exception lands in `results`."""
+    results: dict = {}
 
     def run() -> None:
-        while True:
-            connection, _ = listener.accept()
-            with connection:
-                hello, _ = closed_loop.receive_frame(connection)
-                hellos.append(hello)
-                if script(connection, hello):
-                    return
+        try:
+            results["run"] = closed_loop.answer_requests(address, token, hello or {}, policy or _echo_policy, report,
+                                                         **limits)
+        except SystemExit as error:
+            results["exit"] = str(error)
+        except Exception as error:
+            results["error"] = error
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
-    return thread
+    return thread, results
+
+
+def _connect(address: tuple[str, int]) -> socket.socket:
+    """The host's dial, again until the DevKit listens."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return socket.create_connection(address, timeout=10)
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
+
+
+def _join(address: tuple[str, int], **accept) -> tuple[socket.socket, dict]:
+    """A stand-in simulator host: connect, read the DevKit's hello and accept it."""
+    connection = _connect(address)
+    hello, _ = closed_loop.receive_frame(connection)
+    closed_loop.send_frame(connection, {"op": "accept", **accept})
+    return connection, hello
+
+
+def _finish(connection: socket.socket, records: list[dict]) -> tuple[dict, dict]:
+    closed_loop.send_frame(connection, {"op": "done", "records": records})
+    return closed_loop.receive_frame(connection)
 
 
 def _request(connection: socket.socket, request_id: int, value: float) -> None:
@@ -431,162 +460,208 @@ def test_send_frame_rejects_an_unsupported_dtype():
 @pytest.mark.parametrize(
     "environment, error",
     [
-        ({}, "SIMULATOR_HOST_ENDPOINT is not set"),
-        ({"SIMULATOR_HOST_ENDPOINT": "simhost"}, "is not <simulator-host>:<port>$"),
-        ({"SIMULATOR_HOST_ENDPOINT": "simhost:0"}, "is not <simulator-host>:<port>$"),
-        ({"SIMULATOR_HOST_ENDPOINT": "simhost:4000"}, "SIMULATOR_HOST_TOKEN is not set"),
+        ({}, "POLICY_HOST and POLICY_PORT must be set"),
+        ({"POLICY_HOST": "devkit"}, "POLICY_HOST and POLICY_PORT must be set"),
+        ({"POLICY_HOST": "devkit", "POLICY_PORT": "0"}, "POLICY_PORT is not a port number$"),
+        ({"POLICY_HOST": "devkit", "POLICY_PORT": "port"}, "POLICY_PORT is not a port number$"),
+        ({"POLICY_HOST": "0.0.0.0", "POLICY_PORT": "4000"}, "POLICY_HOST names every interface"),
+        ({"POLICY_HOST": "[::]", "POLICY_PORT": "4000"}, "POLICY_HOST names every interface"),
     ],
 )
-def test_host_from_environment_names_what_is_missing(environment, error):
+def test_address_from_environment_names_what_is_wrong(environment, error):
     with pytest.raises(SystemExit, match=error):
-        closed_loop.host_from_environment(environment)
+        closed_loop.address_from_environment(environment)
 
 
-def test_host_from_environment_reads_address_and_token():
-    environment = {"SIMULATOR_HOST_ENDPOINT": "[::1]:4000", "SIMULATOR_HOST_TOKEN": TOKEN}
+def test_address_from_environment_reads_the_address_and_an_optional_token():
+    environment = {"POLICY_HOST": "[fd00::2]", "POLICY_PORT": "4000"}
 
-    address, token = closed_loop.host_from_environment(environment)
+    assert closed_loop.address_from_environment(environment) == (("fd00::2", 4000), "")
+    assert closed_loop.address_from_environment({**environment, "SIMULATOR_HOST_TOKEN": TOKEN})[1] == TOKEN
 
-    assert (address, token) == (("::1", 4000), TOKEN)
 
+def test_answer_requests_answers_in_arrival_order_and_sends_the_report_in_bye():
+    address = _free_address()
+    devkit, results = _devkit(address, hello={"benchmark": "libero", "episodes": [[1, 2, 3]]})
+    connection, hello = _join(address, copies=3)
+    for request_id in range(6):  # three copies' requests, interleaved as they arrive
+        _request(connection, request_id, float(request_id))
+    replies = [closed_loop.receive_frame(connection) for _ in range(6)]
+    bye, files = _finish(connection, [{"episode": 7, "success": True}])
+    devkit.join(10)
 
-def test_answer_requests_answers_in_arrival_order_and_returns_the_records():
-    listener, address = _listener()
-    hellos, replies = [], []
-
-    def script(connection, hello):
-        closed_loop.send_frame(connection, {"op": "accept", "copies": 3})
-        for request_id in range(6):  # three copies' requests, interleaved as they arrive
-            _request(connection, request_id, float(request_id))
-        for _ in range(6):
-            replies.append(closed_loop.receive_frame(connection))
-        closed_loop.send_frame(connection, {"op": "done", "records": [{"episode": 7, "success": True}]})
-        replies.append(closed_loop.receive_frame(connection))
-        return True
-
-    host = _host(listener, script, hellos)
-    run = closed_loop.answer_requests(address, TOKEN, {"benchmark": "libero", "episodes": [[1, 2, 3]]}, _echo_policy)
-    host.join(10)
-
-    assert hellos[0]["protocol"] == closed_loop.PROTOCOL
-    assert (hellos[0]["token"], hellos[0]["resume"], hellos[0]["episodes"]) == (TOKEN, False, [[1, 2, 3]])
-    assert [header["id"] for header, _ in replies[:6]] == list(range(6))
-    assert [float(arrays["actions"][0, 0]) for _, arrays in replies[:6]] == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
-    assert replies[6][0]["op"] == "bye" and replies[6][0]["requests"] == 6
-    assert run.records == [{"episode": 7, "success": True}]
-    assert run.host["copies"] == 3
+    assert hello["protocol"] == closed_loop.PROTOCOL
+    assert (hello["token"], hello["resume"], hello["episodes"]) == (TOKEN, False, [[1, 2, 3]])
+    assert [header["id"] for header, _ in replies] == list(range(6))
+    assert [float(arrays["actions"][0, 0]) for _, arrays in replies] == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    assert bye["op"] == "bye" and bye["requests"] == 6 and "report_error" not in bye
+    assert files["episodes.jsonl"].tobytes() == b'{"episode": 7, "success": true}\n'
+    assert results["run"].records == [{"episode": 7, "success": True}]
+    assert results["run"].host["copies"] == 3
 
 
 def test_answer_requests_turns_a_policy_failure_into_an_error_reply_and_continues():
-    listener, address = _listener()
-    replies = []
-
     def failing_policy(request):
         if request.id == 0:
             raise RuntimeError("model timed out")
         return _echo_policy(request)
 
-    def script(connection, hello):
-        closed_loop.send_frame(connection, {"op": "accept"})
-        _request(connection, 0, 1.0)
-        _request(connection, 1, 2.0)
-        replies.extend(closed_loop.receive_frame(connection)[0] for _ in range(2))
-        closed_loop.send_frame(connection, {"op": "done", "records": []})
-        closed_loop.receive_frame(connection)
-        return True
-
-    host = _host(listener, script, [])
-    run = closed_loop.answer_requests(address, TOKEN, {}, failing_policy)
-    host.join(10)
+    address = _free_address()
+    devkit, results = _devkit(address, policy=failing_policy)
+    connection, _ = _join(address)
+    _request(connection, 0, 1.0)
+    _request(connection, 1, 2.0)
+    replies = [closed_loop.receive_frame(connection)[0] for _ in range(2)]
+    _finish(connection, [])
+    devkit.join(10)
 
     assert replies[0] == {"op": "error", "id": 0, "message": "RuntimeError: model timed out"}
     assert replies[1]["op"] == "reply" and replies[1]["id"] == 1
-    assert run.devkit["errors"] == 1 and run.devkit["requests"] == 1
+    assert results["run"].devkit["errors"] == 1 and results["run"].devkit["requests"] == 1
 
 
-def test_answer_requests_resumes_the_same_session_after_a_drop():
-    listener, address = _listener()
-    hellos, answered = [], []
+def test_answer_requests_ignores_a_readiness_check_and_a_peer_outside_the_protocol():
+    address = _free_address()
+    devkit, results = _devkit(address)
+    _connect(address).close()  # the link's check: connect and close without a word
+    foreign = _connect(address)
+    closed_loop.receive_frame(foreign)
+    foreign.sendall(b"GET / HTTP/1.1\r\n\r\n")  # not a frame
+    wrong = _connect(address)
+    closed_loop.receive_frame(wrong)
+    closed_loop.send_frame(wrong, {"op": "request"})  # a frame, but not accept or reject
+    connection, hello = _join(address)
+    _finish(connection, [{"episode": 1, "success": False}])
+    devkit.join(10)
+    foreign.close()
+    wrong.close()
+
+    assert hello["resume"] is False
+    assert results["run"].records == [{"episode": 1, "success": False}] and results["run"].devkit["sessions"] == 1
+
+
+def test_answer_requests_resumes_the_same_session_when_the_host_connects_again():
+    answered = []
 
     def policy(request):
         answered.append(request.id)
         return _echo_policy(request)
 
-    def script(connection, hello):
-        closed_loop.send_frame(connection, {"op": "accept"})
-        if not hello["resume"]:
-            _request(connection, 0, 1.0)
-            closed_loop.receive_frame(connection)
-            _request(connection, 1, 2.0)
-            return False  # the connection drops before request 1's reply arrives
-        _request(connection, 1, 2.0)  # the host sends the unanswered request again
-        closed_loop.receive_frame(connection)
-        closed_loop.send_frame(connection, {"op": "done", "records": [{"episode": 7, "success": False}]})
-        closed_loop.receive_frame(connection)
-        return True
+    address = _free_address()
+    devkit, results = _devkit(address, policy=policy)
+    first, hello = _join(address)
+    _request(first, 0, 1.0)
+    closed_loop.receive_frame(first)
+    _request(first, 1, 2.0)
+    first.close()  # the connection drops, perhaps before request 1's reply left
+    second, resumed = _join(address)
+    _request(second, 1, 2.0)  # the host sends the unanswered request again
+    closed_loop.receive_frame(second)
+    _finish(second, [{"episode": 7, "success": False}])
+    devkit.join(10)
 
-    host = _host(listener, script, hellos)
-    run = closed_loop.answer_requests(address, TOKEN, {}, policy)
-    host.join(10)
-
-    assert [hello["resume"] for hello in hellos] == [False, True]
-    assert hellos[0]["session"] == hellos[1]["session"]
+    assert (hello["resume"], resumed["resume"]) == (False, True)
+    assert hello["session"] == resumed["session"]
     assert answered.count(0) == 1 and answered[-1] == 1
-    assert run.records == [{"episode": 7, "success": False}] and run.devkit["sessions"] == 2
+    assert results["run"].records == [{"episode": 7, "success": False}] and results["run"].devkit["sessions"] == 2
 
 
-def test_answer_requests_dials_again_when_the_host_goes_silent():
-    listener, address = _listener()
-    hellos, held = [], []
+def test_answer_requests_takes_a_new_connection_while_the_old_one_still_looks_open():
+    address = _free_address()
+    devkit, results = _devkit(address)
+    old, _ = _join(address)  # stays open: the host lost it on a dead path that this side cannot see
+    new, resumed = _join(address)
+    _request(new, 0, 3.0)
+    reply, arrays = closed_loop.receive_frame(new)
+    _finish(new, [])
+    devkit.join(10)
+    old.close()
 
-    def script(connection, hello):
-        closed_loop.send_frame(connection, {"op": "accept"})
-        if not hello["resume"]:
-            held.append(connection.dup())  # a hung host: the connection stays open and nothing arrives
-            return False
-        closed_loop.send_frame(connection, {"op": "done", "records": [{"episode": 7, "success": True}]})
-        closed_loop.receive_frame(connection)
-        return True
+    assert resumed["resume"] is True and reply["id"] == 0 and float(arrays["actions"][0, 0]) == 3.0
+    assert results["run"].devkit["sessions"] == 2
 
-    host = _host(listener, script, hellos)
-    run = closed_loop.answer_requests(address, TOKEN, {}, _echo_policy, idle_limit_s=0.3)
-    host.join(10)
-    held[0].close()
 
-    assert [hello["resume"] for hello in hellos] == [False, True]
-    assert run.records == [{"episode": 7, "success": True}] and run.devkit["sessions"] == 2
+def test_answer_requests_waits_for_the_host_again_when_it_goes_silent():
+    address = _free_address()
+    devkit, results = _devkit(address, idle_limit_s=0.3)
+    hung, _ = _join(address)  # a hung host: the connection stays open and nothing arrives
+    assert _closed_by_peer(hung)
+    connection, resumed = _join(address)
+    _finish(connection, [{"episode": 7, "success": True}])
+    devkit.join(10)
+
+    assert resumed["resume"] is True
+    assert results["run"].records == [{"episode": 7, "success": True}] and results["run"].devkit["sessions"] == 2
+
+
+def test_answer_requests_sends_the_same_bye_again_when_done_arrives_again():
+    written, connections = [], []
+
+    def report(run):
+        if not written:  # the connection is reset while the report is written, so its bye cannot leave
+            connections[0].setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            connections[0].close()
+            time.sleep(0.2)
+        written.append(run.records)
+        return _report(run)
+
+    address = _free_address()
+    devkit, results = _devkit(address, report=report)
+    connections.append(_join(address)[0])
+    closed_loop.send_frame(connections[0], {"op": "done", "records": [{"episode": 1}]})
+    second, _ = _join(address)
+    bye, files = _finish(second, [{"episode": 1}])
+    devkit.join(10)
+
+    assert len(written) == 1 and bye["op"] == "bye" and list(files) == ["episodes.jsonl"]
+    assert results["run"].devkit["sessions"] == 2
+
+
+def test_answer_requests_tells_the_host_why_there_is_no_report():
+    def report(run):
+        raise SystemExit("2 of 6 episodes have no result")
+
+    address = _free_address()
+    devkit, results = _devkit(address, report=report)
+    connection, _ = _join(address)
+    bye, files = _finish(connection, [])
+    devkit.join(10)
+
+    assert bye["report_error"] == "2 of 6 episodes have no result" and files == {}
+    assert results["exit"] == "2 of 6 episodes have no result"
 
 
 def test_answer_requests_stops_on_a_reject_with_the_reason():
-    listener, address = _listener()
+    address = _free_address()
+    devkit, results = _devkit(address, token="other")
+    connection = _connect(address)
+    closed_loop.receive_frame(connection)
+    closed_loop.send_frame(connection, {"op": "reject", "reason": "the token does not match this host's"})
+    devkit.join(10)
 
-    def script(connection, hello):
-        closed_loop.send_frame(connection, {"op": "reject", "reason": "wrong token"})
+    assert results["exit"] == "the simulator host rejected the run: the token does not match this host's"
+
+
+@pytest.mark.parametrize(
+    "drop, message",
+    [(False, "no simulator host connected in 0 s"), (True, "the simulator host did not come back within 0 s")],
+)
+def test_answer_requests_gives_up_when_no_host_comes(drop, message, capfd):
+    address = _free_address()
+    devkit, results = _devkit(address, connect_wait_s=0.3 if not drop else 10, rejoin_wait_s=0.3)
+    if drop:
+        connection, _ = _join(address)
+        connection.close()
+    devkit.join(10)
+
+    assert results["exit"] == message
+    logged = "".join(capfd.readouterr())
+    assert address[0] not in logged + results["exit"] and str(address[1]) not in logged + results["exit"]
+
+
+def _closed_by_peer(connection: socket.socket) -> bool:
+    connection.settimeout(10)
+    try:
+        return connection.recv(1) == b""
+    except ConnectionResetError:
         return True
-
-    _host(listener, script, [])
-
-    with pytest.raises(SystemExit, match="rejected the run: wrong token"):
-        closed_loop.answer_requests(address, "other", {}, _echo_policy)
-
-
-def test_answer_requests_gives_up_after_its_redials():
-    listener, address = _listener()
-
-    def script(connection, hello):
-        closed_loop.send_frame(connection, {"op": "accept"})
-        return False  # every session drops at once
-
-    _host(listener, script, [])
-
-    with pytest.raises(SystemExit, match="lost the simulator host"):
-        closed_loop.answer_requests(address, TOKEN, {}, _echo_policy, redials=2)
-
-
-def test_answer_requests_reports_an_unreachable_host():
-    listener, address = _listener()
-    listener.close()
-
-    with pytest.raises(SystemExit, match="cannot reach the simulator host") as stopped:
-        closed_loop.answer_requests(address, TOKEN, {}, _echo_policy, connect_wait_s=0.2)
-    assert address[0] not in str(stopped.value) and str(address[1]) not in str(stopped.value)
