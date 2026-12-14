@@ -1,0 +1,4 @@
+# What every model evaluating its accuracy on LFW must report, by the model's task.
+name: LFW
+required_metrics:
+  face_recognition: [verification_accuracy]
