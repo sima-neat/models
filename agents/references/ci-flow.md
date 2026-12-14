@@ -337,12 +337,14 @@ with an error naming `POLICY_HOST` and `POLICY_PORT`. The infrastructure's share
 command on each. The GPU machine reaches only `POLICY_HOST:POLICY_PORT` on the DevKit, the DevKit
 cannot connect to the GPU machine, the link has no login, carries at most 100 Mbit/s and lasts at
 most 75 minutes, and each side gives up after 15 minutes without the other. Only files on the GPU
-machine are uploaded. The run fits these limits as follows, with the values this repository
-passes for each input:
+machine are uploaded. The link also takes a DevKit setup command, which runs before the tunnel
+opens: downloads and installation belong there. A CI DevKit has Python but no NumPy, so the
+stand-in policy below needs NumPy installed in that setup step. The run fits these limits as
+follows, with the values this repository passes for each input:
 
 | Input | What this repository passes |
 | --- | --- |
-| `devkit_command` | the model's `accuracy.py` with `--deployment`, `--dataset` and `--output`, as `run_model_accuracy.sh` passes them, followed by `&& exec sleep infinity`. The script loads the policy, then serves on `POLICY_HOST:POLICY_PORT`, so the port answers only when the policy is ready; it ignores the workflow's check that the port answers. It exits after the host has its report, and the workflow counts a DevKit command that ends before the GPU command as a failure, so the command then waits to be stopped; a failure still ends it at once |
+| `devkit_command` | the model's `accuracy.py` with `--deployment`, `--dataset` and `--output`, as `run_model_accuracy.sh` passes them. The script loads the policy, then serves on `POLICY_HOST:POLICY_PORT`, so the port answers only when the policy is ready; it ignores the workflow's check that the port answers. It ends when the host has its report. The workflow lets the DevKit command end before the GPU command and fails the job only when it ends with an error |
 | `gpu_command` | `docker run --rm --init --runtime=nvidia --gpus all --network host -e POLICY_HOST -e POLICY_PORT -e PYTHONPATH=/repo/tools -v "$PWD:/repo:ro" -v "$PWD/out:/out" "$IMAGE" python -m simulator_hosts.<host>.serve --copies 8 --output /out`, after `mkdir -p out`. Its exit code is the run's result |
 | `image` | the simulator image of the host's evaluation loop, by digest, such as `libero-lerobot` for `lerobot_libero` |
 | `artifact_path` | `out`: the host's `episodes.jsonl` and `summary.json`, its copies' logs, and the DevKit's report under `out/devkit/` |
