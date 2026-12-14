@@ -39,8 +39,8 @@ from simulator_hosts.broker import EXIT_INSTALL, Broker, Plan, Rejected, run_cop
 from simulator_hosts.gr00t_libero import manifest as gr00t_manifest
 from simulator_hosts.installation import installed_mismatches, installed_version, physical_cores, pins
 
-# The packages of the simulator's environment as NVIDIA's setup_libero.sh installs them with constraints.txt,
-# verified to run the evaluation; setup.sh installs them and serve.py refuses to start when one differs.
+# Every package of the simulator's environment, verified to run the evaluation; setup.sh installs exactly these and
+# serve.py refuses to start when one differs.
 INSTALLED = Path(__file__).with_name("installed.txt")
 # Isaac-GR00T's commit whose evaluation loop and LIBERO environments the host runs, and its LIBERO submodule's;
 # setup.sh clones the same two.

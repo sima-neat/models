@@ -1376,22 +1376,26 @@ def test_gr00t_setup_installs_uv_only_from_a_pinned_wheel():
     assert hashes and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in hashes)
 
 
-def test_gr00t_installed_pins_every_package_once_with_an_exact_version():
+def test_gr00t_installed_pins_every_package_once_with_an_exact_version_in_the_order_setup_compares():
     pins = installation.pins(gr00t_serve.INSTALLED.read_text())
     lines = [line for line in gr00t_serve.INSTALLED.read_text().splitlines() if not line.startswith("#")]
 
     assert {"mujoco", "robosuite", "torch", "pyzmq", "msgpack-numpy", "gymnasium", "packaging", "numpy"} <= set(pins)
     assert len(pins) == len(lines) and all(version and "*" not in version for version in pins.values())
-    constraints = installation.pins((Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())
-    assert {name: pins.get(name) for name in constraints} == constraints
+    assert lines == sorted(lines) and lines == [f"{name}=={version}" for name, version in pins.items()]
+    assert (pins["torch"], pins["torchvision"]) == ("2.13.0+cpu", "0.28.0+cpu")
+    assert {"opencv-python", "zmq"}.isdisjoint(pins) and "opencv-python-headless" in pins
 
 
-def test_gr00t_constraints_pin_what_nvidias_script_installs_without_a_version():
-    setup_libero_unpinned = {"pydantic", "av", "tyro", "pandas", "dm-tree", "zmq", "mujoco"}
+def test_gr00t_setup_normalizes_the_installed_names_as_installed_txt_writes_them(tmp_path):
+    setup = (Path(gr00t_serve.__file__).parent / "setup.sh").read_text()
+    normalize = setup[setup.index("awk -F"):setup.index("\n", setup.index("awk -F"))]
+    script = f"printf 'PyYAML==6.0.4\\nGitPython==3.2.1\\ntorch==2.13.0+cpu\\nzope.interface==7.0\\n' | {normalize}"
 
-    constraints = installation.pins((Path(gr00t_serve.__file__).parent / "constraints.txt").read_text())
+    shell = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
 
-    assert set(constraints) == setup_libero_unpinned
+    assert (shell.returncode, shell.stdout) == (
+        0, "gitpython==3.2.1\npyyaml==6.0.4\ntorch==2.13.0+cpu\nzope-interface==7.0\n")
 
 
 def _stand_in_evaluate(shim, calls=None, failure=None):

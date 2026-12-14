@@ -116,7 +116,6 @@ GR00T_LIBERO_HOST_TOOLING = (
     "tools/model_inputs/closed_loop.py",
     "tools/simulator_hosts/broker.py",
     "tools/simulator_hosts/installation.py",
-    "tools/simulator_hosts/gr00t_libero/constraints.txt",
     "tools/simulator_hosts/gr00t_libero/installed.txt",
     "tools/simulator_hosts/gr00t_libero/manifest.py",
     "tools/simulator_hosts/gr00t_libero/serve.py",
