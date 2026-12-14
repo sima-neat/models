@@ -2,8 +2,9 @@
 
 The baseline is the accuracy the package would reach without quantization, on the same ground-truth-box crops of
 COCO val2017 people. model.yaml publishes it as the reference_metrics entry with origin fp32_baseline. Run it on
-the conversion's model.onnx, on a host with numpy, opencv-python-headless, onnx, onnxruntime and
-faster-coco-eval, and tools/ on PYTHONPATH for model_report and model_inputs:
+the conversion's model.onnx, on a host with numpy, opencv-python-headless 4.x, onnx, onnxruntime and
+faster-coco-eval, and tools/ on PYTHONPATH for model_report and model_inputs. OpenCV 5.x rounds the crop's bilinear
+warpAffine differently and scores lower (mAP 0.2033 against 0.2037 with the crop at 1.25 times the box):
 
     PYTHONPATH=tools python models/blazepose_ghum_heavy/scripts/fp32_baseline_accuracy.py \\
         --onnx model.onnx --dataset coco-2017-val=<directory> --output fp32-baseline.json

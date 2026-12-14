@@ -15,13 +15,16 @@ from model_registry.errors import ValidationError
 from onnx import helper, numpy_helper
 
 OPSET = onnx_opset_version()
-# Limits on the 5 fidelity people, at least three times what w16a16 lost on 3.0.1.0, rounded to two decimals.
+# Limits on the 5 fidelity people. The values in the comments are local, not CI's: a Model Compiler 3.0.1.0 w16a16
+# compile of the 1.65 crop on top of 5c7077b4. Each limit allows at least nine times the local loss (1 - cosine) or
+# error, rounded to two decimals: three times for CI, whose compile has measured up to three times the local error,
+# and three times headroom over that. Landmark presence's is at least 0.05. Replace them with CI's after it compiles.
 # A cosine follows an output's large values and ignores the scale of a single value, so the pose presence and the
 # sigmoid of the landmark logits get a ceiling on their error instead. Visibility's is on its mean error: w16a16
-# moves one landmark's visibility by 0.48, so three times its largest error would pass any change.
-FIDELITY_FLOORS = {"Identity": 0.98, "Identity_4": 0.98}  # cosine 0.9941 and 0.9957
-MAX_ERRORS = {"Identity_1": 0.25, "Identity.landmark_presence": 0.02}  # largest error 0.081 and 0.0056
-MEAN_ERRORS = {"Identity.visibility": 0.21}  # mean error 0.068
+# moves one landmark's visibility by 0.28, so a ceiling on its largest error would pass any change.
+FIDELITY_FLOORS = {"Identity": 0.97, "Identity_4": 0.98}  # cosine 0.9971 and 0.9982
+MAX_ERRORS = {"Identity_1": 0.27, "Identity.landmark_presence": 0.05}  # largest error 0.029 and 0.0028
+MEAN_ERRORS = {"Identity.visibility": 0.26}  # mean error 0.028
 
 
 def _source_graph(channel_pads: tuple[str, ...], case: str = "valid") -> onnx.ModelProto:
@@ -88,14 +91,14 @@ def source(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> Path:
     return path
 
 
-def test_crop_square_scales_the_longer_box_side_by_1_25_around_its_center_and_rejects_an_empty_box(
+def test_crop_square_scales_the_longer_box_side_by_1_65_around_its_center_and_rejects_an_empty_box(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     calibration = load_script("calibration")
 
-    # A 40x80 box at (100, 50) centers on (120, 90). Its square is 100 px, from (70, 40).
-    assert calibration.crop_square([100.0, 50.0, 40.0, 80.0]) == (70.0, 40.0, 100.0)
-    assert calibration.crop_square([0.0, 0.0, 200.0, 20.0]) == (-25.0, -115.0, 250.0)
+    # A 40x80 box at (100, 50) centers on (120, 90). Its square is 132 px, from (54, 24).
+    assert calibration.crop_square([100.0, 50.0, 40.0, 80.0]) == (54.0, 24.0, 132.0)
+    assert calibration.crop_square([0.0, 0.0, 200.0, 20.0]) == (-65.0, -155.0, 330.0)
     with pytest.raises(ValueError, match="empty person box"):
         calibration.crop_square([5.0, 5.0, 0.0, 0.0])
 

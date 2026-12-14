@@ -54,8 +54,8 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: its DevKit COCO val2017 keypoint mAP is 0.000, 100% below the FP32 baseline's 0.2037, past the 8% limit.
-  # Requantization mode tflite does not lift its landmark cosine to the 0.98 floor. compile.py keeps its w8a8 branch.
+  # No w8a8: its DevKit COCO val2017 keypoint mAP is 0.000 (crop 1.25), 100% below the FP32 baseline, past the 8% limit.
+  # Requantization mode tflite does not lift its landmark cosine to the 0.97 floor. compile.py keeps its w8a8 branch.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:
@@ -84,5 +84,5 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; each of the 6352 labelled non-crowd val2017 people cropped from its ground-truth box as a square 1.25 times its longer side, edge pixels repeated, resized to 256x256 in [0, 1]; scored by pose presence
-  metrics: {coco_keypoint_map: 0.2037, coco_keypoint_ap50: 0.4267, coco_keypoint_ap75: 0.1759, coco_keypoint_ar: 0.3174}
+  conditions: FP32 ONNX on ONNX Runtime CPU; each of the 6352 labelled non-crowd val2017 people cropped from its ground-truth box as a square 1.65 times its longer side, edge pixels repeated, resized to 256x256 in [0, 1]; scored by pose presence
+  metrics: {coco_keypoint_map: 0.2234, coco_keypoint_ap50: 0.4812, coco_keypoint_ap75: 0.1844, coco_keypoint_ar: 0.3199}

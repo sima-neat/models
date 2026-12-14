@@ -18,7 +18,7 @@ One 256×256×3 (height, width, channel) RGB image with values from 0 to 1.
 
 Preprocessing:
 
-1. Take a square centered on the person's box, its side 1.25 times the box's longer side.
+1. Take a square centered on the person's box, its side 1.65 times the box's longer side.
 2. Fill the parts of the square outside the image by repeating the image's edge pixels.
 3. Resize the square to 256×256 with bilinear resampling.
 4. Divide by 255.

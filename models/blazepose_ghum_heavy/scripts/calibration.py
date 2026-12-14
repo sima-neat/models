@@ -1,9 +1,8 @@
 """Crop a person from a labelled box for BlazePose, and select the calibration and fidelity people.
 
-MediaPipe's pose_detection_to_roi.pbtxt and pose_landmark_by_roi_cpu.pbtxt, at the pinned v0.8.9 revision, build a
-square from two keypoints of the person detector, rotate it upright, scale it by 1.25, repeat the image's edge outside
-it (ImageToTensorCalculator's default BORDER_REPLICATE), and resize it bilinearly to 256x256 in [0, 1]. A labelled
-dataset gives a box instead: this crop centers on the box, takes 1.25 times its longer side and does not rotate.
+The crop is a square centered on the person's box, its side 1.65 times the box's longer side, not rotated. Outside
+the image it repeats the image's edge pixels, and it is resized bilinearly to 256x256 in [0, 1]. The example
+application in model.yaml's example_app crops 1.65 times its person boxes too.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from model_inputs.images import image_names, read_images
 
 INPUT_SIZE = 256
 IMAGE_SUFFIXES = (".jpg",)
-ROI_SCALE = 1.25
+ROI_SCALE = 1.65
 # Calibration draws only from cal2017, so no scored val2017 person calibrates the model.
 CALIBRATION_SPLIT = "cal2017"
 KEYPOINT_ANNOTATIONS = f"person_keypoints_{CALIBRATION_SPLIT}.json"
@@ -27,7 +26,7 @@ CALIBRATION_SEED = 20260930
 
 
 def crop_square(box: Sequence[float]) -> tuple[float, float, float]:
-    """The left, top and side of the square MediaPipe crops around a person's x, y, width, height box."""
+    """The left, top and side of the square cropped around a person's x, y, width, height box."""
     x, y, width, height = box
     side = ROI_SCALE * max(width, height)
     if side <= 0:
