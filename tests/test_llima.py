@@ -725,7 +725,7 @@ def _policy_repository(tmp_path, pinned_backbone):
     # For a one-off try the model records no requests; the copy asks for them again, so the runner's dataset path
     # stays tested.
     metadata.write_text(metadata.read_text().replace(
-        "    runner_class: expensive\n", "    runner_class: expensive\n    calibration_dataset: libero-cal\n"
+        "  w8a16:\n", "  w8a16:\n    calibration_dataset: libero-cal\n"
     ).replace("{precision: a16w8, tokenizer:", "{precision: a16w8, num_fixtures: 8, tokenizer:"))
     return root, model_id
 
