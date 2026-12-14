@@ -130,15 +130,19 @@ def _mpk_manifest(compile_module: ModuleType) -> dict:
     }
 
 
-@pytest.mark.parametrize("case", ["valid", "output", "input", "two_mla", "host"])
+@pytest.mark.parametrize("case", ["valid", "bf16_cast", "output", "kernel", "input", "two_mla", "host"])
 def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
     tmp_path: Path, case: str, load_script: Callable[[str], ModuleType], write_mpk: Callable[..., Path]
 ) -> None:
     compile_module = load_script("compile")
     manifest = _mpk_manifest(compile_module)
     plugins = manifest["plugins"]
-    if case == "output":
+    if case == "bf16_cast":
+        plugins[-1]["config_params"]["kernel"] = "cast_transform"
+    elif case == "output":
         plugins[-1]["output_nodes"][0]["size"] = 256 * 4
+    elif case == "kernel":
+        plugins[-1]["config_params"]["kernel"] = "slice_transform"
     elif case == "input":
         manifest["input_nodes"][0]["name"] = "input.1"
     elif case == "two_mla":
@@ -147,10 +151,10 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
         plugins.insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
     archive = write_mpk(tmp_path / "model_mpk.tar.gz", manifest)
 
-    if case == "valid":
+    if case in {"valid", "bf16_cast"}:
         compile_module.audit_mpk(archive)
     else:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="MPK"):
             compile_module.audit_mpk(archive)
 
 

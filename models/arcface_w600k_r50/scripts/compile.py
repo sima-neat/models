@@ -35,6 +35,9 @@ COMPONENT_ID = "model"
 # MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
 INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
 OUTPUT_BYTES = [math.prod(OUTPUT_SHAPE) * 4]
+# The terminal EV74 plugin only converts the MLA result to the float32 interface: the BF16 builds end in a cast,
+# an INT8 build in a dequantization or a pass-through.
+OUTPUT_KERNELS = {"pass_through", "cast_transform", "dequantization_transform"}
 
 
 def _quantization(precision: str, calibration_bins: int | None) -> QuantizationParams:
@@ -83,8 +86,8 @@ def audit_mpk(archive: Path) -> None:
     terminal = plugins[-1] if plugins else {}
     kernel = str(terminal.get("config_params", {}).get("kernel", ""))
     outputs = [node.get("size") for node in terminal.get("output_nodes", [])]
-    if kernel != "pass_through" or outputs != OUTPUT_BYTES:
-        raise RuntimeError(f"MPK output interface mismatch: {outputs}")
+    if kernel not in OUTPUT_KERNELS or outputs != OUTPUT_BYTES:
+        raise RuntimeError(f"MPK output interface mismatch: kernel {kernel!r}, sizes {outputs}")
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
