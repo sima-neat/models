@@ -479,31 +479,30 @@ the next run publishes its portal. To publish it sooner, run
 and the `developer` audience.
 
 A manual dispatch of the orchestrator on either branch also republishes it.
-The frontend build and publication always use staging, independently of
+The staging jobs always use staging settings, independently of
 `VULCAN_ENV` and the selected model build/registry environment. The separate
 `resolve-staging-browser-config` job resolves the bucket, publisher role, KMS key,
 and CloudFront distribution from the shared staging Vulcan configuration.
 [agents/references/ci-flow.md](../agents/references/ci-flow.md#model-browser-publication)
 lists the jobs of both publication paths.
 
-Every push and pull request builds the developer view,
-so staging always shows it after a push to Main or Develop. Only a manual
-[**Deploy Model Browser & Docs**](#deploy-from-github-actions) dispatch with the
-`customer` audience builds the
-customer view, of the dispatched branch's catalog on staging and of Main's in production. A
+Every push and pull request builds the developer view. A push to `main` or `develop`
+publishes that view to staging. To show the customer view on staging, dispatch
+[**Deploy Model Browser & Docs**](#deploy-from-github-actions) with the `customer`
+audience. It shows the dispatched branch's catalog. A
 staging customer deployment from `develop` shows what customers will see once `develop` merges
 into `main`, with `develop`'s own platform and Core instead of the selections `main` published. Both use the same staging API and
 publication URL. The last publication wins; the catalog branch selector does not
 change the site's view.
 
-### Staging release notice
+### Staging environment notice
 
-Staging builds show an unofficial-release notice above the browser navigation,
-including the connected backend environment and the frontend's source branch and
-commit. These are the browser build's details, independent of the selected model
-catalog branch. A staging browser previewing production data keeps the notice
-and identifies the production backend. Local builds with uncommitted changes
-say so beside the commit. `website/scripts/assemble-portal.mjs` removes the notice
+The **Staging environment** notice above the browser navigation shows the
+connected backend and the browser's source branch and commit. Selecting another
+catalog branch leaves these details unchanged. A staging browser previewing
+production data keeps the notice and identifies the production backend. Local
+builds with uncommitted changes say so beside the commit.
+`website/scripts/assemble-portal.mjs` removes the notice
 from the HTML of a production build, because search engines and link previews read
 hidden text.
 
@@ -567,8 +566,16 @@ production Main. That catalog must be published before it can display models.
 The production browser is hosted at <https://developer.sima.ai/models/> and reads
 `https://models-registry.neat.sima.ai`. Deploying the frontend does not publish,
 promote, or rebuild model catalogs. An unpublished branch remains empty, and the
-browser never substitutes staging data. No push publishes the production frontend.
-Deploy it from GitHub Actions or with the operator script.
+browser never substitutes staging data.
+
+On the first attempt of a push to `main` with `VULCAN_ENV=production`, the orchestrator
+deploys the customer browser once the site build and selection publication both succeed.
+Reruns skip production deployment to preserve any newer release or manual fix.
+
+If a release needs [manual recovery](../agents/references/ci-flow.md#model-browser-publication),
+check the live revision and any newer deployments first. To deploy the release browser,
+run **Deploy Model Browser & Docs** from `main` with `production` and `customer`.
+For a browser fix between releases, use GitHub Actions or the operator script.
 
 ### Deploy from GitHub Actions
 
@@ -619,8 +626,9 @@ portal, publishes only the production docs bucket's `models/` prefix, and
 invalidates only `/models` paths. It retains old assets and uploads the entry
 point last.
 
-Before deployment, record the prior root index object version and
-source revision. Roll back by restoring that index version and invalidating
+Before a manual deployment, record the prior root index object version and
+source revision. An automatic deployment from a push to `main` records neither; find
+the prior root index among the bucket's object versions. Roll back by restoring that index version and invalidating
 `/models` and `/models/*`; for a first deployment with no prior page, remove only
 the newly created root index to disable the entry point. Restore the previous
 full build from its source revision if documentation routes also need rollback.

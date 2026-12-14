@@ -12,7 +12,7 @@ is in [branch catalogs](branch-catalogs.md).
 | --- | --- | --- | --- |
 | Target Branch Checks | `target-branch-checks.yml` | pull request | Lints, tests, builds the author package, and checks the model browser. |
 | PR Sanitization | `pr-sanitization.yml` | pull request opened, edited, reopened, or updated | Calls the `pr-sanitization.yml` workflow of `sima-neat/.github`. What it checks is defined there. |
-| Vulcan Model Orchestrator | `vulcan-model-orchestrator.yml` | every push, manual dispatch | Plans, compiles, benchmarks, and publishes the branch catalog. |
+| Vulcan Model Orchestrator | `vulcan-model-orchestrator.yml` | every push, manual dispatch | Plans, compiles, benchmarks, and publishes the branch catalog. On `main` it also publishes the selection. Only the first attempt of a production push to `main` deploys the customer browser. |
 | Vulcan Model Compile | `vulcan-model-compile.yml` | called by the orchestrator | Compiles, tests, publishes, and benchmarks one build. |
 | Vulcan Model Benchmarking | `vulcan-model-benchmarking.yml` | called by the compile workflow and the orchestrator, manual dispatch | Runs the requested stages of one build on a DevKit and publishes each report. |
 | Vulcan Model Convert | `vulcan-model-convert.yml` | manual dispatch | Converts one model and publishes the bundle. |
@@ -20,7 +20,7 @@ is in [branch catalogs](branch-catalogs.md).
 | Model Registry Package | `model-registry-package.yml` | called | Lints, tests, and builds the author package. Publishes nothing. |
 | Main Merge Check | `main-merge-check.yml` | called | Checks that a merge into `main` changes nothing customers see. Publishes nothing. |
 | Developer Docs Validation | `developer-docs.yml` | called, manual dispatch | Builds and smoke-tests the portal. |
-| Deploy Model Browser & Docs | `deploy-model-browser.yml` | manual dispatch | Publishes the portal to staging or production after an owner approves. |
+| Deploy Model Browser & Docs | `deploy-model-browser.yml` | manual dispatch | Publishes the portal to staging or production after an owner approves, for a browser fix between releases. |
 | Model branch lifecycle | `model-branch-lifecycle.yml` | branch created or deleted, manual dispatch | Cancels a deleted branch's runs and purges or restores its registry state. |
 | Vulcan Model Registry State | `vulcan-model-state.yml` | push to `main` that changes `state.json`, the workflow, or its script, manual dispatch | Publishes `state.json`. |
 | Promote model | `model-promotion.yml` | manual dispatch | [Promotion operations](promotion-operations.md) |
@@ -129,6 +129,8 @@ publishes the catalog.
 | `benchmark` | `publishable`, after `initialize-catalog`, for each reused build that lacks a benchmark | Calls `vulcan-model-benchmarking.yml`. Runs while the changed builds compile. |
 | `benchmark-without-compiles` | nothing compiles, after `publish-catalog` | The same call, for a run with no pending catalog. |
 | `publish-selection` | on `main`, after `publish-catalog` and the benchmarks | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
+| `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
+| `publish-production-model-browser` | on the first attempt, after `production-portal` and `publish-selection` both succeed | Publishes the checked site to production with the production settings `resolve-vulcan-config` resolved, so customers get the browser of the release whose selection they now read. |
 | `report-partial-publication` | the plan compiles something | Lists each `Compile` or `Publish` job that did not succeed and fails the run. |
 
 Three orderings matter:
@@ -335,12 +337,14 @@ with an error naming `POLICY_HOST` and `POLICY_PORT`. The infrastructure's share
 command on each. The GPU machine reaches only `POLICY_HOST:POLICY_PORT` on the DevKit, the DevKit
 cannot connect to the GPU machine, the link has no login, carries at most 100 Mbit/s and lasts at
 most 75 minutes, and each side gives up after 15 minutes without the other. Only files on the GPU
-machine are uploaded. The run fits these limits as follows, with the values this repository
-passes for each input:
+machine are uploaded. The link also takes a DevKit setup command, which runs before the tunnel
+opens: downloads and installation belong there. A CI DevKit has Python but no NumPy, so the
+stand-in policy below needs NumPy installed in that setup step. The run fits these limits as
+follows, with the values this repository passes for each input:
 
 | Input | What this repository passes |
 | --- | --- |
-| `devkit_command` | the model's `accuracy.py` with `--deployment`, `--dataset` and `--output`, as `run_model_accuracy.sh` passes them, followed by `&& exec sleep infinity`. The script loads the policy, then serves on `POLICY_HOST:POLICY_PORT`, so the port answers only when the policy is ready; it ignores the workflow's check that the port answers. It exits after the host has its report, and the workflow counts a DevKit command that ends before the GPU command as a failure, so the command then waits to be stopped; a failure still ends it at once |
+| `devkit_command` | the model's `accuracy.py` with `--deployment`, `--dataset` and `--output`, as `run_model_accuracy.sh` passes them. The script loads the policy, then serves on `POLICY_HOST:POLICY_PORT`, so the port answers only when the policy is ready; it ignores the workflow's check that the port answers. It ends when the host has its report. The workflow lets the DevKit command end before the GPU command and fails the job only when it ends with an error |
 | `gpu_command` | `docker run --rm --init --runtime=nvidia --gpus all --network host -e POLICY_HOST -e POLICY_PORT -e PYTHONPATH=/repo/tools -v "$PWD:/repo:ro" -v "$PWD/out:/out" "$IMAGE" python -m simulator_hosts.<host>.serve --copies 8 --output /out`, after `mkdir -p out`, with `--copies 4` for `gr00t_libero`. Its exit code is the run's result |
 | `image` | the simulator image of the host's evaluation loop, by digest, such as `libero-lerobot` for `lerobot_libero`; for `gr00t_libero`, one that holds the packages of its `installed.txt` and git checkouts of Isaac-GR00T and LIBERO at the pinned commits, `.git` kept, with `git` and `ffmpeg`, its checkouts marked safe in git's system configuration when another user owns them |
 | `artifact_path` | `out`: the host's `episodes.jsonl` and `summary.json`, its copies' logs, and the DevKit's report under `out/devkit/`; `gr00t_libero` adds a video of each episode under `out/videos/`, about 51 MB for a suite's 200 |
@@ -438,10 +442,11 @@ The package holds `model_registry` without the CI-only modules, plus `model_repo
 | Path | Jobs | Destination |
 | --- | --- | --- |
 | Automatic | `portal`, `resolve-staging-browser-config`, `publish-model-browser` in the orchestrator | Staging, on every orchestrator run whose ref is `main` or `develop`, push or dispatch, whatever `VULCAN_ENV` is |
+| Automatic | `production-portal` and `publish-production-model-browser` in the orchestrator | Production, for the customer audience, on the first attempt of a push to `main` in production whose `publish-selection` succeeds |
 | Manual | `authorize`, `resolve-vulcan-config`, `build`, `publish` in `deploy-model-browser.yml` | Staging or production, for the `developer` or `customer` audience |
 
-Both paths publish the checked `model-browser-site` artifact under the `models` prefix and
-invalidate `/models` and `/models/*`. They share the concurrency group
+Every path publishes the checked site artifact, `model-browser-site-<environment>`, under the `models` prefix and
+invalidates `/models` and `/models/*`. They share the concurrency group
 `<repository>-model-browser-<environment>` without cancellation, so two uploads never
 overlap. A newer push to `main` or `develop` waits for that ref's running push run, so it
 does not cancel `publish-model-browser` during an upload. A waiting run that a newer push
@@ -451,8 +456,25 @@ portal. The manual path publishes it sooner. An orchestrator dispatch publishes 
 unless it names profiles or components it also moves the catalog
 ([concurrency](#concurrency-and-cancellation)).
 
-No push publishes to production. Production is reached through the manual workflow, or
-through `scripts/deploy-production-model-browser.sh` from an operator's machine.
+A push to `main` publishes the production customer browser right after its selection, so the
+data and the page customers read change in the same run. The merge into `main` is the
+approval: the branch rule requires a review by a code owner, `@sima-neat/owners-models`,
+the team that approves a manual deploy. When `publish-selection` fails or is skipped,
+production keeps its browser. A dispatch on `main` does not deploy production. A browser
+fix between releases goes through the manual workflow, or through
+`scripts/deploy-production-model-browser.sh` from an operator's machine.
+
+A rerun never deploys production, even if it publishes the selection. This prevents an
+old run from overwriting a newer release or a manual browser fix.
+
+If the selection published but the browser job failed or was skipped:
+
+1. Check the failed step and the live browser revision. A failed build leaves the site
+   untouched. An interrupted upload can leave a mix of files. If cache invalidation or
+   artifact cleanup failed, the new site may already be live.
+2. Check for a newer release or manual fix before replacing the site. If the browser
+   still needs deployment, start a fresh **Deploy Model Browser & Docs** run from
+   `main` with `production` and the `customer` audience.
 
 The manual workflow runs from `main` or `develop`. `authorize` waits on the
 `model-browser-deploy` environment and runs
@@ -519,7 +541,8 @@ The shared workflow and GitHub's issue events both read the default branch, `mai
 | Benchmark, manual | the `environment` input | See [manual dispatch](#manual-dispatch). |
 | Conversion | the `environment` input | |
 | Registry package | `vars.VULCAN_ENV`, or staging when unset | |
-| Portal build and automatic publication | staging | |
+| Portal build and automatic publication | staging | `portal` and `publish-model-browser`. |
+| Production browser publication | production | `production-portal` and `publish-production-model-browser`, on a push to `main` in production after `publish-selection` succeeds. |
 | Registry release state, Main metadata | production | |
 | Branch lifecycle | staging and production, one job each | A branch can hold runs in either registry. |
 
