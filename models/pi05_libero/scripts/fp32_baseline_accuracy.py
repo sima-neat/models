@@ -1,13 +1,15 @@
 """Score the FP32 π0.5 LIBERO checkpoint on the same LIBERO episodes, as accuracy.py scores the compiled policy.
 
 Usage, on the simulator host after setup.sh, with a PyTorch build that sees the GPU in the host's environment:
-    SIMULATOR_HOST_ENDPOINT=127.0.0.1:<port> SIMULATOR_HOST_TOKEN=<token> PYTHONPATH=tools \
+    POLICY_HOST=127.0.0.1 POLICY_PORT=<port> PYTHONPATH=tools \
     python fp32_baseline_accuracy.py --dataset libero-lerobot=<extracted dataset> --output <directory> \
     --tokenizer <folder> [--limit <episodes>] [--save-requests <folder>]
 
-It takes the DevKit's place: it dials the simulator host started with tools/simulator_hosts/lerobot_libero/serve.py,
-sends the same hello, and answers each request with the pinned FP32 checkpoint, lerobot/pi05_libero_finetuned_v044
-at 7152f13e, run by LeRobot with its own pre- and post-processors and the same per-request noise as accuracy.py.
+then tools/simulator_hosts/lerobot_libero/serve.py with the same POLICY_HOST and POLICY_PORT. It takes the DevKit's
+place: it loads the pinned FP32 checkpoint, lerobot/pi05_libero_finetuned_v044 at 7152f13e, serves the simulator
+host, sends the same hello, and answers each request with the checkpoint, run by LeRobot with its own pre- and
+post-processors and the same per-request noise as accuracy.py. It writes fp32-baseline.json and episodes.jsonl, which
+the host saves too.
 The checkpoint's preprocessor names the PaliGemma tokenizer by its Hugging Face repository, which asks each user to
 accept Google's terms before a download; `--tokenizer` gives a folder holding the tokenizer files that model.yaml
 pins instead, the files the compiler reads.
@@ -86,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     if dataset_id != accuracy.DATASET or not separator:
         parser.error(f"--dataset must be {accuracy.DATASET}=<directory>")
     manifest = (Path(directory) / accuracy.MANIFEST).read_bytes()
-    address, token = closed_loop.host_from_environment()
+    address, token = closed_loop.address_from_environment()
 
     available = accuracy.episodes(json.loads(manifest))
     drawn = subset.sample(available, args.limit)
@@ -106,16 +108,21 @@ def main(argv: list[str] | None = None) -> int:
 
     log(f"scoring the FP32 checkpoint on {len(drawn)} of {len(available)} episodes on {policy.device}")
     started = time.monotonic()
-    run = closed_loop.answer_requests(address, token, accuracy.hello(drawn, manifest), answer)
-    records = accuracy.drawn_records(drawn, run.records)
-    args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "episodes.jsonl").write_text("".join(json.dumps(record) + "\n" for record in records))
-    metrics = {name: round(value, 4) for name, value in accuracy.success_rates(records).items()}
-    result = {"metrics": metrics, "evaluated_samples": len(records), "available_samples": len(available),
-              "seconds": round(time.monotonic() - started, 1), "checkpoint": f"{CHECKPOINT}@{REVISION}",
-              "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "simulator_host": run.host.get("versions")}
-    (args.output / "fp32-baseline.json").write_text(json.dumps(result, indent=1) + "\n")
-    print(json.dumps(metrics))
+
+    def report(run: closed_loop.Run) -> dict[str, bytes]:
+        records = accuracy.drawn_records(drawn, run.records)
+        args.output.mkdir(parents=True, exist_ok=True)
+        episodes_file, result_file = args.output / "episodes.jsonl", args.output / "fp32-baseline.json"
+        episodes_file.write_text("".join(json.dumps(record) + "\n" for record in records))
+        metrics = {name: round(value, 4) for name, value in accuracy.success_rates(records).items()}
+        result = {"metrics": metrics, "evaluated_samples": len(records), "available_samples": len(available),
+                  "seconds": round(time.monotonic() - started, 1), "checkpoint": f"{CHECKPOINT}@{REVISION}",
+                  "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "simulator_host": run.host.get("versions")}
+        result_file.write_text(json.dumps(result, indent=1) + "\n")
+        print(json.dumps(metrics))
+        return {path.name: path.read_bytes() for path in (result_file, episodes_file)}
+
+    closed_loop.answer_requests(address, token, accuracy.hello(drawn, manifest), answer, report)
     return 0
 
 
