@@ -624,11 +624,12 @@ class _DevKit:
         self.listener.settimeout(10)
         self.joined = 0
 
-    def join(self, session="raw-session", accepted=True):
+    def join(self, session="raw-session", accepted=True, resume=None):
         connection, _ = self.listener.accept()
         connection.settimeout(10)
+        resume = self.joined > 0 if resume is None else resume
         closed_loop.send_frame(connection, {"op": "hello", "benchmark": "stand-in", "protocol": closed_loop.PROTOCOL,
-                                            "token": TOKEN, "session": session, "resume": self.joined > 0})
+                                            "token": TOKEN, "session": session, "resume": resume})
         self.joined += 1
         if accepted:
             answer, _ = closed_loop.receive_frame(connection)
@@ -679,6 +680,24 @@ def test_broker_sends_unanswered_requests_again_and_ignores_a_stale_answer_after
     assert code == broker.EXIT_OK
     assert records["sent_again"] == unanswered["id"] and len(records["done"]) == 6
     assert [session["resume"] for session in host.sessions] == [False, True]
+
+
+def test_broker_admits_the_same_run_again_when_its_first_accept_was_lost(tmp_path):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
+    devkit = _DevKit(address)
+    devkit.join(accepted=False).close()  # gone before the accept arrived: the DevKit still counts no session
+    records = {}
+
+    def again():
+        records["done"] = _answer_until_done(devkit.join(resume=False))
+
+    thread = threading.Thread(target=again, daemon=True)
+    thread.start()
+    code = host.run()
+    thread.join(10)
+
+    assert code == broker.EXIT_OK and len(records["done"]) == 6
+    assert [session["resume"] for session in host.sessions][-1] is False
 
 
 def test_broker_fails_the_run_when_the_devkit_does_not_come_back(tmp_path):

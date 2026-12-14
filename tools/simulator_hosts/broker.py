@@ -207,10 +207,9 @@ class Broker:
                     "the DevKit sent a token but this host has none" if token else
                     "this host has a token but the DevKit sent none")
         with self.lock:
-            if self.session is not None:
-                if hello.get("session") != self.session or not hello.get("resume"):
-                    return "this host is serving another run"
-                return None
+            if self.session is not None:  # a DevKit run draws its session once, so the session alone names the run;
+                # its resume flag may be false when the first accept was lost before the DevKit read it
+                return None if hello.get("session") == self.session else "this host is serving another run"
             try:
                 plan = self.check_hello(hello)
             except Rejected as error:
