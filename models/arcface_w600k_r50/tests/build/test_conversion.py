@@ -20,13 +20,14 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
 
 
-def _interface_model(converter: ModuleType, opset: int = OPSET) -> onnx.ModelProto:
-    """A one-node graph with the pack's interface: a symbolic batch in, a fixed embedding out."""
+def _interface_model(converter: ModuleType, opset: int = OPSET, names: list[str] | None = None) -> onnx.ModelProto:
+    """A one-node graph with the pack's interface: a symbolic batch in, a fixed embedding out. `names` renames
+    the input and the output, in that order, and keeps the graph valid."""
     helper = onnx.helper
-    (input_name, output_name) = converter.INTERFACE
+    input_name, output_name = names or list(converter.INTERFACE)
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [dim or "batch" for dim in shape])
-        for name, shape in converter.INTERFACE.items()
+        for name, shape in zip((input_name, output_name), converter.INTERFACE.values())
     ]
     node = helper.make_node(
         "Constant", [], [output_name],
@@ -39,7 +40,7 @@ def _interface_model(converter: ModuleType, opset: int = OPSET) -> onnx.ModelPro
 def test_source_must_be_the_pinned_pack(converter: ModuleType, declared_source: dict) -> None:
     converter.validate_source(declared_source)
     with pytest.raises(ValueError, match="buffalo_l.zip"):
-        converter.validate_source({"type": "file", "uri": "https://github.com/o/r/releases/download/v1/buffalo_s.zip"})
+        converter.validate_source({"type": "file", "uri": "hf://models/deepinsight/insightface@main/buffalo_s.zip"})
 
 
 def test_extraction_requires_the_recognition_model(tmp_path: Path, converter: ModuleType) -> None:
@@ -58,10 +59,9 @@ def test_extraction_requires_the_recognition_model(tmp_path: Path, converter: Mo
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape", "batch"])
 def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) -> None:
-    model = _interface_model(converter, OPSET + 1 if case == "opset" else OPSET)
-    if case == "order":
-        model.graph.input[0].name, model.graph.output[0].name = model.graph.output[0].name, model.graph.input[0].name
-    elif case == "dtype":
+    names = list(reversed(converter.INTERFACE)) if case == "order" else None
+    model = _interface_model(converter, OPSET + 1 if case == "opset" else OPSET, names)
+    if case == "dtype":
         model.graph.input[0].type.tensor_type.elem_type = onnx.TensorProto.DOUBLE
     elif case == "shape":
         model.graph.output[0].type.tensor_type.shape.dim[1].dim_value = 128
