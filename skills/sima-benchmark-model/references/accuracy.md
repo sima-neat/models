@@ -223,12 +223,13 @@ the FP32 baseline of
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
 
-OpenCV changes a crop's pixels the same way. Its bilinear `warpAffine` rounds
-differently in 4.x and 5.x, and a DevKit scores with the system OpenCV 4.10.
-Score local DevKit runs with that OpenCV, not a newer wheel, and run the FP32
-baseline with the same major version. The same BlazePose GHUM Heavy `w16a16`
-MPK scored keypoint mAP 0.1977 on a DevKit with OpenCV 4.10 and 0.2004 with
-5.1.
+OpenCV changes a crop's pixels the same way: its bilinear `warpAffine` rounds
+differently in 4.x and 5.x. The OpenCV that a DevKit's PyNeat environment
+holds differs between boards and over time, so pin `opencv-python-headless` in
+`scripts/requirements-accuracy.txt` when the accuracy script uses OpenCV, and
+run the FP32 baseline with the same version. CI scored the same BlazePose GHUM
+Heavy `w16a16` MPK at keypoint mAP 0.2077 with OpenCV 5.1, and a DevKit scores
+it at 0.2093 with the pinned 4.11.
 
 Before you record a speech baseline, read the transcripts with the most errors.
 Greedy decoding can repeat one token until the decoder's last position. In the
