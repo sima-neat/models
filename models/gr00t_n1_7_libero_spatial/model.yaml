@@ -67,9 +67,10 @@ build_profiles:
         # blocks, INT8 weights in the vision encoder, the language model and the action head's other transformer
         # graphs, all with BF16 activations, and BF16 for the rest. Built so, the package's 16 x 7 action chunks
         # followed the FP32 policy's on a DevKit with a mean cosine of 0.999 over 48 recorded requests. num_fixtures
-        # recorded requests, with the FP32 policy's actions, ship in the package, as many as SmolVLA LIBERO's, since
-        # each adds compile time; tokenizer names the pinned backbone folder.
-        parameters: {precision: a16w4, num_fixtures: 8, tokenizer: Qwen3-VL-2B-Instruct}
+        # recorded requests, with the FP32 policy's actions, ship in the package: 48, because about one request in
+        # fifty follows the FP32 actions less closely (a cosine near 0.96), and a mean over 8 then depends on which
+        # requests were drawn. Each adds about 47 s of compile time. tokenizer names the pinned backbone folder.
+        parameters: {precision: a16w4, num_fixtures: 48, tokenizer: Qwen3-VL-2B-Instruct}
 
 # accuracy.py scores task success in LIBERO's simulator, which Isaac-GR00T's evaluation loop runs on a GPU machine
 # (tools/simulator_hosts/gr00t_libero) while the DevKit drives the robot. The dataset is the manifest of the 800
