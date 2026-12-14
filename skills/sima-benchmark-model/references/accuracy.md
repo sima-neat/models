@@ -194,11 +194,13 @@ A robot policy scored by the tasks it completes in a simulator, such as LIBERO,
 needs a GPU to render the simulator, which a DevKit lacks. The benchmark's own
 evaluation loop then runs on a GPU machine, the simulator host, from
 [`tools/simulator_hosts`](https://github.com/sima-neat/models/tree/main/tools/simulator_hosts),
-and the model's `accuracy.py` drives the robot from the DevKit: it dials out to
-the host named by `SIMULATOR_HOST_ENDPOINT`, sends `SIMULATOR_HOST_TOKEN`, and
-answers each request with the compiled policy. Both machines run the same commit
-of the Models repository, and the connection is plain TCP, so keep it on a
-private network or in a tunnel.
+and the model's `accuracy.py` drives the robot from the DevKit: it loads the
+compiled policy, serves on `POLICY_HOST:POLICY_PORT`, which the host connects
+to, answers each request, and at the end sends its report to the host, which
+keeps it with its own results. Both machines run the same commit of the Models
+repository, and the connection is plain TCP without a login, so keep it on a
+private network or in a tunnel; `SIMULATOR_HOST_TOKEN`, set on both machines,
+makes sure both ends belong to the same run.
 [Closed-loop accuracy](https://github.com/sima-neat/models/blob/main/docs/closed-loop-accuracy.md)
 gives the commands for one GPU machine and one DevKit.
 

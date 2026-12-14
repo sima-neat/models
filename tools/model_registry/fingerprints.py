@@ -97,11 +97,13 @@ SPEECH_PERFORMANCE_TOOLING = (
     "tools/model_report/speech_transcript.py",
 )
 # What a closed-loop accuracy on LIBERO under LeRobot's protocol shares: the DevKit's end of the connection, the
-# simulator host's broker, and the host that runs LeRobot's evaluation loop, with its pinned installation. Hashed only
-# for models that evaluate the dataset this host serves, so a change there reruns their accuracy and no other model's.
+# simulator host's broker and installation checks, and the host that runs LeRobot's evaluation loop, with its pinned
+# installation. Hashed only for models that evaluate the dataset this host serves, so a change there reruns their
+# accuracy and no other model's.
 LEROBOT_LIBERO_HOST_TOOLING = (
     "tools/model_inputs/closed_loop.py",
     "tools/simulator_hosts/broker.py",
+    "tools/simulator_hosts/installation.py",
     "tools/simulator_hosts/lerobot_libero/constraints.txt",
     "tools/simulator_hosts/lerobot_libero/manifest.py",
     "tools/simulator_hosts/lerobot_libero/serve.py",

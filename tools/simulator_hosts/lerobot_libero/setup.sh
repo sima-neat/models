@@ -32,7 +32,8 @@ fi
 DRIVER="$(cat /sys/module/nvidia/version)"
 BRANCH="${DRIVER%%.*}"
 # The driver's packages end in -server on some images; the GL library must come from the same flavour.
-FLAVOUR="$(dpkg-query -W -f '${Package}\n' 'nvidia-utils-*' 2>/dev/null \
+# No nvidia-utils package at all leaves the flavour empty: the check below then names libnvidia-gl-<branch>.
+FLAVOUR="$( (dpkg-query -W -f '${Package}\n' 'nvidia-utils-*' 2>/dev/null || true) \
   | sed -n "s/^nvidia-utils-$BRANCH//p" | head -n 1)"
 # libnvidia-gl: the driver's own EGL and GL, at the loaded driver's version; libegl1, libopengl0, libgl1: the
 # dispatch libraries MuJoCo loads; python3.12-venv: the virtual environment.
@@ -50,7 +51,9 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   fi
   sudo apt-get update -qq
   # A GL library of another version would not match the loaded kernel module.
-  gl_version="$(apt-cache madison "libnvidia-gl-$BRANCH$FLAVOUR" | awk -v d="$DRIVER" '$3 ~ "^"d {print $3; exit}')"
+  # An archive without the package leaves the version empty, which the check below names.
+  gl_version="$( (apt-cache madison "libnvidia-gl-$BRANCH$FLAVOUR" 2>/dev/null || true) \
+    | awk -v d="$DRIVER" '$3 ~ "^"d {print $3; exit}')"
   if [[ -z "$gl_version" ]]; then
     echo "no libnvidia-gl-$BRANCH$FLAVOUR package for driver $DRIVER" >&2
     exit 2
@@ -69,10 +72,22 @@ export PIP_CACHE_DIR="$ROOT/cache/pip" HF_HOME="$ROOT/cache/huggingface" HF_HUB_
   --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple torch torchvision
 "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -c "$HERE/constraints.txt" \
   "lerobot[smolvla,libero]"
+# LeRobot's opencv-python-headless and robosuite's opencv-python install the same cv2 folder, so the one pip installed
+# last owns it, and a changed pin of either can leave the other's cv2, which serve refuses and pip, seeing both pins
+# met, never replaces. Installing opencv-python again then gives the cv2 serve checks.
+OPENCV="$(sed -n 's/^opencv-python==//p' "$HERE/constraints.txt")"
+if [[ "$("$VENV/bin/python" -c 'import cv2; print(cv2.__version__)' 2>/dev/null || true)" != "${OPENCV%.*}" ]]; then
+  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --force-reinstall --no-deps \
+    "opencv-python==$OPENCV"
+fi
 
 ASSETS="$("$VENV/bin/python" -c 'import importlib.util, os; print(os.path.join(os.path.dirname(
   importlib.util.find_spec("libero").origin), "libero", "assets"))')"
-if [[ "$(find "$ASSETS" -type f 2>/dev/null | wc -l)" -lt "$ASSET_FILES" ]]; then
+# The revision downloaded last, kept outside the asset folder that the manifest digests: a changed revision downloads
+# again, which the count of files alone would skip.
+ASSETS_DOWNLOADED="$ROOT/libero-assets.revision"
+if [[ "$(find "$ASSETS" -type f 2>/dev/null | wc -l)" -lt "$ASSET_FILES" \
+    || "$(cat "$ASSETS_DOWNLOADED" 2>/dev/null || true)" != "$ASSETS_REVISION" ]]; then
   "$VENV/bin/python" - "$ASSETS" "$ASSETS_REPOSITORY" "$ASSETS_REVISION" <<'PY'
 import sys
 from huggingface_hub import snapshot_download
@@ -80,6 +95,7 @@ from huggingface_hub import snapshot_download
 snapshot_download(repo_id=sys.argv[2], repo_type="dataset", revision=sys.argv[3], local_dir=sys.argv[1])
 PY
   rm -rf "$ASSETS/.cache"
+  echo "$ASSETS_REVISION" > "$ASSETS_DOWNLOADED"
 fi
 
 cat > "$ROOT/env.sh" <<EOF

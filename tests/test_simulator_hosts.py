@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -14,8 +15,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from model_inputs import closed_loop
-from simulator_hosts import broker
+from model_inputs import closed_loop, subset
+from simulator_hosts import broker, installation, stand_in_policy
 from simulator_hosts.gr00t_libero import manifest as gr00t_manifest
 from simulator_hosts.gr00t_libero import serve as gr00t_serve
 from simulator_hosts.gr00t_libero import shim as gr00t_shim
@@ -56,19 +57,35 @@ def _stand_in_unit(failures=None):
     return run_unit
 
 
-def _start(tmp_path, copies, run_unit, plan=_plan, **waits):
-    devkit_listener = socket.create_server(("127.0.0.1", 0))
+@pytest.fixture(autouse=True)
+def _quick_redial(monkeypatch):
+    monkeypatch.setattr(broker, "DIAL_INTERVAL_S", 0.02)
+
+
+def _free_address():
+    with socket.create_server(("127.0.0.1", 0)) as probe:
+        return probe.getsockname()[:2]
+
+
+def _start(tmp_path, copies, run_unit, plan=_plan, token=TOKEN, **waits):
+    """A host that connects to a DevKit at the returned address, which the test serves."""
+    address = _free_address()
     copy_listener = socket.create_server(("127.0.0.1", 0))
-    host = broker.Broker(TOKEN, plan, {"copies": copies}, tmp_path / "host", **waits)
+    host = broker.Broker(token, plan, {"copies": copies}, tmp_path / "host", **waits)
     host.copy_port = copy_listener.getsockname()[1]
-    threading.Thread(target=host.serve_devkit, args=(devkit_listener,), daemon=True).start()
+    threading.Thread(target=host.connect_devkit, args=(address,), daemon=True).start()
     threading.Thread(target=host.serve_copies, args=(copy_listener,), daemon=True).start()
     for _ in range(copies):
         threading.Thread(target=broker.run_copy, args=(copy_listener.getsockname()[1], run_unit), daemon=True).start()
-    return host, devkit_listener.getsockname()[:2]
+    return host, address
 
 
-def _devkit(address, results, token=TOKEN, benchmark="stand-in", policy=None):
+def _report(run):
+    return {"episodes.jsonl": b"".join(json.dumps(record).encode() + b"\n" for record in run.records),
+            "model-report.json": b"{}\n"}
+
+
+def _devkit(address, results, token=TOKEN, benchmark="stand-in", policy=None, report=_report):
     """A stand-in DevKit: answers each request with 50 rows that hold the state's first value."""
 
     def answer(request):
@@ -76,7 +93,8 @@ def _devkit(address, results, token=TOKEN, benchmark="stand-in", policy=None):
 
     def run():
         try:
-            results["run"] = closed_loop.answer_requests(address, token, {"benchmark": benchmark}, policy or answer)
+            results["run"] = closed_loop.answer_requests(address, token, {"benchmark": benchmark}, policy or answer,
+                                                         report, connect_wait_s=10, rejoin_wait_s=10)
         except SystemExit as error:
             results["exit"] = str(error)
 
@@ -140,6 +158,9 @@ def test_broker_runs_every_drawn_episode_and_returns_the_records_and_evidence(tm
     assert set(summary["per_request"][0]) == {"episode", "index", "waited_ms", "round_trip_ms", "devkit_ms",
                                               "queue_and_network_ms"}
     assert len((tmp_path / "host" / "episodes.jsonl").read_text().splitlines()) == 6
+    # The DevKit's report lands beside the host's evidence, so the GPU machine's files hold the whole result.
+    assert summary["devkit_report"] == ["episodes.jsonl", "model-report.json"]
+    assert (tmp_path / "host" / "devkit" / "episodes.jsonl").read_text().splitlines()[0] == json.dumps(records[0])
     # Neither end logs or reports the other's address: a run's log and report may be public.
     logged = "".join(capfd.readouterr())
     assert "ready" in logged and "accepted" in logged
@@ -222,27 +243,49 @@ def test_broker_gives_an_exited_copys_episodes_to_another_copy(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "token, benchmark, reason",
-    [("other", "stand-in", "the token does not match"), (TOKEN, "libero", "benchmark must be stand-in")],
+    "host_token, token, benchmark, reason",
+    [
+        (TOKEN, "other", "stand-in", "the token does not match this host's"),
+        (TOKEN, "", "stand-in", "this host has a token but the DevKit sent none"),
+        ("", TOKEN, "stand-in", "the DevKit sent a token but this host has none"),
+        (TOKEN, TOKEN, "libero", "benchmark must be stand-in"),
+    ],
 )
-def test_broker_rejects_a_hello_with_its_reason(tmp_path, token, benchmark, reason):
-    host, address = _start(tmp_path, copies=0, run_unit=None)
+def test_broker_rejects_a_hello_with_its_reason_on_both_ends(tmp_path, host_token, token, benchmark, reason):
+    host, address = _start(tmp_path, copies=0, run_unit=None, token=host_token)
     results = {}
+    devkit = _devkit(address, results, token=token, benchmark=benchmark)
 
-    _devkit(address, results, token=token, benchmark=benchmark).join(10)
+    code = host.run()
+    devkit.join(10)
 
+    assert code == broker.EXIT_DEVKIT
     assert reason in results["exit"]
+    assert reason in json.loads((tmp_path / "host" / "summary.json").read_text())["failure"]
 
 
-def test_broker_rejects_a_second_run_while_one_is_in_progress(tmp_path):
-    host, address = _start(tmp_path, copies=0, run_unit=None)
-    first, second = {}, {}
-    _devkit(address, first)
-    assert _wait_for(lambda: host.sessions)  # the first run is accepted
+def test_broker_runs_without_a_token_on_either_end(tmp_path):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit(), token="")
+    results = {}
+    devkit = _devkit(address, results, token="")
 
-    _devkit(address, second).join(10)
+    code = host.run()
+    devkit.join(10)
 
-    assert "serving another run" in second.get("exit", "")
+    assert code == broker.EXIT_OK and len(results["run"].records) == 6
+
+
+def test_broker_rejects_a_devkit_that_started_another_run(tmp_path):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
+    devkit = _DevKit(address)
+    first = devkit.join()
+    closed_loop.receive_frame(first)
+    first.close()  # the DevKit's script restarted: its next hello names another session
+    second = devkit.join(session="another-session", accepted=False)
+    rejected, _ = closed_loop.receive_frame(second)
+
+    assert host.run() == broker.EXIT_DEVKIT
+    assert rejected == {"op": "reject", "reason": "this host is serving another run"}
 
 
 def test_broker_exits_when_no_devkit_comes(tmp_path):
@@ -251,7 +294,58 @@ def test_broker_exits_when_no_devkit_comes(tmp_path):
     code = host.run()
 
     assert code == broker.EXIT_DEVKIT
-    assert json.loads((tmp_path / "host" / "summary.json").read_text())["failure"].startswith("no DevKit")
+    assert json.loads((tmp_path / "host" / "summary.json").read_text())["failure"].startswith("no DevKit run started")
+
+
+@pytest.mark.parametrize(
+    "report, failure",
+    [
+        (lambda run: {}, "no report received from the DevKit: its bye held no files"),
+        (lambda run: {"../model-report.json": b"{}"}, "a file this host does not write: '../model-report.json'"),
+        (lambda run: {"results/model-report.json": b"{}"}, "does not write: 'results/model-report.json'"),
+    ],
+)
+def test_broker_fails_a_run_without_a_report_it_can_keep(tmp_path, report, failure):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
+    results = {}
+    devkit = _devkit(address, results, report=report)
+
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_DEVKIT
+    assert failure in json.loads((tmp_path / "host" / "summary.json").read_text())["failure"]
+    assert not (tmp_path / "host" / "devkit").exists() and not (tmp_path / "host" / "model-report.json").exists()
+
+
+def test_broker_passes_on_why_the_devkit_wrote_no_report(tmp_path):
+    def report(run):
+        raise SystemExit("the policy could not be scored")
+
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
+    results = {}
+    devkit = _devkit(address, results, report=report)
+
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_DEVKIT and results["exit"] == "the policy could not be scored"
+    assert json.loads((tmp_path / "host" / "summary.json").read_text())["failure"] == (
+        "no report received from the DevKit: the policy could not be scored")
+
+
+def test_broker_keeps_the_episode_exit_code_when_errored_episodes_left_no_report(tmp_path):
+    def report(run):
+        raise SystemExit("1 of 6 episodes have no result")
+
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit(failures={2: 2}))
+    results = {}
+    devkit = _devkit(address, results, report=report)
+
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_EPISODES
 
 
 def _manifest():
@@ -341,7 +435,7 @@ def test_manifest_bytes_do_not_depend_on_key_order():
 
 
 def test_constraints_pin_every_package_once_with_an_exact_version():
-    pins = serve._pins(serve.CONSTRAINTS.read_text())
+    pins = installation.pins(serve.CONSTRAINTS.read_text())
 
     assert {"lerobot", "hf-libero", "mujoco", "robosuite", "torch"} <= set(pins)
     assert all(version and "*" not in version for version in pins.values())
@@ -350,7 +444,7 @@ def test_constraints_pin_every_package_once_with_an_exact_version():
 def test_installed_mismatches_name_each_package_that_differs_and_ignore_a_local_label():
     installed = {"torch": "2.15.0+cpu", "mujoco": "3.3.6", "thop": "0.1.1-2209072238"}
 
-    mismatches = serve.installed_mismatches(
+    mismatches = installation.installed_mismatches(
         {"torch": "2.15.0", "mujoco": "3.3.7", "lerobot": "0.7.0", "thop": "0.1.1.post2209072238"}, installed.get
     )
 
@@ -379,8 +473,100 @@ def test_cv2_mismatch_checks_the_module_both_opencv_pins_install(imported, misma
     assert serve.cv2_mismatch(pins, imported) == mismatches
 
 
+def _setup_statement(start: str, end: str) -> str:
+    """The statement of setup.sh that begins with `start`, up to the end of the line that holds `end`."""
+    setup = (Path(serve.__file__).parent / "setup.sh").read_text()
+    first = setup.index(start)
+    return setup[first:setup.index("\n", setup.index(end, first) + len(end))]
+
+
+def _run_with_failing(program: str, script: str, folder: Path) -> subprocess.CompletedProcess:
+    (folder / program).write_text(f"#!/bin/sh\necho '{program}: no packages found' >&2\nexit 1\n")
+    (folder / program).chmod(0o755)
+    return subprocess.run(["bash", "-c", f"set -euo pipefail; {script}"], capture_output=True, text=True,
+                          env={"PATH": f"{folder}:/usr/bin:/bin"}, check=False)
+
+
+def test_setup_names_the_gl_package_when_no_nvidia_utils_package_is_installed(tmp_path):
+    flavour = _setup_statement('FLAVOUR="$(', "head -n 1")
+
+    shell = _run_with_failing("dpkg-query", f'BRANCH=615; {flavour}; echo "gl=libnvidia-gl-$BRANCH$FLAVOUR"', tmp_path)
+
+    assert (shell.returncode, shell.stdout) == (0, "gl=libnvidia-gl-615\n")
+
+
+def test_setup_names_the_driver_when_the_archive_has_no_gl_package(tmp_path):
+    version = _setup_statement('gl_version="$(', "exit}")
+
+    shell = _run_with_failing("apt-cache", f'BRANCH=615; FLAVOUR=; DRIVER=615.1; {version}; echo "v=$gl_version"',
+                              tmp_path)
+
+    assert (shell.returncode, shell.stdout) == (0, "v=\n")
+
+
+@pytest.mark.parametrize("imported, reinstalls", [("5.1.0", False), ("4.13.0", True), ("", True)])
+def test_setup_gives_back_opencv_pythons_cv2_when_another_owns_it(tmp_path, imported, reinstalls):
+    reinstall = _setup_statement('OPENCV="$(', "\nfi")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "python").write_text(
+        f"#!/bin/sh\nif [ \"$1\" = -c ]; then [ -n '{imported}' ] && echo '{imported}' && exit 0; exit 1; fi\n"
+        f"echo \"$*\" > {tmp_path}/pip\n")
+    (tmp_path / "bin" / "python").chmod(0o755)
+    (tmp_path / "constraints.txt").write_text("opencv-python-headless==4.13.0.92\nopencv-python==5.1.0.95\n")
+
+    shell = subprocess.run(["bash", "-c", f"set -euo pipefail; HERE={tmp_path}; VENV={tmp_path}; {reinstall}"],
+                           capture_output=True, text=True, check=False)
+
+    assert shell.returncode == 0, shell.stderr
+    assert (tmp_path / "pip").exists() == reinstalls
+    if reinstalls:
+        assert (tmp_path / "pip").read_text().split()[-1] == "opencv-python==5.1.0.95"
+    assert serve.cv2_mismatch(installation.pins((tmp_path / "constraints.txt").read_text()), "5.1.0") == []
+
+
+@pytest.mark.parametrize("files, downloaded, downloads", [
+    (3, "rev-b", False), (2, "rev-b", True), (3, "rev-a", True), (3, None, True),
+])
+def test_setup_downloads_the_assets_again_for_a_changed_revision(tmp_path, files, downloaded, downloads):
+    condition = _setup_statement('ASSETS_DOWNLOADED="$ROOT', "then")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    for index in range(files):
+        (assets / f"{index}.xml").write_text("")
+    if downloaded:
+        (tmp_path / "libero-assets.revision").write_text(f"{downloaded}\n")
+
+    shell = subprocess.run(
+        ["bash", "-c", f"set -euo pipefail; ROOT={tmp_path}; ASSETS={assets}; ASSET_FILES=3; ASSETS_REVISION=rev-b; "
+                       f"{condition} echo download; fi"],
+        capture_output=True, text=True, check=False)
+
+    assert (shell.returncode, shell.stdout) == (0, "download\n" if downloads else "")
+
+
 def test_physical_cores_counts_at_least_one():
-    assert serve.physical_cores() >= 1
+    assert installation.physical_cores() >= 1
+
+
+def test_pins_key_each_package_by_its_normalized_name_and_skip_comments():
+    assert installation.pins("# a comment\nhf_libero==0.1.6\n\nPyYAML==6.0.4\nzope.interface == 7.1 \n") == {
+        "hf-libero": "0.1.6", "pyyaml": "6.0.4", "zope-interface": "7.1"}
+
+
+def test_installed_version_names_an_installed_package_and_none_for_a_missing_one():
+    assert installation.installed_version("pytest") == pytest.__version__
+    assert installation.installed_version("no-such-package-installed-here") is None
+
+
+def test_an_episodes_error_carries_no_path_of_the_simulator_machine():
+    missing = FileNotFoundError(2, "No such file", "/home/someone/install/venv/lib/libero/assets/scene.xml")
+    devkit = RuntimeError("DevKit: ValueError: no input at /tmp/run/model/deployment for camera image")
+
+    assert simulation.error_text(missing) == "FileNotFoundError: [Errno 2] No such file: '<...>/scene.xml'"
+    assert simulation.error_text(devkit) == (
+        "RuntimeError: DevKit: ValueError: no input at <...>/deployment for camera image")
+    assert simulation.error_text(ValueError("actions of shape (3, 7)")) == "ValueError: actions of shape (3, 7)"
+    assert simulation.without_paths("a/b and 1/2 s stay; ./run/x too") == "a/b and 1/2 s stay; ./run/x too"
 
 
 def test_success_and_steps_follows_lerobot_evals_rule():
@@ -433,14 +619,29 @@ def _closed(connection):
         return True
 
 
-def _raw_devkit(address, session="raw-session", resume=False):
-    """A DevKit connection driven frame by frame: the hello is sent and the accept read."""
-    connection = socket.create_connection(address)
-    closed_loop.send_frame(connection, {"op": "hello", "benchmark": "stand-in", "protocol": closed_loop.PROTOCOL,
-                                        "token": TOKEN, "session": session, "resume": resume})
-    accepted, _ = closed_loop.receive_frame(connection)
-    assert accepted["op"] == "accept"
-    return connection
+class _DevKit:
+    """A DevKit's end driven frame by frame: it listens at the address, and each `join` takes the host's next
+    connection, sends the hello, and reads the accept."""
+
+    def __init__(self, address):
+        self.listener = socket.create_server(address)
+        self.listener.settimeout(10)
+        self.joined = 0
+
+    def join(self, session="raw-session", accepted=True, resume=None):
+        connection, _ = self.listener.accept()
+        connection.settimeout(10)
+        resume = self.joined > 0 if resume is None else resume
+        closed_loop.send_frame(connection, {"op": "hello", "benchmark": "stand-in", "protocol": closed_loop.PROTOCOL,
+                                            "token": TOKEN, "session": session, "resume": resume})
+        self.joined += 1
+        if accepted:
+            answer, _ = closed_loop.receive_frame(connection)
+            assert answer["op"] == "accept"
+        return connection
+
+    def close(self):
+        self.listener.close()
 
 
 def _reply(connection, request_id):
@@ -452,14 +653,15 @@ def _answer_until_done(connection):
     while True:
         header, _ = closed_loop.receive_frame(connection)
         if header["op"] == "done":
-            closed_loop.send_frame(connection, {"op": "bye"})
+            closed_loop.send_frame(connection, {"op": "bye"}, {"model-report.json": np.frombuffer(b"{}", np.uint8)})
             return header["records"]
         _reply(connection, header["id"])
 
 
 def test_broker_sends_unanswered_requests_again_and_ignores_a_stale_answer_after_a_resume(tmp_path):
     host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
-    first = _raw_devkit(address)
+    devkit = _DevKit(address)
+    first = devkit.join()
     request, _ = closed_loop.receive_frame(first)
     _reply(first, request["id"])
     unanswered, _ = closed_loop.receive_frame(first)
@@ -467,36 +669,74 @@ def test_broker_sends_unanswered_requests_again_and_ignores_a_stale_answer_after
     records = {}
 
     def resume():
-        second = _raw_devkit(address, resume=True)
+        second = devkit.join()  # the host connects again
         _reply(second, request["id"])  # a duplicate of an answer the host already has
         again, _ = closed_loop.receive_frame(second)
         records["sent_again"] = again["id"]
         _reply(second, again["id"])
         records["done"] = _answer_until_done(second)
 
-    devkit = threading.Thread(target=resume, daemon=True)
-    devkit.start()
+    thread = threading.Thread(target=resume, daemon=True)
+    thread.start()
     code = host.run()
-    devkit.join(10)
+    thread.join(10)
 
     assert code == broker.EXIT_OK
     assert records["sent_again"] == unanswered["id"] and len(records["done"]) == 6
     assert [session["resume"] for session in host.sessions] == [False, True]
 
 
+def test_broker_admits_the_same_run_again_when_its_first_accept_was_lost(tmp_path):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
+    devkit = _DevKit(address)
+    devkit.join(accepted=False).close()  # gone before the accept arrived: the DevKit still counts no session
+    records = {}
+
+    def again():
+        records["done"] = _answer_until_done(devkit.join(resume=False))
+
+    thread = threading.Thread(target=again, daemon=True)
+    thread.start()
+    code = host.run()
+    thread.join(10)
+
+    assert code == broker.EXIT_OK and len(records["done"]) == 6
+    assert [session["resume"] for session in host.sessions][-1] is False
+
+
 def test_broker_fails_the_run_when_the_devkit_does_not_come_back(tmp_path):
     host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit(), rejoin_wait_s=0.3)
-    connection = _raw_devkit(address)
+    devkit = _DevKit(address)
+    connection = devkit.join()
     closed_loop.receive_frame(connection)
+    devkit.close()  # the port stops answering
     connection.close()
 
     assert host.run() == broker.EXIT_DEVKIT
-    assert "did not come back within" in json.loads((tmp_path / "host" / "summary.json").read_text())["failure"]
+    assert "could not reach the DevKit again within" in json.loads(
+        (tmp_path / "host" / "summary.json").read_text())["failure"]
+
+
+def test_broker_stops_connecting_again_after_its_redials_without_an_answer(tmp_path):
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
+    devkit = _DevKit(address)
+
+    def drop_every_session():
+        for _ in range(broker.REDIALS + 1):
+            connection = devkit.join()
+            closed_loop.receive_frame(connection)  # a request, never answered
+            connection.close()
+
+    threading.Thread(target=drop_every_session, daemon=True).start()
+
+    assert host.run() == broker.EXIT_DEVKIT
+    assert json.loads((tmp_path / "host" / "summary.json").read_text())["failure"] == (
+        f"lost the DevKit {broker.REDIALS + 1} times in a row without an answer")
 
 
 def test_broker_fails_the_run_when_the_devkit_does_not_answer(tmp_path):
     host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit(), reply_wait_s=0.3)
-    connection = _raw_devkit(address)
+    connection = _DevKit(address).join()
     closed_loop.receive_frame(connection)  # and never answer
 
     assert host.run() == broker.EXIT_DEVKIT
@@ -575,53 +815,61 @@ def test_broker_gives_a_hung_episode_to_another_copy_after_the_episode_limit(tmp
     assert len(retried) == 1 and len(results["run"].records) == 6
 
 
-def test_broker_resumes_while_a_send_is_blocked_on_a_dead_path(tmp_path):
+def test_broker_connects_again_while_a_send_is_blocked_on_a_dead_path(tmp_path):
     def large_request_unit(episodes, settings, client):
         for episode in episodes:
             client.ask(episode, 0, "lift it", {"observation.state": np.zeros(8 << 20, np.float32)})  # 32 MiB
             client.record({**episode, "success": True, "steps": 1, "requests": 1})
 
     host, address = _start(tmp_path, copies=1, run_unit=large_request_unit)
-    silent = _raw_devkit(address)  # reads nothing more: the host's send fills the buffers and blocks
+    devkit = _DevKit(address)
+    silent = devkit.join()  # reads nothing more: the host's send fills the buffers and blocks
     assert _wait_for(lambda: host.pending and host.pending[0].sent_at)
+    silent.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    silent.close()  # the path breaks: the host's reader sees a reset while its sender is still blocked
     records = {}
 
     def resume():
-        records["done"] = _answer_until_done(_raw_devkit(address, resume=True))
+        records["done"] = _answer_until_done(devkit.join())
 
-    devkit = threading.Thread(target=resume, daemon=True)
-    devkit.start()
+    thread = threading.Thread(target=resume, daemon=True)
+    thread.start()
     code = host.run()
-    devkit.join(10)
-    silent.close()
+    thread.join(10)
 
     assert code == broker.EXIT_OK and len(records["done"]) == 6
 
 
-def test_broker_refuses_a_hello_with_arrays_and_a_connection_that_stays_silent(tmp_path, monkeypatch):
-    monkeypatch.setattr(broker, "HANDSHAKE_TIMEOUT_S", 0.3)
+def test_broker_fails_on_a_port_that_answers_outside_the_protocol(tmp_path):
     host, address = _start(tmp_path, copies=0, run_unit=None)
-    with_arrays = socket.create_connection(address)
-    closed_loop.send_frame(with_arrays, {"op": "hello", "token": TOKEN}, {"x": np.zeros(4, np.uint8)})
-    silent = socket.create_connection(address)
-    silent.settimeout(5)
-    with_arrays.settimeout(5)
+    listener = socket.create_server(address)
+    connection, _ = listener.accept()
+    closed_loop.send_frame(connection, {"op": "hello", "token": TOKEN}, {"x": np.zeros(4, np.uint8)})
 
-    assert _closed(with_arrays) and _closed(silent)  # without an answer
+    assert host.run() == broker.EXIT_DEVKIT
+    assert "answered outside the protocol" in json.loads((tmp_path / "host" / "summary.json").read_text())["failure"]
     assert host.session is None
+    connection.close()
 
 
-def test_broker_closes_connections_beyond_its_handshake_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr(broker, "MAX_HANDSHAKES", 2)
-    host, address = _start(tmp_path, copies=0, run_unit=None)
-    waiting = [socket.create_connection(address) for _ in range(2)]
-    assert _wait_for(lambda: host.handshakes._value == 0)
-    extra = socket.create_connection(address)
-    extra.settimeout(5)
+def test_broker_connects_again_when_the_devkit_stays_silent_in_the_handshake(tmp_path, monkeypatch):
+    monkeypatch.setattr(broker, "HANDSHAKE_TIMEOUT_S", 0.3)
+    host, address = _start(tmp_path, copies=1, run_unit=_stand_in_unit())
+    listener = socket.create_server(address)
+    silent, _ = listener.accept()  # sends no hello: the host gives up on it and connects again
+    listener.close()
+    records = {}
 
-    assert _closed(extra)
-    for connection in waiting:
-        connection.close()
+    def devkit():
+        records["done"] = _answer_until_done(_DevKit(address).join())
+
+    thread = threading.Thread(target=devkit, daemon=True)
+    thread.start()
+    code = host.run()
+    thread.join(10)
+    silent.close()
+
+    assert code == broker.EXIT_OK and len(records["done"]) == 6
 
 
 def test_broker_rejects_a_malformed_hello_with_a_reason(tmp_path):
@@ -631,9 +879,62 @@ def test_broker_rejects_a_malformed_hello_with_a_reason(tmp_path):
     host, address = _start(tmp_path, copies=0, run_unit=None, plan=fragile_plan)
     results = {}
 
-    _devkit(address, results).join(10)  # its hello has no episodes
+    devkit = _devkit(address, results)  # its hello has no episodes
+    assert host.run() == broker.EXIT_DEVKIT
+    devkit.join(10)
 
     assert "malformed hello: KeyError" in results.get("exit", "")
+
+
+# ---------------------------------------------------------------------- the stand-in policy
+
+
+def test_stand_in_policy_runs_a_libero_host_with_zero_actions_and_delivers_its_report(tmp_path, monkeypatch):
+    manifest = _manifest()
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "manifest.json").write_bytes(libero_manifest.manifest_bytes(manifest))
+    asked = []
+
+    def zero_checking_unit(episodes, settings, client):
+        for episode in episodes:
+            answer = client.ask(episode, 0, "pick it up", {"observation.state": np.zeros(8, np.float32)})
+            asked.append((settings["action_steps"], answer["actions"].shape, float(np.abs(answer["actions"]).sum())))
+            client.record({**episode, "success": False, "steps": 280, "requests": 1})
+
+    host, address = _start(tmp_path, copies=2, run_unit=zero_checking_unit,
+                           plan=lambda hello: serve.check_hello(manifest, hello))
+    monkeypatch.setenv("POLICY_HOST", address[0])
+    monkeypatch.setenv("POLICY_PORT", str(address[1]))
+    monkeypatch.setenv("SIMULATOR_HOST_TOKEN", TOKEN)
+    devkit = threading.Thread(target=stand_in_policy.main, daemon=True,
+                              args=(["--dataset", str(dataset), "--output", str(tmp_path / "devkit"), "--limit", "5"],))
+    devkit.start()
+
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_OK and not devkit.is_alive()
+    assert asked == [(10, (50, 7), 0.0)] * 5
+    report = json.loads((tmp_path / "host" / "devkit" / "stand-in-report.json").read_text())
+    assert (report["episodes"], report["available_episodes"], report["with_result"]) == (5, 40, 5)
+    assert report["request_arrays"] == {"observation.state": ["float32", [8]]}
+    assert (tmp_path / "host" / "devkit" / "stand-in-report.json").read_bytes() == (
+        tmp_path / "devkit" / "stand-in-report.json").read_bytes()
+    drawn = [tuple(key) for key in subset.sample(stand_in_policy.episodes(manifest), 5)]
+    hosted = [(record["suite"], record["task"], record["episode"])
+              for record in map(json.loads, (tmp_path / "host" / "devkit" / "episodes.jsonl").read_text().splitlines())]
+    assert sorted(hosted) == sorted(drawn)
+
+
+def test_stand_in_policy_sends_the_hello_a_libero_policy_sends():
+    manifest = libero_manifest.manifest_bytes(_manifest())
+
+    hello = stand_in_policy.hello([("libero_10", 1, 9)], manifest, 10)
+
+    assert hello == {"benchmark": "libero", "episodes": [["libero_10", 1, 9]], "action_steps": 10,
+                     "image_size": [256, 256], "manifest_sha256": hashlib.sha256(manifest).hexdigest()}
+    assert serve.check_hello(_manifest(), hello).settings == {"action_steps": 10, "image_size": [256, 256]}
 
 
 # ---------------------------------------------------------------------- the Isaac-GR00T LIBERO host
