@@ -139,6 +139,26 @@ def test_drawn_records_fail_a_run_with_an_episode_without_result(script: ModuleT
         script.drawn_records([("libero_10", 0, 0), ("libero_10", 0, 1)], records)
 
 
+def test_write_report_writes_the_report_and_the_records_and_returns_both_for_the_host(
+    script: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "pyneat", SimpleNamespace(__version__="0.0.0", build_info=dict))
+    records = [_record("libero_10", 0, 0, True), _record("libero_10", 0, 1, False)]
+    run = SimpleNamespace(records=records, devkit={"requests": 20},
+                          host={"host": "lerobot_libero", "copies": 4, "versions": {"lerobot": "0.7.0"}})
+
+    files = script.write_report(run, [("libero_10", 0, 1), ("libero_10", 0, 0)], 400, tmp_path, 0.0)
+
+    assert sorted(files) == ["episodes.jsonl", "model-report.json"]
+    assert files == {name: (tmp_path / name).read_bytes() for name in files}
+    assert [json.loads(line)["episode"] for line in files["episodes.jsonl"].splitlines()] == [1, 0]
+    dataset = json.loads(files["model-report.json"])["datasets"]["libero-lerobot"]
+    assert dataset["metrics"]["libero_success_rate"] == 0.5
+    assert (dataset["evaluated_samples"], dataset["available_samples"]) == (2, 400)
+    assert dataset["details"]["simulator_host"] == {"host": "lerobot_libero", "copies": 4,
+                                                    "versions": {"lerobot": "0.7.0"}}
+
+
 def test_success_rates_score_all_episodes_and_each_suite_present(script: ModuleType) -> None:
     records = [_record("libero_spatial", 0, 0, True), _record("libero_spatial", 0, 1, True),
                _record("libero_10", 0, 0, False), _record("libero_10", 0, 1, True)]

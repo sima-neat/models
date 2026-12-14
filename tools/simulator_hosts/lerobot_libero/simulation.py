@@ -9,6 +9,7 @@ gets back. Those rows are in robot units, the package's output, so no policy pos
 
 from __future__ import annotations
 
+import re
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -84,10 +85,26 @@ def run_episode(vector_environment: Any, environment_processors: tuple[Any, Any]
                        preprocessor=_Unchanged(), postprocessor=_Unchanged(), seeds=[episode["seed"]])
         record["success"], record["steps"] = success_and_steps(data["done"], data["success"])
     except Exception as error:  # recorded; the broker runs the episode again once
-        record.update(success=None, steps=None, error=f"{type(error).__name__}: {error}")
+        record.update(success=None, steps=None, error=error_text(error))
     record.update(requests=forwarder.requests, simulator_seconds=round(environment.seconds, 3),
                   wall_seconds=round(time.monotonic() - started, 3))
     return record
+
+
+def error_text(error: BaseException) -> str:
+    """An episode's error as its record carries it to the DevKit, whose log may be public: without the simulator
+    machine's paths. The copy reaches its broker over the loopback without a time limit, so no transport timeout
+    reaches a record; an episode that runs too long is the broker's to record."""
+    return without_paths(f"{type(error).__name__}: {error}")
+
+
+# An absolute path: a slash after a start, space, quote or bracket, then at least two path parts.
+_PATH = re.compile(r"(?<![\w.~-])/(?:[\w.+@~-]+/)+([\w.+@~-]*)")
+
+
+def without_paths(text: str) -> str:
+    """`text` with each absolute path replaced by its last part, as <...>/name."""
+    return _PATH.sub(lambda match: f"<...>/{match.group(1)}", text)
 
 
 def success_and_steps(done: Any, success: Any) -> tuple[bool, int]:
