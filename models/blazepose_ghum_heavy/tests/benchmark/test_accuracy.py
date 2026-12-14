@@ -61,13 +61,16 @@ def test_keypoints_map_the_coco_landmarks_from_the_crop_to_the_image(load_script
     assert presence == pytest.approx(0.8)
 
 
-def test_keypoints_read_the_outputs_by_size_in_any_layout(load_script: Callable[[str], ModuleType]) -> None:
+def test_keypoints_read_the_outputs_in_order_in_any_layout(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
-    outputs = [output.reshape(1, 1, 1, -1) for output in _outputs()]
+    records = np.arange(195, dtype=np.float32).reshape(39, 5) / 10
+    flat = _outputs(records, presence=0.7)
 
-    points, _ = accuracy.decode(outputs, 0.0, 0.0, 256.0)
+    expected = accuracy.decode(flat, 5.0, 7.0, 300.0)
+    points, presence = accuracy.decode([output.reshape(1, 1, 1, -1) for output in flat], 5.0, 7.0, 300.0)
 
-    assert points.shape == (17, 3)
+    np.testing.assert_array_equal(points, expected[0])
+    assert presence == pytest.approx(0.7) == expected[1]
 
 
 @pytest.mark.parametrize(("output", "value"), [(0, np.nan), (0, np.inf), (1, np.nan), (2, -np.inf)])
