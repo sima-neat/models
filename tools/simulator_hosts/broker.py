@@ -1,10 +1,12 @@
-"""Run a closed-loop benchmark's drawn episodes in a host's simulator copies for the one DevKit that dials in.
+"""Run a closed-loop benchmark's drawn episodes in a host's simulator copies for the one DevKit it connects to.
 
-The broker is what every simulator host shares. It accepts one DevKit run (model_inputs.closed_loop is the other
-end), hands units of episodes to the host's simulator copies, forwards every policy call of every copy to the DevKit
-in one first-in first-out stream, runs an episode that errored once more from its start, and sends the records back
-when each drawn episode has one. A host supplies what belongs to its benchmark: `check_hello`, which validates the
-DevKit's hello and turns the drawn episodes into units, and the copy process that runs a unit with `run_copy`.
+The broker is what every simulator host shares. It connects to the DevKit at POLICY_HOST:POLICY_PORT, again after a
+dropped connection, and accepts its run (model_inputs.closed_loop is the other end). It hands units of episodes to
+the host's simulator copies, forwards every policy call of every copy to the DevKit in one first-in first-out
+stream, runs an episode that errored once more from its start, sends the records back when each drawn episode has
+one, and saves the report the DevKit answers with under `devkit/` in the output folder, so the GPU machine holds
+every result of the run. A host supplies what belongs to its benchmark: `check_hello`, which validates the DevKit's
+hello and turns the drawn episodes into units, and the copy process that runs a unit with `run_copy`.
 
 Copies talk to the broker over a loopback socket in the same frames: `next` returns a `unit` or `stop`, `request`
 returns the DevKit's `reply` or `error`, and `record` stores one episode's result.
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 import socket
 import sys
 import threading
@@ -36,14 +39,18 @@ EXIT_EPISODES = 4
 ATTEMPTS = 2
 # What each episode record holds, in the DevKit's copy and in episodes.jsonl.
 RECORD_FIELDS = ("suite", "task", "episode", "seed", "success", "steps", "requests", "attempts", "error")
-# The whole handshake, from a connection to its hello: the DevKit sends the hello at once, so 30 s covers a slow path,
-# and a connection that sends nothing stops holding a thread.
+# The whole handshake, from a connection to its hello: the DevKit sends the hello at once, so 30 s covers a slow path.
 HANDSHAKE_TIMEOUT_S = 30.0
 # A hello lists the drawn episodes and the policy's settings, a few KiB even for every episode of a benchmark, and
 # carries no arrays: the host reads no more than this before it checks the token.
 HELLO_MAX_BYTES = 64 << 10
-# Connections in the handshake at once: a run has one DevKit and its re-dials, so more are closed unread.
-MAX_HANDSHAKES = 4
+# Between two attempts to reach the DevKit's port, while it starts or after a drop.
+DIAL_INTERVAL_S = 1.0
+# Enough for a tunnel or a network path that drops and comes back a few times in a row; a DevKit that drops the
+# connection more often without answering anything in between is broken, and connecting again only delays the failure.
+REDIALS = 3
+# The DevKit's report files, one name each: no folder, so that a file cannot land outside devkit/.
+REPORT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 
 class Rejected(Exception):
@@ -82,9 +89,9 @@ class Broker:
         accept: Mapping[str, Any],
         output: Path,
         *,
-        # A DevKit job may wait for the board and load the model before it dials.
+        # A DevKit job may wait for the board and load the model before its port answers.
         first_wait_s: float = 1800.0,
-        # The DevKit re-dials within its 30 s re-dial wait, twice over.
+        # After a drop the host connects again for this long; the DevKit waits for it twice as long.
         rejoin_wait_s: float = 60.0,
         # One answer takes well under a second; two minutes means the DevKit is stuck, not slow.
         reply_wait_s: float = 120.0,
@@ -110,55 +117,65 @@ class Broker:
         self.copies_seen = 0
         self.failure: tuple[int, str] | None = None
         self.delivered = False
+        # Connections lost since the DevKit last answered a request: the budget of connecting again is per outage.
+        self.drops = 0
         self.sessions: list[dict[str, Any]] = []
         self.timings: list[dict[str, Any]] = []
-        self.handshakes = threading.BoundedSemaphore(MAX_HANDSHAKES)
         # Each connected copy's unit in progress: its socket, episodes, the ones recorded, and when the current began.
         self.copies: dict[int, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ the DevKit
-    def serve_devkit(self, listener: socket.socket) -> None:
-        """Accept DevKit connections: the run's first, its resumed sessions, and others, which are rejected."""
-        while True:
-            connection, _ = listener.accept()  # its address stays out of the logs, which may be public
-            threading.Thread(target=self._serve_devkit_connection, args=(connection,), daemon=True).start()
+    def connect_devkit(self, address: tuple[str, int]) -> None:
+        """Connect to the DevKit's policy at `address`, and again whenever the connection drops, until the run ends.
 
-    def _serve_devkit_connection(self, connection: socket.socket) -> None:
-        if not self.handshakes.acquire(blocking=False):
-            _log("a DevKit connection closed unread: too many handshakes at once")
-            connection.close()
-            return
-        deadline = threading.Timer(HANDSHAKE_TIMEOUT_S, _shut_down, args=(connection,))
+        `_check_deadlines` bounds the attempts: `first_wait_s` for the first connection and `rejoin_wait_s` after a
+        drop. A connection that closes before the hello, such as one to a DevKit that is still starting, is tried
+        again; a hello this host rejects ends the run, because the same DevKit would send the same hello again.
+        """
+        while True:
+            with self.lock:
+                while self.devkit is not None and not self.failure and not self.delivered:
+                    self.lock.wait(1.0)
+                if self.failure or self.delivered:
+                    return
+            try:
+                connection = socket.create_connection(address, timeout=HANDSHAKE_TIMEOUT_S)
+            except OSError:  # not listening yet, or not again yet; the address stays out of the logs
+                time.sleep(DIAL_INTERVAL_S)
+                continue
+            if not self._join(connection):
+                time.sleep(DIAL_INTERVAL_S)
+
+    def _join(self, connection: socket.socket) -> bool:
+        """Read the DevKit's hello on a new connection, accept it or end the run with the reason, and read the
+        answers until the connection drops. False when the connection closed before its hello."""
         try:
-            deadline.start()
             connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             connection.settimeout(HANDSHAKE_TIMEOUT_S)
             hello, _ = receive_frame(connection, HELLO_MAX_BYTES, 0)
-            reason = self._admit(hello)
-        except (OSError, ConnectionError) as error:
-            _log(f"the DevKit handshake failed: {error}")
+        except ProtocolError as error:
+            self._fail(EXIT_DEVKIT, f"the DevKit's port answered outside the protocol: {error}")
             connection.close()
-            return
-        finally:
-            deadline.cancel()
-            self.handshakes.release()
-        connection.settimeout(None)
+            return True
+        except (OSError, ConnectionError) as error:
+            _log(f"the DevKit closed the connection before its hello: {error}")
+            connection.close()
+            return False
+        reason = self._admit(hello)
         if reason:
             _log(f"the DevKit rejected: {reason}")
             _send_quietly(connection, {"op": "reject", "reason": reason})
             connection.close()
-            return
-        with self.lock:
-            previous = self.devkit
-        if previous is not None:  # a resume: a send blocked on the old, silently dead path must give the lock back
-            _shut_down(previous)
+            self._fail(EXIT_DEVKIT, f"the DevKit's run was rejected: {reason}")
+            return True
+        connection.settimeout(None)
         with self.send_lock:
             try:
                 send_frame(connection, {"op": "accept", **self.accept, "episodes": self._total()})
             except OSError as error:
                 _log(f"the DevKit left during the handshake: {error}")
                 connection.close()
-                return
+                return False
             with self.lock:
                 self.devkit, self.down_since = connection, None
                 self.sessions.append({"resume": bool(hello.get("resume")), "at_s": self._elapsed()})
@@ -168,18 +185,27 @@ class Broker:
                 for call in resend:  # a resumed session gets the unanswered frames again, in their order
                     call.sent_at = time.monotonic()
                     send_frame(connection, call.header, call.arrays)
-            except OSError as error:  # the reader below notices the drop and waits for the next session
+            except OSError as error:  # the reader below notices the drop and connects again
                 _log(f"sending again to the DevKit failed: {error}")
         _log(f"the DevKit ready (session {len(self.sessions)}, {len(resend)} frames sent again)")
         self._read_answers(connection)
+        return True
+
+    def _fail(self, code: int, reason: str) -> None:
+        with self.lock:
+            self.failure = self.failure or (code, reason)
+            self.lock.notify_all()
 
     def _admit(self, hello: dict[str, Any]) -> str | None:
         if hello.get("op") != "hello":
             return f"expected hello, got {hello.get('op')!r}"
         if hello.get("protocol") != PROTOCOL:
             return f"protocol {hello.get('protocol')!r} is not this host's {PROTOCOL}"
-        if not hmac.compare_digest(str(hello.get("token", "")).encode(), self.token.encode()):
-            return "the token does not match this host's"
+        token = str(hello.get("token") or "")
+        if not hmac.compare_digest(token.encode(), self.token.encode()):  # no token on either end: no check
+            return ("the token does not match this host's" if token and self.token else
+                    "the DevKit sent a token but this host has none" if token else
+                    "this host has a token but the DevKit sent none")
         with self.lock:
             if self.session is not None:
                 if hello.get("session") != self.session or not hello.get("resume"):
@@ -220,16 +246,23 @@ class Broker:
                     call.answer = (header, arrays)
                 if header.get("op") == "reply":
                     self._time(call, header, answered_at)
+                    self.drops = 0
                 self.delivered = header.get("op") == "bye"
                 call.finished.set()
+                if self.delivered:
+                    break
         except (OSError, ConnectionError, ValueError) as error:
-            _log("the DevKit closed the connection after the run" if self.delivered else
-                 f"DevKit connection lost: {error}")
+            _log(f"DevKit connection lost: {error}")
+            _shut_down(connection)  # wakes a send blocked on a dead path, so that it gives the send lock back
             with self.lock:
+                self.drops += 1
+                if self.drops > REDIALS:
+                    self.failure = self.failure or (
+                        EXIT_DEVKIT, f"lost the DevKit {self.drops} times in a row without an answer")
                 if self.devkit is connection:
                     self.devkit, self.down_since = None, time.monotonic()
                 self.lock.notify_all()
-            connection.close()
+        connection.close()
 
     def _call(self, header: dict[str, Any], arrays: Mapping[str, np.ndarray]) -> _Call:
         """Queue one frame for the DevKit, send it when connected, and wait for its answer or the run's failure."""
@@ -333,12 +366,13 @@ class Broker:
 
     # ------------------------------------------------------------------ the run
     def run(self) -> int:
-        """Wait until every drawn episode has a record, deliver them, write the evidence, and return the exit code."""
+        """Wait until every drawn episode has a record, deliver them, save the DevKit's report, write the evidence,
+        and return the exit code."""
         with self.lock:
             while not self._complete() and not self.failure:
                 self._check_deadlines()
                 self.lock.wait(1.0)
-        bye = None
+        bye, report, problem = None, [], None
         if not self.failure:
             with self.lock:
                 records = [{name: record.get(name) for name in RECORD_FIELDS} for record in self._ordered_records()]
@@ -347,23 +381,41 @@ class Broker:
                 self.failure = (EXIT_DEVKIT, f"the records did not reach the DevKit: {done.failure}")
             else:
                 bye = done.answer[0]
-        self._write_evidence(bye)
+                report, problem = self._save_report(bye, done.answer[1])
+        with self.lock:
+            errored = [_key(record) for record in self.records.values() if record.get("error")]
+        if problem and not self.failure and not errored:  # an errored episode explains a missing report
+            self.failure = (EXIT_DEVKIT, problem)
+        self._write_evidence(bye, report)
         if self.failure:
             _log(f"run failed: {self.failure[1]}")
             return self.failure[0]
-        with self.lock:
-            errored = [_key(record) for record in self.records.values() if record.get("error")]
         if errored:
             _log(f"{len(errored)} episodes errored on every attempt: {errored}")
             return EXIT_EPISODES
         return EXIT_OK
 
+    def _save_report(self, bye: dict[str, Any], files: dict[str, np.ndarray]) -> tuple[list[str], str | None]:
+        """Write the report files the DevKit sent in `bye` under devkit/ in the output folder: their names, and the
+        reason when there is no report to keep. A name with a folder in it refuses the whole report."""
+        if not files:
+            return [], f"no report received from the DevKit: {bye.get('report_error') or 'its bye held no files'}"
+        refused = [name for name in files if not REPORT_NAME.fullmatch(name) or files[name].dtype != np.uint8]
+        if refused:
+            return [], f"the DevKit's report holds a file this host does not write: {refused[0]!r}"
+        folder = self.output / "devkit"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, data in files.items():
+            (folder / name).write_bytes(data.tobytes())
+        _log(f"saved the DevKit's report: {', '.join(sorted(files))}")
+        return sorted(files), None
+
     def _check_deadlines(self) -> None:
         now = time.monotonic()
         if self.devkit is None and self.down_since is None and now - self.started > self.first_wait_s:
-            self.failure = (EXIT_DEVKIT, f"no DevKit started a run in {self.first_wait_s:.0f} s")
+            self.failure = (EXIT_DEVKIT, f"no DevKit run started in {self.first_wait_s:.0f} s")
         elif self.down_since is not None and now - self.down_since > self.rejoin_wait_s:
-            self.failure = (EXIT_DEVKIT, f"the DevKit did not come back within {self.rejoin_wait_s:.0f} s")
+            self.failure = (EXIT_DEVKIT, f"could not reach the DevKit again within {self.rejoin_wait_s:.0f} s")
         elif self.devkit is not None and self.pending and self.pending[0].sent_at and \
                 now - self.pending[0].sent_at > self.reply_wait_s:
             self.failure = (EXIT_DEVKIT, f"no DevKit answer to request {self.pending[0].header.get('id')} "
@@ -402,7 +454,7 @@ class Broker:
             "queue_and_network_ms": round(max(0.0, round_trip_ms - devkit_ms), 1),
         })
 
-    def _write_evidence(self, bye: dict[str, Any] | None) -> None:
+    def _write_evidence(self, bye: dict[str, Any] | None, report: list[str]) -> None:
         self.output.mkdir(parents=True, exist_ok=True)
         with self.lock:  # copies may still record after a failure
             records = self._ordered_records() if self.plan else []
@@ -421,6 +473,7 @@ class Broker:
             "wall_s": round(self._elapsed(), 1),
             "devkit_sessions": sessions,
             "devkit_bye": bye,
+            "devkit_report": report,
             "requests": len(timings),
             "round_trip_ms": _percentiles([timing["round_trip_ms"] for timing in timings]),
             "devkit_ms": _percentiles([timing["devkit_ms"] for timing in timings]),
