@@ -159,8 +159,7 @@ compiled policy, PyNeat or Neat Core. It needs only Python with NumPy, and
 speaks the same protocol: it serves on `POLICY_HOST:POLICY_PORT`, draws the
 episodes from the same episode manifest with the same `--limit` sample, and
 answers every request with zero actions of the policy's shape, SmolVLA
-LIBERO's by default (`--action-shape 50 7`, `--action-steps 10`). The robot
-then stays still, so every episode runs to its step cap and fails: the run
+LIBERO's by default (`--action-shape 50 7`, `--action-steps 10`). The robot then stays still, so every episode runs to its step cap and fails: the run
 tests the machines, the connection and the host, not a policy.
 
 ```bash
@@ -215,8 +214,10 @@ Isaac-GR00T's own environment from its lock file, which the FP32 baseline runs
 in. On a machine with every system package in place, both take about 6 minutes
 and 18 GB, most of it uv's cache.
 
-Start it as in step 2, with `. <install-directory>/env.sh` and
-`python -m simulator_hosts.gr00t_libero.serve`. The default is at most 4 copies:
+Start it as in step 3, with `. <install-directory>/env.sh` and
+`python -m simulator_hosts.gr00t_libero.serve`; in a container image that holds
+the same installation, its Isaac-GR00T clone and `ffmpeg` included, mount the
+clone of this repository read-only as for the other host. The default is at most 4 copies:
 a DevKit answers a GR00T N1.7 request in about 193 ms, once per 8 steps of a
 copy, so a few copies keep it busy, and NVIDIA's client gives up on a request
 after 15 s. With four copies on a host whose simulator took 54 ms a step, the
@@ -224,8 +225,9 @@ DevKit was about 90 % busy and GR00T N1.7 LIBERO Spatial's 200 episodes, 3,429
 requests, took 12 minutes; LIBERO Object's and Goal's took 10 to 13 minutes.
 LIBERO 10's tasks are longer: its 200 episodes, 7,565 requests, took 26
 minutes, measured as two runs of 100 episodes. No copy starts an episode before
-the host has accepted the DevKit's hello. When the DevKit drops and dials again,
-the episodes waiting on it fail and run once more from their start.
+the host has accepted the DevKit's hello. When the connection drops and the host
+connects again, the episodes waiting on it fail and run once more from their
+start.
 
 NVIDIA's client records a video of every episode. The host writes them into
 `<host-output-directory>/videos/<suite>/`, one folder per episode and attempt;
@@ -233,10 +235,11 @@ an episode that runs to the 720-step cap takes about 1 MB, and a suite's 200
 episodes of GR00T N1.7 LIBERO Spatial took 51 MB.
 
 The FP32 baseline takes the DevKit's place on the GPU machine, in the
-environment `setup.sh --policy` installed:
+environment `setup.sh --policy` installed; start the host afterwards with the
+same `POLICY_HOST=127.0.0.1` and `POLICY_PORT`:
 
 ```bash
-SIMULATOR_HOST_ENDPOINT=127.0.0.1:<port> SIMULATOR_HOST_TOKEN=<token> PYTHONPATH=tools \
+POLICY_HOST=127.0.0.1 POLICY_PORT=<port> PYTHONPATH=tools \
   <install-directory>/policy-venv/bin/python models/<model-id>/scripts/fp32_baseline_accuracy.py \
   --source <fetched source folder> --dataset libero-gr00t=<dataset-directory> --output <directory>
 ```
@@ -244,8 +247,8 @@ SIMULATOR_HOST_ENDPOINT=127.0.0.1:<port> SIMULATOR_HOST_TOKEN=<token> PYTHONPATH
 It runs NVIDIA's own policy in FP32 instead of the BF16 that NVIDIA's server
 uses, and gives the action head the DevKit's noise for each request, which
 NVIDIA's policy otherwise draws inside the model. It checks that every weight it
-loaded equals the checkpoint's, and answers one blank request before it dials
-the host, since the GPU's first request takes about as long as NVIDIA's client
+loaded equals the checkpoint's, and answers one blank request before it starts
+listening for the host, since the GPU's first request takes about as long as NVIDIA's client
 waits. With 4 simulator copies, GR00T N1.7 LIBERO Spatial's 200 episodes took
 9 minutes and 19 GB of GPU memory; Object's and Goal's took 7 to 8 minutes and
 LIBERO 10's 14 minutes.
