@@ -20,14 +20,14 @@ Preprocessing:
 
 1. Take a square centered on the person's box, its side 1.65 times the box's longer side.
 2. Fill the parts of the square outside the image by repeating the image's edge pixels.
-3. Resize the square to 256×256 with bilinear resampling.
+3. Resize it to 256×256 bilinearly. Input pixel (u, v) samples image point (left + u × s / 256, top + v × s / 256), where (left, top) is the square's top left corner and s its side.
 4. Divide by 255.
 
 ## Outputs
 
 | Output | Size | Holds |
 |---|---|---|
-| `Identity` | 195 | 39 records of x and y in pixels of the 256×256 input, z (depth from the hip midpoint, on roughly the scale of x, smaller is nearer the camera), a visibility logit, and a landmark presence logit |
+| `Identity` | 195 | 39 records of x, y, z, a visibility logit, and a landmark presence logit |
 | `Identity_1` | 1 | the probability that the crop holds a person |
 | `Identity_4` | 117 | 39 records of x, y, and z in meters from the hip midpoint |
 
@@ -36,7 +36,7 @@ Postprocessing:
 1. Keep the crop when `Identity_1` is above 0.5.
 2. Keep the first 33 records of `Identity` and `Identity_4`, and drop records 33 to 38.
 3. Apply a sigmoid to each landmark's visibility and landmark presence logits.
-4. Map each landmark to the image: x to left + x × s / 256, and y to top + y × s / 256. Here (left, top) is the square's top left corner and s is its side.
+4. Map each landmark to the image: x to left + x × s / 256, y to top + y × s / 256, and z to z × s / 256. Before it, x and y are input pixels. z is depth from the hip midpoint, on about x's scale, smaller nearer the camera.
 
 Landmarks, the person's left side first in each pair:
 
