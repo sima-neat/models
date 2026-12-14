@@ -159,7 +159,12 @@ compiled policy, PyNeat or Neat Core. It needs only Python with NumPy, and
 speaks the same protocol: it serves on `POLICY_HOST:POLICY_PORT`, draws the
 episodes from the same episode manifest with the same `--limit` sample, and
 answers every request with zero actions of the policy's shape, SmolVLA
-LIBERO's by default (`--action-shape 50 7`, `--action-steps 10`). The robot then stays still, so every episode runs to its step cap and fails: the run
+LIBERO's by default (`--action-shape 50 7`, `--action-steps 10`). For the
+Isaac-GR00T LIBERO host, pass `--action-shape 16 7` and its `libero-gr00t`
+dataset: its manifest states the chunk, 8 actions executed of each 16, and the
+stand-in sends those values in its hello as a GR00T model does, and stops
+before it listens when `--action-shape` or `--action-steps` contradict them.
+The robot then stays still, so every episode runs to its step cap and fails: the run
 tests the machines, the connection and the host, not a policy.
 
 ```bash

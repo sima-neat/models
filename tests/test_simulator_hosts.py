@@ -4,6 +4,7 @@ the parts that need LeRobot, PyTorch or Isaac-GR00T skip where they are not inst
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import re
 import socket
@@ -1171,6 +1172,70 @@ def _gr00t_hello(**changes):
     hello = {"benchmark": "libero", "manifest_sha256": sha256, "action_steps": 8, "action_horizon": 16,
              "image_size": [256, 256], "episodes": [["libero_spatial", 1, 2], ["libero_spatial", 0, 1]]}
     return {**hello, **changes}
+
+
+def _gr00t_accuracy_script():
+    path = Path(__file__).resolve().parents[1] / "models/gr00t_n1_7_libero_spatial/scripts/accuracy.py"
+    spec = importlib.util.spec_from_file_location("gr00t_spatial_accuracy", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_stand_in_policy_sends_the_hello_a_gr00t_policy_sends():
+    manifest = gr00t_manifest.manifest_bytes(_gr00t_manifest())
+    drawn = [("libero_spatial", 1, 2), ("libero_spatial", 0, 1)]
+
+    hello = stand_in_policy.hello(drawn, manifest, stand_in_policy.ACTION_STEPS)
+
+    assert hello == _gr00t_accuracy_script().hello(drawn, manifest)
+    assert gr00t_serve.check_hello(_gr00t_manifest(), hello).settings["action_steps"] == 8
+
+
+@pytest.mark.parametrize("arguments, error", [
+    (["--action-steps", "10", "--action-shape", "16", "7"], "--action-steps 10: the manifest's host executes 8"),
+    ([], "--action-shape 50 7: the manifest's chunk has 16 actions"),
+])
+def test_stand_in_policy_stops_before_listening_when_its_chunk_contradicts_the_manifest(tmp_path, monkeypatch, capsys,
+                                                                                         arguments, error):
+    (tmp_path / "manifest.json").write_bytes(gr00t_manifest.manifest_bytes(_gr00t_manifest()))
+    monkeypatch.delenv("POLICY_HOST", raising=False)
+
+    with pytest.raises(SystemExit) as stopped:
+        stand_in_policy.main(["--dataset", str(tmp_path), "--output", str(tmp_path / "out"), *arguments])
+
+    assert stopped.value.code == 2 and error in capsys.readouterr().err
+
+
+def test_stand_in_policy_runs_the_gr00t_host_with_its_chunk(tmp_path, monkeypatch):
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "manifest.json").write_bytes(gr00t_manifest.manifest_bytes(_gr00t_manifest()))
+    asked = []
+
+    def zero_checking_unit(episodes, settings, client):
+        for episode in episodes:
+            answer = client.ask(episode, 0, "pick it up", {"state.x": np.zeros((1, 1, 1), np.float32)})
+            gr00t_shim.action_chunk(answer["actions"])
+            asked.append((settings["action_steps"], answer["actions"].shape))
+            client.record({**episode, "success": False, "steps": 720, "requests": 1})
+
+    host, address = _start(tmp_path, copies=2, run_unit=zero_checking_unit,
+                           plan=lambda hello: gr00t_serve.check_hello(_gr00t_manifest(), hello))
+    monkeypatch.setenv("POLICY_HOST", address[0])
+    monkeypatch.setenv("POLICY_PORT", str(address[1]))
+    monkeypatch.setenv("SIMULATOR_HOST_TOKEN", TOKEN)
+    devkit = threading.Thread(target=stand_in_policy.main, daemon=True, args=([
+        "--dataset", str(dataset), "--output", str(tmp_path / "devkit"), "--limit", "4", "--action-shape", "16", "7"],))
+    devkit.start()
+
+    code = host.run()
+    devkit.join(10)
+
+    assert code == broker.EXIT_OK and not devkit.is_alive()
+    assert asked == [(8, (16, 7))] * 4
+    assert (tmp_path / "host" / "devkit" / "stand-in-report.json").read_bytes() == (
+        tmp_path / "devkit" / "stand-in-report.json").read_bytes()
 
 
 def test_gr00t_check_hello_gives_each_drawn_episode_its_own_unit_in_the_manifests_order():
