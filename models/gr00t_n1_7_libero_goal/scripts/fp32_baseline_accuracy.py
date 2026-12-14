@@ -3,16 +3,17 @@ compiled policy.
 
 Usage, on the simulator host after `setup.sh <install-directory> --policy`, with the pinned files fetched by
 `model-registry fetch models/gr00t_n1_7_libero_goal` into <source folder>:
-    SIMULATOR_HOST_ENDPOINT=127.0.0.1:<port> SIMULATOR_HOST_TOKEN=<token> PYTHONPATH=tools \
+    POLICY_HOST=127.0.0.1 POLICY_PORT=<port> PYTHONPATH=tools \
     <install-directory>/policy-venv/bin/python fp32_baseline_accuracy.py --source <source folder> \
     --dataset libero-gr00t=<extracted dataset> --output <directory> [--limit <episodes>] [--save-requests <folder>]
 
-It takes the DevKit's place: it dials the simulator host started with tools/simulator_hosts/gr00t_libero/serve.py,
-sends the same hello, and answers each request with NVIDIA's own policy, Isaac-GR00T's Gr00tPolicy behind the
-Gr00tSimPolicyWrapper its LIBERO server uses, loaded from the pinned checkpoint, nvidia/GR00T-N1.7-LIBERO at 65854032,
-on the GPU, in FP32. Population, draw, records and score come from accuracy.py, so only the policy differs from the
-DevKit measurement. `--save-requests` also saves each request with the FP32 actions, which accuracy.py
---feeding-proof reads on the DevKit.
+then tools/simulator_hosts/gr00t_libero/serve.py with the same POLICY_HOST and POLICY_PORT. It takes the DevKit's place:
+it loads the policy, serves the simulator host, sends the same hello, and answers each request with NVIDIA's own policy,
+Isaac-GR00T's Gr00tPolicy behind the Gr00tSimPolicyWrapper its LIBERO server uses, loaded from the pinned checkpoint,
+nvidia/GR00T-N1.7-LIBERO at 65854032, on the GPU, in FP32. Population, draw, records and score come from accuracy.py, so
+only the policy differs from the DevKit measurement. It writes fp32-baseline.json and episodes.jsonl, which the host
+saves too. `--save-requests` also saves each request with the FP32 actions, which accuracy.py --feeding-proof reads on
+the DevKit.
 
 Three things differ from NVIDIA's server, each only inside this process, each accepting only the call NVIDIA's code
 makes today and failing on any other, and without a change to NVIDIA's files:
@@ -315,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     if dataset_id != accuracy.DATASET or not separator:
         parser.error(f"--dataset must be {accuracy.DATASET}=<directory>")
     manifest = (Path(directory) / accuracy.MANIFEST).read_bytes()
-    address, token = closed_loop.host_from_environment()
+    address, token = closed_loop.address_from_environment()
 
     available = accuracy.episodes(json.loads(manifest))
     drawn = subset.sample(available, args.limit)
@@ -337,16 +338,21 @@ def main(argv: list[str] | None = None) -> int:
     log(f"checkpoint loaded in FP32 and checked: {policy.weights}")
     log(f"scoring the FP32 checkpoint on {len(drawn)} of {len(available)} episodes on {policy.device}")
     started = time.monotonic()
-    run = closed_loop.answer_requests(address, token, accuracy.hello(drawn, manifest), answer)
-    records = accuracy.drawn_records(drawn, run.records)
-    args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "episodes.jsonl").write_text("".join(json.dumps(record) + "\n" for record in records))
-    metrics = {name: round(value, 4) for name, value in accuracy.success_rates(records).items()}
-    result = {"metrics": metrics, "evaluated_samples": len(records), "available_samples": len(available),
-              "seconds": round(time.monotonic() - started, 1), "checkpoint": f"{CHECKPOINT}@{REVISION}",
-              "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "simulator_host": run.host.get("versions")}
-    (args.output / "fp32-baseline.json").write_text(json.dumps(result, indent=1) + "\n")
-    print(json.dumps(metrics))
+
+    def report(run: closed_loop.Run) -> dict[str, bytes]:
+        records = accuracy.drawn_records(drawn, run.records)
+        args.output.mkdir(parents=True, exist_ok=True)
+        episodes_file, result_file = args.output / "episodes.jsonl", args.output / "fp32-baseline.json"
+        episodes_file.write_text("".join(json.dumps(record) + "\n" for record in records))
+        metrics = {name: round(value, 4) for name, value in accuracy.success_rates(records).items()}
+        result = {"metrics": metrics, "evaluated_samples": len(records), "available_samples": len(available),
+                  "seconds": round(time.monotonic() - started, 1), "checkpoint": f"{CHECKPOINT}@{REVISION}",
+                  "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "simulator_host": run.host.get("versions")}
+        result_file.write_text(json.dumps(result, indent=1) + "\n")
+        print(json.dumps(metrics))
+        return {path.name: path.read_bytes() for path in (result_file, episodes_file)}
+
+    closed_loop.answer_requests(address, token, accuracy.hello(drawn, manifest), answer, report)
     return 0
 
 

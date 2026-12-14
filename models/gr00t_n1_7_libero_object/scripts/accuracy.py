@@ -1,7 +1,7 @@
 """Score how many LIBERO Object tasks GR00T N1.7 LIBERO Object completes in the simulator, driving the robot from
 the DevKit.
 
-Usage: SIMULATOR_HOST_ENDPOINT=<simulator-host>:<port> SIMULATOR_HOST_TOKEN=<token> PYTHONPATH=tools \
+Usage: POLICY_HOST=<devkit-address> POLICY_PORT=<port> PYTHONPATH=tools \
     python accuracy.py --deployment <deployment folder> --dataset libero-gr00t=<extracted dataset> \
     --output <directory> [--limit <episodes>]
 
@@ -9,13 +9,14 @@ LIBERO runs on a GPU machine, the simulator host, inside Isaac-GR00T's own evalu
 (tools/simulator_hosts/gr00t_libero), as NVIDIA evaluates its GR00T LIBERO checkpoints: the robot's objects placed at
 random by each episode's seed, at most 720 steps, ending at success. The dataset's manifest lists 20 seeded episodes
 for each task of four suites; this checkpoint was fine-tuned on libero_object, so this script scores that suite's
-200 episodes, draws them with subset.sample, dials out to the host, and answers each of the host's requests with the
-compiled policy. A request holds the two camera images as NVIDIA's environment renders them, turned by 180 degrees,
-the robot state's seven named values (8 numbers) and the task instruction; the reply is the chunk of 16 actions in
-robot units, of which the host executes the first 8, as NVIDIA's evaluation does. The flow-matching noise of each
-request is drawn here from the episode's seed and the request's index in the episode, so the result does not depend
-on how many simulator copies run, and the FP32 baseline uses the same noise. The host returns one record per
-episode, and the score is the share of drawn episodes whose task succeeded.
+200 episodes, draws them with subset.sample, loads the compiled policy, serves the host on POLICY_HOST:POLICY_PORT, and
+answers each of the host's requests. A request holds the two camera images as NVIDIA's environment renders them, turned
+by 180 degrees, the robot state's seven named values (8 numbers) and the task instruction; the reply is the chunk of 16
+actions in robot units, of which the host executes the first 8, as NVIDIA's evaluation does. The flow-matching noise of
+each request is drawn here from the episode's seed and the request's index in the episode, so the result does not depend
+on how many simulator copies run, and the FP32 baseline uses the same noise. The host returns one record per episode,
+and the score is the share of drawn episodes whose task succeeded. The script writes model-report.json and
+episodes.jsonl into --output and sends both to the host, which saves them with its own evidence.
 
 `--feeding-proof <folder>` checks the inputs instead of running episodes: the folder holds requests and the FP32
 policy's actions saved by fp32_baseline_accuracy.py --save-requests, and the script prints how closely the compiled
@@ -77,24 +78,37 @@ def main(argv: list[str] | None = None) -> int:
     if dataset_id != DATASET or not separator:
         parser.error(f"--dataset must be {DATASET}=<directory>")
     manifest = (Path(directory) / MANIFEST).read_bytes()
-    address, token = closed_loop.host_from_environment()
+    address, token = closed_loop.address_from_environment()
 
     available = episodes(json.loads(manifest))
     drawn = subset.sample(available, args.limit)
-    model = load_model(deployment)
+    model = load_model(deployment)  # before the port opens, so that a port that answers means a ready policy
     log(f"scoring {len(drawn)} of {len(available)} episodes on the simulator host")
     started = time.monotonic()
-    run = closed_loop.answer_requests(address, token, hello(drawn, manifest), lambda request: answer(model, request))
+    closed_loop.answer_requests(address, token, hello(drawn, manifest), lambda request: answer(model, request),
+                                lambda run: write_report(run, drawn, len(available), args.output, started))
+    return 0
+
+
+def write_report(run: closed_loop.Run, drawn: list[tuple[str, int, int]], available: int, output: Path,
+                 started: float) -> dict[str, bytes]:
+    """Write model-report.json and episodes.jsonl from the host's records into `output`, and return both files by
+    name for the host.
+
+    Raises:
+        SystemExit: a drawn episode has no result.
+    """
     records = drawn_records(drawn, run.records)
-    args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "episodes.jsonl").write_text("".join(json.dumps(record) + "\n" for record in records))
+    output.mkdir(parents=True, exist_ok=True)
+    episodes_file = output / "episodes.jsonl"
+    episodes_file.write_text("".join(json.dumps(record) + "\n" for record in records))
     metrics = success_rates(records)
     report = from_accuracy({
         DATASET: {
             "metrics": metrics,
             "split": SPLIT,
             "evaluated_samples": len(records),
-            "available_samples": len(available),
+            "available_samples": available,
             "details": {
                 "inference_seconds": round(time.monotonic() - started, 1),
                 "successes": sum(record["success"] for record in records),
@@ -104,9 +118,9 @@ def main(argv: list[str] | None = None) -> int:
             },
         },
     })
-    report.save(args.output)
+    report_file = report.save(output)
     print(json.dumps({name: round(value, 4) for name, value in metrics.items()}))
-    return 0
+    return {path.name: path.read_bytes() for path in (report_file, episodes_file)}
 
 
 def episodes(manifest: dict[str, Any]) -> list[tuple[str, int, int]]:
