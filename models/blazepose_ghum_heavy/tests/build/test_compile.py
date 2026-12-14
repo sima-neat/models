@@ -15,10 +15,10 @@ from model_registry.errors import ValidationError
 from onnx import helper, numpy_helper
 
 OPSET = onnx_opset_version()
-# Limits on the 5 fidelity people. The values in the comments are local, not CI's: a Model Compiler 3.0.1.0 w16a16
-# compile of the 1.65 crop on top of 5c7077b4. Each limit allows at least nine times the local loss (1 - cosine) or
-# error, rounded to two decimals: three times for CI, whose compile has measured up to three times the local error,
-# and three times headroom over that. Landmark presence's is at least 0.05. Replace them with CI's after it compiles.
+# Limits on the 5 fidelity people. The values in the comments are what w16a16 lost in CI on Model Compiler 3.0.1.0,
+# at commit c15529fa, and a local compile matched them. At the 1.25 crop CI measured three times the local landmark
+# presence error, so each limit allows at least nine times the loss (1 - cosine) or error, rounded to two decimals,
+# and landmark presence's is at least 0.05.
 # A cosine follows an output's large values and ignores the scale of a single value, so the pose presence and the
 # sigmoid of the landmark logits get a ceiling on their error instead. Visibility's is on its mean error: w16a16
 # moves one landmark's visibility by 0.28, so a ceiling on its largest error would pass any change.
