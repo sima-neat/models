@@ -332,7 +332,8 @@ in this order:
    Input and Output boxes and **Details** beside it. This button opens a
    table of the tensors passed between steps with their data type, shape,
    scale, and zero point. Hover, focus or tap a processing stage for a short explanation of
-   what it does, with its processor named in a badge at the bottom. The top accent
+   what it does. The badge at the bottom shows **CPU** alone or pairs **DSP** or **MLA**
+   with its description. The top accent
    line and badge use the same colour as the graph. Input and Output have no tooltips.
    Tensor information stays under Details. A
    multi-component model whose `model.yaml` declares a `pipeline` also shows

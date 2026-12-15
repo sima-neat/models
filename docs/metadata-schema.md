@@ -552,9 +552,13 @@ feeds the fingerprints.
 - `published` (the default): scores the source model's authors published,
   copied by hand from a pinned page.
 - `fp32_baseline`: what the FP32 source model scores on the package's own
-  inputs and protocol, measured on a host by the model's
-  `scripts/fp32_baseline_accuracy.py`. Use it when no published score matches
-  the package's setup. No stage runs the script, and it is not a compile input.
+  inputs, measured on a host by the model's `scripts/fp32_baseline_accuracy.py`.
+  Use it when no published score matches the package's setup. Match the
+  deployment's protocol when possible; when the baseline uses a different
+  protocol (such as OpenAI beam decoding beside a greedy deployment), set
+  `accuracy_gate: false` with a `note` and code owner approval so it displays
+  without gating the 8% reference check. No stage runs the script, and it is
+  not a compile input.
 
 The model page shows each origin beside the measured scores under its own label,
 **Published** or **FP32 baseline**, and on their own when no build has an
@@ -567,7 +571,8 @@ accuracy report yet. Each entry has:
 | `script` | For an FP32 baseline: `scripts/fp32_baseline_accuracy.py`, which measured it. |
 | `dataset` | `id` and `split` of the evaluation set, such as `{id: coco-2017, split: val}`. |
 | `conditions` | How the scores were measured, such as input size, preprocessing, and precision. |
-| `note` | Optional caveat a reader needs, such as a split the source does not name. |
+| `note` | Optional caveat a reader needs, such as a split the source does not name. Required when `accuracy_gate` is `false`. |
+| `accuracy_gate` | Optional boolean, `true` when omitted. Set `false` (with a `note` and code owner approval) only when the reference uses a different protocol from the deployment and should display without gating the 8% reference check. |
 | `metrics` | A map from accuracy metric names to values, in each metric's unit from `tools/model_report/metrics.json`. |
 
 ```yaml

@@ -254,6 +254,12 @@ later or never. Apply them while you write.
   `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, comment the profile out
   instead ([the reference rule](../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)),
   because `model-registry validate` fails that `expected` value.
+- **Disabling `accuracy_gate` requires code owner approval.** Setting `accuracy_gate: false`
+  on a `reference_metrics` entry turns off the 8% reference accuracy gate for that entry
+  (default `true`). Use it only when the reference and deployment differ in protocol, such as
+  beam search with fallback versus greedy decoding, never to waive quantization loss. The
+  entry must carry a `note` stating the protocol difference, and a code owner in
+  `.github/CODEOWNERS` must approve the pull request.
 - **Comment out a profile that fails the reference test on `develop` before the merge into
   `main`.** The DevKit accuracy test fails a measured accuracy more than
   `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, but the stage still publishes

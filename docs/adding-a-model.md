@@ -554,8 +554,11 @@ model's [reference score](concepts.md#reference-score), relative to that score.
 The reference score is the model's FP32 baseline on the dataset. Without one,
 it is the score its authors published for the split the model evaluates. The
 check uses the first metric of that reference score that `expected` names. A
-dataset with no such reference score passes. Every model uses this limit,
-`ACCURACY_ALLOWED_REFERENCE_DROP` in `tools/model_registry/model_tests.py`.
+dataset with no such reference score passes. Entries with `accuracy_gate: false`
+(which require a `note` explaining the protocol difference and code owner
+approval) appear on the model page without gating this check. Every model uses
+this limit, `ACCURACY_ALLOWED_REFERENCE_DROP` in
+`tools/model_registry/model_tests.py`.
 
 Two checks apply it:
 
