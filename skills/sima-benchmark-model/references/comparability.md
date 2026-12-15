@@ -46,6 +46,8 @@ and select the build profile's tab. Compare these fields:
 
 The page's SoC power tile adds up separate power readings and a fixed 0.5 W
 estimate, and matches no single field of the report, so compare throughput, latency, and accuracy.
+The Inferences/Watt tile divides `throughput_fps` by that SoC power, so it is not the inverse of
+`energy_per_inference_joules`, which uses SoM power ([performance metrics](metrics.md#performance-metrics)).
 
 The **DevKit** card under Performance Details shows the MLA clock, the CPU clock,
 and the SoM memory the published result ran with. Read the memory of your own

@@ -163,6 +163,9 @@ visitor can see.
   developer view. `CUSTOMER_HIDDEN_METRICS` lists the metrics the customer view leaves out.
 - Add a new metric to `tools/model_report/metrics.json` and to `metrics.js` or
   `accuracy-metrics.js`. Tests keep their labels, units, and directions in step.
+- Compute a value that a tile shows and no metric holds, such as SoC power or
+  Inferences/Watt, in one function that `performanceCsv` also calls, so the CSV
+  lists every value the page shows.
 
 **Downloads**
 

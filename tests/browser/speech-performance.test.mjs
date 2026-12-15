@@ -35,6 +35,7 @@ test('a speech report leads with RTFx and the latency of one step, and shows no 
   assert.match(html, /Mean of the step latency\. Time for one step whose audio is ready/);
   assert.match(html, /audio features, encoder, and decoder run one after another, never in parallel/);
   assert.doesNotMatch(html, /Inferences\/Watt|inferences completed per second/);
+  assert.doesNotMatch(decodeURIComponent(html.match(/href="data:text\/csv;charset=utf-8,([^"]*)"/)[1]), /^Power,Inferences\/Watt,/m);
 });
 
 test('the performance card lists the stages of a step under its latency', () => {

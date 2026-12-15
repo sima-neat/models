@@ -66,6 +66,8 @@ const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts"];
 const PHY_WATTS = 0.5;
 const SOC_POWER_INFO = `The SoC's own rails, measured, plus a fixed ${PHY_WATTS} W estimate for its interfaces, such as PCIe, Ethernet, DDR, and camera.`;
 const SOC_PEAK_INFO = `Peak: the peaks of those rails plus the ${PHY_WATTS} W, an upper bound.`;
+const INFERENCES_PER_WATT = "Inferences/Watt";
+const INFERENCES_PER_WATT_NOTE = "Divides the pipeline throughput by SoC power, before rounding. Energy / inference uses SoM power instead.";
 
 // Names for the SoM power rails Sentinel reports, what each rail supplies, and its colour in the power bar.
 // The SoC rails come first: the power bar outlines them as one block, and the SoC rows name them.
@@ -204,14 +206,22 @@ function railReadings(measurements, key) {
   return [reading(power.mean), reading(power.maximum)];
 }
 
+// Pipeline inferences/s per watt of average SoC power, for the tile and the CSV. A report without a throughput,
+// such as speech, or without the SoC rails has none.
+function inferencesPerWatt(measurements) {
+  const soc = socPower(measurements)?.mean;
+  const throughput = metricDisplay(measurements.throughput_fps, metricDefinition("throughput_fps"))?.value;
+  return soc && Number.isFinite(throughput) ? (throughput / soc).toFixed(1) : null;
+}
+
 // Average SoC power, and the inferences per second each watt of it delivers. No metric holds either, so a
 // report without the SoC's rail readings shows neither tile.
 function socPowerTiles(measurements) {
   const soc = socPower(measurements)?.mean;
   if (!soc) return "";
-  const throughput = metricDisplay(measurements.throughput_fps, metricDefinition("throughput_fps"))?.value;
+  const perWatt = inferencesPerWatt(measurements);
   return tile("SoC power", soc.toFixed(2), "W", "", SOC_POWER_INFO)
-    + (Number.isFinite(throughput) ? tile("Inferences/Watt", (throughput / soc).toFixed(1), "", "SoC Power", `Pipeline throughput / SoC power.\n${SOC_POWER_INFO}`) : "");
+    + (perWatt ? tile(INFERENCES_PER_WATT, perWatt, "", "SoC Power", `Pipeline throughput / SoC power.\n${SOC_POWER_INFO}`) : "");
 }
 
 // A reading of several components heads one row per component, in run order, "—" for one without it; a card
@@ -387,8 +397,8 @@ function performanceDetails(performance, run) {
 }
 
 // The CSV download: every reading of the model as one table. Context comes first, then each card's
-// metrics, each component's accelerator-only readings, SoC power, every SoM rail, every CPU core, the remaining
-// measurements, and the MLA layers of each component.
+// metrics, each component's accelerator-only readings, SoC power, Inferences/Watt, every SoM rail, every CPU
+// core, the remaining measurements, and the MLA layers of each component.
 
 function performanceCsv(performance) {
   const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];
@@ -422,6 +432,8 @@ function performanceCsv(performance) {
     const [metric, note] = index ? ["Peak SoC power", `${SOC_POWER_INFO} ${SOC_PEAK_INFO}`] : ["SoC power", SOC_POWER_INFO];
     if (reading) add("Power", metric, reading.text, reading.unit, "", note);
   });
+  const perWatt = inferencesPerWatt(performance.measurements);
+  if (perWatt) add("Power", INFERENCES_PER_WATT, perWatt, "", "", INFERENCES_PER_WATT_NOTE);
   namedRails(performance.measurements).forEach((rail) => {
     add("Power rails", `${rail.name}, average`, rail.mean.toFixed(2), "W", rail.key);
     if (Number.isFinite(rail.maximum)) add("Power rails", `${rail.name}, peak`, rail.maximum.toFixed(2), "W", rail.key);
