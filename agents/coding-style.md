@@ -17,8 +17,12 @@ rewrites the model in PyTorch and publishes the files its application reads, and
 Keep the code simple and keep the structure of the two references. Add a helper, option, guard,
 or fallback only when you can name the build, stage, or reader that breaks without it.
 
-Read both before writing or reviewing a model script. Where a reference script or another
-model's script differs from a rule on this page, the rule wins, because some older recipes
+Read both before writing or reviewing a model script. For a step neither example covers,
+look for the same step in a model from the same family, then in one that solves the same
+task. Check that the inputs and outputs match before reusing its approach.
+
+Where a reference script or another model's script differs from a rule on this page,
+the rule wins, because some older recipes
 predate the rules, such as a `compile.py` without a temporary directory or an `audit_mpk`.
 These rules cover ONNX models. An LLM or VLM recipe follows [LLiMa language and
 vision-language models](../docs/adding-a-model.md#llima-language-and-vision-language-models).
@@ -512,6 +516,10 @@ changes only `model.yaml`. A test alone does not reach it.
   `.json`, `.npy`, and `.npz` output, because nothing shared checks those files.
 - `tests/build/test_compile.py` checks that the recipe reads each declared build profile and
   rejects an undeclared one, and runs each surgery rewrite on a fixture graph.
+  When profiles differ in calibration, check both the method the recipe selects and the data
+  it passes to `quantize()`. For example, [YOLO26n's compile tests](../models/yolo26n/tests/build/test_compile.py)
+  check that `w8a8` passes the calibration samples and that `w8a16` and `w16a16` pass `None` with
+  `SkipCalibration()`.
 - `tests/benchmark/test_performance.py` holds the checks the [tests
   step](../docs/adding-a-model.md#set-up-teststestsyaml) shows and the [MLA stats
   check](../docs/benchmarking.md#mla-profiling). For an image model it also checks that the

@@ -163,6 +163,12 @@ visitor can see.
   developer view. `CUSTOMER_HIDDEN_METRICS` lists the metrics the customer view leaves out.
 - Add a new metric to `tools/model_report/metrics.json` and to `metrics.js` or
   `accuracy-metrics.js`. Tests keep their labels, units, and directions in step.
+- Name each pipeline and speech reading in the catalog table with its label in
+  `metrics.js`, as the model page does. The page's latency tile can show the
+  accelerator-only latency, so a reader takes an unnamed table latency for that reading.
+- Compute a value that a tile shows and no metric holds, such as SoC power or
+  Inferences/Watt, in one function that `performanceCsv` also calls, so the CSV
+  lists every value the page shows.
 
 **Downloads**
 
@@ -187,8 +193,9 @@ visitor can see.
 3. Run `npm run typecheck --prefix website`.
 4. Run `npm run build:portal --prefix website`.
 5. Run `npm run smoke:portal --prefix website`.
-6. Open each changed page in `preview.py` at desktop and phone width, in light and
-   dark.
+6. Open each changed page in `preview.py` at desktop, tablet (about 768 pixels) and
+   phone width, in light and dark. A table that fits the desktop and stacks on a phone
+   can still overflow between the two.
 
 `build:portal` and `smoke:portal` need a Python with the repository installed, as
 [Run the browser locally](#run-the-browser-locally) describes.
@@ -371,9 +378,8 @@ A build with no package falls back to a download button that includes every
 model-pack component from the selected variant's workflow build, commit, branch,
 target, and compiler. All
 variants show a confirmation dialog listing component names, actual archive filenames, and file sizes.
-Choose **Download N files** to start the transfers in parallel, or **Cancel**
-(or Escape) to leave without starting any downloads. Cancel also works while
-links are being prepared. Single-file variants require confirmation with **Download 1 file**.
+For multiple files, choose **Download** beside each component. For one file,
+choose **Download 1 file**. **Cancel** or Escape closes the dialog.
 Numerical-fidelity **Download JSON** remains a separate report download.
 
 **Download package** saves the published package under its registry filename:
@@ -381,10 +387,10 @@ a ZIP of the component MPKs and declared resources. A single-component build
 published before packages became ZIPs stays a bare MPK until its next compile.
 The dialog labels the file MPK or ZIP.
 
-All temporary URLs are prepared before any transfer starts. If preparation
-fails, the dialog reports the error and allows retrying. Files stream directly
-to the browser's download manager, which may request permission for multiple
-downloads; use that manager to monitor or cancel transfers once started.
+Each click requests a fresh temporary URL. If that request fails, the dialog
+reports the error and lets you retry. Files stream directly
+to the browser's download manager. Use direct links because the deployed site's
+`frame-src 'none'` policy blocks iframe downloads.
 
 For a local preview using live staging data:
 

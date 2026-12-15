@@ -110,7 +110,18 @@ introduction says, and check the change against each requirement they state.
 - **Accuracy.** When upstream documents an evaluation for this exact checkpoint, compare
   its dataset, split, sample selection, preprocessing, decoding, and scoring with
   `accuracy.py`. Report any difference the description omits. For an FP32 baseline, check
-  that it scores the same inputs with the same protocol as the build.
+  that it scores the same inputs with the same protocol as the build, or that an entry with
+  `accuracy_gate: false` states the protocol difference in `note` and has code owner
+  approval ([`rules.md` "Tests"](../../rules.md#tests)).
+- **Published scores.** Check each published score the browser pairs with a measured
+  score by dataset ID and metric. Report incompatible tests as a major finding even
+  when the description explains the difference. Recommend commenting out only the
+  incompatible score and keeping or adding a comparable
+  [FP32 baseline](../../../docs/metadata-schema.md#reference-metrics).
+- **Gains over FP32.** If a build beats its FP32 baseline in the direction specified by
+  `tools/model_report/metrics.json`, verify the checkpoint, inputs,
+  evaluation protocol and reproducibility. Report a material gain that the evidence
+  cannot explain as a major finding, even when the accuracy check passes.
 - **Conversion and surgery.** `convert.py` exports and `surgery.py` rewrites as `rules.md`
   splits them, `convert.py` calls `surgery.py` and publishes the graphs after surgery, and
   `compile.py` compiles each conversion output as it is. Each rewrite has a purpose in the

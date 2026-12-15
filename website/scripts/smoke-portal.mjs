@@ -629,6 +629,30 @@ async function checkGenerativeBenchmark(browser, url) {
   }
 }
 
+async function checkPackageDownload(page) {
+  // Match the deployed site's restriction and serve a tiny cross-origin ZIP response.
+  await page.evaluate(() => {
+    const policy = document.createElement('meta');
+    policy.httpEquiv = 'Content-Security-Policy';
+    policy.content = "frame-src 'none'";
+    document.head.append(policy);
+  });
+  const url = page.url();
+  const archive = 'https://downloads.example/model.zip';
+  await page.route('**/artifacts/package', route => route.fulfill({json: {artifact: {download_url: archive}}}));
+  await page.route(archive, route => route.fulfill({
+    contentType: 'application/zip', body: 'fixture',
+  }));
+  await page.locator('.download-action[data-download="package"]').click();
+  const [download] = await Promise.all([
+    page.waitForEvent('download', {timeout: 5000}),
+    page.locator('#download-confirm').click(),
+  ]);
+  if (download.url() !== archive || await download.failure() || page.url() !== url) {
+    throw new Error('Expected the model package to download without leaving the model page');
+  }
+}
+
 // A portal without its license list offers no download at all, so check a model on each side of the rule.
 async function checkLicensedDownloads(browser, base) {
   for (const [model, offered] of [['resnet_50', true], ['superpoint', false]]) {
@@ -639,6 +663,7 @@ async function checkLicensedDownloads(browser, base) {
       const downloads = await page.locator('[data-download="package"], [data-download-variant]').count();
       if (Boolean(downloads) !== offered) throw new Error(`${model} ${offered ? 'offers no download' : 'offers a download its license forbids'}`);
       if (await page.locator('.download-unavailable').count() !== (offered ? 0 : 1)) throw new Error(`${model} shows the wrong download notice`);
+      if (offered) await checkPackageDownload(page);
       console.log(`ok  Licensed downloads · ${model}`);
     } finally { await page.close(); }
   }

@@ -171,9 +171,17 @@
       "type": "array",
       "items": {
         "type": "object", "additionalProperties": false, "required": ["dataset", "conditions", "metrics"],
-        "if": {"required": ["origin"], "properties": {"origin": {"const": "fp32_baseline"}}},
-        "then": {"required": ["script"], "not": {"required": ["source"]}},
-        "else": {"required": ["source"], "not": {"required": ["script"]}},
+        "allOf": [
+          {
+            "if": {"required": ["origin"], "properties": {"origin": {"const": "fp32_baseline"}}},
+            "then": {"required": ["script"], "not": {"required": ["source"]}},
+            "else": {"required": ["source"], "not": {"required": ["script"]}}
+          },
+          {
+            "if": {"required": ["accuracy_gate"], "properties": {"accuracy_gate": {"const": false}}},
+            "then": {"required": ["note"]}
+          }
+        ],
         "properties": {
           "origin": {"enum": ["published", "fp32_baseline"], "default": "published"},
           "source": {"type": "string", "format": "uri", "pattern": "^https://"},
@@ -184,6 +192,7 @@
           },
           "conditions": {"type": "string", "minLength": 1},
           "note": {"type": "string", "minLength": 1},
+          "accuracy_gate": {"type": "boolean", "default": true},
           "metrics": {"type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"type": "number"}}
         }
       }
