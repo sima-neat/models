@@ -125,7 +125,8 @@ asks from someone who redistributes the model, and `downloadable`. The model
 page shows the name and summary in its License section and offers the model's
 downloads only when `downloadable` is `true`. A model whose license forbids
 redistribution still compiles and benchmarks in CI, and its page shows **Not
-available for download**.
+available for download**. CI also publishes `downloadable` in the branch's catalog,
+so that `sima-cli models download` can apply the same decision.
 
 Read the license at the source model's repository before declaring it. When it
 is not listed, add an entry, validated by
@@ -551,13 +552,19 @@ feeds the fingerprints.
 - `published` (the default): scores the source model's authors published,
   copied by hand from a pinned page.
 - `fp32_baseline`: what the FP32 source model scores on the package's own
-  inputs and protocol, measured on a host by the model's
-  `scripts/fp32_baseline_accuracy.py`. Use it when no published score matches
-  the package's setup. No stage runs the script, and it is not a compile input.
+  inputs, measured on a host by the model's `scripts/fp32_baseline_accuracy.py`.
+  Use it when no published score matches the package's setup. Match the
+  deployment's protocol when possible; when the baseline uses a different
+  protocol (such as OpenAI beam decoding beside a greedy deployment), set
+  `accuracy_gate: false` with a `note` and code owner approval so it displays
+  without gating the 8% reference check. No stage runs the script, and it is
+  not a compile input.
 
-The model page shows each origin beside the measured scores under its own label,
-**Published** or **FP32 baseline**, and on their own when no build has an
-accuracy report yet. Each entry has:
+The model page shows each measured score with its difference from one reference on
+the same dataset: the FP32 baseline, or the published score when the dataset has no
+baseline. The developer UI also lists each origin under its own label,
+**Published** or **FP32 baseline**. When no build has an accuracy report yet, the
+page shows the reference scores on their own. Each entry has:
 
 | Field | Meaning |
 | --- | --- |
@@ -566,7 +573,8 @@ accuracy report yet. Each entry has:
 | `script` | For an FP32 baseline: `scripts/fp32_baseline_accuracy.py`, which measured it. |
 | `dataset` | `id` and `split` of the evaluation set, such as `{id: coco-2017, split: val}`. |
 | `conditions` | How the scores were measured, such as input size, preprocessing, and precision. |
-| `note` | Optional caveat a reader needs, such as a split the source does not name. |
+| `note` | Optional caveat a reader needs, such as a split the source does not name. Required when `accuracy_gate` is `false`. |
+| `accuracy_gate` | Optional boolean, `true` when omitted. Set `false` (with a `note` and code owner approval) only when the reference uses a different protocol from the deployment and should display without gating the 8% reference check. |
 | `metrics` | A map from accuracy metric names to values, in each metric's unit from `tools/model_report/metrics.json`. |
 
 ```yaml
@@ -596,6 +604,16 @@ dataset has none, the published score on the split the model evaluates is, so a
 published score measured under a protocol the package cannot match fails the
 test until the baseline exists. Measure the baseline before the first run on
 such a dataset.
+
+When a published entry scores a metric the package measures on the same dataset `id` but
+comes from a different test, such as other preprocessing or another protocol, comment it
+out so that the model page does not show the two side by side. Put it after
+`reference_metrics`, under the line
+`# The published table, kept for reference and not shown:` and a commented
+`# reference_metrics:` line, and say why in the comment above `reference_metrics`. When no
+comparable published score remains for that dataset, keep or add an `fp32_baseline` entry
+([FP32 baseline](local-accuracy-development.md#fp32-baseline)), so that the accuracy check
+keeps a reference.
 
 ## Validation
 

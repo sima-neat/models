@@ -12,8 +12,12 @@ it in one pass. Two model folders are the reference:
 Keep the code simple and keep the structure of the two references. Add a helper, option, guard,
 or fallback only when you can name the build, stage, or reader that breaks without it.
 
-Read both before writing or reviewing a model script. Where a reference script or another
-model's script differs from a rule on this page, the rule wins, because some older recipes
+Read both before writing or reviewing a model script. For a step neither example covers,
+look for the same step in a model from the same family, then in one that solves the same
+task. Check that the inputs and outputs match before reusing its approach.
+
+Where a reference script or another model's script differs from a rule on this page,
+the rule wins, because some older recipes
 predate the rules, such as a `compile.py` without a temporary directory or an `audit_mpk`.
 These rules cover ONNX models. An LLM or VLM recipe follows [LLiMa language and
 vision-language models](../docs/adding-a-model.md#llima-language-and-vision-language-models).
@@ -206,6 +210,10 @@ changes only `model.yaml`. A test alone does not reach it.
 - `validate_export` checks the written ONNX: the opset with
   `require_onnx_opset_version(model)`, the input and output names in order, their float
   dtypes and static shapes, and that the file holds every tensor itself.
+- When upstream ships its model code only as a file in its repository, not in a package
+  `requirements-convert.txt` can pin, the conversion file set pins that file at the
+  checkpoint's commit, and `convert.py` imports it from beside the checkpoint with
+  `importlib`, so the reference is upstream's own code (`models/superpoint_open`).
 - The script runs the upstream framework and ONNX Runtime on seeded random inputs (`SEEDS`),
   compares the tensors the package keeps with `np.testing.assert_allclose`, and prints one line
   that names the passed check and the output path.
@@ -310,7 +318,8 @@ changes only `model.yaml`. A test alone does not reach it.
 - It takes `read_rgb`, `letterbox_to_720p`, and the frame size from `model_inputs.frame`, and
   keeps `sample_image`, which says which image the model is measured on.
 - `workload` is one line that names the dataset, the image, the frame, the preprocessing, and
-  the decoder settings the script chose.
+  the decoder settings the script chose. When the result needs CPU steps the Model does not
+  run, such as a matcher's match extraction, it ends with `Not timed:` and names them.
 - Its Neat options, and those of `accuracy.py`, ask for each preprocessing step with the
   settings that describe it: a color format, a preset or `normalize.has_explicit_stats = True`,
   and `resize.mode` or `pad_value` with `resize.enable = AutoFlag.On`, so the resize runs with
@@ -404,6 +413,10 @@ changes only `model.yaml`. A test alone does not reach it.
   framework comparison.
 - `tests/build/test_compile.py` checks that the recipe reads each declared build profile and
   rejects an undeclared one, and runs each surgery rewrite on a fixture graph.
+  When profiles differ in calibration, check both the method the recipe selects and the data
+  it passes to `quantize()`. For example, [YOLO26n's compile tests](../models/yolo26n/tests/build/test_compile.py)
+  check that `w8a8` passes the calibration samples and that `w8a16` and `w16a16` pass `None` with
+  `SkipCalibration()`.
 - `tests/benchmark/test_performance.py` holds the checks the [tests
   step](../docs/adding-a-model.md#set-up-teststestsyaml) shows and the [MLA stats
   check](../docs/benchmarking.md#mla-profiling). For an image model it also checks that the

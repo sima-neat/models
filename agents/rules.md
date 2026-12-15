@@ -260,6 +260,12 @@ later or never. Apply them while you write.
   `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, comment the profile out
   instead ([the reference rule](../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)),
   because `model-registry validate` fails that `expected` value.
+- **Disabling `accuracy_gate` requires code owner approval.** Setting `accuracy_gate: false`
+  on a `reference_metrics` entry turns off the 8% reference accuracy gate for that entry
+  (default `true`). Use it only when the reference and deployment differ in protocol, such as
+  beam search with fallback versus greedy decoding, never to waive quantization loss. The
+  entry must carry a `note` stating the protocol difference, and a code owner in
+  `.github/CODEOWNERS` must approve the pull request.
 - **Comment out a profile that fails the reference test on `develop` before the merge into
   `main`.** The DevKit accuracy test fails a measured accuracy more than
   `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, but the stage still publishes
@@ -275,6 +281,16 @@ later or never. Apply them while you write.
 
 - **Approval comes from the server.** Read `approved_deployments` and
   `branch_deployments` as Vulcan returns them. Never write or infer one.
+- **Check `sima-cli` before you change what it reads.** `sima-cli models` reads each branch's
+  catalog, reads the registry runs and their reports, and downloads the package as a ZIP, an
+  MPK, or an LLiMa folder through its manifest. No test here runs it. Before you add, rename,
+  remove, or reinterpret a field or file in one of these, read the code that uses it in
+  `sima_cli/models/` of [`sima-neat/sima-cli`](https://github.com/sima-neat/sima-cli), on
+  `develop` and in the latest release. The change must work with the installed release, which
+  customers update on their own schedule. The new `sima-cli` must work with older catalogs
+  too, because a branch's catalog changes only when a commit that contains the change
+  publishes it. The description names the code you read, what it does in both cases, and the
+  `sima-cli` pull request when one is needed.
 
 ### Dependency pins
 

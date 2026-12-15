@@ -276,8 +276,8 @@ DevKit, because `accuracy.py` imports `model_inputs.subset` and
 
 When no published score matches the package's setup, such as SuperGlue's 512
 keypoints from a 640x480 image, the model page can show an FP32 baseline instead:
-what the unquantized source model scores on the same inputs and protocol. A
-standalone `scripts/fp32_baseline_accuracy.py` measures it by hand on a host. It runs an
+what the unquantized source model scores on the same inputs (and normally the same
+protocol). A standalone `scripts/fp32_baseline_accuracy.py` measures it by hand on a host. It runs an
 FP32 ONNX with ONNX Runtime and scores it with the model's own `accuracy.py`,
 so only the model execution differs from the DevKit stage. Its docstring names the ONNX
 it reads: the output of the model's own `convert.py`, such as DETR's, or that output
@@ -294,9 +294,14 @@ release of an image library can change the resized pixels and move the score.
 
 Copy its metrics into a `reference_metrics` entry with `origin: fp32_baseline`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
-its output in the pull request. No stage runs the script and no fingerprint includes it,
-so adding or editing it reruns nothing, and the ONNX you convert locally need not match
-the sha256 of the file Vulcan Model Convert published.
+its output in the pull request. When the baseline uses a different decoding
+protocol from the deployment (such as Whisper's OpenAI standard decoding beside
+a greedy deployment), record that protocol in `conditions`, set
+`accuracy_gate: false`, and explain the difference in `note` (which requires
+code owner approval) so the score displays without gating the 8% reference
+check. No stage runs the script and no fingerprint includes it, so adding or
+editing it reruns nothing, and the ONNX you convert locally need not match the
+sha256 of the file Vulcan Model Convert published.
 
 ### Report and publication
 
@@ -319,8 +324,6 @@ A failed test still publishes the report, then fails the workflow run. See [CI
 and registry publication](benchmarking.md#ci-and-registry-publication) for the
 shared flow.
 
-The model browser shows each dataset's result in the accuracy section. The
-first four metrics appear as tiles and the rest in a table. Each metric shows
-its reference score when `reference_metrics` records one for the same dataset.
-The section also shows the evaluated sample count. The catalog and the Compare page use the first
-declared dataset.
+The model browser shows each dataset's result as a row of the
+[Accuracy table](model-browser.md#the-model-page). The catalog and the Compare page
+use the first declared dataset.

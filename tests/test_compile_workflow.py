@@ -179,6 +179,8 @@ def test_compile_workflow_has_independent_build_stages() -> None:
         "benchmark",
         "benchmark-without-compiles",
         "publish-selection",
+        "production-portal",
+        "publish-production-model-browser",
         "report-partial-publication",
     }
 
@@ -371,12 +373,13 @@ def test_portal_checks_gate_browser_publication_independently_of_model_processin
 
     assert jobs["portal"]["uses"] == "./.github/workflows/developer-docs.yml"
     assert "portal" in ancestors("publish-model-browser")
+    assert "production-portal" in ancestors("publish-production-model-browser")
     for job_id in (
         "plan", "authorize-runner-classes", "initialize-catalog", "compile", "publish-candidates",
         "publish-catalog", "benchmark", "benchmark-without-compiles", "publish-selection",
         "report-partial-publication",
     ):
-        assert "portal" not in ancestors(job_id), job_id
+        assert {"portal", "production-portal"}.isdisjoint(ancestors(job_id)), job_id
     # Model validation and registry configuration must still succeed before planning.
     assert "if" not in jobs["plan"]
     assert load(WORKFLOWS / "target-branch-checks.yml")["jobs"]["portal"]["uses"] == (
@@ -577,6 +580,47 @@ def test_main_publishes_its_selection_after_the_catalog_and_benchmarks(branch, c
     assert job["permissions"]["id-token"] == "write"
     assert "model-registry publish-selection" in publish["run"]
     assert '--git-sha "$GITHUB_SHA"' in publish["run"]
+
+
+@pytest.mark.parametrize("event, branch, environment, expected", [
+    ("push", "main", "production", True),
+    ("push", "main", "staging", False),
+    ("push", "develop", "production", False),
+    ("workflow_dispatch", "main", "production", False),
+])
+def test_production_browser_builds_only_for_a_push_to_main_in_production(event, branch, environment, expected) -> None:
+    jobs = load(WORKFLOW)["jobs"]
+    values = {
+        "github.event_name": event,
+        "github.ref": f"refs/heads/{branch}",
+        "needs.select.outputs.vulcan_environment": environment,
+    }
+
+    assert evaluate(jobs["production-portal"]["if"], values) is expected
+
+
+@pytest.mark.parametrize("attempt, portal, selection, expected", [
+    (1, "success", "success", True),
+    (1, "success", "failure", False),
+    (1, "success", "skipped", False),
+    (1, "failure", "success", False),
+    (1, "skipped", "success", False),
+    (2, "success", "success", False),
+])
+def test_production_browser_publishes_only_on_the_first_attempt(attempt, portal, selection, expected) -> None:
+    job = load(WORKFLOW)["jobs"]["publish-production-model-browser"]
+    values = {
+        "!cancelled()": True,
+        "github.run_attempt": attempt,
+        "needs.production-portal.result": portal,
+        "needs.publish-selection.result": selection,
+    }
+
+    # It reads resolve-vulcan-config's outputs, which are production's because production-portal ran.
+    assert set(job["needs"]) == {"production-portal", "resolve-vulcan-config", "publish-selection"}
+    # Without it, a release run whose compiles and benchmarks are skipped would skip the deploy.
+    assert job["if"].startswith("!cancelled()")
+    assert evaluate(job["if"], values) is expected
 
 
 def test_catalog_snapshot_carries_this_revision_without_build_outputs() -> None:
