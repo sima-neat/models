@@ -560,9 +560,11 @@ feeds the fingerprints.
   without gating the 8% reference check. No stage runs the script, and it is
   not a compile input.
 
-The model page shows each origin beside the measured scores under its own label,
-**Published** or **FP32 baseline**, and on their own when no build has an
-accuracy report yet. Each entry has:
+The model page shows each measured score with its difference from one reference on
+the same dataset: the FP32 baseline, or the published score when the dataset has no
+baseline. The developer UI also lists each origin under its own label,
+**Published** or **FP32 baseline**. When no build has an accuracy report yet, the
+page shows the reference scores on their own. Each entry has:
 
 | Field | Meaning |
 | --- | --- |

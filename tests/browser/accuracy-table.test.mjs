@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+
+globalThis.window = {MODEL_REGISTRY_CONFIG: {repository: {organization: 'sima-neat', name: 'models'}}};
+globalThis.location = {search: ''};
+globalThis.document = {documentElement: {dataset: {}}, getElementById: () => null};
+
+const {accuracyPanel} = await import(new URL('../../artifact-browser/accuracy-section.js', import.meta.url));
+
+const run = {id: 'run-1', target_platform: 'modalix'};
+const fleurs = {id: 'fleurs', split: 'test', evaluated_samples: 647, available_samples: 647};
+const librispeech = {id: 'librispeech', split: 'test-other', evaluated_samples: 2000, available_samples: 2939};
+
+// The Accuracy section of a build whose report scores `datasets`, beside the model's `reference` scores.
+function section(datasets, reference = []) {
+  const report = {schema: 'sima.model-report', schema_version: 1, stage: 'accuracy', runtime: {}, datasets};
+  const datasetNames = {fleurs: 'FLEURS', librispeech: 'LibriSpeech', 'coco-2017': 'COCO 2017'};
+  return accuracyPanel({profile: 'w8a16', reference, accuracy: {run, parameters: {}, report, datasetNames}}, 'speech');
+}
+
+const table = (html) => html.slice(html.indexOf('<table'), html.indexOf('</table>'));
+const headings = (html) => [...table(html).matchAll(/<th scope="col">([^<]+)/g)].map(([, label]) => label.replace('&nbsp;', ''));
+const rows = (html) => table(html).split(/<tr data-accuracy-dataset="[^"]*">/).slice(1)
+  .map((row) => row.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+const caption = (html) => html.match(/<p id="accuracy-caption" class="accuracy-caption">(.*?)<\/p>/s)?.[1].replace(/<svg.*?<\/svg>/gs, '');
+
+const speech = {
+  'fleurs-en-us-test': {...fleurs, metrics: {cer: 0.02, wer: 0.047}},
+  'librispeech-val': {...librispeech, metrics: {wer: 0.0391, cer: 0.0166}},
+};
+const baseline = (dataset, metrics) => ({origin: 'fp32_baseline', dataset, metrics});
+
+test('every dataset is a row and every metric a column marked with its better direction', () => {
+  const html = section(speech, [
+    baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462, cer: 0.0196}),
+    baseline({id: 'librispeech', split: 'test-other'}, {wer: 0.0401, cer: 0.0175}),
+  ]);
+  assert.deepEqual(headings(html), ['Dataset', 'Samples', 'WER', 'CER']);
+  assert.equal(table(html).match(/aria-label="Lower is better" title="Lower is better">↓/g).length, 2);
+  // At phone width a cell is its own heading, so its label names the direction too.
+  assert.match(table(html), /<td data-label="WER ↓">/);
+  assert.deepEqual(rows(html), [
+    'FLEURS 647 4.70% (+0.08) 2.00% (+0.04)',
+    'LibriSpeech 2,000 of 2,939 3.91% (−0.10) 1.66% (−0.09)',
+  ]);
+  assert.match(html, /aria-label="\+0\.08 from FP32 baseline 4\.62%" data-tooltip="FP32 baseline 4\.62%"/);
+  assert.equal(caption(html), '(±) Difference from the FP32 baseline, in percentage points.');
+  assert.match(html, /evaluated on FLEURS using 647 samples and on LibriSpeech using 2,000 of 2,939 samples\./);
+});
+
+test('the FP32 baseline is the reference when a dataset also has published scores', () => {
+  const html = section({'fleurs-en-us-test': speech['fleurs-en-us-test']}, [
+    {dataset: {id: 'fleurs', split: 'test'}, metrics: {wer: 0.0451, cer: 0.01}, source: 'https://example.com/paper'},
+    baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462}),
+  ]);
+  // The baseline scores no CER, so CER has no difference: one row compares with one reference.
+  assert.deepEqual(rows(html), ['FLEURS 647 4.70% (+0.08) 2.00%']);
+  assert.equal(caption(html), '(±) Difference from the FP32 baseline, in percentage points.');
+  assert.doesNotMatch(table(html), /Published/);
+});
+
+test('a dataset without a baseline compares with its published score, and the caption names each reference', () => {
+  const html = section(speech, [
+    baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462}),
+    {dataset: {id: 'librispeech', split: 'test-other'}, metrics: {wer: 0.0381}, source: 'https://example.com/paper'},
+  ]);
+  assert.match(html, /data-tooltip="Published 3\.81%"/);
+  assert.equal(caption(html), '(±) Difference in percentage points: FLEURS from the FP32 baseline, LibriSpeech from the '
+    + '<a class="measurement-link" href="https://example.com/paper" target="_blank" rel="noreferrer">published score</a>.');
+});
+
+test('a result with no reference score shows its scores alone', () => {
+  const html = section(speech);
+  assert.deepEqual(rows(html), [
+    'FLEURS 647 4.70% 2.00%',
+    'LibriSpeech 2,000 of 2,939 3.91% 1.66%',
+  ]);
+  assert.equal(caption(html), undefined);
+});
+
+test('the table shows four metrics, and a dataset without one of them shows a dash', () => {
+  const coco = {id: 'coco-2017', split: 'val', evaluated_samples: 5000, available_samples: 5000};
+  const html = section({
+    'coco-2017-val': {...coco, metrics: {coco_ar1: 0.3, coco_ap_small: 0.2, coco_ap75: 0.43, coco_ap50: 0.57, coco_map: 0.401}},
+    'fleurs-en-us-test': {...fleurs, metrics: {coco_map: 0.39}},
+  });
+  assert.deepEqual(headings(html), ['Dataset', 'Samples', 'mAP 50–95', 'AP50', 'AP75', 'AP small']);
+  assert.deepEqual(rows(html), [
+    'COCO 2017 5,000 40.10% 57.00% 43.00% 20.00%',
+    'FLEURS 647 39.00% — — —',
+  ]);
+  // The developer view lists the fifth metric under each dataset's Evaluation details.
+  assert.match(html, /Evaluation details: COCO 2017/);
+  assert.match(html, /<h4>Additional metrics<\/h4>.*AR@1/s);
+});
+
+test('differences in other units are named as each score\'s unit', () => {
+  const html = section({'scene-flow-val': {id: 'scene-flow', evaluated_samples: 10, available_samples: 10, metrics: {epe: 0.75, d1_all: 0.96}}},
+    [{dataset: {id: 'scene-flow', split: 'test'}, metrics: {epe: 0.73}}]);
+  assert.deepEqual(rows(html), ['scene-flow 10 0.750 px (+0.020) 0.96%']);
+  assert.equal(caption(html), '(±) Difference from the published score, in each score\'s unit.');
+});
+
+test('a reference entry\'s note follows the caption, so a gap that is not only quantization says so', () => {
+  const note = 'The deployment decodes greedily, so the gap includes decoding differences';
+  const html = section({'fleurs-en-us-test': speech['fleurs-en-us-test']}, [
+    {...baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462}), note},
+    {dataset: {id: 'fleurs', split: 'test'}, metrics: {wer: 0.0451}, note: 'A note of a reference the table does not use'},
+  ]);
+  assert.equal(caption(html), `(±) Difference from the FP32 baseline, in percentage points. ${note}.`);
+  assert.match(html, /<table aria-describedby="accuracy-caption">/);
+});
+
+test('datasets that share a display name go by their model.yaml names', () => {
+  const html = section({
+    'fleurs-en-us-test': speech['fleurs-en-us-test'],
+    'fleurs-de-de-test': {...fleurs, metrics: {wer: 0.06}},
+  }, [baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462})]);
+  assert.deepEqual(rows(html).map((row) => row.split(' ')[0]), ['fleurs-en-us-test', 'fleurs-de-de-test']);
+  assert.match(html, /Evaluation details: fleurs-de-de-test/);
+  assert.match(html, /evaluated on fleurs-en-us-test using 647 samples and on fleurs-de-de-test using 647 samples\./);
+});
+
+test('a result that records no sample counts shows a dash for them', () => {
+  const html = section({'fleurs-en-us-test': {id: 'fleurs', split: 'test', metrics: {wer: 0.047}}});
+  assert.deepEqual(rows(html), ['FLEURS — 4.70%']);
+  assert.match(html, /evaluated on FLEURS\./);
+  assert.doesNotMatch(html, /aria-describedby/);
+});
+
+test('names and notes from the registry are escaped', () => {
+  const html = section({'<b>set': {id: 'x', evaluated_samples: 1, available_samples: 1, metrics: {'<i>metric': 0.5}}},
+    [{...baseline({id: 'x'}, {'<i>metric': 0.4}), note: '<script>'}]);
+  assert.doesNotMatch(html, /<b>|<i>|<script>/);
+  assert.match(html, /data-accuracy-dataset="&lt;b&gt;set"/);
+});

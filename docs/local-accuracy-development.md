@@ -315,8 +315,6 @@ A failed test still publishes the report, then fails the workflow run. See [CI
 and registry publication](benchmarking.md#ci-and-registry-publication) for the
 shared flow.
 
-The model browser shows each dataset's result in the accuracy section. The
-first four metrics appear as tiles and the rest in a table. Each metric shows
-its reference score when `reference_metrics` records one for the same dataset.
-The section also shows the evaluated sample count. The catalog and the Compare page use the first
-declared dataset.
+The model browser shows each dataset's result as a row of the
+[Accuracy table](model-browser.md#the-model-page). The catalog and the Compare page
+use the first declared dataset.

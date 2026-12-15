@@ -44,6 +44,11 @@ and select the build profile's tab. Compare these fields:
 | performance | `metrics.latency_avg_ms` | Pipeline latency |
 | accuracy | `datasets["<source id>"].metrics.<metric>` | the metric's label, such as mAP 50–95 for `coco_map`, shown as a percentage |
 
+The Accuracy table has a row for each dataset and a column for each of the first four
+metrics. A number in brackets after a score, such as **(−1.34)**, is the score's
+difference from the FP32 baseline or the published score that the line under the table
+names. It is not part of the score, so compare your result with the score before it.
+
 The page's SoC power tile adds up separate power readings and a fixed 0.5 W
 estimate, and matches no single field of the report, so compare throughput, latency, and accuracy.
 The Inferences/Watt tile divides `throughput_fps` by that SoC power, so it is not the inverse of
