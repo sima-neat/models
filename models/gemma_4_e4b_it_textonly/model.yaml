@@ -51,3 +51,10 @@ accuracy:
   - {id: gsm8k, variant: val, sha256: 76827afa392693d4e0461d7cd8017492a7f6da91e84610ada5079d311e384729, size_bytes: 365032, samples: 80}
 
 performance: {}
+
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: gsm8k, split: test}
+  conditions: BF16 Transformers, greedy decoding, 80 samples, seed 0
+  metrics: {gsm8k_exact_match: 0.7875}

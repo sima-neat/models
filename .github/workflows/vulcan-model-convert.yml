@@ -13,15 +13,6 @@ on:
         description: Model directory ID
         required: true
         type: string
-      reference_mode:
-        description: Temporary branch test for manual reference accuracy
-        type: choice
-        options: ['off', datasets, validate, score]
-        default: 'off'
-      large_gpu:
-        description: Use a 48 GB GPU for checkpoints with 8 billion parameters or more
-        type: boolean
-        default: false
       conversion:
         description: Conversion entry in the model's model.yaml
         default: default
@@ -29,20 +20,7 @@ on:
 permissions:
   contents: read
 jobs:
-  reference:
-    if: inputs.reference_mode != 'off' && inputs.reference_mode != ''
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/vulcan-model-reference-accuracy.yml
-    with:
-      environment: ${{ inputs.environment }}
-      model: ${{ inputs.model }}
-      mode: ${{ inputs.reference_mode }}
-      large_gpu: ${{ inputs.large_gpu }}
-    secrets: inherit
   config:
-    if: inputs.reference_mode == 'off' || inputs.reference_mode == ''
     permissions:
       contents: read
       id-token: write

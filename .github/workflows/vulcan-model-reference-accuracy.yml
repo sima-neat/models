@@ -5,8 +5,8 @@ on:
     inputs:
       environment:
         type: choice
-        options: [staging, production]
-        default: staging
+        options: [production, staging]
+        default: production
         required: true
       model:
         description: GenAI model directory ID
@@ -20,20 +20,6 @@ on:
         required: true
       large_gpu:
         description: Use a 48 GB GPU for checkpoints with 8 billion parameters or more
-        type: boolean
-        default: false
-  workflow_call:
-    inputs:
-      environment:
-        required: true
-        type: string
-      model:
-        required: true
-        type: string
-      mode:
-        required: true
-        type: string
-      large_gpu:
         type: boolean
         default: false
 

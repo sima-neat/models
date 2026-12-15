@@ -368,18 +368,23 @@ lists the queued and skipped profiles. Benchmark an LLM or VLM with a single-mod
 
 ## Reference accuracy workflow
 
-Dispatch with a model ID and environment. The job requests an On-Demand GPU and uses the environment's dataset reader
-only to resolve and unpack the archives declared for the W4A16 profile. Choose `datasets`
-to stop there. For models with `parameter_count_billion` of 8 or more, select `large_gpu`
-for 48 GB of GPU memory. Smaller models use 24 GB. Use `validate` to load the checkpoint and prepare an example from each
-dataset before running `score`. An approved account's read token is needed for gated
-checkpoints. Pass it only to the baseline step.
+Dispatch with a model ID. The default environment is production. The job requests an
+On-Demand GPU and uses the environment's dataset reader only to resolve and unpack
+the W4A16 archives. Choose `datasets` to stop there. If a dataset has no registered
+source, check that the environment's Dataset Registry package lists that dataset
+and variant. The staging and production catalogs can differ.
+
+For models with `parameter_count_billion` of 8 or more, select `large_gpu` for 48 GB
+of GPU memory. Smaller models use 24 GB. Use `validate` to load the checkpoint and
+prepare an example from each dataset before running `score`. Gated checkpoints
+require an approved account's read token. Pass it only to the baseline step.
 
 The score job uploads only aggregate JSON and a proposed `reference_metrics` block.
 Review the pins and counts before committing that block. Keep generated answers local.
 No push runs the workflow and no job publishes a reference as a DevKit result.
-Before the workflow reaches the default branch, a temporary caller on a feature branch
-can use `workflow_call`. Remove that caller before merge.
+Dispatch by name is available once the workflow is on the default branch.
+To test it earlier, temporarily add `workflow_call` and a caller on the feature
+branch. Remove both before merge.
 
 ## Conversion workflow
 
