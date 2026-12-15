@@ -71,6 +71,16 @@ file. It saves the quantized model there, and a compile adds the compiled
 archive and `quantization_manifest.json`, which records the effective
 `activation_precision`, `weight_precision`, and `device`.
 
+Read the processors of the archive's `_mpk.json` plugins after a compile. When an
+output's last dimension is not a multiple of 16, the compiler adds an EV74
+`slice_transform` plugin after the MLA stage, which drops the padding lanes of
+the MLA's output. A graph whose output head is padded to a multiple of 16 with
+zero rows ends with the output cast alone, and the application drops the extra
+lanes itself. A whole BF16 transformer policy, a ResNet-18 backbone with four
+encoder layers and one decoder layer at 480x640, compiled into one MLA stage
+with default quantize options, with its rank-2 and rank-3 tensors inside the
+graph and rank-4 inputs and outputs.
+
 ## QAT QDQ exports
 
 For FP32 4D image QAT exports, use the default ONNX command with INT8 settings.
@@ -96,3 +106,11 @@ export SIMA_MLA_SIM_PARALLEL=<lower-thread-count>
 
 Lower values reduce peak memory but can increase compilation time. Do not
 prescribe `1` by default.
+
+## CPU affinity on a shared host
+
+On a host whose cores report more than two frequencies, the compiler logs
+`more than two frequencies detected` and binds its thread pool to the cores it
+takes for the fast ones, replacing an affinity set with `taskset`. To keep a
+compile on its cores, set the affinity of the compile's processes again after
+that line, for example with `taskset -apc <cores> <pid>`.
