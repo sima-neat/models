@@ -48,7 +48,6 @@ calibrations:
 
 build_profiles:
   w8a16:
-    runner_class: expensive
     components:
       model:
         # scripts/config.py sets each graph's precision: INT8 weights with BF16 activations, and the attention
