@@ -150,8 +150,10 @@ Choose the path before step 2:
    shifts the INT8 ranges.
 
    [Quantize and compile](references/quantize_compile.md) covers PyTorch, dynamic
-   shapes, calibration images, precision, QAT QDQ exports, memory errors, and the
-   import API for other inputs. Done when `<build_dir>/<model_basename>/` holds
+   shapes, calibration images, precision, QAT QDQ exports, memory errors, the
+   import API for other inputs, and the advanced `--type-conversions-on-mla`
+   option for a model that takes and returns float32 tensors with no Neat
+   preprocessing or box decoding. Done when `<build_dir>/<model_basename>/` holds
    the compiled `*_mpk.tar.gz` archive and `quantization_manifest.json`.
 
 6. **Verify.** Run each check that applies:

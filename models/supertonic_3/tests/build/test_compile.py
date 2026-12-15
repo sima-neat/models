@@ -116,7 +116,16 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
     quantized = Quantized()
 
     class Loaded:
-        def quantize(self, *, calibration_data: Any, quantization_config: Any, model_name: str, log_level: int) -> Any:
+        def quantize(
+            self,
+            *,
+            calibration_data: Any,
+            quantization_config: Any,
+            model_name: str,
+            log_level: int,
+            type_conversions_on_mla: bool,
+        ) -> Any:
+            assert type_conversions_on_mla is True
             assert quantization_config is quantization
             assert model_name == mpk_filename(model, PROFILE_ID, component_id).removesuffix("_mpk.tar.gz")
             assert calibration_data is None

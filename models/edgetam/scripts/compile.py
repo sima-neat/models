@@ -50,8 +50,11 @@ MODEL_ID = "edgetam"
 # components, on CHECK_FRAMES of its frames, and is not calibrated on.
 CALIBRATION_CLIPS = 12
 CHECK_FRAMES = 8
-# The terminal EV74 plugin only converts the MLA result to the float32 interface.
-OUTPUT_KERNELS = {"pass_through", "cast_transform", "dequantization_transform"}
+# The terminal plugin only brings the result to the float32 interface. EV74 plugins convert the image encoder's. The
+# MLA converts the other components' itself, so they end in the MLA or in an EV74 plugin that only slices off the
+# MLA's padding or gathers several outputs; a cast or dequantization there means the conversion stayed on the EV74.
+OUTPUT_KERNELS = {"MLA", "pass_through", "slice_transform"}
+IMAGE_ENCODER_OUTPUT_KERNELS = OUTPUT_KERNELS | {"cast_transform", "dequantization_transform"}
 
 
 def _component_parameters(profile_id: str) -> dict[str, dict[str, Any]]:
@@ -162,9 +165,12 @@ def audit_mpk(archive: Path, component: str) -> None:
     if inputs != expected:
         raise RuntimeError(f"{component} MPK input interface {inputs}, expected {expected}")
     terminal = plugins[-1] if plugins else {}
-    kernel = str(terminal.get("config_params", {}).get("kernel", ""))
+    kernel = "MLA" if str(terminal.get("processor", "")).upper() == "MLA" else str(
+        terminal.get("config_params", {}).get("kernel", "")
+    )
     outputs = sorted(node.get("size") for node in terminal.get("output_nodes", []))
-    if kernel not in OUTPUT_KERNELS or outputs != sorted(
+    allowed = IMAGE_ENCODER_OUTPUT_KERNELS if component == "image_encoder" else OUTPUT_KERNELS
+    if kernel not in allowed or outputs != sorted(
         int(np.prod(shape)) * 4 for shape in interface["outputs"].values()
     ):
         raise RuntimeError(f"{component} MPK output interface mismatch: kernel {kernel!r}, sizes {outputs}")
@@ -198,12 +204,16 @@ def quantize_component(build: ComponentBuild, samples: list[dict[str, np.ndarray
         flexible_batch_size=False,
     )
     print(f"Quantizing {component} as {parameters['precision']} with {len(samples)} samples", flush=True)
+    # Neat preprocessing quantizes the image encoder's frame. The other components take and return float32 tensors
+    # that nothing else converts, so the MLA quantizes their inputs and dequantizes their outputs itself.
+    conversions = {} if component == "image_encoder" else {"type_conversions_on_mla": True}
     try:
         quantized = load_model(importer, target=gen2_target).quantize(
             calibration_data=calibration_data(component, samples),
             quantization_config=quantization(parameters),
             model_name=build.model_name,
             log_level=compiler_log_level(),
+            **conversions,
         )
     except SystemExit as error:
         raise RuntimeError(f"quantizing {component} failed; the AFE log above names the cause") from error

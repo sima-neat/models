@@ -315,6 +315,12 @@ its components in one invocation named after it. The recipe does this:
   Compiler 3.0.0.2, `Model.compile` takes extra keyword arguments through
   `**kwargs` and raises no error for one it never reads, so a leftover argument
   looks like a setting and changes nothing.
+- It passes `type_conversions_on_mla=True` to `quantize` for each component
+  that the application feeds float32 tensors and whose float32 outputs it reads
+  with no Neat preprocessing or box decoding, and for no other component.
+  [Type conversions on the MLA](quantize_compile.md#type-conversions-on-the-mla)
+  says what moves. Its MPK audit then expects no EV74 conversion plugin at
+  those inputs and outputs.
 - It rewrites the graph with `surgery.py` and quantizes it. It then writes
   exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
   `<output-dir>/<component-id>/` for each component, by passing

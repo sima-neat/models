@@ -120,18 +120,25 @@ def test_a_build_fails_when_a_listed_gelu_does_not_run_in_int8(compiler: ModuleT
 
 def _mpk_manifest(compiler: ModuleType, component: str) -> dict:
     interface = compiler.INTERFACES[component]
-    return {
-        "input_nodes": [{"name": name, "size": int(np.prod(shape)) * 4} for name, shape in interface["inputs"].items()],
-        "plugins": [
+    outputs = [{"size": int(np.prod(shape)) * 4} for shape in interface["outputs"].values()]
+    if component == "image_encoder":
+        # EV74 plugins convert the image encoder's interface.
+        plugins = [
             {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
             {"sequence": 1, "processor": "MLA", "config_params": {}},
             {
                 "sequence": 2,
                 "processor": "EV74",
                 "config_params": {"kernel": "dequantization_transform"},
-                "output_nodes": [{"size": int(np.prod(shape)) * 4} for shape in interface["outputs"].values()],
+                "output_nodes": outputs,
             },
-        ],
+        ]
+    else:
+        # The MLA converts the other components' interface itself and returns their outputs.
+        plugins = [{"sequence": 0, "processor": "MLA", "config_params": {}, "output_nodes": outputs}]
+    return {
+        "input_nodes": [{"name": name, "size": int(np.prod(shape)) * 4} for name, shape in interface["inputs"].items()],
+        "plugins": plugins,
     }
 
 
@@ -178,6 +185,25 @@ def test_mpk_audit_rejects_another_interface_or_placement(
     archive = tmp_path / "model_mpk.tar.gz"
     _write_mpk(archive, manifest)
     with pytest.raises(RuntimeError):
+        compiler.audit_mpk(archive, component)
+
+
+@pytest.mark.parametrize("component", ["memory_attention", "mask_decoder", "memory_encoder"])
+def test_mpk_audit_rejects_a_conversion_left_on_the_ev74(tmp_path: Path, compiler: ModuleType, component: str) -> None:
+    manifest = _mpk_manifest(compiler, component)
+    mla = manifest["plugins"][0]
+    manifest["plugins"] = [
+        {"sequence": 0, "processor": "MLA", "config_params": {}},
+        {
+            "sequence": 1,
+            "processor": "EV74",
+            "config_params": {"kernel": "dequantization_transform"},
+            "output_nodes": mla["output_nodes"],
+        },
+    ]
+    archive = tmp_path / "model_mpk.tar.gz"
+    _write_mpk(archive, manifest)
+    with pytest.raises(RuntimeError, match="dequantization_transform"):
         compiler.audit_mpk(archive, component)
 
 

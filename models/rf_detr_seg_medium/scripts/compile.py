@@ -168,6 +168,7 @@ def _quantize_component(
     parameters: dict[str, Any],
     calibration_inputs: dict[str, np.ndarray] | None,
     input_shapes: dict[str, tuple[int, ...]],
+    type_conversions_on_mla: bool = False,
 ) -> Any:
     importer = onnx_source(str(graph), shape_dict=input_shapes, layout="NCHW", flexible_batch_size=True)
     loaded = load_model(importer, target=gen2_target)
@@ -181,6 +182,7 @@ def _quantize_component(
         quantization_config=_quantization_config(parameters),
         model_name=name,
         log_level=compiler_log_level(),
+        **({"type_conversions_on_mla": True} if type_conversions_on_mla else {}),
     )
 
 
@@ -484,6 +486,9 @@ def _decoder_phase(
         parameters,
         calibration_inputs,
         {tensor: tuple(BOUNDARY_SHAPES[tensor]) for tensor in (FEATURES, PROPOSALS)},
+        # The CPU sends the decoder float32 tensors and reads float32 back, with no Neat preprocessing or box
+        # decoder to convert them, so the MLA quantizes its inputs and dequantizes its outputs itself.
+        type_conversions_on_mla=True,
     )
     if parameters.get("bf16_regions"):
         _require_bf16_regions(decoder, "decoder", parameters["bf16_regions"])

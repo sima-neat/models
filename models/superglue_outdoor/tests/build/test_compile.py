@@ -27,13 +27,12 @@ def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
 def _mpk_manifest(compile_module: ModuleType) -> dict:
     return {
         "input_nodes": [{"name": name, "size": size} for name, size in compile_module.INPUT_BYTES.items()],
+        # The MLA converts the float32 interface itself and returns the couplings.
         "plugins": [
-            {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
-            {"sequence": 1, "processor": "MLA", "config_params": {}},
             {
-                "sequence": 2,
-                "processor": "EV74",
-                "config_params": {"kernel": "pass_through"},
+                "sequence": 0,
+                "processor": "MLA",
+                "config_params": {},
                 "output_nodes": [{"size": size} for size in compile_module.OUTPUT_BYTES],
             },
         ],
@@ -49,7 +48,8 @@ def _write_mpk(path: Path, manifest: dict) -> None:
 
 
 @pytest.mark.parametrize(
-    "case", ["valid", "bf16_cast", "int8_dequantization", "inputs", "outputs", "decoder", "two_mla", "host"]
+    "case",
+    ["valid", "padding_slice", "bf16_cast", "int8_dequantization", "inputs", "outputs", "decoder", "two_mla", "host"],
 )
 def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
     tmp_path: Path,
@@ -59,24 +59,34 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
     compile_module = load_script("compile")
     manifest = _mpk_manifest(compile_module)
     plugins = manifest["plugins"]
-    if case == "bf16_cast":
-        plugins[-1]["config_params"]["kernel"] = "cast_transform"
-    elif case == "int8_dequantization":
-        plugins[-1]["config_params"]["kernel"] = "dequantization_transform"
+    # These EV74 plugins take the couplings from the MLA and end the MPK.
+    terminal_kernels = {
+        "padding_slice": "slice_transform",
+        "bf16_cast": "cast_transform",
+        "int8_dequantization": "dequantization_transform",
+        "decoder": "boxdecode",
+    }
+    if case in terminal_kernels:
+        plugins.append(
+            {
+                "sequence": 1,
+                "processor": "EV74",
+                "config_params": {"kernel": terminal_kernels[case]},
+                "output_nodes": plugins[0].pop("output_nodes"),
+            }
+        )
     elif case == "inputs":
         manifest["input_nodes"] = manifest["input_nodes"][:-1]
-    elif case == "decoder":
-        plugins[-1]["config_params"]["kernel"] = "boxdecode"
     elif case == "outputs":
         plugins[-1]["output_nodes"][0]["size"] = 4
     elif case == "two_mla":
-        plugins.insert(2, {"sequence": 1, "processor": "MLA", "config_params": {}})
+        plugins.insert(0, {"sequence": -1, "processor": "MLA", "config_params": {}})
     elif case == "host":
-        plugins.insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
+        plugins.insert(0, {"sequence": -1, "processor": "A65", "config_params": {}})
     archive = tmp_path / "model_mpk.tar.gz"
     _write_mpk(archive, manifest)
 
-    if case in ("valid", "bf16_cast", "int8_dequantization"):
+    if case in ("valid", "padding_slice"):
         compile_module.audit_mpk(archive)
     else:
         with pytest.raises(RuntimeError):

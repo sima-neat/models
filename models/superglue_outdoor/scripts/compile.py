@@ -55,9 +55,9 @@ OUTPUT_SHAPES = {"couplings": [1, KEYPOINTS + 1, 1, KEYPOINTS + 1]}
 # MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
 INPUT_BYTES = {name: math.prod(shape) * 4 for name, shape in INPUT_SHAPES.items()}
 OUTPUT_BYTES = [math.prod(shape) * 4 for shape in OUTPUT_SHAPES.values()]
-# The terminal EV74 plugin only converts the MLA result to the float32 interface: BF16 couplings end in a cast and
-# INT8 couplings in a dequantization.
-OUTPUT_KERNELS = {"pass_through", "cast_transform", "dequantization_transform"}
+# The MLA converts the float32 interface itself, so the MPK ends in the MLA or in an EV74 plugin that only slices off
+# the MLA's padding or gathers several outputs. A cast or dequantization there means the conversion stayed on the EV74.
+OUTPUT_KERNELS = {"MLA", "pass_through", "slice_transform"}
 # Share of re-observed keypoints whose quantized best match must equal FP32's. W8A8 with its BF16 regions keeps
 # 0.926; plain W8A8 keeps 0.641 and does not pass.
 MIN_MATCH_AGREEMENT = {"w16a16": 0.95, "w8a16": 0.95, "w8a8": 0.85}
@@ -197,7 +197,9 @@ def audit_mpk(archive: Path) -> None:
     if inputs != INPUT_BYTES:
         raise RuntimeError(f"MPK input interface mismatch: {inputs}")
     terminal = plugins[-1] if plugins else {}
-    kernel = str(terminal.get("config_params", {}).get("kernel", ""))
+    kernel = "MLA" if str(terminal.get("processor", "")).upper() == "MLA" else str(
+        terminal.get("config_params", {}).get("kernel", "")
+    )
     outputs = [node.get("size") for node in terminal.get("output_nodes", [])]
     if kernel not in OUTPUT_KERNELS or outputs != OUTPUT_BYTES:
         raise RuntimeError(f"MPK output interface mismatch: kernel {kernel!r}, sizes {outputs}")
@@ -237,6 +239,9 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
             quantization_config=_quantization(parameters),
             model_name=f"{MODEL_ID}_{profile_id}",
             log_level=compiler_log_level(),
+            # The CPU sends the matcher float32 keypoints and descriptors and reads float32 couplings back, with no
+            # Neat preprocessing to convert them, so the MLA quantizes its inputs and dequantizes its output itself.
+            type_conversions_on_mla=True,
         )
         if regions:
             _require_bf16_regions(quantized, regions)
