@@ -3,9 +3,7 @@ name: Vulcan Model Orchestrator
 run-name: Vulcan Model Orchestrator (${{ vars.VULCAN_ENV }}) — ${{ github.ref_name }}
 
 on:
-  # Every push publishes its revision's catalog. It plans the models representative-models.yaml selects, and
-  # unchanged fingerprints compile and benchmark nothing.
-  push:
+  # Throwaway closed-loop accuracy branch: no push trigger, so that a push of it compiles and benchmarks nothing.
   workflow_dispatch:
     inputs:
       models:

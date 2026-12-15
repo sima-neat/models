@@ -3,25 +3,7 @@ name: Build and Publish Model Registry
 run-name: Build and Publish Model Registry (${{ vars.VULCAN_ENV || 'staging' }}) - ${{ github.ref_name }}
 
 on:
-  push:
-    branches:
-      - "**"
-    paths:
-      - "deps/manifest.json"
-      - "models/**"
-      - "schemas/**"
-      - "taxonomies/**"
-      - "datasets/**"
-      - "artifact-browser/**"
-      - ".github/workflows/**"
-      - "scripts/**"
-      - "tests/**"
-      - "conftest.py"
-      - "packaging/model-registry/**"
-      - "tools/model_registry/**"
-      - "tools/model_report/**"
-      - "tools/model_inputs/**"
-      - "pyproject.toml"
+  # Throwaway closed-loop accuracy branch: no push trigger, so that a push of it runs nothing.
   workflow_dispatch: {}
 
 permissions:
