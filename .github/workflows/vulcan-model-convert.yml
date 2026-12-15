@@ -1,94 +1,125 @@
-name: Vulcan Model Convert
-run-name: Convert ${{ inputs.model }} (${{ inputs.conversion }})
+# Throwaway branch only, never merged: this file takes the place of the conversion workflow so that it can be
+# dispatched, because a workflow_dispatch run needs a workflow file of this path on the default branch. It measures
+# the closed-loop accuracy of compiled robot policies through the shared GPU-to-DevKit link: the simulator runs in a
+# container on a GPU machine, the policy's accuracy.py on a CI DevKit with the Neat Core branch package that
+# deps/manifest.json pins. closed_loop_eval/models.json lists the policies, their staging candidates and images.
+name: Closed-loop accuracy (throwaway try)
+run-name: Closed-loop accuracy of ${{ inputs.models }}, ${{ inputs.limit }} episodes
+
 on:
   workflow_dispatch:
     inputs:
-      environment:
-        description: Registry and runner environment
-        type: choice
-        options: [staging, production]
-        default: staging
+      models:
+        description: Comma-separated model IDs from closed_loop_eval/models.json, or all
         required: true
-      model:
-        description: Model directory ID
+        default: all
+        type: string
+      limit:
+        description: Seeded sample of this many episodes per model, or all
         required: true
+        default: "16"
         type: string
-      conversion:
-        description: Conversion entry in the model's model.yaml
-        default: default
+      devkit_labels:
+        description: JSON array of extra labels the DevKit must have
+        required: true
+        default: '["modalix-som-16gig", "model-registry"]'
         type: string
+
 permissions:
   contents: read
+
+# The environment has one GPU machine: a second dispatch waits for the first instead of competing for it.
+concurrency:
+  group: closed-loop-accuracy-try
+  cancel-in-progress: false
+
 jobs:
-  config:
-    permissions:
-      contents: read
-      id-token: write
-    uses: sima-neat/.github/.github/workflows/vulcan-resolve-config.yml@main
-    with:
-      vulcan_env: ${{ inputs.environment }}
-    secrets: inherit
-  convert:
-    needs: config
-    # The resolver emits stg/prod aliases; GitHub environments use canonical names.
-    environment: ${{ inputs.environment }}
-    runs-on: [self-hosted, linux, arm64, "${{ inputs.environment == 'staging' && 'vulcan-stg' || 'vulcan-production' }}", ubuntu, default]
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      AWS_REGION: ${{ needs.config.outputs.aws_region }}
-      REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
-      ARTIFACT_BUCKET: ${{ needs.config.outputs.artifact_bucket }}
-      KMS_KEY_ID: ${{ needs.config.outputs.artifact_kms_key_id }}
-      VULCAN_ENVIRONMENT: ${{ inputs.environment }}
-      MODEL_ID: ${{ inputs.model }}
-      CONVERSION: ${{ inputs.conversion }}
-      EXPORT_VENV: /mnt/nvme/model-export-${{ github.run_id }}-${{ github.run_attempt }}-venv
-      EXPORT_DIR: /mnt/nvme/model-export-${{ github.run_id }}-${{ github.run_attempt }}
-      PIP_CACHE_DIR: /mnt/nvme/pip-cache
-      MODEL_REGISTRY_CACHE: /mnt/nvme/model-sources
-      HF_HOME: /mnt/nvme/huggingface
-      TORCH_HOME: /mnt/nvme/torch
-      TMPDIR: /mnt/nvme/tmp
-      PYTHONPATH: ""
-      PYTHONHOME: ""
-      PYTHONNOUSERSITE: "1"
-      PIP_CONFIG_FILE: /dev/null
+  plan:
+    name: Select the policies
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      limit: ${{ steps.plan.outputs.limit }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
-      - name: Validate model selection
-        run: |
-          [[ "$MODEL_ID" =~ ^[a-z][a-z0-9_]*$ ]]
-          [[ "$CONVERSION" == default ]]
-          test -f "models/$MODEL_ID/scripts/convert.py"
-      - uses: actions/cache@v4
-        with:
-          path: ${{ env.PIP_CACHE_DIR }}
-          key: onnx-python312-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('models/{0}/scripts/requirements-convert*.txt', inputs.model)) }}
-      - name: Convert and smoke-test with the model's convert script
+          persist-credentials: false
+      - id: plan
         env:
-          CONVERSION_VENV: ${{ env.EXPORT_VENV }}
-        run: |
-          mkdir -p "$TMPDIR"
-          scripts/run_model_conversion.sh "models/$MODEL_ID" "$CONVERSION" "$EXPORT_DIR"
-      - name: Test the converted model with the model's conversion tests
-        run: |
-          "$EXPORT_VENV/bin/python" -E -s -m pip --isolated install --cache-dir "$PIP_CACHE_DIR" '.[tests]'
-          entrypoint="$("$EXPORT_VENV/bin/python" -E -s -m model_registry conversion-entrypoint "models/$MODEL_ID")"
-          outcome="$(REGISTRY_PYTHON="$EXPORT_VENV/bin/python" \
-            scripts/run_model_tests.sh conversion "models/$MODEL_ID" "$EXPORT_DIR/$entrypoint")"
-          [[ "$outcome" == passed ]]
-      - uses: aws-actions/configure-aws-credentials@v6
+          MODELS: ${{ inputs.models }}
+          LIMIT: ${{ inputs.limit }}
+        run: python3 closed_loop_eval/runs.py plan "$MODELS" "$LIMIT" | tee -a "$GITHUB_OUTPUT"
+
+  # One link call per policy. The environment has one GPU machine, so the calls run one after another.
+  closed-loop:
+    name: ${{ matrix.model }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    permissions:
+      actions: read
+      contents: read
+    uses: sima-neat/.github/.github/workflows/vulcan-devkit-link.yml@4655658fe26869ca09863bf3ab20a79170bdd87f
+    with:
+      name: ${{ matrix.name }}
+      vulcan_env: staging
+      devkit_labels: ${{ inputs.devkit_labels }}
+      image: ${{ matrix.image }}
+      setup_minutes: 45
+      timeout_minutes: 75
+      # The policy loads before it listens, and the largest package takes minutes to load.
+      ready_seconds: 900
+      devkit_setup: >-
+        closed_loop_eval/prepare_devkit.sh ${{ matrix.model }} ${{ matrix.profile }} ${{ matrix.catalog_branch }}
+        ${{ matrix.catalog_revision }} ${{ matrix.deployment_manifest_sha256 }} ${{ needs.plan.outputs.limit }}
+      # accuracy.py with the arguments the setup wrote; the package's folder goes when the command ends.
+      devkit_command: |
+        . _closed_loop/serve.env
+        trap 'rm -rf -- "$WORK_DIR"' EXIT
+        PYTHONPATH="$PWD/tools" PYTHONDONTWRITEBYTECODE=1 "$PYNEAT_PYTHON" "models/$MODEL_ID/scripts/accuracy.py" \
+          "${ACCURACY_ARGS[@]}" --output _closed_loop/results 2>&1 | tee _closed_loop/results/accuracy.log
+      gpu_command: |
+        install -d -m 0777 out
+        docker run --rm --init --runtime=nvidia --gpus all --network host \
+          -e POLICY_HOST -e POLICY_PORT -e PYTHONPATH=/repo/tools \
+          -v "$PWD:/repo:ro" -v "$PWD/out:/out" "$IMAGE" \
+          python -m simulator_hosts.${{ matrix.host }}.serve --output /out
+      artifact_path: out
+      devkit_artifact_path: _closed_loop/results
+
+  summary:
+    name: Summarize the runs
+    needs: [plan, closed-loop]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
         with:
-          aws-region: ${{ needs.config.outputs.aws_region }}
-          role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
-      - name: Publish validated conversion to the registry
+          persist-credentials: false
+      # A matrix of workflow calls keeps only one leg's outputs, so the artifacts are found by the link's names.
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: devkit-link-*-result-*
+          path: _results/gpu
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: devkit-link-*-devkit-*
+          path: _results/devkit
+      - name: Print the table
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+          LIMIT: ${{ needs.plan.outputs.limit }}
         run: |
-          "$EXPORT_VENV/bin/python" -E -s -m model_registry publish-conversion "$MODEL_ID" "$EXPORT_DIR" \
-            --api-url "$REGISTRY_API_URL" --bucket "$ARTIFACT_BUCKET" --kms-key-id "$KMS_KEY_ID" \
-            --environment "$VULCAN_ENVIRONMENT" --aws-region "$AWS_REGION" --validation passed | tee "$EXPORT_DIR/registry-publication.json"
-          cat "$EXPORT_DIR/registry-publication.json" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p _results/gpu _results/devkit
+          python3 closed_loop_eval/runs.py summary "$MATRIX" "$LIMIT" _results/gpu _results/devkit |
+            tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,84 @@
+{
+  "_comment": "Throwaway closed-loop accuracy run of six compiled policies; never merged. Each package is the staging candidate its try branch's catalog selects at the given revision; deployment_manifest_sha256 is that candidate's compile record.",
+  "hosts": {
+    "lerobot_libero": {
+      "image": "069171140053.dkr.ecr.us-west-2.amazonaws.com/vulcan/simulators/libero-lerobot@sha256:52f6a2c5e2901a27df519c592e336fe36ff90856a2addc71c2e3414f885840ac",
+      "dataset": "libero-lerobot",
+      "manifest_sha256": "e967baac93f6cbe2d66ecbc9d32bc57312733f017ec4c262b115511ba4349023"
+    },
+    "gr00t_libero": {
+      "image": "069171140053.dkr.ecr.us-west-2.amazonaws.com/vulcan/simulators/libero-groot@sha256:ed087a783cc60bde16f1a37d02a1ce3b659fae9cfeaeaf006ef54f65bacac1f4",
+      "dataset": "libero-gr00t",
+      "manifest_sha256": "d989603e74e911cc96a896f56dacd03a1028af4429beead87b9293e6e6bcc3b1"
+    }
+  },
+  "license_sha256": "e2885fd30a08381b799c4a33385522b23d637b4051b8f9a7f9f2519944b68ff6",
+  "models": [
+    {
+      "model": "smolvla_libero",
+      "profile": "w8a16",
+      "name": "smolvla-libero",
+      "host": "lerobot_libero",
+      "catalog_branch": "try/vla-custom-compiler",
+      "catalog_revision": "ce4b7ef590344977879da355c0d97d9c0eccb4f6",
+      "deployment_manifest_sha256": "693fde85a6dac3db78a340d4ff7eaa4de2596f5c75d8e628254fc13b458fce21",
+      "episodes": 400,
+      "reference": "336 to 338 of 400"
+    },
+    {
+      "model": "pi05_libero",
+      "profile": "w8a16",
+      "name": "pi05-libero",
+      "host": "lerobot_libero",
+      "catalog_branch": "try/vla-custom-compiler-pi05",
+      "catalog_revision": "7b3917595bd969a992827658e420ae7a3e9d3b9e",
+      "deployment_manifest_sha256": "fb624b44662bffd7eaa93d832deec365ee687fe0348f61d91603381988271798",
+      "episodes": 400,
+      "reference": "389 of 400"
+    },
+    {
+      "model": "gr00t_n1_7_libero_spatial",
+      "profile": "w4a16",
+      "name": "gr00t-libero-spatial",
+      "host": "gr00t_libero",
+      "catalog_branch": "try/vla-custom-compiler-gr00t",
+      "catalog_revision": "c1f595168917ae4344dc5694e8a45f0f0e2f0d21",
+      "deployment_manifest_sha256": "b577e7628926a2d1fa77fef923983e886424f1c38f3578277be3b117fd9fb0b6",
+      "episodes": 200,
+      "reference": "191 of 200"
+    },
+    {
+      "model": "gr00t_n1_7_libero_object",
+      "profile": "w4a16",
+      "name": "gr00t-libero-object",
+      "host": "gr00t_libero",
+      "catalog_branch": "try/vla-custom-compiler-gr00t",
+      "catalog_revision": "c1f595168917ae4344dc5694e8a45f0f0e2f0d21",
+      "deployment_manifest_sha256": "f3e1a38ec157cc978a42c29247d5901da87837a3fa6fe5adf775fd3f9994ebba",
+      "episodes": 200,
+      "reference": "197 of 200"
+    },
+    {
+      "model": "gr00t_n1_7_libero_goal",
+      "profile": "w4a16",
+      "name": "gr00t-libero-goal",
+      "host": "gr00t_libero",
+      "catalog_branch": "try/vla-custom-compiler-gr00t",
+      "catalog_revision": "c1f595168917ae4344dc5694e8a45f0f0e2f0d21",
+      "deployment_manifest_sha256": "01a584dd2685888513961f2b24b23a729a2f8c94d4af6c77ceca1043aadc2ded",
+      "episodes": 200,
+      "reference": "199 of 200"
+    },
+    {
+      "model": "gr00t_n1_7_libero_10",
+      "profile": "w4a16",
+      "name": "gr00t-libero-10",
+      "host": "gr00t_libero",
+      "catalog_branch": "try/vla-custom-compiler-gr00t",
+      "catalog_revision": "c1f595168917ae4344dc5694e8a45f0f0e2f0d21",
+      "deployment_manifest_sha256": "3689bed0f298dd13d5efb4caf7e35661c37fd559dd742a1807b8369a17ac1394",
+      "episodes": 200,
+      "reference": "186 of 200"
+    }
+  ]
+}
