@@ -346,10 +346,10 @@ follows, with the values this repository passes for each input:
 | Input | What this repository passes |
 | --- | --- |
 | `devkit_command` | the model's `accuracy.py` with `--deployment`, `--dataset` and `--output`, as `run_model_accuracy.sh` passes them. The script loads the policy, then serves on `POLICY_HOST:POLICY_PORT`, so the port answers only when the policy is ready; it ignores the workflow's check that the port answers. It ends when the host has its report. The workflow lets the DevKit command end before the GPU command and fails the job only when it ends with an error |
-| `gpu_command` | `docker run --rm --init --runtime=nvidia --gpus all --network host -e POLICY_HOST -e POLICY_PORT -e PYTHONPATH=/repo/tools -v "$PWD:/repo:ro" -v "$PWD/out:/out" "$IMAGE" python -m simulator_hosts.<host>.serve --copies 8 --output /out`, after `mkdir -p out`. Its exit code is the run's result |
-| `image` | the simulator image of the host's evaluation loop, by digest, such as `libero-lerobot` for `lerobot_libero` |
-| `artifact_path` | `out`: the host's `episodes.jsonl` and `summary.json`, its copies' logs, and the DevKit's report under `out/devkit/` |
-| `timeout_minutes` | 30 for SmolVLA LIBERO's 400 episodes, which took 18 minutes at about 24 Mbit/s |
+| `gpu_command` | `docker run --rm --init --runtime=nvidia --gpus all --network host -e POLICY_HOST -e POLICY_PORT -e PYTHONPATH=/repo/tools -v "$PWD:/repo:ro" -v "$PWD/out:/out" "$IMAGE" python -m simulator_hosts.<host>.serve --copies 8 --output /out`, after `mkdir -p out`, with `--copies 4` for `gr00t_libero`. Its exit code is the run's result |
+| `image` | the simulator image of the host's evaluation loop, by digest, such as `libero-lerobot` for `lerobot_libero`; for `gr00t_libero`, one that holds the packages of its `installed.txt` and git checkouts of Isaac-GR00T and LIBERO at the pinned commits, `.git` kept, with `git` and `ffmpeg`, its checkouts marked safe in git's system configuration when another user owns them |
+| `artifact_path` | `out`: the host's `episodes.jsonl` and `summary.json`, its copies' logs, and the DevKit's report under `out/devkit/`; `gr00t_libero` adds a video of each episode under `out/videos/`, about 51 MB for a suite's 200 |
+| `timeout_minutes` | 30 for SmolVLA LIBERO's 400 episodes, which took 18 minutes at about 24 Mbit/s; 25 for a GR00T N1.7 LIBERO suite's 200 episodes, which took 10 to 13 minutes, and 40 for LIBERO 10's, which took 26 minutes |
 | `ready_seconds` | the default 300: loading a policy takes seconds once the DevKit is prepared |
 | `devkit_labels` | the firmware and memory the compiled package needs |
 

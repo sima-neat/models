@@ -1223,6 +1223,7 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     ("tools/model_inputs/subset.py", "llima", True),
     ("tools/model_inputs/genai_transcription.py", "core", True),
     ("tools/simulator_hosts/lerobot_libero/simulation.py", "core", True),
+    ("tools/simulator_hosts/gr00t_libero/shim.py", "llima", True),
     ("tools/model_inputs/closed_loop.py", "llima", True),
 ])
 def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, backend, rejected) -> None:

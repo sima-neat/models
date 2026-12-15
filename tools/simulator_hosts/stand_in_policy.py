@@ -11,8 +11,11 @@ NumPy, with tools/ on PYTHONPATH:
     POLICY_HOST=<devkit-address> POLICY_PORT=<port> PYTHONPATH=tools python3 -m simulator_hosts.stand_in_policy \\
         --dataset <extracted dataset> --output <directory> [--limit <episodes>]
 
-The defaults are SmolVLA LIBERO's: chunks of 50 actions of 7 values, of which the host executes the first 10.
-SIMULATOR_HOST_TOKEN, when set, must match the host's. It exits 0 once the host has the report.
+The defaults are SmolVLA LIBERO's: chunks of 50 actions of 7 values, of which the host executes the first 10. A
+manifest that states the chunk itself, as the Isaac-GR00T LIBERO host's does with action_steps 8 and action_horizon 16,
+sets the hello's values; pass --action-shape 16 7 there. --action-steps or --action-shape that contradict the manifest
+stop the stand-in before it listens. SIMULATOR_HOST_TOKEN, when set, must match the host's. It exits 0 once the host
+has the report.
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ import numpy as np
 from model_inputs import closed_loop, subset
 
 MANIFEST = "manifest.json"
+# The actions the host executes from each chunk when the manifest does not say: SmolVLA LIBERO's.
+ACTION_STEPS = 10
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,9 +42,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, help="run the seeded sample of this many episodes")
     parser.add_argument("--action-shape", type=int, nargs=2, default=[50, 7], metavar=("ACTIONS", "VALUES"),
                         help="the shape of one chunk of actions")
-    parser.add_argument("--action-steps", type=int, default=10, help="actions the host executes from each chunk")
+    parser.add_argument("--action-steps", type=int,
+                        help=f"actions the host executes from each chunk; default: the manifest's, else {ACTION_STEPS}")
     args = parser.parse_args(argv)
     manifest = (args.dataset / MANIFEST).read_bytes()
+    stated = json.loads(manifest)
+    if args.action_steps is not None and stated.get("action_steps", args.action_steps) != args.action_steps:
+        parser.error(f"--action-steps {args.action_steps}: the manifest's host executes {stated['action_steps']}")
+    if stated.get("action_horizon", args.action_shape[0]) != args.action_shape[0]:
+        parser.error(f"--action-shape {args.action_shape[0]} {args.action_shape[1]}: the manifest's chunk has "
+                     f"{stated['action_horizon']} actions")
+    action_steps = stated.get("action_steps", args.action_steps or ACTION_STEPS)
     address, token = closed_loop.address_from_environment()
 
     available = episodes(json.loads(manifest))
@@ -52,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         return {"actions": actions}
 
     started = time.monotonic()
-    closed_loop.answer_requests(address, token, hello(drawn, manifest, args.action_steps), answer,
+    closed_loop.answer_requests(address, token, hello(drawn, manifest, action_steps), answer,
                                 lambda run: write_report(run, len(available), shapes, args.output, started))
     return 0
 
@@ -64,9 +77,16 @@ def episodes(manifest: dict[str, Any]) -> list[tuple[str, int, int]]:
 
 
 def hello(drawn: list[tuple[str, int, int]], manifest: bytes, action_steps: int) -> dict[str, Any]:
-    """The hello a policy sends: the manifest's benchmark and render size, its SHA-256, and the drawn episodes."""
+    """The hello a policy sends: the manifest's benchmark and render size, its SHA-256, and the drawn episodes.
+
+    The chunk's action_steps and action_horizon are the manifest's where it states them; action_horizon is sent only
+    then, and action_steps is `action_steps` otherwise.
+    """
     content = json.loads(manifest)
-    return {"benchmark": content["benchmark"], "episodes": [list(key) for key in drawn], "action_steps": action_steps,
+    chunk = {"action_steps": content.get("action_steps", action_steps)}
+    if "action_horizon" in content:
+        chunk["action_horizon"] = content["action_horizon"]
+    return {"benchmark": content["benchmark"], "episodes": [list(key) for key in drawn], **chunk,
             "image_size": content["image_size"], "manifest_sha256": hashlib.sha256(manifest).hexdigest()}
 
 

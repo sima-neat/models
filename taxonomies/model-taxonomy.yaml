@@ -131,6 +131,11 @@ architectures:
     description: Generates text for reasoning and conversational tasks.
     paradigm: transformer
     allowed_model_types: [llm]
+  gr00t_n1_7:
+    display_name: GR00T N1.7
+    description: Turns camera images, the robot's state and an instruction into a chunk of robot actions with a vision-language backbone and a diffusion transformer action head.
+    paradigm: transformer
+    allowed_model_types: [vla]
   hrnet:
     display_name: HRNet
     description: Classifies images while preserving features at multiple resolutions.

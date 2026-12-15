@@ -210,7 +210,18 @@ gives the commands for one GPU machine and one DevKit.
   that does not compare.
 - Draw any randomness the policy takes, such as flow-matching noise, from the
   episode's seed and the request's index. The result then does not depend on how
-  many simulator copies run, and the FP32 baseline can use the same noise.
+  many simulator copies run, and the FP32 baseline can use the same noise. When
+  the float policy draws its noise inside the model and takes no argument for
+  it, as Isaac-GR00T's GR00T policy does, the FP32 baseline may replace only
+  that draw (while a request runs), the cast to a lower precision (while the
+  policy loads and while a request runs) and a gated backbone's loaders (while
+  the policy loads, by byte-identical pinned files). Each replacement accepts
+  only the call the upstream code makes and fails on any other, and the
+  baseline checks after loading that every weight equals the checkpoint's.
+- When the evaluation loop seeds only the first episode of each simulator
+  environment and starts later ones unseeded, as Isaac-GR00T's
+  `rollout_policy.py` does, run each episode as its own call of the loop with the
+  episode's seed, so every episode repeats alone.
 - Check the feed before the episodes: run the same saved observations and noise
   through the FP32 policy and the compiled one, and compare their action chunks.
   Judge by the median over the requests and the share at or above 0.999: for

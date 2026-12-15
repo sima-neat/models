@@ -110,9 +110,25 @@ LEROBOT_LIBERO_HOST_TOOLING = (
     "tools/simulator_hosts/lerobot_libero/setup.sh",
     "tools/simulator_hosts/lerobot_libero/simulation.py",
 )
+# The same for LIBERO under Isaac-GR00T's protocol: the host that runs NVIDIA's evaluation loop, with its pinned
+# installation, beside the shared broker and installation checks and the DevKit's end of the connection.
+GR00T_LIBERO_HOST_TOOLING = (
+    "tools/model_inputs/closed_loop.py",
+    "tools/simulator_hosts/broker.py",
+    "tools/simulator_hosts/installation.py",
+    "tools/simulator_hosts/gr00t_libero/installed.txt",
+    "tools/simulator_hosts/gr00t_libero/manifest.py",
+    "tools/simulator_hosts/gr00t_libero/serve.py",
+    "tools/simulator_hosts/gr00t_libero/setup.sh",
+    "tools/simulator_hosts/gr00t_libero/shim.py",
+    "tools/simulator_hosts/gr00t_libero/simulation.py",
+)
 # Each simulator host's tooling, by the Dataset Registry ID and variant of the episodes it runs. The same benchmark
 # under another evaluation loop is another variant, because its episodes and step caps differ.
-SIMULATOR_HOST_TOOLING = {("libero", "lerobot"): LEROBOT_LIBERO_HOST_TOOLING}
+SIMULATOR_HOST_TOOLING = {
+    ("libero", "lerobot"): LEROBOT_LIBERO_HOST_TOOLING,
+    ("libero", "gr00t"): GR00T_LIBERO_HOST_TOOLING,
+}
 # The client of Neat's GenAI server, which a speech model packaged as a deployment folder transcribes through in
 # both stages. Hashed only for those models, so a change there reruns no speech model that runs its own graphs.
 GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
