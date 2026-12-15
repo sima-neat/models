@@ -31,6 +31,10 @@ OPENMMLAB_CHECKPOINT_RE = re.compile(
 # A checkpoint Meta AI Research released with a paper: /<project>/[<folders>/]<name>.pth, for example
 # /dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth.
 META_RESEARCH_CHECKPOINT_RE = re.compile(r"^/[a-z0-9_]+/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.pth$")
+# An object of Google's public big_vision bucket on Cloud Storage: /big_vision/[<folders>/]<name>. Its query names
+# the object's generation, which Cloud Storage assigns once and never reuses, so the URL always serves those bytes.
+BIG_VISION_OBJECT_RE = re.compile(r"^/big_vision/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$")
+CLOUD_STORAGE_GENERATION_RE = re.compile(r"^generation=[1-9][0-9]*$")
 
 
 def _require_hugging_face_commit(path: str) -> None:
@@ -65,14 +69,31 @@ def _require_meta_research_checkpoint(path: str) -> None:
         raise SourcePolicyError("Meta AI Research sources must be a released .pth checkpoint inside a project folder")
 
 
-# Every approved HTTPS host and the check its URL path must pass. Approving a host is one entry here.
-HTTPS_HOST_CHECKS: dict[str, Callable[[str], None]] = {
-    "artifacts.stg.neat.sima.ai": _require_vulcan_onnx,
-    "dl.fbaipublicfiles.com": _require_meta_research_checkpoint,
-    "download.openmmlab.com": _require_openmmlab_checkpoint,
-    "github.com": _require_github_release_file,
-    "huggingface.co": _require_hugging_face_commit,
-    "raw.githubusercontent.com": _require_github_raw_commit,
+def _require_big_vision_generation(path: str, query: str) -> None:
+    if not BIG_VISION_OBJECT_RE.fullmatch(path) or not CLOUD_STORAGE_GENERATION_RE.fullmatch(query):
+        raise SourcePolicyError(
+            "Cloud Storage sources must be an object of the big_vision bucket addressed by ?generation=<number>"
+        )
+
+
+def _without_query(require_path: Callable[[str], None]) -> Callable[[str, str], None]:
+    def check(path: str, query: str) -> None:
+        if query:
+            raise SourcePolicyError("source URI must not contain credentials, query parameters, or fragments")
+        require_path(path)
+
+    return check
+
+
+# Every approved HTTPS host and the check its URL path and query must pass. Approving a host is one entry here.
+HTTPS_HOST_CHECKS: dict[str, Callable[[str, str], None]] = {
+    "artifacts.stg.neat.sima.ai": _without_query(_require_vulcan_onnx),
+    "dl.fbaipublicfiles.com": _without_query(_require_meta_research_checkpoint),
+    "download.openmmlab.com": _without_query(_require_openmmlab_checkpoint),
+    "github.com": _without_query(_require_github_release_file),
+    "huggingface.co": _without_query(_require_hugging_face_commit),
+    "raw.githubusercontent.com": _without_query(_require_github_raw_commit),
+    "storage.googleapis.com": _require_big_vision_generation,
 }
 
 
@@ -154,7 +175,7 @@ class SourceSpec:
         parts = urlsplit(self.uri)
         if parts.scheme != "https":
             raise SourcePolicyError("source URI scheme must be hf or https")
-        if parts.username or parts.password or parts.query or parts.fragment:
+        if parts.username or parts.password or parts.fragment:
             raise SourcePolicyError("source URI must not contain credentials, query parameters, or fragments")
         if parts.port not in {None, 443}:
             raise SourcePolicyError("HTTPS source URI must use the default TLS port")
@@ -164,7 +185,6 @@ class SourceSpec:
         hostname = (parts.hostname or "").lower()
         if hostname not in hosts:
             raise SourcePolicyError(f"HTTPS source host is not approved: {hostname or '<missing>'}")
-        require_path = HTTPS_HOST_CHECKS.get(hostname)
-        if require_path:
-            require_path(parts.path)
+        check = HTTPS_HOST_CHECKS.get(hostname, _without_query(lambda path: None))
+        check(parts.path, parts.query)
         return self.uri

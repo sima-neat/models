@@ -84,11 +84,14 @@ say why in a comment in `model.yaml`:
 | GitHub raw files | `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<file>`, with the full 40-character commit |
 | OpenMMLab | `https://download.openmmlab.com/<project>/<version>/<config>/<name>-<hash>.pth`, a released checkpoint whose name ends with the first 8 hex digits of its SHA-256 |
 | Meta AI Research | `https://dl.fbaipublicfiles.com/<project>/[<folders>/]<name>.pth`, a checkpoint released with a paper, under a lowercase project folder, for projects that publish their weights only there |
+| Google `big_vision` | `https://storage.googleapis.com/big_vision/[<folders>/]<file>?generation=<number>`, an object of Google's public `big_vision` bucket on Cloud Storage, addressed by its generation, for files Google publishes there |
 
 No commit or hash addresses a GitHub release file or a Meta AI Research
 checkpoint, so its owner can replace or delete it, and only `conversion.source`
-pins one. Mutable branches, `releases/latest`, credentials, query parameters,
-and fragments are rejected. Record each hash from the exact bytes:
+pins one. A Cloud Storage object's `generation` changes whenever the object is
+written, so it pins the bytes. Mutable branches, `releases/latest`,
+credentials, other query parameters, and fragments are rejected. Record each
+hash from the exact bytes:
 
 ```bash
 shasum -a 256 /path/to/model.onnx

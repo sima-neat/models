@@ -151,6 +151,80 @@ def test_other_meta_research_files_are_not_sources(path: str) -> None:
         SourceSpec(uri=f"https://dl.fbaipublicfiles.com/{path}", sha256=DIGEST, size_bytes=10).resolve_url()
 
 
+BIG_VISION_OBJECT = "https://storage.googleapis.com/big_vision/paligemma_tokenizer.model?generation=1711547605575873"
+
+
+@pytest.mark.parametrize(
+    ("uri", "filename"),
+    [
+        (BIG_VISION_OBJECT, "paligemma_tokenizer.model"),
+        ("https://storage.googleapis.com/big_vision/siglip/weights.npz?generation=1", "weights.npz"),
+        (BIG_VISION_OBJECT.replace("storage.googleapis.com", "Storage.GoogleAPIs.com:443"), 
+         "paligemma_tokenizer.model"),
+    ],
+)
+def test_big_vision_object_addressed_by_generation_is_a_source(uri: str, filename: str) -> None:
+    source = SourceSpec(uri=uri, sha256=DIGEST, size_bytes=10)
+    assert source.resolve_url() == uri
+    assert source.filename == filename
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://storage.googleapis.com/big_vision/paligemma_tokenizer.model",
+        "https://storage.googleapis.com/big_vision/paligemma_tokenizer.model?",
+        "https://storage.googleapis.com/big_vision/paligemma_tokenizer.model?generation=",
+        "https://storage.googleapis.com/big_vision/paligemma_tokenizer.model?generation=latest",
+        "https://storage.googleapis.com/big_vision/paligemma_tokenizer.model?generation=0",
+        f"{BIG_VISION_OBJECT}&alt=media",
+        "https://storage.googleapis.com/big_vision/paligemma_tokenizer.model?token=secret&generation=1",
+        BIG_VISION_OBJECT.replace("/big_vision/", "/other_bucket/"),
+        BIG_VISION_OBJECT.replace("/big_vision/", "/big_vision_mirror/"),
+        BIG_VISION_OBJECT.replace("/big_vision/paligemma_tokenizer.model", "/big_vision/"),
+        BIG_VISION_OBJECT.replace("/big_vision/", "/big_vision/nested%2F"),
+        "https://storage.googleapis.com/download/storage/v1/b/big_vision/o/paligemma_tokenizer.model?generation=1",
+    ],
+)
+def test_other_cloud_storage_urls_are_not_sources(uri: str) -> None:
+    with pytest.raises(SourcePolicyError, match="big_vision bucket addressed by"):
+        SourceSpec(uri=uri, sha256=DIGEST, size_bytes=10).resolve_url()
+
+
+@pytest.mark.parametrize(
+    ("uri", "reason"),
+    [
+        (BIG_VISION_OBJECT.replace("storage.googleapis.com", "big_vision.storage.googleapis.com"), "not approved"),
+        (BIG_VISION_OBJECT.replace("storage.googleapis.com", "storage.cloud.google.com"), "not approved"),
+        (f"{BIG_VISION_OBJECT}#sha256", "credentials, query parameters, or fragments"),
+        (BIG_VISION_OBJECT.replace("https://", "http://"), "scheme must be hf or https"),
+    ],
+)
+def test_big_vision_objects_elsewhere_or_with_fragments_are_not_sources(uri: str, reason: str) -> None:
+    with pytest.raises(SourcePolicyError, match=reason):
+        SourceSpec(uri=uri, sha256=DIGEST, size_bytes=10).resolve_url()
+
+
+def test_a_host_without_its_own_check_still_refuses_a_query() -> None:
+    # A host approved only for this call has no URL check of its own, so the query rule applies as before.
+    allowed = {"models.example"}
+    assert SourceSpec(uri="https://models.example/model.onnx", sha256=DIGEST, size_bytes=10).resolve_url(allowed)
+    for query in ("generation=1711547605575873", "token=secret"):
+        source = SourceSpec(uri=f"https://models.example/model.onnx?{query}", sha256=DIGEST, size_bytes=10)
+        with pytest.raises(SourcePolicyError, match="credentials, query parameters, or fragments"):
+            source.resolve_url(allowed)
+
+
+def test_a_source_query_is_kept_out_of_its_identity() -> None:
+    # The generation addresses the bytes; the identity, and so every fingerprint, comes from their SHA-256.
+    member = {"path": "tokenizer/tokenizer.model", "uri": BIG_VISION_OBJECT, "sha256": DIGEST, "size_bytes": 10}
+    assert source_identity({"type": "file", **member}) == DIGEST
+    moved = {**member, "uri": BIG_VISION_OBJECT.replace("1711547605575873", "1")}
+    assert source_identity({"type": "file_set", "files": [member]}) == source_identity(
+        {"type": "file_set", "files": [moved]}
+    )
+
+
 @pytest.mark.parametrize(
     ("uri", "reason"),
     [

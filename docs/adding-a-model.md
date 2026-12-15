@@ -93,6 +93,7 @@ A source comes from an approved host, in this form:
 | GitHub raw files | `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<file>`, with the full 40-character commit |
 | OpenMMLab | `https://download.openmmlab.com/<project>/<version>/<config>/<name>-<hash>.pth`, a released checkpoint whose name ends with the first 8 hex digits of its SHA-256 |
 | Meta AI Research | `https://dl.fbaipublicfiles.com/<project>/[<folders>/]<name>.pth`, a checkpoint released with a paper, under a lowercase project folder, for projects that publish their weights only there |
+| Google `big_vision` | `https://storage.googleapis.com/big_vision/[<folders>/]<file>?generation=<number>`, an object of Google's public `big_vision` bucket on Cloud Storage, addressed by its generation, for files Google publishes there |
 | the registry | the ONNX files the registry converts |
 
 No commit or hash addresses a GitHub release file or a Meta AI Research
@@ -101,8 +102,12 @@ pins one: Convert reads the checkpoint once, and the registry keeps the
 converted model. A model whose checkpoint is not on Hugging Face also declares
 [`upstream`](metadata-schema.md#product-identity-and-provenance) itself.
 Datasets come only from the Dataset Registry.
-Mutable branches, `releases/latest`, credentials, query parameters, fragments,
-and unapproved hosts are rejected.
+Mutable branches, `releases/latest`, credentials, query parameters other than
+a Cloud Storage object's `generation`, fragments, and unapproved hosts are
+rejected. Cloud Storage gives an object a new generation whenever it is
+written, so `?generation=<number>` always serves the same bytes; read it with
+`gcloud storage objects describe gs://big_vision/<file>` or from the
+`x-goog-generation` header of the object's download.
 
 A source on any other host fails validation. Approving a host changes the
 shared tooling, so propose it in its own pull request.
