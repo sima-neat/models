@@ -94,11 +94,11 @@ test('the table shows four metrics, and a dataset without one of them shows a da
   assert.match(html, /<h4>Additional metrics<\/h4>.*AR@1/s);
 });
 
-test('differences in other units are named as each score\'s unit', () => {
+test('only metrics with differences contribute units to the caption', () => {
   const html = section({'scene-flow-val': {id: 'scene-flow', evaluated_samples: 10, available_samples: 10, metrics: {epe: 0.75, d1_all: 0.96}}},
     [{dataset: {id: 'scene-flow', split: 'test'}, metrics: {epe: 0.73}}]);
   assert.deepEqual(rows(html), ['scene-flow 10 0.750 px (+0.020) 0.96%']);
-  assert.equal(caption(html), '(±) Difference from the published score, in each score\'s unit.');
+  assert.equal(caption(html), '(±) Difference from the published score, in pixels.');
 });
 
 test('a reference entry\'s note follows the caption, so a gap that is not only quantization says so', () => {
@@ -133,4 +133,34 @@ test('names and notes from the registry are escaped', () => {
     [{...baseline({id: 'x'}, {'<i>metric': 0.4}), note: '<script>'}]);
   assert.doesNotMatch(html, /<b>|<i>|<script>/);
   assert.match(html, /data-accuracy-dataset="&lt;b&gt;set"/);
+});
+
+test('mixed differences name the unit of each metric', () => {
+  const dataset = {id: 'scene-flow', split: 'test'};
+  const html = section({val: {...dataset, metrics: {epe: 0.85, d1_all: 3.55}}},
+    [baseline(dataset, {epe: 0.8345, d1_all: 3.3486})]);
+  assert.match(caption(html), /EPE in pixels and D1-all in percentage points/);
+});
+
+test('each compared metric names its own published source and note', () => {
+  const dataset = {id: 'fleurs', split: 'test'};
+  const published = (metrics, path, note) => ({dataset, metrics, source: 'https://example.com/' + path, note});
+  const html = section(speech, [
+    published({wer_as_written: 0.05}, 'unused', 'Unused note'),
+    published({wer: 0.04}, 'words', 'Word note'),
+    published({cer: 0.01}, 'characters', 'Character note'),
+    baseline({id: 'librispeech'}, {wer: 0.04}),
+  ]);
+  assert.match(caption(html), /FLEURS WER from the <a [^>]*href="https:\/\/example\.com\/words"/);
+  assert.match(caption(html), /FLEURS CER from the <a [^>]*href="https:\/\/example\.com\/characters"/);
+  assert.match(caption(html), /FLEURS WER: Word note\. FLEURS CER: Character note\./);
+  assert.doesNotMatch(caption(html), /unused|Unused/);
+});
+
+test('a note names its dataset when two datasets share the same origin', () => {
+  const html = section(speech, [
+    {...baseline(fleurs, {wer: 0.04}), note: 'Different decoder'},
+    baseline(librispeech, {wer: 0.04}),
+  ]);
+  assert.match(caption(html), /FLEURS: Different decoder\./);
 });
