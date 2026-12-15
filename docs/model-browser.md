@@ -375,10 +375,11 @@ in this order:
    The page subtracts the two scores as it shows them, and **(±0.00)** means they show
    the same number. The reference is the dataset's FP32 baseline, or its published
    score when `reference_metrics` records no baseline for the dataset. A score with no
-   reference has no brackets. The line under the table names the reference and the
-   unit of the differences, links a published score to the source `reference_metrics`
-   names, and repeats the `note` of the reference, such as a decoding difference that
-   adds to the gap. Point at a difference, or move the keyboard focus to it, to read
+   reference has no brackets. The caption names the reference and the units of the
+   differences. For example, it gives EPE differences in pixels and D1-all differences
+   in percentage points. When metrics come from different publications, the caption
+   links each metric to its source. It includes the note for each reference used,
+   such as a decoding difference that adds to the gap. Point at a difference, or move the keyboard focus to it, to read
    the reference score. Both views show the differences. On a screen narrower than
    840 pixels, each dataset is a block that lists its scores under one another.
    Above the table are the date of the measurement and, in the developer UI, the

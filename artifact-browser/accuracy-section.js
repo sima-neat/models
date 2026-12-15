@@ -85,27 +85,11 @@ function scoresByOrigin(reference, datasetId) {
   return Object.fromEntries(Object.keys(REFERENCE_ORIGINS).map((origin) => [origin, referenceScores(reference, datasetId, origin)]));
 }
 
-// Where each origin's reference scores on a dataset come from, for the origins that name an https source.
-function referenceSources(reference, datasetId) {
-  return Object.fromEntries(Object.keys(REFERENCE_ORIGINS).map((origin) => {
-    const entry = reference.find((item) => item.dataset?.id === datasetId && referenceOrigin(item) === origin);
-    return [origin, trustedHttpsUrl(entry?.source)?.href];
-  }));
-}
-
-// What each origin's reference entries on a dataset say about comparing with them, such as a decoding difference.
-function referenceNotes(reference, datasetId) {
-  return Object.fromEntries(Object.keys(REFERENCE_ORIGINS).map((origin) => [origin, reference
-    .filter((entry) => entry.dataset?.id === datasetId && referenceOrigin(entry) === origin && entry.note)
-    .map((entry) => sentence(entry.note))]));
-}
-
-// What a dataset's result is compared with: each origin's reference scores, their sources, and their notes.
+// Keep the entries alongside the scores so each difference can cite its own source and note.
 function datasetReferences(reference, datasetId) {
   return {
     scores: scoresByOrigin(reference, datasetId),
-    sources: referenceSources(reference, datasetId),
-    notes: referenceNotes(reference, datasetId),
+    entries: reference.filter((entry) => entry.dataset?.id === datasetId),
   };
 }
 
@@ -139,18 +123,50 @@ function referencePhrase(origin, source) {
     : phrase;
 }
 
-// What the bracketed differences compare with and their unit, then what the references say about the comparison.
-// Datasets that share a reference are named once.
-function comparisonCaption(compared, columns) {
+// One published source can cover several metrics. Cite only entries that supplied a visible difference.
+function comparedReferences(label, entries, origin, metrics) {
+  const compared = [];
+  for (const entry of entries) {
+    if (referenceOrigin(entry) !== origin) continue;
+    const names = metrics.filter((name) => Number.isFinite(entry.metrics?.[name]));
+    if (!names.length) continue;
+    const reference = referencePhrase(origin, trustedHttpsUrl(entry.source)?.href);
+    compared.push({ label, names, reference, note: entry.note });
+  }
+  if (compared.length > 1) {
+    for (const entry of compared) {
+      entry.label += ` ${entry.names.map(accuracyMetricLabel).join(", ")}`;
+    }
+  }
+  return compared;
+}
+
+// A percentage changes by percentage points. Other differences keep the displayed score's unit.
+function differenceUnits(metric) {
+  const { unit } = accuracyMetricDisplay(metric);
+  if (unit === "%") return "in percentage points";
+  if (unit === "px") return "in pixels";
+  return "as a decimal";
+}
+
+function comparisonCaption(compared, multipleDatasets) {
   if (!compared.length) return "";
-  const unit = columns.every((metric) => accuracyMetricDisplay(metric).unit === "%")
-    ? "in percentage points" : "in each score's unit";
+  const metrics = [...new Set(compared.flatMap((entry) => entry.names))];
+  const units = metrics.map(differenceUnits);
+  const sameUnit = units.every((value) => value === units[0]);
+  const unit = sameUnit ? units[0] : new Intl.ListFormat("en").format(
+    metrics.map((name, index) => `${accuracyMetricLabel(name)} ${units[index]}`),
+  );
   const [{ reference }] = compared;
-  const text = compared.every((entry) => entry.reference === reference)
-    ? `Difference from the ${reference}, ${unit}.`
-    : `Difference ${unit}: ${compared.map((entry) => `${escapeHtml(entry.label)} from the ${entry.reference}`).join(", ")}.`;
-  const notes = [...new Set(compared.flatMap((entry) => entry.notes))].map((note) => ` ${escapeHtml(note)}`).join("");
-  return `<p id="accuracy-caption" class="accuracy-caption">(±) ${text}${notes}</p>`;
+  const shared = compared.every((entry) => entry.reference === reference);
+  const unitLabel = sameUnit ? escapeHtml(unit) : `(${escapeHtml(unit)})`;
+  const text = shared
+    ? `Difference from the ${reference}, ${escapeHtml(unit)}.`
+    : `Difference ${unitLabel}: ${compared.map((entry) => `${escapeHtml(entry.label)} from the ${entry.reference}`).join(", ")}.`;
+  const labelNotes = multipleDatasets || compared.length > 1;
+  const notes = compared.filter((entry) => entry.note).map(({ label, note }) =>
+    ` ${labelNotes ? escapeHtml(label) + ": " : ""}${escapeHtml(sentence(note))}`);
+  return `<p id="accuracy-caption" class="accuracy-caption">(±) ${text}${notes.join("")}</p>`;
 }
 
 // One row per dataset and one column per metric. Each score is followed by its difference from the dataset's
@@ -158,12 +174,11 @@ function comparisonCaption(compared, columns) {
 function accuracyTable(results, columns) {
   if (!results.length) return "";
   const compared = [];
-  const rows = results.map(({ name, label, metrics, dataset, scores, sources, notes }) => {
+  const rows = results.map(({ name, label, metrics, dataset, scores, entries }) => {
     const origin = comparisonOrigin(scores);
     const differences = columns.map((metric) => accuracyDifference(metric, metrics[metric], origin, scores));
-    if (differences.some(Boolean)) {
-      compared.push({ label, reference: referencePhrase(origin, sources[origin]), notes: notes[origin] });
-    }
+    const comparedMetrics = columns.filter((_, index) => differences[index]);
+    compared.push(...comparedReferences(label, entries, origin, comparedMetrics));
     // At phone width each cell carries its own heading, so the label holds the direction too.
     const cells = columns.map((metric, index) => (
       `<td data-label="${escapeHtml(`${accuracyMetricLabel(metric)} ${metricDirection(metric).arrow}`)}"><span class="accuracy-score">${escapeHtml(formatAccuracy(metric, metrics[metric]))}</span>${differences[index]}</td>`
@@ -171,7 +186,7 @@ function accuracyTable(results, columns) {
     return `<tr data-accuracy-dataset="${escapeHtml(name)}"><th scope="row">${escapeHtml(label)}</th><td data-label="Samples">${escapeHtml(evaluatedSamples(dataset) || "—")}</td>${cells}</tr>`;
   }).join("");
   const headings = columns.map((metric) => `<th scope="col">${metricHeading(metric)}</th>`).join("");
-  const caption = comparisonCaption(compared, columns);
+  const caption = comparisonCaption(compared, results.length > 1);
   return `<div class="accuracy-table"><table${caption ? ' aria-describedby="accuracy-caption"' : ""}><thead><tr><th scope="col">Dataset</th><th scope="col">Samples</th>${headings}</tr></thead><tbody>${rows}</tbody></table>${caption}</div>`;
 }
 
