@@ -11,8 +11,7 @@
     "opset": 17
   },
   "neat-core": {
-    "install_target": "core@v0.6.2",
-    "revision": "b1f9556caec1897cbc4bfc7df5cdc699cad370ec"
+    "install_target": "core@feature/vla-episode-memory:FILL-IN-CORE-TAG"
   },
   "llima": {
     "install_target": "llima@v0.6.2"
