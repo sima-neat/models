@@ -59,3 +59,30 @@ accuracy:
   - {id: mmstar, variant: val, sha256: 3fc75c4c13c2997e54e7a8bb67da73d34ef5324a88745a12ca3bb9af77752f70, size_bytes: 79930877, samples: 310}
 
 performance: {}
+
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: gsm8k, split: test}
+  conditions: BF16 Transformers, greedy decoding, 200 samples, seed 0
+  metrics: {gsm8k_exact_match: 0.85}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: ifeval, split: train}
+  conditions: BF16 Transformers, greedy decoding, 150 samples, seed 0
+  metrics: {ifeval_prompt_strict_accuracy: 0.82}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: realworldqa, split: test}
+  conditions: BF16 Transformers, greedy decoding, 260 samples, seed 0, 448x448 images
+  metrics: {realworldqa_accuracy: 0.6615384615384615}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: ocrbench, split: test}
+  conditions: BF16 Transformers, greedy decoding, 280 samples, seed 0, 448x448 images
+  metrics: {ocrbench_accuracy: 0.6035714285714285}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: mmstar, split: val}
+  conditions: BF16 Transformers, greedy decoding, 310 samples, seed 0, 448x448 images
+  metrics: {mmstar_accuracy: 0.3106262256262256}

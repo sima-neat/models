@@ -79,7 +79,7 @@ introduction says, and check the change against each requirement they state.
 | `scripts/surgery.py`, `calibration.py`, `compile.py` | their sections of `coding-style.md`, `rules.md` "Compile", [define build profiles](../../../docs/adding-a-model.md#6-define-build-profiles), [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md) |
 | `scripts/compile.sh` | [LLiMa models](../../../docs/adding-a-model.md#llima-language-and-vision-language-models), `rules.md` "Compile" |
 | `scripts/performance.py`, `requirements-performance.txt` | [DevKit performance](../../../docs/benchmarking.md), `coding-style.md` "performance.py", `rules.md` "Benchmark", [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) |
-| `scripts/accuracy.py`, `fp32_baseline_accuracy.py`, `requirements-accuracy.txt` | [accuracy and fidelity](../../../docs/local-accuracy-development.md), `coding-style.md` "calibration.py" and "accuracy.py", `rules.md` "Benchmark", `sima-benchmark-model` |
+| `scripts/accuracy.py`, `baseline_accuracy.py`, `fp32_baseline_accuracy.py`, `requirements-accuracy.txt` | [accuracy and fidelity](../../../docs/local-accuracy-development.md), `coding-style.md` "calibration.py" and "accuracy.py", `rules.md` "Benchmark", `sima-benchmark-model` |
 | `tests/` | [the tests step](../../../docs/adding-a-model.md#10-write-the-models-tests), `coding-style.md` "Tests", `rules.md` "Tests" |
 | the description | [`models-write-pr-description`](../models-write-pr-description/SKILL.md) |
 
@@ -92,8 +92,8 @@ introduction says, and check the change against each requirement they state.
   input](../../../docs/adding-a-model.md#3-pin-every-input) say. `license.spdx` is listed in
   `artifact-browser/licenses.json`, and a downloadable ONNX model carries its [license
   files](../../../docs/metadata-schema.md#license-files-in-the-package). A `published` entry in
-  `reference_metrics` holds only numbers its pinned page prints for these weights, and an
-  `fp32_baseline` entry holds what `scripts/fp32_baseline_accuracy.py` measured ([reference
+  `reference_metrics` holds only numbers its pinned page prints for these weights, and a
+  `baseline` or `fp32_baseline` entry holds what its declared script measured ([reference
   metrics](../../../docs/metadata-schema.md#reference-metrics)).
 - **License.** For a new model, open the license file at the pinned upstream revision and the
   source's model card. `license.spdx` names that license, and each further license the weights
@@ -220,6 +220,8 @@ introduction says, and check the change against each requirement they state.
 - **Conversion.** When a conversion input changed, **Vulcan Model Convert** ran again in each
   environment that builds the model ([when to run Convert
   again](../../../docs/conversion-artifacts.md#when-to-run-convert-again)).
+- **GenAI baseline.** Check the [baseline command](../../../docs/local-accuracy-development.md#genai-baseline)
+  and its output against the original checkpoint revision, dataset pins, sample counts and generation settings.
 - **FP32 baseline.** A `reference_metrics` entry with `origin: fp32_baseline` comes with its
   command and output ([FP32 baseline](../../../docs/local-accuracy-development.md#fp32-baseline)).
 - **Runner.** An elevated class or the on-demand market links the first run's **Compile

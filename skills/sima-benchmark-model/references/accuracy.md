@@ -194,6 +194,17 @@ word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
 
+## GenAI baseline
+
+Run the model's `scripts/baseline_accuracy.py` on a BF16 GPU with the original
+source checkpoint. The deployment's quantized weights would measure a different
+reference. Supply one `--dataset name=directory` per declared dataset. Each
+directory holds the extracted archive and its `source.json`. The script reads
+the sample counts from `model.yaml`. Check the pinned revision before passing
+a local `--checkpoint`. Follow the [host setup and example](https://github.com/sima-neat/models/blob/main/docs/local-accuracy-development.md#genai-baseline).
+Check the sample counts and versions in `reference.json` before comparing
+with the DevKit. A run with `--validate-only` produces no scores.
+
 ## FP32 baseline
 
 When no published score matches the package's setup, a model can report an FP32

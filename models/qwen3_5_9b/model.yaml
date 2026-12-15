@@ -55,3 +55,10 @@ accuracy:
   - {id: realworldqa, variant: val, sha256: fa0d4cd4f63fdcd19a512a3da0199485b1a0d8e6f1e6caddf031224f8b2b420b, size_bytes: 677419984, samples: 500}
 
 performance: {}
+
+reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: realworldqa, split: test}
+  conditions: BF16 Transformers, greedy decoding, 500 samples, seed 0, 448x448 images
+  metrics: {realworldqa_accuracy: 0.68}

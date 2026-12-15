@@ -1,4 +1,4 @@
-// Accuracy section of the model page: measured scores, coverage, and published and FP32 baseline scores.
+// Accuracy section of the model page: measured scores, coverage, and published and baseline scores.
 import {
   REFERENCE_ORIGINS, accuracyDisplay, accuracyMetricLabel, datasetName, formatAccuracy, orderedMetricNames,
   referenceNotes, referenceOrigin, referenceScores, registryArchive,
@@ -40,7 +40,7 @@ export function accuracyHeadline(variant) {
   };
 }
 
-// The build profile's accuracy run, with the published and FP32 baseline scores on the same dataset.
+// The build profile's accuracy run, with the published and baseline scores on the same dataset.
 export function accuracyPanel(variant, modelId) {
   const reference = variant.reference || [];
   const referenceMarkup = shows.referenceTables ? referenceDisclosures(reference) : "";
@@ -102,7 +102,7 @@ function accuracyMetricTiles(metrics, scores, sources) {
   }).join("");
 }
 
-// The Published column always shows; the FP32 baseline column only when the model has a baseline here.
+// The Published column always shows. A baseline column appears only when the model has that baseline.
 function accuracyMetricTable(metrics, scores) {
   const origins = Object.keys(REFERENCE_ORIGINS).filter((origin) => origin === "published" || Object.keys(scores[origin]).length);
   const rows = orderedAccuracyMetrics(metrics).slice(ACCURACY_SUMMARY_TILES).map(([name, value]) => (
@@ -148,6 +148,7 @@ function referenceTables(reference) {
 // A build without an accuracy result still shows its reference scores, each origin under its own explanation.
 const REFERENCE_SCOPES = {
   published: "The model's authors published these scores for the source model.",
+  baseline: "The baseline script measures the source model on the package's own inputs.",
   fp32_baseline: "The FP32 source model scores these on the package's own inputs.",
 };
 

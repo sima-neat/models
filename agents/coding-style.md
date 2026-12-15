@@ -369,7 +369,7 @@ changes only `model.yaml`. A test alone does not reach it.
   `model_inputs`. Without `--limit` that is the whole population. With `--limit <n>` it is the
   seeded draw of n that every model shares, because CI passes the datasets' `samples` as `--limit`
   and the sample then decides the published score. `tests/test_accuracy_selection.py` fails an
-  `accuracy.py` or `fp32_baseline_accuracy.py` that slices the first n or seeds its own
+  `accuracy.py`, `baseline_accuracy.py` or `fp32_baseline_accuracy.py` that slices the first n or seeds its own
   `random.Random`. A constant such as a fixed number of classes also hides a subset from
   `model.yaml`, so the population is every sample the protocol scores.
 - A protocol that counts larger units than single samples passes those units to

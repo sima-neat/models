@@ -15,6 +15,7 @@ is in [branch catalogs](branch-catalogs.md).
 | Vulcan Model Orchestrator | `vulcan-model-orchestrator.yml` | every push, manual dispatch | Plans, compiles, benchmarks, and publishes the branch catalog. |
 | Vulcan Model Compile | `vulcan-model-compile.yml` | called by the orchestrator | Compiles, tests, publishes, and benchmarks one build. |
 | Vulcan Model Benchmarking | `vulcan-model-benchmarking.yml` | called by the compile workflow and the orchestrator, manual dispatch | Runs the requested stages of one build on a DevKit and publishes each report. |
+| Vulcan Model Reference Accuracy | `vulcan-model-reference-accuracy.yml` | manual dispatch | Checks the datasets or runs one model's source checkpoint on a GPU. |
 | Vulcan Model Convert | `vulcan-model-convert.yml` | manual dispatch | Converts one model and publishes the bundle. |
 | Build and Publish Model Registry | `vulcan-model-registry.yml` | push that changes tooling, models, schemas, tests, or workflows, manual dispatch | Builds and publishes the author package. |
 | Model Registry Package | `model-registry-package.yml` | called | Lints, tests, and builds the author package. Publishes nothing. |
@@ -365,6 +366,26 @@ It queues one separate dispatch per profile that lacks a completed run. The job 
 lists the queued and skipped profiles. Benchmark an LLM or VLM with a single-model dispatch
 ([LLiMa builds](llima-builds.md)).
 
+## Reference accuracy workflow
+
+Dispatch with a model ID. The default environment is production. The job requests an
+On-Demand GPU and uses the environment's dataset reader only to resolve and unpack
+the W4A16 archives. Choose `datasets` to stop there. If a dataset has no registered
+source, check that the environment's Dataset Registry package lists that dataset
+and variant. The staging and production catalogs can differ.
+
+For models with `parameter_count_billion` of 8 or more, select `large_gpu` for 48 GB
+of GPU memory. Smaller models use 24 GB. Use `validate` to load the checkpoint and
+prepare an example from each dataset before running `score`. Gated checkpoints
+require an approved account's read token. Pass it only to the baseline step.
+
+The score job uploads only aggregate JSON and a proposed `reference_metrics` block.
+Review the pins and counts before committing that block. Keep generated answers local.
+No push runs the workflow and no job publishes a reference as a DevKit result.
+Dispatch by name is available once the workflow is on the default branch.
+To test it earlier, temporarily add `workflow_call` and a caller on the feature
+branch. Remove both before merge.
+
 ## Conversion workflow
 
 `vulcan-model-convert.yml` takes `environment`, `model`, and `conversion`, which must be
@@ -487,6 +508,7 @@ The shared workflow and GitHub's issue events both read the default branch, `mai
 | Benchmark called by the orchestrator | the orchestrator's environment | Reads, datasets, and report publication stay in the registry that holds the build. |
 | Benchmark, manual | the `environment` input | See [manual dispatch](#manual-dispatch). |
 | Conversion | the `environment` input | |
+| Reference accuracy | the `environment` input | The GPU and datasets use the same environment. |
 | Registry package | `vars.VULCAN_ENV`, or staging when unset | |
 | Portal build and automatic publication | staging | |
 | Registry release state, Main metadata | production | |
@@ -495,7 +517,7 @@ The shared workflow and GitHub's issue events both read the default branch, `mai
 Every benchmark runs on a DevKit with the `vulcan-staging` label, for either registry
 environment. Routing does not enter any fingerprint.
 
-Compile and benchmark jobs set `SIMA_DATASET_S3_URI` to the selected environment's dataset
+Compile, benchmark and reference jobs set `SIMA_DATASET_S3_URI` to the selected environment's dataset
 storage. How `dataset-registry` uses it, and what fills that storage, is defined in the
 Dataset Registry repository.
 
@@ -549,12 +571,13 @@ from a push to this repository or a manual dispatch.
 | `stage` and `promoted` | GitHub-hosted | none | the publisher role, for production registry reads only |
 | Benchmark on DevKit | DevKit | `performance.py`, `accuracy.py`, and the benchmark tests | the dataset reader role, passed only to the caching step, which runs no model code |
 | `publish` (benchmark workflow) | GitHub-hosted | none | the publisher role |
+| `reference` | self-hosted GPU | `baseline_accuracy.py` | the dataset reader role for unpacking only and optional `HF_TOKEN` for the pinned checkpoint |
 | `convert` | self-hosted | `convert.py` and the conversion tests | the publisher role, assumed after conversion and its tests |
 | Publish jobs of the release state, branch lifecycle, and Main metadata workflows | GitHub-hosted | none | the publisher role of their target |
 | Package and browser publish jobs | set by the shared workflows in `sima-neat/.github` | none in this repository | the role this repository passes as `role_to_assume` |
 | Issue triage | set by the shared workflow in `sima-neat/.github` | none | the workflow token with `issues: write` |
 
-The three self-hosted jobs that run model code (Compile, Benchmark on DevKit, and `convert`)
+The self-hosted jobs that run model code (Compile, Benchmark on DevKit, `reference` and `convert`)
 each request `id-token: write` and name a GitHub environment. What model code could obtain
 there is limited by the roles' trust policies, which live outside this repository.
 

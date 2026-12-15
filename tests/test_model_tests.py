@@ -439,7 +439,12 @@ def _reference(origin: str, split: str, **metrics: float) -> dict:
         ([_reference("published", "val", coco_map=0.5)], {"coco_map": 0.47}, None),
         # A score published for another split is not comparable.
         ([_reference("published", "test", coco_map=0.9)], {"coco_map": 0.45}, None),
-        # The FP32 baseline decides when the model has one, whatever its authors published.
+        # A baseline takes precedence over a published score, even if the source split and archive variant differ.
+        (
+            [_reference("published", "val", coco_map=0.45), _reference("baseline", "test", coco_map=0.5)],
+            {"coco_map": 0.45},
+            "coco_map 0.45 is below the reference 0.5 by more than 8%",
+        ),
         (
             [_reference("published", "val", coco_map=0.5), _reference("fp32_baseline", "val", coco_map=0.46)],
             {"coco_map": 0.45},
@@ -486,19 +491,20 @@ def test_reference_rule_rejects_expected_accuracy_far_below_a_comparable_referen
 
 
 @pytest.mark.parametrize(
-    ("split", "shortfalls"),
+    ("origin", "split", "shortfalls"),
     [
-        # 0.455 is within 5% of the expected 0.47 but 9% below the published 0.5.
-        ("val", ["coco-val: coco_map 0.455 is below the reference 0.5 by more than 8%"]),
+        # 0.455 is within 5% of the expected 0.47 but 9% below the reference 0.5.
+        ("published", "val", ["coco-val: coco_map 0.455 is below the reference 0.5 by more than 8%"]),
+        ("baseline", "test", ["coco-val: coco_map 0.455 is below the reference 0.5 by more than 8%"]),
         # A score published for another split is not comparable, so it decides nothing.
-        ("test", []),
+        ("published", "test", []),
     ],
 )
 def test_measured_shortfalls_hold_measured_accuracy_to_a_comparable_reference(
-    tmp_path: Path, split: str, shortfalls: list[str]
+    tmp_path: Path, origin: str, split: str, shortfalls: list[str]
 ) -> None:
     model_dir = accuracy_model_dir(
-        tmp_path, {"coco-val": {"coco_map": 0.47}}, [_reference("published", split, coco_map=0.5)]
+        tmp_path, {"coco-val": {"coco_map": 0.47}}, [_reference(origin, split, coco_map=0.5)]
     )
     report = {"datasets": {"coco-val": {"metrics": {"coco_map": 0.455}}}}
 
