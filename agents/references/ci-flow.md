@@ -370,7 +370,8 @@ lists the queued and skipped profiles. Benchmark an LLM or VLM with a single-mod
 
 Dispatch with a model ID and environment. The job requests an On-Demand GPU and uses the environment's dataset reader
 only to resolve and unpack the archives declared for the W4A16 profile. Choose `datasets`
-to stop there. Use `validate` to load the checkpoint and prepare an example from each
+to stop there. For models with `parameter_count_billion` of 8 or more, select `large_gpu`
+for 48 GB of GPU memory. Smaller models use 24 GB. Use `validate` to load the checkpoint and prepare an example from each
 dataset before running `score`. An approved account's read token is needed for gated
 checkpoints. Pass it only to the baseline step.
 

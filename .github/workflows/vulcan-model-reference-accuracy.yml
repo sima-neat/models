@@ -18,6 +18,10 @@ on:
         options: [datasets, validate, score]
         default: validate
         required: true
+      large_gpu:
+        description: Use a 48 GB GPU for checkpoints with 8 billion parameters or more
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       environment:
@@ -29,6 +33,9 @@ on:
       mode:
         required: true
         type: string
+      large_gpu:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,7 +53,6 @@ jobs:
   reference:
     needs: config
     environment: ${{ inputs.environment }}
-    # The dataset check needs no model weights. Allow space for the largest BF16 checkpoint during scoring.
     runs-on:
       - self-hosted
       - linux
@@ -54,7 +60,7 @@ jobs:
       - ${{ inputs.environment == 'staging' && 'vulcan-stg' || 'vulcan-production' }}
       - gpu
       - runner-market-on-demand
-      - ${{ inputs.mode == 'datasets' && 'default' || 'most-expensive' }}
+      - ${{ inputs.mode != 'datasets' && inputs.large_gpu && 'most-expensive' || 'default' }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -81,9 +87,9 @@ jobs:
           nvidia-smi --query-gpu=name,memory.total --format=csv
           python -m venv "$RUNNER_TEMP/registry"
           registry_python="$RUNNER_TEMP/registry/bin/python"
-          "$registry_python" -m pip install .
-          scripts/install_sima_cli.sh
-          export PATH="$HOME/.sima-cli/.venv/bin:$PATH"
+          "$registry_python" -m pip install . sima-cli==2.1.25
+          export PATH="$RUNNER_TEMP/registry/bin:$PATH"
+          sima-cli neat install --help
           scripts/install_dataset_registry.sh "$registry_python" "$DATASET_REGISTRY_ENVIRONMENT"
       - name: Assume the dataset reader role
         id: reader
