@@ -1,0 +1,4 @@
+# What every model evaluating its accuracy on Kinetics-400 must report, by the model's task.
+name: Kinetics-400
+required_metrics:
+  video_classification: [top1_accuracy]

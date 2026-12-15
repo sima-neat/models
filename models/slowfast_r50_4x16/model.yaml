@@ -1,0 +1,89 @@
+display_name: SlowFast R50 4x16
+description: Classifies a video clip into one of the 400 Kinetics-400 human actions.
+model_type: vision
+tasks: [video_classification]
+
+modalities:
+  inputs: [video]
+  outputs: [class_scores]
+
+architecture: slowfast
+
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: SlowFast is developed by Facebook AI Research and distributed under Apache-2.0.
+
+upstream:
+  repository: https://github.com/facebookresearch/SlowFast
+  revision: 287ec0076846560f44a9327e931a5a2360240533
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/facebookresearch/SlowFast/287ec0076846560f44a9327e931a5a2360240533/LICENSE
+      sha256: eb2e7c520ac305e46ca8345c4efa1f77669a77779fd6f53acd3a9616f2144518
+      size_bytes: 10242
+    install_path: licenses/LICENSE
+
+conversion:
+  source:
+    # PySlowFast publishes this checkpoint only in its model zoo (MODEL_ZOO.md at the upstream revision), not on
+    # Hugging Face or as a GitHub release file.
+    uri: https://dl.fbaipublicfiles.com/pyslowfast/model_zoo/kinetics400/SLOWFAST_4x16_R50.pkl
+    sha256: 9e355327b7b81968204de0eca9773a9cb1d097f42ae28e38ad399846e3453d54
+    size_bytes: 276164701
+
+compilation:
+  format: onnx
+  source: conversion
+
+calibrations:
+- id: kinetics-400-cal
+  dataset: {id: kinetics-400, variant: cal, sha256: bc639012ad03067ec95b1345ca4620e53d671593de454a1fcdf1b765fd12db36, size_bytes: 149682002}
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  w8a8:
+    calibration_dataset: kinetics-400-cal
+    components:
+      model:
+        parameters: {precision: w8a8, calibration_samples: 20}
+
+  # No w8a16: with INT8 weights, BF16 activations and per-token quantization, the Model Compiler stops with "Failed
+  # to generate mpk json file". compile.py keeps its recipe.
+  # w8a16:
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a16}
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: kinetics-400, variant: cal, sha256: bc639012ad03067ec95b1345ca4620e53d671593de454a1fcdf1b765fd12db36, size_bytes: 149682002}
+  # Offset 20 of the seed-42 shuffle skips the 20 clips the w8a8 build calibrates on (calibration.CALIBRATION_SEED).
+  # Each clip runs the quantized graph once on the CPU; three took about 90 s of the w8a8 compile on 8 cores.
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 20, samples: 3}
+  outputs: [logits]
+
+accuracy:
+  datasets:
+  - {id: kinetics-400, variant: mini, sha256: 20f8fa70583df414520f8ae203391e464a8e1dd32c6bf198bf284c108714387a, size_bytes: 3098605337}
+
+performance: {}
+
+reference_metrics:
+- source: https://github.com/facebookresearch/SlowFast/blob/287ec0076846560f44a9327e931a5a2360240533/MODEL_ZOO.md
+  dataset: {id: kinetics-400, split: val}
+  conditions: 30 views per video (10 clips by 3 crops of 256x256 after a 256-pixel short side), FP32
+  metrics: {top1_accuracy: 0.756, top5_accuracy: 0.920}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: kinetics-400, split: val}
+  conditions: >-
+    FP32 ONNX on ONNX Runtime CPU; one center view per video (32 frames over the middle 64 at 30 fps, 224x224 crop
+    after a 256-pixel short side), decoded with OpenCV; 2000 videos of the mini archive, 5 per class
+  metrics: {top1_accuracy: 0.6705, top5_accuracy: 0.8665}
