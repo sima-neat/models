@@ -64,8 +64,9 @@ test('a report with throughput keeps its end-to-end latency explanation', () => 
   assert.doesNotMatch(html, /whose audio is ready/);
 });
 
-test('the catalog row of a speech model shows RTFx with the latency of one step', () => {
+test('the catalog row of a speech model shows RTFx with the latency of one step, named as on the model page', () => {
   const html = tablePerformance(result(speechReport()), 'automatic_speech_recognition', ['model']);
 
-  assert.match(html, /<span>RTFx: 8\.2<\/span><small>61\.5 ms<\/small>/);
+  assert.equal(html.replace(/<[^>]+>/g, '|').replace(/\|[\s|]*/g, '|'),
+    '|RTFx:|8.2|Pipeline latency:|61.5 ms|');
 });

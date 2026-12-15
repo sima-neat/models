@@ -64,6 +64,11 @@ usable build do not appear. Search always shows matching individual models.
 The table always shows individual models,
 selected precision, measured accuracy and whole-model performance. Changing
 the precision updates its measurements; opening the model shows the full results.
+Most rows show **Pipeline throughput** and **Pipeline latency**, named as on
+[the model page](#the-model-page). When a model page's latency tile shows the
+accelerator-only latency, that latency differs from the table's. A row leaves out a
+reading its result does not hold. A speech recognition row shows **RTFx** and the
+**Pipeline latency** of one step.
 LLM and VLM rows show three lines: **TPS** (generation speed in tokens/s),
 **TTFT** (time to first token), and the input they were measured on. Text
 Generation rows show the 128-token input, the smallest one measured. Visual
