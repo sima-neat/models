@@ -371,9 +371,8 @@ A build with no package falls back to a download button that includes every
 model-pack component from the selected variant's workflow build, commit, branch,
 target, and compiler. All
 variants show a confirmation dialog listing component names, actual archive filenames, and file sizes.
-Choose **Download N files** to start the transfers in parallel, or **Cancel**
-(or Escape) to leave without starting any downloads. Cancel also works while
-links are being prepared. Single-file variants require confirmation with **Download 1 file**.
+For multiple files, choose **Download** beside each component. For one file,
+choose **Download 1 file**. **Cancel** or Escape closes the dialog.
 Numerical-fidelity **Download JSON** remains a separate report download.
 
 **Download package** saves the published package under its registry filename:
@@ -381,10 +380,10 @@ a ZIP of the component MPKs and declared resources. A single-component build
 published before packages became ZIPs stays a bare MPK until its next compile.
 The dialog labels the file MPK or ZIP.
 
-All temporary URLs are prepared before any transfer starts. If preparation
-fails, the dialog reports the error and allows retrying. Files stream directly
-to the browser's download manager, which may request permission for multiple
-downloads; use that manager to monitor or cancel transfers once started.
+Each click requests a fresh temporary URL. If that request fails, the dialog
+reports the error and lets you retry. Files stream directly
+to the browser's download manager. Use direct links because the deployed site's
+`frame-src 'none'` policy blocks iframe downloads.
 
 For a local preview using live staging data:
 

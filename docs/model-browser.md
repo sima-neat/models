@@ -178,7 +178,8 @@ one tab per profile, labelled with its variant ID in uppercase, such as
 first tab, whatever order `model.yaml` declares. A line under the tabs says that
 Performance and Accuracy are shown for the selected variant. **Download** below the
 selector downloads the selected variant, and the Performance and Accuracy titles name
-that variant.
+that variant. If no package covers all components, choose **Download** beside
+each file in the dialog.
 A model whose license does not permit redistribution has no download action. The page
 shows **Download restricted by license** in that place, which jumps to the License
 section, and its Details section has no package card. The GitHub link in the header opens

@@ -1,6 +1,6 @@
 // The download dialog: a package's file name and license, its CLI command, and the browser downloads it starts.
 import {
-  variantDownloads, prepareDownloads, startDownloads, artifactDelivery, deploymentSize,
+  variantDownloads, prepareDownloads, downloadLink, artifactDelivery, deploymentSize,
   huggingFaceLocation, modelDownloadCommand,
 } from "./downloads.js";
 import { runProfile } from "./branch-builds.js";
@@ -9,12 +9,12 @@ import { icons, escapeHtml, branchName, showToast, profileLabel, variantLabel } 
 import { formatBytes } from "./metrics.js";
 import { api } from "./api.js";
 
-let pendingDownloads = null;
+let pendingDownload = null;
 let downloadRequest = 0;
 let pendingCommand = null;
 
 function resetDownloadDialog({ title, description, confirmLabel }) {
-  pendingDownloads = null;
+  pendingDownload = null;
   pendingCommand = null;
   elements["download-copy-cli"].hidden = true;
   elements["download-title"].textContent = title;
@@ -77,7 +77,7 @@ export async function downloadVariant(runId) {
   resetDownloadDialog({
     title: "Download components",
     description: "Checking the selected variant’s components…",
-    confirmLabel: "Download all files",
+    confirmLabel: "Download",
   });
   dialog.showModal();
   try {
@@ -89,17 +89,26 @@ export async function downloadVariant(runId) {
       showFolderDownload(summary.run, downloads);
       return;
     }
-    pendingDownloads = downloads;
     pendingCommand = catalogDownloadCommand(summary.run);
     elements["download-copy-cli"].hidden = !pendingCommand;
     const profile = profileLabel(summary.run);
-    const fileLabel = downloads.length === 1 ? "file" : "files";
-    elements["download-description"].textContent = `${profile} contains ${downloads.length} model ${fileLabel}. ${downloads.length === 1 ? "Confirm to download this variant." : "Download all components to use this variant."}`;
-    const note = elements["download-dialog"].querySelector(".download-note");
-    note.hidden = downloads.length === 1;
-    note.textContent = "Files download separately and in parallel. Your browser may ask you to allow multiple downloads.";
-    elements["download-list"].innerHTML = downloads.map((item) => `<li><div><strong>${escapeHtml(item.component)}</strong><span>${escapeHtml(item.filename)}</span></div><span>${formatBytes(item.size)}</span></li>`).join("");
-    elements["download-confirm"].textContent = `Download ${downloads.length} ${fileLabel}`;
+    const multiple = downloads.length > 1;
+    const list = elements["download-list"];
+    list.innerHTML = downloads.map((item) => `<li>
+      <div><strong>${escapeHtml(item.component)}</strong><span>${escapeHtml(item.filename)}</span><span>${formatBytes(item.size)}</span></div>
+      ${multiple ? `<button type="button" class="action-button" aria-label="Download ${escapeHtml(item.component)}">${icons.download}Download</button>` : ""}
+    </li>`).join("");
+    if (multiple) {
+      elements["download-description"].textContent = `${profile} contains ${downloads.length} files. Download each component separately.`;
+      elements["download-confirm"].hidden = true;
+      list.querySelectorAll("button").forEach((button, index) => {
+        button.addEventListener("click", () => downloadArchive(downloads[index], button));
+      });
+      return;
+    }
+    pendingDownload = downloads[0];
+    elements["download-description"].textContent = `${profile} contains 1 file. Confirm to download this variant.`;
+    elements["download-confirm"].textContent = "Download 1 file";
     elements["download-confirm"].disabled = false;
   } catch (error) {
     if (request === downloadRequest && dialog.open) elements["download-status"].textContent = error.message;
@@ -135,7 +144,7 @@ export async function downloadPackage(runId) {
       showFolderDownload(run, downloads);
       return;
     }
-    pendingDownloads = downloads;
+    pendingDownload = downloads[0];
     pendingCommand = catalogDownloadCommand(run);
     elements["download-copy-cli"].hidden = !pendingCommand;
     const license = metadata.license || {};
@@ -169,28 +178,34 @@ elements["download-copy-cli"].addEventListener("click", () => {
 });
 elements["download-dialog"].addEventListener("close", () => {
   downloadRequest += 1;
-  pendingDownloads = null;
+  pendingDownload = null;
   pendingCommand = null;
 });
-elements["download-confirm"].addEventListener("click", async () => {
-  if (!pendingDownloads && pendingCommand) { await copyText(pendingCommand); return; }
-  if (!pendingDownloads) return;
-  const request = downloadRequest;
-  elements["download-confirm"].disabled = true;
-  elements["download-status"].textContent = "Preparing all downloads…";
-  try {
-    const ready = await prepareDownloads(pendingDownloads, api);
-    if (request !== downloadRequest || !elements["download-dialog"].open) return;
-    startDownloads(ready, document);
-    elements["download-dialog"].close();
-    showToast(ready.length === 1 ? "Download requested." : `${ready.length} downloads requested. If prompted, allow multiple downloads in your browser.`);
-  } catch (error) {
-    if (request === downloadRequest && elements["download-dialog"].open) {
-      elements["download-status"].textContent = error.message;
-      elements["download-confirm"].disabled = false;
-    }
-  }
+elements["download-confirm"].addEventListener("click", () => {
+  if (pendingDownload) downloadArchive(pendingDownload, elements["download-confirm"]);
+  else if (pendingCommand) copyText(pendingCommand);
 });
+
+async function downloadArchive(item, button) {
+  const request = downloadRequest;
+  const dialog = elements["download-dialog"];
+  button.disabled = true;
+  elements["download-status"].textContent = "";
+  try {
+    // The URL fetched when the dialog opened may have expired while the user reviewed the files.
+    const [ready] = await prepareDownloads([item], api);
+    if (request !== downloadRequest || !dialog.open) return;
+    const link = downloadLink(ready, document);
+    if (button !== elements["download-confirm"]) link.target = "_blank";
+    link.click();
+    if (button === elements["download-confirm"]) dialog.close();
+    showToast("Download requested.");
+  } catch (error) {
+    if (request === downloadRequest && dialog.open) elements["download-status"].textContent = error.message;
+  } finally {
+    if (request === downloadRequest) button.disabled = false;
+  }
+}
 
 export async function downloadArtifact(runId, name, button) {
   const prior = button.innerHTML;
