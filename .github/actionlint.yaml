@@ -1,6 +1,8 @@
 self-hosted-runner:
   labels:
     - default
+    - amd64
+    - gpu
     - ubuntu
     - model-compiler
     - model-compiler-2.1.3

@@ -550,20 +550,24 @@ feeds the fingerprints.
 
 - `published` (the default): scores the source model's authors published,
   copied by hand from a pinned page.
+- `baseline` records what `scripts/baseline_accuracy.py` measured on the source checkpoint.
+  Record the precision in `conditions`. For [GenAI baselines](local-accuracy-development.md#genai-baseline)
+  the script runs the original checkpoint in BF16.
 - `fp32_baseline`: what the FP32 source model scores on the package's own
   inputs and protocol, measured on a host by the model's
   `scripts/fp32_baseline_accuracy.py`. Use it when no published score matches
   the package's setup. No stage runs the script, and it is not a compile input.
 
+A dataset can have only one measured baseline.
 The model page shows each origin beside the measured scores under its own label,
-**Published** or **FP32 baseline**, and on their own when no build has an
+**Published**, **Baseline** or **FP32 baseline**, and on their own when no build has an
 accuracy report yet. Each entry has:
 
 | Field | Meaning |
 | --- | --- |
-| `origin` | `published` or `fp32_baseline`; `published` when left out. |
+| `origin` | `published` (default), `baseline` or `fp32_baseline`. |
 | `source` | For a published entry: HTTPS URL of the page that prints the scores, pinned to a commit or revision. |
-| `script` | For an FP32 baseline: `scripts/fp32_baseline_accuracy.py`, which measured it. |
+| `script` | Use `scripts/baseline_accuracy.py` for `baseline` or `scripts/fp32_baseline_accuracy.py` for `fp32_baseline`. |
 | `dataset` | `id` and `split` of the evaluation set, such as `{id: coco-2017, split: val}`. |
 | `conditions` | How the scores were measured, such as input size, preprocessing, and precision. |
 | `note` | Optional caveat a reader needs, such as a split the source does not name. |

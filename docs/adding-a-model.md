@@ -350,7 +350,7 @@ separate request. See [on-demand builds](#on-demand-builds).
 | accuracy | the compile run and MPK digest of every component, each `accuracy` dataset's name, pin, `samples`, and the metrics its `datasets/<id>.yaml` requires for the model's tasks, `accuracy.py` and `requirements-accuracy.txt`, the shared benchmark tooling, `scripts/run_model_accuracy.sh`, `scripts/unpack_benchmark_datasets.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py` (verified supporting-file inputs), the shared sample draw (`tools/model_inputs/subset.py`), the shared speech reader, loop and scorer (`SPEECH_ACCURACY_TOOLING`) when a dataset requires `wer`, `wer_as_written` or `cer`, the MoLE scorer and installer (`LLIMA_ACCURACY_TOOLING`) for a model that MoLE measures, and the DevKit runtime pin |
 
 ONNX compile code includes every `.py` and `.sh` under `scripts/` except
-`performance.py`, `accuracy.py`, `fp32_baseline_accuracy.py`, `convert.py` and
+`performance.py`, `accuracy.py`, `baseline_accuracy.py`, `fp32_baseline_accuracy.py`, `convert.py` and
 `requirements-convert.txt`.
 The shared model loader, `tools/model_registry/model.py`, is an input to
 every ONNX compile fingerprint, and so are the shared compile helpers,
@@ -376,7 +376,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | the Convert workflow, `scripts/run_model_conversion.sh`, or the registry's conversion, fetch or source code | nothing. When the change alters converted output, raise `FINGERPRINT_VERSION` in `conversion.py`, and every conversion-backed model then needs Convert again. |
 | a model's `resources`: a source pin or an `install_path` | that model's compilation, and the stages after it |
 | a model's tests, or `scripts/run_model_tests.sh` | nothing. The changed test runs the next time its stage runs. |
-| a model's `fp32_baseline_accuracy.py` | nothing; no stage runs it |
+| a model's `baseline_accuracy.py` or `fp32_baseline_accuracy.py` | No stage runs either script. |
 | a model's `performance.py`, its requirements, or `performance` declaration, including `scope` | that model's performance stages |
 | a profile's `benchmark_baseline` | that profile's performance; no compilation |
 | `accuracy.py`, its requirements, the `accuracy` datasets, or one of their pins or `samples` | that model's accuracy stages |
@@ -553,7 +553,7 @@ next section describes.
 
 A build profile ships only when its accuracy is at most 8% below the source
 model's [reference score](concepts.md#reference-score), relative to that score.
-The reference score is the model's FP32 baseline on the dataset. Without one,
+The reference score is the model's measured baseline on the dataset. Without one,
 it is the score its authors published for the split the model evaluates. The
 check uses the first metric of that reference score that `expected` names. A
 dataset with no such reference score passes. Every model uses this limit,

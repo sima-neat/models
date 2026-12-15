@@ -107,10 +107,11 @@ export function orderedMetricNames(names) {
   return [...names].sort((left, right) => rank(left) - rank(right));
 }
 
-// Who measured a reference score: the source model's authors, or the model's FP32 baseline script on the
+// Who measured a reference score: the source model's authors, or the model's baseline script on the
 // package's own inputs. Each is labelled apart, so a baseline never reads as the authors' claim.
 export const REFERENCE_ORIGINS = {
   published: { label: "Published", title: "Published scores", id: "published-scores" },
+  baseline: { label: "Baseline", title: "Baseline", id: "baseline-scores" },
   fp32_baseline: { label: "FP32 baseline", title: "FP32 baseline", id: "fp32-baseline-scores" },
 };
 

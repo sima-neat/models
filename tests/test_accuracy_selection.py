@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCURACY_SCRIPTS = sorted(ROOT.glob("models/*/scripts/accuracy.py"))
-SELECTING_SCRIPTS = sorted([*ACCURACY_SCRIPTS, *ROOT.glob("models/*/scripts/fp32_baseline_accuracy.py")])
+SELECTING_SCRIPTS = sorted([*ACCURACY_SCRIPTS, *ROOT.glob("models/*/scripts/*baseline_accuracy.py")])
 # The shared draws. A speech model draws its recordings with fleurs.sample, which selects as subset.sample does, and
 # an LLM or VLM passes its limits to genai_accuracy.evaluate, which draws each dataset's with subset.sample.
 SHARED_DRAWS = {"subset.sample", "fleurs.sample", "genai_accuracy.evaluate"}

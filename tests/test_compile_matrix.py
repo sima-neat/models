@@ -756,6 +756,7 @@ def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_reposito
         "scripts/requirements-performance.txt",
         "scripts/accuracy.py",
         "scripts/fp32_baseline_accuracy.py",
+        "scripts/baseline_accuracy.py",
         "scripts/requirements-accuracy.txt",
         "scripts/requirements-performance.txt",
         "scripts/convert.py",

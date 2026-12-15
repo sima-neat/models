@@ -47,6 +47,14 @@ test('reference scores sit beside measurements of the same dataset only', () => 
   assert.deepEqual(referenceScores(undefined, 'coco-2017'), {});
 });
 
+test('a measured baseline keeps its label separate from the published score and FP32 baselines', () => {
+  const baseline = {origin: 'baseline', dataset: {id: 'gsm8k', split: 'test'}, metrics: {gsm8k_exact_match: 0.85}};
+  const scores = referenceScores([baseline], 'gsm8k', 'baseline');
+  assert.deepEqual(referenceNotes('gsm8k_exact_match', {baseline: scores}), ['Baseline 85.00%']);
+  assert.deepEqual(referenceScores([baseline], 'gsm8k'), {});
+  assert.deepEqual(referenceScores([baseline], 'gsm8k', 'fp32_baseline'), {});
+});
+
 test('published and FP32 baseline scores stay apart', () => {
   const baseline = {origin: 'fp32_baseline', dataset: {id: 'coco-2017', split: 'val'}, metrics: {coco_map: 0.51}};
   assert.deepEqual(referenceScores([...reference, baseline], 'coco-2017'), {coco_map: 0.53, coco_ap50: 0.721});

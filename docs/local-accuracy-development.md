@@ -318,6 +318,48 @@ saves each RealWorldQA answer to `realworldqa-val/accuracy-answers.jsonl`. Specu
 builds have no accuracy stage: MoLE scores no image task on a speculative build,
 and their answers match their ordinary model's.
 
+### GenAI baseline
+
+A GenAI baseline measures the original checkpoint in BF16 on a host GPU. It uses
+the sample counts, image dimensions and context length of the W4A16 deployment.
+To compare results, use the same dataset archives, chat template, generation
+settings and scoring rules as the DevKit. Different GPUs and library versions
+can affect the generated tokens.
+
+1. From the repository root, create a Python 3.12 environment on a Linux host
+   with a GPU that supports BF16. Install the evaluation packages. Install
+   lmms-eval separately to use the same task definitions as the DevKit.
+
+   ```bash
+   python3.12 -m venv .venv-reference
+   source .venv-reference/bin/activate
+   python -m pip install -r tools/model_report/requirements-genai-baseline.txt
+   python -m pip install --no-deps lmms-eval==0.7.3
+   python -m nltk.downloader -q punkt_tab
+   ```
+
+2. Extract each archive that the model's `accuracy.datasets` declares.
+   Pass the folder containing `source.json` for each one. The script downloads
+   the source revision it pins. For a gated checkpoint, sign in with an approved
+   Hugging Face account or pass `--checkpoint <folder>` with your own copy of that
+   revision. Check the revision yourself when using a local folder.
+
+3. Check one input per dataset before scoring. For example, run Qwen3 0.6B on GSM8K.
+
+   ```bash
+   PYTHONPATH=tools python models/qwen3_0_6b/scripts/baseline_accuracy.py \
+     --dataset gsm8k-val=<extracted-directory> --output reference --validate-only
+   ```
+
+4. Repeat the command without `--validate-only`. Choose a fresh output directory
+   if it already holds scores. Check the model revision,
+   package versions and sample counts in `reference/reference.json`. The
+   `reference/reference-metrics.yaml` file holds the [reference metrics](metadata-schema.md#reference-metrics)
+   to review and copy into `model.yaml`. Keep the per-question answers local.
+
+Measure again if the source revision, dataset, sample selection or evaluation
+method changes. A new compilation alone does not change the source baseline.
+
 ### FP32 baseline
 
 When no published score matches the package's setup, such as SuperGlue's 512
