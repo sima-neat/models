@@ -66,7 +66,8 @@ CI tests a stage's values only when its entry in `tests.yaml` leaves
 instead. The Models tests fail an accuracy score more than 5% below its expected
 value, and a throughput or `rtfx` more than 10% below. They also fail an accuracy score
 more than 8% below the model's reference score for that dataset: its FP32
-baseline, else the score its authors published for the same split. A metric
+baseline, else the score its authors published for the same split (skipping
+entries that set `accuracy_gate: false`). A metric
 whose better direction is lower may rise by that much instead. Every model
 shares these limits. The reference check uses the first metric of that
 reference that `tests.yaml` expects. A model's performance test can check more,
