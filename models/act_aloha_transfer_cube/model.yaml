@@ -1,0 +1,60 @@
+display_name: ACT ALOHA Transfer Cube
+description: Turns a camera image and the joint positions of two robot arms into a chunk of 100 joint targets.
+model_type: robot_policy
+tasks: [robot_manipulation]
+
+modalities:
+  inputs: [image, robot_state]
+  outputs: [robot_actions]
+
+architecture: act
+
+# The checkpoint's model card declares Apache-2.0.
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: >-
+    ACT policy by LeRobot (Hugging Face), trained on lerobot/aloha_sim_transfer_cube_human, distributed under
+    Apache-2.0; Action Chunking Transformer by Tony Z. Zhao et al.
+
+upstream:
+  repository: https://huggingface.co/lerobot/act_aloha_sim_transfer_cube_human
+  revision: 27aff44aa5fdde6442ecfbb38cfa41d6a8edbd4f
+  derived_from: https://github.com/huggingface/lerobot/tree/410c095eacc0011d998a73383eb94abed2715af0
+
+resources:
+  license:
+    # The checkpoint repository omits LICENSE. LeRobot's repository, at its v0.7.0 release, carries the Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/huggingface/lerobot/410c095eacc0011d998a73383eb94abed2715af0/LICENSE
+      sha256: 9e108af26a7ae92a6d2cb0273856a4a0a84da8819c2cffee8b2657cc4f905718
+      size_bytes: 29977
+    install_path: licenses/LICENSE
+
+# convert.py exports the policy with its pre- and postprocessor, so it needs their configuration and statistics.
+conversion:
+  source:
+    repository: lerobot/act_aloha_sim_transfer_cube_human
+    revision: 27aff44aa5fdde6442ecfbb38cfa41d6a8edbd4f
+    main_file: model.safetensors
+    files:
+      model.safetensors: {sha256: 6fe4fbeb8d5f9c5bf4a865c2d2385f67364816b197683757e580bc66a52aa7a2, size_bytes: 206765336}
+      config.json: {sha256: e4433428c1422c5a52049ade233d7d5e179545e6f0dfa7c381de88a047bf3e69, size_bytes: 1266}
+      policy_preprocessor.json: {sha256: 80b14140aeb15df9b731ba93fbb5ede4aa1b64265855a59948e30ac84456d35a, size_bytes: 1153}
+      policy_preprocessor_step_3_normalizer_processor.safetensors: {sha256: d1cf555d55ae82eb483cbfb8ca9cd93c9810f8c923aed65028e6593a12a9ac3c, size_bytes: 720}
+      policy_postprocessor.json: {sha256: ee37b39ca2c4815e8645730c5668052409f3eaf0a04c110de7fd2a0d34220ae3, size_bytes: 661}
+      policy_postprocessor_step_0_unnormalizer_processor.safetensors: {sha256: d1cf555d55ae82eb483cbfb8ca9cd93c9810f8c923aed65028e6593a12a9ac3c, size_bytes: 720}
+
+compilation:
+  format: onnx
+  source: conversion
+
+# BF16 weights and activations need no calibration images. The whole policy compiles into one MLA stage.
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+# Task success in the gym-aloha simulator is not measured yet: it needs a simulator host for gym-aloha.
+performance: {}
