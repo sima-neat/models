@@ -11,8 +11,9 @@ host, sends the same hello, and answers each request with the checkpoint, run by
 post-processors and the same per-request noise as accuracy.py. It writes fp32-baseline.json and episodes.jsonl, which
 the host saves too.
 The checkpoint's preprocessor names the PaliGemma tokenizer by its Hugging Face repository, which asks each user to
-accept Google's terms before a download; `--tokenizer` gives a folder holding the tokenizer files that model.yaml
-pins instead, the files the compiler reads.
+accept Google's terms before a download; `--tokenizer` gives the devkit folder of a compiled package instead. It holds
+the tokenizer.json and tokenizer_config.json the compiler converts from the tokenizer.model that model.yaml pins,
+Google's public release of the same tokenizer, and they tokenize as the package does.
 Population, draw, records and score come from accuracy.py, so only the policy differs from the DevKit measurement.
 `--save-requests` also saves each request with the FP32 actions, which accuracy.py --feeding-proof reads on the
 DevKit.
@@ -79,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted dataset>")
     parser.add_argument("--output", type=Path, required=True, help="directory for the scores and episodes.jsonl")
     parser.add_argument("--tokenizer", type=Path, required=True,
-                        help="folder holding the PaliGemma tokenizer files that model.yaml pins")
+                        help="a compiled package's devkit folder, which holds its PaliGemma tokenizer files")
     parser.add_argument("--limit", type=int, help="score the seeded sample of this many episodes")
     parser.add_argument("--save-requests", type=Path, metavar="FOLDER",
                         help="save each request with the FP32 actions for accuracy.py --feeding-proof")

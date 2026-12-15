@@ -87,7 +87,6 @@ if "draft_model_path" in parameters:
     arguments.extend(["--draft_model_path", str(named_draft)])
 if "tokenizer" in parameters:
     # A policy's backbone tokenizer files (and configuration, when it has one), pinned in a folder of the file set.
-    # The recipe names the repository of the folder's first pinned file.
     tokenizer_files = sorted(path for path in files if path.startswith(parameters["tokenizer"] + "/"))
     if not tokenizer_files:
         raise SystemExit(f"tokenizer {parameters['tokenizer']!r} names no pinned folder")
@@ -115,7 +114,13 @@ if "draft_model_path" in parameters:
     checkpoints[named_draft.name] = files[parameters["draft_model_path"] + "/config.json"]
 if "tokenizer" in parameters:
     saved_arguments[saved_arguments.index("--tokenizer") + 1] = named_tokenizer.name
-    checkpoints[named_tokenizer.name] = files[tokenizer_files[0]]
+    # The folder downloads as the repository of its first Hugging Face file; a file pinned on another host
+    # downloads into the folder by itself.
+    for path in tokenizer_files:
+        if files[path].startswith("hf://"):
+            checkpoints.setdefault(named_tokenizer.name, files[path])
+        else:
+            checkpoints[f"{named_tokenizer.name}/{path.removeprefix(parameters['tokenizer'] + '/')}"] = files[path]
 if calibration:
     saved_arguments[saved_arguments.index("--data") + 1] = data.name
 save_llima_recipe(Path(model_dir) / "scripts", Path(output), saved_arguments, checkpoints, datasets)

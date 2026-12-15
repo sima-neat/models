@@ -800,9 +800,17 @@ def test_llima_runner_gives_a_policy_its_pinned_backbone_and_dataset(tmp_path, m
     uris = {item["path"]: item["uri"] for item in source["files"]}
     backbone = parameters["tokenizer"]
     named_checkpoint = Path(urlsplit(model["upstream"]["repository"]).path).name
-    for name, pinned in ((named_checkpoint, "config.json"), (backbone, f"{backbone}/tokenizer.json")):
-        repository = uris[pinned].removeprefix("hf://models/").split("@", 1)[0]
-        assert f"# hf download {repository} --local-dir {name}\n" in recipe
+    repository = uris["config.json"].removeprefix("hf://models/").split("@", 1)[0]
+    assert f"# hf download {repository} --local-dir {named_checkpoint}\n" in recipe
+    backbone_files = sorted(path for path in uris if path.startswith(f"{backbone}/"))
+    hugging_face = [path for path in backbone_files if uris[path].startswith("hf://")]
+    if hugging_face:
+        repository = uris[hugging_face[0]].removeprefix("hf://models/").split("@", 1)[0]
+        assert f"# hf download {repository} --local-dir {backbone}\n" in recipe
+    # π0.5's tokenizer is Google's public release on Cloud Storage, fetched into the folder by itself.
+    assert bool(hugging_face) is (model_id != "pi05_libero")
+    for path in set(backbone_files) - set(hugging_face):
+        assert f"# curl -fL --create-dirs -o {path} '{uris[path]}'\n" in recipe
     assert ("# dataset-registry resolve libero --variant cal, then unpack the archive it names into libero-cal\n"
             in recipe)
     assert f"--tokenizer {backbone} --data libero-cal" in recipe
@@ -820,6 +828,22 @@ def test_llima_runner_refuses_a_tokenizer_folder_with_no_pinned_file(tmp_path):
     assert run.returncode != 0
     assert "tokenizer 'SmolVLM2-500M-Video-Instruct' names no pinned folder" in run.stderr
     assert not (tmp_path / "arguments.json").exists()
+
+def test_llima_recipe_downloads_an_https_file_into_its_folder(tmp_path):
+    checkpoint = f"hf://models/lerobot/pi05_libero_finetuned_v044@{'a' * 40}/config.json"
+    tokenizer = "https://storage.googleapis.com/big_vision/paligemma_tokenizer.model?generation=1711547605575873"
+    save_llima_recipe(tmp_path, tmp_path / "recipe", ["pi05_libero_finetuned_v044", "out"], {
+        "pi05_libero_finetuned_v044": checkpoint, "paligemma-3b-pt-224/tokenizer.model": tokenizer,
+    })
+
+    assert (tmp_path / "recipe/compile.sh").read_text().startswith(
+        "#!/usr/bin/env bash\n\n"
+        "# hf download lerobot/pi05_libero_finetuned_v044 --local-dir pi05_libero_finetuned_v044\n"
+        f"# curl -fL --create-dirs -o paligemma-3b-pt-224/tokenizer.model '{tokenizer}'\n\n"
+    )
+    with pytest.raises(ValidationError, match="Hugging Face model or HTTPS sources"):
+        save_llima_recipe(tmp_path, tmp_path / "other", ["x", "y"], {"x": "http://example.test/x.model"})
+
 
 def test_llima_recipe_without_datasets_is_unchanged(tmp_path):
     uri = f"hf://models/Qwen/Qwen3-0.6B@{'a' * 40}/config.json"

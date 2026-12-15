@@ -21,16 +21,23 @@ def save_llima_recipe(
 ) -> None:
     """Write a direct reproduction command and copy its Python helpers.
 
+    ``checkpoints`` maps each folder the command reads to the pinned Hugging Face file of the repository downloaded
+    there, or each file to its pinned HTTPS URL.
+
     ``datasets`` maps each folder the command reads a dataset from to the Dataset Registry ID and variant of the
     archive unpacked there.
     """
     header = "#!/usr/bin/env bash\n\n"
     for name, uri in checkpoints.items():
         match = HF_URI_RE.fullmatch(uri)
-        if not match or match["repo_type"] != "models":
-            raise ValidationError("LLiMa reproduction recipes require pinned Hugging Face model sources")
-        repository = f'{match["owner"]}/{match["repo"]}'
-        header += f'# hf download {shlex.quote(repository)} --local-dir {shlex.quote(name)}\n'
+        if match and match["repo_type"] == "models":
+            repository = f'{match["owner"]}/{match["repo"]}'
+            header += f'# hf download {shlex.quote(repository)} --local-dir {shlex.quote(name)}\n'
+        elif uri.startswith("https://"):
+            # A file from another approved host: name is its path in the command's folders.
+            header += f'# curl -fL --create-dirs -o {shlex.quote(name)} {shlex.quote(uri)}\n'
+        else:
+            raise ValidationError("LLiMa reproduction recipes require pinned Hugging Face model or HTTPS sources")
     for name, (dataset_id, variant) in (datasets or {}).items():
         header += (f'# dataset-registry resolve {shlex.quote(dataset_id)} --variant {shlex.quote(variant)}, '
                    f'then unpack the archive it names into {shlex.quote(name)}\n')
