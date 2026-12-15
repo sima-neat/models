@@ -361,19 +361,31 @@ in this order:
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's readings alone and its
    layer timings.
-3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:
-   the first four metrics in their units (ratios as
-   percentages, EPE in pixels, D1-all in percent), the date of the measurement, and,
-   in the developer UI, the commit and GitHub workflow of the run that measured them.
-   An info mark beside the title says how the result was measured: the compiled model
-   ran on the DevKit and was evaluated on the dataset, named as its
+3. **Accuracy.** One table for the selected variant, with a row for each dataset the
+   run evaluated, in `model.yaml` order. Each dataset is named as its
    [`datasets/<id>.yaml`](datasets.md#required-accuracy-metrics) names it, such as
-   **COCO 2017**, using the stated number of samples. With more than
-   one dataset, each result is titled by its dataset name and carries its own info mark. The catalog table
-   and **Compare** use the first dataset. Under each of the four metrics, both
-   views show its published score and its FP32 baseline when `reference_metrics`
-   records them for the measured dataset. A published score links to the
-   source `reference_metrics` names.
+   **COCO 2017**. Datasets that share that name go by their `model.yaml` names.
+   **Samples** is the number of samples the run evaluated, such as
+   **5,000**, or **500 of 5,000** when it evaluated a sample of the split. The other
+   columns are the first four metrics in their units (ratios as percentages, EPE in
+   pixels, D1-all in percent), each marked ↑ when a higher score is better and ↓ when
+   a lower one is. A dataset without one of these metrics shows a dash.
+   The number in brackets after a score is its difference from a reference score on
+   the same dataset: **4.70% (+0.08)** is 0.08 percentage points above the reference.
+   The page subtracts the two scores as it shows them, and **(±0.00)** means they show
+   the same number. The reference is the dataset's FP32 baseline, or its published
+   score when `reference_metrics` records no baseline for the dataset. A score with no
+   reference has no brackets. The line under the table names the reference and the
+   unit of the differences, links a published score to the source `reference_metrics`
+   names, and repeats the `note` of the reference, such as a decoding difference that
+   adds to the gap. Point at a difference, or move the keyboard focus to it, to read
+   the reference score. Both views show the differences. On a screen narrower than
+   840 pixels, each dataset is a block that lists its scores under one another.
+   Above the table are the date of the measurement and, in the developer UI, the
+   commit and GitHub workflow of the run that measured it. An info mark beside the
+   title says how the result was measured: the compiled model ran on the DevKit and
+   was evaluated on each dataset using the stated number of samples. The catalog table
+   and **Compare** use the first dataset.
    In the developer UI, each dataset's **Evaluation details** explains the coverage
    (full when the run evaluated every sample of its split, sampled otherwise), names
    the Dataset Registry archive, such as **coco-2017 val**, and lists

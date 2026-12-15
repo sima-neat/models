@@ -1553,24 +1553,24 @@ def test_accuracy_result_is_rendered_with_coverage_and_reference_comparison() ->
     assert 'loadBenchmarkRun("accuracy", fingerprints.accuracy)' in script
     assert 'id="accuracy-section"' in script
     assert "dataset.evaluated_samples.toLocaleString()" in script
-    # The dataset line states the sample count; the coverage explanation sits in Evaluation details.
-    assert "? `using ${evaluated} samples`" in script
+    # The Samples column states the sample count; the coverage explanation sits in Evaluation details.
+    assert "? evaluated : `${evaluated} of ${dataset.available_samples.toLocaleString()}`" in script
     assert "status-badge" not in script
-    assert 'disclosure(`accuracy:${name}`, "Evaluation details", evaluation, coverageLabel)' in script
+    assert "return disclosure(`accuracy:${name}`, title, evaluation, coverageLabel);" in script
     assert 'const coverageLabel = full ? "Full coverage" : "Sampled coverage"' in script
-    # One section holds every dataset's result, and each dataset line says when it was measured.
-    assert 'data-accuracy-dataset="${escapeHtml(name)}"' in script
+    # One table holds every dataset's result as a row, under one line that says when the run measured them.
+    assert '<tr data-accuracy-dataset="${escapeHtml(name)}"><th scope="row">${escapeHtml(label)}</th>' in script
     assert "`Measured ${escapeHtml(formatDate(timestamp, false))}`" in script
-    # The dataset and its sample count sit behind the info mark of the title they describe.
-    assert 'datasets.length === 1 ? evaluatedOn(datasets[0].dataset, target) : "")}' in script
-    assert "<h4>${escapeHtml(name)}${infoMark(evaluatedOn(dataset, target))}</h4>" in script
+    # The datasets and their sample counts sit behind the info mark of the section title.
+    assert 'variantSectionTitle("Accuracy", variant, evaluatedOn(results, targetName(variant.accuracy.run)))' in script
     assert "performanceMethod(variant))}" in script
     assert "accuracy-explainer" not in browser
     for removed in ("Qualification", "Provisional", "Candidate top-1", "validation?.status"):
         assert removed not in script
     # A build without an accuracy run still shows what the model's authors published.
     assert 'if (result.kind === "missing") return referenceAccuracySection(reference, variant);' in script
-    assert ".accuracy-summary" in styles
+    assert ".accuracy-table table" in styles
+    assert ".accuracy-summary" not in styles
     assert ".status-badge" not in styles
     assert ".accuracy-explainer" not in styles
 
@@ -1592,10 +1592,10 @@ def test_benchmark_runs_are_resolved_from_catalog_fingerprints_and_accuracy_is_r
     assert 'coco_map: "mAP 50–95"' in script
     assert 'coco_ar100: "AR@100"' in script
     assert "ACCURACY_METRIC_LABELS[name] || name" in script
-    # Results with more metrics than tiles list the rest in a table; each shows the reference score.
-    assert ".slice(0, ACCURACY_SUMMARY_TILES)" in script
-    assert ".slice(ACCURACY_SUMMARY_TILES)" in script
-    assert "`${label} ${score}`" in script
+    # Results with more metrics than table columns list the rest under Evaluation details, each beside the
+    # reference scores.
+    assert ".slice(0, ACCURACY_TABLE_METRICS)" in script
+    assert ".filter(([name]) => !columns.includes(name))" in script
     assert '<th scope="col">${escapeHtml(REFERENCE_ORIGINS[origin].label)}</th>' in script
     # Reference scores sit beside a measurement of the same dataset only, each origin apart; the headline is the
     # first dataset's published score.
@@ -1603,7 +1603,9 @@ def test_benchmark_runs_are_resolved_from_catalog_fingerprints_and_accuracy_is_r
     assert "referenceScores(reference, datasetId, origin)" in script
     assert "const { metrics, dataset } = result.value.datasets[0];" in script
     assert "metric.reference" not in script
-    assert "<strong>${escapeHtml(formatAccuracy(name, value))}</strong>" in script
+    # Each score is followed by its difference from one reference of its dataset.
+    assert "const origin = comparisonOrigin(scores);" in script
+    assert "formatAccuracyDifference(metric, value, reference)" in script
 
 
 def test_numerical_fidelity_is_rendered_from_correctness_results() -> None:

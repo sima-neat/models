@@ -193,8 +193,9 @@ visitor can see.
 3. Run `npm run typecheck --prefix website`.
 4. Run `npm run build:portal --prefix website`.
 5. Run `npm run smoke:portal --prefix website`.
-6. Open each changed page in `preview.py` at desktop and phone width, in light and
-   dark.
+6. Open each changed page in `preview.py` at desktop, tablet (about 768 pixels) and
+   phone width, in light and dark. A table that fits the desktop and stacks on a phone
+   can still overflow between the two.
 
 `build:portal` and `smoke:portal` need a Python with the repository installed, as
 [Run the browser locally](#run-the-browser-locally) describes.
