@@ -200,7 +200,7 @@ jobs:
       - name: Lay the LLiMa compiler of a branch over the read-only compiler image
         if: ${{ env.COMPILE_RUNNER == 'scripts/run_llima_compilation.sh' }}
         env:
-          LLIMA_BRANCH: feature/vla-action-models
+          LLIMA_BRANCH: feature/vla-episode-memory
           SIMA_CLI_CHECK_FOR_UPDATE: "0"
         run: |
           set -euo pipefail
