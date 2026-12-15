@@ -59,7 +59,6 @@ calibrations:
 
 build_profiles:
   w4a16:
-    runner_class: expensive
     components:
       model:
         # scripts/config.py sets each graph's precision: INT4 weights in the action head's diffusion transformer
