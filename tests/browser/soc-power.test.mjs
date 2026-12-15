@@ -21,6 +21,11 @@ function page(change = () => {}) {
 }
 
 const tile = (html, label) => html.match(new RegExp(`<div class="kpi"><span>${label}[^]*?<strong>([^<]+)`))?.[1];
+// The CSV the page offers, which its link holds percent-encoded.
+const csv = (html) => decodeURIComponent(html.match(/href="data:text\/csv;charset=utf-8,([^"]*)"/)[1]);
+const perWattRow = (html) => csv(html).split('\r\n').find((line) => line.startsWith('Power,Inferences/Watt,'));
+const perWattLine = (value) =>
+  `Power,Inferences/Watt,${value},,,"Divides the pipeline throughput by SoC power, before rounding. Energy / inference uses SoM power instead."`;
 const card = (html, title) => html.slice(html.indexOf(`>${title}</h4>`)).split('</table>')[0];
 const rows = (markup) => [...markup.matchAll(/<tr(?: class="depth-(\d)")?><th scope="row">(?:<i[^>]*><\/i>)?([^<]+)[^]*?<\/th><td>([^<]*)<[^]*?<td>([^<]*)</g)]
   .map(([, depth = 0, label, average, peak]) => [Number(depth), label, average, peak]);
@@ -37,6 +42,27 @@ test('SoC power is the MLA rail plus the VDD rail plus 0.5 W', () => {
 
   assert.equal(tile(html, 'SoC power'), '5.93');
   assert.equal(tile(html, 'Inferences/Watt'), '149.5');
+});
+
+test('the CSV lists the Inferences/Watt of the tile', () => {
+  const html = page();
+
+  assert.equal(perWattRow(html), perWattLine(tile(html, 'Inferences/Watt')));
+});
+
+test('each independent component lists the Inferences/Watt of its own tile in its CSV', () => {
+  const report = structuredClone(fixture);
+  const component = (throughput) => ({...report.components.model, metrics: {...report.metrics, throughput_fps: throughput},
+    workload: report.workload, telemetry: report.telemetry});
+  report.scope = 'components';
+  report.components = {image_encoder: component(230), text_encoder: component(640)};
+  const result = readPerformance({run, parameters: {}, report}).value;
+  // As model-view.js draws one panel per component.
+  const panels = result.components.map((part) => performanceSummary(
+    {...result, ...part, componentId: part.id, components: [part]}, run, 'clip', part.id));
+
+  assert.deepEqual(panels.map((html) => tile(html, 'Inferences/Watt')), ['38.8', '107.9']);
+  for (const html of panels) assert.equal(perWattRow(html), perWattLine(tile(html, 'Inferences/Watt')));
 });
 
 test('the developer power card lists MLA and Non-MLA under SoC, then the other rails', () => {
@@ -60,5 +86,6 @@ test('a report without one of the SoC rails shows no SoC power', () => {
 
   assert.equal(tile(html, 'SoC power'), undefined);
   assert.equal(tile(html, 'Inferences/Watt'), undefined);
+  assert.equal(perWattRow(html), undefined);
   assert.ok(!rows(card(html, 'Power')).some(([, label]) => label === 'SoC'));
 });

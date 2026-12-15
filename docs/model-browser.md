@@ -324,7 +324,7 @@ in this order:
    Sentinel version and the samples behind the board readings, or why they
    are missing) and the runtime. Beside it, **Raw result** downloads the
    model report and **Download CSV** saves one table of the result's context,
-   every metric, each component's accelerator-only throughput and latency, SoC power, every SoM rail, every CPU core, and all compiled layer timings.
+   every metric, each component's accelerator-only throughput and latency, SoC power, Inferences/Watt, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
    so a new metric shows up without a browser change. The developer UI lists the
    SoM temperature there.

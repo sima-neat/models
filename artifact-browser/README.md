@@ -166,6 +166,9 @@ visitor can see.
 - Name each pipeline and speech reading in the catalog table with its label in
   `metrics.js`, as the model page does. The page's latency tile can show the
   accelerator-only latency, so a reader takes an unnamed table latency for that reading.
+- Compute a value that a tile shows and no metric holds, such as SoC power or
+  Inferences/Watt, in one function that `performanceCsv` also calls, so the CSV
+  lists every value the page shows.
 
 **Downloads**
 
