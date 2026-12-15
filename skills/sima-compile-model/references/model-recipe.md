@@ -19,12 +19,22 @@ The public pages hold the full rules:
 ## The path every model takes
 
 ```text
-model.yaml pins the official model
-  -> convert.py exports it, rewrites it with surgery.py, checks it against the
-     official model, and writes the graphs ready for the compiler
+model.yaml pins the official checkpoint or ONNX
+  -> convert.py exports or loads ONNX, calling surgery.py when a rewrite is needed
+  -> convert.py checks the graphs and writes the files ready for the compiler
   -> compile.py quantizes those graphs as they are, writes one MPK per component
   -> performance.py and accuracy.py measure the MPKs on a DevKit
 ```
+
+For a new recipe, compare each graph with a reference independent of the
+rewrite, such as the official model or an export checked against it. For an
+existing recipe, check which outputs and reference the converter uses.
+
+- YOLO-World compares its ONNX graphs with the rewritten PyTorch modules it
+  exported. A mistake in the rewrite can affect both sides and pass this check.
+- Nemotron 3.5 ASR Streaming compares only its encoder graph with the official
+  streaming encoder. The conversion does not compare the predictor or joiner
+  with the official model on the pinned checkpoint.
 
 `convert.py` is the one script that makes the official model ready for the
 compiler. `compile.py` never rewrites a graph, exports one, or loads a
@@ -156,7 +166,8 @@ calls `surgery.py` and publishes the graphs after surgery.
   directory must not exist.
 - YOLO26n's `convert.py` downloads its checkpoint, checks it against the SHA-256
   in `model.yaml`, and exports it. It then cuts the export with `surgery.py` and
-  compares the cut graph with PyTorch on ten seeded random inputs.
+  compares the cut graph with the official PyTorch model on ten seeded random
+  inputs.
 - It exports at the ONNX opset `deps/manifest.json` sets as `onnx.opset`, which it
   reads with `onnx_opset_version()` from `model_registry.dependencies`, and checks
   the written file with `require_onnx_opset_version(model)`. The repository exports at

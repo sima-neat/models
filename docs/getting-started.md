@@ -40,7 +40,8 @@ You can still rebuild every model from its scripts.
    same bytes.
 2. `convert.py` downloads the official model and exports it to ONNX. When the compiler
    cannot read that graph as it is, `convert.py` rewrites it with the model's `surgery.py`.
-   It then checks the result against the official model and writes it.
+   The [conversion checks](conversion-artifacts.md#what-a-conversion-check-proves) vary
+   by model. For YOLO26n, the converter compares the ONNX outputs with PyTorch.
 3. `compile.py` quantizes that ONNX as it is and compiles it into an MPK, the archive a
    DevKit runs. An 8-bit variant also needs calibration images.
 4. `performance.py` measures speed on the DevKit, and `accuracy.py` scores the model on

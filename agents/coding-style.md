@@ -294,11 +294,12 @@ changes only `model.yaml`. A test alone does not reach it.
   library cannot load: `convert` first writes it in the layout that library loads, as
   [`models/fluid_speech_pro_clean`](../models/fluid_speech_pro_clean/scripts/convert.py) does
   for its NeMo checkpoint.
-- `convert` compares the graphs it publishes with the official model on seeded random inputs
-  (`SEEDS`), with `np.testing.assert_allclose`, because the conversion has no dataset. The
-  comparison covers the graph after surgery, either directly or through the export it was
-  checked against: RF-DETR Nano compares its split graphs with the export on the image that
-  matched PyTorch.
+- In a new converter, compare each graph after surgery with a reference independent of
+  the rewrite. Use the official model or an export already checked against it. RF-DETR
+  Nano compares its split graphs with the export on the image that matched PyTorch.
+  Use seeded random inputs (`SEEDS`) and `np.testing.assert_allclose` because conversion
+  has no dataset. [What a conversion check proves](../docs/conversion-artifacts.md#what-a-conversion-check-proves)
+  explains the limits of the checks in YOLO-World and Nemotron.
 - `convert` prints one line that names the passed check and the path of the first output.
   When the check measures a difference, the line prints the measured value, not the
   tolerance, as [`models/vit_b_16`](../models/vit_b_16/scripts/convert.py) does.
@@ -506,8 +507,8 @@ changes only `model.yaml`. A test alone does not reach it.
 - Build-stage tests make their own inputs, such as a small graph from `onnx.helper`, a manifest
   written into a tar, or placeholder images in a temporary archive. They download nothing.
 - `tests/build/test_conversion.py` covers `validate_source`, `validate_export`, and the
-  comparison with the official model. A test that takes `converted` checks the published
-  graph's opset and its interface against the constants of `surgery.py`, and reads every
+  comparison with the reference used by [`convert.py`](#convertpy). A test that takes
+  `converted` checks the graph's opset and interface against the constants of `surgery.py` and reads every
   `.json`, `.npy`, and `.npz` output, because nothing shared checks those files.
 - `tests/build/test_compile.py` checks that the recipe reads each declared build profile and
   rejects an undeclared one, and runs each surgery rewrite on a fixture graph.

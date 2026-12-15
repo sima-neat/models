@@ -19,8 +19,8 @@ another approved host, such as a release file of a public GitHub repository.
 
 `scripts/convert.py` is the one script that makes the official model ready for the
 compiler. It exports the model, rewrites it with `scripts/surgery.py` when the compiler
-needs a rewrite, checks the result against the official model, and writes the files
-`compile.py` and the application read. `compile.py` compiles those files as they are.
+needs a rewrite, checks the graphs, and writes the files `compile.py` and the
+application read. `compile.py` compiles the graphs as they are.
 
 ## What `convert.py` exports
 
@@ -59,13 +59,28 @@ exported, so the published graph keeps the official opset.
 this way. An official ONNX that compiles as it is needs no conversion: pin it under
 `compilation.source`, as [`resnet_50`](../models/resnet_50/model.yaml) does.
 
-Conversions use seeded inputs for numerical checks because they have no dataset.
-Check the converter's last line for the comparison it ran and the first output path.
-
 Use the files in `--output-dir` only if the conversion command succeeded. Some
 converters, including [ResNet-18](../models/resnet_18/scripts/convert.py), write
 the graph there before checking it. If the command fails, discard its outputs
 and retry in a new directory. CI publishes nothing when conversion fails.
+
+## What a conversion check proves
+
+A numerical check compares a converted graph with a reference on the same seeded inputs.
+It establishes agreement only for the outputs and inputs it tests. To check a rewrite,
+the reference must compute the expected outputs independently of that rewrite.
+
+- [YOLO-World](../models/yolo_world_s/scripts/surgery.py) compares its ONNX graphs with
+  the rewritten PyTorch modules it exported. This checks the export. A mistake in the
+  rewrite can affect both sides and pass the check.
+- [Nemotron](../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/convert.py) compares
+  the converted encoder with the official streaming encoder over consecutive chunks.
+  Its [build tests](../models/nemotron_3_5_asr_streaming_0_6b_80ms/tests/build/test_compile.py)
+  compare the predictor and joiner on a small, randomly initialized model. The conversion
+  does not run that comparison on the pinned checkpoint.
+
+Read the converter's last line for the check it ran and the first output path.
+When writing a converter, name the reference and the outputs you compared.
 
 ## What to keep in Git
 
