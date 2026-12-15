@@ -49,13 +49,12 @@ calibrations:
 build_profiles:
   w8a16:
     runner_class: expensive
-    calibration_dataset: libero-cal
     components:
       model:
         # scripts/config.py sets each graph's precision: INT8 weights with BF16 activations, and the attention
-        # cache graph in BF16. num_fixtures recorded requests, with the FP32 policy's actions, ship in the package.
-        # tokenizer names the pinned folder of the PaliGemma tokenizer files.
-        parameters: {precision: a16w8, num_fixtures: 8, tokenizer: paligemma-3b-pt-224}
+        # cache graph in BF16. tokenizer names the pinned folder of the PaliGemma tokenizer files.
+        # For a one-off try, the package records no requests: libero-cal is not in the Dataset Registry yet.
+        parameters: {precision: a16w8, tokenizer: paligemma-3b-pt-224}
 
 # accuracy.py scores task success in LIBERO's simulator, which LeRobot's evaluation loop runs on a GPU machine
 # (tools/simulator_hosts/lerobot_libero) while the DevKit drives the robot. The dataset is the manifest of the 400

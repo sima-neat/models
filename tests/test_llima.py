@@ -723,6 +723,12 @@ def _policy_repository(tmp_path, pinned_backbone, model_id="smolvla_libero"):
         line for line in metadata.read_text().splitlines(keepends=True)
         if not line.startswith(backbone) or pinned_backbone(line[len(backbone):].split(":", 1)[0])
     ))
+    # For a one-off try π0.5 records no requests; the copy asks for them again, so the runner's dataset path
+    # stays tested.
+    if model_id == "pi05_libero":
+        metadata.write_text(metadata.read_text().replace(
+            "  w8a16:\n", "  w8a16:\n    calibration_dataset: libero-cal\n"
+        ).replace("{precision: a16w8, tokenizer:", "{precision: a16w8, num_fixtures: 8, tokenizer:"))
     return root, model_id
 
 
