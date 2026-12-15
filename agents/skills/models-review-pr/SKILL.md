@@ -113,6 +113,15 @@ introduction says, and check the change against each requirement they state.
   that it scores the same inputs with the same protocol as the build, or that an entry with
   `accuracy_gate: false` states the protocol difference in `note` and has code owner
   approval ([`rules.md` "Tests"](../../rules.md#tests)).
+- **Published scores.** Check each published score the browser pairs with a measured
+  score by dataset ID and metric. Report incompatible tests as a major finding even
+  when the description explains the difference. Recommend commenting out only the
+  incompatible score and keeping or adding a comparable
+  [FP32 baseline](../../../docs/metadata-schema.md#reference-metrics).
+- **Gains over FP32.** If a build beats its FP32 baseline in the direction specified by
+  `tools/model_report/metrics.json`, verify the checkpoint, inputs,
+  evaluation protocol and reproducibility. Report a material gain that the evidence
+  cannot explain as a major finding, even when the accuracy check passes.
 - **Conversion and surgery.** `convert.py` exports and `surgery.py` rewrites as `rules.md`
   splits them. Each rewrite has a purpose in the description and a test.
 - **Recipe.** Compiler parameters live in the build profile, and profile IDs follow
