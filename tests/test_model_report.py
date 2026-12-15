@@ -523,12 +523,13 @@ def performance_scripts(*, components: bool, accuracy: bool | None = None) -> li
 
 
 def takes_images(script: Path) -> bool:
-    """Whether the model a performance script measures declares an image input."""
+    """Whether the model a performance script measures takes images and nothing else."""
     model = yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
-    return "image" in model["modalities"]["inputs"]
+    return model["modalities"]["inputs"] == ["image"]
 
 
-# A model whose inputs are not images, such as a keypoint matcher, benchmarks tensors its own tests cover.
+# A model with an input that is not an image, such as a keypoint matcher or a robot policy that also takes joint
+# positions, benchmarks tensors its own tests cover.
 @pytest.mark.parametrize(
     "script",
     [path for path in performance_scripts(components=False) if takes_images(path) and first_accuracy_dataset(path)],
