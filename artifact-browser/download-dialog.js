@@ -195,9 +195,8 @@ async function downloadArchive(item, button) {
     // The URL fetched when the dialog opened may have expired while the user reviewed the files.
     const [ready] = await prepareDownloads([item], api);
     if (request !== downloadRequest || !dialog.open) return;
-    const link = downloadLink(ready, document);
-    if (button !== elements["download-confirm"]) link.target = "_blank";
-    link.click();
+    // A slow registry response can outlast the browser's permission to open a new tab.
+    downloadLink(ready, document).click();
     if (button === elements["download-confirm"]) dialog.close();
     showToast("Download requested.");
   } catch (error) {
