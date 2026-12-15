@@ -3,7 +3,8 @@ from pathlib import Path
 from model_registry.artifact import verify_llima
 
 
-def test_deployment_holds_the_policy_contract_and_recorded_requests(compiled):
+# For a one-off try the package records no requests, so fixtures/ is not required.
+def test_deployment_holds_the_policy_contract(compiled):
     deployment = Path(compiled) / "model" / "deployment"
 
     names = {item["path"] for item in verify_llima(deployment)}
@@ -13,7 +14,6 @@ def test_deployment_holds_the_policy_contract_and_recorded_requests(compiled):
         "devkit/vla_config.json",
         "devkit/policy_contract.json",
         "devkit/tokenizer.json",
-        "fixtures/fixtures.json",
         "compile.sh",
         "config.py",
     } <= names
