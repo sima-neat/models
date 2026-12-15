@@ -16,7 +16,7 @@ def test_workflow_keeps_the_dataset_role_out_of_model_execution():
     assert set(workflow[True]) <= {"workflow_dispatch", "workflow_call"}
     assert "workflow_dispatch" in workflow[True]
     job = workflow["jobs"]["reference"]
-    assert "gpu" in job["runs-on"]
+    assert {"gpu", "amd64", "runner-market-on-demand"} <= set(job["runs-on"])
     assert "AWS_ACCESS_KEY_ID" not in job["env"]
     reader, = [step for step in job["steps"] if step.get("id") == "reader"]
     assert not reader["with"]["output-env-credentials"]

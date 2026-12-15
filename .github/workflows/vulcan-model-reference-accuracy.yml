@@ -47,7 +47,14 @@ jobs:
     needs: config
     environment: ${{ inputs.environment }}
     # The dataset check needs no model weights. Allow space for the largest BF16 checkpoint during scoring.
-    runs-on: [self-hosted, linux, amd64, "${{ inputs.environment == 'staging' && 'vulcan-stg' || 'vulcan-production' }}", gpu, "${{ inputs.mode == 'datasets' && 'default' || 'most-expensive' }}"]
+    runs-on:
+      - self-hosted
+      - linux
+      - amd64
+      - ${{ inputs.environment == 'staging' && 'vulcan-stg' || 'vulcan-production' }}
+      - gpu
+      - runner-market-on-demand
+      - ${{ inputs.mode == 'datasets' && 'default' || 'most-expensive' }}
     timeout-minutes: 360
     permissions:
       contents: read

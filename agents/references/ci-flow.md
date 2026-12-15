@@ -368,7 +368,7 @@ lists the queued and skipped profiles. Benchmark an LLM or VLM with a single-mod
 
 ## Reference accuracy workflow
 
-Dispatch with a model ID and environment. The job uses the environment's dataset reader
+Dispatch with a model ID and environment. The job requests an On-Demand GPU and uses the environment's dataset reader
 only to resolve and unpack the archives declared for the W4A16 profile. Choose `datasets`
 to stop there. Use `validate` to load the checkpoint and prepare an example from each
 dataset before running `score`. An approved account's read token is needed for gated
