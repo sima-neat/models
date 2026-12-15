@@ -599,6 +599,16 @@ the DevKit accuracy test compare each build profile's accuracy with it, as
 [comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
 describes.
 
+When a published entry scores a metric the package measures on the same dataset `id` but
+comes from a different test, such as other preprocessing or another protocol, comment it
+out so that the model page does not show the two side by side. Put it after
+`reference_metrics`, under the line
+`# The published table, kept for reference and not shown:` and a commented
+`# reference_metrics:` line, and say why in the comment above `reference_metrics`. When no
+comparable published score remains for that dataset, keep or add an `fp32_baseline` entry
+([FP32 baseline](local-accuracy-development.md#fp32-baseline)), so that the accuracy check
+keeps a reference.
+
 ## Validation
 
 Run both checks from the repository root:

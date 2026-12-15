@@ -322,7 +322,9 @@ performance](metadata-schema.md#quality-and-performance).
 Record the scores the source model's authors published under
 [`reference_metrics`](metadata-schema.md#reference-metrics), with the dataset,
 conditions, and pinned page of each. Record only numbers the page prints for
-these weights; leave the field out when none are published.
+these weights; leave the field out when none are published. Comment out a score
+of a metric the package measures when it comes from a different test, as
+[reference metrics](metadata-schema.md#reference-metrics) says.
 
 Follow [Accuracy and fidelity](local-accuracy-development.md) for the fidelity
 and accuracy scripts, and [DevKit performance](benchmarking.md#the-performance-script)
