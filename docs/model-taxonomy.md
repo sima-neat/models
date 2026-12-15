@@ -20,7 +20,8 @@ architecture: resnet
 
 The facets are intentionally independent:
 
-- model type describes the broad product class, such as Vision, LLM, or VLM;
+- model type describes the broad product class, such as Vision, LLM, VLM, VLA (a robot policy that
+  also reads a language instruction) or Robot Policy (one that reads no language);
 - task describes what the model does;
 - modality describes semantic inputs and outputs;
 - `architecture` names the model family, the upstream model line without its

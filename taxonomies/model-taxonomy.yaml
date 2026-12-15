@@ -10,6 +10,8 @@ model_types:
     display_name: VLM
   vla:
     display_name: VLA
+  robot_policy:
+    display_name: Robot Policy
 
 modalities:
   image:
@@ -246,6 +248,11 @@ architectures:
     description: Encodes images and text into shared embeddings for similarity search and classification.
     paradigm: transformer
     allowed_model_types: [vlm]
+  act:
+    display_name: ACT
+    description: Turns camera images and a robot's joint positions into a chunk of joint targets, with a ResNet backbone and a transformer.
+    paradigm: transformer
+    allowed_model_types: [robot_policy]
   smolvla:
     display_name: SmolVLA
     description: Turns camera images, the robot's state and an instruction into a chunk of robot actions.
@@ -437,4 +444,4 @@ tasks:
     allowed_model_types: [vlm]
   robot_manipulation:
     display_name: Robot Manipulation
-    allowed_model_types: [vla]
+    allowed_model_types: [vla, robot_policy]
