@@ -120,9 +120,9 @@ publishes the catalog.
 | `resolve-benchmark-runner` | always | Resolves the DevKit runner once. Every benchmark of the run receives it. |
 | `resolve-staging-browser-config` | `main` and `develop` | Resolves the staging site settings. |
 | `publish-model-browser` | `main` and `develop`, after `portal` and `resolve-staging-browser-config` | Publishes the checked site to staging. |
-| `plan` | after `select` and `resolve-vulcan-config` | Checks out the full history (`fetch-depth: 0`), because the plan compares the commit with its base branch or with the revision of its previous catalog. Assumes the publisher role and runs `plan-stages`. Outputs the compile matrix, the benchmark matrix of reused builds, the candidate matrix, and the conversion selections. It also writes: `plan_conversions` creates and finalizes one `model_compile_plan` run per conversion-backed model, through `--api-url`, which defaults to `VULCAN_ARTIFACT_REGISTRY_API_URL`. |
-| `authorize-runner-classes` | the plan compiles something | Reads the environment specification with the config reader role. Runs `authorize-runner-matrix`, which rejects a runner class or market the model has no approval for. |
-| `initialize-catalog` | after authorization, when `publishable`, or on any branch except `develop`, `main`, and `master` whose run builds an on-demand model | Runs `publish-catalog --selected-matrix` with the original compile plan. The catalog reads only the model, profile and invocation IDs. Including runner approval fields in `SELECTED_MATRIX` exceeded the Linux limit for one environment variable at 248 builds. The catalog moves to this revision and lists each build whose fingerprint changed as pending, whether or not the run plans its model. |
+| `plan` | after `select` and `resolve-vulcan-config` | Checks out the full history (`fetch-depth: 0`), because the plan compares the commit with its base branch or with the revision of its previous catalog. Assumes the publisher role and runs `plan-stages`. Uploads the compile matrix as the artifact `compile-matrix-<attempt>` and outputs its name. Outputs the benchmark matrix of reused builds, the candidate matrix, and the conversion selections. It also writes: `plan_conversions` creates and finalizes one `model_compile_plan` run per conversion-backed model, through `--api-url`, which defaults to `VULCAN_ARTIFACT_REGISTRY_API_URL`. |
+| `authorize-runner-classes` | the plan compiles something | Downloads the compile matrix and reads the environment specification with the config reader role. Runs `authorize-runner-matrix --matrix` on the file, which rejects a runner class or market the model has no approval for. Outputs the authorized matrix, which `compile` expands. |
+| `initialize-catalog` | after authorization, when `publishable`, or on any branch except `develop`, `main`, and `master` whose run builds an on-demand model | Downloads the compile matrix and runs `publish-catalog --selected-matrix` on the file. The catalog reads only the model, profile, and invocation IDs, and authorization changes none of them. The catalog moves to this revision and lists each build whose fingerprint changed as pending, whether or not the run plans its model. |
 | `compile` | one matrix entry per selected build, `fail-fast: false` | Calls `vulcan-model-compile.yml`. |
 | `publish-candidates` | the plan holds on-demand builds that are not LLiMa, after `compile` succeeds or fails | [On-demand builds](on-demand-builds.md) |
 | `publish-catalog` | `publishable`, after every `compile` call ends | Publishes the final snapshot for the revision. |
@@ -141,6 +141,17 @@ Three orderings matter:
   publishes. Other builds may still compile.
 - `publish-catalog` waits for every `compile` call, including each new build's benchmarks.
   Each build has already published itself by then. A failed build stays pending.
+
+The compile matrix reaches `authorize-runner-classes` and `initialize-catalog` as a file,
+because Linux refuses to start a step when one environment variable holds more than 128 KiB.
+The authorized matrix of 248 builds held 139,580 bytes. No step receives a whole matrix
+through `env` or `with`, and `tests/test_compile_workflow.py` checks that. A job output
+carries the authorized matrix to the `compile` strategy, because a strategy cannot read a
+file. GitHub allows one job 1 MB of outputs. A matrix holds at most 256 jobs
+([Limits](../rules.md#limits)), about 145 KB at today's entry size. The artifact name carries the attempt
+of `plan`. A rerun of failed jobs keeps the outputs of a `plan` that succeeded and so
+downloads the matrix of the same attempt. The artifact stays 30 days, as long as GitHub
+lets a run be rerun.
 
 The benchmark matrix keeps only `modalix` targets. Each build's jobs are grouped under the
 name `<model>/<compile invocation> (<build profile>)`. A build's Compile and Publish jobs
