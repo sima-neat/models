@@ -120,7 +120,7 @@ def convert(source, output_dir):
         shutil.move(cut_graph, output)
     print(
         f"TFLite/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, largest errors {errors}, "
-        f"and the cut graph matched the export: {output}"
+        f"and the cut graph with the CPU sigmoid matched the export: {output}"
     )
     return output
 

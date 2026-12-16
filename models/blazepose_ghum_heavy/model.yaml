@@ -69,7 +69,8 @@ numerical_fidelity:
   # cropped as accuracy.py crops, and the limits in tests/build/test_compile.py apply to them. Identity.visibility and
   # Identity.landmark_presence are the sigmoid of Identity's two logits for its 33 landmarks (compile.py).
   selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
-  outputs: [Identity, Identity_1, Identity_4, Identity.visibility, Identity.landmark_presence]
+  # Compare the raw pose logit and the probability after the same FP32 sigmoid as in accuracy.py.
+  outputs: [Identity, pose_presence_logit, Identity_4, pose_presence_logit.probability, Identity.visibility, Identity.landmark_presence]
 
 accuracy:
   # MediaPipe scores its own single-person Yoga, Dance and HIIT validation sets. Each labelled COCO person is cropped

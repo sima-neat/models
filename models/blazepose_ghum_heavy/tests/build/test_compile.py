@@ -23,7 +23,7 @@ OPSET = onnx_opset_version()
 # sigmoid of the landmark logits get a ceiling on their error instead. Visibility's is on its mean error: w16a16
 # moves one landmark's visibility by 0.28, so a ceiling on its largest error would pass any change.
 FIDELITY_FLOORS = {"Identity": 0.97, "Identity_4": 0.98}  # cosine 0.9971 and 0.9982
-MAX_ERRORS = {"Identity_1": 0.27, "Identity.landmark_presence": 0.05}  # largest error 0.029 and 0.0028
+MAX_ERRORS = {"pose_presence_logit.probability": 0.27, "Identity.landmark_presence": 0.05}  # 0.029 and 0.0028
 MEAN_ERRORS = {"Identity.visibility": 0.26}  # mean error 0.028
 
 
@@ -57,7 +57,13 @@ def _source_graph(channel_pads: tuple[str, ...], case: str = "valid") -> onnx.Mo
     pad("spatial", [0, 0, 1, 1, 0, 0, 1, 1])
     landmarks = head("landmarks", channel_pads[0], 4, 195)
     nodes.append(helper.make_node("Identity", [landmarks], ["Identity"]))
-    nodes.append(helper.make_node("Sigmoid", [head("presence", channel_pads[1], 5, 1)], ["Identity_1"]))
+    activation = "Relu" if case == "wrong_activation" else "Sigmoid"
+    nodes.append(helper.make_node(activation, [head("presence", channel_pads[1], 5, 1)], ["pose_score"]))
+    shape = constant("pose_shape", np.array([1, 1], np.int64))
+    if case == "no_reshape":
+        nodes.append(helper.make_node("Identity", ["pose_score"], ["Identity_1"]))
+    else:
+        nodes.append(helper.make_node("Reshape", ["pose_score", shape], ["Identity_1"]))
     world = [head("world", channel_pads[2], 3 + added[2], 117), head("spatial_world", "spatial", 3, 117)]
     nodes.append(helper.make_node("Add", world, ["Identity_4"]))
     nodes.append(helper.make_node("ReduceMean", ["input_1"], ["Identity_2"], axes=[3]))
@@ -238,8 +244,11 @@ def test_surgery_keeps_three_outputs_and_turns_channel_pads_into_identity_convol
     prepared = onnx.load(surgery.prepare_model(source, tmp_path / "out"))
 
     outputs = {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in prepared.graph.output}
-    assert list(outputs) == surgery.OUTPUTS == ["Identity", "Identity_1", "Identity_4"]
-    assert outputs == {"Identity": [1, 195], "Identity_1": [1, 1], "Identity_4": [1, 117]}
+    assert list(outputs) == surgery.OUTPUTS == ["Identity", "pose_presence_logit", "Identity_4"]
+    assert outputs == {"Identity": [1, 195], "pose_presence_logit": [1, 1], "Identity_4": [1, 117]}
+    reshape = next(node for node in prepared.graph.node if "pose_presence_logit" in node.output)
+    assert reshape.op_type == "Reshape" and reshape.input[0] == "presence_out"
+    assert all(node.op_type != "Sigmoid" for node in prepared.graph.node)
     assert not {"ReduceMean", "Constant"} & {node.op_type for node in prepared.graph.node}
     weights = {value.name: numpy_helper.to_array(value) for value in prepared.graph.initializer}
     convolutions = [node for node in prepared.graph.node if node.op_type == "Conv"]
@@ -254,7 +263,7 @@ def test_surgery_keeps_three_outputs_and_turns_channel_pads_into_identity_convol
 @pytest.mark.parametrize(
     ("case", "match"),
     [("two_channel_pads", "channel_padding_2/Pad does not append channels"), ("reflect", "does not pad with zeros"),
-     ("input_shape", "inputs")],
+     ("input_shape", "inputs"), ("no_reshape", "Reshape"), ("wrong_activation", "Sigmoid")],
 )
 def test_surgery_rejects_an_unexpected_graph(
     tmp_path: Path, case: str, match: str, load_script: Callable[[str], ModuleType]
@@ -303,7 +312,7 @@ def test_fidelity_pairs_each_output_of_the_converted_graph_with_the_quantized_on
     recipe = load_script("compile")
     # The real numpy and InputName, so the comparison runs; the conftest replaces the compiler's packages.
     recipe.InputName = str
-    offsets = {"Identity": 0.5, "Identity_1": 0.01, "Identity_4": 0.02}
+    offsets = {"Identity": 0.5, "pose_presence_logit": 0.01, "Identity_4": 0.02}
     samples = np.random.RandomState(0).uniform(0, 1, (2, 256, 256, 3)).astype(np.float32)
 
     compared = recipe.fidelity_pairs(cut_graph, Quantized(cut_graph, offsets), samples)
@@ -315,6 +324,8 @@ def test_fidelity_pairs_each_output_of_the_converted_graph_with_the_quantized_on
             expected, actual = pairs[name]
             assert expected.shape == actual.shape == tuple(recipe.OUTPUT_SHAPES[name])
             np.testing.assert_allclose(actual - expected, offsets[name], atol=1e-5)
+        logits = pairs["pose_presence_logit"]
+        np.testing.assert_allclose(pairs["pose_presence_logit.probability"], [1 / (1 + np.exp(-x)) for x in logits])
         for name, channel in recipe.LANDMARK_SCORES.items():
             records = [value.reshape(39, 5)[:33, channel] for value in pairs["Identity"]]
             np.testing.assert_allclose(pairs[name], [1 / (1 + np.exp(-value)) for value in records], rtol=1e-6)
@@ -326,7 +337,7 @@ def test_fidelity_rejects_quantized_outputs_out_of_order(
     recipe = load_script("compile")
     recipe.InputName = str
     samples = np.zeros((1, 256, 256, 3), np.float32)
-    reordered = Quantized(cut_graph, {"Identity_4": 0, "Identity": 0, "Identity_1": 0})
+    reordered = Quantized(cut_graph, {"Identity_4": 0, "Identity": 0, "pose_presence_logit": 0})
 
     with pytest.raises(RuntimeError, match="do not follow"):
         recipe.fidelity_pairs(cut_graph, reordered, samples)
@@ -478,7 +489,7 @@ def test_compiled_build_holds_the_audited_mpk_that_follows_the_converted_graph(
     recipe.audit_mpk(archive)
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
     metrics = {metric["name"]: metric for metric in fidelity["metrics"]}
-    assert list(metrics) == [*recipe.OUTPUTS, *recipe.LANDMARK_SCORES]
+    assert list(metrics) == [*recipe.OUTPUTS, "pose_presence_logit.probability", *recipe.LANDMARK_SCORES]
     cosines = {name: metrics[name]["cosine_similarity"] for name in FIDELITY_FLOORS}
     assert all(cosines[name] >= floor for name, floor in FIDELITY_FLOORS.items()), cosines
     errors = {name: metrics[name]["max_absolute_error"] for name in MAX_ERRORS}

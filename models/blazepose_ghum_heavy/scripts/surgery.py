@@ -1,4 +1,4 @@
-"""Keep BlazePose GHUM Heavy's three landmark outputs and replace its channel Pads with 1x1 convolutions.
+"""Export image landmarks, the pose logit and world landmarks, and replace channel Pads with 1x1 convolutions.
 
 Model Compiler 3.0.1.0 cannot place a Pad that appends channels on the MLA ("Pad mode must be constant and pad
 width must be 0"): with the three Pads it splits the model into 7 MLA and APU segments, with the rewrite into 1.
@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 from onnx import helper, numpy_helper
+from scores import pose_probability
 
 INPUT = "input_1"
 INPUT_SHAPE = [1, 256, 256, 3]
@@ -22,13 +23,18 @@ SOURCE_OUTPUT_SHAPES = {
     "Identity_3": [1, 64, 64, 39],
     "Identity_4": [1, 117],
 }
-# Image landmarks, pose presence and world landmarks; the segmentation mask and heatmaps are dropped.
-OUTPUT_SHAPES = {name: SOURCE_OUTPUT_SHAPES[name] for name in ("Identity", "Identity_1", "Identity_4")}
+SOURCE_OUTPUTS = ["Identity", "Identity_1", "Identity_4"]
+POSE_LOGIT = "pose_presence_logit"
+OUTPUT_SHAPES = {
+    "Identity": SOURCE_OUTPUT_SHAPES["Identity"],
+    POSE_LOGIT: SOURCE_OUTPUT_SHAPES["Identity_1"],
+    "Identity_4": SOURCE_OUTPUT_SHAPES["Identity_4"],
+}
 OUTPUTS = list(OUTPUT_SHAPES)
 # Three Pads append zero channels to a MaxPool output.
 CHANNEL_PADS = tuple(f"model_1/model/channel_padding{suffix}/Pad" for suffix in ("", "_1", "_2"))
 SEEDS = range(123, 129)
-# The rewrite only copies channels and appends zeros: ONNX Runtime measured 0.0 difference on every seed.
+# Allow for FP32 rounding when NumPy replaces the ONNX sigmoid.
 TOLERANCE = 1e-5
 
 
@@ -39,6 +45,18 @@ def _require(condition, message):
 
 def _shapes(values) -> dict[str, list[int]]:
     return {value.name: [dimension.dim_value for dimension in value.type.tensor_type.shape.dim] for value in values}
+
+
+def _expose_pose_logit(model: onnx.ModelProto) -> None:
+    """Bypass only the pose sigmoid. In BF16 it rounds many distinct scores to 1 before COCO ranks them."""
+    producers = {name: node for node in model.graph.node for name in node.output}
+    reshape = producers.get("Identity_1")
+    _require(reshape is not None and reshape.op_type == "Reshape", "expected Reshape at Identity_1")
+    sigmoid = producers.get(reshape.input[0])
+    _require(sigmoid is not None and sigmoid.op_type == "Sigmoid", "expected Sigmoid before the pose Reshape")
+    reshape.input[0] = sigmoid.input[0]
+    reshape.output[0] = POSE_LOGIT
+    model.graph.output[1].name = POSE_LOGIT
 
 
 def _prune(model: onnx.ModelProto) -> None:
@@ -99,9 +117,12 @@ def validate_rewrite(source: Path, prepared: Path) -> None:
     candidate = ort.InferenceSession(str(prepared), providers=["CPUExecutionProvider"])
     for seed in SEEDS:
         sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
-        expected = reference.run(OUTPUTS, {INPUT: sample})
+        expected = reference.run(SOURCE_OUTPUTS, {INPUT: sample})
         actual = candidate.run(OUTPUTS, {INPUT: sample})
-        for name, expected_value, actual_value in zip(OUTPUTS, expected, actual, strict=True):
+        if not np.isfinite(actual[1]).all():
+            raise RuntimeError(f"non-finite {POSE_LOGIT} (seed {seed})")
+        actual[1] = pose_probability(actual[1])
+        for name, expected_value, actual_value in zip(SOURCE_OUTPUTS, expected, actual, strict=True):
             error = float(np.max(np.abs(actual_value - expected_value)))
             if not np.isfinite(actual_value).all() or error > TOLERANCE:
                 raise RuntimeError(f"prepared output {name} differs from the export by {error} (seed {seed})")
@@ -115,7 +136,8 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     _require(_shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {_shapes(model.graph.output)}")
     outputs = {value.name: value for value in model.graph.output}
     del model.graph.output[:]
-    model.graph.output.extend(outputs[name] for name in OUTPUTS)
+    model.graph.output.extend(outputs[name] for name in SOURCE_OUTPUTS)
+    _expose_pose_logit(model)
     _prune(model)
     _replace_channel_pads(model)
     _prune(model)

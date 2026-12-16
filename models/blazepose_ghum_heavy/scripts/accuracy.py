@@ -5,7 +5,7 @@ and calibration.crop describe, so the score leaves out person detection, the cro
 refinement. The 17 COCO keypoints are the BlazePose landmarks in COCO_LANDMARKS (PoseLandmark in
 mediapipe/python/solutions/pose.py), mapped from the crop back to the image. Each carries sigmoid(visibility logit),
 which COCO's keypoint similarity does not score: the compile's numerical fidelity checks the visibility and landmark
-presence logits. The person scores Identity_1, the pose-presence probability MediaPipe thresholds at 0.5.
+presence logits. The CPU applies an FP32 sigmoid to the pose logit to score each person without filtering crops.
 COCOeval_faster scores the keypoints with yolo26n_pose's settings.
 """
 
@@ -27,14 +27,15 @@ from calibration import INPUT_SIZE, crop, crop_square, decode_image
 from faster_coco_eval import COCO, COCOeval_faster
 from model_inputs import subset
 from model_report import log
+from scores import pose_probability, sigmoid
 
 DATASET = "coco-2017-val"
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
 IMAGES = "val2017"
 # Ultralytics' COCO-pose validation set: the val2017 images with at least one person whose keypoints are labelled.
 SCORED_IMAGES = 2346
-# Identity holds 39 records of x, y, z, visibility logit and presence logit; Identity_1 one probability;
-# Identity_4 39 world x, y, z records.
+# Identity holds 39 records of x, y, z, visibility logit and presence logit. The second output is the pose logit.
+# Identity_4 holds 39 world x, y, z records.
 RECORDS = 39
 OUTPUT_SIZES = [RECORDS * 5, 1, RECORDS * 3]
 # BlazePose's nose, left and right eye, ear, shoulder, elbow, wrist, hip, knee and ankle, in COCO's keypoint order.
@@ -86,10 +87,6 @@ def scored_image_ids(ground_truth: COCO) -> list[int]:
     return sorted(labelled)
 
 
-def sigmoid(logits: np.ndarray) -> np.ndarray:
-    return 1.0 / (1.0 + np.exp(-np.clip(logits, -80, 80)))
-
-
 def decode(outputs: Sequence[np.ndarray], left: float, top: float, side: float) -> tuple[np.ndarray, float]:
     """The 17 COCO keypoints as image x, y and visibility, and the presence score, from one crop's outputs."""
     if [output.size for output in outputs] != OUTPUT_SIZES:
@@ -98,7 +95,7 @@ def decode(outputs: Sequence[np.ndarray], left: float, top: float, side: float) 
         raise ValueError("model output contains non-finite values")
     records = outputs[0].reshape(RECORDS, 5)[COCO_LANDMARKS].astype(np.float64)
     points = np.array([left, top]) + records[:, :2] * (side / INPUT_SIZE)
-    return np.column_stack([points, sigmoid(records[:, 3])]), float(outputs[1].reshape(()))
+    return np.column_stack([points, sigmoid(records[:, 3])]), pose_probability(outputs[1]).item()
 
 
 def people(annotations: list[dict], image_ids: list[int]) -> dict[int, list[dict]]:
@@ -197,11 +194,17 @@ def main(argv: list[str] | None = None) -> int:
 
     started = time.monotonic()
     metrics, detections = evaluate(dataset, ground_truth, image_ids, infer)
+    scores = [person["score"] for person in detections]
     report = model_report.from_accuracy({
         dataset_id: {
             "metrics": metrics,
             "split": IMAGES, "evaluated_samples": len(image_ids), "available_samples": len(available),
-            "details": {"people": len(detections), "inference_seconds": round(time.monotonic() - started, 1)},
+            "details": {
+                "people": len(detections),
+                "inference_seconds": round(time.monotonic() - started, 1),
+                "distinct_pose_scores": len(set(scores)),
+                "pose_scores_at_one": scores.count(1.0),
+            },
         },
     })
     report.save(args.output)

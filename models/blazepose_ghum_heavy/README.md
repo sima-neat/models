@@ -4,13 +4,11 @@
 
 ## Overview
 
-BlazePose GHUM Heavy 3D finds 33 body landmarks of one person, from the face to
-the feet, in an image crop around that person. Use it for fitness and yoga form
-feedback, gesture and activity analysis, or markerless motion capture. It
-returns each landmark's position in the crop with a visibility score, and a
-score that the crop holds a person. It also returns the landmarks in 3D, in
-meters around the hips. It does not find people: your application first finds
-each person, for example with a person detector, and crops around them.
+BlazePose GHUM Heavy 3D finds 33 body landmarks in a crop of one person.
+Use it for fitness feedback, gesture analysis or markerless motion capture.
+It returns a pose score, landmark positions and visibility in the crop, and
+3D coordinates in meters relative to the hips. Your application must locate
+and crop each person first.
 
 ## Inputs
 
@@ -28,12 +26,12 @@ Preprocessing:
 | Output | Size | Holds |
 |---|---|---|
 | `Identity` | 195 | 39 records of x, y, z, a visibility logit, and a landmark presence logit |
-| `Identity_1` | 1 | the probability that the crop holds a person |
+| `pose_presence_logit` | 1 | the raw score for a person in the crop, before sigmoid |
 | `Identity_4` | 117 | 39 records of x, y, and z in meters from the hip midpoint |
 
 Postprocessing:
 
-1. Keep the crop when `Identity_1` is above 0.5.
+1. Apply sigmoid to `pose_presence_logit` on the CPU in float32. Keep the crop when the resulting probability is above 0.5.
 2. Keep the first 33 records of `Identity` and `Identity_4`, and drop records 33 to 38.
 3. Apply a sigmoid to each landmark's visibility and landmark presence logits.
 4. Map each landmark to the image: x to left + x × s / 256, y to top + y × s / 256, and z to z × s / 256. Before it, x and y are input pixels. z is depth from the hip midpoint, on about x's scale, smaller nearer the camera.

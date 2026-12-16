@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compile the BlazePose GHUM Heavy landmark graph the conversion publishes into one Modalix MPK.
 
-Numerical fidelity compares the quantized graph's three outputs, and the visibility and landmark presence of each of
-Identity's 33 landmarks, with the converted ONNX on the person crops model.yaml selects, before the MLA compile.
+Before compilation, compare the quantized graph with the converted ONNX on the crops model.yaml selects.
+Check all three outputs, the pose probability and the visibility and presence of each of the 33 landmarks.
 """
 
 from __future__ import annotations
@@ -35,8 +35,9 @@ from calibration import calibration_images, fidelity_people, person_crops
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import write_fidelity_report
 from model_registry.model import load_model as load_metadata
+from scores import pose_probability
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, POSE_LOGIT
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "blazepose_ghum_heavy"
@@ -107,6 +108,8 @@ def fidelity_pairs(source: Path, quantized: Any, samples: np.ndarray) -> list[di
             name: (value, output.reshape(value.shape))
             for name, value, output in zip(OUTPUTS, expected, actual, strict=True)
         }
+        # Keep the error limit in probability units alongside the raw logit comparison.
+        pairs[f"{POSE_LOGIT}.probability"] = tuple(pose_probability(value) for value in pairs[POSE_LOGIT])
         scores = [landmark_scores(value) for value in pairs["Identity"]]
         compared.append(pairs | {name: (scores[0][name], scores[1][name]) for name in LANDMARK_SCORES})
     return compared

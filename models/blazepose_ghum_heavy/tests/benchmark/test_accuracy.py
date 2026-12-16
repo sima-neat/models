@@ -27,10 +27,10 @@ COCO_KEYPOINTS = [
 ]
 
 
-def _outputs(records: np.ndarray | None = None, presence: float = 0.9) -> list[np.ndarray]:
-    """The model's three outputs as the board returns them: landmark records, presence and world landmarks."""
+def _outputs(records: np.ndarray | None = None, logit: float = 0.0) -> list[np.ndarray]:
+    """The model's three outputs as the board returns them: landmark records, pose logit and world landmarks."""
     landmarks = np.zeros((39, 5), np.float32) if records is None else records
-    return [landmarks.reshape(1, 195), np.full((1, 1), presence, np.float32), np.zeros((1, 117), np.float32)]
+    return [landmarks.reshape(1, 195), np.full((1, 1), logit, np.float32), np.zeros((1, 117), np.float32)]
 
 
 def test_coco_keypoints_are_the_same_named_mediapipe_landmarks(load_script: Callable[[str], ModuleType]) -> None:
@@ -48,7 +48,7 @@ def test_keypoints_map_the_coco_landmarks_from_the_crop_to_the_image(load_script
     records[:, 3] = 2.0
     records[33:, :2] = 1000.0
 
-    points, presence = accuracy.decode(_outputs(records, presence=0.8), 70.0, 40.0, 512.0)
+    points, presence = accuracy.decode(_outputs(records, logit=np.log(4.0)), 70.0, 40.0, 512.0)
 
     # The 512 px square starts at (70, 40), so an input pixel is 2 image pixels: the nose (landmark 0) is at
     # (70, 40) and the right ankle (landmark 28) at (70 + 2 * 28, 40 + 4 * 28).
@@ -57,14 +57,22 @@ def test_keypoints_map_the_coco_landmarks_from_the_crop_to_the_image(load_script
     np.testing.assert_allclose(points[16, :2], [126, 152])
     landmarks = np.array(accuracy.COCO_LANDMARKS)
     np.testing.assert_allclose(points[:, :2], np.column_stack([70 + 2 * landmarks, 40 + 4 * landmarks]))
-    # Identity_1 is already a probability and scores the person as it is.
     assert presence == pytest.approx(0.8)
+
+
+def test_pose_scores_keep_the_order_of_logits_that_tie_in_bf16(load_script: Callable[[str], ModuleType]) -> None:
+    accuracy = load_script("accuracy")
+
+    scores = [accuracy.decode(_outputs(logit=x), 0, 0, 256)[1] for x in (-6, 0, 6, 8)]
+
+    assert 0 < scores[0] < scores[1] == 0.5 < scores[2] < scores[3] < 1
+    np.testing.assert_allclose(scores, 1 / (1 + np.exp(-np.array([-6, 0, 6, 8], np.float64))), rtol=1e-6)
 
 
 def test_keypoints_read_the_outputs_in_order_in_any_layout(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
     records = np.arange(195, dtype=np.float32).reshape(39, 5) / 10
-    flat = _outputs(records, presence=0.7)
+    flat = _outputs(records, logit=np.log(7 / 3))
 
     expected = accuracy.decode(flat, 5.0, 7.0, 300.0)
     points, presence = accuracy.decode([output.reshape(1, 1, 1, -1) for output in flat], 5.0, 7.0, 300.0)
@@ -150,13 +158,13 @@ def _coco(directory: Path) -> types.SimpleNamespace:
 
 def _model(crops: list[np.ndarray]) -> Callable[[np.ndarray], list[np.ndarray]]:
     """A model that records each crop and returns every landmark at the crop center, visibility logit 0."""
-    presence = iter([0.75, 0.5])
+    logits = iter([np.log(3.0), 0.0])
 
     def infer(pixels: np.ndarray) -> list[np.ndarray]:
         crops.append(pixels)
         records = np.zeros((39, 5), np.float32)
         records[:, :2] = 128.0
-        return _outputs(records, presence=next(presence))
+        return _outputs(records, logit=next(logits))
 
     return infer
 
@@ -185,7 +193,7 @@ def _assert_people_cropped_and_mapped_back(crops: list[np.ndarray], calls: list)
     assert image_ids == [1]
     # A landmark at the crop center maps to the box center: (130, 140) and (620, 460).
     assert [(person["image_id"], person["category_id"], person["score"]) for person in detections] == [
-        (1, 1, 0.75), (1, 1, 0.5)
+        (1, 1, pytest.approx(0.75, abs=1e-7)), (1, 1, 0.5)
     ]
     for person, center in zip(detections, [(130, 140), (620, 460)]):
         np.testing.assert_allclose(np.reshape(person["keypoints"], (17, 3)), [[*center, 0.5]] * 17)
@@ -227,6 +235,8 @@ def test_accuracy_crops_each_person_for_the_mpk_and_reports_the_scored_metrics(
     result = report["datasets"]["coco-2017-val"]
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("val2017", 1, 1)
     assert result["details"]["people"] == 2
+    assert result["details"]["distinct_pose_scores"] == 2
+    assert result["details"]["pose_scores_at_one"] == 0
     assert result["metrics"] == dict.fromkeys(accuracy.METRICS, 0.5)
 
 
@@ -256,7 +266,7 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
 
     # The ONNX takes the crop channels-last with a batch axis, input_1 [1, 256, 256, 3], and returns the three
     # outputs the package keeps, in its order.
-    assert requests == [(["Identity", "Identity_1", "Identity_4"], (1, 256, 256, 3))] * 2
+    assert requests == [(["Identity", "pose_presence_logit", "Identity_4"], (1, 256, 256, 3))] * 2
     _assert_people_cropped_and_mapped_back(crops, calls)
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result == {"images": 1, "people": 2, "metrics": dict.fromkeys(accuracy.METRICS, 0.5)}

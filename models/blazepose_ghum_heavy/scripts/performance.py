@@ -58,7 +58,7 @@ report = model_report.from_performance(
     {"model": model},
     workload=(
         f"{dataset_id} {image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing stretched to "
-        "the 256x256 model input and pixels / 255 (the whole frame, not a person crop), raw landmark, presence and "
+        "the 256x256 model input and pixels / 255 (the whole frame, not a person crop), raw landmark, pose logit and "
         "world landmark outputs (no Neat decoder handles them)"
     ),
 )

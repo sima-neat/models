@@ -200,6 +200,12 @@ crops each labelled COCO val2017 person as a square 1.65 times its box's longer
 side, as the Apps example that runs it does. It scores keypoint mAP 0.2234 in
 FP32 there, and 0.2037 at 1.25 times.
 
+If average precision drops, count tied confidence scores. To isolate the
+effect of ranking, keep the DevKit predictions fixed and break ties with the
+FP32 scores for the same inputs. On BlazePose GHUM Heavy, breaking only the
+ties at 1 raised COCO keypoint mAP from 0.2093 to 0.2213. This diagnostic
+uses a second model run. Report the deployed model’s own score separately.
+
 ## FP32 baseline
 
 When no published score matches the package's setup, a model can report an FP32
