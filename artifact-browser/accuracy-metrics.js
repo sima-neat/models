@@ -56,6 +56,7 @@ export const ACCURACY_METRIC_LABELS = {
   recall_at_1: "Recall@1",
   recall_at_5: "Recall@5",
   recall_at_10: "Recall@10",
+  verification_accuracy: "Verification accuracy",
   epe: "EPE",
   d1_all: "D1-all",
   abs_rel: "AbsRel",

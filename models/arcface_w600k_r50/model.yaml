@@ -1,0 +1,70 @@
+display_name: ArcFace W600K R50
+description: Embeds an aligned 112×112 face crop as a 512-number identity vector for face verification and recognition.
+example_app: https://developer.sima.ai/examples/app/face-recognition%2Fface-recognizer
+model_type: vision
+tasks: [face_recognition]
+
+modalities:
+  inputs: [image]
+  outputs: [embeddings]
+
+architecture: arcface
+
+# InsightFace releases its code under MIT, but its README (at the pinned revision) limits the pretrained models
+# and training data to noncommercial research use, with no redistribution. Commercial terms for buffalo_l come
+# from InsightFace (recognition-oss-pack@insightface.ai, README note of 2025-11-24). Until SiMa.ai holds such a
+# license, this entry compiles and benchmarks the model and offers no download.
+license:
+  spdx: LicenseRef-InsightFace-Noncommercial-Research
+  redistribution: restricted
+  attribution: ArcFace is developed by the InsightFace project; its buffalo_l weights are released for noncommercial research use only.
+
+upstream:
+  repository: https://github.com/deepinsight/insightface
+  revision: 3e6486942a1be2da0e5b475fac375ea73264bd21
+  model_card: https://github.com/deepinsight/insightface/blob/3e6486942a1be2da0e5b475fac375ea73264bd21/model_zoo/README.md
+
+conversion:
+  source:
+    # InsightFace publishes the buffalo_l pack only as a GitHub release archive; no Hugging Face repository holds
+    # it. convert.py takes w600k_r50.onnx, the pack's recognition model, out of it.
+    uri: https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
+    sha256: 80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f
+    size_bytes: 288621354
+
+compilation:
+  format: onnx
+  source: conversion
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  # w8a8 waits for an LFW calibration variant in the Dataset Registry: nothing holds aligned face crops to
+  # calibrate INT8 activations on yet (sima-neat/models#1634). compile.py already builds it.
+  # w8a8:
+  #   calibration_dataset: lfw-cal
+  #   components:
+  #     model:
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+
+  w8a16:
+    components:
+      model:
+        parameters: {precision: w8a16}
+
+# accuracy and numerical_fidelity wait for the LFW variants too: scripts/accuracy.py scores the pairs variant
+# once the Dataset Registry resolves it (sima-neat/models#1634).
+
+performance: {}
+
+reference_metrics:
+- source: https://github.com/deepinsight/insightface/blob/3e6486942a1be2da0e5b475fac375ea73264bd21/model_zoo/README.md
+  dataset: {id: lfw, split: test}
+  conditions: 112x112 crops aligned to InsightFace's five-point template, LFW 10-fold verification protocol
+  note: >-
+    The ResNet50 WebFace600K row of the model zoo's recognition table, which is buffalo_l's recognition model.
+    The buffalo_l pack row lists 99.83, measured with the pack's own detector and alignment.
+  metrics: {verification_accuracy: 0.998}

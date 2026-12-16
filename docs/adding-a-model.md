@@ -266,6 +266,13 @@ preprocessing, which samples calibrate the model and which measure fidelity,
 and the MPK audit. Graph surgery runs in `convert.py`, so `compile.py` compiles the
 conversion outputs as they are.
 
+The kernel of the terminal EV74 plugin, which an MPK audit reads from the
+manifest's last plugin, depends on the model and the precision: `pass_through`,
+`cast_transform` for a BF16 result cast back to the float32 interface, or
+`dequantization_transform` for an INT8 result. An audit that accepts one kernel
+fails the builds that end in another, so accept the kernels that only convert
+the MLA result, and name the kernel the audit saw in its error.
+
 A build compiles on the default runner unless its profile sets `runner_class`
 or `runner_market`. They default independently to `default` and `spot`. A
 larger class and the `on-demand` market each need an approval first. Follow
