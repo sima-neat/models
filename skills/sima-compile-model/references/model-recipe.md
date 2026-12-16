@@ -189,6 +189,12 @@ calls `surgery.py` and publishes the graphs after surgery.
   Some converters write the graph before checking it. On failure, discard the
   outputs and retry in a new directory. On success, keep any external data file,
   such as `model.onnx.ext`, beside its ONNX graph so the loader can find it.
+- tf2onnx numbers the constants it folds differently on each run, and records
+  the source file's path in the graph's `doc_string`. Two conversions of one
+  TFLite file then differ in bytes, and each new conversion recompiles every
+  build of the model. Rename the initializers in order of first use and clear
+  the doc strings, as BlazePose GHUM Heavy's `convert.py` does in
+  `name_constants`. Two conversions then write the same file.
 - `requirements-convert.txt` pins every package `convert.py` and `surgery.py`
   import, because the conversion environment comes from that file.
   `requirements-convert-nodeps.txt` optionally pins packages to install without
@@ -355,7 +361,18 @@ its components in one invocation named after it. The recipe does this:
   quantization, the compile call, preprocessing, which samples calibrate the
   model and which measure fidelity, and the MPK audit. A recipe whose step
   differs from a helper keeps its own code, such as one that compares outputs
-  between several components.
+  between several components, or one whose ONNX takes channels last, because
+  `compare_with_onnx` feeds the ONNX channels first.
+- `numerical_fidelity` lists every output. When one output packs values of
+  different scales, such as pixel coordinates beside logits, its cosine follows
+  the large values: negating every visibility and presence logit in BlazePose
+  GHUM Heavy's landmark output leaves its cosine at 0.993. In that case the
+  recipe also compares the small values as named parts of the output, such as
+  `Identity.visibility`, and the compile test limits their absolute error. Limit
+  the mean error when a good build's largest error already spans much of the
+  range: BlazePose's `w16a16` visibility moved by up to 0.28 and by 0.028 on
+  average. A score output of one value per sample gets a limit on its largest
+  error, because a cosine over a few values ignores their scale.
 - The MPK audit identifies the model's outputs by their order and byte sizes,
   not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
   that no other plugin reads, and the compiler names them after its last

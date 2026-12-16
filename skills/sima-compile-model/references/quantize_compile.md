@@ -62,7 +62,17 @@ skill's folder when you run the command from there.
 
 INT8 quantization defaults to `--requant_mode sima` for faster quantization.
 If the resulting accuracy is insufficient, retry with `--requant_mode tflite`.
-It is slower but may improve accuracy.
+It is slower but may improve accuracy. It does not always close a large INT8
+loss: on Model Compiler 3.0.1.0 it raised BlazePose GHUM Heavy's `w8a8`
+landmark cosine only from 0.83 to 0.91, short of its 0.98 floor, where
+`w16a16` kept 0.994.
+
+When a final sigmoid rounds many BF16 scores to 1, test exporting its input
+(the logit) and applying sigmoid once on the CPU in FP32. Casting the rounded
+probability to FP32 cannot separate tied scores. Check the decoded result
+against the original graph and update consumers that expect a probability.
+On a DevKit, BlazePose GHUM Heavy's BF16 sigmoid gave 3,596 of 6,352 COCO
+val2017 crops a pose probability of 1.
 
 ## Outputs
 

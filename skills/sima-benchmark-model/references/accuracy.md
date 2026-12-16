@@ -187,6 +187,25 @@ word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
 
+## A model that takes one object's crop
+
+When a model takes a crop around one object, such as a single-person landmark
+model behind a detector, crop each labelled object from its ground-truth box
+with the scale the application that runs the model uses. Score each crop by the
+model's presence or confidence output, and state the scale. The scale moves the
+score. The score also leaves out detection, so it does not compare with a
+detector's score on the same split.
+[BlazePose GHUM Heavy](https://github.com/sima-neat/models/tree/develop/models/blazepose_ghum_heavy)
+crops each labelled COCO val2017 person as a square 1.65 times its box's longer
+side, as the Apps example that runs it does. It scores keypoint mAP 0.2234 in
+FP32 there, and 0.2037 at 1.25 times.
+
+If average precision drops, count tied confidence scores. To isolate the
+effect of ranking, keep the DevKit predictions fixed and break ties with the
+FP32 scores for the same inputs. On BlazePose GHUM Heavy, breaking only the
+ties at 1 raised COCO keypoint mAP from 0.2093 to 0.2213. This diagnostic
+uses a second model run. Report the deployed model’s own score separately.
+
 ## FP32 baseline
 
 When no published score matches the package's setup, a model can report an FP32
@@ -215,6 +234,13 @@ the FP32 baseline of
 [DINO ResNet-50](https://github.com/sima-neat/models/tree/develop/models/dino_resnet_50)
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
+
+OpenCV changes a crop's pixels the same way: its bilinear `warpAffine` rounds
+differently in 4.x and 5.x. The OpenCV in a DevKit's PyNeat environment differs
+between boards and over time. When the accuracy script uses OpenCV, pin
+`opencv-python-headless` in `scripts/requirements-accuracy.txt`, and run the
+FP32 baseline with the same version. The same BlazePose GHUM Heavy `w16a16` MPK
+scored keypoint mAP 0.2077 with OpenCV 5.1 and 0.2093 with the pinned 4.11.
 
 Before you record a speech baseline, read the transcripts with the most errors
 to verify that no recording hit a decoding failure or truncation.
