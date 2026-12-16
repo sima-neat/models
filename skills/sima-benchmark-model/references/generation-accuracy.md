@@ -54,6 +54,18 @@ whole run ([sima-neat/llima#422](https://github.com/sima-neat/llima/issues/422))
 Before MoLE sees such a question, rewrite each tag as plain text, such as
 `image 2`. MoLE then puts the one image first.
 
+## Check for answers cut at a blank line
+
+lmms-eval gives a task without its own `until` a blank line as its stop string.
+MoLE's image accuracy applies that default, so it scores only the text before
+the first blank line. A model that explains first and answers last then loses
+its answer. On 123 MMStar questions, a 4B VLM scored 24% on the cut answers and
+63% on the same answers uncut, and on 280 OCRBench questions 61% and 67%. Its
+RealWorldQA answers were short, and none were cut. In
+`accuracy-answers.jsonl`, compare `answer` with `raw_answer` under `runtime`,
+and do not report a score whose answers were cut. A host baseline that applies
+the task's stop strings the same way is cut too, so it does not show the loss.
+
 ## Plan the time
 
 Time a few questions before you choose a subset. The time per question grows
