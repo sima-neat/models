@@ -147,11 +147,13 @@ because Linux refuses to start a step when one environment variable holds more t
 `tests/test_compile_workflow.py` checks that no `env` or `with` value reads a job output whose
 name ends in `matrix`. A job output carries the authorized matrix to the `compile` strategy,
 because a strategy cannot read a file. GitHub allows one job 1 MB of outputs. A matrix holds
-at most 256 jobs ([Limits](../rules.md#limits)), about 145 KB at today's entry size. The
-artifact name carries the attempt of `plan`. A rerun of failed jobs keeps the outputs of a
-`plan` that succeeded and so downloads the matrix of the same attempt. The repository keeps
-artifacts about 3 days, whatever `retention-days` asks. After that, a rerun of failed jobs
-fails at the download, so use Re-run all jobs.
+at most 256 jobs ([Limits](../rules.md#limits)), and the authorized matrix of 256 jobs is
+about 145 KB. The artifact name carries the attempt of `plan`. A rerun of failed jobs keeps
+the outputs of a `plan` that succeeded and so downloads the matrix of the same attempt. The
+repository keeps artifacts about 3 days, whatever `retention-days` asks. After that, a rerun
+of a failed `authorize-runner-classes` or `initialize-catalog` fails at the download, so use
+**Re-run all jobs**. A rerun of a failed `compile` reads the authorized matrix from the job
+output and downloads nothing.
 
 The benchmark matrix keeps only `modalix` targets. Each build's jobs are grouped under the
 name `<model>/<compile invocation> (<build profile>)`. A build's Compile and Publish jobs

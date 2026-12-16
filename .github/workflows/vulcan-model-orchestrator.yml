@@ -300,8 +300,8 @@ jobs:
             jq -r '.benchmark.include[] | "- \(.model_id)/\(.build_profile_id)/\(.compile_invocation_id): \(.stages | join(", "))"' <<< "$plan"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Linux allows one environment variable 128 KiB, which the compile matrix outgrows, so later jobs read it
-      # as a file. The name carries the attempt, so a rerun of this job never collides with an earlier upload.
+      # Linux allows one environment variable 128 KiB, which the compile matrix can outgrow, so later jobs read
+      # it as a file. The name carries the attempt, so a rerun of this job never collides with an earlier upload.
       - name: Retain the compile matrix for authorization and the catalog
         if: steps.plan.outputs.compile_count != '0'
         uses: actions/upload-artifact@v7

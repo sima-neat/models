@@ -591,6 +591,8 @@ def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path:
 
 
 def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path: Path) -> None:
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
     job = load(WORKFLOW)["jobs"]["authorize-runner-classes"]
     runner_temp = tmp_path / "runner"
     matrix = oversized_compile_matrix()
