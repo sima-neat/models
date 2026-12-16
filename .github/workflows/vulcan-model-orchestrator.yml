@@ -383,7 +383,8 @@ jobs:
         env:
           BASE_BRANCHES: ${{ needs.select.outputs.base_branches }}
           FORCE_REBUILD_ALL: ${{ inputs.force_rebuild_all }}
-          SELECTED_MATRIX: ${{ needs.authorize-runner-classes.outputs.matrix }}
+          # The catalog only needs build IDs. Runner approval fields can push this variable over the Linux size limit.
+          SELECTED_MATRIX: ${{ needs.plan.outputs.compile_matrix }}
           REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           MODEL_REGISTRY_CONVERSIONS: ${{ needs.plan.outputs.conversion_sources || '{}' }}
           MODEL_REGISTRY_IAM_READ_API_URL: ${{ needs.select.outputs.vulcan_environment == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}
