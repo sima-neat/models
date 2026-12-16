@@ -1,63 +1,135 @@
-"""Conversion preserves the upstream tensors and processor assets, including the binary tokenizer."""
+"""The conversion publishes the split encoder graphs, upstream's tokenizer, the token embedding table and the
+fidelity prompts, and only once every check passed."""
 
 import hashlib
-import json
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
+import onnx
+import pytest
+from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import require_onnx_opset_version
 from model_registry.model import load_model
 
 MODEL_DIR = Path(__file__).resolve().parents[2]
 
 
-def test_conversion_bundles_assets_of_the_selected_source(monkeypatch, tmp_path, load_script):
+def test_main_converts_the_selected_source(monkeypatch, tmp_path, load_script):
     recipe = load_script("convert")
     source = tmp_path / "alternate.safetensors"
-    source.write_bytes(b"checkpoint")
-    assets = {"alternate.json": b'{"selected": true}', "tokenizer.model": b"\x00\xff\x80"}
-    for name, content in assets.items():
-        (tmp_path / name).write_bytes(content)
-    metadata = {"entrypoint": source.name, "files": [{"path": name} for name in (source.name, *assets)]}
+    metadata = {"entrypoint": source.name, "files": [{"path": source.name}]}
     monkeypatch.setattr(recipe, "load_model", lambda model_dir: {"conversion": {"alternate": {"source": metadata}}})
-    monkeypatch.setattr(recipe, "conversion_outputs", lambda model_dir: ("weights.pth",))
     fetcher = MagicMock()
     fetcher.fetch_source.return_value = [source]
     monkeypatch.setattr(recipe, "Fetcher", lambda: fetcher)
-    torch, load_file = MagicMock(), MagicMock()
-    monkeypatch.setitem(sys.modules, "torch", torch)
-    monkeypatch.setitem(sys.modules, "safetensors.torch", SimpleNamespace(load_file=load_file))
+    convert = MagicMock()
+    monkeypatch.setattr(recipe, "convert", convert)
     monkeypatch.setattr("sys.argv", ["convert.py", "--conversion", "alternate", "--output-dir", str(tmp_path / "out")])
 
     recipe.main()
 
     fetcher.fetch_source.assert_called_once_with(metadata)
-    load_file.assert_called_once_with(str(source), device="cpu")
-    torch.save.assert_called_once_with(
-        {"state_dict": load_file.return_value, "assets": assets}, tmp_path / "out/weights.pth"
+    convert.assert_called_once_with(source, tmp_path / "out")
+
+
+def test_declared_outputs_are_the_file_names_surgery_defines(load_script):
+    surgery = load_script("surgery")
+
+    defined = [
+        *surgery.GRAPH_FILES.values(),
+        surgery.TOKENIZER_FILE,
+        surgery.TOKEN_EMBEDDINGS_FILE,
+        surgery.PROMPTS_FILE,
+    ]
+
+    assert conversion_outputs(MODEL_DIR) == defined
+
+
+def _stub_steps(recipe, monkeypatch, failed_step):
+    """Replace the steps that need the checkpoint with ones that write each file under its own name."""
+
+    def write(path):
+        path.write_text(path.name, encoding="utf-8")
+
+    def prepare_model(source, converted_dir):
+        graphs = {component: converted_dir / f"{component}.onnx" for component in ("image_encoder", "text_encoder")}
+        for path in graphs.values():
+            write(path)
+        return graphs
+
+    def compare_with_checkpoint(*_):
+        if failed_step == "comparison":
+            raise AssertionError("the step failed")
+
+    def write_application_files(checkpoint_dir, siglip, converted_dir):
+        write(converted_dir / recipe.TOKENIZER_FILE)
+        write(converted_dir / recipe.TOKEN_EMBEDDINGS_FILE)
+        # A work file that is not a declared output.
+        write(converted_dir / "work.npy")
+
+    monkeypatch.setattr(recipe, "load_siglip", lambda source: (MagicMock(), MagicMock()))
+    monkeypatch.setattr(recipe, "prepare_prompts", lambda siglip, tokenizer: (MagicMock(), MagicMock()))
+    monkeypatch.setattr(recipe, "compare_preprocessing", lambda processor: None)
+    monkeypatch.setattr(recipe, "seeded_pixel_values", lambda processor: MagicMock())
+    monkeypatch.setattr(recipe, "prepare_model", prepare_model)
+    monkeypatch.setattr(recipe, "compare_with_checkpoint", compare_with_checkpoint)
+    monkeypatch.setattr(recipe, "validate_text_check", lambda text_encoder_graph: None)
+    monkeypatch.setattr(recipe, "write_application_files", write_application_files)
+    monkeypatch.setattr(
+        recipe, "write_fidelity_prompts", lambda embeds, converted_dir: write(converted_dir / recipe.PROMPTS_FILE)
     )
 
 
-def test_converted_checkpoint_preserves_weights_and_processor_assets(converted: Path):
-    import torch
+def test_convert_publishes_exactly_the_declared_outputs(monkeypatch, tmp_path, load_script):
+    recipe = load_script("convert")
+    _stub_steps(recipe, monkeypatch, failed_step=None)
+    (tmp_path / "checkpoint").mkdir()
 
-    checkpoint = torch.load(converted, map_location="cpu", weights_only=True)
-    weights, assets = checkpoint["state_dict"], checkpoint["assets"]
+    recipe.convert(tmp_path / "checkpoint" / "model.safetensors", tmp_path / "converted")
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["checkpoint", "converted"]
+    assert sorted(path.name for path in (tmp_path / "converted").iterdir()) == sorted(conversion_outputs(MODEL_DIR))
+
+
+def test_convert_publishes_nothing_when_the_comparison_fails(monkeypatch, tmp_path, load_script):
+    recipe = load_script("convert")
+    _stub_steps(recipe, monkeypatch, failed_step="comparison")
+    (tmp_path / "checkpoint").mkdir()
+
+    with pytest.raises(AssertionError, match="the step failed"):
+        recipe.convert(tmp_path / "checkpoint" / "model.safetensors", tmp_path / "converted")
+
+    # Neither the output directory nor the temporary directory beside it is left.
+    assert [path.name for path in tmp_path.iterdir()] == ["checkpoint"]
+
+
+def test_converted_files_are_the_graphs_and_files_the_package_ships(converted: Path, load_script):
+    surgery = load_script("surgery")
+    image_encoder_graph, *_ = conversion_outputs(MODEL_DIR)
     source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
-    files = {item["path"]: item for item in source["files"] if item["path"] != source["entrypoint"]}
-    assert set(assets) == set(files)
-    for name, content in assets.items():
-        assert (hashlib.sha256(content).hexdigest(), len(content)) == (files[name]["sha256"], files[name]["size_bytes"])
-    assert json.loads(assets["config.json"])["model_type"] == "siglip"
-    processor = json.loads(assets["preprocessor_config.json"])
-    assert processor["size"] == {"height": 224, "width": 224}
-    assert processor["resample"] == 2
-    assert processor["do_resize"] and processor["do_rescale"] and processor["do_normalize"]
-    assert processor["rescale_factor"] == 1 / 255
-    assert processor["image_mean"] == processor["image_std"] == [0.5] * 3
-    assert weights["text_model.embeddings.token_embedding.weight"].shape == (256000, 768)
-    assert weights["vision_model.embeddings.patch_embedding.weight"].shape == (768, 3, 16, 16)
-    assert weights["text_model.head.weight"].shape == (768, 768)
-    assert weights["vision_model.head.probe"].shape == (1, 1, 768)
-    assert all(value.dtype == torch.float32 and torch.isfinite(value).all() for value in weights.values())
+    pins = {item["path"]: item for item in source["files"]}
+
+    assert converted.name == image_encoder_graph
+    for component, filename in surgery.GRAPH_FILES.items():
+        graph = onnx.load(converted.with_name(filename))
+        onnx.checker.check_model(graph)
+        require_onnx_opset_version(graph)
+        interface = surgery.COMPONENT_GRAPHS[component]
+        for values, expected in ((graph.graph.input, interface["inputs"]), (graph.graph.output, interface["outputs"])):
+            shapes = {value.name: tuple(dim.dim_value for dim in value.type.tensor_type.shape.dim) for value in values}
+            assert shapes == expected
+            assert all(value.type.tensor_type.elem_type == onnx.TensorProto.FLOAT for value in values)
+        assert not any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in graph.graph.initializer)
+    tokenizer = converted.with_name(surgery.TOKENIZER_FILE).read_bytes()
+    assert (hashlib.sha256(tokenizer).hexdigest(), len(tokenizer)) == (
+        pins[surgery.TOKENIZER_FILE]["sha256"],
+        pins[surgery.TOKENIZER_FILE]["size_bytes"],
+    )
+    table = np.load(converted.with_name(surgery.TOKEN_EMBEDDINGS_FILE), mmap_mode="r", allow_pickle=False)
+    assert table.shape == (256000, surgery.EMBED_DIM) and table.dtype == np.float32 and np.isfinite(table).all()
+    with np.load(converted.with_name(surgery.PROMPTS_FILE)) as saved:
+        assert saved.files == ["prompts"]
+        prompts = saved["prompts"]
+    assert prompts.shape == (surgery.FIDELITY_PROMPTS, surgery.TEXT_LENGTH, surgery.EMBED_DIM)
+    assert prompts.dtype == np.float32 and np.isfinite(prompts).all()

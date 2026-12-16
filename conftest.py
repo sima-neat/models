@@ -302,7 +302,7 @@ def small_parakeet_tdt() -> Callable[..., tuple[ModuleType, Any]]:
 @pytest.fixture
 def small_frame_cleaner() -> Callable[[ModuleType, ModuleType], Any]:
     """Builds upstream's frame cleaner block for small_parakeet_tdt's model through surgery.upstream_frame_cleaner,
-    from random tensors as the conversion bundle holds them."""
+    from random tensors as convert.py saves them to frame_cleaner.pt."""
     # The kernel reaches 7 rows to each side, past the 11 rows of audio in the tests' shorter window.
     kernel = 15
 
@@ -316,7 +316,7 @@ def small_frame_cleaner() -> Callable[[ModuleType, ModuleType], Any]:
 
 
 def _frame_cleaner_shapes(hidden_size: int, size: int, kernel: int) -> dict[str, list[int]]:
-    """The shape of each frame cleaner tensor, by its name in the conversion bundle."""
+    """The shape of each frame cleaner tensor, by its name in frame_cleaner.pt."""
     return {
         "ln.weight": [hidden_size],
         "ln.bias": [hidden_size],
@@ -469,7 +469,7 @@ def nemo_name() -> Callable[[str], str]:
 
 @pytest.fixture
 def frame_cleaner_tensors() -> Callable[[ModuleType, int, int, int], dict[str, Any]]:
-    """Builds random frame cleaner tensors of the sizes, seeded, by their names in the conversion bundle."""
+    """Builds random frame cleaner tensors of the sizes, seeded, by their names in frame_cleaner.pt."""
 
     def build(torch: ModuleType, hidden_size: int, size: int, kernel: int) -> dict[str, Any]:
         generator = torch.Generator().manual_seed(0)
@@ -499,17 +499,13 @@ def nemotron_checkpoint_config() -> Callable[[Path], tuple[SimpleNamespace, dict
 def nemotron_runtime_config(
     nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
 ) -> Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]]:
-    """Builds runtime_config.json as the model's surgery.py writes it for the pinned checkpoint and the declared
-    build profile."""
+    """Builds runtime_config.json as the model's surgery.py writes it for the pinned checkpoint and chunk profile."""
 
     def build(model_dir: Path, load_script: Callable[[str], ModuleType]) -> dict[str, Any]:
         pytest.importorskip("onnx")
-        yaml = pytest.importorskip("yaml")
         surgery = load_script("surgery")
         config, processor_config = nemotron_checkpoint_config(model_dir)
-        profiles = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["build_profiles"]
-        (profile,) = profiles.values()
-        sizes = surgery.chunk_sizes(profile["components"]["model"]["parameters"], config, processor_config)
+        sizes = surgery.chunk_sizes(surgery.CHUNK_PROFILE, config, processor_config)
         return surgery.runtime_config(sizes, config, processor_config)
 
     return build
@@ -579,26 +575,6 @@ def hugging_face_file_set() -> Callable[[ModuleType], dict[str, Any]]:
         return {"type": "file_set", "entrypoint": convert.CHECKPOINT, "files": files}
 
     return build
-
-
-@pytest.fixture
-def write_small_safetensors_source() -> Callable[[Path, ModuleType], tuple[Path, dict[str, Any], dict[str, Any]]]:
-    """Writes a two-tensor checkpoint with one asset per name convert.py bundles, and returns it with its tensors
-    and stand-in frontend arrays."""
-
-    def write(directory: Path, convert: ModuleType) -> tuple[Path, dict[str, Any], dict[str, Any]]:
-        torch = pytest.importorskip("torch")
-        safetensors = pytest.importorskip("safetensors.torch")
-        tensors = {"weight": torch.arange(12, dtype=torch.float32).reshape(3, 4), "count": torch.tensor([3])}
-        source = directory / convert.CHECKPOINT
-        safetensors.save_file(tensors, source)
-        for name in convert.ASSETS:
-            # Windows line ends must survive: the processor files are bundled as they are.
-            (directory / name).write_bytes(f'{{"file": "{name}"}}\r\n'.encode())
-        frontend = {"mel_filters": torch.rand(4, 9), "window": torch.hann_window(8, periodic=False)}
-        return source, tensors, frontend
-
-    return write
 
 
 @pytest.fixture

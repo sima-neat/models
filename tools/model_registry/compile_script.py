@@ -1,10 +1,10 @@
 """What every model's scripts/compile.py shares: its command line, its build parameters, the MPK manifest, and the
 log level it passes to the Model Compiler.
 
-The recipe stays in the model: quantization, the compile call, calibration preprocessing, graph surgery, and the
-MPK audit. Every ONNX compile imports this module, so it is in COMPILE_TOOLING and an edit recompiles every ONNX
-build. It imports only what the Model Compiler environment has. fidelity.py holds the numerical fidelity
-measurement.
+The recipe stays in the model: quantization, the compile call, calibration preprocessing, precision marks, and the
+MPK audit. Graph surgery belongs to the conversion. Every ONNX compile imports this module, so it is in
+COMPILE_TOOLING and an edit recompiles every ONNX build. It imports only what the Model Compiler environment has.
+fidelity.py holds the numerical fidelity measurement.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .model import load_model, profile_component_for
+from .model import conversion_outputs, load_model, profile_component_for
 
 
 def compiler_log_level() -> int:
@@ -35,7 +35,8 @@ def compiler_log_level() -> int:
 class CompileArguments:
     """What scripts/run_model_compilation.sh passes to compile.py, with each path resolved."""
 
-    model: Path
+    # The conversion's outputs in conversion.outputs order, or the one pinned ONNX source.
+    models: list[Path]
     output_dir: Path
     build_profile: str
     dataset: Path | None
@@ -45,11 +46,14 @@ class CompileArguments:
 def parse_arguments(description: str, model_dir: Path, argv: Sequence[str] | None = None) -> CompileArguments:
     """Parse the ONNX recipe command line and stop, through parser.error, on one the runner would not pass.
 
-    --model must be an existing .onnx file, each dataset given must exist, and --fidelity-dataset is required
-    when the model's model.yaml declares numerical_fidelity.
+    A conversion-backed model takes one --model per conversion output, a model with a pinned source one .onnx
+    file. Each file and dataset given must exist, and --fidelity-dataset is required when the model's model.yaml
+    declares numerical_fidelity.
     """
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--model", type=Path, required=True, help="the verified ONNX source")
+    parser.add_argument(
+        "--model", type=Path, action="append", required=True, help="a verified source file; one per conversion output"
+    )
     parser.add_argument("--output-dir", type=Path, required=True, help="the build's output directory")
     parser.add_argument("--build-profile", required=True)
     parser.add_argument("--compile-invocation", required=True, help="the profile's one invocation, named after it")
@@ -59,22 +63,38 @@ def parse_arguments(description: str, model_dir: Path, argv: Sequence[str] | Non
     if args.compile_invocation != args.build_profile:
         parser.error("a build profile compiles in one invocation named after it")
 
-    # Check the suffix before resolving, so a model.onnx symbolic link to a file without one passes.
-    if args.model.suffix != ".onnx":
-        parser.error(f"--model must be the verified ONNX source, not {args.model}")
-    model = args.model.expanduser().resolve()
-    if not model.is_file():
-        parser.error(f"model does not exist: {model}")
+    metadata = load_model(model_dir)
+    models = _model_paths(parser, args.model, model_dir, metadata)
     dataset = args.dataset.expanduser().resolve() if args.dataset else None
     if dataset is not None and not dataset.exists():
         parser.error(f"dataset does not exist: {dataset}")
-    if args.fidelity_dataset is None and load_model(model_dir).get("numerical_fidelity") is not None:
+    if args.fidelity_dataset is None and metadata.get("numerical_fidelity") is not None:
         parser.error("model.yaml declares numerical_fidelity; pass --fidelity-dataset")
     fidelity_dataset = args.fidelity_dataset.expanduser().resolve() if args.fidelity_dataset else None
     if fidelity_dataset is not None and not fidelity_dataset.exists():
         parser.error(f"fidelity dataset does not exist: {fidelity_dataset}")
     output_dir = args.output_dir.expanduser().resolve()
-    return CompileArguments(model, output_dir, args.build_profile, dataset, fidelity_dataset)
+    return CompileArguments(models, output_dir, args.build_profile, dataset, fidelity_dataset)
+
+
+def _model_paths(
+    parser: argparse.ArgumentParser, passed: list[Path], model_dir: Path, metadata: dict[str, Any]
+) -> list[Path]:
+    """Return the --model files resolved, in conversion.outputs order, or stop through parser.error."""
+    # Check names before resolving, so a model.onnx symbolic link to a content-addressed file passes.
+    if metadata["components"][0]["source"]["type"] == "conversion":
+        expected = conversion_outputs(model_dir)
+        by_name = {path.name: path for path in passed}
+        if len(by_name) != len(passed) or set(by_name) != set(expected):
+            parser.error(f"pass one --model per conversion output: {', '.join(expected)}")
+        passed = [by_name[name] for name in expected]
+    elif len(passed) != 1 or passed[0].suffix != ".onnx":
+        parser.error(f"pass one --model, the verified ONNX source, not {' '.join(map(str, passed))}")
+    models = [path.expanduser().resolve() for path in passed]
+    for model in models:
+        if not model.is_file():
+            parser.error(f"model does not exist: {model}")
+    return models
 
 
 def component_parameters(model_dir: Path, profile_id: str, component_id: str) -> dict[str, Any]:

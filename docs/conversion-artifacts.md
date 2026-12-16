@@ -17,6 +17,11 @@ The checkpoint is a pinned Hugging Face file or, as a fallback, a file on
 another approved host, such as a release file of a public GitHub repository.
 [Pin every input](adding-a-model.md#3-pin-every-input) lists the approved forms.
 
+`scripts/convert.py` is the one script that makes the official model ready for the
+compiler. It exports the model, rewrites it with `scripts/surgery.py` when the compiler
+needs a rewrite, checks the graphs, and writes the files `compile.py` and the
+application read. `compile.py` compiles the graphs as they are.
+
 ## What `convert.py` exports
 
 `convert.py` exports the official model as it is: its forward pass at the input shape
@@ -33,7 +38,49 @@ a graph does the same.
 Every other change made for the compiler belongs in `surgery.py`, even one that leaves
 the results exactly the same. That includes a cut: an export that ends at an inner
 tensor, such as the raw heads before the official decode step, or one that starts after
-an official step. This split keeps the converted ONNX comparable with the official model.
+an official step. This split keeps the export comparable with the official model.
+
+`surgery.py` is a module that `convert.py` imports, with no command line of its own.
+Its entry point is `prepare_model`, and `convert.py` calls it in one of two orders:
+
+- When surgery edits an ONNX graph, `convert.py` exports to a temporary directory,
+  checks the export's interface, and passes the export to `prepare_model`.
+  [`yolo26n`](../models/yolo26n/scripts/convert.py) cuts its graph at the raw heads, and
+  [`rf_detr_nano`](../models/rf_detr_nano/scripts/convert.py) splits its graph into a
+  backbone and a decoder.
+- When surgery rewrites the model in PyTorch, `convert.py` passes the checkpoint to
+  `prepare_model`, which rewrites the model and exports the graphs, as in
+  [`nemotron_3_5_asr_streaming_0_6b_80ms`](../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/convert.py).
+
+When the official model is already an ONNX graph that needs a rewrite,
+`conversion.source` pins that graph and `surgery.py` rewrites it. Nothing is
+exported, so the published graph keeps the official opset.
+[`vit_b_16`](../models/vit_b_16/scripts/convert.py) fuses its attention projections
+this way. An official ONNX that compiles as it is needs no conversion: pin it under
+`compilation.source`, as [`resnet_50`](../models/resnet_50/model.yaml) does.
+
+Use the files in `--output-dir` only if the conversion command succeeded. Some
+converters, including [ResNet-18](../models/resnet_18/scripts/convert.py), write
+the graph there before checking it. If the command fails, discard its outputs
+and retry in a new directory. CI publishes nothing when conversion fails.
+
+## What a conversion check proves
+
+A numerical check compares a converted graph with a reference on the same seeded inputs.
+It establishes agreement only for the outputs and inputs it tests. To check a rewrite,
+the reference must compute the expected outputs independently of that rewrite.
+
+- [YOLO-World](../models/yolo_world_s/scripts/surgery.py) compares its ONNX graphs with
+  the rewritten PyTorch modules it exported. This checks the export. A mistake in the
+  rewrite can affect both sides and pass the check.
+- [Nemotron](../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/convert.py) compares
+  the converted encoder with the official streaming encoder over consecutive chunks.
+  Its [build tests](../models/nemotron_3_5_asr_streaming_0_6b_80ms/tests/build/test_compile.py)
+  compare the predictor and joiner on a small, randomly initialized model. The conversion
+  does not run that comparison on the pinned checkpoint.
+
+Read the converter's last line for the check it ran and the first output path.
+When writing a converter, name the reference and the outputs you compared.
 
 ## What to keep in Git
 
@@ -44,60 +91,89 @@ files. Direct file and file-set sources continue to work.
 
 ## Publish other files
 
-To publish several ONNX models, or a PyTorch checkpoint, list the files under
-`conversion.outputs`:
+To publish several graphs, or files that only the official model can produce and that
+the compile or the application reads, list the files under `conversion.outputs`.
+[`supertonic_3`](../models/supertonic_3/model.yaml) publishes the graph of each model
+component and the runtime data its rewrite moved to the host:
 
 ```yaml
 conversion:
   source:
-    uri: hf://models/owner/repository@0123456789012345678901234567890123456789/model.pt
-    sha256: <upstream checksum>
-    size_bytes: <upstream size>
-  outputs: [vector_estimator.onnx, vocoder.onnx]
+    repository: Supertone/supertonic-3
+    revision: <commit>
+    main_file: onnx/vector_estimator.onnx
+    files:
+      onnx/vector_estimator.onnx: {sha256: <upstream checksum>, size_bytes: <upstream size>}
+      onnx/vocoder.onnx: {sha256: <upstream checksum>, size_bytes: <upstream size>}
+  outputs: [vector_estimator.onnx, vocoder.onnx, supertonic_runtime_data.npz]
 compilation:
   format: onnx
   source: conversion
   components: [vector_estimator, vocoder]
 ```
 
-Each name is a file name you choose, ending in `.onnx`, `.pt` or `.pth`, without
-a folder. Order matters: `compile.py` receives the first file as `--model`, and
-the others sit beside it. The default is `[model.onnx]`, so a model with one ONNX
-leaves the field out.
+Each name is a file name you choose, without a folder. The first name ends in `.onnx`.
+The others end in `.onnx`, `.json`, `.npy`, or `.npz`, and none is `manifest.json`,
+which names the published bundle's own manifest. A file the package ships that only
+the official model can produce, such as a tokenizer or a token table, is a conversion
+output under the name the package ships it with. The default is `[model.onnx]`, so a
+model with one graph leaves the field out.
 
-Scripts read the names from `model.yaml` and never hard-code them. Renaming a
-file then takes one edit in `model.yaml`, followed by a new conversion:
+Use `conversion_outputs()` in `convert.py` and build tests to read the declared
+names in order. Pass one `--model` per output to `compile.py` in any order.
+`parse_arguments` checks the file names and returns the paths in `conversion.outputs`
+order. For example, Supertonic uses each path by position.
 
 ```python
+from model_registry.compile_script import parse_arguments
 from model_registry.conversion import conversion_outputs
 
 # convert.py
-estimator, vocoder = conversion_outputs(MODEL_DIR)
-export_estimator(args.output_dir / estimator)
-export_vocoder(args.output_dir / vocoder)
+output_files = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+for derived_file, output_file in zip(derived_files, output_files, strict=True):
+    shutil.move(derived_file, output_file)
 
 # compile.py
-_, vocoder = conversion_outputs(MODEL_DIR)
-vocoder_path = args.model.with_name(vocoder)
+arguments = parse_arguments(__doc__, MODEL_DIR)
+estimator_graph, vocoder_graph, runtime_data = arguments.models
 ```
 
-`compile.py` and `surgery.py` can also pick a file for each build profile by
-branching on `--build-profile`.
+When renaming an output, update `conversion.outputs` and every script or test
+that uses the old name. For example, [CLIP's converter](../models/clip_vit_b_16/scripts/convert.py)
+copies `tokenizer.json` from the checkpoint. Its `compile.py` packages the file
+under that name, and `accuracy.py` opens it by name. Keep the upstream file name
+when changing only the output name. Run the conversion again after a rename.
 
-For graph surgery in PyTorch, publish the checkpoint with `outputs: [weights.pth]`.
-`compile.py` receives `weights.pth`, and `surgery.py` edits the model and exports
-the ONNX to compile, so `compilation.format` stays `onnx`.
+A published graph does not depend on a build profile. When a build profile needs a
+structurally different graph, the conversion publishes both, and `compile.py` picks
+one from the profile's parameters.
+[`depth_anything_v2_small`](../models/depth_anything_v2_small/model.yaml) publishes
+`model.onnx` and `model_batched.onnx` this way.
+
+A model whose graph surgery runs in PyTorch publishes the graphs `surgery.py` exports
+with the files its application reads.
+[`nemotron_3_5_asr_streaming_0_6b_80ms`](../models/nemotron_3_5_asr_streaming_0_6b_80ms/model.yaml)
+publishes:
+
+```yaml
+outputs: [model.onnx, predictor.onnx, joiner.onnx, tokenizer.json, processor_config.json, frontend.npz, runtime_config.json]
+```
+
+Its encoder keeps its weights in `model.onnx.ext`. The conversion publishes that file
+with `model.onnx`, because ONNX loads external data from beside the graph. Besides the
+declared outputs, only such an external-data file reaches `--output-dir`.
 
 Convert fails when a listed file is missing, and runs the ONNX checker on every
-`.onnx` file. Nothing shared checks a `.pt` or `.pth` file, so the model's
-conversion tests must do that. Their `converted` fixture is the first file, and
-the others sit beside it.
+`.onnx` file. Nothing shared checks a `.json`, `.npy`, or `.npz` file, so the model's
+conversion tests must do that. Their `converted` fixture is the first file, and the
+others sit beside it.
 
 ## Publish a conversion
 
-No push runs a conversion. In **Actions**, run **Vulcan Model Convert** on the branch
-that holds the model. Give it the model's ID and the registry environment, `staging`
-or `production`.
+Push your changes first so **Vulcan Model Convert** can check out the commit.
+In **Actions**, run that workflow on your branch for each registry environment
+that builds the model. Give it the model's ID and the environment, `staging` or
+`production`.
 
 The workflow installs the model's exporter requirements and runs `convert.py` and the
 model's conversion tests. It then publishes the declared outputs, with any external
@@ -111,8 +187,13 @@ model, then change the source.
 CI resolves `compilation.source: conversion` to the latest published conversion that
 matches the model's current conversion inputs. When none matches, CI stops with
 `<model-id>: no matching validated conversion; run Vulcan Model Convert first`. The
-compile fingerprint uses the content of the converted files, so a conversion that
-publishes the same bytes again recompiles nothing.
+compile fingerprint uses the content of the converted files, so editing `convert.py`
+or `requirements-convert.txt` recompiles nothing when the published bytes stay
+identical. Editing `surgery.py` always recompiles the model because `surgery.py` is
+also a compile input.
+
+If CI stopped with that message, rerun the failed workflow after Convert
+publishes the matching conversion.
 
 ### When to run Convert again
 
@@ -120,8 +201,8 @@ Run **Vulcan Model Convert** again after changing anything that can change the
 converted files:
 
 - the checkpoint pin under `conversion.source`, or `conversion.outputs`
-- `scripts/convert.py`, or a module beside it that `convert.py` imports, directly or
-  through another such module
+- `scripts/convert.py`, or a module beside it that `convert.py` imports, such as
+  `surgery.py`, directly or through another such module
 - any other file directly in `scripts/` that is not a `.py` file, such as
   `requirements-convert.txt` or an exporter patch
 - any file in a subfolder of `scripts/`

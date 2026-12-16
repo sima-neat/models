@@ -1,45 +1,37 @@
-"""Publish DINOv3 ViT-L/16 from the pinned timm checkpoint as the weights.pth surgery.py rebuilds the encoder from,
-and as reference.onnx, timm's own forward pass at 1x3x224x224.
+"""Rebuild DINOv3 ViT-L/16 from the pinned timm checkpoint with surgery.py, check the graph against timm's own forward
+pass at 1x3x224x224, and publish it as model.onnx.
 
-Conversion changes no computation. weights.pth holds timm's state dict and, as its own entry, the rotary sines and
-cosines of the 14x14 patch grid of a 224x224 image, which timm computes from the input shape. reference.onnx is timm's
-DINOv3 with exact GELU, folded with onnxsim, returning the final-norm class token and the 196 patch tokens without
-the 4 register tokens, as Meta's DINOv3 returns them. Numerical fidelity compares each build against it.
+surgery.py rebuilds the encoder from the checkpoint, with timm's rotary sines and cosines of the 14x14 patch grid of a
+224x224 image, and exports the graph. This script then runs timm's DINOv3, with exact GELU, returning the final-norm
+class token and the 196 patch tokens without the 4 register tokens, as Meta's DINOv3 returns them, and the graph in
+ONNX Runtime on seeded inputs, and requires each output to keep surgery.py's MIN_COSINE with timm's. Only then is
+model.onnx moved into --output-dir.
 """
 
 import argparse
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
-import numpy as np
-import onnx
-from model_registry.conversion import conversion_outputs
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import (
+    HIDDEN_SIZE,
+    IMAGE_SIZE,
+    INPUTS,
+    OUTPUTS,
+    REGISTERS,
+    SEEDS,
+    compare_embeddings,
+    prepare_model,
+    synthetic_pixels,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 ARCHITECTURE = "vit_large_patch16_dinov3"
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json", "LICENSE.md"])
-IMAGE_SIZE = 224
-PATCH_SIZE = 16
-PATCHES = (IMAGE_SIZE // PATCH_SIZE) ** 2
-HIDDEN_SIZE = 1024
-HEAD_SIZE = 64
-REGISTERS = 4
-INTERFACE = {
-    "pixel_values": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
-    "class_embedding": [1, HIDDEN_SIZE],
-    "patch_embeddings": [1, PATCHES, HIDDEN_SIZE],
-}
-OUTPUTS = ("class_embedding", "patch_embeddings")
-# The weights.pth entry with timm's rotary embedding of the 14x14 grid: [196, 2 * head size], sines then cosines.
-ROTARY_EMBEDDING = "rope.embedding"
-SEEDS = range(123, 127)
-# ONNX Runtime and PyTorch order their float32 sums differently, which moves a few output values by up to about 5e-4;
-# nothing else may differ.
-TOLERANCE = 1e-3
 
 
 def validate_source(source):
@@ -53,38 +45,6 @@ def validate_config(directory):
     declared = (config.get("architecture"), config.get("num_features"))
     if declared != (ARCHITECTURE, HIDDEN_SIZE):
         raise ValueError(f"config.json declares {declared}, expected {(ARCHITECTURE, HIDDEN_SIZE)}")
-
-
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected the input and outputs {list(INTERFACE)}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
-def compare_outputs(expected, actual):
-    for name, want, got in zip(OUTPUTS, expected, actual, strict=True):
-        if list(got.shape) != INTERFACE[name] or not np.isfinite(got).all():
-            raise ValueError(f"{name} has shape {list(got.shape)} or non-finite values")
-        np.testing.assert_allclose(got, want, rtol=0, atol=TOLERANCE, err_msg=name)
-
-
-def fold_constants(path):
-    from onnxsim import simplify
-
-    model, valid = simplify(onnx.load(path), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded export")
-    onnx.save(model, path)
 
 
 def load_dinov3(checkpoint):
@@ -101,18 +61,6 @@ def load_dinov3(checkpoint):
     if model.num_prefix_tokens != 1 + REGISTERS:
         raise ValueError(f"Expected a class token and {REGISTERS} registers, found {model.num_prefix_tokens} tokens")
     return model.to(torch.float32).eval()
-
-
-def save_weights(dinov3, path):
-    """Write timm's state dict with the rotary embedding of the 224x224 input as its own entry."""
-    import torch
-
-    with torch.inference_mode():
-        rotary = dinov3.rope.get_embed()
-    if list(rotary.shape) != [PATCHES, 2 * HEAD_SIZE]:
-        raise ValueError(f"timm's rotary embedding has shape {list(rotary.shape)}, not one row per patch")
-    torch.save({**dinov3.state_dict(), ROTARY_EMBEDDING: rotary.clone()}, path)
-    print(f"Wrote {path}")
 
 
 def embedding_model(dinov3):
@@ -133,33 +81,22 @@ def embedding_model(dinov3):
     return Embeddings().eval()
 
 
-def synthetic_pixels(seed):
-    return np.random.RandomState(seed).standard_normal(INTERFACE["pixel_values"]).astype(np.float32)
-
-
-def export_reference(dinov3, path):
-    """Export timm's forward pass, fold it and require ONNX Runtime to reproduce timm on seeded inputs."""
+def compare_graph_with_timm(reference, graph):
+    """Run timm's DINOv3 and the graph on each seeded input; return the least cosine similarity of an output."""
     import onnxruntime as ort
     import torch
 
-    model = embedding_model(dinov3)
-    with torch.inference_mode():
-        torch.onnx.export(
-            model, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(path), input_names=["pixel_values"],
-            output_names=list(OUTPUTS), opset_version=onnx_opset_version(), dynamo=False,
-        )
-    fold_constants(path)
-    validate_export(path)
-
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    (input_name,) = INPUTS
+    similarities = []
     for seed in SEEDS:
         pixels = synthetic_pixels(seed)
         with torch.inference_mode():
-            expected = [output.numpy() for output in model(torch.from_numpy(pixels))]
-        compare_outputs(expected, session.run(list(OUTPUTS), {"pixel_values": pixels}))
-    print(f"timm/ONNX check passed within {TOLERANCE} on {len(SEEDS)} synthetic inputs: {path}")
+            expected = [output.numpy() for output in reference(torch.from_numpy(pixels))]
+        similarities.append(compare_embeddings(expected, session.run(list(OUTPUTS), {input_name: pixels})))
+    return min(similarities)
 
 
 def convert(checkpoint, output_dir):
@@ -167,12 +104,17 @@ def convert(checkpoint, output_dir):
 
     validate_config(checkpoint.parent)
     output_dir.mkdir(parents=True, exist_ok=False)
-    weights, reference = (output_dir / name for name in conversion_outputs(MODEL_DIR))
+    output_graph = output_dir / "model.onnx"
     torch.set_num_threads(4)
-    dinov3 = load_dinov3(checkpoint)
-    save_weights(dinov3, weights)
-    export_reference(dinov3, reference)
-    return weights, reference
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        reference = embedding_model(load_dinov3(checkpoint))
+        graph = prepare_model(checkpoint, Path(temporary))
+        similarity = compare_graph_with_timm(reference, graph)
+        shutil.move(graph, output_graph)
+    print(
+        f"timm check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {similarity:.6f}: {output_graph}"
+    )
+    return output_graph
 
 
 def main():

@@ -18,10 +18,11 @@ from model_registry.errors import ValidationError
 from PIL import Image
 
 OPSET = onnx_opset_version()
-# The least cosine with reference.onnx each output of a build keeps on the 5 fidelity images. CI's Model Compiler
+# The least cosine with model.onnx each output of a build keeps on the 5 fidelity images. CI's Model Compiler
 # measured class_embedding at w16a16 0.99991 and w8a16 0.99584, and patch_embeddings at 0.99957 and 0.98697. A floor
 # allows three times the measured loss, 1 - cosine, because it was measured on only 5 images, rounded down to three
 # decimals.
+# Each measurement compared with reference.onnx, the fidelity reference before model.onnx, which computes the same.
 FIDELITY_FLOORS = {
     "w16a16": {"class_embedding": 0.999, "patch_embeddings": 0.998},
     "w8a16": {"class_embedding": 0.987, "patch_embeddings": 0.960},
@@ -254,10 +255,10 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_interface(
             ["--compile-invocation", "w8a16", "--fidelity-dataset", "cal.tgz"],
             "a build profile compiles in one invocation named after it",
         ),
-        (["--compile-invocation", "w16a16"], "the following arguments are required: --fidelity-dataset"),
+        (["--compile-invocation", "w16a16"], "model.yaml declares numerical_fidelity; pass --fidelity-dataset"),
         (
-            ["--compile-invocation", "w16a16", "--fidelity-dataset", "cal.tgz", "--model", "model.onnx"],
-            "--model must be the converted weights.pth",
+            ["--compile-invocation", "w16a16", "--fidelity-dataset", "cal.tgz", "--model", "weights.pth"],
+            "pass one --model per conversion output: model.onnx",
         ),
     ],
 )
@@ -270,7 +271,7 @@ def test_compile_main_rejects_an_incomplete_invocation(
     message: str,
 ) -> None:
     recipe = load_script("compile")
-    source = tmp_path / "weights.pth"
+    source = tmp_path / "model.onnx"
     source.touch()
     monkeypatch.setattr(
         sys,
@@ -310,20 +311,6 @@ def test_the_rebuilt_network_equals_torchvisions_resnet50(load_script: Callable[
 
     np.testing.assert_allclose(class_embedding.numpy(), expected_class.numpy(), rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(patch_embeddings.numpy(), expected_patches.numpy(), rtol=1e-4, atol=1e-4)
-
-
-def test_output_comparison_rejects_shape_nan_and_a_low_cosine(load_script: Callable[[str], ModuleType]) -> None:
-    surgery = load_script("surgery")
-    expected = np.random.default_rng(0).normal(size=surgery.INTERFACE["class_embedding"])
-
-    assert surgery.compare_outputs("class_embedding", expected, 2 * expected) == pytest.approx(1.0)
-    for actual, message in (
-        (expected[:, :1], "Unexpected shape"),
-        (np.full_like(expected, np.nan), "Non-finite"),
-        (expected + np.random.default_rng(1).normal(size=expected.shape), "cosine similarity"),
-    ):
-        with pytest.raises(ValueError, match=message):
-            surgery.compare_outputs("class_embedding", expected, actual)
 
 
 def test_export_must_keep_the_embedding_interface(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:

@@ -12,7 +12,7 @@ each dataset at a seeded sample, and a dataset with fewer recordings is scored w
 
 Transcriber runs the model: the log-mel frontend, the encoder through the Model API one window at a time, and
 greedy token-and-duration decoding with the INT8 predictor and joiner on the CPU. Every size it uses comes from
-the package's runtime_config.json and processor_config.json, which surgery.py writes. performance.py runs the
+the package's runtime_config.json and processor_config.json, which the conversion writes. performance.py runs the
 model with the same code, and tests/test_speech_models.py fails when the two differ.
 """
 

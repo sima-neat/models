@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Compile NetVLAD from its converted weights into one Modalix MPK and measure its descriptor fidelity."""
+"""Compile the converted NetVLAD ONNX into one Modalix MPK and measure its descriptor fidelity against it."""
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import math
@@ -16,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import onnxruntime as ort
 from afe.apis.defines import (
     HistogramMSEMethod,
     InputName,
@@ -30,7 +30,7 @@ from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import load_images, select_images
-from model_registry.compile_script import compiler_log_level, component_parameters, read_mpk_manifest
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
@@ -39,9 +39,6 @@ from surgery import (
     ENCODER_CONFIG,
     INTERFACE,
     annotate_int8_encoder,
-    export_netvlad,
-    load_netvlad,
-    reference_netvlad,
 )
 
 # Importing afe installs a root handler at WARNING, so the recipe logs through its own INFO logger.
@@ -146,6 +143,21 @@ def audit_mpk(archive: Path) -> None:
         raise RuntimeError(f"MPK output interface mismatch: {processor} returns output bytes {outputs}")
 
 
+def mark_encoder_copy(model: Path, directory: Path) -> Path:
+    """Copy the converted graph into directory and mark its encoder INT8 up to conv5_3; return the copy."""
+    marked = directory / "model.onnx"
+    shutil.copyfile(model, marked)
+    marks = annotate_int8_encoder(marked)
+    LOG.info("Marked %d encoder operations INT8 and conv5_3 BF16 (%d)", marks["int8"], marks["bfloat16"])
+    return marked
+
+
+def onnx_reference(model: Path) -> Callable[[np.ndarray], np.ndarray]:
+    """The converted graph's descriptor of an NCHW image, in ONNX Runtime."""
+    session = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+    return lambda image: session.run([OUTPUT], {INPUT: image})[0][0]
+
+
 def compile_model(
     source: Path, output_dir: Path, profile_id: str, parameters: dict[str, Any], samples: np.ndarray
 ) -> tuple[Path, Any]:
@@ -194,7 +206,7 @@ def measure_fidelity(
     config: dict[str, Any],
     profile_id: str,
 ) -> dict[str, Any]:
-    """Compare the quantized graph's descriptors with Patch-NetVLAD's own forward on the declared images."""
+    """Compare the quantized graph's descriptors with the converted graph's on the declared images."""
     selection = config["selection"]
     names = select_images(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
     compared = []
@@ -208,59 +220,33 @@ def measure_fidelity(
         profile_id,
         config,
         compared,
-        reference="VGG16 encoder (PyTorch) and Patch-NetVLAD pooling in float64",
+        reference="Converted NetVLAD ONNX (ONNX Runtime)",
         candidate="Quantized AFE graph (JAX execute)",
     )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--dataset", type=Path, help="dataset-registry calibration archive")
-    parser.add_argument("--fidelity-dataset", type=Path, help="dataset-registry fidelity archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    weights = args.model.expanduser().resolve()
-    if weights.suffix != ".pth":
-        parser.error("--model must be the verified weights.pth from the conversion workflow")
-    if not weights.is_file():
-        parser.error(f"model does not exist: {weights}")
-    if args.dataset is None:
-        parser.error("every build calibrates; pass the dataset-registry --dataset")
-    if args.fidelity_dataset is None:
-        parser.error("model.yaml declares numerical_fidelity; pass --fidelity-dataset")
-    for dataset in (args.dataset, args.fidelity_dataset):
-        if not dataset.exists():
-            parser.error(f"dataset does not exist: {dataset}")
-    parameters = component_parameters(MODEL_DIR, args.build_profile, COMPONENT_ID)
-    regions = bf16_regions(args.build_profile, parameters)
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    (model,) = arguments.models
+    if arguments.dataset is None:
+        raise ValueError("every build calibrates; pass the dataset-registry --dataset")
+    parameters = component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)
+    regions = bf16_regions(arguments.build_profile, parameters)
     fidelity = load_metadata(MODEL_DIR)["numerical_fidelity"]
-    dataset = args.dataset.expanduser().resolve()
     samples = load_images(
-        dataset, calibration_names(dataset, fidelity["selection"], int(parameters["calibration_samples"]))
+        arguments.dataset,
+        calibration_names(arguments.dataset, fidelity["selection"], int(parameters["calibration_samples"])),
     )
-    output_dir = args.output_dir.expanduser().resolve()
 
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-onnx-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        source = export_netvlad(weights, Path(temporary) / "model.onnx")
-        if regions:
-            marks = annotate_int8_encoder(source)
-            LOG.info(
-                "Marked %d encoder operations INT8 and conv5_3 BF16 (%d)",
-                marks["int8"],
-                marks["bfloat16"],
-            )
-        archive, quantized = compile_model(source, output_dir, args.build_profile, parameters, samples)
+        # A mixed build profile compiles a marked copy, so the converted graph stays as published.
+        source = mark_encoder_copy(model, Path(temporary)) if regions else model
+        archive, quantized = compile_model(source, arguments.output_dir, arguments.build_profile, parameters, samples)
     LOG.info("Compiled MPK: %s", archive)
-    reference = reference_netvlad(*load_netvlad(weights))
     report = measure_fidelity(
-        reference, quantized, args.fidelity_dataset.expanduser().resolve(), fidelity, args.build_profile
+        onnx_reference(model), quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile
     )
-    (output_dir / "fidelity.json").write_text(
+    (arguments.output_dir / "fidelity.json").write_text(
         json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     LOG.info("Fidelity: %s", report["metrics"][0])

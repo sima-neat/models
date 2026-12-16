@@ -1,4 +1,5 @@
-"""Export YOLOv8s-seg from its Ultralytics checkpoint and check ONNX against PyTorch."""
+"""Export YOLOv8s-seg from its Ultralytics checkpoint, cut it at its raw heads and prototypes with surgery.py, and
+check the converted ONNX against PyTorch."""
 
 import argparse
 import os
@@ -11,6 +12,7 @@ import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import INPUT, INPUT_SHAPE, OUTPUTS, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -20,6 +22,7 @@ IMAGE_SIZE = 640
 CLASS_COUNT = 80
 MASK_CHANNELS = 32
 ANCHOR_COUNT = sum((IMAGE_SIZE // stride) ** 2 for stride in (8, 16, 32))
+# The export's interface, before surgery.py cuts it at the raw heads and prototypes.
 INTERFACE = {
     "images": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
     "output0": [1, 4 + CLASS_COUNT + MASK_CHANNELS, ANCHOR_COUNT],
@@ -50,33 +53,39 @@ def validate_export(path):
         raise ValueError("This conversion workflow requires one self-contained ONNX file")
 
 
-def compare_outputs(expected, actual):
-    """Check the complete upstream predictions and prototypes, before compiler-specific surgery."""
-    for name, reference, value in zip(("output0", "output1"), expected, actual):
+def compare_heads(expected, actual, proto):
+    """Compare Ultralytics' raw heads, each with the converted ONNX's three levels joined, and the prototypes."""
+    outputs = {
+        key: np.concatenate([value.reshape(1, value.shape[1], -1) for value in levels], axis=2)
+        for key, levels in zip(("boxes", "scores", "mask_coefficient"), (actual[0:3], actual[3:6], actual[6:9]))
+    }
+    outputs["proto"] = proto
+    for key, value in outputs.items():
+        reference = expected[key].numpy()
         if value.shape != reference.shape or not np.isfinite(value).all():
-            raise ValueError(f"Unexpected or non-finite {name}: {value.shape} vs {reference.shape}")
-        np.testing.assert_allclose(value, reference, rtol=1e-3, atol=1e-3, err_msg=name)
+            raise ValueError(f"Unexpected or non-finite {key}: {value.shape} vs {reference.shape}")
+        np.testing.assert_allclose(value, reference, rtol=1e-3, atol=1e-3, err_msg=key)
 
 
-def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    with tempfile.TemporaryDirectory(prefix="yolov8s-seg-") as temporary:
-        # Ultralytics must not install packages or reach the network, and keeps its settings here.
-        os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": temporary})
-        import onnxruntime as ort
-        import torch
-        import ultralytics
-        from ultralytics import YOLO
+def load_segmenter(source, directory):
+    """Load a private copy of the checkpoint in directory with the pinned Ultralytics, offline."""
+    # Ultralytics must not install packages or reach the network, and keeps its settings here.
+    os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": str(directory)})
+    import ultralytics
+    from ultralytics import YOLO
 
-        if ultralytics.__version__ != EXPORTER:
-            raise RuntimeError(f"Expected Ultralytics {EXPORTER}, found {ultralytics.__version__}")
-        torch.set_num_threads(4)
-        # The exporter writes next to the checkpoint, so it gets a private copy.
-        checkpoint = Path(temporary) / CHECKPOINT
-        shutil.copyfile(source, checkpoint)
-        segmenter = YOLO(str(checkpoint))
-        exported = segmenter.export(
+    if ultralytics.__version__ != EXPORTER:
+        raise RuntimeError(f"Expected Ultralytics {EXPORTER}, found {ultralytics.__version__}")
+    # The exporter writes next to the checkpoint, so it gets a private copy.
+    checkpoint = directory / CHECKPOINT
+    shutil.copyfile(source, checkpoint)
+    return YOLO(str(checkpoint))
+
+
+def export_segmenter(segmenter):
+    """Export the segmenter to ONNX beside its checkpoint and check the export's interface."""
+    export = Path(
+        segmenter.export(
             format="onnx",
             imgsz=IMAGE_SIZE,
             batch=1,
@@ -87,23 +96,45 @@ def convert(source, output_dir):
             simplify=False,
             nms=False,
         )
-        shutil.move(exported, output)
-        validate_export(output)
+    )
+    validate_export(export)
+    return export
 
-        reference = segmenter.model.cpu().eval()
-        # Compare the upstream decoded predictions and prototypes; raw-head extraction belongs to surgery.py.
-        reference.model[-1].export = False
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 4
-        session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-        for seed in SEEDS:
-            sample = np.random.RandomState(seed).uniform(0, 1, INTERFACE["images"]).astype(np.float32)
-            with torch.inference_mode():
-                (predictions, prototypes), _ = reference(torch.from_numpy(sample))
-            expected = (predictions.numpy(), prototypes.numpy())
-            compare_outputs(expected, session.run(["output0", "output1"], {"images": sample}))
-    print(f"Synthetic-input PyTorch/ONNX output check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
-    return output
+
+def compare_graph_with_pytorch(segmenter, graph):
+    """Compare the cut graph's nine raw heads and prototypes with Ultralytics' raw outputs on each seed."""
+    import onnxruntime as ort
+    import torch
+
+    reference = segmenter.model.cpu().eval()
+    # Segment then also returns its raw boxes, scores, mask coefficients and prototypes, before DFL and box decode.
+    reference.model[-1].export = False
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 4
+    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    for seed in SEEDS:
+        sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
+        with torch.inference_mode():
+            expected = reference(torch.from_numpy(sample))[1]
+        *actual, proto = session.run(OUTPUTS, {INPUT: sample})
+        compare_heads(expected, actual, proto)
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    with tempfile.TemporaryDirectory(prefix="yolov8s-seg-") as temporary:
+        segmenter = load_segmenter(source, Path(temporary))
+        export = export_segmenter(segmenter)
+        # The conversion output is the export cut at its raw heads and prototypes: the graph compile.py compiles.
+        cut_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_graph_with_pytorch(segmenter, cut_graph)
+        shutil.move(cut_graph, output_graph)
+    print(f"Synthetic-input PyTorch/ONNX head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
+    return output_graph
 
 
 def main():

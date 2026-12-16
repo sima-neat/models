@@ -228,7 +228,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    archive = compile_model(arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    (model,) = arguments.models
+    archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     logging.info("Compiled MPK: %s", archive)
     return 0
 

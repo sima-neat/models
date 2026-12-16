@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +34,11 @@ from vocoder_surgery import (
     validate_equivalence as validate_vocoder_equivalence,
 )
 
-COMPONENTS = ("vector_estimator", "vocoder")
 SURGERY_SEED = 1101
+# The application's Euler schedule. Surgery checks the host time table and the derived graph at each of its steps.
+DENOISING_STEPS = 8
 VECTOR_GRAPH_SHA256 = "79f6c51e73f4c8c20450fcede73fccbc183f4b22e5e20b78d64bc3aa585def5a"
-VOCODER_GRAPH_SHA256 = "b6d233bb3cd6062f613fcc2e8b9192b1447408db06995b215f1da0d66f1a9684"
+VOCODER_GRAPH_SHA256 = "d8c28b47a83c2d4b9ec09c02c5ea6971e95291b8dafdd600e6855d6c6e471149"
 # Natural (latent, text) lengths and steps at which the derived graph must reproduce Supertone's own.
 SOURCE_CHECK_LENGTHS = ((1, 1), (24, 18), (160, 128), (192, 192))
 SOURCE_CHECK_STEPS = (0, 3, 7)
@@ -152,7 +154,7 @@ def validate_against_source(source: Path, derived: Path, runtime_data: Path, ste
     return {"comparisons": comparisons, "worst": worst, "tolerance": SOURCE_TOLERANCE}
 
 
-def _prepare_vector(source: Path, output_dir: Path, steps: int) -> dict[str, Any]:
+def _prepare_vector(source: Path, output_dir: Path) -> tuple[Path, Path]:
     intermediate = output_dir / "intermediate"
     intermediate.mkdir(parents=True, exist_ok=True)
     reference = intermediate / "deterministic_reference.npz"
@@ -165,89 +167,51 @@ def _prepare_vector(source: Path, output_dir: Path, steps: int) -> dict[str, Any
     final = output_dir / "supertonic_vector_estimator.onnx"
     runtime_data = output_dir / "supertonic_runtime_data.npz"
 
-    stages: dict[str, Any] = {}
-    stages["staticize"] = staticize(source, static)
-    stages["extract"] = extract(static, rank3)
-    stages["lift"] = lift(rank3, all4d)
-    stages["optimize"] = optimize(all4d, optimized)
-    stages["externalize"] = externalize(
-        optimized,
-        final,
-        runtime_data,
-        source,
-        [reference],
-        steps,
-    )
-    stages["source_equivalence"] = validate_against_source(source, final, runtime_data, steps)
+    staticize(source, static)
+    extract(static, rank3)
+    lift(rank3, all4d)
+    optimize(all4d, optimized)
+    externalize(optimized, final, runtime_data, source, [reference], DENOISING_STEPS)
     graph_hash = sha256(final)
-    runtime_data_hash = sha256(runtime_data)
     if graph_hash != VECTOR_GRAPH_SHA256:
         raise RuntimeError(f"vector graph hash {graph_hash} != {VECTOR_GRAPH_SHA256}")
-    report = {
-        "component": "vector_estimator",
-        "source_sha256": sha256(source),
-        "graph_sha256": graph_hash,
-        "runtime_data_sha256": runtime_data_hash,
-        "stages": stages,
-    }
-    return {
-        "model": final,
-        "runtime_data": runtime_data,
-        "report": report,
-    }
+    return final, runtime_data
 
 
-def _prepare_vocoder(source: Path, output_dir: Path) -> dict[str, Any]:
+def _prepare_vocoder(source: Path, output_dir: Path) -> Path:
     actual_hash = sha256(source)
     if actual_hash != VOCODER_SOURCE_SHA256:
         raise ValueError(f"unexpected vocoder source hash: {actual_hash}")
 
     final = output_dir / "supertonic_vocoder.onnx"
     model = staticize_vocoder(source)
-    report = optimize_vocoder(model, final)
+    optimize_vocoder(model, final)
     graph_hash = sha256(final)
     if graph_hash != VOCODER_GRAPH_SHA256:
         raise RuntimeError(f"vocoder graph hash {graph_hash} != {VOCODER_GRAPH_SHA256}")
+    return final
 
-    reference = output_dir / "deterministic_vocoder_reference.npz"
+
+def validate_vocoder_against_source(source: Path, derived: Path) -> dict[str, Any]:
+    """Compare Supertone's vocoder with the derived one on a seeded latent of natural length 160, zero-padded to
+    the compiled length."""
+
     latent = np.random.default_rng(SURGERY_SEED).standard_normal((1, 144, 160), dtype=np.float32)
-    np.savez(reference, final_latent_natural=latent)
-    report["validation"] = validate_vocoder_equivalence(source, final, [reference])
-    report["source"] = {"path": str(source), "sha256": actual_hash}
-    report["graph_sha256"] = graph_hash
-    return {"model": final, "report": report}
+    with tempfile.TemporaryDirectory(prefix="supertonic_vocoder-") as temporary:
+        reference = Path(temporary) / "deterministic_vocoder_reference.npz"
+        np.savez(reference, final_latent_natural=latent)
+        return validate_vocoder_equivalence(source, derived, [reference])
 
 
-def prepare_model(
-    source: str | Path,
-    output_dir: str | Path,
-    component: str,
-    parameters: dict[str, Any],
-) -> dict[str, Any]:
-    """Apply the declared component surgery.
+def prepare_model(source: tuple[Path, Path], output_dir: Path) -> tuple[Path, Path, Path]:
+    """Rewrite Supertone's vector estimator and vocoder for the compiled length of 192 frames and characters.
 
-    Returns the prepared ONNX as ``model`` and a report; the vector estimator also returns ``runtime_data``, the
-    tables the application reads at run time.
+    source is Supertone's vector_estimator.onnx and vocoder.onnx, in that order. Returns the derived vector
+    estimator, the derived vocoder, and the runtime data: the tables the application reads at run time.
     """
 
-    source_path = Path(source).expanduser().resolve()
-    destination = Path(output_dir).expanduser().resolve()
-    if not source_path.is_file():
-        raise FileNotFoundError(source_path)
-    if component not in COMPONENTS:
-        raise ValueError(f"unsupported Supertonic component: {component}")
-    if parameters.get("component") != component:
-        raise ValueError(f"surgery component parameter must be {component!r}")
-    latent_length = int(parameters.get("latent_length", 0))
-    if latent_length != LATENT_LENGTH:
-        raise ValueError(f"unsupported latent length: {latent_length}")
-    destination.mkdir(parents=True, exist_ok=False)
-    if component == "vector_estimator":
-        text_length = int(parameters.get("text_length", 0))
-        steps = int(parameters.get("steps", 0))
-        if text_length != MAX_SEQUENCE_LENGTH:
-            raise ValueError(f"unsupported text length: {text_length}")
-        if steps < 1:
-            raise ValueError("surgery steps must be positive")
-        return _prepare_vector(source_path, destination, steps)
-    return _prepare_vocoder(source_path, destination)
+    vector_source, vocoder_source = source
+    output_dir.mkdir(parents=True, exist_ok=False)
+    vector_graph, runtime_data = _prepare_vector(vector_source, output_dir)
+    vocoder_graph = _prepare_vocoder(vocoder_source, output_dir)
+    return vector_graph, vocoder_graph, runtime_data

@@ -17,7 +17,9 @@ upstream:
   repository: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
   revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b
 conversion:
-  outputs: [weights.pth]
+  # The encoder, predictor and joiner graphs surgery.py exports for its 14-second window, then the files the application
+  # reads beside them. model.onnx keeps its weights in model.onnx.ext, which the conversion publishes with it.
+  outputs: [model.onnx, predictor.onnx, joiner.onnx, tokenizer.json, processor_config.json, frontend.npz, runtime_config.json]
   source:
     repository: nvidia/parakeet-tdt-0.6b-v3
     revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b
@@ -62,9 +64,6 @@ build_profiles:
       model:
         parameters:
           precision: w8a16
-          left_seconds: 10
-          chunk_seconds: 2
-          right_seconds: 2
 pipeline:
 - cpu: 16 kHz audio to 128-bin log-mel features
 - component: model

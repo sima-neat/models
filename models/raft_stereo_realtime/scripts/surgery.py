@@ -1,9 +1,9 @@
-"""Build RAFT-Stereo's realtime network for the MLA from the converted weights, export it to ONNX as one static graph,
+"""Build RAFT-Stereo's realtime network for the MLA from the pinned checkpoint, export it to ONNX as one static graph,
 and check it against the network's iterative form.
 
 RAFT-Stereo (Lipson, Teed and Deng; Princeton Vision & Learning Lab, princeton-vl/RAFT-Stereo, MIT licence) estimates
 the disparity of a rectified stereo pair. This file defines the realtime configuration's network with the upstream
-module names, so weights.pth loads strictly: one backbone shared by both views and the context, features at 1/8
+module names, so the checkpoint loads strictly: one backbone shared by both views and the context, features at 1/8
 resolution, two GRU levels updated slow-fast, a 4-level correlation pyramid of radius 4, and 7 refinement iterations,
 as upstream's realtime evaluation runs it.
 
@@ -29,14 +29,13 @@ from the disparity. To fit the MLA, it rewrites the network exactly:
   products, and a pixel shuffle;
 - the 7 iterations are unrolled.
 
-compile.py calls export_network. To get the FP32 ONNX on a host, run:
-
-    python models/raft_stereo_realtime/scripts/surgery.py --weights weights.pth --output model.onnx
+convert.py calls prepare_model, which exports the static graph, then upstream_parity_errors, which compares it with
+the iterative network on seeded synthetic pairs. compile.py compiles the published graph and imports only its interface
+from here.
 """
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +43,9 @@ import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from scene_flow import HEIGHT, INPUT, MEAN, STD, WIDTH
+
+# princeton-vl saved raftstereo-realtime.pth from a DataParallel wrapper, so every tensor is named under it.
+WRAPPER = "module."
 
 ITERATIONS = 7
 # Each view, and the rows padded above and below it to a multiple of 32.
@@ -225,11 +227,19 @@ def build_network() -> Any:
     return RAFTStereoRealtime()
 
 
-def load_network(weights: Path) -> Any:
+def unwrap(state: dict[str, Any]) -> dict[str, Any]:
+    """The network's state dict under its own module names, from the DataParallel checkpoint's."""
+    wrapped = [name for name in state if not name.startswith(WRAPPER)]
+    if not state or wrapped:
+        raise ValueError(f"Expected every tensor of the realtime checkpoint under {WRAPPER!r}; found {wrapped[:3]}")
+    return {name.removeprefix(WRAPPER): value for name, value in state.items()}
+
+
+def load_network(checkpoint: Path) -> Any:
     import torch
 
     network = build_network()
-    network.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True), strict=True)
+    network.load_state_dict(unwrap(torch.load(checkpoint, map_location="cpu", weights_only=True)), strict=True)
     return network.eval()
 
 
@@ -461,50 +471,43 @@ def compare_disparity(expected: np.ndarray, actual: np.ndarray) -> float:
     return difference
 
 
-def export_network(weights: Path, output: Path) -> Path:
-    """Export the static graph from weights.pth to output, then check it against the iterative network."""
-    import onnxruntime as ort
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the static graph from the realtime checkpoint to output_dir/model.onnx; return its path."""
     import torch
 
     torch.set_num_threads(4)
-    model = load_network(weights)
+    graph = output_dir / "model.onnx"
+    model = load_network(checkpoint)
     parameters = sum(value.numel() for value in model.state_dict().values())
     with torch.inference_mode():
         torch.onnx.export(
             static_graph(model),
             (torch.zeros(INTERFACE[INPUT]),),
-            output,
+            graph,
             input_names=[INPUT],
             output_names=[OUTPUT],
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(output)
-    validate_export(output, max_constants=parameters + EXTRA_CONSTANTS)
+    fold_constants(graph)
+    validate_export(graph, max_constants=parameters + EXTRA_CONSTANTS)
+    return graph
 
+
+def upstream_parity_errors(checkpoint: Path, graph: Path) -> list[float]:
+    """Run the iterative network and the graph on each seeded synthetic pair. Raises when they differ by more than
+    TOLERANCE_PIXELS; returns the largest disparity difference of each pair."""
+    import onnxruntime as ort
+    import torch
+
+    torch.set_num_threads(4)
+    model = load_network(checkpoint)
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
     differences = []
     for seed in SEEDS:
         left, right = stereo_pair(seed)
         expected = run_upstream(model, left, right)
         differences.append(compare_disparity(expected, session.run([OUTPUT], {INPUT: normalize(left, right)})[0]))
-    print(
-        f"Seeded stereo-pair iterative/ONNX disparity check passed with seeds {SEEDS.start}-{SEEDS.stop - 1} "
-        f"(max {max(differences):.1e} px): {output}",
-        flush=True,
-    )
-    return output
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="weights.pth from the conversion")
-    parser.add_argument("--output", type=Path, required=True, help="ONNX file to write")
-    args = parser.parse_args()
-    export_network(args.weights.expanduser().resolve(), args.output.expanduser().resolve())
-
-
-if __name__ == "__main__":
-    main()
+    return differences

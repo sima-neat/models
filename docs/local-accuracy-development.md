@@ -279,13 +279,12 @@ keypoints from a 640x480 image, the model page can show an FP32 baseline instead
 what the unquantized source model scores on the same inputs (and normally the same
 protocol). A standalone `scripts/fp32_baseline_accuracy.py` measures it by hand on a host. It runs an
 FP32 ONNX with ONNX Runtime and scores it with the model's own `accuracy.py`,
-so only the model execution differs from the DevKit stage. Its docstring names the ONNX
-it reads: the output of the model's own `convert.py`, such as DETR's, or that output
-after `surgery.py`, such as SuperGlue's:
+so only the model execution differs from the DevKit stage. It reads the graph the
+model's `convert.py` published, which is the graph `compile.py` compiles:
 
 ```bash
 PYTHONPATH=tools python models/superglue_outdoor/scripts/fp32_baseline_accuracy.py \
-  --onnx <model.onnx from surgery.py> --dataset yfcc100m-keypoints-val=<extracted dataset> \
+  --onnx <model.onnx from convert.py> --dataset yfcc100m-keypoints-val=<extracted dataset> \
   --output fp32-baseline.json
 ```
 

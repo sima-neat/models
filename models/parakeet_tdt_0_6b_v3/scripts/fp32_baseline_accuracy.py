@@ -1,20 +1,18 @@
-"""Score the FP32 Parakeet TDT 0.6B v3 graphs on FLEURS English test and LibriSpeech test-other as accuracy.py
-scores the package, on a host CPU.
+"""Score the FP32 Parakeet TDT 0.6B v3 graphs on FLEURS English test and LibriSpeech test-other as accuracy.py scores
+the package, on a host CPU.
 
-Run it from the repository root, on a host with the Model Compiler's Python packages and the accuracy
-requirements installed:
+Run it from the repository root, on a host with the accuracy requirements installed:
 
     PYTHONPATH=tools python models/parakeet_tdt_0_6b_v3/scripts/fp32_baseline_accuracy.py \\
-        --weights <weights.pth from convert.py> --graphs <export directory> \\
+        --model <model.onnx from convert.py> \\
         --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-val=<extracted dataset> \\
         --output fp32-baseline.json
 
-It reads the ONNX graphs and runtime files surgery.py writes for the w8a16 build profile, and exports them from
---weights when --graphs does not exist yet. accuracy.py's Transcriber then runs unchanged except for where
-the tensors go: the encoder runs as FP32 ONNX on ONNX Runtime in place of the compiled package, and the
-predictor and joiner run unquantized. The windows, the log-mel frontend, the greedy decoding, the recording
-order and the scorer are the ones accuracy.py uses, so the scores differ from the DevKit's only by the BF16
-encoder and the INT8 CPU graphs.
+It reads the FP32 encoder, predictor and joiner graphs and the runtime files the conversion publishes, which sit
+beside --model. accuracy.py's Transcriber then runs unchanged except for where the tensors go: the encoder runs as
+FP32 ONNX on ONNX Runtime in place of the compiled package, and the predictor and joiner run unquantized. The
+windows, the log-mel frontend, the greedy decoding, the recording order and the scorer are the ones accuracy.py
+uses, so the scores differ from the DevKit's only by the BF16 encoder and the INT8 CPU graphs.
 """
 
 from __future__ import annotations
@@ -27,8 +25,6 @@ import accuracy
 import onnxruntime as ort
 import surgery
 from tokenizers import Tokenizer
-
-BUILD_PROFILE = "w8a16"
 
 
 def session(path: Path, threads: int) -> ort.InferenceSession:
@@ -60,8 +56,7 @@ class FP32Transcriber(accuracy.Transcriber):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, help="weights.pth from convert.py, to export the graphs from")
-    parser.add_argument("--graphs", type=Path, required=True, help="surgery.py's output directory")
+    parser.add_argument("--model", type=Path, required=True, help="the converted model.onnx, with the rest beside it")
     parser.add_argument(
         "--dataset",
         action="append",
@@ -74,13 +69,8 @@ def main() -> int:
     parser.add_argument("--limit", type=int, help="score a seeded sample of this many recordings of each dataset")
     args = parser.parse_args()
     datasets = accuracy.parse_datasets(args.dataset, parser)
-    graphs_dir = args.graphs.resolve()
-    graphs = {name: graphs_dir / filename for name, filename in surgery.GRAPHS.items()}
-    if not graphs_dir.exists():
-        if args.weights is None:
-            parser.error("--weights is required to export the FP32 graphs")
-        parameters = surgery.component_parameters(surgery.MODEL_DIR, BUILD_PROFILE, surgery.COMPONENT_ID)
-        surgery.prepare_model(args.weights.resolve(strict=True), graphs_dir, surgery.Window.from_parameters(parameters))
+    converted_dir = args.model.resolve(strict=True).parent
+    graphs = {name: converted_dir / filename for name, filename in surgery.GRAPHS.items()}
 
     with FP32Transcriber(graphs, args.threads) as transcriber:
         scored = {name: accuracy.score(transcriber, name, dataset, args.limit) for name, dataset in datasets.items()}
