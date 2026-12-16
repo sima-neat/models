@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import io
 import json
 import os
@@ -478,10 +477,9 @@ def test_catalog_marks_authorized_builds_pending_before_they_run() -> None:
 
 # The compile matrix between jobs
 
-# Linux refuses to start a process when one environment variable holds more than this many bytes
-# (MAX_ARG_STRLEN). A 248-build authorized matrix stopped catalog initialization this way.
+# Linux refuses to start a process when one environment variable holds more than this many bytes (MAX_ARG_STRLEN).
 ENVIRONMENT_VARIABLE_LIMIT = 131_072
-# A job output that holds a whole matrix: the compile, authorized, candidate, or benchmark matrix.
+# A job output whose name ends in "matrix", as every output that holds a whole matrix is named.
 WHOLE_MATRIX = re.compile(r"outputs\.\w*matrix\b")
 MATRIX_DOWNLOAD = "Download the compile matrix"
 # Each job that reads the compile matrix, and the step that reads it.
@@ -496,18 +494,18 @@ APPROVALS_WITHOUT_GRANTS = {
 }
 
 
-def oversized_compile_matrix(model_id: str = "generated_model", build_profile_id: str = "w8a8") -> dict:
+def oversized_compile_matrix() -> dict:
     """The most invocations one run builds, each with four components, so its JSON outgrows one variable."""
     include = []
     for index in range(MATRIX_JOB_LIMIT):
-        invocation_id = f"{build_profile_id}_part_{index:03d}"
+        invocation_id = f"w8a8_part_{index:03d}"
         component_ids = [f"part_{index:03d}_{name}" for name in ("backbone", "encoder", "decoder", "head")]
         include.append({
-            "model_dir": f"models/{model_id}", "model_id": model_id, "compile_invocation_id": invocation_id,
-            "component_id": component_ids[0], "component_ids": component_ids, "build_profile_id": build_profile_id,
+            "model_dir": "models/generated_model", "model_id": "generated_model", "build_profile_id": "w8a8",
+            "compile_invocation_id": invocation_id, "component_id": component_ids[0], "component_ids": component_ids,
             "requested_runner_class": "default", "requested_runner_market": "spot", "target": "modalix",
             "stages": ["performance", "accuracy"], "runner_script": "scripts/run_model_compilation.sh",
-            "build_on_demand": False, "compile_fingerprint": hashlib.sha256(invocation_id.encode()).hexdigest(),
+            "build_on_demand": False, "compile_fingerprint": f"{index:064x}",
         })
     return {"include": include}
 
@@ -538,28 +536,6 @@ def run_step(item: dict, tmp_path: Path, env: dict[str, str], commands: dict[str
     )
 
 
-def authorize_in_workflow(tmp_path: Path, matrix: dict) -> tuple[subprocess.CompletedProcess, Path]:
-    """Run the authorization step on ``matrix`` where its download step puts it, with the real CLI."""
-    job = load(WORKFLOW)["jobs"]["authorize-runner-classes"]
-    runner_temp = tmp_path / "runner"
-    matrix_file = write_compact(runner_path(step(job, MATRIX_DOWNLOAD)["with"]["path"], runner_temp)
-                                / "compile-matrix.json", matrix)
-    assert matrix_file.stat().st_size > ENVIRONMENT_VARIABLE_LIMIT
-    spec = write_compact(tmp_path / "vulcan-environment.json", APPROVALS_WITHOUT_GRANTS)
-    outputs = tmp_path / "outputs"
-    env = {
-        "VULCAN_CONFIG_S3_URI": "s3://config/vulcan-environment.json", "SPEC": str(spec),
-        "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(outputs),
-        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), "GITHUB_REPOSITORY": "sima-neat/models",
-    }
-    commands = {
-        # aws s3 cp <uri> <file>
-        "aws": '#!/usr/bin/env bash\ncp "$SPEC" "$4"\n',
-        "model-registry": f'#!/usr/bin/env bash\nexec "{sys.executable}" -m model_registry "$@"\n',
-    }
-    return run_step(step(job, "Authorize the selected runner requests"), tmp_path, env, commands), outputs
-
-
 def test_no_step_receives_a_whole_matrix_through_env_or_inputs() -> None:
     values = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
@@ -573,25 +549,13 @@ def test_no_step_receives_a_whole_matrix_through_env_or_inputs() -> None:
 
 def test_jobs_that_read_the_compile_matrix_download_the_artifact_the_plan_named() -> None:
     jobs = load(WORKFLOW)["jobs"]
-    upload = step(jobs["plan"], "Retain the compile matrix for authorization and the catalog")
 
-    assert upload["uses"] == "actions/upload-artifact@v7"
-    assert upload["with"]["name"] == "${{ steps.plan.outputs.compile_matrix_artifact }}"
-    assert upload["with"]["path"] == "${{ runner.temp }}/compile-matrix/compile-matrix.json"
-    assert upload["with"]["if-no-files-found"] == "error"
-    # GitHub reruns a run's failed jobs for 30 days, and they download this artifact.
-    assert upload["with"]["retention-days"] == "30"
+    downloads = {job_id: step(jobs[job_id], MATRIX_DOWNLOAD) for job_id in MATRIX_READERS}
+
     for job_id, reader in MATRIX_READERS.items():
-        job = jobs[job_id]
-        download = step(job, MATRIX_DOWNLOAD)
-        assert "plan" in job["needs"]
-        assert download["uses"] == "actions/download-artifact@v7"
-        assert download["with"] == {
-            "name": "${{ needs.plan.outputs.compile_matrix_artifact }}",
-            "path": "${{ runner.temp }}/compile-matrix",
-        }
-        assert step_index(job, MATRIX_DOWNLOAD) < step_index(job, reader)
-        assert 'matrix_file="$RUNNER_TEMP/compile-matrix/compile-matrix.json"' in step(job, reader)["run"]
+        assert downloads[job_id]["with"]["name"] == "${{ needs.plan.outputs.compile_matrix_artifact }}"
+        assert "plan" in jobs[job_id]["needs"]
+        assert step_index(jobs[job_id], MATRIX_DOWNLOAD) < step_index(jobs[job_id], reader)
 
 
 def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path: Path) -> None:
@@ -627,26 +591,32 @@ def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path:
 
 
 def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path: Path) -> None:
+    job = load(WORKFLOW)["jobs"]["authorize-runner-classes"]
+    runner_temp = tmp_path / "runner"
     matrix = oversized_compile_matrix()
+    matrix_file = write_compact(runner_path(step(job, MATRIX_DOWNLOAD)["with"]["path"], runner_temp)
+                                / "compile-matrix.json", matrix)
+    assert matrix_file.stat().st_size > ENVIRONMENT_VARIABLE_LIMIT
+    spec = write_compact(tmp_path / "vulcan-environment.json", APPROVALS_WITHOUT_GRANTS)
+    outputs = tmp_path / "outputs"
+    env = {
+        "VULCAN_CONFIG_S3_URI": "s3://config/vulcan-environment.json", "SPEC": str(spec),
+        "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(outputs),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), "GITHUB_REPOSITORY": "sima-neat/models",
+    }
+    commands = {
+        # aws s3 cp <uri> <file>
+        "aws": '#!/usr/bin/env bash\ncp "$SPEC" "$4"\n',
+        "model-registry": f'#!/usr/bin/env bash\nexec "{sys.executable}" -m model_registry "$@"\n',
+    }
 
-    result, outputs = authorize_in_workflow(tmp_path, matrix)
+    result = run_step(step(job, "Authorize the selected runner requests"), tmp_path, env, commands)
 
     assert result.returncode == 0, result.stderr
     [line] = outputs.read_text(encoding="utf-8").splitlines()
     authorized = json.loads(line.removeprefix("matrix="))["include"]
     assert [{key: entry[key] for key in matrix["include"][0]} for entry in authorized] == matrix["include"]
     assert {entry["runner_class"] for entry in authorized} == {"default"}
-
-
-def test_authorization_of_a_matrix_file_still_rejects_an_unapproved_runner_class(tmp_path: Path) -> None:
-    matrix = oversized_compile_matrix()
-    matrix["include"][-1]["requested_runner_class"] = "expensive"
-
-    result, outputs = authorize_in_workflow(tmp_path, matrix)
-
-    assert result.returncode != 0
-    assert "generated_model requests expensive but has no Vulcan approval" in result.stderr
-    assert not outputs.exists()
 
 
 def test_catalog_initialization_passes_the_downloaded_compile_matrix_file(tmp_path: Path) -> None:

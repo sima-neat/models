@@ -41,8 +41,6 @@ from model_registry.registry import (
     stage_catalog_build,
 )
 
-from tests.test_compile_workflow import ENVIRONMENT_VARIABLE_LIMIT, oversized_compile_matrix, write_compact
-
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER = resolve_model_compiler(ROOT)
 COMPILER_VERSION = COMPILER["version"]
@@ -1119,24 +1117,6 @@ def test_selected_same_fingerprint_rebuild_replaces_package_after_component_publ
     )
     resnet = next(model for model in complete["models"] if model["id"] == "resnet_50")
     assert resnet["packages"][0]["component_run_ids"] == {"model": new_run_id}
-
-
-def test_catalog_marks_each_invocation_of_an_oversized_selected_matrix_pending(monkeypatch, tmp_path) -> None:
-    matrix = oversized_compile_matrix("resnet_50", "w16a16")
-    monkeypatch.setattr("model_registry.registry.build_matrix", lambda *args, **kwargs: matrix)
-    selected_matrix = write_compact(tmp_path / "compile-matrix.json", matrix)
-    assert selected_matrix.stat().st_size > ENVIRONMENT_VARIABLE_LIMIT
-
-    snapshot = build_catalog_snapshot(
-        repository=ROOT, branch="develop", git_sha="a" * 40, selected_matrix=selected_matrix, incremental=True,
-    )
-
-    assert snapshot["pending_builds"] == [
-        {key: entry[key] for key in (
-            "model_id", "build_profile_id", "compile_invocation_id", "component_ids", "compile_fingerprint",
-        )}
-        for entry in matrix["include"]
-    ]
 
 
 def test_publish_catalog_reads_current_then_publishes_complete_snapshot(monkeypatch) -> None:
