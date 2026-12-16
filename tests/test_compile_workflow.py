@@ -465,7 +465,7 @@ def test_catalog_marks_authorized_builds_pending_before_they_run() -> None:
     assert initialize["needs"] == ["select", "plan", "resolve-vulcan-config", "authorize-runner-classes"]
     assert "needs.select.outputs.publishable == 'true'" in initialize["if"]
     assert "needs.authorize-runner-classes.result == 'success'" in initialize["if"]
-    assert publish["env"]["SELECTED_MATRIX"] == "${{ needs.authorize-runner-classes.outputs.matrix }}"
+    assert publish["env"]["SELECTED_MATRIX"] == "${{ needs.plan.outputs.compile_matrix }}"
     assert "model-registry publish-catalog" in publish["run"]
     assert '--selected-matrix "$matrix_file"' in publish["run"]
     assert publish["env"]["FORCE_REBUILD_ALL"] == "${{ inputs.force_rebuild_all }}"
