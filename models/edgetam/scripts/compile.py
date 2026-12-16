@@ -206,14 +206,13 @@ def quantize_component(build: ComponentBuild, samples: list[dict[str, np.ndarray
     print(f"Quantizing {component} as {parameters['precision']} with {len(samples)} samples", flush=True)
     # Neat preprocessing quantizes the image encoder's frame. The other components take and return float32 tensors
     # that nothing else converts, so the MLA quantizes their inputs and dequantizes their outputs itself.
-    conversions = {} if component == "image_encoder" else {"type_conversions_on_mla": True}
     try:
         quantized = load_model(importer, target=gen2_target).quantize(
             calibration_data=calibration_data(component, samples),
             quantization_config=quantization(parameters),
             model_name=build.model_name,
             log_level=compiler_log_level(),
-            **conversions,
+            type_conversions_on_mla=component != "image_encoder",
         )
     except SystemExit as error:
         raise RuntimeError(f"quantizing {component} failed; the AFE log above names the cause") from error

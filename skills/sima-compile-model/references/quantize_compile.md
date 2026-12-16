@@ -73,6 +73,16 @@ model's float32 inputs to INT8 or BF16, and of its outputs back to float32,
 from EV74 plugins into the MLA. The compiled MLA then takes float32 inputs and
 returns float32 outputs.
 
+Before enabling it, check that the installed Model Compiler accepts
+`type_conversions_on_mla`. Model Compiler 3.0.1.0 rejects the keyword
+even when set to `False`. With that compiler, omit the keyword from recipes
+and leave the command-line option off.
+
+Verify that `pyneat.Model` loads the compiled MPK on the target DevKit.
+When a float32 MLA output feeds `pass_through` directly, Core can fail to
+determine the output shape and dtype. If this happens, recompile without
+MLA type conversions and retry the load.
+
 Use it only when the application sends the model float32 tensors and reads
 float32 results with no Neat preprocessing or box decoding. In this repository
 those are the text encoders of CLIP, SigLIP 2, and YOLO-World, the RF-DETR and
@@ -95,7 +105,9 @@ On the RF-DETR Nano `w8a16_w16a16` decoder, the option left 2 EV74 plugins in
 place of 7. The two input casts, the two output casts, and the slice of `dets`
 went away. The slice that drops the padding of `labels` and the
 `pass_through` stayed. The quantized decoder's agreement with the ONNX model
-on the fidelity samples did not change.
+on the fidelity samples did not change. Core still failed to load the
+compiled decoder on the DevKit with `dense tensor contract size update
+requires canonical shape/dtype for 'PassThrough[output 0]'`.
 
 ## Outputs
 

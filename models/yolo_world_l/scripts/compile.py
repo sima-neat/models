@@ -126,9 +126,9 @@ def compile_prepared(directory, output, profile_id, dataset=None, quantized_outp
                     if component == "detector" else None)
             # The CPU sends the text encoder float32 token embeddings and reads float32 back, with no Neat preprocessing
             # to convert them, so the MLA quantizes and dequantizes them itself. BoxDecode reads the detector's outputs.
-            conversions = {"type_conversions_on_mla": True} if component == "text_encoder" else {}
             quantized = loaded.quantize(calibration_data=data, quantization_config=quantization(component, parameters[component]),
-                                        model_name=name, log_level=compiler_log_level(), **conversions)
+                                        model_name=name, log_level=compiler_log_level(),
+                                        type_conversions_on_mla=component == "text_encoder")
             if quantized_output is not None:
                 quantized.save(model_name=name, output_directory=str(quantized_output / component),
                                include_unquantized_net=False)

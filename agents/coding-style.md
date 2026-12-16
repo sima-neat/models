@@ -248,6 +248,10 @@ changes only `model.yaml`. A test alone does not reach it.
   manifest input and output byte sizes equal to the declared interface. A recipe that expects
   host stages states them in its audit.
 - Every `quantize` and `compile` call passes `log_level=compiler_log_level()`.
+- Pass a boolean option directly to `quantize`, for example
+  `type_conversions_on_mla=component == "text_encoder"`. Use conditional `**kwargs`
+  only when omitting the keyword changes the behavior, such as when a supported
+  compiler rejects the keyword even with `False`.
 - A model that declares `numerical_fidelity` keeps one `fidelity_samples(dataset)` function,
   which returns the preprocessed samples `model.yaml` selects, each one float32 array,
   channels last, without the batch axis. `compile_model` returns the quantized model to

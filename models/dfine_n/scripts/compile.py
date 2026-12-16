@@ -136,7 +136,7 @@ def quantize_component(graph, name, parameters, arrays, type_conversions_on_mla=
         quantization_config=quantization_config(parameters),
         model_name=name,
         log_level=compiler_log_level(),
-        **({"type_conversions_on_mla": True} if type_conversions_on_mla else {}),
+        type_conversions_on_mla=type_conversions_on_mla,
     )
     if "bf16_regions" in parameters:
         require_mixed_precision(quantized)
