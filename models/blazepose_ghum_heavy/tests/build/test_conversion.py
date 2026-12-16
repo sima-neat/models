@@ -115,6 +115,21 @@ def test_name_constants_rejects_an_unused_initializer(tmp_path, converter: Modul
         converter.name_constants(path)
 
 
+def test_conversion_uses_the_declared_graph_name(
+    tmp_path: Path, converter: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "model.yaml").write_text("conversion: {outputs: [landmarks.onnx]}\n", encoding="utf-8")
+    monkeypatch.setattr(converter, "MODEL_DIR", tmp_path)
+    monkeypatch.setattr(converter, "export_tflite", lambda source, export: export.touch())
+    monkeypatch.setattr(converter, "compare_with_tflite", lambda source, export: {})
+    monkeypatch.setattr(converter, "prepare_model", lambda export, output_dir: export)
+
+    output = converter.convert(tmp_path / converter.TFLITE, tmp_path / "converted")
+
+    assert output == tmp_path / "converted" / "landmarks.onnx"
+    assert output.is_file()
+
+
 def test_converted_graph_is_cut_to_the_three_landmark_outputs(
     converted: Path, load_script: Callable[[str], ModuleType]
 ):

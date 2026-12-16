@@ -12,7 +12,7 @@ import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_registry.model import conversion_outputs, load_and_validate_model
 from surgery import INPUT, INPUT_SHAPE, SOURCE_OUTPUT_SHAPES, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -110,7 +110,8 @@ def compare_with_tflite(source, export):
 
 def convert(source, output_dir):
     output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
+    (filename,) = conversion_outputs(MODEL_DIR)
+    output = output_dir / filename
     with tempfile.TemporaryDirectory(prefix="blazepose_ghum_heavy-") as temporary:
         export = Path(temporary) / "export.onnx"
         export_tflite(source, export)
