@@ -1,12 +1,64 @@
+import hashlib
 from pathlib import Path
 
+import numpy as np
+import onnx
+from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version
+from model_registry.model import load_model
 
-def test_converted_checkpoint_preserves_both_encoders(converted: Path):
-    import torch
+OPSET = onnx_opset_version()
+DETECTOR_OUTPUTS = {f"bbox_dfl_s{stride}": [1, 64, 640 // stride, 640 // stride] for stride in (8, 16, 32)} | {
+    f"class_prob_s{stride}": [1, 80, 640 // stride, 640 // stride] for stride in (8, 16, 32)
+}
 
-    (path,) = converted.glob("*.pth") if converted.is_dir() else [converted]
-    bundle = torch.load(path, map_location="cpu", weights_only=True)
-    state = bundle["state_dict"]
-    assert "backbone.image_model.stem.conv.weight" in state
-    assert "backbone.text_model.model.text_model.embeddings.token_embedding.weight" in state
-    assert any(name.endswith("tokenizer.json") for name in bundle["assets"])
+
+def shapes(values):
+    return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+
+def test_converted_files_are_the_graphs_and_prompt_assets_the_build_reads(
+    converted: Path, model_dir: Path, load_script
+):
+    surgery = load_script("surgery")
+    first, *others = conversion_outputs(model_dir)
+    assert converted.name == first == surgery.TEXT_ENCODER_GRAPH
+    assert all(converted.with_name(name).is_file() for name in others)
+    rows = surgery.CALIBRATION_PROMPT_ROWS
+    calibration_inputs = {name: [*shape[:2], rows, shape[3]] for name, shape in surgery.TEXT_INPUTS.items()}
+    for name, inputs, outputs in (
+        (surgery.TEXT_ENCODER_GRAPH, surgery.TEXT_INPUTS, {"text_embeddings": [1, 512, 1, 1]}),
+        (surgery.DETECTOR_GRAPH, surgery.DETECTOR_INPUTS, DETECTOR_OUTPUTS),
+        (surgery.TEXT_CALIBRATION_GRAPH, calibration_inputs, {"text_embeddings": [1, 512, rows, 1]}),
+    ):
+        graph = onnx.load(converted.with_name(name))
+        onnx.checker.check_model(graph)
+        assert [(opset.domain, opset.version) for opset in graph.opset_import] == [("", OPSET)]
+        assert shapes(graph.graph.input) == {key: list(value) for key, value in inputs.items()}
+        assert list(shapes(graph.graph.output).items()) == list(outputs.items())
+
+    source = load_model(model_dir)["conversion"]["default"]["source"]
+    pin = next(item for item in source["files"] if item["path"] == "tokenizer/tokenizer.json")
+    data = converted.with_name(surgery.TOKENIZER_FILE).read_bytes()
+    assert (hashlib.sha256(data).hexdigest(), len(data)) == (pin["sha256"], pin["size_bytes"])
+    table = np.load(converted.with_name(surgery.TOKEN_TABLE_FILE), allow_pickle=False)
+    assert table.dtype == np.float32 and table.shape == (49408, 512) and np.isfinite(table).all()
+
+
+def test_converted_detector_takes_the_mixed_profile_marks_on_a_copy(converted: Path, load_script, tmp_path: Path):
+    surgery, compiler = load_script("surgery"), load_script("compile")
+    detector = converted.with_name(surgery.DETECTOR_GRAPH)
+    published = detector.read_bytes()
+    assert not any(node.domain == "ai.sima" for node in onnx.load(detector).graph.node)
+
+    marked = onnx.load(compiler.mark_bf16_regions(detector, tmp_path, ["projection_attention"]))
+
+    precisions = [
+        attribute.s
+        for node in marked.graph.node
+        if node.op_type == "AnnotatePrecision"
+        for attribute in node.attribute
+        if attribute.name == "precision"
+    ]
+    assert precisions.count(b"bfloat16") > 1 and b"int8" in precisions
+    assert detector.read_bytes() == published

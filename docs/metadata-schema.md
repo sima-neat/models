@@ -239,8 +239,10 @@ to compile its latest matching output. See
 when to run it again.
 
 `conversion.outputs` is optional and lists the files `convert.py` writes, such as
-several ONNX models or a `.pth` checkpoint. It defaults to `[model.onnx]`, and
-`compile.py` receives the first as `--model`. See
+several ONNX graphs, or the `.json`, `.npy`, and `.npz` files the compile or an
+application reads. The first name ends in `.onnx`. The others end in `.onnx`,
+`.json`, `.npy`, or `.npz`, and none is `manifest.json`. It defaults to
+`[model.onnx]`, and `compile.py` receives one `--model` per name. See
 [publish other files](conversion-artifacts.md#publish-other-files).
 
 ## Compilation and sources
@@ -426,16 +428,17 @@ must match its compiled graphs, as Supertonic's text encoder must match its
 vector estimator, the model's build test checks that the two pins name the
 same revision.
 
-A file the compile recipe derives for the CPU, such as tables from graph
-surgery, goes in `compile-outputs.json` as `runtime_files`: a list of `path`,
+A file the package ships for the CPU, such as a table the conversion published,
+goes in `compile-outputs.json` as `runtime_files`: a list of `path`,
 relative to the profile's output directory, and `sha256`. The package carries
 it at that path, beside the MPKs it was derived with. A resource is a compile
 input, so changing one recompiles the model; LLiMa packages ship their
 deployment folder and take neither.
 
 CLIP and SigLIP ship `text_encoder/tokenizer.json` and
-`text_encoder/token_embeddings.npy` as `runtime_files`. Surgery extracts both from
-the converted model, and the package carries them beside the encoder MPKs. The
+`text_encoder/token_embeddings.npy` as `runtime_files`. The conversion publishes
+both, `compile.py` copies them unchanged, and the package carries them beside the
+encoder MPKs. The
 accuracy runner passes the profile's output directory as `--resources`. Accuracy
 evaluation generates the class embeddings, so the package does not hold them.
 

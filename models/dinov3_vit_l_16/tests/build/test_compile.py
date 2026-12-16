@@ -18,11 +18,11 @@ from PIL import Image
 
 OPSET = onnx_opset_version()
 MODEL_DIR = Path(__file__).resolve().parents[2]
-# The least cosine with reference.onnx a build keeps on the 5 fidelity images, per output. Model Compiler
-# 3.0.0.dev0+develop.2291 measured the least output on 8 of the 50 cal images at positions 51 to 100 of the seed-42
-# shuffled order, whose first 5 are the fidelity images: w16a16 0.99966, w8a16 0.99587; CI compiles with Model Compiler
-# 3.0.0.2. A floor allows twice the measured loss, 1 - cosine, when measured on all 50 images and three times when
-# measured on fewer, rounded down to three decimals.
+# The least cosine with the converted graph a build keeps on the 5 fidelity images, per output. Model Compiler
+# 3.0.0.dev0+develop.2291 measured the least output, against timm's own graph, on 8 of the 50 cal images at positions 51
+# to 100 of the seed-42 shuffled order, whose first 5 are the fidelity images: w16a16 0.99966, w8a16 0.99587; CI
+# compiles with Model Compiler 3.0.0.2. A floor allows twice the measured loss, 1 - cosine, when measured on all 50
+# images and three times when measured on fewer, rounded down to three decimals.
 FIDELITY_FLOORS = {"w16a16": 0.998, "w8a16": 0.987}
 
 
@@ -128,7 +128,9 @@ def test_the_rebuilt_encoder_equals_timms_dinov3(load_script: Callable[[str], Mo
                 value.normal_(0, 0.1)
     for block in model.blocks:
         block.mlp.act = torch.nn.GELU(approximate="tanh")
-    weights = {**model.state_dict(), surgery.ROTARY_EMBEDDING: model.rope.get_embed()}
+    # surgery.py computes the rotary embedding the checkpoint does not hold as timm's model does.
+    torch.testing.assert_close(surgery.rotary_embedding(), model.rope.get_embed(), rtol=0, atol=0)
+    weights = {**model.state_dict(), surgery.ROTARY_EMBEDDING: surgery.rotary_embedding()}
     pixels = torch.from_numpy(surgery.synthetic_pixels(0))
 
     with torch.inference_mode():
@@ -152,17 +154,24 @@ def test_rotate_half_is_timms_on_each_heads_channels(load_script: Callable[[str]
     torch.testing.assert_close(surgery.rotate_half(heads), expected)
 
 
-def test_weights_must_be_dinov3_vit_l_16(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+def test_weights_must_be_dinov3_vit_l_16(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
     torch = pytest.importorskip("torch")
+    save_file = pytest.importorskip("safetensors.torch").save_file
     surgery = load_script("surgery")
-    weights = {name: torch.zeros(shape) for name, shape in surgery.weight_shapes().items()}
-    torch.save(weights, tmp_path / "weights.pth")
-    assert surgery.load_weights(tmp_path / "weights.pth").keys() == weights.keys()
+    shapes = surgery.weight_shapes()
+    # timm computes the rotary embedding, which the checkpoint does not hold.
+    rotary_shape = shapes.pop(surgery.ROTARY_EMBEDDING)
+    monkeypatch.setattr(surgery, "rotary_embedding", lambda: torch.zeros(rotary_shape))
+    weights = {name: torch.zeros(shape) for name, shape in shapes.items()}
+    save_file(weights, tmp_path / "model.safetensors")
+    assert surgery.load_weights(tmp_path / "model.safetensors").keys() == {*weights, surgery.ROTARY_EMBEDDING}
 
     weights["blocks.11.mlp.fc1_g.weight"] = torch.zeros(surgery.MLP_SIZE, surgery.HIDDEN_SIZE)
-    torch.save(weights, tmp_path / "swiglu.pth")
-    with pytest.raises(ValueError, match="is not DINOv3"):
-        surgery.load_weights(tmp_path / "swiglu.pth")
+    save_file(weights, tmp_path / "swiglu.safetensors")
+    with pytest.raises(ValueError, match="is not timm's DINOv3"):
+        surgery.load_weights(tmp_path / "swiglu.safetensors")
 
 
 def _export_like_model(surgery: ModuleType, case: str) -> onnx.ModelProto:
@@ -338,11 +347,11 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_input(
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        (["--compile-invocation", "w16a16"], "the following arguments are required: --fidelity-dataset"),
+        (["--compile-invocation", "w16a16"], "model.yaml declares numerical_fidelity; pass --fidelity-dataset"),
         (["--compile-invocation", "model", "--fidelity-dataset", "cal.tar.gz"],
          "a build profile compiles in one invocation named after it"),
-        (["--compile-invocation", "w16a16", "--fidelity-dataset", "cal.tar.gz", "--model", "model.onnx"],
-         "--model must be the converted weights.pth"),
+        (["--compile-invocation", "w16a16", "--fidelity-dataset", "cal.tar.gz", "--model", "weights.pth"],
+         "pass one --model per conversion output: model.onnx"),
     ],
 )
 def test_compile_main_rejects_an_incomplete_invocation(
@@ -354,7 +363,7 @@ def test_compile_main_rejects_an_incomplete_invocation(
     message: str,
 ) -> None:
     recipe = load_script("compile")
-    source = tmp_path / "weights.pth"
+    source = tmp_path / "model.onnx"
     source.touch()
     monkeypatch.setattr(
         sys,

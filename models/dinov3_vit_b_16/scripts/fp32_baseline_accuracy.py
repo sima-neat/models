@@ -1,4 +1,4 @@
-"""Measure the FP32 baseline: timm's DINOv3 ViT-B/16 as reference.onnx on a host, scored exactly as accuracy.py
+"""Measure the FP32 baseline: the converted DINOv3 ViT-B/16 model.onnx on a host, scored exactly as accuracy.py
 scores the MPK.
 
 The baseline is the accuracy the package would reach without compilation or quantization, on the same
@@ -7,7 +7,7 @@ entry with origin fp32_baseline, scored with --limit 5000 as its accuracy.sample
 packages in requirements-accuracy.txt, onnxruntime, and tools on PYTHONPATH:
 
     PYTHONPATH=tools python models/dinov3_vit_b_16/scripts/fp32_baseline_accuracy.py \\
-        --onnx reference.onnx --dataset imagenet-2012-val=<directory> --limit 5000 --output fp32-baseline.json
+        --onnx model.onnx --dataset imagenet-2012-val=<directory> --limit 5000 --output fp32-baseline.json
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import numpy as np
 
 
 def onnx_embedding(onnx: Path) -> accuracy.Embed:
-    """Run reference.onnx on the CPU; it reads the NCHW layout of the image the MPK reads as HWC."""
+    """Run the converted model.onnx on the CPU; it reads the NCHW layout of the image the MPK reads as HWC."""
     import onnxruntime
 
     session = onnxruntime.InferenceSession(str(onnx), providers=["CPUExecutionProvider"])
@@ -36,7 +36,7 @@ def onnx_embedding(onnx: Path) -> accuracy.Embed:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--onnx", type=Path, required=True, help="the converted reference.onnx")
+    parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
     parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
     parser.add_argument("--limit", type=int, help="score every image of a seeded sample of classes, this many images")

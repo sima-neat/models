@@ -29,14 +29,19 @@ resources:
       size_bytes: 11357
     install_path: licenses/LICENSE
 
-# The ONNX export has dynamic shapes; compile.py folds it (surgery.py) to 1x3x518x686, the authors' input size for
-# a 640x480 frame: 518 on the short side, both sides multiples of 14.
-compilation:
-  format: onnx
+# The ONNX export has dynamic shapes; the conversion folds it (surgery.py) to 1x3x518x686, the authors' input size
+# for a 640x480 frame: 518 on the short side, both sides multiples of 14.
+conversion:
   source:
     uri: hf://models/onnx-community/depth-anything-v2-small@4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx
     sha256: afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c
     size_bytes: 99060839
+  # w16a16 and w8a16 compile the folded graph; w8a8_mixed, which has bf16_regions, the one with batched projections.
+  outputs: [model.onnx, model_batched.onnx]
+
+compilation:
+  format: onnx
+  source: conversion
 
 calibrations:
 - id: nyu-depth-v2-cal

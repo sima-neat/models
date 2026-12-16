@@ -9,6 +9,11 @@ it in one pass. Two model folders are the reference:
 - [`models/rf_detr_nano`](../models/rf_detr_nano) for several components with host work
   between them: the backbone, the top 300 proposals on the CPU, then the decoder.
 
+Two more folders are the reference for `convert.py` alone:
+[`models/nemotron_3_5_asr_streaming_0_6b_80ms`](../models/nemotron_3_5_asr_streaming_0_6b_80ms)
+rewrites the model in PyTorch and publishes the files its application reads, and
+[`models/vit_b_16`](../models/vit_b_16) rewrites a pinned official ONNX.
+
 Keep the code simple and keep the structure of the two references. Add a helper, option, guard,
 or fallback only when you can name the build, stage, or reader that breaks without it.
 
@@ -38,9 +43,11 @@ a pair takes the shape of its good side.
 
 ### The main function reads as its steps
 
-A reader learns what the build does from `compile_model` alone. Extract a step when it has a
-name the reader would use, such as "read the build profile". Keep a line inline when a function
-name would only restate it.
+A reader learns what the build does from `compile_model` alone, and what the conversion does
+from `convert` alone. Extract a step when it has a name the reader would use, such as "read the
+build profile". Keep a line inline when a function name would only restate it. A change that
+adds a step to a main function extracts its steps in the same change, so the function stays a
+list of calls.
 
 ```python
 # Bad: the reader has to find where each step starts and ends.
@@ -63,6 +70,57 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
     ...
 ```
 
+```python
+# Bad: loading, the export, the check against PyTorch, the split, and the writes share one body.
+def convert(source, output_dir):
+    processor = AutoImageProcessor.from_pretrained(source.parent, local_files_only=True)
+    detector, loading = AutoModelForObjectDetection.from_pretrained(source.parent, ...)
+    if any(loading.get(key) for key in ("missing_keys", "unexpected_keys")):
+        raise ValueError(f"Checkpoint does not match the model: {loading}")
+    prepared = deepcopy(reference)
+    ...
+    torch.onnx.export(prepared, (sample,), str(export), ...)
+    ...
+```
+
+```python
+# Good
+def convert(source, output_dir):
+    detector, processor = load_detector(source.parent)
+    reference = boxes_and_logits(detector)
+    export_detector(with_fixed_position_encoding(reference), synthetic_image(processor, SEEDS[0]), export)
+    image = matching_image(reference, processor, export)
+    split_graphs = prepare_model(export, split_dir)
+    validate_float_split(export, *split_graphs, image)
+    ...
+```
+
+### A loop that searches returns what it found
+
+Code after a loop does not read the loop's variables. A loop that looks for a value is a
+function that returns it, and the function's last line raises when nothing matched.
+
+```python
+# Bad: seed and sample are read after the loop, and the else belongs to the for.
+for seed in SEEDS:
+    sample = synthetic_image(processor, seed)
+    if matches(sample):
+        break
+else:
+    raise RuntimeError("no seeded image matched")
+validate_float_split(export, *split_graphs, sample.numpy()[0])
+```
+
+```python
+# Good
+def matching_image(reference, processor, export):
+    for seed in SEEDS:
+        sample = synthetic_image(processor, seed)
+        if matches(sample):
+            return sample.numpy()[0]
+    raise RuntimeError("no seeded image matched")
+```
+
 ### A name says what the value is
 
 Name a value by its meaning, with its unit when it has one, in the terms `model.yaml` and the
@@ -81,6 +139,23 @@ IMAGE_SIZE = 640
 calibration_samples = int(parameters["calibration_samples"])
 samples = calibration_images(dataset, calibration_samples)
 ```
+
+A local name differs from every module constant by more than its case: `outputs` beside
+`OUTPUTS` reads as the same thing. Two collections of one kind each say which they are.
+
+```python
+# Bad: OUTPUTS holds tensor names, outputs holds files, and graphs could be either list of files.
+outputs = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+graphs = prepare_model(export, split_dir)
+```
+
+```python
+# Good: the files surgery wrote, and where the conversion publishes them.
+output_graphs = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+split_graphs = prepare_model(export, split_dir)
+```
+
+A component's ONNX file is a graph. The model is all of its graphs.
 
 ### An error names what it rejects and what it expected
 
@@ -201,27 +276,49 @@ changes only `model.yaml`. A test alone does not reach it.
 ## convert.py
 
 - `main` reads the `--conversion` entry with `load_and_validate_model`, fetches its source with
-  `Fetcher().fetch_source`, and calls `convert(source, output_dir)`. `convert` creates the
-  output directory with `exist_ok=False`.
-- `validate_source` rejects a declared source other than the checkpoint the exporter expects.
-  `requirements-convert.txt` pins the exporter
+  `Fetcher().fetch_source`, and calls `convert(source, output_dir)`. `convert` refuses an
+  existing output directory.
+- `validate_source` rejects a declared source other than the checkpoint or official ONNX the
+  conversion expects. `requirements-convert.txt` pins the exporter
   ([pin every input](../docs/adding-a-model.md#3-pin-every-input)).
-- The export passes `onnx_opset_version()` from `model_registry.dependencies` as its opset.
-- `validate_export` checks the written ONNX: the opset with
-  `require_onnx_opset_version(model)`, the input and output names in order, their float
-  dtypes and static shapes, and that the file holds every tensor itself.
+- An export passes `onnx_opset_version()` from `model_registry.dependencies` as its opset.
+  `validate_export` checks the written ONNX: the opset with `require_onnx_opset_version(model)`,
+  the input and output names in order, their float dtypes and static shapes, and that the file
+  holds every tensor itself. A conversion that rewrites a pinned official ONNX exports nothing
+  and keeps the official opset, as [`models/vit_b_16`](../models/vit_b_16/scripts/convert.py)
+  does.
 - When upstream ships its model code only as a file in its repository, not in a package
   `requirements-convert.txt` can pin, the conversion file set pins that file at the
   checkpoint's commit, and `convert.py` imports it from beside the checkpoint with
   `importlib`, so the reference is upstream's own code (`models/superpoint_open`).
-- The script runs the upstream framework and ONNX Runtime on seeded random inputs (`SEEDS`),
-  compares the tensors the package keeps with `np.testing.assert_allclose`, and prints one line
-  that names the passed check and the output path.
+- `convert` calls `prepare_model` from `surgery.py`, with the export that passed
+  `validate_export`, or with the checkpoint when the rewrite runs in PyTorch. It hands
+  `prepare_model` the file it already has and writes no intermediate file only for
+  `surgery.py` to read back. The exception is an official checkpoint in a format the model's
+  library cannot load: `convert` first writes it in the layout that library loads, as
+  [`models/fluid_speech_pro_clean`](../models/fluid_speech_pro_clean/scripts/convert.py) does
+  for its NeMo checkpoint.
+- In a new converter, compare each graph after surgery with a reference independent of
+  the rewrite. Use the official model or an export already checked against it. RF-DETR
+  Nano compares its split graphs with the export on the image that matched PyTorch.
+  Use seeded random inputs (`SEEDS`) and `np.testing.assert_allclose` because conversion
+  has no dataset. [What a conversion check proves](../docs/conversion-artifacts.md#what-a-conversion-check-proves)
+  explains the limits of the checks in YOLO-World and Nemotron.
+- `convert` prints one line that names the passed check and the path of the first output.
+  When the check measures a difference, the line prints the measured value, not the
+  tolerance, as [`models/vit_b_16`](../models/vit_b_16/scripts/convert.py) does.
+- When writing a converter, keep work files in a `tempfile.TemporaryDirectory`. Move the
+  declared outputs and any ONNX external data into the output directory only after all
+  checks pass, as [Nemotron](../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/convert.py)
+  does. Some existing converters, such as [ResNet-18](../models/resnet_18/scripts/convert.py),
+  write the graph before checking it. Callers must check the exit status before using any file.
 
 ## surgery.py
 
-- The entry point is `prepare_model(source, output_dir)`. It returns the path of each graph it
-  writes, one per component in `model.yaml` order.
+- `surgery.py` is a module `convert.py` imports, with no command line. The entry point is
+  `prepare_model(source, output_dir)`. It writes into `output_dir`, a temporary directory of
+  `convert.py`, and returns the path of each file it wrote, in `conversion.outputs` order or
+  by name.
 - It checks the source's inputs and outputs before it rewrites anything, with
   `_require(condition, message)` raising `ValueError("Unsupported <model> graph: ...")`. An
   upstream change then fails at the check instead of inside the compiler.
@@ -246,15 +343,20 @@ changes only `model.yaml`. A test alone does not reach it.
 
 - The command line is the [ONNX recipe
   interface](../docs/adding-a-model.md#6-define-build-profiles). `main` parses it with
-  `parse_arguments(__doc__, MODEL_DIR)`, which rejects a `--compile-invocation` other than
-  `--build-profile`, a `--model` that is not an existing `.onnx` file, a dataset path that
-  does not exist, and a missing `--fidelity-dataset` when `model.yaml` declares
-  `numerical_fidelity`. It then
-  calls `compile_model`, logs each MPK path, and returns 0 to `raise SystemExit(main())`. A
-  recipe whose `--model` is a checkpoint, such as `weights.pth`, parses its own command line
-  with the same checks.
+  `parse_arguments(__doc__, MODEL_DIR)`, which rejects `--model` files whose names are not
+  the names in `conversion.outputs`, or not one `.onnx` file for a pinned source, a
+  `--compile-invocation` other than `--build-profile`, a path that does not exist, and a
+  missing `--fidelity-dataset` when `model.yaml` declares `numerical_fidelity`. `main`
+  unpacks `arguments.models`, which holds the files in `conversion.outputs` order, such as
+  `backbone_graph, decoder_graph = arguments.models`. It then calls `compile_model`, logs
+  each MPK path, and returns 0 to `raise SystemExit(main())`.
 - It imports the component interface from `surgery.py` and the preprocessing from
   `calibration.py`, and restates neither.
+- It compiles each conversion output as `convert.py` wrote it. It never rewrites, exports, or
+  loads a checkpoint.
+- A build profile's precision marks go on a copy of the graph in the temporary directory,
+  because each `--model` is a fetched conversion output that the next build profile reads
+  again.
 - It takes the registry formats from `model_registry.compile_script` and restates none of
   them: `component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)` reads a component's build
   parameters and raises `ValidationError` from `model_registry.errors` for an undeclared
@@ -409,7 +511,9 @@ changes only `model.yaml`. A test alone does not reach it.
 - Build-stage tests make their own inputs, such as a small graph from `onnx.helper`, a manifest
   written into a tar, or placeholder images in a temporary archive. They download nothing.
 - `tests/build/test_conversion.py` covers `validate_source`, `validate_export`, and the
-  framework comparison.
+  comparison with the reference used by [`convert.py`](#convertpy). A test that takes
+  `converted` checks the graph's opset and interface against the constants of `surgery.py` and reads every
+  `.json`, `.npy`, and `.npz` output, because nothing shared checks those files.
 - `tests/build/test_compile.py` checks that the recipe reads each declared build profile and
   rejects an undeclared one, and runs each surgery rewrite on a fixture graph.
   When profiles differ in calibration, check both the method the recipe selects and the data

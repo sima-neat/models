@@ -1,6 +1,6 @@
-"""Cut the converted SuperPoint Open graph back to its raw heads, the interface of models/superpoint.
+"""Cut the exported SuperPoint Open graph back to its raw heads, the interface of models/superpoint.
 
-The conversion ends at upstream's dense outputs: the score map after softmax, depth-to-space, NMS and border removal,
+The export ends at upstream's dense outputs: the score map after softmax, depth-to-space, NMS and border removal,
 and the L2-normalized descriptor map. The package keeps the tensors before those steps, the 65 keypoint logits and
 the 256 descriptor channels on the 80x60 grid, because the application's decoder runs the steps itself.
 """

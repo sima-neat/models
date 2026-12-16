@@ -213,64 +213,39 @@ def _stand_in(tmp_path: Path, converter: ModuleType):
     upstream = converter.load_upstream(code)
     torch.manual_seed(0)
     model = upstream.SuperPoint(**{**converter.CONFIG, "detection_threshold": 0.02}).eval()
-    # A random initialization scores nearly every pixel 1/65, where float rounding breaks NMS ties differently in
-    # torch and NumPy. Larger weights give a confident head, like a trained one; compare keypoints above 0.02.
+    # Default weights give no keypoints above 0.02. A scale of 1.5 gives confident keypoints without
+    # amplifying rounding differences between PyTorch and ONNX Runtime beyond SCORE_TOLERANCE.
     with torch.no_grad():
         for layer in model.modules():
             if isinstance(layer, torch.nn.Conv2d):
-                torch.nn.init.normal_(layer.weight, 0, 3 / layer.weight[0].numel() ** 0.5)
+                torch.nn.init.normal_(layer.weight, 0, 1.5 / layer.weight[0].numel() ** 0.5)
     return upstream, model
 
 
-def test_dense_outputs_select_the_upstream_keypoints(tmp_path: Path, converter: ModuleType) -> None:
+def test_surgery_keeps_raw_heads_that_decode_to_the_upstream_keypoints(
+    tmp_path: Path, converter: ModuleType, load_script: Callable[[str], ModuleType]
+) -> None:
     upstream, model = _stand_in(tmp_path, converter)
-    import torch
-
-    dense = converter.build_dense(upstream, model)
+    ort = pytest.importorskip("onnxruntime")
+    surgery = load_script("surgery")
+    source = tmp_path / "dense.onnx"
+    converter.export_dense(upstream, model, source)
+    heads = surgery.prepare_model(source, tmp_path / "graphs")
     image = converter.synthetic_image(converter.SEEDS.start)
 
-    with torch.inference_mode():
-        scores, descriptors = (value.numpy() for value in dense(torch.from_numpy(image[None, None])))
-    count, error = converter.compare_with_reference(model, image, scores, descriptors)
+    logits, raw = ort.InferenceSession(str(heads)).run(surgery.OUTPUTS, {surgery.INPUT: image[None, None]})
+    count, error = converter.compare_with_reference(model, image, logits, raw)
 
+    assert [value.name for value in onnx.load(heads).graph.output] == surgery.OUTPUTS
     assert count > 0 and error <= converter.DESCRIPTOR_TOLERANCE
 
 
-def test_surgery_keeps_raw_heads_that_decode_to_the_dense_keypoints(
-    tmp_path: Path, converter: ModuleType, keypoints: ModuleType, load_script: Callable[[str], ModuleType]
-) -> None:
-    upstream, model = _stand_in(tmp_path, converter)
-    import torch
-
-    ort = pytest.importorskip("onnxruntime")
-    surgery = load_script("surgery")
-    source = tmp_path / "model.onnx"
-    with torch.inference_mode():
-        torch.onnx.export(
-            converter.build_dense(upstream, model), torch.zeros(converter.INPUT["image"]), str(source),
-            input_names=list(converter.INPUT), output_names=list(converter.OUTPUTS), opset_version=OPSET,
-            do_constant_folding=True, dynamo=False,
-        )
-    heads = surgery.prepare_model(source, tmp_path / "graphs")
-    image = converter.synthetic_image(converter.SEEDS.start)[None, None]
-
-    scores, descriptors = ort.InferenceSession(str(source)).run(None, {"image": image})
-    logits, raw = ort.InferenceSession(str(heads)).run(None, {"image": image})
-    expected = keypoints.select_keypoints(scores[0], descriptors[0], 0.02)
-    actual = keypoints.decode(logits[0], raw[0], 0.02)
-
-    assert [value.name for value in onnx.load(heads).graph.output] == surgery.OUTPUTS
-    assert len(expected[0]) > 0 and np.array_equal(actual[0], expected[0])
-    np.testing.assert_allclose(actual[1], expected[1], rtol=1e-5)
-    np.testing.assert_allclose(actual[2], expected[2], atol=1e-5)
-
-
 def test_surgery_rejects_a_graph_without_the_dense_outputs(
-    tmp_path: Path, converter: ModuleType, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     surgery = load_script("surgery")
     helper = onnx.helper
-    image = helper.make_tensor_value_info("image", onnx.TensorProto.FLOAT, converter.INPUT["image"])
+    image = helper.make_tensor_value_info("image", onnx.TensorProto.FLOAT, surgery.INPUT_SHAPE)
     logits = helper.make_tensor_value_info("logits", onnx.TensorProto.FLOAT, surgery.OUTPUT_SHAPES["logits"])
     graph = helper.make_graph([helper.make_node("Identity", ["image"], ["logits"])], "fixture", [image], [logits])
     path = tmp_path / "model.onnx"
@@ -280,5 +255,14 @@ def test_surgery_rejects_a_graph_without_the_dense_outputs(
         surgery.prepare_model(path, tmp_path / "graphs")
 
 
-def test_converted_model_has_the_declared_interface(converted: Path, converter: ModuleType) -> None:
-    converter.validate_export(converted)
+def test_converted_graph_is_cut_at_the_raw_heads(converted: Path, load_script: Callable[[str], ModuleType]) -> None:
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())

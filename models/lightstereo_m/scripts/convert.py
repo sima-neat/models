@@ -1,18 +1,21 @@
-"""Publish LightStereo-M's pinned OpenStereo checkpoint as the weights.pth that surgery.py builds the network from.
+"""Export LightStereo-M from its pinned OpenStereo checkpoint with surgery.py, and check the exported ONNX against the
+network built with OpenStereo's own operations.
 
-Conversion only changes the file format: the checkpoint holds the network's state dict under model_state, and
-surgery.py rebuilds and exports the network for the MLA at compile time.
+surgery.py rebuilds the network in PyTorch with its MLA rewrites and exports it to a temporary directory. The graph is
+moved into --output-dir only after it matched on every seeded synthetic pair.
 """
 
 from __future__ import annotations
 
 import argparse
+import shutil
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
+from surgery import SEEDS, prepare_model, upstream_parity_errors
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -26,14 +29,17 @@ def validate_source(source: dict[str, Any]) -> None:
 
 
 def convert(checkpoint: Path, output_dir: Path) -> Path:
-    import torch
-
     output_dir.mkdir(parents=True, exist_ok=False)
-    (weights,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / weights
-    torch.save(torch.load(checkpoint, map_location="cpu", weights_only=True)["model_state"], output)
-    print(f"Wrote {output}")
-    return output
+    output_graph = output_dir / "model.onnx"
+    with tempfile.TemporaryDirectory(prefix="lightstereo_m-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        parity_errors = upstream_parity_errors(checkpoint, graph)
+        shutil.move(graph, output_graph)
+    print(
+        f"Synthetic-pair PyTorch/ONNX disparity check passed with seeds {SEEDS.start}-{SEEDS.stop - 1} "
+        f"(max {max(parity_errors):.2e} px): {output_graph}"
+    )
+    return output_graph
 
 
 def main() -> None:

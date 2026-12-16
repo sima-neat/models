@@ -11,7 +11,7 @@ import pytest
 from model_registry.conversion import conversion_fingerprint
 from model_registry.errors import ValidationError
 from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
-from model_registry.model import load_model
+from model_registry.model import conversion_outputs, load_model
 from model_registry.runtime_files import read_runtime_files
 
 # A window short enough for a random model: 200 log-mel frames and 25 encoder rows.
@@ -22,12 +22,12 @@ VALID_FRAMES = [200, 83]
 SCALE_INPUT = False
 
 
-def test_window_sizes_follow_the_declared_build_parameters(load_script, model_dir):
+def test_the_exported_window_gives_the_shipped_encoder_interface(load_script):
     surgery = load_script("surgery")
-    parameters = surgery.component_parameters(model_dir, "w8a16", surgery.COMPONENT_ID)
 
-    window = surgery.Window.from_parameters(parameters)
+    window = surgery.WINDOW
 
+    assert (window.left_seconds, window.chunk_seconds, window.right_seconds) == (10, 2, 2)
     assert (window.mel_frames, window.encoded_frames) == (1400, 175)
     assert (window.stage_frames, window.mask_offsets) == ((700, 350, 175), (0, 704, 1056))
     assert window.input_shapes == {
@@ -36,22 +36,6 @@ def test_window_sizes_follow_the_declared_build_parameters(load_script, model_di
         "attention_bias": [1, 1, 1, 176],
     }
     assert window.output_shape == [1, 175, 640]
-
-
-@pytest.mark.parametrize(
-    "parameters",
-    [
-        {"left_seconds": 10, "chunk_seconds": 0, "right_seconds": 2},
-        {"left_seconds": -1, "chunk_seconds": 2, "right_seconds": 2},
-        {"left_seconds": 10, "chunk_seconds": 2},
-        {"left_seconds": 10.5, "chunk_seconds": 2, "right_seconds": 2},
-    ],
-)
-def test_window_rejects_parameters_that_are_not_whole_seconds(load_script, parameters):
-    surgery = load_script("surgery")
-
-    with pytest.raises(ValueError, match="must be whole seconds"):
-        surgery.Window.from_parameters(parameters)
 
 
 def test_padding_inputs_mark_the_rows_that_hold_audio(load_script):
@@ -177,9 +161,11 @@ def test_predictor_and_joiner_match_the_upstream_decoder_step(load_script, small
 
 
 @pytest.mark.parametrize(("scale_input", "error"), [(False, None), (True, "expected scale_input False, found True")])
-def test_load_checkpoint_rejects_a_scaled_encoder_input(tmp_path, load_script, scale_input, error):
-    pytest.importorskip("torch")
-    pytest.importorskip("safetensors")
+def test_load_checkpoint_rejects_a_scaled_encoder_input(
+    tmp_path, load_script, frame_cleaner_tensors, scale_input, error
+):
+    torch = pytest.importorskip("torch")
+    safetensors = pytest.importorskip("safetensors.torch")
     transformers = pytest.importorskip("transformers")
     surgery = load_script("surgery")
     # The sizes load_checkpoint requires, with one small block.
@@ -200,17 +186,21 @@ def test_load_checkpoint_rejects_a_scaled_encoder_input(tmp_path, load_script, s
         blank_token_id=10,
     )
     extractor = {"sampling_rate": surgery.SAMPLE_RATE, "hop_length": surgery.HOP_LENGTH}
-    processor = json.dumps({"feature_extractor": extractor})
     state_dict = {name: tensor.clone() for name, tensor in transformers.ParakeetForTDT(config).state_dict().items()}
-    assets = {"config.json": config.to_json_string(), surgery.PROCESSOR_FILE: processor}
-    bundle = {"state_dict": state_dict, "assets": assets}
+    # The checkpoint directory as convert.py writes it.
+    config.to_json_file(tmp_path / "config.json")
+    (tmp_path / surgery.PROCESSOR_FILE).write_text(json.dumps({"feature_extractor": extractor}), encoding="utf-8")
+    safetensors.save_file(state_dict, tmp_path / surgery.CHECKPOINT_FILE, metadata={"format": "pt"})
+    cleaner = {"state_dict": frame_cleaner_tensors(torch, 32, 16, 5), "kernel_size": 5}
+    torch.save(cleaner, tmp_path / surgery.FRAME_CLEANER_FILE)
 
     if error is None:
-        model = surgery.load_checkpoint(bundle, tmp_path / "checkpoint")
+        model, frame_cleaner = surgery.load_checkpoint(tmp_path)
         assert model.config.encoder_config.scale_input is False
+        assert frame_cleaner.mix.kernel_size == (5,)
     else:
         with pytest.raises(ValueError, match=error):
-            surgery.load_checkpoint(bundle, tmp_path / "checkpoint")
+            surgery.load_checkpoint(tmp_path)
 
 
 def test_runtime_config_declares_the_encoder_tensors_channels_last(load_script):
@@ -352,32 +342,6 @@ def test_encoder_compiles_without_calibration_data(tmp_path, load_script):
     assert archive == build_dir / "nested" / "encoder_mpk.tar.gz"
 
 
-def test_export_phase_quantizes_the_cpu_graphs_and_keeps_the_runtime_files(tmp_path, load_script, monkeypatch):
-    recipe = load_script("compile")
-    graphs_dir, runtime_dir = tmp_path / "graphs", tmp_path / "model"
-    runtime_dir.mkdir()
-    window = recipe.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
-
-    def prepare_model(source, output_dir, given):
-        assert (source, given) == (tmp_path / "weights.pth", window)
-        output_dir.mkdir()
-        for filename in recipe.SURGERY_RUNTIME_FILES:
-            (output_dir / filename).write_text(filename)
-        return {name: output_dir / filename for name, filename in recipe.GRAPHS.items()}
-
-    quantized = []
-    monkeypatch.setattr(recipe, "prepare_model", prepare_model)
-    monkeypatch.setattr(recipe, "quantize_cpu_graph", lambda *paths: quantized.append(paths))
-
-    recipe._export_phase(tmp_path / "weights.pth", graphs_dir, runtime_dir, window)
-
-    assert quantized == [
-        (graphs_dir / "predictor.onnx", runtime_dir / "predictor_cpu_int8.onnx"),
-        (graphs_dir / "joiner.onnx", runtime_dir / "joiner_cpu_int8.onnx"),
-    ]
-    assert sorted(path.name for path in runtime_dir.iterdir()) == sorted(recipe.SURGERY_RUNTIME_FILES)
-
-
 def test_cpu_quantization_keeps_the_graph_interface(tmp_path, load_script):
     onnx = pytest.importorskip("onnx")
     ort = pytest.importorskip("onnxruntime")
@@ -409,6 +373,14 @@ def test_cpu_quantization_keeps_the_graph_interface(tmp_path, load_script):
     np.testing.assert_allclose(restored, weights, atol=float(stored["weight_scale"].max()) / 2 + 1e-6, rtol=0)
 
 
+def _write_conversion_outputs(directory, model_dir):
+    """Write a stand-in for each file the conversion publishes, holding its own name, and return each by name."""
+    directory.mkdir()
+    for name in conversion_outputs(model_dir):
+        (directory / name).write_bytes(name.encode())
+    return {name: directory / name for name in conversion_outputs(model_dir)}
+
+
 @pytest.mark.parametrize("profile_id", ["w8a16"])
 def test_recipe_writes_the_package_of_each_declared_build_profile(
     tmp_path, load_script, write_mpk, model_dir, monkeypatch, profile_id
@@ -416,27 +388,30 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(
     from model_registry.artifact import validate_compile_outputs
 
     recipe = load_script("compile")
-    phases = []
+    quantized, compiled_graphs = [], []
 
-    def run_phase(name, target, *, source, graphs_dir, runtime_dir, window):
-        phases.append((target, source, window))
-        for filename in (*recipe.CPU_GRAPHS.values(), *recipe.SURGERY_RUNTIME_FILES):
-            (runtime_dir / filename).write_bytes(filename.encode())
+    def quantize_cpu_graph(graph, int8_graph):
+        quantized.append((graph.name, int8_graph.name))
+        shutil.copyfile(graph, int8_graph)
 
     def compile_encoder(graph, build_dir, name, quantization):
+        compiled_graphs.append(graph)
         build_dir.mkdir()
         return write_mpk(build_dir / f"{name}_mpk.tar.gz", {})
 
-    monkeypatch.setattr(recipe, "_run_phase", run_phase)
+    monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
     monkeypatch.setattr(recipe, "_compile_encoder", compile_encoder)
     monkeypatch.setattr(recipe, "audit_mpk", lambda archive, window: None)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-    output_dir = tmp_path / "output"
+    converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "output"
 
-    archive = recipe.compile_model(tmp_path / "weights.pth", output_dir, profile_id)
+    archive = recipe.compile_model(converted, output_dir, profile_id)
 
     assert archive == output_dir / "model" / f"{recipe.MODEL_ID}_{profile_id}_mpk.tar.gz"
-    assert phases == [(recipe._export_phase, tmp_path / "weights.pth", recipe.Window(10, 2, 2))]
+    assert compiled_graphs == [converted["model.onnx"]]
+    assert quantized == [("predictor.onnx", "predictor_cpu_int8.onnx"), ("joiner.onnx", "joiner_cpu_int8.onnx")]
+    # Each --model is a fetched conversion output, which the next build profile reads again.
+    assert sorted(path.name for path in (tmp_path / "converted").iterdir()) == sorted(converted)
     manifest = validate_compile_outputs(
         output_dir / "compile-outputs.json",
         output_dir,
@@ -448,17 +423,38 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(
     assert sorted(item["path"] for item in manifest["runtime_files"]) == sorted(
         f"model/{filename}" for filename in recipe.RUNTIME_FILES
     )
+    for name in ("tokenizer.json", "processor_config.json", "frontend.npz", "runtime_config.json"):
+        assert (output_dir / "model" / name).read_bytes() == converted[name].read_bytes()
     notice = (output_dir / "model" / recipe.NOTICE_FILE).read_text()
     assert "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro" in notice and "{" not in notice
     assert f"Attribution: {load_model(model_dir)['license']['attribution']}\n" in notice
     assert sorted(path.name for path in output_dir.iterdir()) == ["compile-outputs.json", "model"]
 
 
+def test_a_failed_cpu_graph_quantization_stops_before_the_compile_and_leaves_no_output(
+    tmp_path, load_script, model_dir, monkeypatch
+):
+    recipe = load_script("compile")
+    compiled_graphs = []
+
+    def quantize_cpu_graph(graph, int8_graph):
+        raise RuntimeError(f"cannot quantize {graph.name}")
+
+    monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
+    monkeypatch.setattr(recipe, "_compile_encoder", lambda graph, *_: compiled_graphs.append(graph))
+    converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "output"
+
+    with pytest.raises(RuntimeError, match="cannot quantize predictor.onnx"):
+        recipe.compile_model(converted, output_dir, "w8a16")
+
+    assert compiled_graphs == [] and not output_dir.exists()
+
+
 def test_recipe_rejects_an_undeclared_build_profile(tmp_path, load_script):
     recipe = load_script("compile")
 
     with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.compile_model(tmp_path / "weights.pth", tmp_path / "output", "w32a32")
+        recipe.compile_model({}, tmp_path / "output", "w32a32")
 
 
 @pytest.mark.parametrize(
@@ -466,26 +462,34 @@ def test_recipe_rejects_an_undeclared_build_profile(tmp_path, load_script):
     [
         (None, None),
         ("invocation", "one invocation named after it"),
-        ("suffix", "must be the verified weights.pth"),
+        ("only the encoder", "pass one --model per conversion output: "),
         ("missing", "model does not exist"),
     ],
 )
-def test_command_line_accepts_only_what_the_runner_passes(tmp_path, load_script, capsys, change, error):
+def test_command_line_accepts_only_what_the_runner_passes(
+    tmp_path, load_script, model_dir, monkeypatch, capsys, change, error
+):
     recipe = load_script("compile")
-    source = tmp_path / ("model.onnx" if change == "suffix" else "weights.pth")
-    if change != "missing":
-        source.write_bytes(b"checkpoint")
+    converted = _write_conversion_outputs(tmp_path / "converted", model_dir)
+    if change == "only the encoder":
+        converted = {"model.onnx": converted["model.onnx"]}
+    if change == "missing":
+        converted["frontend.npz"].unlink()
     invocation = "other" if change == "invocation" else "w8a16"
-    argv = ["--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16"]
-    argv += ["--compile-invocation", invocation]
+    # The runner passes the outputs in any order; compile.py keys them by name.
+    argv = [item for path in reversed(converted.values()) for item in ("--model", str(path))]
+    argv += ["--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16", "--compile-invocation", invocation]
+    calls = []
+    monkeypatch.setattr(recipe, "compile_model", lambda *arguments: calls.append(arguments) or tmp_path / "mpk")
 
     if error is None:
-        args = recipe.parse_arguments(argv)
-        assert (args.model, args.output_dir, args.build_profile) == (source.resolve(), tmp_path / "out", "w8a16")
+        assert recipe.main(argv) == 0
+        assert calls == [(converted, tmp_path / "out", "w8a16")]
     else:
         with pytest.raises(SystemExit):
-            recipe.parse_arguments(argv)
-        assert error in capsys.readouterr().err
+            recipe.main(argv)
+        expected = error + ", ".join(conversion_outputs(model_dir)) if change == "only the encoder" else error
+        assert expected in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("changed_file", ["performance.py", "accuracy.py"])

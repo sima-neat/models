@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Partition, validate, and compile the verified RF-DETR Large ONNX."""
+"""Compile the converted RF-DETR Large backbone and decoder ONNX, and measure the compiled pipeline's fidelity."""
 
 from __future__ import annotations
 
@@ -52,9 +52,6 @@ from surgery import (
     PROPOSALS,
     SCORES,
     annotate_bf16_regions,
-    graph_paths,
-    prepare_model,
-    validate_float_split,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -304,7 +301,7 @@ def _precision_label(parameters: dict[str, Any]) -> str:
 
 
 def _pipeline_description(component_parameters: dict[str, dict[str, Any]]) -> str:
-    """Name the compiled pipeline that fidelity compares with the original ONNX."""
+    """Name the compiled pipeline that fidelity compares with the converted ONNX."""
     backbone = _precision_label(component_parameters["backbone"])
     decoder = _precision_label(component_parameters["decoder"])
     return f"AFE {backbone} backbone → CPU TopK/Gather → AFE {decoder} decoder (JAX execute)"
@@ -336,12 +333,15 @@ def _calibration_names(
     return select_images(calibration_dataset, int(selection["seed"]), 0, count)
 
 
-def _reference_outputs(source: Path, images: np.ndarray) -> dict[str, np.ndarray]:
-    """Run the original ONNX on the fidelity images."""
-    session = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
+def _reference_outputs(backbone: Path, decoder: Path, images: np.ndarray) -> dict[str, np.ndarray]:
+    """Run the converted backbone and decoder ONNX on the fidelity images, selecting the top proposals between them."""
+    backbone_session = ort.InferenceSession(str(backbone), providers=["CPUExecutionProvider"])
+    decoder_session = ort.InferenceSession(str(decoder), providers=["CPUExecutionProvider"])
     outputs = {name: [] for name in OUTPUTS}
     for image in images:
-        for name, value in zip(OUTPUTS, session.run(None, {INPUT: image[None]}), strict=True):
+        features, scores, boxes = backbone_session.run(None, {INPUT: image[None]})
+        inputs = {FEATURES: features, PROPOSALS: select_top_proposals(scores, boxes)}
+        for name, value in zip(OUTPUTS, decoder_session.run(None, inputs), strict=True):
             outputs[name].append(value[0])
     return {name: np.stack(values) for name, values in outputs.items()}
 
@@ -351,7 +351,7 @@ def _measure_fidelity(
     backbone_outputs: _BackboneOutputs,
     reference: dict[str, np.ndarray],
 ) -> list[dict[str, tuple[np.ndarray, np.ndarray]]]:
-    """Pair the compiled pipeline's outputs on each fidelity image with the original ONNX's."""
+    """Pair the compiled pipeline's outputs on each fidelity image with the converted ONNX's."""
     compared = []
     for index, (features, scores, boxes) in enumerate(
         zip(
@@ -377,22 +377,25 @@ def _measure_fidelity(
 
 
 def _prepare_phase(
-    source: Path,
+    backbone_source: Path,
+    decoder_graph: Path,
+    backbone_graph: Path,
     fidelity_dataset: Path,
     evaluation_names: tuple[str, ...],
     bf16_regions: list[str],
     temporary_dir: Path,
 ) -> None:
-    """Split the ONNX into the two component graphs, check the split, and save the reference outputs.
+    """Save the converted graphs' outputs on the fidelity images as the reference.
 
-    Then mark the backbone's BF16 regions, which ONNX Runtime cannot run.
+    Then, for a mixed build profile, copy the converted backbone to backbone_graph and mark its BF16 regions
+    there, which ONNX Runtime cannot run.
     """
-    backbone_graph, decoder_graph = prepare_model(source, temporary_dir / "graphs")
     images = load_images(fidelity_dataset, evaluation_names)
-    validate_float_split(source, backbone_graph, decoder_graph, images[0])
-    np.savez(temporary_dir / REFERENCE_OUTPUTS, **_reference_outputs(source, images))
+    np.savez(temporary_dir / REFERENCE_OUTPUTS, **_reference_outputs(backbone_source, decoder_graph, images))
 
     if bf16_regions:
+        backbone_graph.parent.mkdir()
+        shutil.copyfile(backbone_source, backbone_graph)
         marks = annotate_bf16_regions(backbone_graph, bf16_regions)
         logging.info(
             "Marked %d backbone operations BF16 and %d INT8 for %s", marks["bfloat16"], marks["int8"], bf16_regions
@@ -472,7 +475,7 @@ def _decoder_phase(
         profile_id,
         compared,
         temporary_dir,
-        reference="Original full ONNX (ONNX Runtime)",
+        reference="Converted backbone ONNX → CPU TopK/Gather → converted decoder ONNX (ONNX Runtime)",
         candidate=candidate,
     )
 
@@ -535,7 +538,8 @@ def _write_compile_outputs(
 
 
 def compile_model(
-    source: Path,
+    backbone_source: Path,
+    decoder_graph: Path,
     profile_id: str,
     calibration_dataset: Path | None,
     fidelity_dataset: Path,
@@ -558,11 +562,14 @@ def compile_model(
     temporary_root = os.environ.get("RUNNER_TEMP")
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=temporary_root) as temporary:
         temporary_dir = Path(temporary)
-        backbone_graph, decoder_graph = graph_paths(temporary_dir / "graphs")
+        # A mixed build profile compiles a marked copy of the backbone, so the converted file stays as published.
+        backbone_graph = temporary_dir / "graphs" / "backbone.onnx" if bf16_regions else backbone_source
         _run_phase(
             "RF-DETR graph preparation",
             _prepare_phase,
-            source=source,
+            backbone_source=backbone_source,
+            decoder_graph=decoder_graph,
+            backbone_graph=backbone_graph,
             fidelity_dataset=fidelity_dataset,
             evaluation_names=evaluation_names,
             bf16_regions=bf16_regions,
@@ -606,8 +613,14 @@ def compile_model(
 def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+    backbone_graph, decoder_graph = arguments.models
     outputs = compile_model(
-        arguments.model, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset, arguments.output_dir
+        backbone_graph,
+        decoder_graph,
+        arguments.build_profile,
+        arguments.dataset,
+        arguments.fidelity_dataset,
+        arguments.output_dir,
     )
     for component_id, archive in outputs.items():
         logging.info("Compiled %s MPK: %s", component_id, archive)

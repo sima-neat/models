@@ -499,7 +499,7 @@ def validate_rewrite(source: Path, rewritten: Path, inputs: np.ndarray) -> None:
     import onnxruntime as ort
 
     options = ort.SessionOptions()
-    # An explicit thread count keeps ONNX Runtime inside the compile job's CPU allocation.
+    # An explicit thread count keeps ONNX Runtime inside the conversion job's CPU allocation.
     options.intra_op_num_threads = 4
     sessions = [
         ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])

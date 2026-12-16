@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite the converted DETR ResNet-50 ONNX for the MLA and compile it into one Modalix MPK."""
+"""Compile the converted DETR ResNet-50 ONNX, which convert.py rewrote for the MLA, into one Modalix MPK."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from afe.load.importers.general_importer import onnx_source
 from calibration import calibration_images
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from sima_utils.data.data_generator import DataGenerator
-from surgery import BF16_REGIONS, INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, annotate_bf16_regions, prepare_model
+from surgery import BF16_REGIONS, INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, annotate_bf16_regions
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "detr_resnet_50"
@@ -141,10 +141,11 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         build_dir = Path(temporary)
-        graph = prepare_model(source, build_dir / "graphs")
-
+        graph = source
         if regions:
-            # ONNX Runtime cannot run the annotations, so they go in after prepare_model's numerical check.
+            # A mixed build profile marks a copy, so the converted graph stays as published for the next profile.
+            graph = build_dir / "model.onnx"
+            shutil.copyfile(source, graph)
             logging.info("Precision marks for %s: %s", regions, annotate_bf16_regions(graph, regions))
         importer = onnx_source(
             str(graph), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW", flexible_batch_size=True
@@ -184,7 +185,8 @@ def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     # force replaces any handler an import installed first, which would otherwise drop these lines from the job log.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    archive = compile_model(arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    (model,) = arguments.models
+    archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     logging.info("Compiled MPK: %s", archive)
     return 0
 

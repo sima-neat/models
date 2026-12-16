@@ -1,18 +1,20 @@
-"""Checks of the conversion's source pin, its tensor renaming, and the image encoder and weights it publishes."""
+"""Checks of the conversion's source pin, its tensor renaming, and the four graphs it publishes."""
 
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import onnx
 import pytest
 from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version
+from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
 
 ROOT = Path(__file__).resolve().parents[4]
 MODEL_DIR = ROOT / "models/edgetam"
-_, WEIGHTS = conversion_outputs(MODEL_DIR)
 
 
 @pytest.fixture
@@ -46,30 +48,39 @@ def test_source_must_be_the_pinned_checkpoint(converter: ModuleType) -> None:
         ("maskmem_tpos_enc", "memory_temporal_positional_encoding"),
     ],
 )
-def test_checkpoint_tensors_take_transformers_names(converter: ModuleType, original: str, renamed: str) -> None:
-    assert converter.renamed_key(original) == renamed
+def test_checkpoint_tensors_take_transformers_names(
+    load_script: Callable[[str], ModuleType], original: str, renamed: str
+) -> None:
+    assert load_script("surgery").renamed_key(original) == renamed
 
 
-def _shapes(values) -> dict[str, list[int]]:
-    return {value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim] for value in values}
+def test_declared_outputs_are_one_graph_per_component_in_compile_order(
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    surgery = load_script("surgery")
+
+    declared = conversion_outputs(MODEL_DIR)
+
+    assert declared == [f"{component}.onnx" for component in surgery.COMPONENTS]
 
 
-def test_converted_image_encoder_has_the_declared_interface(converted: Path, converter: ModuleType) -> None:
-    model = onnx.load(converted, load_external_data=False)
-    assert _shapes(model.graph.input) == {"image": [1, 3, 1024, 1024]}
-    assert _shapes(model.graph.output) == converter.OUTPUTS
+def _shapes(values) -> list[tuple[str, list[int]]]:
+    return [(value.name, [dim.dim_value for dim in value.type.tensor_type.shape.dim]) for value in values]
 
 
-def test_converted_weights_hold_the_renamed_float32_checkpoint(converted: Path) -> None:
-    torch = pytest.importorskip("torch")
-    weights = torch.load(converted.with_name(WEIGHTS), weights_only=True)
-    assert {"no_memory_embedding", "no_object_pointer", "memory_temporal_positional_encoding"} <= set(weights)
-    prefixes = {name.split(".")[0] for name in weights}
-    assert {"vision_encoder", "memory_attention", "memory_encoder", "spatial_perceiver", "mask_decoder"} <= prefixes
-    # BatchNorm's num_batches_tracked counters are int64; every weight is float32.
-    assert all(
-        value.dtype == torch.float32 for name, value in weights.items() if not name.endswith("num_batches_tracked")
-    )
+def test_converted_graphs_have_surgery_interfaces(converted: Path, load_script: Callable[[str], ModuleType]) -> None:
+    surgery = load_script("surgery")
+    names = conversion_outputs(MODEL_DIR)
+    assert converted.name == names[0]
+
+    graphs = {component: onnx.load(converted.with_name(name)) for component, name in zip(surgery.COMPONENTS, names)}
+
+    for component, graph in graphs.items():
+        onnx.checker.check_model(graph, full_check=True)
+        assert {opset.domain: opset.version for opset in graph.opset_import} == {"": onnx_opset_version()}
+        interface = surgery.INTERFACES[component]
+        assert _shapes(graph.graph.input) == list(interface["inputs"].items())
+        assert _shapes(graph.graph.output) == list(interface["outputs"].items())
 
 
 def synthetic_clip(calibration: ModuleType, frames: int) -> tuple[list[np.ndarray], tuple[float, float, float, float]]:
@@ -90,13 +101,13 @@ def synthetic_clip(calibration: ModuleType, frames: int) -> tuple[list[np.ndarra
 
 
 def test_converted_graphs_track_like_transformers_edgetam(
-    converted: Path, tmp_path: Path, load_script: Callable[[str], ModuleType]
+    converted: Path, declared_source: dict[str, Any], load_script: Callable[[str], ModuleType]
 ) -> None:
-    """surgery.py's four graphs, run by calibration.py's tracker, give transformers' EdgeTAM video model's masks on
+    """The published graphs, run by calibration.py's tracker, give transformers' EdgeTAM video model's masks on
     every frame of a click-prompted and a box-prompted clip.
 
-    It takes the conversion's output, so it runs when the conversion reruns; an edit to surgery.py or calibration.py
-    alone is checked against transformers by surgery.py's own export check during compilation.
+    It takes the conversion's output, so it runs when the conversion reruns, and reads the pinned checkpoint through
+    the Fetcher's cache, which the conversion filled; convert.py checks each graph against transformers on its own.
     """
     torch = pytest.importorskip("torch")
     pytest.importorskip("timm")
@@ -105,14 +116,16 @@ def test_converted_graphs_track_like_transformers_edgetam(
     from transformers.models.edgetam_video.modeling_edgetam_video import EdgeTamVideoInferenceSession
 
     converter, surgery, calibration = (load_script(name) for name in ("convert", "surgery", "calibration"))
-    graphs = surgery.export_components(converted, converted.with_name(WEIGHTS), tmp_path / "graphs")
+    graph_names = dict(zip(surgery.COMPONENTS, conversion_outputs(MODEL_DIR)))
     sessions = {
-        name: ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]) for name, path in graphs.items()
+        component: ort.InferenceSession(str(converted.with_name(name)), providers=["CPUExecutionProvider"])
+        for component, name in graph_names.items()
     }
+    checkpoint, *_ = Fetcher().fetch_source(declared_source)
     # surgery's configuration leaves the vision part at its default; the reference takes EdgeTAM's vision model.
     reference = EdgeTamVideoModel(surgery.video_config())
     reference.vision_encoder = EdgeTamVisionModel(EdgeTamVisionConfig(backbone_config=converter.BACKBONE))
-    reference.load_state_dict(torch.load(converted.with_name(WEIGHTS), weights_only=True), strict=True)
+    reference.load_state_dict(surgery.load_state(checkpoint), strict=True)
     reference.eval()
     frames, (left, top, right, bottom) = synthetic_clip(calibration, 6)
     prompts = {
