@@ -250,8 +250,11 @@ with the official model.
   such as a tokenizer or lookup tables, `compile.py` copies it under the
   profile's output directory and lists each `path` and `sha256` as
   `runtime_files` in `compile-outputs.json`.
-- If the compiler tries to reshape attention weights to include the token
-  count, check whether `onnxsim` fused a batched `MatMul` and `Add` into `Gemm`.
+- Check for a batched `MatMul` and `Add` fused into `Gemm` when the compiler
+  includes the token count in attention weights or reports a mismatch between
+  a spatial dimension and the channel count. In RF-DETR Seg Nano, the mask
+  blocks project `[1, 78, 78, 256]` features. The fusion flattens them to
+  `[6084, 256]` before the projection and restores the spatial axes afterward.
   For Depth Anything V2 Small, the compiler tried to reshape 384 × 384 weights
   to `(384, 1814, 6, 64)`. With `onnxsim==0.7.3`, pass
   `skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"]` to `simplify`
