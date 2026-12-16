@@ -21,13 +21,18 @@ stays as it was. Other values are ignored. The theme toggle still stores the
 reader's choice.
 Standalone previews retain local navigation when the shared header is unavailable.
 
+On staging, the **Staging environment** banner shows which backend the browser uses
+and which branch and commit built the browser. The banner stays visible when you
+preview production data on staging.
+
 The browser has two views. The customer view shows the catalog of a release that main
 published, one per platform and Neat Core version, and shows Main's catalog until main
 publishes one. On staging, a customer view deployed from `develop` shows `develop`'s catalog
 with its platform and Neat Core instead, as customers will see it after `develop` merges into
 `main`. It hides the
 branch filter, build history, the Details section and contributor
-navigation. It also leaves out the board's Linux memory, MLA Utilization, the
+navigation. It also leaves out the MLA's and each rail's power, the SoM temperature,
+the board's Linux memory, MLA Utilization, the
 **Raw result** download, and the commit and workflow links of each result. It leaves
 out each dataset's **Evaluation details** with the **Published scores**, **Baseline** and
 **FP32 baseline** rows, and the branch in the copied CLI command. The
@@ -59,6 +64,11 @@ usable build do not appear. Search always shows matching individual models.
 The table always shows individual models,
 selected precision, measured accuracy and whole-model performance. Changing
 the precision updates its measurements; opening the model shows the full results.
+Most rows show **Pipeline throughput** and **Pipeline latency**, named as on
+[the model page](#the-model-page). When a model page's latency tile shows the
+accelerator-only latency, that latency differs from the table's. A row leaves out a
+reading its result does not hold. A speech recognition row shows **RTFx** and the
+**Pipeline latency** of one step.
 LLM and VLM rows show three lines: **TPS** (generation speed in tokens/s),
 **TTFT** (time to first token), and the input they were measured on. Text
 Generation rows show the 128-token input, the smallest one measured. Visual
@@ -173,7 +183,8 @@ one tab per profile, labelled with its variant ID in uppercase, such as
 first tab, whatever order `model.yaml` declares. A line under the tabs says that
 Performance and Accuracy are shown for the selected variant. **Download** below the
 selector downloads the selected variant, and the Performance and Accuracy titles name
-that variant.
+that variant. If no package covers all components, choose **Download** beside
+each file in the dialog.
 A model whose license does not permit redistribution has no download action. The page
 shows **Download restricted by license** in that place, which jumps to the License
 section, and its Details section has no package card. The GitHub link in the header opens
@@ -197,17 +208,28 @@ in this order:
    [README requirements](model-readme.md).
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
-   A speech recognition model shows RTFx, the average latency of one step, and
-   SoC power, and its Performance Details list the step's audio features,
-   encoder, and decoder latency when the report holds them. Other Core models show four tiles: throughput, average latency, average SoC
-   power (the MLA rail plus the rail for the rest of the SoC), and inferences
-   per watt, which is throughput in inferences/s divided by that SoC power
-   in watts and is shown without a unit. Throughput and average latency are end
-   to end, over the whole execution graph. A single-component model whose report
-   has a `latency_us` above 0 for every MLA stage shows its **MLA-only latency**
-   in place of SoC power: the mean time the MLA spends executing the compiled
-   model, the sum of those `latency_us` values
-   ([MLA profiling](benchmarking.md#mla-profiling)). Energy per
+   The tiles of a model that Core measures are:
+   - **Pipeline throughput**: the mean inferences per second through the whole pipeline.
+     The pipeline readings cover preprocessing, model inference, and postprocessing, the
+     steps the Execution Graph shows. Postprocessing that a model's README leaves to the
+     application, such as a softmax, is not included.
+   - **Accelerator-only latency**: the mean time the MLA spends executing the compiled
+     model, the sum of the stages' `latency_us` values
+     ([MLA profiling](benchmarking.md#mla-profiling)). A model measured as a whole across
+     several components, such as RF-DETR, has no single value, and a result can lack
+     the MLA timings. Both show **Pipeline latency** here: the mean time for one
+     inference through the whole pipeline.
+   - **SoC power**: the MLA rail plus the SoC VDD rail, both measured, plus a
+     fixed 0.5 W estimate for the SoC's interfaces, such as PCIe, Ethernet, DDR,
+     and camera. The estimate stands in for the rails that feed them, which SoC
+     power leaves out.
+   - **Inferences/Watt**: the pipeline throughput in inferences/s divided by SoC
+     power in watts, shown without a unit.
+
+   A speech recognition model shows RTFx and the mean latency of one step in
+   place of the first two, and no inferences per watt. Its Performance
+   Details list the step's audio features, encoder, and decoder latency when the
+   report holds them. Energy per
    inference, which uses SoM power, is in the CSV. The line below them says when the result was
    measured; the workload the report records is in the CSV. In the developer UI it also links the commit and GitHub workflow
    of the run that measured the profile. A benchmark run is reused until its
@@ -277,30 +299,35 @@ in this order:
    A component whose stages were not
    measured or simulated, or whose board and simulator stages differ, says so instead.
    Customers do not see this section, because its rates rest on a simulator estimate.
-   **Performance Details** has three cards on the left:
-   **Performance** with the throughput, the latency as mean / p50 / p95 / p99
-   in one row, the MLA-only latency, and the MLA-only throughput, which is the
-   batch size of the execution plan divided by the MLA-only latency; **Heat** with the SoC and SoM temperatures;
-   and **CPU** with the core count, the load over all cores and on the
+   **Performance Details** has two cards on the left.
+   **Performance** shows the pipeline throughput, the pipeline latency as
+   mean / p50 / p95 / p99 in one row, and the accelerator-only throughput and
+   latency. The accelerator-only throughput is the batch size divided by the
+   accelerator-only latency. A component without a `latency_us` above 0 for every MLA stage
+   has neither. **CPU** shows the core count, the load over all cores and on the
    busiest core, and a bar per core with its average and peak. On the right,
-   **Power** opens with a bar that splits the average SoM power by rail; the
-   two SoC rails sit in one block outlined like the SoC row's mark and
-   coloured like the MLA and Non-MLA rows. Below it are the average and peak
-   of SoM power, then SoC power indented under it, then the two rails that
-   add up to SoC power indented under SoC: MLA and Non-MLA (the rest of the
-   SoC). Rails peak at different moments, so the SoC peak is the sum of the
-   two peaks, an upper bound. The other SoM rails follow at the SoC's level,
-   each coloured like its part of the bar. **Memory** has MLA and
+   **Power** shows the average and peak of SoM power, the sum of all SoM rails
+   with the SoC included, and of SoC power, as two lines. Rails peak at different
+   moments, so the SoC peak adds up the peaks of its two rails and the 0.5 W, and is an upper bound. The
+   developer UI also shows what they are made of, with SoC power indented under SoM. A bar splits the average SoM
+   power by rail, with the two SoC rails in one block outlined like the SoC
+   row's mark. MLA and Non-MLA (the VDD rail) are rows under SoC, and add up to
+   SoC power with the 0.5 W estimate. The other SoM rails follow at the SoC's
+   level, each coloured like its part of the bar. Below **Power**, **Temperature (Junction)**
+   shows the hottest on-die SoC sensor reading for each sample as an average and a peak.
+   **Memory** has MLA and
    DSP memory, which add up, and the board's Linux memory. The customer UI
-   leaves out Linux memory, here and in the CSV. Readings other than latency and throughput cover
+   leaves out Linux memory, MLA and rail power, and SoM temperature, here and in the CSV.
+   Readings other than latency and throughput cover
    the throughput pass. The (i) mark beside a reading or
    rail explains what it measures. The footer lists the telemetry (the
    Sentinel version and the samples behind the board readings, or why they
    are missing) and the runtime. Beside it, **Raw result** downloads the
    model report and **Download CSV** saves one table of the result's context,
-   every metric, every SoM rail, every CPU core, and all compiled layer timings.
+   every metric, each component's accelerator-only throughput and latency, SoC power, Inferences/Watt, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
-   so a new metric shows up without a browser change.
+   so a new metric shows up without a browser change. The developer UI lists the
+   SoM temperature there.
    **DevKit**, last on the right, shows the MLA clock, the CPU clock, and the SoM memory
    the result was measured with, which the CSV also lists. A result from before results
    recorded them has no DevKit card.
@@ -311,7 +338,8 @@ in this order:
    Input and Output boxes and **Details** beside it. This button opens a
    table of the tensors passed between steps with their data type, shape,
    scale, and zero point. Hover, focus or tap a processing stage for a short explanation of
-   what it does, with its processor named in a badge at the bottom. The top accent
+   what it does. The badge at the bottom shows **CPU** alone or pairs **DSP** or **MLA**
+   with its description. The top accent
    line and badge use the same colour as the graph. Input and Output have no tooltips.
    Tensor information stays under Details. A
    multi-component model whose `model.yaml` declares a `pipeline` also shows
@@ -325,28 +353,40 @@ in this order:
    LLM or VLM.
    The tiles, context line, and **Performance Details** are the
    [whole-model result](benchmarking.md#multi-component-models), with the
-   components and CPU step running together. Such a model keeps the SoC power
-   tile, and the Performance card lists each component's MLA-only latency and
-   throughput. When each component was also measured alone, with Core's benchmark of
-   that component on its own, the same card lists **Standalone latency** and
-   **Standalone throughput** below them in the same form, one row per component in
+   components and CPU step running together. The Performance card lists each component's
+   accelerator-only throughput and latency. When each component was also measured alone, with Core's benchmark of
+   that component on its own, the same card lists its throughput and latency under the
+   **Pipeline throughput** and **Pipeline latency** rows, one row per component in
    the order it runs. They do not add up to the whole model. **Runtime Layer Analysis**,
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's readings alone and its
    layer timings.
-3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:
-   the first four metrics in their units (ratios as
-   percentages, EPE in pixels, D1-all in percent), the date of the measurement, and,
-   in the developer UI, the commit and GitHub workflow of the run that measured them.
-   An info mark beside the title says how the result was measured: the compiled model
-   ran on the DevKit and was evaluated on the dataset, named as its
+3. **Accuracy.** One table for the selected variant, with a row for each dataset the
+   run evaluated, in `model.yaml` order. Each dataset is named as its
    [`datasets/<id>.yaml`](datasets.md#required-accuracy-metrics) names it, such as
-   **COCO 2017**, using the stated number of samples. With more than
-   one dataset, each result is titled by its dataset name and carries its own info mark. The catalog table
-   and **Compare** use the first dataset. Under each of the four metrics, both
-   views show its published score and its measured baseline when `reference_metrics`
-   records them for the measured dataset. A published score links to the
-   source `reference_metrics` names.
+   **COCO 2017**. Datasets that share that name go by their `model.yaml` names.
+   **Samples** is the number of samples the run evaluated, such as
+   **5,000**, or **500 of 5,000** when it evaluated a sample of the split. The other
+   columns are the first four metrics in their units (ratios as percentages, EPE in
+   pixels, D1-all in percent), each marked ↑ when a higher score is better and ↓ when
+   a lower one is. A dataset without one of these metrics shows a dash.
+   The number in brackets after a score is its difference from a reference score on
+   the same dataset: **4.70% (+0.08)** is 0.08 percentage points above the reference.
+   The page subtracts the two scores as it shows them, and **(±0.00)** means they show
+   the same number. The reference is the dataset's measured baseline, **Baseline** or **FP32 baseline**,
+   or its published score when `reference_metrics` records no baseline for the dataset. A score with no
+   reference has no brackets. The caption names the reference and the units of the
+   differences. For example, it gives EPE differences in pixels and D1-all differences
+   in percentage points. When metrics come from different publications, the caption
+   links each metric to its source. It includes the note for each reference used,
+   such as a decoding difference that adds to the gap. Point at a difference, or move the keyboard focus to it, to read
+   the reference score. Both views show the differences. On a screen narrower than
+   840 pixels, each dataset is a block that lists its scores under one another.
+   Above the table are the date of the measurement and, in the developer UI, the
+   commit and GitHub workflow of the run that measured it. An info mark beside the
+   title says how the result was measured: the compiled model ran on the DevKit and
+   was evaluated on each dataset using the stated number of samples. The catalog table
+   and **Compare** use the first dataset.
    In the developer UI, each dataset's **Evaluation details** explains the coverage
    (full when the run evaluated every sample of its split, sampled otherwise), names
    the Dataset Registry archive, such as **coco-2017 val**, and lists

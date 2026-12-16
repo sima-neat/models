@@ -170,9 +170,14 @@ def _reference_shortfall(
 def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[str, float]) -> tuple[str, float] | None:
     """The metric and reference score a build profile's accuracy on one dataset is compared with, or None. The
     reference is the model's baseline on the dataset, else the score published for the split the model
-    evaluates, and the metric is the first of that reference that tests.yaml expects."""
+    evaluates, and the metric is the first of that reference that tests.yaml expects. Entries with
+    accuracy_gate: false are skipped."""
     dataset = model["accuracy"]["datasets"][dataset_name]
-    on_dataset = [entry for entry in model.get("reference_metrics", []) if entry["dataset"]["id"] == dataset["id"]]
+    on_dataset = [
+        entry
+        for entry in model.get("reference_metrics", [])
+        if entry["dataset"]["id"] == dataset["id"] and entry.get("accuracy_gate", True)
+    ]
     baselines = [entry for entry in on_dataset if entry.get("origin") in BASELINE_SCRIPTS]
     published = [
         entry

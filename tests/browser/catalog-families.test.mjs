@@ -151,3 +151,27 @@ test('a generative table row shows the smallest text bucket, one image, or the r
     '||TPS: 38.0–41.3||TTFT: 60.0–90.0 ms||Input: GSM8K, AlpacaEval||');
   assert.equal(row([], 'text_generation'), '||Not measured||');
 });
+
+// The table names each reading as the model page does, because a model page's latency tile can show another latency.
+const performanceReport = JSON.parse(readFileSync(new URL('../../artifact-browser/fixtures/model-report-performance.json', import.meta.url), 'utf8'));
+const cellText = (html) => html.replace(/<[^>]+>/g, '|').replace(/\|[\s|]*/g, '|');
+
+test('a table row names each pipeline reading it holds', () => {
+  const row = (metrics) => tablePerformance({report: {...performanceReport, metrics}});
+  assert.equal(cellText(row({throughput_fps: 170.5, latency_avg_ms: 14.4})),
+    '|Pipeline throughput:|170.5 inferences/s|Pipeline latency:|14.4 ms|');
+  // A space between the name and the value keeps them one line of text and lets a narrow cell break there.
+  assert.match(row({latency_avg_ms: 14.4}), /<span class="catalog-named"><span>Pipeline latency:<\/span> <span>14\.4 ms<\/span><\/span>/);
+  assert.equal(cellText(row({latency_avg_ms: 14.4})), '|Pipeline latency:|14.4 ms|');
+  assert.equal(cellText(row({})), '|Not measured|');
+});
+
+test('a components row names the readings of each component under its name', () => {
+  const row = (components) => cellText(tablePerformance({report: {...performanceReport, metrics: undefined, scope: 'components',
+    components: Object.fromEntries(Object.entries(components).map(([id, metrics]) => [id, {...performanceReport.components.model, metrics}]))}},
+  'image_text_embedding', Object.keys(components)));
+  assert.equal(row({image_encoder: {latency_avg_ms: 9.3}, text_encoder: {throughput_fps: 464.7, latency_avg_ms: 3.3}}),
+    '|image encoder|Pipeline latency:|9.3 ms|text encoder|Pipeline throughput:|464.7 inferences/s|Pipeline latency:|3.3 ms|');
+  assert.equal(row({encoder: {rtfx: 12.34, latency_avg_ms: 20}, decoder: {}}),
+    '|encoder|RTFx:|12.3|Pipeline latency:|20.0 ms|decoder|Not measured|');
+});

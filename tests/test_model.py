@@ -507,9 +507,14 @@ def test_reference_metrics_accept_scores_of_known_metrics() -> None:
     authored = _authored()
     authored["reference_metrics"] = [
         _reference_metrics(note="The card does not name the split."),
-        _reference_metrics(dataset={"id": "coco-2014", "split": "minival"}),
+        _reference_metrics(dataset={"id": "coco-2014", "split": "minival"}, accuracy_gate=True),
         # Disparity errors keep the units their source publishes: EPE in pixels, D1-all in percent.
-        _reference_metrics(dataset={"id": "scene-flow", "split": "test"}, metrics={"epe": 0.73, "d1_all": 2.5}),
+        _reference_metrics(
+            dataset={"id": "scene-flow", "split": "test"},
+            accuracy_gate=False,
+            note="Published score uses a different decoding protocol.",
+            metrics={"epe": 0.73, "d1_all": 2.5},
+        ),
     ]
     validate_model(FIXTURE, authored, SCHEMA)
 
@@ -533,6 +538,8 @@ def test_reference_metrics_accept_scores_of_known_metrics() -> None:
         ([_fp32_baseline(origin="baseline")], "scripts/baseline_accuracy.py"),
         ([_fp32_baseline(script="scripts/baseline_accuracy.py")], "scripts/fp32_baseline_accuracy.py"),
         ([_fp32_baseline(origin="measured")], "'measured' is not one of"),
+        ([_reference_metrics(accuracy_gate=False)], "'note' is a required property"),
+        ([_reference_metrics(accuracy_gate="no", note="Different decoder.")], "is not of type 'boolean'"),
     ],
 )
 def test_reference_metrics_are_validated(entries: list[dict], expected: str) -> None:

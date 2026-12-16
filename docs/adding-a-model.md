@@ -27,8 +27,8 @@ Before creating files, identify:
 Do not add a product whose source, ownership, or license is ambiguous. Record
 ownership in `CODEOWNERS`; do not add owner or maturity boilerplate to YAML.
 Declare the source model's [license](metadata-schema.md#license) with an ID
-from `artifact-browser/licenses.json`, which also decides whether the model page offers a
-download. A downloadable ONNX model also pins its upstream license file as a
+from `artifact-browser/licenses.json`, which also decides whether the model can be
+downloaded. A downloadable ONNX model also pins its upstream license file as a
 `license` resource, so every package carries it
 ([license files in the package](metadata-schema.md#license-files-in-the-package)).
 A downloadable ONNX model that SiMa.ai fine-tuned also ships a `NOTICE` file, and a
@@ -322,7 +322,9 @@ performance](metadata-schema.md#quality-and-performance).
 Record the scores the source model's authors published under
 [`reference_metrics`](metadata-schema.md#reference-metrics), with the dataset,
 conditions, and pinned page of each. Record only numbers the page prints for
-these weights; leave the field out when none are published.
+these weights; leave the field out when none are published. Comment out a score
+of a metric the package measures when it comes from a different test, as
+[reference metrics](metadata-schema.md#reference-metrics) says.
 
 Follow [Accuracy and fidelity](local-accuracy-development.md) for the fidelity
 and accuracy scripts, and [DevKit performance](benchmarking.md#the-performance-script)
@@ -556,8 +558,11 @@ model's [reference score](concepts.md#reference-score), relative to that score.
 The reference score is the model's measured baseline on the dataset. Without one,
 it is the score its authors published for the split the model evaluates. The
 check uses the first metric of that reference score that `expected` names. A
-dataset with no such reference score passes. Every model uses this limit,
-`ACCURACY_ALLOWED_REFERENCE_DROP` in `tools/model_registry/model_tests.py`.
+dataset with no such reference score passes. Entries with `accuracy_gate: false`
+(which require a `note` explaining the protocol difference and code owner
+approval) appear on the model page without gating this check. Every model uses
+this limit, `ACCURACY_ALLOWED_REFERENCE_DROP` in
+`tools/model_registry/model_tests.py`.
 
 Two checks apply it:
 

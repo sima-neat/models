@@ -413,7 +413,7 @@ def _commit(repository: Path) -> str:
 def stage_repository(tmp_path: Path) -> Path:
     """A clone of a feature branch at the commit its base branches point to."""
     repository = repository_without_w16a16_accuracy(tmp_path)
-    for relative in ("deps/manifest.json",
+    for relative in ("deps/manifest.json", "artifact-browser/licenses.json",
                      *COMPILE_TOOLING, FIDELITY_TOOLING, *PERFORMANCE_TOOLING, FRAME_TOOLING, *ACCURACY_TOOLING):
         destination = repository / relative
         destination.parent.mkdir(parents=True, exist_ok=True)

@@ -204,7 +204,7 @@ jobs:
       role_to_assume: ${{ needs.resolve-staging-browser-config.outputs.docs_publisher_role_arn }}
       sse_kms_key_id: ${{ needs.resolve-staging-browser-config.outputs.docs_kms_key_id }}
       cloudfront_distribution_id: ${{ needs.resolve-staging-browser-config.outputs.sysdoc_cloudfront_distribution_id }}
-      artifact_pattern: model-browser-site
+      artifact_pattern: model-browser-site-staging
       s3_prefix: models
       cloudfront_paths: "/models /models/*"
 
@@ -711,6 +711,53 @@ jobs:
           --github-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           --branch "$GITHUB_REF_NAME"
           --git-sha "$GITHUB_SHA"
+
+  # Build early so the customer browser can ship as soon as the release selection publishes.
+  production-portal:
+    name: Build the production customer model browser
+    needs: select
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.select.outputs.vulcan_environment == 'production'
+    uses: ./.github/workflows/developer-docs.yml
+    with:
+      environment: production
+      ui_mode: customer
+
+  # The manual deploy publishes to the same group, so the two never upload at once. Like it, this keeps files
+  # the new site no longer has, for pages a visitor's cache still points at.
+  publish-production-model-browser:
+    name: Publish the production customer model browser
+    # production-portal runs only in production, so resolve-vulcan-config resolved the production settings.
+    needs: [production-portal, resolve-vulcan-config, publish-selection]
+    # Skipped builds must not block a release. A rerun could overwrite a newer release or manual fix,
+    # so recovery goes through the manual deploy.
+    if: >-
+      !cancelled() &&
+      github.run_attempt == 1 &&
+      needs.production-portal.result == 'success' &&
+      needs.publish-selection.result == 'success'
+    concurrency:
+      group: ${{ github.repository }}-model-browser-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+    uses: sima-neat/.github/.github/workflows/vulcan-publish-static-site.yml@main
+    with:
+      environment_name: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
+      site_key: DOCS
+      aws_region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
+      bucket: ${{ needs.resolve-vulcan-config.outputs.docs_bucket }}
+      role_to_assume: ${{ needs.resolve-vulcan-config.outputs.docs_publisher_role_arn }}
+      sse_kms_key_id: ${{ needs.resolve-vulcan-config.outputs.docs_kms_key_id }}
+      cloudfront_distribution_id: ${{ needs.resolve-vulcan-config.outputs.sysdoc_cloudfront_distribution_id }}
+      artifact_pattern: model-browser-site-production
+      s3_prefix: models
+      cloudfront_paths: "/models /models/*"
+      delete_removed: false
 
   report-partial-publication:
     name: Report failed model builds

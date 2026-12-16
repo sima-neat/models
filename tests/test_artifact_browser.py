@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BROWSER = ROOT / "artifact-browser"
 ORCHESTRATOR_WORKFLOW = ROOT / ".github" / "workflows" / "vulcan-model-orchestrator.yml"
 DOCS_WORKFLOW = ROOT / ".github" / "workflows" / "developer-docs.yml"
+DEPLOY_WORKFLOW = ROOT / ".github" / "workflows" / "deploy-model-browser.yml"
 PORTAL_ASSEMBLER = ROOT / "website" / "scripts" / "assemble-portal.mjs"
 DOCUSAURUS_CONFIG = ROOT / "website" / "docusaurus.config.ts"
 DOCS_STYLES = ROOT / "website" / "src" / "css" / "custom.css"
@@ -168,7 +169,31 @@ def test_staging_deployment_publishes_models_to_docs_origin() -> None:
     docs = yaml.load(DOCS_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     upload = docs["jobs"]["build"]["steps"][-1]
     assert upload["with"]["path"] == "website/portal-build/"
-    assert publish["artifact_pattern"] == upload["with"]["name"]
+    assert publish["artifact_pattern"] == site_artifact("staging")
+
+
+def site_artifact(environment: str) -> str:
+    """The artifact name developer-docs.yml uploads the checked site under, for one environment."""
+    docs = yaml.load(DOCS_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    name = docs["jobs"]["build"]["steps"][-1]["with"]["name"]
+    return name.replace("${{ inputs.environment || 'staging' }}", environment)
+
+
+def test_main_publishes_the_production_customer_site_like_the_manual_deploy() -> None:
+    jobs = yaml.load(ORCHESTRATOR_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+    manual = yaml.load(DEPLOY_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]["publish"]
+    job = jobs["publish-production-model-browser"]
+
+    def production(value: str) -> str:
+        return value.replace("${{ inputs.environment }}", "production")
+
+    # The same destination, settings, and upload group as a manual production deploy, so the two never overlap.
+    assert job["uses"] == manual["uses"]
+    assert job["permissions"] == manual["permissions"]
+    assert job["concurrency"] == {key: production(value) for key, value in manual["concurrency"].items()}
+    assert job["with"] == {key: production(value) for key, value in manual["with"].items()}
+    assert job["with"]["artifact_pattern"] == site_artifact("production")
+    assert jobs["production-portal"]["with"] == {"environment": "production", "ui_mode": "customer"}
 
 
 def test_portal_is_uploaded_only_after_its_checks_pass() -> None:
@@ -483,6 +508,26 @@ console.log(JSON.stringify({{
     assert policies["production"] == "The production customer view reads only the main catalog."
     assert policies["invalid"] == "Unsupported catalog branch: -x"
     assert policies["developer"] == {"enabled": False, "defaultBranch": "main"}
+
+
+def test_only_staging_html_holds_the_environment_notice(tmp_path: Path, monkeypatch) -> None:
+    html = {}
+    for environment in ("staging", "production"):
+        root = tmp_path / environment
+        shutil.copytree(BROWSER, root / "artifact-browser")
+        monkeypatch.setenv("MODEL_BROWSER_ENVIRONMENT", environment)
+        result = assemble_portal(root)
+        assert result.returncode == 0, result.stderr
+        html[environment] = (root / "website" / "portal-build" / "index.html").read_text(encoding="utf-8")
+
+    notice = re.search(r'\s*<aside id="release-notice".*?</aside>', html["staging"], re.S)
+    assert notice is not None
+    assert "Staging environment" in notice.group()
+    assert "Unofficial release" not in notice.group()
+    assert "Features may change before release" not in notice.group()
+    # The two pages load different config files, and the notice is their only other difference.
+    without_config = {name: re.sub(r"config\.[a-f0-9]+\.js", "config.js", page) for name, page in html.items()}
+    assert without_config["production"] == without_config["staging"].replace(notice.group(), "")
 
 
 def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> None:
@@ -1429,15 +1474,14 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "This result format is not supported by this browser." in script
     assert '<p class="muted-message">Not measured at this revision.</p>' in script
     # Each headline tile shows one number; Performance Details has three cards on the left and two on the right.
-    assert "const tiles = kpiTiles(performance.measurements) + socPowerTiles(" in script
+    assert "const tiles = kpiTiles(performance) + socPowerTiles(" in script
     # A speech recognition report's headline is RTFx with the latency of one step.
     assert 'const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];' in script
     assert '"Performance Details", details.markup' in script
-    for card in ['["performance", "Performance"', '["heat", "Heat"', '["cpu", "CPU"', '["power", "Power"',
-                 '["memory", "Memory"']:
+    for card in ['["performance", "Performance"', '["temperature", "Temperature (Junction)"', '["cpu", "CPU"',
+                 '["power", "Power"', '["memory", "Memory"']:
         assert card in script
-    assert 'const RIGHT_COLUMN_CARDS = new Set(["power", "memory", "other", "devkit"]);' in script
-    assert '["Throughput", ["throughput_fps"]' in script
+    assert '["Pipeline throughput (mean)", ["throughput_fps"]' in script
     assert "sync_throughput_fps" not in browser
     assert "batchSize" not in browser
     assert "cpuCores: cpuCores(report.telemetry)" in reports
@@ -1446,16 +1490,16 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert '<p class="metric-caption core-legend"><span><b></b>Average</span><span><i></i>Peak</span></p>' in script
     assert ".core-load {" in styles
     assert '<span class="qualifier">' in script
-    assert '["Latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms",' in script
+    assert '["Pipeline latency (mean / p50 / p95 / p99)", ["latency_avg_ms", "latency_p50_ms",' in script
     assert "`${performance.cpuCores.length} cores`" in script
     assert 'const rows = [["Section", "Metric", "Value", "Unit", "Key", "Note"]];' in script
     assert 'download="${escapeHtml(csvFileName(performance))}">${icons.download}Download CSV' in script
     assert "data:text/csv;charset=utf-8," in script
-    # SoC power is the sum of its MLA and Non-MLA rails, nested under SoM; its peak is an upper bound.
-    assert '["SoC", "soc", "MLA plus Non-MLA.' in script
+    # SoC power is its two rails plus a fixed estimate for its PHYs, nested under SoM. Only developers see the rails.
+    assert "const PHY_WATTS = 0.5;" in script
+    assert "...(shows.internalReadings ? RAIL_ROWS : [])," in script
     assert '["Non-MLA", "power_rail_soc_ddr_vdd_watts",' in script
     assert 'const SOC_RAILS = ["power_rail_mla_watts", "power_rail_soc_ddr_vdd_watts"];' in script
-    assert 'return [reading(sum("mean")), reading(sum("maximum"))];' in script
     assert "≤" not in script
     # The other SoM rails are rows at the SoC's level, and the bar above the table replaces the legend.
     assert (
@@ -1468,7 +1512,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert ".rail-split > .rail-soc {" in styles
     assert "repeating-linear-gradient(135deg, var(--red) 0 2px" in script
     assert ".detail-card tbody tr.depth-2 th" in styles
-    assert '["SoM", ["avg_board_temperature_c", "peak_board_temperature_c"]' in script
+    assert '"avg_board_temperature_c"' not in script
     assert '["DSP", ["ev74_memory_avg_mib", "ev74_memory_peak_mib"]' in script
     assert '["Linux (board)", ["avg_linux_memory_mib", "peak_linux_memory_mib"]' in script
     assert "cma_memory" not in script
@@ -1509,24 +1553,24 @@ def test_accuracy_result_is_rendered_with_coverage_and_reference_comparison() ->
     assert 'loadBenchmarkRun("accuracy", fingerprints.accuracy)' in script
     assert 'id="accuracy-section"' in script
     assert "dataset.evaluated_samples.toLocaleString()" in script
-    # The dataset line states the sample count; the coverage explanation sits in Evaluation details.
-    assert "? `using ${evaluated} samples`" in script
+    # The Samples column states the sample count; the coverage explanation sits in Evaluation details.
+    assert "? evaluated : `${evaluated} of ${dataset.available_samples.toLocaleString()}`" in script
     assert "status-badge" not in script
-    assert 'disclosure(`accuracy:${name}`, "Evaluation details", evaluation, coverageLabel)' in script
+    assert "return disclosure(`accuracy:${name}`, title, evaluation, coverageLabel);" in script
     assert 'const coverageLabel = full ? "Full coverage" : "Sampled coverage"' in script
-    # One section holds every dataset's result, and each dataset line says when it was measured.
-    assert 'data-accuracy-dataset="${escapeHtml(name)}"' in script
+    # One table holds every dataset's result as a row, under one line that says when the run measured them.
+    assert '<tr data-accuracy-dataset="${escapeHtml(name)}"><th scope="row">${escapeHtml(label)}</th>' in script
     assert "`Measured ${escapeHtml(formatDate(timestamp, false))}`" in script
-    # The dataset and its sample count sit behind the info mark of the title they describe.
-    assert 'datasets.length === 1 ? evaluatedOn(datasets[0].dataset, target) : "")}' in script
-    assert "<h4>${escapeHtml(name)}${infoMark(evaluatedOn(dataset, target))}</h4>" in script
+    # The datasets and their sample counts sit behind the info mark of the section title.
+    assert 'variantSectionTitle("Accuracy", variant, evaluatedOn(results, targetName(variant.accuracy.run)))' in script
     assert "performanceMethod(variant))}" in script
     assert "accuracy-explainer" not in browser
     for removed in ("Qualification", "Provisional", "Candidate top-1", "validation?.status"):
         assert removed not in script
     # A build without an accuracy run still shows what the model's authors published.
     assert 'if (result.kind === "missing") return referenceAccuracySection(reference, variant);' in script
-    assert ".accuracy-summary" in styles
+    assert ".accuracy-table table" in styles
+    assert ".accuracy-summary" not in styles
     assert ".status-badge" not in styles
     assert ".accuracy-explainer" not in styles
 
@@ -1548,10 +1592,10 @@ def test_benchmark_runs_are_resolved_from_catalog_fingerprints_and_accuracy_is_r
     assert 'coco_map: "mAP 50–95"' in script
     assert 'coco_ar100: "AR@100"' in script
     assert "ACCURACY_METRIC_LABELS[name] || name" in script
-    # Results with more metrics than tiles list the rest in a table; each shows the reference score.
-    assert ".slice(0, ACCURACY_SUMMARY_TILES)" in script
-    assert ".slice(ACCURACY_SUMMARY_TILES)" in script
-    assert "`${label} ${score}`" in script
+    # Results with more metrics than table columns list the rest under Evaluation details, each beside the
+    # reference scores.
+    assert ".slice(0, ACCURACY_TABLE_METRICS)" in script
+    assert ".filter(([name]) => !columns.includes(name))" in script
     assert '<th scope="col">${escapeHtml(REFERENCE_ORIGINS[origin].label)}</th>' in script
     # Reference scores sit beside a measurement of the same dataset only, each origin apart; the headline is the
     # first dataset's published score.
@@ -1559,7 +1603,9 @@ def test_benchmark_runs_are_resolved_from_catalog_fingerprints_and_accuracy_is_r
     assert "referenceScores(reference, datasetId, origin)" in script
     assert "const { metrics, dataset } = result.value.datasets[0];" in script
     assert "metric.reference" not in script
-    assert "<strong>${escapeHtml(formatAccuracy(name, value))}</strong>" in script
+    # Each score is followed by its difference from one reference of its dataset.
+    assert "const origin = comparisonOrigin(scores);" in script
+    assert "formatAccuracyDifference(metric, value, reference)" in script
 
 
 def test_numerical_fidelity_is_rendered_from_correctness_results() -> None:
@@ -1615,7 +1661,9 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     assert 'if (compareLink) state.comparePicks = picksFromUrl(link);' in script
     # The model page the reader came from fills the first empty picker.
     assert "if (viewed && !state.comparePicks.includes(viewed) && empty >= 0)" in script
-    rows = ("Throughput", "Latency", "SoM power", "Energy per inference", "Headline metric", "Published")
+    rows = (
+        "Pipeline throughput", "Pipeline latency", "SoM power", "Energy per inference", "Headline metric", "Published",
+    )  # fmt: skip
     for row in (f'"{label}"' for label in rows):
         assert row in script
     assert '<span class="sr-only"> (best)</span>' in script

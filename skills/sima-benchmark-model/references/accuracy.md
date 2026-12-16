@@ -216,9 +216,15 @@ names the ONNX it reads.
 
 A model packaged as a deployment folder has no ONNX to run on a host. Its
 `fp32_baseline_accuracy.py` runs the pinned checkpoint in FP32 with
-`transformers` and decodes it as the deployment does. For Whisper, that means
-language detection over the language tokens, greedy tokens with the same
-suppressed tokens, and one 30 s window.
+`transformers`. For free-running seq2seq speech models such as Whisper, bare
+greedy decoding can get trapped in a repetition loop on isolated recordings:
+in Whisper Medium on FLEURS, one of 647 recordings repeated until the decoder's
+last position, adding 216 errors and raising corpus WER from 0.048 to 0.062
+(above the quantized DevKit build's 0.048). Whisper's `fp32_baseline_accuracy.py`
+therefore uses OpenAI's standard decoding (beam size 5, timestamps, automatic
+language detection, and temperature fallback) over the same 30 s window and
+scorer, and sets `accuracy_gate: false` with a `note` because the deployment
+uses greedy decoding.
 
 Run the baseline with the package versions `scripts/requirements-accuracy.txt`
 pins. A library that decodes or resizes images can change the pixels between
@@ -228,9 +234,5 @@ the FP32 baseline of
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
 
-Before you record a speech baseline, read the transcripts with the most errors.
-Greedy decoding can repeat one token until the decoder's last position. In the
-FP32 Whisper Medium baseline, one FLEURS recording looped this way and gave 216
-of the errors. It raised the corpus WER from 0.048 to 0.062, above the quantized
-DevKit build's 0.048. Record such a baseline as measured, and give its cause
-with the result.
+Before you record a speech baseline, read the transcripts with the most errors
+to verify that no recording hit a decoding failure or truncation.

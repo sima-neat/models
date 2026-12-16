@@ -1,0 +1,94 @@
+display_name: SuperPoint Open
+description: Detects keypoints and computes their descriptors in a grayscale image, with MIT-licensed weights.
+example_app: https://developer.sima.ai/examples/app/feature-extraction%2Fsuperpoint-feature-extractor
+model_type: vision
+tasks: [feature_point_detection]
+
+modalities:
+  inputs: [image]
+  outputs: [keypoints, embeddings]
+
+architecture: superpoint
+
+# SuperPoint's interface, with weights trained independently of Magic Leap's in a TensorFlow re-implementation and
+# converted to PyTorch upstream, so the package can be redistributed. The network differs from models/superpoint's in
+# one way: every convolution is followed by a batch normalization, after the ReLU where the convolution has one.
+license:
+  spdx: MIT
+  redistribution: allowed
+  attribution: SuperPoint re-implementation and weights from rpautrat/SuperPoint, copyright 2018 its authors, distributed under MIT.
+
+upstream:
+  repository: https://github.com/rpautrat/SuperPoint
+  revision: 1411bbd68c50163555d39c1b26e9e046ebd48f27
+
+resources:
+  license:
+    source:
+      uri: https://raw.githubusercontent.com/rpautrat/SuperPoint/1411bbd68c50163555d39c1b26e9e046ebd48f27/LICENSE.txt
+      sha256: c103865860109fdb1111c2ddf9281ebe9b94aea26dbeac1d033d6de34fcebbe1
+      size_bytes: 1092
+    install_path: licenses/LICENSE
+
+# The authors publish the weights only in their repository, not on Hugging Face, so the source is two raw files
+# at one commit: the checkpoint and the PyTorch model that loads it, which convert.py runs as the reference.
+conversion:
+  source:
+    main_file: superpoint_v6_from_tf.pth
+    files:
+      superpoint_v6_from_tf.pth:
+        uri: https://raw.githubusercontent.com/rpautrat/SuperPoint/1411bbd68c50163555d39c1b26e9e046ebd48f27/weights/superpoint_v6_from_tf.pth
+        sha256: cd5d19a5061848e248c17728878ea166b66512076d43c77dbcf27f4a88a56084
+        size_bytes: 5251225
+      superpoint_pytorch.py:
+        uri: https://raw.githubusercontent.com/rpautrat/SuperPoint/1411bbd68c50163555d39c1b26e9e046ebd48f27/superpoint_pytorch.py
+        sha256: c06e3b0aad7548316ca59db3be9f56c7fcd126a1cf7a73359445fb778598f365
+        size_bytes: 5807
+
+compilation:
+  format: onnx
+  source: conversion
+
+calibrations:
+- id: hpatches-cal
+  dataset: {id: hpatches, variant: cal, sha256: 279c200aecec67f979d3f5655e13b319b73cd364be604f5f4457897d38c82a0f, size_bytes: 112197937}
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters: {precision: w16a16}
+
+  w8a8:
+    calibration_dataset: hpatches-cal
+    components:
+      model:
+        # 2048 bins and 20 samples as in models/superpoint's recipe; neither was swept on these weights.
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+
+  w8a16:
+    components:
+      model:
+        parameters: {precision: w8a16}
+
+accuracy:
+  # The SuperPoint paper's HPatches pairs on the 106 sequences the cal variant leaves out, scored with this package's
+  # choices; see scripts/accuracy.py.
+  datasets:
+  - {id: hpatches, variant: val, sha256: 65861f9fcc9e5cf93b4aae23eeb8ea63b18ec4bad773ed26ebf53f2a2453e46d, size_bytes: 1166451792}
+
+performance: {}
+
+# No published score is comparable to this package. rpautrat/SuperPoint's README reports HPatches repeatability
+# (300 points, NMS 4) and homography estimation (1000 points, NMS 8) for its TensorFlow model, split into
+# illumination and viewpoint sequences, while this package scores the 106 hpatches-val sequences together with
+# Magic Leap's demo decode. scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: hpatches, split: val}
+  conditions: >-
+    FP32 ONNX on ONNX Runtime CPU; the 106 hpatches-val sequences of HPatches' 116; every image resized to 640x480
+    without keeping its aspect ratio; Magic Leap's demo decode in NumPy, at most 1000 keypoints per image; one-way
+    nearest-neighbour descriptor matching
+  metrics: {keypoint_repeatability: 0.6281, homography_accuracy: 0.7755}

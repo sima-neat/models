@@ -95,9 +95,11 @@ introduction says, and check the change against each requirement they state.
   `reference_metrics` holds only numbers its pinned page prints for these weights, and a
   `baseline` or `fp32_baseline` entry holds what its declared script measured ([reference
   metrics](../../../docs/metadata-schema.md#reference-metrics)).
-- **License.** For a new model, open the license file at the pinned upstream revision and the
-  source's model card. `license.spdx` names that license, and each further license the weights
-  carry has its own resource. `license.redistribution` and the license's `downloadable` value in
+- **License.** For a new model or a change to the source, weights, license, or packaged
+  resources, open the license file at the pinned upstream revision and the model card.
+  Check the terms for each resource the package ships. `license.spdx` names the weights'
+  license, and each further license the weights carry has its own resource.
+  `license.redistribution` and the license's `downloadable` value in
   `artifact-browser/licenses.json` match the terms it sets for distributing the weights
   ([license](../../../docs/metadata-schema.md#license)). When SiMa.ai fine-tuned the weights
   of a downloadable ONNX model, open the pinned `NOTICE` and the training data the model
@@ -105,9 +107,21 @@ introduction says, and check the change against each requirement they state.
   [models SiMa.ai fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned). A
   package without its `NOTICE`, or without `CREDITS.md` when the data asks for attribution, is
   a blocker.
-- **Accuracy dataset.** The dataset and split that `accuracy.py` scores are the ones the source
-  model's paper or model card reports its score on. Report a difference the description does
-  not state, because the `published` score then does not compare with the measured one.
+- **Accuracy.** When upstream documents an evaluation for this exact checkpoint, compare
+  its dataset, split, sample selection, preprocessing, decoding, and scoring with
+  `accuracy.py`. Report any difference the description omits. For an FP32 baseline, check
+  that it scores the same inputs with the same protocol as the build, or that an entry with
+  `accuracy_gate: false` states the protocol difference in `note` and has code owner
+  approval ([`rules.md` "Tests"](../../rules.md#tests)).
+- **Published scores.** Check each published score the browser pairs with a measured
+  score by dataset ID and metric. Report incompatible tests as a major finding even
+  when the description explains the difference. Recommend commenting out only the
+  incompatible score and keeping or adding a comparable
+  [FP32 baseline](../../../docs/metadata-schema.md#reference-metrics).
+- **Gains over FP32.** If a build beats its FP32 baseline in the direction specified by
+  `tools/model_report/metrics.json`, verify the checkpoint, inputs,
+  evaluation protocol and reproducibility. Report a material gain that the evidence
+  cannot explain as a major finding, even when the accuracy check passes.
 - **Conversion and surgery.** `convert.py` exports and `surgery.py` rewrites as `rules.md`
   splits them. Each rewrite has a purpose in the description and a test.
 - **Recipe.** Compiler parameters live in the build profile, and profile IDs follow
@@ -126,7 +140,9 @@ introduction says, and check the change against each requirement they state.
   resources](../../../docs/contributing.md#request-additional-compile-resources)).
 - **Benchmark scripts.** They import only `model_report` and `model_inputs` as `rules.md` says, follow the [canonical
   script](../../../docs/benchmarking.md#the-performance-script), and name what ran in
-  `workload`. Each accuracy report holds the metrics its `datasets/<id>.yaml` requires. Their
+  `workload`. For the stages the build declares, state any differences between what
+  `performance.py` times, what `accuracy.py` scores, and what the README tells customers to run.
+  Each accuracy report holds the metrics its `datasets/<id>.yaml` requires. Their
   Neat options ask for each preprocessing step as `coding-style.md` "performance.py" says. Report
   `preprocess.enable`, a `color_convert.enable` or `normalize.enable` set On, `scaling_type`, or
   a resize size. Report as a blocker a resize mode or pad without `resize.enable =
@@ -154,6 +170,11 @@ introduction says, and check the change against each requirement they state.
   follows [`coding-style.md` "How the code reads"](../../coding-style.md#how-the-code-reads). A
   browser change passed the [checks before a
   push](../../../artifact-browser/README.md#checks-before-a-push).
+- **`sima-cli`.** For a change to a catalog field, a published run or report, or the package
+  layout, read the code that uses it in [`sima-cli`](https://github.com/sima-neat/sima-cli)
+  yourself and confirm that the installed release and older catalogs still work
+  ([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)). Report a
+  description that does not name the code its author read.
 - **Simplest form.** For each guard, fallback, option, and helper, name the build profile,
   command, or workflow input that reaches it, and report the ones nothing reaches. Keep the
   checks `coding-style.md` prescribes, such as `_require` in `surgery.py`, and guards for
@@ -192,12 +213,17 @@ introduction says, and check the change against each requirement they state.
   Compiler, `verify-artifact` passed, and the compile tests passed on the output. Pull request
   checks compile nothing ([CI and trust
   boundaries](../../../docs/contributing.md#ci-and-trust-boundaries)).
+- **Compiler warnings.** Check warnings that could affect the result against the build's
+  available accuracy and numerical fidelity measurements. Report what the measurements
+  show and what remains unverified.
 - **Local DevKit.** Each declared stage ran on a DevKit with the pinned platform and Core and
   the clocks that [set up a DevKit](../../../docs/benchmarking.md#set-up-a-devkit) requires. Its
   numbers are labelled local and kept apart from published values.
 - **CI.** Read the **Vulcan Model Orchestrator** run of the branch's head commit, each build's
   Compile, Publish, and benchmark jobs ([CI flow](../../references/ci-flow.md)). A successful
-  compile says nothing about its benchmarks, and a skipped stage test proves nothing.
+  compile says nothing about its benchmarks. For each declared `expected` value, verify that
+  the stage test ran against it. Report a skipped test or a result checked only against an
+  older value as `not verified`.
 - **Planned models.** The branch's run builds each model the change touched, whether or not
   `representative-models.yaml` lists it. For a change to a shared file it builds only the
   listed models, so report every other model that file reruns as `not verified`: it keeps its
