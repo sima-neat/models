@@ -90,11 +90,12 @@ if [[ "$runner" == mole ]]; then
   mkdir -p "$WORK_DIR"
   export TMPDIR="$WORK_DIR" HF_HOME="$WORK_DIR/huggingface" HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
 else
-  # A PyNeat accuracy.py takes one --limit for all its datasets, so they must declare the same samples.
+  # A PyNeat accuracy.py takes one --limit for all its datasets, so the datasets that declare samples declare the
+  # same one. A dataset without samples must hold no more, or the speech scripts' clamp, to be scored whole.
   counts="$(for cap in "${samples[@]}"; do echo "${cap##*=}"; done | sort -u)"
   if [[ -n "$counts" ]]; then
-    if [[ "${#samples[@]}" -ne "$((${#datasets[@]} / 2))" || "$(wc -l <<< "$counts")" -ne 1 ]]; then
-      echo "error: $MODEL_ID: every accuracy dataset must declare the same samples" >&2
+    if [[ "$(wc -l <<< "$counts")" -ne 1 ]]; then
+      echo "error: $MODEL_ID: every accuracy dataset that declares samples must declare the same one" >&2
       exit 2
     fi
     limit=(--limit "$counts")
