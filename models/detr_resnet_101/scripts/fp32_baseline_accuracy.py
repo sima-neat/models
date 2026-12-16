@@ -20,15 +20,16 @@ import numpy as np
 
 
 def onnx_inference(onnx: Path) -> accuracy.Inference:
-    """Run the converted ONNX on the CPU; it reads the NCHW layout of the image the MPK reads as HWC."""
+    """Run the converted ONNX on the CPU; it reads the NCHW layout of the image the MPK reads as HWC, and its box
+    logits take the sigmoid accuracy.py applies to the MPK's."""
     import onnxruntime
 
     session = onnxruntime.InferenceSession(str(onnx), providers=["CPUExecutionProvider"])
     (input_name,) = [value.name for value in session.get_inputs()]
 
     def infer(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        logits, boxes = session.run(["logits", "pred_boxes"], {input_name: image.transpose(2, 0, 1)[None]})
-        return logits, boxes
+        logits, box_logits = session.run(["logits", "box_logits"], {input_name: image.transpose(2, 0, 1)[None]})
+        return logits, 1 / (1 + np.exp(-box_logits))
 
     return infer
 

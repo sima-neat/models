@@ -1,24 +1,19 @@
-"""Build DINOv3 ConvNeXt Base for the MLA from the converted weights, export it to ONNX and check it against the
-reference.
+"""Build DINOv3 ConvNeXt Base for the MLA from its timm checkpoint and export it to ONNX.
 
-The network is timm's convnext_base written out in plain PyTorch, with timm's module names so the weights load
-strictly, and the outputs of convert.py's reference.onnx. One change is for the compiler: each GELU is its tanh
-approximation, x * sigmoid(x * (x * x * b + a)). The Model Compiler fuses the exact erf GELU into one operation whose
-BF16 erf loses fidelity: quantized to w16a16 by Model Compiler 3.0.0.dev0+develop.2291, the Large model's outputs
-keep cosine similarity 0.9951 (class) and 0.9758 (patches) with the exact reference on 16 of the imagenet-2012 cal
-images at positions 51 to 100 of the seed-42 shuffled order, and 0.9999 and 0.9995 with the tanh form. The tanh form
-runs as BF16 multiplies, one multiply-add and a sigmoid. In float, on the seeded inputs export_network checks, its
-least cosine similarity with the exact reference is 0.999981.
+The network is timm's convnext_base written out in plain PyTorch, with timm's module names so the checkpoint loads
+strictly, and the outputs of Meta's DINOv3 ConvNeXt that convert.py checks the export against. One change is for
+the compiler: each GELU is its tanh approximation, x * sigmoid(x * (x * x * b + a)). The Model Compiler fuses the
+exact erf GELU into one operation whose BF16 erf loses fidelity: quantized to w16a16 by Model Compiler
+3.0.0.dev0+develop.2291, the Large model's outputs keep cosine similarity 0.9951 (class) and 0.9758 (patches) with the
+exact reference on 16 of the imagenet-2012 cal images at positions 51 to 100 of the seed-42 shuffled order, and 0.9999
+and 0.9995 with the tanh form. The tanh form runs as BF16 multiplies, one multiply-add and a sigmoid. In float, on the
+seeded inputs convert.py checks, its least cosine similarity with the exact reference is 0.999981.
 
-compile.py calls export_network. To get the FP32 ONNX on a host, run:
-
-    python models/dinov3_convnext_base/scripts/surgery.py --weights weights.pth --reference reference.onnx \
-        --output model.onnx
+convert.py calls prepare_model and publishes the graph it returns, which compile.py compiles.
 """
 
 from __future__ import annotations
 
-import argparse
 import math
 from pathlib import Path
 from typing import Any
@@ -41,9 +36,6 @@ EPSILON = 1e-6
 GELU_SCALE = 2 * math.sqrt(2 / math.pi)
 GELU_CUBIC = 0.044715
 SEEDS = range(123, 127)
-# The least cosine similarity of each output with the exact reference on the synthetic inputs, just under the
-# 0.999981 the tanh GELU measures.
-MIN_COSINE = 0.99997
 
 
 def build_network() -> Any:
@@ -121,11 +113,12 @@ def build_network() -> Any:
     return ConvNeXt()
 
 
-def load_network(weights: Path) -> Any:
-    import torch
+def load_network(checkpoint: Path) -> Any:
+    from safetensors.torch import load_file
 
     network = build_network()
-    network.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True), strict=True)
+    # strict=True raises on any missing or unexpected weight.
+    network.load_state_dict(load_file(checkpoint), strict=True)
     return network.eval()
 
 
@@ -163,71 +156,23 @@ def synthetic(seed: int) -> np.ndarray:
     return np.random.RandomState(seed).standard_normal(INTERFACE[INPUT]).astype(np.float32)
 
 
-def cosine(expected: np.ndarray, actual: np.ndarray) -> float:
-    expected, actual = (np.asarray(value, np.float64).ravel() for value in (expected, actual))
-    return float(expected @ actual / (np.linalg.norm(expected) * np.linalg.norm(actual)))
-
-
-def compare_outputs(name: str, expected: np.ndarray, actual: np.ndarray) -> float:
-    """Return the output's cosine similarity with the reference, failing on a shape change, NaN or a low cosine."""
-    if expected.shape != actual.shape or list(actual.shape) != INTERFACE[name]:
-        raise ValueError(f"Unexpected shape for {name}: {actual.shape}")
-    if not np.isfinite(actual).all():
-        raise ValueError(f"Non-finite {name}")
-    similarity = cosine(expected, actual)
-    if similarity < MIN_COSINE:
-        raise ValueError(f"{name} has cosine similarity {similarity:.6f} with the reference (least {MIN_COSINE})")
-    return similarity
-
-
-def export_network(weights: Path, reference: Path, output: Path) -> Path:
-    """Export the network from weights.pth to output, then check it against reference.onnx in ONNX Runtime."""
-    import onnxruntime as ort
+def prepare_model(source: Path, output_dir: Path) -> Path:
+    """Rebuild the network from the checkpoint, export it to model.onnx in output_dir with its constants folded, and
+    check its interface. Returns the graph's path."""
     import torch
 
-    torch.set_num_threads(4)
-    network = load_network(weights)
+    network = load_network(source)
+    graph = output_dir / "model.onnx"
     with torch.inference_mode():
         torch.onnx.export(
             network,
             (torch.from_numpy(synthetic(SEEDS.start)),),
-            str(output),
+            str(graph),
             input_names=[INPUT],
             output_names=list(OUTPUTS),
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(output)
-    validate_export(output)
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    sessions = [
-        ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
-        for path in (reference, output)
-    ]
-    similarities = []
-    for seed in SEEDS:
-        expected, actual = (session.run(list(OUTPUTS), {INPUT: synthetic(seed)}) for session in sessions)
-        similarities += [
-            compare_outputs(name, value, candidate) for name, value, candidate in zip(OUTPUTS, expected, actual)
-        ]
-    print(
-        f"Reference check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {min(similarities):.6f}: "
-        f"{output}",
-        flush=True,
-    )
-    return output
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="weights.pth from the conversion")
-    parser.add_argument("--reference", type=Path, required=True, help="reference.onnx from the conversion")
-    parser.add_argument("--output", type=Path, required=True, help="ONNX file to write")
-    args = parser.parse_args()
-    export_network(*(path.expanduser().resolve() for path in (args.weights, args.reference, args.output)))
-
-
-if __name__ == "__main__":
-    main()
+    fold_constants(graph)
+    validate_export(graph)
+    return graph

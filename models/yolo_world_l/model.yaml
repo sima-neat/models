@@ -35,8 +35,10 @@ resources:
       size_bytes: 1064
     install_path: licenses/LICENSE-CLIP
 conversion:
-  outputs:
-  - weights.pth
+  # The graphs surgery.py exports, the text encoder first, then the files the build reads beside them: the text
+  # graph that encodes calibration prompts in rows, and the CLIP tokenizer and token embedding table, which the
+  # package ships unchanged in prompt_assets.
+  outputs: [text_encoder.onnx, detector.onnx, text_calibration.onnx, tokenizer.json, token_embedding_table.npy]
   source:
     repository: wondervictor/YOLO-World
     revision: 4340b03f4f59f46279a6581bbb818e0f77765d4d

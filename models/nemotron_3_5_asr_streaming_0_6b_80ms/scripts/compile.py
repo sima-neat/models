@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Export Nemotron 3.5 ASR Streaming's cached encoder from its checkpoint, compile it with BF16 activations, and
-quantize its CPU predictor and joiner to INT8."""
+"""Compile Nemotron 3.5 ASR Streaming's converted cached encoder with BF16 activations, and quantize its converted
+CPU predictor and joiner to INT8.
+
+It takes one --model per conversion output: the encoder, predictor and joiner graphs, and the files the application
+reads, which the package ships unchanged except for runtime_config.json, which gains the encoder MPK's ports.
+"""
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import math
@@ -19,25 +22,31 @@ from typing import Any
 from afe.apis.defines import QuantizationParams, SkipCalibration, bfloat16_scheme, gen2_target, quantization_scheme
 from afe.apis.loaded_net import load_model
 from afe.load.importers.general_importer import onnx_source
-from model_registry.compile_script import compiler_log_level, component_parameters, read_mpk_manifest
-from model_registry.conversion import conversion_outputs
+from model_registry.compile_script import (
+    compiler_log_level,
+    component_parameters,
+    parse_arguments,
+    read_mpk_manifest,
+)
 from model_registry.fetch import sha256_file
+from model_registry.model import conversion_outputs
 from model_registry.model import load_model as load_metadata
 from surgery import (
     ENCODER_GRAPH,
     FRONTEND_FILE,
+    JOINER_GRAPH,
+    PREDICTOR_GRAPH,
     PROCESSOR_CONFIG_FILE,
     RUNTIME_CONFIG_FILE,
     TOKENIZER_FILE,
     graph_interface,
-    prepare_model,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "nemotron_3_5_asr_streaming_0_6b_80ms"
 COMPONENT_ID = "model"
-# The CPU graphs surgery.py exports, and the INT8 file each ships as.
-CPU_GRAPHS = {"predictor": "predictor_cpu_int8.onnx", "joiner": "joiner_cpu_int8.onnx"}
+# The converted CPU graphs, and the INT8 file each ships as.
+CPU_GRAPHS = {PREDICTOR_GRAPH: "predictor_cpu_int8.onnx", JOINER_GRAPH: "joiner_cpu_int8.onnx"}
 NOTICE_FILE = "NOTICE.txt"
 # What the package ships beside the encoder MPK, under <output-dir>/model/.
 RUNTIME_FILES = (
@@ -148,13 +157,6 @@ def audit_mpk(
     return {"inputs": input_ports, "outputs": output_ports}
 
 
-def _export_phase(source: Path, graphs_dir: Path, parameters: dict[str, Any]) -> None:
-    """Export the checkpoint's graphs and runtime files into graphs_dir, and quantize the CPU graphs to INT8."""
-    paths = prepare_model(source, graphs_dir, parameters)
-    for name, filename in CPU_GRAPHS.items():
-        quantize_cpu_graph(paths[name], graphs_dir / filename)
-
-
 def _compile_phase(graph: Path, build_dir: Path, model_name: str, precision: str) -> None:
     """Quantize the encoder graph and compile it into build_dir."""
     loaded = load_model(onnx_source(str(graph), layout="NCHW", flexible_batch_size=False), target=gen2_target)
@@ -179,7 +181,7 @@ def _execute_phase(target: Callable[..., None], arguments: dict[str, Any]) -> No
 
 
 def _run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None:
-    """Run one phase in its own process, so the export's memory is released before the compiler starts."""
+    """Run one phase in its own process, so the compiler's memory is released when the phase ends."""
     logging.info("Starting %s", name)
     process = multiprocessing.get_context("spawn").Process(name=name, target=_execute_phase, args=(target, arguments))
     process.start()
@@ -229,56 +231,64 @@ def write_compile_outputs(output_dir: Path, archive: Path, profile_id: str) -> N
     )
 
 
-def compile_model(source: Path, profile_id: str, output_dir: Path) -> Path:
+def quantize_cpu_graphs(converted: dict[str, Path], cpu_graphs_dir: Path) -> None:
+    """Quantize the converted predictor and joiner into their INT8 graphs in cpu_graphs_dir."""
+    cpu_graphs_dir.mkdir()
+    for graph, int8_graph in CPU_GRAPHS.items():
+        quantize_cpu_graph(converted[graph], cpu_graphs_dir / int8_graph)
+
+
+def ship_application_files(
+    converted: dict[str, Path], component_dir: Path, ports: dict[str, list[dict[str, Any]]]
+) -> None:
+    """Ship the converted files the application reads beside the encoder MPK, with the MPK's ports added to
+    runtime_config.json, and the license notice."""
+    for name in (TOKENIZER_FILE, PROCESSOR_CONFIG_FILE, FRONTEND_FILE):
+        shutil.copyfile(converted[name], component_dir / name)
+    config = json.loads(converted[RUNTIME_CONFIG_FILE].read_text(encoding="utf-8"))
+    (component_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps({**config, **ports}, indent=2) + "\n", encoding="utf-8")
+    (component_dir / NOTICE_FILE).write_text(_notice(), encoding="utf-8")
+
+
+def compile_model(converted: dict[str, Path], profile_id: str, output_dir: Path) -> Path:
+    """Compile the encoder and quantize the CPU graphs, from the conversion outputs keyed by file name."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
+    encoder_graph = converted[ENCODER_GRAPH]
     if output_dir.exists():
         raise FileExistsError(f"output directory already exists: {output_dir}")
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        graphs_dir, build_dir = Path(temporary) / "graphs", Path(temporary) / "compiled"
-        _run_phase("Nemotron graph export", _export_phase, source=source, graphs_dir=graphs_dir, parameters=parameters)
+        cpu_graphs_dir, build_dir = Path(temporary) / "cpu_graphs", Path(temporary) / "compiled"
+        quantize_cpu_graphs(converted, cpu_graphs_dir)
         _run_phase(
             "Nemotron encoder compilation",
             _compile_phase,
-            graph=graphs_dir / ENCODER_GRAPH,
+            graph=encoder_graph,
             build_dir=build_dir,
             model_name=f"{MODEL_ID}_{profile_id}",
             precision=str(parameters["precision"]),
         )
         built = _find_mpk(build_dir)
-        ports = audit_mpk(built, *graph_interface(graphs_dir / ENCODER_GRAPH))
+        ports = audit_mpk(built, *graph_interface(encoder_graph))
 
+        # output_dir is created only now, once every step that can fail on the model has passed.
         component_dir = output_dir / COMPONENT_ID
         component_dir.mkdir(parents=True)
         archive = component_dir / built.name
         shutil.copyfile(built, archive)
-        for name in (*CPU_GRAPHS.values(), TOKENIZER_FILE, PROCESSOR_CONFIG_FILE, FRONTEND_FILE):
-            shutil.copyfile(graphs_dir / name, component_dir / name)
-        config = json.loads((graphs_dir / RUNTIME_CONFIG_FILE).read_text(encoding="utf-8"))
-    (component_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps({**config, **ports}, indent=2) + "\n", encoding="utf-8")
-    (component_dir / NOTICE_FILE).write_text(_notice(), encoding="utf-8")
+        for int8_graph in CPU_GRAPHS.values():
+            shutil.copyfile(cpu_graphs_dir / int8_graph, component_dir / int8_graph)
+    ship_application_files(converted, component_dir, ports)
     write_compile_outputs(output_dir, archive, profile_id)
     return archive
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True, help="the verified checkpoint bundle from convert.py")
-    parser.add_argument("--output-dir", type=Path, required=True, help="the build's output directory")
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True, help="the profile's one invocation, named after it")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    (bundle,) = conversion_outputs(MODEL_DIR)
-    # Check the suffix before resolving, so a symbolic link named like the bundle to a file without one passes.
-    if args.model.suffix != Path(bundle).suffix:
-        parser.error(f"--model must be the verified {bundle} from the conversion, not {args.model}")
-    source = args.model.expanduser().resolve()
-    if not source.is_file():
-        parser.error(f"model does not exist: {source}")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
 
-    archive = compile_model(source, args.build_profile, args.output_dir.expanduser().resolve())
+    # Keyed by declared name: a resolved path may be a content-addressed file without it.
+    converted = dict(zip(conversion_outputs(MODEL_DIR), arguments.models, strict=True))
+    archive = compile_model(converted, arguments.build_profile, arguments.output_dir)
 
     logging.info("Compiled %s MPK: %s", COMPONENT_ID, archive)
     return 0

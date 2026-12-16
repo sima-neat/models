@@ -1,35 +1,36 @@
-"""Export Fluid Speech Pro in clean mode in PyTorch, compile its encoder with BF16 activations and INT8 weights,
-and quantize its predictor and joiner to INT8 for the CPU."""
+"""Compile Fluid Speech Pro's converted clean mode encoder with BF16 activations and INT8 weights, and quantize its
+converted predictor and joiner to INT8 for the CPU.
+
+It takes one --model per conversion output: the encoder, predictor and joiner graphs, and the files the application
+reads, which the package ships unchanged.
+"""
 
 from __future__ import annotations
 
-import argparse
 import gc
 import json
 import logging
 import math
-import multiprocessing
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 from afe.apis.defines import QuantizationParams, SkipCalibration, bfloat16_scheme, gen2_target, quantization_scheme
 from afe.apis.loaded_net import load_model
 from afe.load.importers.general_importer import onnx_source
-from model_registry.compile_script import compiler_log_level, component_parameters, read_mpk_manifest
-from model_registry.conversion import conversion_outputs
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fetch import sha256_file
+from model_registry.model import conversion_outputs
 from model_registry.model import load_model as load_metadata
-from surgery import COMPONENT_ID, GRAPHS, INPUTS, Window, prepare_model
+from surgery import COMPONENT_ID, GRAPHS, INPUTS, WINDOW, Window
 from surgery import RUNTIME_FILES as SURGERY_RUNTIME_FILES
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "fluid_speech_pro_clean"
-# The INT8 graphs the CPU runs, by the surgery graph each is quantized from.
-CPU_GRAPHS = {"predictor": "predictor_cpu_int8.onnx", "joiner": "joiner_cpu_int8.onnx"}
+# The converted CPU graphs, and the INT8 file each ships as.
+CPU_GRAPHS = {GRAPHS["predictor"]: "predictor_cpu_int8.onnx", GRAPHS["joiner"]: "joiner_cpu_int8.onnx"}
 NOTICE_FILE = "NOTICE.txt"
 # The attribution the package carries, as the upstream NOTICE asks. The license text and that NOTICE ship as the
 # pinned `license` and `notice` resources.
@@ -89,31 +90,6 @@ def quantize_cpu_graph(source: Path, destination: Path) -> None:
             op_types_to_quantize=["Gather", "LSTM", "MatMul"],
         )
     onnx.checker.check_model(str(destination))
-
-
-def _export_phase(source: Path, graphs_dir: Path, runtime_dir: Path, window: Window) -> None:
-    """Export the graphs, quantize the two the CPU runs, and put the runtime files beside them."""
-    graphs = prepare_model(source, graphs_dir, window)
-    for name, filename in CPU_GRAPHS.items():
-        quantize_cpu_graph(graphs[name], runtime_dir / filename)
-    for filename in SURGERY_RUNTIME_FILES:
-        shutil.copyfile(graphs_dir / filename, runtime_dir / filename)
-
-
-def _execute_phase(target: Callable[..., None], arguments: dict[str, Any]) -> None:
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    target(**arguments)
-
-
-def _run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None:
-    """Run one phase in its own process, so its memory is free again when the next phase starts."""
-    logging.info("Starting %s", name)
-    process = multiprocessing.get_context("spawn").Process(name=name, target=_execute_phase, args=(target, arguments))
-    process.start()
-    process.join()
-    if process.exitcode != 0:
-        raise RuntimeError(f"{name} failed with exit code {process.exitcode}")
-    logging.info("Completed %s", name)
 
 
 def _compile_encoder(graph: Path, build_dir: Path, name: str, quantization: QuantizationParams) -> Path:
@@ -198,63 +174,56 @@ def write_compile_outputs(output_dir: Path, archive: Path, profile_id: str) -> N
     )
 
 
-def compile_model(source: Path, output_dir: Path, profile_id: str) -> Path:
+def quantize_cpu_graphs(converted: dict[str, Path], cpu_graphs_dir: Path) -> None:
+    """Quantize the converted predictor and joiner into their INT8 graphs in cpu_graphs_dir."""
+    cpu_graphs_dir.mkdir()
+    for graph, int8_graph in CPU_GRAPHS.items():
+        quantize_cpu_graph(converted[graph], cpu_graphs_dir / int8_graph)
+
+
+def ship_application_files(converted: dict[str, Path], component_dir: Path) -> None:
+    """Ship the converted files the application reads beside the encoder MPK, unchanged."""
+    for name in SURGERY_RUNTIME_FILES:
+        shutil.copyfile(converted[name], component_dir / name)
+
+
+def compile_model(converted: dict[str, Path], output_dir: Path, profile_id: str) -> Path:
+    """Compile the encoder and quantize the CPU graphs, from the conversion outputs keyed by file name."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
-    window = Window.from_parameters(parameters)
     quantization = _quantization(str(parameters["precision"]))
     name = f"{MODEL_ID}_{profile_id}"
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
     # One MLA simulator thread, unless the environment sets another count, bounds the simulator's memory.
     simulator_threads = os.environ.setdefault("SIMA_MLA_SIM_PARALLEL", "1")
     logging.info("MLA simulator threads: %s", simulator_threads)
 
-    component_dir = output_dir / COMPONENT_ID
-    component_dir.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        graphs_dir = Path(temporary) / "graphs"
-        # The export holds the checkpoint in PyTorch and ONNX Runtime at once. Its own process returns that
-        # memory before the compiler starts.
-        _run_phase(
-            "graph export and CPU quantization",
-            _export_phase,
-            source=source,
-            graphs_dir=graphs_dir,
-            runtime_dir=component_dir,
-            window=window,
-        )
-        built = _compile_encoder(graphs_dir / GRAPHS[COMPONENT_ID], Path(temporary) / "compiled", name, quantization)
-        audit_mpk(built, window)
+        cpu_graphs_dir = Path(temporary) / "cpu_graphs"
+        quantize_cpu_graphs(converted, cpu_graphs_dir)
+        built = _compile_encoder(converted[GRAPHS[COMPONENT_ID]], Path(temporary) / "compiled", name, quantization)
+        audit_mpk(built, WINDOW)
+
+        # output_dir is created only now, once every step that can fail on the model has passed.
+        component_dir = output_dir / COMPONENT_ID
+        component_dir.mkdir(parents=True)
         archive = component_dir / built.name
         shutil.copyfile(built, archive)
+        for int8_graph in CPU_GRAPHS.values():
+            shutil.copyfile(cpu_graphs_dir / int8_graph, component_dir / int8_graph)
+    ship_application_files(converted, component_dir)
     write_notice(component_dir)
     write_compile_outputs(output_dir, archive, profile_id)
     return archive
 
 
-def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parse the ONNX recipe command line for a checkpoint source, with each path resolved."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True, help="the verified checkpoint bundle from convert.py")
-    parser.add_argument("--output-dir", type=Path, required=True, help="the build's output directory")
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True, help="the profile's one invocation, named after it")
-    args = parser.parse_args(argv)
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    (checkpoint,) = conversion_outputs(MODEL_DIR)
-    # Check the suffix before resolving, so a symbolic link to a file without one passes.
-    if args.model.suffix != Path(checkpoint).suffix:
-        parser.error(f"--model must be the verified {checkpoint} from the conversion workflow, not {args.model}")
-    args.model = args.model.expanduser().resolve()
-    if not args.model.is_file():
-        parser.error(f"model does not exist: {args.model}")
-    args.output_dir = args.output_dir.expanduser().resolve()
-    return args
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_arguments(argv)
+    arguments = parse_arguments(__doc__, MODEL_DIR, argv)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    archive = compile_model(args.model, args.output_dir, args.build_profile)
+
+    # Keyed by declared name: a resolved path may be a content-addressed file without it.
+    converted = dict(zip(conversion_outputs(MODEL_DIR), arguments.models, strict=True))
+    archive = compile_model(converted, arguments.output_dir, arguments.build_profile)
     logging.info("Compiled MPK: %s", archive)
     return 0
 

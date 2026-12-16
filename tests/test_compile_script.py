@@ -30,8 +30,14 @@ FIDELITY = {
 }
 
 
-def _model_dir(tmp_path: Path, fidelity: dict[str, Any] | None = None) -> Path:
-    """The fixture model, whose one profile sets parameters, with numerical_fidelity when given."""
+def _model_dir(
+    tmp_path: Path,
+    fidelity: dict[str, Any] | None = None,
+    conversion: dict[str, Any] | None = None,
+    *,
+    compile_from_conversion: bool = True,
+) -> Path:
+    """The fixture model, whose one profile sets parameters, with numerical_fidelity and conversion when given."""
     model = yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
     model["build_profiles"]["fixture"]["components"]["model"]["parameters"] = {
         "precision": "w8a8",
@@ -39,6 +45,10 @@ def _model_dir(tmp_path: Path, fidelity: dict[str, Any] | None = None) -> Path:
     }
     if fidelity is not None:
         model["numerical_fidelity"] = fidelity
+    if conversion is not None:
+        model["conversion"] = {"source": model["compilation"]["source"], **conversion}
+        if compile_from_conversion:
+            model["compilation"]["source"] = "conversion"
     model_dir = tmp_path / "models" / "fixture"
     model_dir.mkdir(parents=True)
     (model_dir / "model.yaml").write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
@@ -74,7 +84,7 @@ def test_parse_arguments_resolves_each_path_the_runner_passes(tmp_path: Path) ->
 
     root = tmp_path.resolve()
     assert arguments == CompileArguments(
-        model=root / "model.onnx",
+        models=[root / "model.onnx"],
         output_dir=root / "out",
         build_profile="fixture",
         dataset=root / "cal.tar.gz",
@@ -87,7 +97,8 @@ def test_parse_arguments_resolves_each_path_the_runner_passes(tmp_path: Path) ->
     [
         ("valid", None),
         ("other_invocation", "a build profile compiles in one invocation named after it"),
-        ("checkpoint", "--model must be the verified ONNX source, not "),
+        ("not_onnx", "pass one --model, the verified ONNX source, not "),
+        ("two_models", "pass one --model, the verified ONNX source, not "),
         ("missing_model", "model does not exist: "),
         ("missing_dataset", "dataset does not exist: "),
         ("fidelity_not_passed", "model.yaml declares numerical_fidelity; pass --fidelity-dataset"),
@@ -99,12 +110,12 @@ def test_parse_arguments_rejects_an_invocation_the_runner_would_not_make(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str, message: str | None
 ) -> None:
     model_dir = _model_dir(tmp_path, None if case == "fidelity_undeclared" else FIDELITY)
-    for name in ("model.onnx", "weights.pth", "cal.tar.gz", "fidelity.tar.gz"):
+    for name in ("model.onnx", "model.npz", "cal.tar.gz", "fidelity.tar.gz"):
         (tmp_path / name).touch()
     if case == "missing_model":
         (tmp_path / "model.onnx").unlink()
     options = {
-        "--model": tmp_path / ("weights.pth" if case == "checkpoint" else "model.onnx"),
+        "--model": tmp_path / ("model.npz" if case == "not_onnx" else "model.onnx"),
         "--output-dir": tmp_path / "out",
         "--build-profile": "fixture",
         "--compile-invocation": "other" if case == "other_invocation" else "fixture",
@@ -114,6 +125,8 @@ def test_parse_arguments_rejects_an_invocation_the_runner_would_not_make(
     if case in {"fidelity_not_passed", "fidelity_undeclared"}:
         del options["--fidelity-dataset"]
     argv = [str(item) for option in options.items() for item in option]
+    if case == "two_models":
+        argv += ["--model", str(tmp_path / "model.onnx")]
 
     if message is None:
         parsed = parse_arguments("Compile the fixture.", model_dir, argv)
@@ -137,7 +150,82 @@ def test_parse_arguments_accepts_a_model_onnx_link_to_a_file_without_the_suffix(
 
     arguments = parse_arguments("Compile the fixture.", model_dir, argv)
 
-    assert arguments.model == blob.resolve()
+    assert arguments.models == [blob.resolve()]
+
+
+def _conversion_argv(tmp_path: Path, names: list[str]) -> list[str]:
+    models = [item for name in names for item in ("--model", str(tmp_path / "converted" / name))]
+    return [*models, "--output-dir", str(tmp_path / "out"), "--build-profile", "fixture",
+            "--compile-invocation", "fixture"]  # fmt: skip
+
+
+def test_parse_arguments_returns_every_conversion_output_in_declared_order(tmp_path: Path) -> None:
+    model_dir = _model_dir(tmp_path, conversion={"outputs": ["backbone.onnx", "decoder.onnx", "prompts.npz"]})
+    (tmp_path / "converted").mkdir()
+    for name in ("backbone.onnx", "decoder.onnx", "prompts.npz"):
+        (tmp_path / "converted" / name).touch()
+
+    arguments = parse_arguments(
+        "Compile the fixture.", model_dir, _conversion_argv(tmp_path, ["prompts.npz", "backbone.onnx", "decoder.onnx"])
+    )
+
+    converted = (tmp_path / "converted").resolve()
+    assert arguments.models == [converted / "backbone.onnx", converted / "decoder.onnx", converted / "prompts.npz"]
+
+
+@pytest.mark.parametrize(
+    ("conversion", "names"),
+    [
+        ({"outputs": ["backbone.onnx", "decoder.onnx"]}, ["backbone.onnx"]),
+        ({"outputs": ["backbone.onnx", "decoder.onnx"]}, ["backbone.onnx", "decoder.onnx", "extra.onnx"]),
+        ({"outputs": ["backbone.onnx", "decoder.onnx"]}, ["backbone.onnx", "head.onnx"]),
+        ({"outputs": ["backbone.onnx", "decoder.onnx"]}, ["backbone.onnx", "decoder.onnx", "decoder.onnx"]),
+        ({}, ["weights.onnx"]),
+    ],
+)
+def test_parse_arguments_requires_exactly_the_declared_conversion_outputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], conversion: dict[str, Any], names: list[str]
+) -> None:
+    model_dir = _model_dir(tmp_path, conversion=conversion)
+    (tmp_path / "converted").mkdir()
+    for name in names:
+        (tmp_path / "converted" / name).touch()
+    expected = ", ".join(conversion.get("outputs", ["model.onnx"]))
+
+    with pytest.raises(SystemExit) as stopped:
+        parse_arguments("Compile the fixture.", model_dir, _conversion_argv(tmp_path, names))
+
+    assert stopped.value.code == 2
+    assert f"pass one --model per conversion output: {expected}" in capsys.readouterr().err
+
+
+def test_parse_arguments_requires_each_declared_conversion_output_to_exist(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model_dir = _model_dir(tmp_path, conversion={"outputs": ["backbone.onnx", "decoder.onnx"]})
+    (tmp_path / "converted").mkdir()
+    (tmp_path / "converted" / "backbone.onnx").touch()
+
+    argv = _conversion_argv(tmp_path, ["backbone.onnx", "decoder.onnx"])
+
+    with pytest.raises(SystemExit):
+        parse_arguments("Compile the fixture.", model_dir, argv)
+
+    assert "model does not exist: " in capsys.readouterr().err
+
+
+def test_parse_arguments_accepts_a_pinned_source_while_conversion_is_declared(tmp_path: Path) -> None:
+    model_dir = _model_dir(
+        tmp_path, conversion={"outputs": ["backbone.onnx", "decoder.onnx"]}, compile_from_conversion=False
+    )
+    pinned = tmp_path / "upstream.onnx"
+    pinned.touch()
+    argv = ["--model", str(pinned), "--output-dir", str(tmp_path / "out"),
+            "--build-profile", "fixture", "--compile-invocation", "fixture"]  # fmt: skip
+
+    arguments = parse_arguments("Compile the fixture.", model_dir, argv)
+
+    assert arguments.models == [pinned.resolve()]
 
 
 def test_component_parameters_reads_one_component_of_a_declared_profile(tmp_path: Path) -> None:

@@ -301,17 +301,12 @@ def test_fidelity_compares_the_quantized_descriptors_with_the_reference(
 @pytest.mark.parametrize(
     ("model", "arguments", "message"),
     [
-        ("weights.pth", ["--compile-invocation", "model"], "a build profile compiles in one invocation named after it"),
-        ("model.onnx", ["--compile-invocation", "w16a16"], "--model must be the verified weights.pth"),
-        (
-            "weights.pth",
-            ["--compile-invocation", "w16a16"],
-            "every build calibrates; pass the dataset-registry --dataset",
-        ),
-        ("weights.pth", ["--compile-invocation", "w16a16", "--dataset", "{cal}"], "pass --fidelity-dataset"),
+        ("model.onnx", ["--compile-invocation", "model"], "a build profile compiles in one invocation named after it"),
+        ("weights.pth", ["--compile-invocation", "w16a16"], "pass one --model per conversion output: model.onnx"),
+        ("model.onnx", ["--compile-invocation", "w16a16", "--dataset", "{cal}"], "pass --fidelity-dataset"),
     ],
 )
-def test_compile_main_rejects_a_wrong_invocation_model_or_missing_dataset(
+def test_compile_main_rejects_a_wrong_invocation_model_or_missing_fidelity_dataset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -345,37 +340,18 @@ def test_compile_main_rejects_a_wrong_invocation_model_or_missing_dataset(
     assert message in capsys.readouterr().err
 
 
-def test_reference_aggregates_soft_assigned_residuals_per_cluster(builder: ModuleType) -> None:
-    # Two clusters over three-channel features with an identity WPCA, so the descriptor is the normalized VLAD.
-    centroids = np.asarray([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    assignment = np.zeros((2, 3, 1, 1))
-    identity, no_bias = np.eye(6), np.zeros(6)
-    # One cell holding 3 * e_0 normalizes to e_0; equal logits split it evenly, leaving residual e_0 - c_k per cluster.
-    one_cell = np.asarray([3.0, 0.0, 0.0]).reshape(3, 1, 1)
-    expected = np.asarray([[1.0, -1.0, 0.0], [1.0, 0.0, -1.0]]) / np.sqrt(2) / np.sqrt(2)
+def test_compile_main_requires_a_calibration_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    (tmp_path / "model.onnx").touch()
+    (tmp_path / "cal").mkdir()
+    arguments = ["--model", str(tmp_path / "model.onnx"), "--output-dir", str(tmp_path / "out")]
+    arguments += ["--build-profile", "w16a16", "--compile-invocation", "w16a16", "--fidelity-dataset"]
+    monkeypatch.setattr(sys, "argv", ["compile.py", *arguments, str(tmp_path / "cal")])
 
-    descriptor = builder.reference_descriptor(one_cell, centroids, assignment, identity, no_bias)
-
-    np.testing.assert_allclose(descriptor, expected.ravel())
-    # A strong assignment to cluster 0 moves the cell's weight there; cluster 1's residual shrinks to zero.
-    assignment[0, 0] = 100.0
-    descriptor = builder.reference_descriptor(one_cell, centroids, assignment, identity, no_bias)
-    np.testing.assert_allclose(descriptor, np.asarray([1.0, -1.0, 0.0, 0.0, 0.0, 0.0]) / np.sqrt(2), atol=1e-12)
-
-
-def test_descriptor_comparison_rejects_shape_nan_and_drift(builder: ModuleType) -> None:
-    expected = builder._l2_normalize(np.random.RandomState(1).normal(0, 1, builder.DESCRIPTOR_DIM), 0)
-    actual = expected[None].astype(np.float32)
-
-    assert builder.compare_descriptors(expected, actual) == pytest.approx(1.0)
-    with pytest.raises(ValueError, match="Unexpected or non-finite"):
-        builder.compare_descriptors(expected, actual[:, :512])
-    with pytest.raises(ValueError, match="Unexpected or non-finite"):
-        builder.compare_descriptors(expected, np.where(np.arange(actual.size) == 7, np.nan, actual))
-    drifted = actual.copy()
-    drifted[0, 0] += 1e-3
-    with pytest.raises(AssertionError, match="descriptor"):
-        builder.compare_descriptors(expected, drifted)
+    with pytest.raises(ValueError, match="every build calibrates; pass the dataset-registry --dataset"):
+        recipe.main()
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape", "unfolded"])
@@ -427,12 +403,10 @@ def test_encoder_matches_torchvision_vgg16_features_layer_by_layer(builder: Modu
     assert [repr(layer) for layer in builder.build_encoder()] == [repr(layer) for layer in expected]
 
 
-def test_int8_marks_cover_the_encoder_up_to_conv5_3_and_leave_its_normalization_unsplit(
-    tmp_path: Path, builder: ModuleType
-) -> None:
+def _write_encoder_stand_in(path: Path) -> Path:
+    """A stand-in for the export: two encoder operations, then the per-cell normalization reading conv5_3."""
     helper = onnx.helper
     conv5_3 = "/encoder/encoder.28/Conv_output_0"
-    # A stand-in for the export: two encoder operations, then the per-cell normalization reading conv5_3.
     nodes = [
         helper.make_node("Relu", ["image"], ["/encoder/encoder.0/Relu_output_0"], name="/encoder/encoder.0/Relu"),
         helper.make_node("Relu", ["/encoder/encoder.0/Relu_output_0"], [conv5_3], name="/encoder/encoder.28/Conv"),
@@ -443,8 +417,14 @@ def test_int8_marks_cover_the_encoder_up_to_conv5_3_and_leave_its_normalization_
     values = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1, 2]) for name in ("image", "descriptor")]
     eps = onnx.numpy_helper.from_array(np.asarray(1e-12, np.float32), "eps")
     graph = helper.make_graph(nodes, "fixture", values[:1], values[1:], [eps])
-    path = tmp_path / "model.onnx"
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)]), path)
+    return path
+
+
+def test_int8_marks_cover_the_encoder_up_to_conv5_3_and_leave_its_normalization_unsplit(
+    tmp_path: Path, builder: ModuleType
+) -> None:
+    path = _write_encoder_stand_in(tmp_path / "model.onnx")
 
     assert builder.annotate_int8_encoder(path) == {"int8": 1, "bfloat16": 1}
 
@@ -455,6 +435,23 @@ def test_int8_marks_cover_the_encoder_up_to_conv5_3_and_leave_its_normalization_
     }
     # No mark splits the normalization, so AFE can fuse it into one L2Norm that inherits conv5_3's BF16.
     assert marks == {"/encoder/encoder.0/Relu": "int8", "/encoder/encoder.28/Conv": "bfloat16"}
+
+
+@pytest.mark.parametrize("source_name", ["model.onnx", "sha256_model"])
+def test_a_mixed_build_marks_a_copy_and_leaves_the_converted_graph_as_published(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], source_name: str
+) -> None:
+    recipe = load_script("compile")
+    (tmp_path / "converted").mkdir()
+    (tmp_path / "build").mkdir()
+    model = _write_encoder_stand_in(tmp_path / "converted" / source_name)
+    published = model.read_bytes()
+
+    marked = recipe.mark_encoder_copy(model, tmp_path / "build")
+
+    assert marked == tmp_path / "build" / "model.onnx"
+    assert model.read_bytes() == published
+    assert sum(node.op_type == "AnnotatePrecision" for node in onnx.load(marked).graph.node) == 2
 
 
 def test_compiled_mpk_has_one_mla_segment_and_the_descriptor_interface(

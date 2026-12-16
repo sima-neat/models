@@ -30,7 +30,6 @@ conversion:
       model.safetensors: {sha256: d6888643d396f63c881f8658418609d6f8b98cc37653ee074b3b6769e4059ef5, size_bytes: 197852680}
       config.json: {sha256: a6891ae7041108d1bebdb0d5c98b0d085ed28c7df275df5cdf5e90d8bfc6d3cd, size_bytes: 595}
       LICENSE.md: {sha256: 25d122eb8f5b880fd23c736fb6ea8018ee45c12237e00b8a86d14c653904999e, size_bytes: 7503}
-  outputs: [weights.pth, reference.onnx]
 
 resources:
   license:
@@ -82,7 +81,8 @@ performance: {}
 # timm's ConvNeXt model cards print no scores; the DINOv3 paper's Table 15 does, at 256x256 and 512x512.
 # The published scores below come from a linear classifier that is not part of these weights, on larger inputs.
 # scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead, on the
-# reference.onnx convert.py exports.
+# converted model.onnx. It measured the value below on timm's network with the exact GELU, which the conversion
+# published before it published surgery.py's graph in its place.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py

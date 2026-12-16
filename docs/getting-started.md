@@ -22,8 +22,10 @@ You can still rebuild every model from its scripts.
 ```text
 ┌──────────────────┐  convert.py   ┌─────────────┐  compile.py   ┌───────────────┐
 │ Official model   │──────────────►│ ONNX model  │──────────────►│ MPK           │
-│ pinned in        │               │             │               │ runs on the   │
-│ model.yaml       │               │             │               │ DevKit        │
+│ pinned in        │  surgery.py   │ after       │               │ runs on the   │
+│ model.yaml       │               │ surgery,    │               │ DevKit        │
+│                  │               │ ready for   │               │               │
+│                  │               │ the compiler│               │               │
 └──────────────────┘               └─────────────┘               └───────────────┘
                                                                          │
                                          performance.py and accuracy.py  │
@@ -36,9 +38,12 @@ You can still rebuild every model from its scripts.
 
 1. `model.yaml` names the official model and pins its files, so everyone starts from the
    same bytes.
-2. `convert.py` downloads the official model and exports it to ONNX.
-3. `compile.py` prepares the ONNX for the chip and compiles it into an MPK, the archive
-   a DevKit runs. An 8-bit variant also needs calibration images.
+2. `convert.py` downloads the official model and exports it to ONNX. When the compiler
+   cannot read that graph as it is, `convert.py` rewrites it with the model's `surgery.py`.
+   The [conversion checks](conversion-artifacts.md#what-a-conversion-check-proves) vary
+   by model. For YOLO26n, the converter compares the ONNX outputs with PyTorch.
+3. `compile.py` quantizes that ONNX as it is and compiles it into an MPK, the archive a
+   DevKit runs. An 8-bit variant also needs calibration images.
 4. `performance.py` measures speed on the DevKit, and `accuracy.py` scores the model on
    its dataset.
 5. You compare your results with the model page.
@@ -171,7 +176,9 @@ scripts/run_model_conversion.sh models/yolo26n default build/yolo26n/onnx
 The runner creates a fresh Python environment in `build/yolo26n/onnx-venv`. It installs
 this repository and `models/yolo26n/scripts/requirements-convert.txt` there, then runs
 `convert.py`. `convert.py` downloads `yolo26n.pt`, checks it against the SHA-256 in
-`model.yaml`, and exports it to ONNX. `default` names the model's one conversion.
+`model.yaml`, and exports it to ONNX. It then cuts the graph with `surgery.py` at the raw
+detection heads, before the box decode, and compares the cut graph with PyTorch on ten seeded
+random images. `default` names the model's one conversion.
 
 The last line reads `Synthetic-input PyTorch/ONNX head check passed with seeds 123-132`,
 followed by the full path of `build/yolo26n/onnx/model.onnx`. `build/` is in
@@ -179,7 +186,8 @@ followed by the full path of `build/yolo26n/onnx/model.onnx`. `build/` is in
 
 Other models differ here:
 
-- A model that lists `conversion.outputs` in `model.yaml` writes those files instead of `model.onnx`.
+- A model that lists `conversion.outputs` in `model.yaml` writes those files instead of `model.onnx`. `rf_detr_nano`, for example, splits its export with `surgery.py` into `backbone.onnx` and `decoder.onnx`, one graph per model component.
+- A model without `surgery.py` writes the export as it is.
 - A model that pins an ONNX file under `compilation.source`, as [`models/resnet_50`](../models/resnet_50/model.yaml) does, has no `convert.py`. Skip this step. `model-registry fetch models/resnet_50` downloads the file, verifies it, and prints its path.
 
 ### 5. Compile the model
@@ -195,11 +203,26 @@ PYTHONPATH=tools python models/yolo26n/scripts/compile.py \
   --dataset "$calibration"
 ```
 
-`compile.py` works in three parts:
+`compile.py` works in two parts:
 
-1. It rewrites the graph with `surgery.py`, which cuts YOLO26n at its raw detection heads, before the box decode. A model without `surgery.py` compiles the ONNX as it is.
-2. It quantizes the graph. The `w8a8` build profile uses 20 calibration images to choose its INT8 ranges.
-3. It writes one MPK per model component. An MPK is the archive a DevKit runs.
+1. It quantizes the graph that `convert.py` wrote, without changing it. The `w8a8` build profile uses 20 calibration images to choose its INT8 ranges.
+2. It writes one MPK per model component. An MPK is the archive a DevKit runs.
+
+`compile.py` takes one `--model` per file the conversion wrote. YOLO26n writes one file. A
+model with several conversion outputs, such as `rf_detr_nano`, passes each of them, in any
+order. Its `w8a16_w16a16` build profile also calibrates and measures numerical fidelity on
+the same `coco-2017-cal` images:
+
+```bash
+PYTHONPATH=tools python models/rf_detr_nano/scripts/compile.py \
+  --model build/rf_detr_nano/onnx/backbone.onnx \
+  --model build/rf_detr_nano/onnx/decoder.onnx \
+  --output-dir build/rf_detr_nano/w8a16_w16a16 \
+  --build-profile w8a16_w16a16 \
+  --compile-invocation w8a16_w16a16 \
+  --dataset "$calibration" \
+  --fidelity-dataset "$calibration"
+```
 
 `PYTHONPATH=tools` lets `compile.py` import two packages from your clone: `model_registry`,
 which reads `model.yaml`, and `model_inputs`, which lists the calibration images.
@@ -220,7 +243,7 @@ Other models differ here:
 - The `w16a16` and `w8a16` build profiles take no `--dataset`.
 - A model that declares `numerical_fidelity` in `model.yaml`, such as `resnet_50`, also takes `--fidelity-dataset`. Pass the archive or directory of the dataset that `numerical_fidelity.dataset` names. Without it, `compile.py` stops before it compiles.
 - A model with several components, such as `rf_detr_nano`, writes one folder and one MPK per component.
-- `scripts/run_model_compilation.sh` is the runner CI uses. For a model whose `compilation.source` is `conversion`, it fetches the ONNX that CI published, which needs CI's registry credentials. Call `compile.py` with your own ONNX instead.
+- `scripts/run_model_compilation.sh` is the runner CI uses. For a model whose `compilation.source` is `conversion`, it fetches the conversion outputs that CI published and passes each as a `--model`. That fetch needs CI's registry credentials. Call `compile.py` with your own conversion outputs instead.
 
 ### 6. Copy the build and the dataset to the DevKit
 
@@ -385,7 +408,7 @@ describes that run.
 | `No module named 'model_registry'` | `PYTHONPATH` lacks `tools`, or the command runs outside the repository root. | Run the command from the repository root with `PYTHONPATH=tools`. |
 | `the INT8 build requires --dataset from dataset-registry` | `compile.py` ran for `w8a8` without `--dataset`. | Pass the calibration archive or directory from step 3. |
 | `cannot select 20 calibration images from 0 cal2017 images` | The calibration input has no folder named `cal2017`, or the folder holds fewer than 20 images. | Put at least 20 images in a folder named `cal2017`. |
-| `--model must be the verified ONNX source, not <path>` | The `--model` path does not end in `.onnx`. | Pass `build/yolo26n/onnx/model.onnx`. |
+| `pass one --model per conversion output: model.onnx` | The `--model` files do not match the names in `conversion.outputs`. | Pass `build/yolo26n/onnx/model.onnx`. For a model with several conversion outputs, pass one `--model` for each name the message lists. |
 | `has no images under val2017/` | The dataset directory does not hold `val2017/` directly. | Pass the folder that contains `val2017/` and `annotations/`. |
 | `No module named 'model_report'` | `PYTHONPATH` lacks `tools`, or the command runs outside the folder that holds `tools/`. | Run from `/media/nvme/neat-tests/yolo26n` with `PYTHONPATH=tools`. |
 | `No module named 'model_inputs'` | The DevKit folder lacks `tools/model_inputs`, which the model's scripts import. | Copy it as [step 6](#6-copy-the-build-and-the-dataset-to-the-devkit) does. |

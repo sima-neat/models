@@ -235,6 +235,14 @@ def test_compile_quantizes_without_calibration_data(
     assert recipe.load_model.return_value.quantize.call_args.kwargs["calibration_data"] is None
 
 
+def test_the_int8_activation_build_needs_the_calibration_dataset(load_script: Callable[[str], ModuleType]) -> None:
+    recipe = load_script("compile")
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, "w8a8_mixed", recipe.COMPONENT_ID)
+
+    with pytest.raises(ValueError, match="a w8a8 build calibrates; pass --dataset"):
+        recipe._calibration_data(parameters, None)
+
+
 def _write_cal_dataset(root: Path, counts: dict[str, int]) -> None:
     """A yfcc100m-keypoints cal directory with one pair per two consecutive images."""
     rng = np.random.default_rng(0)

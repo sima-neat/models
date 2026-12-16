@@ -50,9 +50,13 @@
       "properties": {
         "source": {"$ref": "#/$defs/source"},
         "outputs": {
-          "description": "File names scripts/convert.py writes, default [model.onnx]. compile.py receives the first as --model.",
+          "description": "File names scripts/convert.py writes, default [model.onnx]. The first is the ONNX graph compile.py compiles; further graphs and .json, .npy and .npz files the application or the compile reads may follow. compile.py receives each as a --model. None is manifest.json, which names the published bundle's own manifest.",
           "type": "array", "minItems": 1, "uniqueItems": true,
-          "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.(onnx|pt|pth)$"}
+          "prefixItems": [{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.onnx$"}],
+          "items": {
+            "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.(onnx|json|npy|npz)$",
+            "not": {"const": "manifest.json"}
+          }
         }
       }
     },

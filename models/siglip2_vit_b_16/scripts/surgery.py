@@ -1,25 +1,25 @@
 """Adapt SigLIP 2 in PyTorch, export ONNX and split its image and text encoders.
 
+convert.py calls prepare_model on the fetched checkpoint. prepare_model exports both encoders as one graph and
+splits it into image_encoder.onnx and text_encoder.onnx, the graphs the conversion publishes and compile.py compiles.
 The image and text encoders return their raw embeddings. The text encoder starts after token lookup,
 which the CPU performs, and pools the last of its 64 tokens. ImageNet scoring stays in accuracy.py.
-Surgery saves 64 prompts in a temporary sidecar file for text-encoder fidelity checks against FP32.
+The conversion also publishes prompts.npz, 64 prompts for text-encoder fidelity checks against FP32.
 
-Use --weights weights.pth --output-dir graphs to prepare the encoders. Surgery verifies
-PyTorch/ONNX parity and the committed runtime probes before compilation. To regenerate
-those probes, use --weights weights.pth --text-check check.npz --onnx graphs/model.onnx
-and update TEXT_CHECK_SHA256 in this script, accuracy.py and performance.py.
+To regenerate the committed runtime probes, use --checkpoint <fetched model.safetensors> --text-check check.npz
+--onnx <converted text_encoder.onnx>, with the converted prompts.npz beside it, and update TEXT_CHECK_SHA256 in
+this script, accuracy.py and performance.py.
 """
 
 import argparse
 import hashlib
-import io
 import json
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import onnx
-from calibration import CLASS_NAMES, preprocess_image
+from calibration import CLASS_NAMES
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 
 IMAGE_SIZE = 224
@@ -27,8 +27,12 @@ TEXT_LENGTH = 64
 EMBED_DIM = 768
 CLASS_COUNT = 1000
 FIDELITY_PROMPTS = 64
+# The files the conversion publishes after the two encoder graphs, in the order of conversion.outputs in model.yaml:
+# upstream's tokenizer, its token embedding table, and the fidelity prompts compile.py reads.
 TOKENIZER_FILE = "tokenizer.json"
 TOKEN_EMBEDDINGS_FILE = "token_embeddings.npy"
+PROMPTS_FILE = "prompts.npz"
+# The files the package ships under text_encoder/, as the conversion published them.
 RUNTIME_FILES = (TOKENIZER_FILE, TOKEN_EMBEDDINGS_FILE)
 INTERFACE = {
     "pixel_values": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
@@ -66,33 +70,19 @@ def validate_config(directory):
 
 
 def load_siglip(source):
-    """Restore the upstream model, processor and original assets from the conversion bundle."""
-    import torch
+    """Load upstream SigLIP 2 from the fetched checkpoint file and its processor from the files beside it."""
+    from safetensors.torch import load_file
     from transformers import AutoProcessor, SiglipConfig, SiglipModel
 
-    bundle = torch.load(source, map_location="cpu", weights_only=True)
-    with tempfile.TemporaryDirectory(prefix="siglip2-processor-") as directory:
-        directory = Path(directory)
-        for name, content in bundle["assets"].items():
-            (directory / name).write_bytes(content)
-        validate_config(directory)
-        processor = AutoProcessor.from_pretrained(directory, local_files_only=True)
-    config = SiglipConfig.from_dict(json.loads(bundle["assets"]["config.json"]))
+    validate_config(source.parent)
+    processor = AutoProcessor.from_pretrained(source.parent, local_files_only=True)
+    config = SiglipConfig.from_dict(json.loads((source.parent / "config.json").read_text(encoding="utf-8")))
     config._attn_implementation = "eager"
     config.text_config._attn_implementation = "eager"
     config.vision_config._attn_implementation = "eager"
     model = SiglipModel(config).float().eval()
-    model.load_state_dict(bundle["state_dict"], strict=True)
-    return model, processor, bundle["assets"]
-
-
-def write_runtime_files(siglip, assets, directory):
-    """Write the original tokenizer and FP32 lookup weights beside the exported text graph."""
-    directory.mkdir(parents=True, exist_ok=True)
-    tokenizer = assets[TOKENIZER_FILE]
-    (directory / TOKENIZER_FILE).write_bytes(tokenizer.encode("utf-8") if isinstance(tokenizer, str) else tokenizer)
-    table = siglip.text_model.embeddings.token_embedding.weight.detach().numpy()
-    np.save(directory / TOKEN_EMBEDDINGS_FILE, table, allow_pickle=False)
+    model.load_state_dict(load_file(str(source), device="cpu"), strict=True)
+    return model, processor
 
 
 def validate_export(path):
@@ -144,16 +134,16 @@ def check_prompts():
     return [template.format(CLASS_NAMES[index]).lower() for template, index in pairs]
 
 
-def write_text_check(checkpoint, onnx_path, output):
+def write_text_check(checkpoint, text_encoder_graph, output):
     """Write the text-encoder check: each check prompt's token IDs, the token embedding rows they use, and each
-    prompt's text embedding from the FP32 ONNX."""
+    prompt's text embedding from the converted FP32 text encoder."""
     import onnxruntime as ort
 
-    siglip, processor, _ = load_siglip(checkpoint)
+    siglip, processor = load_siglip(checkpoint)
     tokenizer = processor.tokenizer
 
     def token_ids(texts):
-        # Padded to the end to 64 tokens, as export_model() tokenizes.
+        # Padded to the end to 64 tokens, as prepare_model() tokenizes.
         return np.asarray(
             tokenizer(texts, padding="max_length", max_length=TEXT_LENGTH, truncation=True)["input_ids"], np.int32
         )
@@ -167,20 +157,19 @@ def write_text_check(checkpoint, onnx_path, output):
     def lookup(ids):
         return np.stack([rows[token] for token in ids.tolist()])
 
-    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-    pixel_values = np.zeros(INTERFACE["pixel_values"], np.float32)
+    session = ort.InferenceSession(str(text_encoder_graph), providers=["CPUExecutionProvider"])
 
     def text_embeds(token_embeds):
-        (embeds,) = session.run(["text_embeds"], {"pixel_values": pixel_values, "token_embeds": token_embeds[None]})
+        (embeds,) = session.run(["text_embeds"], {"token_embeds": token_embeds[None]})
         return embeds[0]
 
-    # The temporary sidecar holds the fidelity inputs prepared during export.
-    with np.load(onnx_path.parent / "prompts.npz", allow_pickle=False) as saved:
+    # The fidelity prompts the conversion published beside the text encoder.
+    with np.load(text_encoder_graph.with_name(PROMPTS_FILE), allow_pickle=False) as saved:
         embedded = saved["prompts"]
     np.testing.assert_array_equal(
         np.stack([lookup(ids) for ids in prompt_ids]),
         embedded,
-        err_msg="this tokenizer and lookup differ from the export's",
+        err_msg="this tokenizer and lookup differ from the conversion's",
     )
     row_ids = np.unique(check_ids)
     # Given an open file, np.savez keeps the output's name; it dates every entry 1980-01-01, so the same arrays give
@@ -202,11 +191,6 @@ def tokenize(tokenizer, texts):
     ]
 
 
-def text_features(siglip, input_ids):
-    features = siglip.get_text_features(input_ids=input_ids)
-    return getattr(features, "pooler_output", features)
-
-
 def adapted_model(siglip):
     import torch
 
@@ -225,60 +209,40 @@ def adapted_model(siglip):
     return SigLIP().eval()
 
 
-def validate_parity(path, siglip, pixel_values, prompt_ids, prompt_embeds):
-    import onnxruntime as ort
+def prepare_prompts(siglip, tokenizer):
+    """Prepare the fixed token IDs and embeddings used for export and fidelity checks."""
     import torch
 
-    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    with torch.inference_mode():
-        expected_image = siglip.get_image_features(pixel_values=pixel_values)
-        expected_image = getattr(expected_image, "pooler_output", expected_image).numpy()
-        expected_text = text_features(siglip, prompt_ids[:4]).numpy()
-    for index, image in enumerate(pixel_values):
-        (image_embeds,) = session.run(
-            ["image_embeds"], {"pixel_values": image[None].numpy(), "token_embeds": prompt_embeds[:1].numpy()}
-        )
-        np.testing.assert_allclose(image_embeds[0], expected_image[index], rtol=1e-3, atol=1e-3)
-    for index in range(4):
-        (text_embeds,) = session.run(
-            ["text_embeds"],
-            {"pixel_values": pixel_values[:1].numpy(), "token_embeds": prompt_embeds[index : index + 1].numpy()},
-        )
-        np.testing.assert_allclose(text_embeds[0], expected_text[index], rtol=1e-3, atol=1e-3)
-    print(f"PyTorch/ONNX check passed: {path}")
-
-
-def export_model(source, output_dir):
-    import torch
-    from PIL import Image
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    siglip, processor, assets = load_siglip(source)
-    write_runtime_files(siglip, assets, output_dir / "text_encoder")
-    prompt_ids = tokenize(processor.tokenizer, fidelity_prompts())
+    prompt_ids = tokenize(tokenizer, fidelity_prompts())
     with torch.inference_mode():
         prompt_embeds = siglip.text_model.embeddings.token_embedding(prompt_ids)
-    model = adapted_model(siglip)
+    return prompt_ids, prompt_embeds
+
+
+def seeded_images():
+    """Three seeded random images of different shapes."""
+    from PIL import Image
+
     rng = np.random.RandomState(0)
-    images = [
+    return [
         Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8))
         for h, w in ((300, 400), (400, 300), (224, 224))
     ]
-    pixel_values = processor(images=images, return_tensors="pt")["pixel_values"]
-    # Check the actual bundled processor against the preprocessing used for compilation fidelity.
-    for image, expected in zip(images, pixel_values.numpy(), strict=True):
-        content = io.BytesIO()
-        image.save(content, format="PNG")
-        # Pillow and the processor's Torchvision backend can round bilinear samples by one RGB level.
-        np.testing.assert_allclose(
-            preprocess_image(content.getvalue()).transpose(2, 0, 1), expected, rtol=0, atol=2 / 255 + 1e-6
-        )
+
+
+def seeded_pixel_values(processor):
+    """The seeded images, preprocessed by the checkpoint's processor."""
+    return processor(images=seeded_images(), return_tensors="pt")["pixel_values"]
+
+
+def export_onnx(model, pixel_values, prompt_embeds, output):
+    """Export the fixed interface and fold constant ONNX expressions."""
+    import torch
+
     with torch.inference_mode():
         torch.onnx.export(
             model,
-            (pixel_values[:1], prompt_embeds[:1]),
+            (pixel_values, prompt_embeds[:1]),
             str(output),
             input_names=list(INPUTS),
             output_names=list(OUTPUTS),
@@ -287,9 +251,6 @@ def export_model(source, output_dir):
         )
     fold_constants(output)
     validate_export(output)
-    validate_parity(output, siglip, pixel_values, prompt_ids, prompt_embeds)
-    np.savez(output_dir / "prompts.npz", prompts=prompt_embeds.numpy())
-    return output
 
 
 COMPONENT_GRAPHS = {
@@ -304,38 +265,14 @@ COMPONENT_GRAPHS = {
 }
 
 
-def graph_paths(directory):
-    return {component: directory / f"{component}.onnx" for component in COMPONENT_GRAPHS}
+# The graph file of each component, the first conversion outputs.
+GRAPH_FILES = {component: f"{component}.onnx" for component in COMPONENT_GRAPHS}
 
 
-def validate_text_check(source):
-    """Keep the committed runtime probes aligned with the exported text encoder."""
-    import onnxruntime as ort
-
-    content = Path(__file__).with_name("text_encoder_check.npz").read_bytes()
-    if hashlib.sha256(content).hexdigest() != TEXT_CHECK_SHA256:
-        raise ValueError("text_encoder_check.npz checksum does not match the exported probe contract")
-    with np.load(io.BytesIO(content), allow_pickle=False) as saved:
-        rows = dict(zip(saved["row_ids"].tolist(), saved["rows"]))
-        session = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
-        for ids, expected in zip(saved["token_ids"], saved["text_embeds"], strict=True):
-            embeddings = np.stack([rows[token] for token in ids.tolist()])[None]
-            (actual,) = session.run(
-                ["text_embeds"],
-                {
-                    "pixel_values": np.zeros(INTERFACE["pixel_values"], np.float32),
-                    "token_embeds": embeddings,
-                },
-            )
-            np.testing.assert_allclose(actual[0], expected, rtol=1e-4, atol=1e-4)
-
-
-def prepare_model(weights, directory):
-    """Export the adapted model and extract the two independently compiled encoders."""
-    source = export_model(weights, directory)
-    validate_text_check(source)
-    extractor = onnx.utils.Extractor(onnx.load(source))
-    paths = graph_paths(directory)
+def split_encoders(export, output_dir):
+    """Extract each encoder from the export into its own graph in output_dir."""
+    extractor = onnx.utils.Extractor(onnx.load(export))
+    paths = {component: output_dir / filename for component, filename in GRAPH_FILES.items()}
     for component, path in paths.items():
         graph = COMPONENT_GRAPHS[component]
         model = extractor.extract_model(list(graph["inputs"]), list(graph["outputs"]))
@@ -344,30 +281,36 @@ def prepare_model(weights, directory):
     return paths
 
 
+def prepare_model(source, output_dir):
+    """Adapt SigLIP 2 in PyTorch, export it, and split the independent encoders into output_dir. Returns the path
+    of each encoder graph."""
+    import torch
+
+    torch.set_num_threads(4)
+    siglip, processor = load_siglip(source)
+    _, prompt_embeds = prepare_prompts(siglip, processor.tokenizer)
+    # The export of both encoders is a work file; only the split graphs stay in output_dir.
+    with tempfile.TemporaryDirectory(prefix="export-", dir=output_dir) as work_dir:
+        export = Path(work_dir) / "model.onnx"
+        export_onnx(adapted_model(siglip), seeded_pixel_values(processor)[:1], prompt_embeds, export)
+        return split_encoders(export, output_dir)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, required=True)
-    target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--output-dir", type=Path)
-    target.add_argument("--text-check", type=Path, help="write the accuracy stage's text-encoder check to this file")
+    parser.add_argument("--checkpoint", type=Path, required=True, help="the fetched model.safetensors")
+    parser.add_argument("--text-check", type=Path, required=True, help="write the accuracy stage's text-encoder check")
     parser.add_argument(
         "--onnx",
         type=Path,
         metavar="ONNX",
-        help="with --text-check: the exported model.onnx whose text encoder embeds the check prompts",
+        required=True,
+        help="the converted text_encoder.onnx, which embeds the check prompts, with prompts.npz beside it",
     )
     args = parser.parse_args()
-    if (args.text_check is None) != (args.onnx is None):
-        parser.error("--text-check and --onnx go together")
-    if args.output_dir:
-        prepare_model(args.weights.resolve(), args.output_dir.resolve())
-    else:
-        write_text_check(args.weights.resolve(), args.onnx.resolve(), args.text_check.resolve())
-        checksum = hashlib.sha256(args.text_check.read_bytes()).hexdigest()
-        print(
-            f"Wrote {args.text_check}; set TEXT_CHECK_SHA256 in surgery.py, accuracy.py and performance.py "
-            f"to {checksum}"
-        )
+    write_text_check(args.checkpoint.resolve(), args.onnx.resolve(), args.text_check.resolve())
+    checksum = hashlib.sha256(args.text_check.read_bytes()).hexdigest()
+    print(f"Wrote {args.text_check}; set TEXT_CHECK_SHA256 in surgery.py, accuracy.py and performance.py to {checksum}")
 
 
 if __name__ == "__main__":

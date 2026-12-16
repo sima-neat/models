@@ -6,24 +6,22 @@ The encoder takes one window of log-mel features padded to a fixed length. Two m
 convolution, and `attention_bias` keeps every block's attention off the padded rows. The predictor and the joiner
 are exported unchanged, as one LSTM step and one joint step.
 
-Run with --weights weights.pth --build-profile w8a16 --output-dir graphs.
+convert.py calls prepare_model on the fetched Hugging Face checkpoint directory, which exports the three graphs
+for WINDOW and writes runtime_config.json, then upstream_encoder_difference, which checks the graphs against the
+upstream model on seeded inputs. compile.py compiles the published graphs and imports only names from here.
 """
 
 from __future__ import annotations
 
-import argparse
 import gc
 import json
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from model_registry.compile_script import component_parameters
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 
-MODEL_DIR = Path(__file__).resolve().parents[1]
 COMPONENT_ID = "model"
 
 SAMPLE_RATE = 16000
@@ -45,15 +43,18 @@ PREDICTOR_INPUTS = ("token", "hidden", "cell")
 PREDICTOR_OUTPUTS = ("prediction", "next_hidden", "next_cell")
 JOINER_INPUTS = ("encoder_frame", "predictor_output")
 JOINER_OUTPUTS = ("token_logits", "duration_logits")
-# The graphs prepare_model writes: the compiled component, then the two the CPU runs.
+# The files the conversion publishes, in the order of conversion.outputs in model.yaml: the graphs prepare_model
+# writes, the compiled component first, then the files the application reads. prepare_model writes
+# runtime_config.json, and convert.py writes the others as upstream holds them.
 GRAPHS = {COMPONENT_ID: "model.onnx", "predictor": "predictor.onnx", "joiner": "joiner.onnx"}
 WINDOW_PARAMETERS = ("left_seconds", "chunk_seconds", "right_seconds")
-BUNDLE_ENTRIES = {"state_dict", "assets", "frontend"}
 TOKENIZER_FILE = "tokenizer.json"
 PROCESSOR_FILE = "processor_config.json"
 FRONTEND_FILE = "frontend.npz"
 RUNTIME_CONFIG_FILE = "runtime_config.json"
 RUNTIME_FILES = (TOKENIZER_FILE, PROCESSOR_FILE, FRONTEND_FILE, RUNTIME_CONFIG_FILE)
+# The encoder's weights, which exceed the 2 GiB one ONNX file holds, as the external data of the encoder graph.
+ENCODER_WEIGHTS_FILE = f"{GRAPHS[COMPONENT_ID]}.ext"
 # The ONNX IR version every exported part and the joined encoder declare.
 IR_VERSION = 8
 
@@ -83,18 +84,6 @@ class Window:
     left_seconds: int
     chunk_seconds: int
     right_seconds: int
-
-    @classmethod
-    def from_parameters(cls, parameters: dict[str, Any]) -> Window:
-        """The window a build profile's component parameters in model.yaml declare."""
-        values = [parameters.get(name) for name in WINDOW_PARAMETERS]
-        _require(
-            all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in values)
-            and bool(values[1]),
-            f"the build parameters {WINDOW_PARAMETERS} must be whole seconds with a chunk of at least 1, "
-            f"found {values}",
-        )
-        return cls(*values)
 
     @property
     def mel_frames(self) -> int:
@@ -130,6 +119,12 @@ class Window:
     @property
     def output_shape(self) -> list[int]:
         return [1, self.encoded_frames, ENCODED_SIZE]
+
+
+# The window the conversion exports the encoder for: 10 seconds of earlier audio, 2 of new audio and 2 of
+# lookahead, so the first text arrives about 4 seconds after speech starts. It fixes every shape of the encoder
+# graph, so one conversion serves every build profile.
+WINDOW = Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
 
 
 def padding_inputs(window: Window, valid_mel_frames: int) -> tuple[np.ndarray, np.ndarray]:
@@ -299,23 +294,18 @@ def decoder_shapes(model: Any) -> dict[str, dict[str, list[int]]]:
     }
 
 
-def load_checkpoint(bundle: dict[str, Any], directory: Path) -> Any:
-    """Restore the pinned checkpoint from the conversion bundle and load it through transformers, offline."""
+def load_checkpoint(directory: Path) -> Any:
+    """The checkpoint in a Hugging Face model directory through transformers, offline, checked against the sizes
+    the rewrites assume."""
     import torch
-    from safetensors.torch import save_file
     from transformers import AutoModelForTDT
 
-    directory.mkdir(parents=True, exist_ok=False)
-    for name, content in bundle["assets"].items():
-        _require(Path(name).name == name and name.endswith(".json"), f"unexpected checkpoint file {name}")
-        (directory / name).write_bytes(content.encode("utf-8"))
-    save_file(bundle["state_dict"], directory / "model.safetensors", metadata={"format": "pt"})
     model = AutoModelForTDT.from_pretrained(
         directory, dtype=torch.float32, attn_implementation="sdpa", local_files_only=True
     ).eval()
 
     config, encoder = model.config, model.config.encoder_config
-    extractor = json.loads(bundle["assets"][PROCESSOR_FILE])["feature_extractor"]
+    extractor = json.loads((directory / PROCESSOR_FILE).read_text(encoding="utf-8"))["feature_extractor"]
     declared = {
         "sampling_rate": (extractor["sampling_rate"], SAMPLE_RATE),
         "hop_length": (extractor["hop_length"], HOP_LENGTH),
@@ -418,7 +408,7 @@ def export_encoder(model: Any, window: Window, path: Path) -> None:
         gc.collect()
     add(projection, (hidden_example,), ["hidden"], OUTPUT, "projection/", hidden)
     scratch.unlink()
-    onnx.save_model(joined, path, save_as_external_data=True, location=path.name + ".ext")
+    onnx.save_model(joined, path, save_as_external_data=True, location=ENCODER_WEIGHTS_FILE)
 
 
 def export_decoder(model: Any, paths: dict[str, Path]) -> None:
@@ -480,15 +470,6 @@ def runtime_config(model: Any, window: Window) -> dict[str, Any]:
     }
 
 
-def write_runtime_files(bundle: dict[str, Any], model: Any, window: Window, directory: Path) -> None:
-    """Write the files the CPU steps read: the tokenizer, the processor configuration, the log-mel frontend
-    arrays, and the runtime configuration."""
-    for name in (TOKENIZER_FILE, PROCESSOR_FILE):
-        (directory / name).write_bytes(bundle["assets"][name].encode("utf-8"))
-    np.savez(directory / FRONTEND_FILE, **{name: array.numpy() for name, array in bundle["frontend"].items()})
-    (directory / RUNTIME_CONFIG_FILE).write_text(json.dumps(runtime_config(model, window), indent=2) + "\n")
-
-
 def _session(path: Path) -> Any:
     import onnxruntime as ort
 
@@ -544,48 +525,34 @@ def compare_with_upstream(paths: dict[str, Path], model: Any, window: Window) ->
     return largest
 
 
-def prepare_model(source: Path, output_dir: Path, window: Window) -> dict[str, Path]:
-    """Export the rewritten encoder, the predictor and the joiner from the conversion bundle, write the runtime
-    files beside them, and check the graphs against the upstream model."""
+def upstream_encoder_difference(checkpoint_dir: Path, graphs: dict[str, Path]) -> float:
+    """Run the upstream model and the exported graphs on the same seeded inputs. Raises when they differ by more
+    than the tolerances; returns the encoder's largest difference."""
     import torch
 
-    output_dir.mkdir(parents=True, exist_ok=False)
     torch.set_num_threads(4)
-    bundle = torch.load(source, map_location="cpu", weights_only=True)
-    _require(set(bundle) == BUNDLE_ENTRIES, f"the bundle holds {sorted(bundle)}, expected {sorted(BUNDLE_ENTRIES)}")
+    return compare_with_upstream(graphs, load_checkpoint(checkpoint_dir), WINDOW)
+
+
+def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
+    """Export the rewritten encoder for WINDOW, the predictor and the joiner into output_dir, with
+    runtime_config.json. Returns the path of each graph: model, predictor and joiner."""
+    import torch
+
+    torch.set_num_threads(4)
     paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
-    with tempfile.TemporaryDirectory(dir=output_dir, prefix="checkpoint-") as checkpoint:
-        model = load_checkpoint(bundle, Path(checkpoint) / "checkpoint")
-        del bundle["state_dict"]
-        with torch.inference_mode():
-            export_encoder(model, window, paths[COMPONENT_ID])
-            export_decoder(model, paths)
-        validate_graph(paths[COMPONENT_ID], window.input_shapes, {OUTPUT: window.output_shape})
-        for name, shapes in decoder_shapes(model).items():
-            inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
-            validate_graph(
-                paths[name],
-                {key: shape for key, shape in shapes.items() if key in inputs},
-                {key: shape for key, shape in shapes.items() if key not in inputs},
-            )
-        write_runtime_files(bundle, model, window, output_dir)
-        largest = compare_with_upstream(paths, model, window)
-    print(
-        f"Upstream PyTorch/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
-        f"largest encoder difference {largest:.2e}: {paths[COMPONENT_ID]}"
-    )
+    model = load_checkpoint(checkpoint_dir)
+    with torch.inference_mode():
+        export_encoder(model, WINDOW, paths[COMPONENT_ID])
+        export_decoder(model, paths)
+    validate_graph(paths[COMPONENT_ID], WINDOW.input_shapes, {OUTPUT: WINDOW.output_shape})
+    for name, shapes in decoder_shapes(model).items():
+        inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
+        validate_graph(
+            paths[name],
+            {key: shape for key, shape in shapes.items() if key in inputs},
+            {key: shape for key, shape in shapes.items() if key not in inputs},
+        )
+    config = runtime_config(model, WINDOW)
+    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n")
     return paths
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, required=True, help="weights.pth from convert.py")
-    parser.add_argument("--build-profile", required=True, help="the profile whose window model.yaml declares")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    window = Window.from_parameters(component_parameters(MODEL_DIR, args.build_profile, COMPONENT_ID))
-    prepare_model(args.weights.resolve(), args.output_dir.resolve(), window)
-
-
-if __name__ == "__main__":
-    main()

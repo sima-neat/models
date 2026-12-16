@@ -37,6 +37,8 @@ conversion:
       model.safetensors: {sha256: 497b1dbcc8f9d115b806fb82d140d7e22e5b5c3fba45abefef39dd4f99c1f737, size_bytes: 121926336}
       config.json: {sha256: bee6f42c3ab26f9c11064a72080d87c6298d7b7fa0b49c0403ddb4db22020071, size_bytes: 5771}
       preprocessor_config.json: {sha256: d7a4562ce4ebbbba4904e82edcb415f3f7637c0b9e98752d2cbc6a06bdf25740, size_bytes: 442}
+  # The graph of each component, split and rewritten by surgery.py.
+  outputs: [backbone.onnx, decoder.onnx]
 
 compilation:
   format: onnx

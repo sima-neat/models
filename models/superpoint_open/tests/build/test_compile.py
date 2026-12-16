@@ -172,7 +172,6 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
     if precision == "w8a8":
         parameters |= {"calibration_bins": 2048, "calibration_samples": 2}
     monkeypatch.setattr(compile_module, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
-    monkeypatch.setattr(compile_module, "prepare_model", lambda source, output_dir: tmp_path / "heads.onnx")
     monkeypatch.setattr(compile_module, "check_quantized_keypoints", lambda source, quantized: (1.0, 1.0))
     monkeypatch.setattr(
         compile_module, "calibration_images", lambda dataset, count: np.zeros((count, 480, 640, 1), np.float32)

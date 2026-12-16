@@ -15,11 +15,11 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 import yaml
+from model_registry.conversion import conversion_outputs
 from model_registry.model import load_model, mpk_filename
 
 PROFILE_ID = "w8a16_w16a16"
 COMPONENT_IDS = ("vector_estimator", "vocoder")
-RUNTIME_DATA = "supertonic_runtime_data.npz"
 
 
 def _fixture_mpk(directory: Path, name: str, manifest: dict[str, Any]) -> Path:
@@ -59,7 +59,7 @@ def test_vector_estimator_runs_both_guidance_branches_in_one_call(load_script: C
 def test_the_cpu_files_come_from_the_revision_the_graphs_compile_from(model_dir: Path) -> None:
     # The text encoder feeds the vector estimator, so both come from one Supertone revision.
     authored = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))
-    compiled_from = authored["compilation"]["source"]
+    compiled_from = authored["conversion"]["source"]
     for resource in authored["resources"].values():
         pin = resource["source"]
         assert (pin["repository"], pin["revision"]) == (compiled_from["repository"], compiled_from["revision"])
@@ -150,36 +150,40 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
         assert recipe.audit_mpk(archive, component_id, batch_size)["output_sizes"] == output_sizes
 
 
+@pytest.mark.parametrize("content_addressed", [False, True], ids=["declared-names", "content-addressed"])
 def test_one_invocation_writes_both_mpks_and_compile_outputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], content_addressed: bool
 ) -> None:
     recipe = load_script("compile")
     model = load_model(recipe.MODEL_DIR)
-    phases: list[tuple[str, Path]] = []
+    estimator_name, vocoder_name, runtime_data_name = conversion_outputs(recipe.MODEL_DIR)
+    phases: list[tuple[str, Path, Path]] = []
 
-    def run_phase(_name: str, _target: Any, *, source: Path, temporary_dir: Path, profile_id: str,
-                  component_id: str, parameters: dict[str, Any]) -> None:
-        phases.append((component_id, source))
+    def run_phase(_name: str, _target: Any, *, graph: Path, runtime_data: Path, temporary_dir: Path,
+                  profile_id: str, component_id: str, parameters: dict[str, Any]) -> None:
+        phases.append((component_id, graph, runtime_data))
         work_dir = temporary_dir / component_id
         (work_dir / "compiled").mkdir(parents=True)
         name = mpk_filename(model, profile_id, component_id)
         _fixture_mpk(work_dir / "compiled", name, {})
         report = {"mpk": name, "derived_graph_sha256": component_id * 2, "batch_size": recipe._batch_size(parameters)}
         (work_dir / recipe.COMPILE_REPORT).write_text(json.dumps(report), encoding="utf-8")
-        if component_id == "vector_estimator":
-            (work_dir / RUNTIME_DATA).write_bytes(b"tables")
 
     monkeypatch.setattr(recipe, "_run_phase", run_phase)
-    onnx_dir = tmp_path / "source" / "onnx"
-    onnx_dir.mkdir(parents=True)
-    source = onnx_dir / "vector_estimator.onnx"
-    source.write_bytes(b"vector")
-    (onnx_dir / "vocoder.onnx").write_bytes(b"vocoder")
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    input_names = ("sha256_a", "sha256_b", "sha256_c") if content_addressed else (
+        estimator_name, vocoder_name, runtime_data_name
+    )
+    estimator, vocoder, runtime_data = (converted / name for name in input_names)
+    estimator.write_bytes(b"vector")
+    vocoder.write_bytes(b"vocoder")
+    runtime_data.write_bytes(b"tables")
     output = tmp_path / "out"
 
-    archives = recipe.compile_model(source, PROFILE_ID, output)
+    archives = recipe.compile_model(estimator, vocoder, runtime_data, PROFILE_ID, output)
 
-    assert phases == [("vector_estimator", source), ("vocoder", onnx_dir / "vocoder.onnx")]
+    assert phases == [("vector_estimator", estimator, runtime_data), ("vocoder", vocoder, runtime_data)]
     for component_id in COMPONENT_IDS:
         assert archives[component_id] == output / component_id / mpk_filename(model, PROFILE_ID, component_id)
         assert archives[component_id].is_file()
@@ -194,14 +198,17 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
     assert outputs["derived_graphs"] == [
         {"component_id": component_id, "sha256": component_id * 2} for component_id in COMPONENT_IDS
     ]
-    assert (output / RUNTIME_DATA).read_bytes() == b"tables"
+    assert (output / runtime_data_name).read_bytes() == b"tables"
     # The package carries the runtime tables, so the compile declares them with their checksum.
-    assert outputs["runtime_files"] == [{"path": RUNTIME_DATA, "sha256": hashlib.sha256(b"tables").hexdigest()}]
+    assert outputs["runtime_files"] == [{"path": runtime_data_name, "sha256": hashlib.sha256(b"tables").hexdigest()}]
     report = json.loads((output / "compile-report.json").read_text(encoding="utf-8"))
     assert report["components"]["vector_estimator"]["batch_size"] == 2
-    assert set(report["source_sha256"]) == {"vector_estimator.onnx", "vocoder.onnx"}
+    assert report["source_sha256"] == {
+        estimator_name: hashlib.sha256(b"vector").hexdigest(),
+        vocoder_name: hashlib.sha256(b"vocoder").hexdigest(),
+    }
     with pytest.raises(FileExistsError):
-        recipe.compile_model(source, PROFILE_ID, output)
+        recipe.compile_model(estimator, vocoder, runtime_data, PROFILE_ID, output)
 
 
 def test_runtime_inputs_are_deterministic_and_length_selected(load_script: Callable[[str], ModuleType]) -> None:
@@ -243,18 +250,19 @@ def test_build_holds_both_mpks_at_their_batch_sizes_and_the_runtime_data(
     runtime = load_script("runtime_inputs")
     model = load_model(model_dir)
     parameters = recipe._component_parameters(model, build_profile)
+    _, _, runtime_data_name = conversion_outputs(model_dir)
     for component_id in COMPONENT_IDS:
         archive = compiled / component_id / mpk_filename(model, build_profile, component_id)
         recipe.audit_mpk(archive, component_id, recipe._batch_size(parameters[component_id]))
-    with np.load(compiled / RUNTIME_DATA) as archive:
+    with np.load(compiled / runtime_data_name) as archive:
         rope_bank = runtime.validate_rope_bank(archive[runtime.ROPE_TABLE_KEY])
         assert rope_bank.shape == runtime.ROPE_BANK_SHAPE
         for name in ("conditional_style_key", "unconditional_text", "unconditional_style_key",
                      "unconditional_style_value"):
             assert np.isfinite(archive[name]).all(), name
     outputs = json.loads((compiled / "compile-outputs.json").read_text(encoding="utf-8"))
-    digest = hashlib.sha256((compiled / RUNTIME_DATA).read_bytes()).hexdigest()
-    assert outputs["runtime_files"] == [{"path": RUNTIME_DATA, "sha256": digest}]
+    digest = hashlib.sha256((compiled / runtime_data_name).read_bytes()).hexdigest()
+    assert outputs["runtime_files"] == [{"path": runtime_data_name, "sha256": digest}]
 
 
 def test_quantized_components_agree_with_the_float_graphs(compiled: Path) -> None:
