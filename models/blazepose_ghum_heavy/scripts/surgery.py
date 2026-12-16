@@ -92,7 +92,7 @@ def _replace_channel_pads(model: onnx.ModelProto) -> None:
 
 
 def validate_rewrite(source: Path, prepared: Path) -> None:
-    """Require the prepared graph to reproduce the converted ONNX's kept outputs in ONNX Runtime."""
+    """Require the prepared graph to reproduce the export's kept outputs in ONNX Runtime."""
     import onnxruntime as ort
 
     reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
@@ -104,7 +104,7 @@ def validate_rewrite(source: Path, prepared: Path) -> None:
         for name, expected_value, actual_value in zip(OUTPUTS, expected, actual, strict=True):
             error = float(np.max(np.abs(actual_value - expected_value)))
             if not np.isfinite(actual_value).all() or error > TOLERANCE:
-                raise RuntimeError(f"prepared output {name} differs from the converted graph by {error} (seed {seed})")
+                raise RuntimeError(f"prepared output {name} differs from the export by {error} (seed {seed})")
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:

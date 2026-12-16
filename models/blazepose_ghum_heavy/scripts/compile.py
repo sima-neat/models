@@ -87,8 +87,8 @@ def landmark_scores(identity: np.ndarray) -> dict[str, np.ndarray]:
     return {name: 0.5 * (1 + np.tanh(records[:, channel] / 2)) for name, channel in LANDMARK_SCORES.items()}
 
 
-def compare_kept_outputs(source: Path, quantized: Any, samples: np.ndarray) -> list[dict[str, tuple[np.ndarray, ...]]]:
-    """Pair each sample's kept outputs of the converted ONNX with the quantized graph's, and their landmark scores,
+def fidelity_pairs(source: Path, quantized: Any, samples: np.ndarray) -> list[dict[str, tuple[np.ndarray, ...]]]:
+    """Pair each sample's outputs of the converted ONNX with the quantized graph's, and their landmark scores,
     for write_fidelity_report.
 
     model_registry.fidelity.compare_with_onnx feeds the ONNX channels first, and this ONNX takes its crop channels
@@ -194,7 +194,7 @@ def main() -> int:
         build_dir = Path(temporary)
         quantized = quantize(model, profile_id, arguments.dataset)
         # Before the MLA compile, so a broken quantization shows early.
-        compared = compare_kept_outputs(model, quantized, fidelity_samples(arguments.fidelity_dataset))
+        compared = fidelity_pairs(model, quantized, fidelity_samples(arguments.fidelity_dataset))
         arguments.output_dir.mkdir(parents=True, exist_ok=False)
         write_fidelity_report(MODEL_DIR, profile_id, compared, arguments.output_dir, reference=REFERENCE)
         archive = compile_model(quantized, build_dir, arguments.output_dir / COMPONENT_ID, profile_id)

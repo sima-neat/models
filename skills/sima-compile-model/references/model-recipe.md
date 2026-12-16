@@ -189,12 +189,12 @@ calls `surgery.py` and publishes the graphs after surgery.
   Some converters write the graph before checking it. On failure, discard the
   outputs and retry in a new directory. On success, keep any external data file,
   such as `model.onnx.ext`, beside its ONNX graph so the loader can find it.
-- tf2onnx names the constants it folds with numbers that change between runs,
-  and records the source file's path in the graph's `doc_string`, so two
-  conversions of one TFLite file differ in bytes, and each new conversion
-  recompiles every build of the model. Rename the initializers in order of first
-  use and clear the doc strings, as BlazePose GHUM Heavy's `convert.py` does in
-  `name_constants`, and two conversions write the same file.
+- tf2onnx numbers the constants it folds differently on each run, and records
+  the source file's path in the graph's `doc_string`. Two conversions of one
+  TFLite file then differ in bytes, and each new conversion recompiles every
+  build of the model. Rename the initializers in order of first use and clear
+  the doc strings, as BlazePose GHUM Heavy's `convert.py` does in
+  `name_constants`. Two conversions then write the same file.
 - `requirements-convert.txt` pins every package `convert.py` and `surgery.py`
   import, because the conversion environment comes from that file.
   `requirements-convert-nodeps.txt` optionally pins packages to install without
@@ -363,8 +363,8 @@ its components in one invocation named after it. The recipe does this:
 - `numerical_fidelity` lists every output. When one output packs values of
   different scales, such as pixel coordinates beside logits, its cosine follows
   the large values: negating every visibility and presence logit in BlazePose
-  GHUM Heavy's landmark output leaves its cosine at 0.993. The recipe then also
-  compares the small values as named parts of the output, such as
+  GHUM Heavy's landmark output leaves its cosine at 0.993. In that case the
+  recipe also compares the small values as named parts of the output, such as
   `Identity.visibility`, and the compile test limits their absolute error. Limit
   the mean error when a good build's largest error already spans much of the
   range: BlazePose's `w16a16` visibility moved by up to 0.28 and by 0.028 on

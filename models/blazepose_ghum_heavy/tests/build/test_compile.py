@@ -28,7 +28,7 @@ MEAN_ERRORS = {"Identity.visibility": 0.26}  # mean error 0.028
 
 
 def _source_graph(channel_pads: tuple[str, ...], case: str = "valid") -> onnx.ModelProto:
-    """The converted interface: three channel Pads and a spatial Pad on the kept outputs, two outputs to drop."""
+    """The tf2onnx export's interface: three channel Pads and a spatial Pad on the kept outputs, two outputs to drop."""
     rng = np.random.RandomState(0)
     nodes = [helper.make_node("Transpose", ["input_1"], ["nchw"], perm=[0, 3, 1, 2])]
     initializers = []
@@ -89,6 +89,12 @@ def source(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> Path:
     path = tmp_path / "model.onnx"
     onnx.save(_source_graph(load_script("surgery").CHANNEL_PADS), path)
     return path
+
+
+@pytest.fixture
+def cut_graph(tmp_path: Path, source: Path, load_script: Callable[[str], ModuleType]) -> Path:
+    """The source cut by surgery.py, which is what the conversion publishes and compile.py receives."""
+    return load_script("surgery").prepare_model(source, tmp_path / "out")
 
 
 def test_crop_square_scales_the_longer_box_side_by_1_65_around_its_center_and_rejects_an_empty_box(
@@ -291,8 +297,8 @@ class Quantized:
         return [value + offset for value, offset in zip(values, self.offsets.values())]
 
 
-def test_fidelity_pairs_each_kept_output_of_the_converted_graph_with_the_quantized_one(
-    source: Path, load_script: Callable[[str], ModuleType]
+def test_fidelity_pairs_each_output_of_the_converted_graph_with_the_quantized_one(
+    cut_graph: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
     # The real numpy and InputName, so the comparison runs; the conftest replaces the compiler's packages.
@@ -300,7 +306,7 @@ def test_fidelity_pairs_each_kept_output_of_the_converted_graph_with_the_quantiz
     offsets = {"Identity": 0.5, "Identity_1": 0.01, "Identity_4": 0.02}
     samples = np.random.RandomState(0).uniform(0, 1, (2, 256, 256, 3)).astype(np.float32)
 
-    compared = recipe.compare_kept_outputs(source, Quantized(source, offsets), samples)
+    compared = recipe.fidelity_pairs(cut_graph, Quantized(cut_graph, offsets), samples)
 
     declared = recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]["outputs"]
     assert [list(pairs) for pairs in compared] == [declared] * 2
@@ -315,15 +321,15 @@ def test_fidelity_pairs_each_kept_output_of_the_converted_graph_with_the_quantiz
 
 
 def test_fidelity_rejects_quantized_outputs_out_of_order(
-    source: Path, load_script: Callable[[str], ModuleType]
+    cut_graph: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
     recipe.InputName = str
     samples = np.zeros((1, 256, 256, 3), np.float32)
-    reordered = Quantized(source, {"Identity_4": 0, "Identity": 0, "Identity_1": 0})
+    reordered = Quantized(cut_graph, {"Identity_4": 0, "Identity": 0, "Identity_1": 0})
 
     with pytest.raises(RuntimeError, match="do not follow"):
-        recipe.compare_kept_outputs(source, reordered, samples)
+        recipe.fidelity_pairs(cut_graph, reordered, samples)
 
 
 @pytest.mark.parametrize("change", [-1.0, 0.0])

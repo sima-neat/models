@@ -69,10 +69,10 @@ MLA segment.
 
 Apply it only when:
 
-- the `pads` input is a constant initializer;
+- the `pads` input is a constant initializer
 - the Pad has no `constant_value` input and no attribute other than
-  `mode` set to `constant`, so it pads with zeros; and
-- every pad is zero except the end of axis 1 of an NCHW tensor.
+  `mode` set to `constant`, so it pads with zeros
+- every pad is zero except the end of axis 1 of an NCHW tensor
 
 Find each Pad by its tensor name, not by this shape, so an upstream change that
 moves a Pad fails the check. Validate the rewrite in ONNX Runtime on several

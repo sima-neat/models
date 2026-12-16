@@ -193,7 +193,7 @@ When a model takes a crop around one object, such as a single-person landmark
 model behind a detector, crop each labelled object from its ground-truth box
 with the scale the application that runs the model uses. Score each crop by the
 model's presence or confidence output, and state the scale. The scale moves the
-score, and the score leaves out detection, so it does not compare with a
+score. The score also leaves out detection, so it does not compare with a
 detector's score on the same split.
 [BlazePose GHUM Heavy](https://github.com/sima-neat/models/tree/develop/models/blazepose_ghum_heavy)
 crops each labelled COCO val2017 person as a square 1.65 times its box's longer
@@ -230,12 +230,11 @@ on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
 
 OpenCV changes a crop's pixels the same way: its bilinear `warpAffine` rounds
-differently in 4.x and 5.x. The OpenCV that a DevKit's PyNeat environment
-holds differs between boards and over time, so pin `opencv-python-headless` in
-`scripts/requirements-accuracy.txt` when the accuracy script uses OpenCV, and
-run the FP32 baseline with the same version. CI scored the same BlazePose GHUM
-Heavy `w16a16` MPK at keypoint mAP 0.2077 with OpenCV 5.1, and a DevKit scores
-it at 0.2093 with the pinned 4.11.
+differently in 4.x and 5.x. The OpenCV in a DevKit's PyNeat environment differs
+between boards and over time. When the accuracy script uses OpenCV, pin
+`opencv-python-headless` in `scripts/requirements-accuracy.txt`, and run the
+FP32 baseline with the same version. The same BlazePose GHUM Heavy `w16a16` MPK
+scored keypoint mAP 0.2077 with OpenCV 5.1 and 0.2093 with the pinned 4.11.
 
 Before you record a speech baseline, read the transcripts with the most errors
 to verify that no recording hit a decoding failure or truncation.
