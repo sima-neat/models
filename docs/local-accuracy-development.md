@@ -205,6 +205,14 @@ tag, before scoring. A model whose accuracy datasets require `wer`,
 into its accuracy fingerprint, so a change to one of them reruns only those
 models.
 
+A robot policy measured in a simulator, such as SmolVLA LIBERO, scores episodes
+that a simulator host runs on a GPU machine while `accuracy.py` drives the robot
+from the DevKit with `model_inputs.closed_loop`. [Closed-loop
+accuracy](closed-loop-accuracy.md) shows the two machines and how to run them.
+The model's accuracy fingerprint hashes the host it uses, listed in
+`SIMULATOR_HOST_TOOLING` by the dataset ID and variant it serves, so a change to
+the host reruns only the models on that dataset.
+
 ### Run it on a DevKit
 
 `scripts/run_model_accuracy.sh` runs the stage the way CI does, against the

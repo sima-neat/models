@@ -16,6 +16,7 @@ from model_registry.fingerprints import (
     COMPILE_TOOLING,
     FIDELITY_TOOLING,
     GENAI_TRANSCRIPTION_TOOLING,
+    SIMULATOR_HOST_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_METRICS,
     SPEECH_PERFORMANCE_TOOLING,
@@ -504,6 +505,32 @@ def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
     assert after[1] != before[1]
 
 
+@pytest.mark.parametrize("dataset, host", [(dataset, host) for dataset, host in SIMULATOR_HOST_TOOLING.items()])
+def test_only_models_on_a_simulator_hosts_dataset_rerun_when_the_host_changes(
+    tmp_path: Path, dataset: tuple[str, str], host: tuple[str, ...]
+) -> None:
+    """A change to a simulator host, its broker or the DevKit's end of the connection reruns the accuracy of models
+    that evaluate the dataset the host serves, and no other model's."""
+    model_dir = _copy_repository(tmp_path, "rf_detr_small")
+    detector = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
+    policy = copy.deepcopy(detector)
+    for declared in policy["accuracy"]["datasets"].values():
+        declared["id"], declared["variant"] = dataset
+
+    def fingerprints() -> list[str]:
+        return [benchmark_fingerprint(tmp_path, model, "w8a8_w16a16", RF_DETR_BUILDS, "accuracy")
+                for model in (detector, policy)]
+
+    for relative in host:
+        before = fingerprints()
+        path = tmp_path / relative
+        path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+        after = fingerprints()
+
+        assert after[0] == before[0], relative
+        assert after[1] != before[1], relative
+
+
 def test_accuracy_fingerprint_covers_the_model_datasets_and_their_requirements(tmp_path: Path) -> None:
     """Accuracy reruns when what the model must report on its datasets changes, and for nothing else there."""
     model_dir = _copy_repository(tmp_path, "rf_detr_small")
@@ -857,6 +884,29 @@ def test_llima_compile_fingerprint_tracks_source_compiler_and_graph_settings(tmp
     manifest.write_text(yaml.safe_dump(model, sort_keys=False))
 
     assert compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler) != before
+
+
+def test_llima_compile_fingerprint_tracks_a_calibration_only_when_a_profile_names_one(tmp_path):
+    model_id = "qwen3_5_0_8b"
+    for folder in ("schemas", "taxonomies", "datasets", f"models/{model_id}"):
+        shutil.copytree(ROOT / folder, tmp_path / folder)
+    manifest = tmp_path / "models" / model_id / "model.yaml"
+    model = yaml.safe_load(manifest.read_text())
+    compiler = "3.0.0+develop.000000000000"
+    before = compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler)
+    dataset = {"id": "libero", "variant": "cal", "sha256": "a" * 64, "size_bytes": 1}
+    model["calibrations"] = [{"id": "libero-cal", "dataset": dataset}]
+    manifest.write_text(yaml.safe_dump(model, sort_keys=False))
+    assert compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler) == before
+
+    model["build_profiles"]["w4a16"]["calibration_dataset"] = "libero-cal"
+    manifest.write_text(yaml.safe_dump(model, sort_keys=False))
+    named = compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler)
+    assert named != before
+
+    dataset["sha256"] = "b" * 64
+    manifest.write_text(yaml.safe_dump(model, sort_keys=False))
+    assert compile_fingerprint(tmp_path, model_id, "w4a16", "w4a16", compiler) not in {before, named}
 
 
 def test_market_inheritance_and_fingerprint_stability(model_repository):

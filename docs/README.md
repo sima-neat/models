@@ -80,6 +80,9 @@ Use these references when the model needs them:
   registered dataset resolution, and adding a dataset or variant.
 - [Accuracy and fidelity](local-accuracy-development.md): compile-time
   numerical fidelity and DevKit task accuracy.
+- [Closed-loop accuracy of robot policies](closed-loop-accuracy.md): a
+  simulator on a GPU machine with the policy on a DevKit, to reproduce a robot
+  policy's task success.
 - [DevKit performance](benchmarking.md): the performance script, its
   workload, and how results are published.
 - [`model.yaml` reference](metadata-schema.md): the meaning of each field.

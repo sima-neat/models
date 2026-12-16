@@ -81,7 +81,9 @@ jobs:
       - name: Resolve Vulcan environment
         id: environment
         env:
-          REQUESTED_ENVIRONMENT: ${{ vars.VULCAN_ENV }}
+          # For a one-off try only, not to be merged: this branch's builds run in staging, where the
+          # compiler image of its pin exists.
+          REQUESTED_ENVIRONMENT: staging
         run: |
           set -euo pipefail
           environment="${REQUESTED_ENVIRONMENT:?Set VULCAN_ENV to staging or production}"

@@ -16,6 +16,7 @@ from model_registry.fingerprints import (
     GENAI_TRANSCRIPTION_TOOLING,
     LLIMA_PERFORMANCE_TOOLING,
     PERFORMANCE_TOOLING,
+    SIMULATOR_HOST_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_PERFORMANCE_TOOLING,
 )
@@ -1221,6 +1222,8 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     ("tools/model_inputs/fleurs.py", "core", True),
     ("tools/model_inputs/subset.py", "llima", True),
     ("tools/model_inputs/genai_transcription.py", "core", True),
+    ("tools/simulator_hosts/lerobot_libero/simulation.py", "core", True),
+    ("tools/model_inputs/closed_loop.py", "llima", True),
 ])
 def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, backend, rejected) -> None:
     stage = load_workflow()["jobs"]["stage"]
@@ -1230,6 +1233,7 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
     source = tmp_path / "_source"
     for item in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *LLIMA_PERFORMANCE_TOOLING, *SPEECH_ACCURACY_TOOLING,
                  *SPEECH_PERFORMANCE_TOOLING, FRAME_TOOLING, GENAI_TRANSCRIPTION_TOOLING,
+                 *(path for host in SIMULATOR_HOST_TOOLING.values() for path in host),
                  "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}:
         (source / item).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / item, source / item)

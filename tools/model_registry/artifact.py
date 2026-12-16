@@ -17,8 +17,13 @@ from .source import HF_URI_RE
 
 def save_llima_recipe(
     scripts: Path, destination: Path, arguments: list[str], checkpoints: dict[str, str],
+    datasets: dict[str, tuple[str, str]] | None = None,
 ) -> None:
-    """Write a direct reproduction command and copy its Python helpers."""
+    """Write a direct reproduction command and copy its Python helpers.
+
+    ``datasets`` maps each folder the command reads a dataset from to the Dataset Registry ID and variant of the
+    archive unpacked there.
+    """
     header = "#!/usr/bin/env bash\n\n"
     for name, uri in checkpoints.items():
         match = HF_URI_RE.fullmatch(uri)
@@ -26,6 +31,9 @@ def save_llima_recipe(
             raise ValidationError("LLiMa reproduction recipes require pinned Hugging Face model sources")
         repository = f'{match["owner"]}/{match["repo"]}'
         header += f'# hf download {shlex.quote(repository)} --local-dir {shlex.quote(name)}\n'
+    for name, (dataset_id, variant) in (datasets or {}).items():
+        header += (f'# dataset-registry resolve {shlex.quote(dataset_id)} --variant {shlex.quote(variant)}, '
+                   f'then unpack the archive it names into {shlex.quote(name)}\n')
     if (scripts / "compile.py").is_file():
         command = 'python3 "$(dirname "$0")/compile.py" ' + shlex.join(arguments[:2])
         jobs = "--num_processes"

@@ -159,6 +159,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | FLEURS | automatic speech recognition | `wer` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
+| LIBERO | robot manipulation | `libero_success_rate` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
 | Scene Flow | depth estimation | `epe` |
@@ -186,6 +187,43 @@ editing mode against references edited the same way, or report it beside the
 word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
+
+## Closed-loop benchmarks
+
+A robot policy scored by the tasks it completes in a simulator, such as LIBERO,
+needs a GPU to render the simulator, which a DevKit lacks. The benchmark's own
+evaluation loop then runs on a GPU machine, the simulator host, from
+[`tools/simulator_hosts`](https://github.com/sima-neat/models/tree/main/tools/simulator_hosts),
+and the model's `accuracy.py` drives the robot from the DevKit: it loads the
+compiled policy, serves on `POLICY_HOST:POLICY_PORT`, which the host connects
+to, answers each request, and at the end sends its report to the host, which
+keeps it with its own results. Both machines run the same commit of the Models
+repository, and the connection is plain TCP without a login, so keep it on a
+private network or in a tunnel; `SIMULATOR_HOST_TOKEN`, set on both machines,
+makes sure both ends belong to the same run.
+[Closed-loop accuracy](https://github.com/sima-neat/models/blob/main/docs/closed-loop-accuracy.md)
+gives the commands for one GPU machine and one DevKit.
+
+- The dataset is the benchmark's episode manifest, and the script draws whole
+  episodes with `subset.sample`. The host refuses a manifest that differs from
+  its own installation, because other step caps or initial states make a score
+  that does not compare.
+- Draw any randomness the policy takes, such as flow-matching noise, from the
+  episode's seed and the request's index. The result then does not depend on how
+  many simulator copies run, and the FP32 baseline can use the same noise.
+- Check the feed before the episodes: run the same saved observations and noise
+  through the FP32 policy and the compiled one, and compare their action chunks.
+  Judge by the median over the requests and the share at or above 0.999: for
+  SmolVLA LIBERO they are 0.99988 and 93 % when fed as in training, 0.76 and 0
+  with the camera images not turned by 180 degrees, and 0.85 and 0 with the
+  cameras swapped. A few chunks score about 0.96 even when fed
+  right, where the gripper closes or opens a few steps apart from the FP32
+  chunk's, so the mean and the minimum mislead. A wrong feed otherwise shows
+  only as a lower success rate.
+- Episodes do not repeat exactly from run to run. Two identical DevKit runs of
+  all 400 LIBERO episodes ended the same way in 399 of them and scored 338 and
+  337, so a 400-episode score moves by well under one point between runs, while a
+  suite of 100 episodes moves more.
 
 ## FP32 baseline
 

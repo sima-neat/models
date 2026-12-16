@@ -1,18 +1,22 @@
-"""Tests for the image listing, image reading, 720p frame, FLEURS recordings, and GenAI server requests that model
-scripts share."""
+"""Tests for the image listing, image reading, 720p frame, FLEURS recordings, GenAI server requests, and the DevKit
+end of closed-loop accuracy runs that model scripts share."""
 
 from __future__ import annotations
 
 import io
+import json
 import random
+import socket
 import struct
 import tarfile
+import threading
+import time
 import wave
 from pathlib import Path
 
 import numpy as np
 import pytest
-from model_inputs import fleurs, genai_transcription, subset
+from model_inputs import closed_loop, fleurs, genai_transcription, subset
 from model_inputs.frame import FILL, FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.images import image_names, read_images
 
@@ -312,3 +316,401 @@ def test_genai_request_asks_the_served_model_for_the_whole_transcript_in_the_giv
     }
     assert fields == {"model": b"asr", "language": b"auto", "stream": b"false", "file": b"RIFFwav"}
     assert parts[-1] == b"--\r\n"
+
+
+# ---------------------------------------------------------------------- closed_loop: the DevKit end
+
+TOKEN = "run-token"
+EPISODE = {"suite": "libero_goal", "task": 3, "episode": 7, "seed": 1007}
+
+
+def _free_address() -> tuple[str, int]:
+    with socket.create_server(("127.0.0.1", 0)) as probe:
+        return probe.getsockname()[:2]
+
+
+def _report(run: closed_loop.Run) -> dict[str, bytes]:
+    return {"episodes.jsonl": b"".join(json.dumps(record).encode() + b"\n" for record in run.records)}
+
+
+def _devkit(address, policy=None, report=_report, hello=None, token=TOKEN, **limits):
+    """The DevKit's end in a thread: its Run, its SystemExit message or another exception lands in `results`."""
+    results: dict = {}
+
+    def run() -> None:
+        try:
+            results["run"] = closed_loop.answer_requests(address, token, hello or {}, policy or _echo_policy, report,
+                                                         **limits)
+        except SystemExit as error:
+            results["exit"] = str(error)
+        except Exception as error:
+            results["error"] = error
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, results
+
+
+def _connect(address: tuple[str, int]) -> socket.socket:
+    """The host's dial, again until the DevKit listens."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return socket.create_connection(address, timeout=10)
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
+
+
+def _join(address: tuple[str, int], **accept) -> tuple[socket.socket, dict]:
+    """A stand-in simulator host: connect, read the DevKit's hello and accept it."""
+    connection = _connect(address)
+    hello, _ = closed_loop.receive_frame(connection)
+    closed_loop.send_frame(connection, {"op": "accept", **accept})
+    return connection, hello
+
+
+def _finish(connection: socket.socket, records: list[dict]) -> tuple[dict, dict]:
+    closed_loop.send_frame(connection, {"op": "done", "records": records})
+    return closed_loop.receive_frame(connection)
+
+
+def _request(connection: socket.socket, request_id: int, value: float) -> None:
+    closed_loop.send_frame(
+        connection,
+        {"op": "request", "id": request_id, "episode": EPISODE, "index": request_id, "text": "open the drawer"},
+        {"observation.state": np.full(8, value, np.float32)},
+    )
+
+
+def _echo_policy(request: closed_loop.Request) -> dict[str, np.ndarray]:
+    return {"actions": np.full((50, 7), request.arrays["observation.state"][0], np.float32)}
+
+
+@pytest.mark.parametrize(
+    "arrays",
+    [
+        {},
+        {"image": np.arange(12, dtype=np.uint8).reshape(2, 2, 3), "state": np.linspace(0, 1, 8, dtype=np.float32)},
+        {"big_endian": np.arange(4, dtype=">f4"), "empty": np.zeros((0, 7), np.float32)},
+    ],
+)
+def test_frame_round_trip_keeps_names_dtypes_shapes_and_values(arrays):
+    left, right = socket.socketpair()
+
+    closed_loop.send_frame(left, {"op": "request", "id": 1}, arrays)
+    header, received = closed_loop.receive_frame(right)
+
+    assert header == {"op": "request", "id": 1}
+    assert list(received) == list(arrays)
+    for name, array in arrays.items():
+        assert received[name].dtype == array.dtype.newbyteorder("<")
+        np.testing.assert_array_equal(received[name], array)
+
+
+def _framed(body: bytes) -> bytes:
+    return len(body).to_bytes(4, "big") + body
+
+
+@pytest.mark.parametrize(
+    "frame, error",
+    [
+        ((closed_loop.MAX_HEADER_BYTES + 1).to_bytes(4, "big"), "header of"),
+        (_framed(b"{}"), "malformed"),
+        (_framed(b"not json"), "malformed"),
+        (_framed(b'{"arrays":[{"name":"x","dtype":"object","shape":[1]}]}'), "malformed"),
+        (_framed(b'{"arrays":[{"name":"x","dtype":"uint8","shape":[99999999]}]}'), "payload of"),
+        (_framed(b'{"arrays":[{"name":"x","dtype":"uint8","shape":[4294967296,4294967296]}]}'), "payload of"),
+        (_framed(b"[]"), "malformed"),
+        (_framed(b'"text"'), "malformed"),
+        (_framed(b'{"arrays":{}}'), "malformed"),
+        (_framed(b'{"arrays":[{"name":"x","dtype":"uint8","shape":[-1]}]}'), "malformed"),
+        (_framed(b'{"arrays":[{"name":"x","dtype":"uint8","shape":[1.5]}]}'), "malformed"),
+        (_framed(b'{"arrays":[7]}'), "malformed"),
+    ],
+)
+def test_receive_frame_rejects_a_broken_or_oversized_frame(frame, error):
+    left, right = socket.socketpair()
+    left.sendall(frame)
+
+    with pytest.raises(closed_loop.ProtocolError, match=error):
+        closed_loop.receive_frame(right)
+
+
+def test_receive_frame_applies_the_callers_limits():
+    left, right = socket.socketpair()
+    closed_loop.send_frame(left, {"op": "hello"}, {"x": np.zeros(1, np.uint8)})
+
+    with pytest.raises(closed_loop.ProtocolError, match="payload of 1 bytes is above 0"):
+        closed_loop.receive_frame(right, max_payload_bytes=0)
+    left, right = socket.socketpair()
+    closed_loop.send_frame(left, {"op": "hello", "pad": "x" * 100})
+    with pytest.raises(closed_loop.ProtocolError, match="is above 64"):
+        closed_loop.receive_frame(right, max_header_bytes=64)
+
+
+def test_send_frame_rejects_an_unsupported_dtype():
+    left, _ = socket.socketpair()
+
+    with pytest.raises(ValueError, match="dtype complex64"):
+        closed_loop.send_frame(left, {"op": "reply"}, {"x": np.zeros(1, np.complex64)})
+
+
+@pytest.mark.parametrize(
+    "environment, error",
+    [
+        ({}, "POLICY_HOST and POLICY_PORT must be set"),
+        ({"POLICY_HOST": "devkit"}, "POLICY_HOST and POLICY_PORT must be set"),
+        ({"POLICY_HOST": "devkit", "POLICY_PORT": "0"}, "POLICY_PORT is not a port number$"),
+        ({"POLICY_HOST": "devkit", "POLICY_PORT": "port"}, "POLICY_PORT is not a port number$"),
+        ({"POLICY_HOST": "0.0.0.0", "POLICY_PORT": "4000"}, "POLICY_HOST names every interface"),
+        ({"POLICY_HOST": "[::]", "POLICY_PORT": "4000"}, "POLICY_HOST names every interface"),
+    ],
+)
+def test_address_from_environment_names_what_is_wrong(environment, error):
+    with pytest.raises(SystemExit, match=error):
+        closed_loop.address_from_environment(environment)
+
+
+def test_address_from_environment_reads_the_address_and_an_optional_token():
+    environment = {"POLICY_HOST": "[fd00::2]", "POLICY_PORT": "4000"}
+
+    assert closed_loop.address_from_environment(environment) == (("fd00::2", 4000), "")
+    assert closed_loop.address_from_environment({**environment, "SIMULATOR_HOST_TOKEN": TOKEN})[1] == TOKEN
+
+
+def test_answer_requests_answers_in_arrival_order_and_sends_the_report_in_bye():
+    address = _free_address()
+    devkit, results = _devkit(address, hello={"benchmark": "libero", "episodes": [[1, 2, 3]]})
+    connection, hello = _join(address, copies=3)
+    for request_id in range(6):  # three copies' requests, interleaved as they arrive
+        _request(connection, request_id, float(request_id))
+    replies = [closed_loop.receive_frame(connection) for _ in range(6)]
+    bye, files = _finish(connection, [{"episode": 7, "success": True}])
+    devkit.join(10)
+
+    assert hello["protocol"] == closed_loop.PROTOCOL
+    assert (hello["token"], hello["resume"], hello["episodes"]) == (TOKEN, False, [[1, 2, 3]])
+    assert [header["id"] for header, _ in replies] == list(range(6))
+    assert [float(arrays["actions"][0, 0]) for _, arrays in replies] == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    assert bye["op"] == "bye" and bye["requests"] == 6 and "report_error" not in bye
+    assert files["episodes.jsonl"].tobytes() == b'{"episode": 7, "success": true}\n'
+    assert results["run"].records == [{"episode": 7, "success": True}]
+    assert results["run"].host["copies"] == 3
+
+
+@pytest.mark.skipif(not socket.has_ipv6, reason="no IPv6")
+def test_answer_requests_serves_on_an_ipv6_address():
+    try:
+        with socket.create_server(("::1", 0), family=socket.AF_INET6) as probe:
+            address = probe.getsockname()[:2]
+    except OSError:
+        pytest.skip("no IPv6 loopback")
+    devkit, results = _devkit(address)
+    connection, _ = _join(address)
+    _finish(connection, [])
+    devkit.join(10)
+
+    assert results["run"].devkit["sessions"] == 1
+
+
+def test_answer_requests_turns_a_policy_failure_into_an_error_reply_and_continues():
+    def failing_policy(request):
+        if request.id == 0:
+            raise RuntimeError("model timed out")
+        return _echo_policy(request)
+
+    address = _free_address()
+    devkit, results = _devkit(address, policy=failing_policy)
+    connection, _ = _join(address)
+    _request(connection, 0, 1.0)
+    _request(connection, 1, 2.0)
+    replies = [closed_loop.receive_frame(connection)[0] for _ in range(2)]
+    _finish(connection, [])
+    devkit.join(10)
+
+    assert replies[0] == {"op": "error", "id": 0, "message": "RuntimeError: model timed out"}
+    assert replies[1]["op"] == "reply" and replies[1]["id"] == 1
+    assert results["run"].devkit["errors"] == 1 and results["run"].devkit["requests"] == 1
+
+
+def test_answer_requests_ignores_a_readiness_check_and_a_peer_outside_the_protocol():
+    address = _free_address()
+    devkit, results = _devkit(address)
+    _connect(address).close()  # the link's check: connect and close without a word
+    foreign = _connect(address)
+    closed_loop.receive_frame(foreign)
+    foreign.sendall(b"GET / HTTP/1.1\r\n\r\n")  # not a frame
+    wrong = _connect(address)
+    closed_loop.receive_frame(wrong)
+    closed_loop.send_frame(wrong, {"op": "request"})  # a frame, but not accept or reject
+    connection, hello = _join(address)
+    _finish(connection, [{"episode": 1, "success": False}])
+    devkit.join(10)
+    foreign.close()
+    wrong.close()
+
+    assert hello["resume"] is False
+    assert results["run"].records == [{"episode": 1, "success": False}] and results["run"].devkit["sessions"] == 1
+
+
+def test_answer_requests_resumes_the_same_session_when_the_host_connects_again():
+    answered = []
+
+    def policy(request):
+        answered.append(request.id)
+        return _echo_policy(request)
+
+    address = _free_address()
+    devkit, results = _devkit(address, policy=policy)
+    first, hello = _join(address)
+    _request(first, 0, 1.0)
+    closed_loop.receive_frame(first)
+    _request(first, 1, 2.0)
+    first.close()  # the connection drops, perhaps before request 1's reply left
+    second, resumed = _join(address)
+    _request(second, 1, 2.0)  # the host sends the unanswered request again
+    closed_loop.receive_frame(second)
+    _finish(second, [{"episode": 7, "success": False}])
+    devkit.join(10)
+
+    assert (hello["resume"], resumed["resume"]) == (False, True)
+    assert hello["session"] == resumed["session"]
+    assert answered.count(0) == 1 and answered[-1] == 1
+    assert results["run"].records == [{"episode": 7, "success": False}] and results["run"].devkit["sessions"] == 2
+
+
+def test_answer_requests_takes_a_new_connection_while_the_old_one_still_looks_open():
+    address = _free_address()
+    devkit, results = _devkit(address)
+    old, _ = _join(address)  # stays open: the host lost it on a dead path that this side cannot see
+    new, resumed = _join(address)
+    _request(new, 0, 3.0)
+    reply, arrays = closed_loop.receive_frame(new)
+    _finish(new, [])
+    devkit.join(10)
+    old.close()
+
+    assert resumed["resume"] is True and reply["id"] == 0 and float(arrays["actions"][0, 0]) == 3.0
+    assert results["run"].devkit["sessions"] == 2
+
+
+def test_answer_requests_waits_for_the_host_again_when_it_goes_silent():
+    address = _free_address()
+    devkit, results = _devkit(address, idle_limit_s=0.3)
+    hung, _ = _join(address)  # a hung host: the connection stays open and nothing arrives
+    assert _closed_by_peer(hung)
+    connection, resumed = _join(address)
+    _finish(connection, [{"episode": 7, "success": True}])
+    devkit.join(10)
+
+    assert resumed["resume"] is True
+    assert results["run"].records == [{"episode": 7, "success": True}] and results["run"].devkit["sessions"] == 2
+
+
+def test_answer_requests_sends_the_same_bye_again_when_done_arrives_again():
+    written, connections = [], []
+
+    def report(run):
+        if not written:  # the connection is reset while the report is written, so its bye cannot leave
+            connections[0].setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            connections[0].close()
+            time.sleep(0.2)
+        written.append(run.records)
+        return _report(run)
+
+    address = _free_address()
+    devkit, results = _devkit(address, report=report)
+    connections.append(_join(address)[0])
+    closed_loop.send_frame(connections[0], {"op": "done", "records": [{"episode": 1}]})
+    second, _ = _join(address)
+    bye, files = _finish(second, [{"episode": 1}])
+    devkit.join(10)
+
+    assert len(written) == 1 and bye["op"] == "bye" and list(files) == ["episodes.jsonl"]
+    assert results["run"].devkit["sessions"] == 2
+
+
+def test_answer_requests_tells_the_host_why_there_is_no_report():
+    def report(run):
+        raise SystemExit("2 of 6 episodes have no result")
+
+    address = _free_address()
+    devkit, results = _devkit(address, report=report)
+    connection, _ = _join(address)
+    bye, files = _finish(connection, [])
+    devkit.join(10)
+
+    assert bye["report_error"] == "2 of 6 episodes have no result" and files == {}
+    assert results["exit"] == "2 of 6 episodes have no result"
+
+
+def test_answer_requests_raises_a_failed_reports_os_error_at_once_after_telling_the_host():
+    def report(run):
+        raise PermissionError("cannot write model-report.json")
+
+    address = _free_address()
+    devkit, results = _devkit(address, report=report, rejoin_wait_s=30)
+    connection, _ = _join(address)
+    bye, files = _finish(connection, [])
+    devkit.join(5)  # not after the rejoin wait: a failed report is no lost connection
+
+    assert not devkit.is_alive()
+    assert bye["report_error"] == "cannot write model-report.json" and files == {}
+    assert isinstance(results["error"], PermissionError)
+
+
+def test_answer_requests_keeps_serving_while_a_second_connection_stays_silent(monkeypatch):
+    monkeypatch.setattr(closed_loop, "RECONNECT_HANDSHAKE_TIMEOUT_S", 0.3)
+    address = _free_address()
+    devkit, results = _devkit(address)
+    connection, _ = _join(address)
+    silent = _connect(address)  # sends no accept: it may hold the DevKit only for the short limit
+    time.sleep(0.1)
+    started = time.monotonic()
+    _request(connection, 0, 1.0)
+    reply, _ = closed_loop.receive_frame(connection)
+    waited = time.monotonic() - started
+    _finish(connection, [])
+    devkit.join(10)
+    silent.close()
+
+    assert reply["id"] == 0 and waited < 5
+    assert results["run"].devkit["sessions"] == 1
+
+
+def test_answer_requests_stops_on_a_reject_with_the_reason():
+    address = _free_address()
+    devkit, results = _devkit(address, token="other")
+    connection = _connect(address)
+    closed_loop.receive_frame(connection)
+    closed_loop.send_frame(connection, {"op": "reject", "reason": "the token does not match this host's"})
+    devkit.join(10)
+
+    assert results["exit"] == "the simulator host rejected the run: the token does not match this host's"
+
+
+@pytest.mark.parametrize(
+    "drop, message",
+    [(False, "no simulator host connected in 0 s"), (True, "the simulator host did not come back within 0 s")],
+)
+def test_answer_requests_gives_up_when_no_host_comes(drop, message, capfd):
+    address = _free_address()
+    devkit, results = _devkit(address, connect_wait_s=0.3 if not drop else 10, rejoin_wait_s=0.3)
+    if drop:
+        connection, _ = _join(address)
+        connection.close()
+    devkit.join(10)
+
+    assert results["exit"] == message
+    logged = "".join(capfd.readouterr())
+    assert address[0] not in logged + results["exit"] and str(address[1]) not in logged + results["exit"]
+
+
+def _closed_by_peer(connection: socket.socket) -> bool:
+    connection.settimeout(10)
+    try:
+        return connection.recv(1) == b""
+    except ConnectionResetError:
+        return True

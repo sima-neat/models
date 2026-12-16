@@ -96,6 +96,23 @@ SPEECH_PERFORMANCE_TOOLING = (
     "tools/model_report/speech_performance.py",
     "tools/model_report/speech_transcript.py",
 )
+# What a closed-loop accuracy on LIBERO under LeRobot's protocol shares: the DevKit's end of the connection, the
+# simulator host's broker and installation checks, and the host that runs LeRobot's evaluation loop, with its pinned
+# installation. Hashed only for models that evaluate the dataset this host serves, so a change there reruns their
+# accuracy and no other model's.
+LEROBOT_LIBERO_HOST_TOOLING = (
+    "tools/model_inputs/closed_loop.py",
+    "tools/simulator_hosts/broker.py",
+    "tools/simulator_hosts/installation.py",
+    "tools/simulator_hosts/lerobot_libero/constraints.txt",
+    "tools/simulator_hosts/lerobot_libero/manifest.py",
+    "tools/simulator_hosts/lerobot_libero/serve.py",
+    "tools/simulator_hosts/lerobot_libero/setup.sh",
+    "tools/simulator_hosts/lerobot_libero/simulation.py",
+)
+# Each simulator host's tooling, by the Dataset Registry ID and variant of the episodes it runs. The same benchmark
+# under another evaluation loop is another variant, because its episodes and step caps differ.
+SIMULATOR_HOST_TOOLING = {("libero", "lerobot"): LEROBOT_LIBERO_HOST_TOOLING}
 # The client of Neat's GenAI server, which a speech model packaged as a deployment folder transcribes through in
 # both stages. Hashed only for those models, so a change there reruns no speech model that runs its own graphs.
 GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
@@ -232,6 +249,13 @@ def compile_fingerprint(
                 {
                     "source_sha256": source_identity(components[component_id]["source"]),
                     "parameters": bindings[component_id]["parameters"],
+                    # The dataset an action model records its package's requests from. Models that name none
+                    # keep their fingerprints.
+                    **(
+                        {"calibration": _calibration_projection(model, bindings[component_id])}
+                        if bindings[component_id].get("calibration") is not None
+                        else {}
+                    ),
                 }
                 for component_id in invocation["components"]
             ],
@@ -303,6 +327,9 @@ def benchmark_fingerprint(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):
         required.extend(SPEECH_ACCURACY_TOOLING)
+    if stage == "accuracy":
+        for dataset in model[stage]["datasets"].values():
+            required.extend(SIMULATOR_HOST_TOOLING.get((dataset["id"], dataset["variant"]), ()))
     if native and recognizes_speech(model):
         required.append(GENAI_TRANSCRIPTION_TOOLING)
     runtime = resolve_benchmark_runtime(root)

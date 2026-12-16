@@ -30,6 +30,7 @@ const sidebars: SidebarsConfig = {
       items: [
         {type: 'doc', id: 'datasets', label: 'Dataset access and registration'},
         {type: 'doc', id: 'local-accuracy-development', label: 'Accuracy evaluation'},
+        {type: 'doc', id: 'closed-loop-accuracy', label: 'Closed-loop accuracy'},
         {type: 'doc', id: 'benchmarking', label: 'DevKit benchmarking'},
       ],
     },

@@ -319,7 +319,10 @@ A build profile that needs calibration names its entry with
 `calibration_dataset`. The recipe receives the verified archive as
 `--dataset`, calibrates the first component, and calibrates later components
 on its outputs. Calibration prepares quantization ranges. It is not a
-quality measurement. See [Datasets for local model
+quality measurement. A robot policy compiled with LLiMa names a LeRobot dataset
+as its calibration instead: the runner passes it as `--data`, and the compiler
+records the package's requests from it
+([LLiMa models](adding-a-model.md#llima-language-and-vision-language-models)). See [Datasets for local model
 development](datasets.md).
 
 A component's `calibration_samples` parameter sets how many samples it
@@ -639,6 +642,8 @@ encoder when present.
 For speculative decoding, the source file set includes target and draft files
 under their existing checkpoint folder names. `main_file` names the target's
 nested `config.json`, and `parameters.draft_model_path` selects the draft folder.
+A robot policy pins its backbone's tokenizer files, and its configuration when it
+has one, in a folder of the file set, and `parameters.tokenizer` names that folder.
 Each deployed checkpoint retains its own `devkit/` and `elf_files/` folders.
 
 The compiled component is a `deployment/` folder with a sibling

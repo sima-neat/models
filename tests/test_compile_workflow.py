@@ -115,7 +115,8 @@ def test_build_environment_is_owned_by_vulcan_env() -> None:
 def test_environment_selection_and_runner_mapping(tmp_path, environment) -> None:
     workflow = load(WORKFLOW)
     resolve = step(workflow["jobs"]["select"], "Resolve Vulcan environment")
-    assert resolve["env"]["REQUESTED_ENVIRONMENT"] == "${{ vars.VULCAN_ENV }}"
+    # For a one-off try only: this branch selects staging itself.
+    assert resolve["env"]["REQUESTED_ENVIRONMENT"] == "staging"
     assert "${{ vars.VULCAN_ENV }}" in workflow["run-name"]
     assert "${{ vars.VULCAN_ENV }}" in workflow["concurrency"]["group"]
     output = tmp_path / "outputs"

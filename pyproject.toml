@@ -46,6 +46,8 @@ where = ["tools"]
 [tool.setuptools.package-data]
 model_registry = ["py.typed"]
 model_report = ["metrics.json", "english_spelling.json"]
+# Tests import the simulator hosts from the installed tree, and serve.py reads its pins beside itself.
+simulator_hosts = ["lerobot_libero/constraints.txt", "lerobot_libero/setup.sh"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --import-mode=importlib"

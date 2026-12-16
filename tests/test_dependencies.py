@@ -19,10 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_repository_model_compiler_dependency_is_pinned() -> None:
     manifest = json.loads((ROOT / "deps" / "manifest.json").read_text(encoding="utf-8"))
-    version = manifest["model-compiler"]["version"]
+    dependency = manifest["model-compiler"]
+    version, channel, revision = dependency["version"], dependency["channel"], dependency["revision"]
     assert resolve_model_compiler(ROOT) == {
-        "identity": version,
-        "label": f"model-compiler-{version}",
+        "identity": f"{version}+{channel}.{revision}",
+        "label": f"model-compiler-{channel}-{revision}",
         "version": version,
     }
 
