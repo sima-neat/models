@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 import math
-import wave
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
-from model_inputs import fleurs
+from model_inputs import fleurs, librispeech
 from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
 
@@ -42,22 +41,31 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
 
 def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> None:
     fleurs = accuracy["datasets"]["fleurs-en-us-test"]
-    assert fleurs["evaluated_samples"] == fleurs["available_samples"]
+    assert fleurs["evaluated_samples"] == fleurs["available_samples"] == 647
 
 
-def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_path, monkeypatch, capsys):
+def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], declared_sample_scored) -> None:
+    declared_sample_scored(accuracy, "librispeech-val", available=2939)
+
+
+@pytest.mark.parametrize("limit", [None, 3])
+def test_accuracy_scores_each_dataset_with_the_shared_scorer(
+    load_script, write_marked_fleurs, write_librispeech, tmp_path, monkeypatch, capsys, limit
+):
     accuracy = load_script("accuracy")
-    folder = tmp_path / "audio/test"
-    folder.mkdir(parents=True)
-    rows = []
-    for index, (name, text) in enumerate([("b.wav", "Hello, World."), ("a.wav", "Good morning")]):
-        with wave.open(str(folder / name), "wb") as stream:
-            stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-            stream.writeframes(bytes(1600 * 2))
-        rows.append(f"{index}\t{name}\t{text}\t{text.lower()}\tx\t1600\tMALE")
-    (tmp_path / "test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    # a.wav comes first: the recordings run in filename order.
-    heard = iter(["good morning", "hello there world"])
+    write_marked_fleurs(tmp_path / "fleurs", {"a.wav": "Good morning", "b.wav": "Hello, World."})
+    write_librispeech(
+        tmp_path / "librispeech",
+        {
+            f"1-2-{index:04d}.wav": (text, np.zeros(16000, "<i2"))
+            for index, text in enumerate(["IT'S DONE", "GOOD NIGHT", "SEE YOU", "CLOSE THE DOOR"])
+        },
+    )
+    # The seeded draw of three skips the third LibriSpeech recording and leaves both FLEURS recordings.
+    transcripts = ["it is done", "good night", "see you", "close the door"]
+    if limit is not None:
+        del transcripts[2]
+    heard = iter(["good morning", "hello there world", *transcripts])
     languages = []
 
     class Transcriber:
@@ -71,7 +79,7 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
             pass
 
         def transcribe(self, audio):
-            assert len(audio) == 1600
+            assert len(audio) == 16000
             yield Step(next(heard), dict.fromkeys(STAGES, 0.0), 0.0)
 
     reported = {}
@@ -86,7 +94,18 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     mpk = tmp_path / "encoder_mpk.tar.gz"
     mpk.write_bytes(b"encoder")
     (tmp_path / "runtime_config.json").write_text("{}")
-    arguments = ["--mpk", f"model={mpk}", "--dataset", f"fleurs-en-us-test={tmp_path}", "--output", str(tmp_path)]
+    arguments = [
+        "--mpk",
+        f"model={mpk}",
+        "--dataset",
+        f"fleurs-en-us-test={tmp_path / 'fleurs'}",
+        "--dataset",
+        f"librispeech-val={tmp_path / 'librispeech'}",
+        "--output",
+        str(tmp_path),
+    ]
+    if limit is not None:
+        arguments.extend(["--limit", str(limit)])
 
     status = accuracy.main(arguments)
 
@@ -96,22 +115,70 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
     assert result["details"]["inference_seconds"] >= 0
+    libri = reported["librispeech-val"]
+    assert (libri["split"], libri["evaluated_samples"], libri["available_samples"]) == (
+        "test-other",
+        len(transcripts),
+        4,
+    )
+    # The contraction in IT'S DONE matches "it is done" after normalization.
+    assert libri["metrics"]["wer"] == 0 and libri["metrics"]["wer_as_written"] > 0
     assert status == 0 and languages == ["en"]
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["wer"] == 0.25
-
-    heard = iter(["good morning"])
-    assert accuracy.main([*arguments, "--limit", "1"]) == 0
-    sampled = reported["fleurs-en-us-test"]
-    assert (sampled["evaluated_samples"], sampled["available_samples"]) == (1, 2)
+    printed = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert printed == {
+        name: {key: round(value, 4) for key, value in entry["metrics"].items()} for name, entry in reported.items()
+    }
 
 
-def test_fp32_baseline_scores_the_converted_graphs(load_script, tmp_path, monkeypatch, write_silent_fleurs):
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--dataset", "unknown=path"],
+        ["--dataset", "librispeech-val="],
+        ["--dataset", "fleurs-en-us-test=other"],
+        ["--limit", "0"],
+    ],
+)
+def test_accuracy_rejects_bad_datasets_and_limits_before_loading_the_model(load_script, extra):
+    accuracy = load_script("accuracy")
+    arguments = ["--mpk", "model=missing", "--dataset", "fleurs-en-us-test=path", "--output", "unused"]
+
+    with pytest.raises(SystemExit) as error:
+        accuracy.main([*arguments, *extra])
+
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("dataset", "split", "filename", "reference", "available"),
+    [
+        ("fleurs-en-us-test", "test", "sample.wav", "Sentence.", 1),
+        ("librispeech-val", "test-other", "1-2-0001.wav", "SENTENCE", 2),
+    ],
+)
+def test_fp32_baseline_scores_the_converted_graphs(
+    load_script,
+    tmp_path,
+    monkeypatch,
+    write_silent_fleurs,
+    write_librispeech,
+    dataset,
+    split,
+    filename,
+    reference,
+    available,
+):
     baseline = load_script("fp32_baseline_accuracy")
     model = tmp_path / "converted/model.onnx"
     model.parent.mkdir()
     model.touch()
     output = tmp_path / "baseline.json"
-    write_silent_fleurs(tmp_path, {"sample.wav": 1})
+    if dataset == "fleurs-en-us-test":
+        write_silent_fleurs(tmp_path, {"sample.wav": 1})
+    else:
+        # A seeded sample of one from two picks the second recording.
+        audio = np.zeros(16000, "<i2")
+        write_librispeech(tmp_path, {"1-2-0000.wav": ("FIRST", audio), "1-2-0001.wav": ("SENTENCE", audio)})
 
     def initialize(self, graphs, threads, language):
         assert graphs == {"model": model, "decoder": model.with_name("decoder.onnx")}
@@ -124,16 +191,14 @@ def test_fp32_baseline_scores_the_converted_graphs(load_script, tmp_path, monkey
 
     monkeypatch.setattr(baseline.FP32Transcriber, "__init__", initialize)
     monkeypatch.setattr(baseline.FP32Transcriber, "transcribe", transcribe)
-    arguments = ["--model", str(model), "--dataset", f"fleurs-en-us-test={tmp_path}", "--output", str(output)]
+    arguments = ["--model", str(model), "--dataset", f"{dataset}={tmp_path}", "--output", str(output), "--limit", "1"]
 
     assert baseline.main(arguments) == 0
 
     result = json.loads(output.read_text())
-    assert result["precision"] == "fp32"
-    assert result["evaluated_samples"] == result["available_samples"] == 1
-    assert result["transcripts"] == [
-        {"file": "sample.wav", "reference": "Sentence.", "transcript": "sentence inserted"}
-    ]
+    assert (result["dataset"], result["split"], result["precision"]) == (dataset, split, "fp32")
+    assert (result["evaluated_samples"], result["available_samples"]) == (1, available)
+    assert result["transcripts"] == [{"file": filename, "reference": reference, "transcript": "sentence inserted"}]
     # One inserted word after the shared English normalization strips punctuation and case.
     assert result["metrics"]["wer"] == 1.0
     assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
@@ -421,10 +486,10 @@ def test_runtime_files_are_found_beside_the_encoder_or_under_resources(load_scri
         accuracy.runtime_directory(mpk, tmp_path / "resources")
 
 
-def test_the_runtime_config_holds_a_35_second_clip_at_the_fleurs_sample_rate(load_script):
+def test_the_runtime_config_holds_a_35_second_clip_at_the_shared_sample_rate(load_script):
     config = runtime_config(load_script)
 
     assert config["mel_frames"] * config["hop_length"] == 35 * config["sample_rate"]
     assert math.prod(config["outputs"][0]["shape"]) == 438 * 8192
     # The rate of the recordings both stages read.
-    assert fleurs.SAMPLE_RATE == config["sample_rate"]
+    assert fleurs.SAMPLE_RATE == librispeech.SAMPLE_RATE == config["sample_rate"]

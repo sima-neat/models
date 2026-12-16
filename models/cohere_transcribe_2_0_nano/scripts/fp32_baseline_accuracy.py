@@ -1,10 +1,13 @@
-"""Score the converted FP32 Cohere Transcribe 2.0 Nano graphs on FLEURS English test.
+"""Score the converted FP32 Cohere Transcribe 2.0 Nano graphs on FLEURS English test or LibriSpeech test-other.
 
 Run from the repository root on a host with the accuracy requirements installed:
 
     PYTHONPATH=tools python models/cohere_transcribe_2_0_nano/scripts/fp32_baseline_accuracy.py \\
         --model <model.onnx from convert.py> \\
         --dataset fleurs-en-us-test=<extracted dataset> --output fp32-baseline.json
+
+To reproduce the LibriSpeech baseline, use --dataset librispeech-val=<directory containing test-other>
+with --limit 1000. Omit --limit to score all 2,939 recordings. The JSON includes every scored transcript.
 
 Keep decoder.onnx and the conversion's runtime files beside model.onnx. ONNX Runtime runs both FP32 graphs
 on the host CPU. The clip split, log-mel features, prompt, greedy decoding and scoring match accuracy.py.
@@ -19,8 +22,6 @@ from pathlib import Path
 import accuracy
 import onnxruntime as ort
 import surgery
-from model_inputs import fleurs
-from model_report import speech_accuracy, speech_error_rates
 
 
 def session(path: Path, threads: int) -> ort.InferenceSession:
@@ -57,39 +58,40 @@ class FP32Transcriber(accuracy.Transcriber):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True, help="the converted model.onnx, with the rest beside it")
-    parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
+    parser.add_argument(
+        "--dataset",
+        action="append",
+        required=True,
+        metavar="NAME=DIRECTORY",
+        help=f"one dataset to score, among {', '.join(accuracy.DATASETS)}",
+    )
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics and transcripts")
     parser.add_argument("--threads", type=int, default=8, help="encoder ONNX Runtime threads")
     parser.add_argument("--limit", type=int, help="score a seeded sample of recordings")
     args = parser.parse_args(argv)
-    dataset_id, separator, dataset_dir = args.dataset.partition("=")
-    if dataset_id != accuracy.DATASET or not separator:
-        parser.error(f"--dataset must be {accuracy.DATASET}=<directory>")
+    if len(args.dataset) != 1:
+        parser.error("pass one --dataset per run")
+    dataset_id, dataset = accuracy.parse_datasets(args.dataset, parser).popitem()
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be at least 1")
     if args.model.name != surgery.GRAPHS["model"]:
         parser.error("--model must point to the converted model.onnx")
     converted_dir = args.model.resolve(strict=True).parent
     graphs = {name: converted_dir / filename for name, filename in surgery.GRAPHS.items()}
 
-    dataset = Path(dataset_dir)
-    available = fleurs.recordings(dataset)
-    recordings = fleurs.sample(available, args.limit)
-    audio = (fleurs.read_audio(dataset, recording) for recording in recordings)
     with FP32Transcriber(graphs, args.threads, accuracy.TRANSCRIPT_LANGUAGE) as transcriber:
-        transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
-            transcriber.transcribe, audio, total=len(recordings)
-        )
-    references = [recording.transcription for recording in recordings]
+        entry, pairs = accuracy.score(transcriber, dataset_id, dataset, args.limit)
     result = {
-        "dataset": accuracy.DATASET,
-        "split": fleurs.SPLIT,
-        "evaluated_samples": len(recordings),
-        "available_samples": len(available),
+        "dataset": dataset_id,
+        "split": entry["split"],
+        "evaluated_samples": entry["evaluated_samples"],
+        "available_samples": entry["available_samples"],
         "precision": "fp32",
-        "inference_seconds": round(inference_seconds, 1),
-        "metrics": speech_error_rates.error_rates(references, transcripts, accuracy.TRANSCRIPT_LANGUAGE),
+        "inference_seconds": entry["details"]["inference_seconds"],
+        "metrics": entry["metrics"],
         "transcripts": [
-            dict(file=recording.filename, reference=recording.transcription, transcript=text)
-            for recording, text in zip(recordings, transcripts, strict=True)
+            {"file": recording.filename, "reference": recording.transcription, "transcript": text}
+            for recording, text in pairs
         ],
     }
     args.output.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")

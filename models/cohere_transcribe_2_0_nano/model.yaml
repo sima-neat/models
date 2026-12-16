@@ -69,8 +69,12 @@ pipeline:
 - cpu: INT8 ONNX decoder writes each clip's text token by token
 
 accuracy:
+  # At 1.1 s per FLEURS recording, 647 plus 2,000 would take 49 min before performance and setup.
+  # Cap LibriSpeech test-other at 1,000 to fit the 45-minute job and keep all 647 FLEURS recordings.
+  samples: 1000
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591}
 
 performance: {}
 
@@ -87,6 +91,14 @@ reference_metrics:
     with bracketed words retained. WER as written uses NFKC, lowercase, punctuation and symbols replaced
     by spaces, and collapsed whitespace.
   metrics: {wer: 0.0405, wer_as_written: 0.0462, cer: 0.0177}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: librispeech, split: test-other}
+  conditions: >-
+    ONNX Runtime CPU runs both FP32 graphs on the shared seeded sample of 1,000 of 2,939 LibriSpeech
+    test-other recordings with English given and no dither. The shared English scorer uses the same
+    normalization as for FLEURS.
+  metrics: {wer: 0.0338, wer_as_written: 0.0379, cer: 0.0136}
 
 # The published table, kept for reference and not shown:
 # reference_metrics:
