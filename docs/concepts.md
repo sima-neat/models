@@ -154,9 +154,9 @@ Example: `models/resnet_50/tests/tests.yaml` records 1508.0 as the expected
 
 A reference score is an accuracy of the source model before compilation, which
 `reference_metrics` in `model.yaml` records. The source model's authors published it, or
-the model's `scripts/fp32_baseline_accuracy.py` measured it as an FP32 baseline.
+a [baseline script](local-accuracy-development.md#genai-baseline) measured it on the source checkpoint or FP32 graph.
 Validation and the DevKit accuracy test compare each build profile with one gated
-reference score per dataset: the FP32 baseline, else the published score for the
+reference score per dataset: the measured baseline, else the published score for the
 evaluated split, skipping entries that set `accuracy_gate: false`. They fail a
 profile more than 8% below it
 ([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).

@@ -3,7 +3,7 @@ scores the MPK.
 
 The baseline is the accuracy the package would reach without compilation or quantization, on the same
 imagenet-2012 val images, preprocessing and k-NN scoring. model.yaml publishes the result as the reference_metrics
-entry with origin fp32_baseline, scored with --limit 5000 as its accuracy.samples sets. Run it on a host with the
+entry with origin fp32_baseline, scored with --limit 5000 as its model.yaml sets. Run it on a host with the
 packages in requirements-accuracy.txt, onnxruntime, and tools on PYTHONPATH:
 
     PYTHONPATH=tools python models/dinov3_vit_b_16/scripts/fp32_baseline_accuracy.py \\

@@ -277,7 +277,7 @@ def test_measured_shortfalls_allow_performance_its_own_drop_and_rise(tmp_path: P
         (
             None,
             {"imagenet-val": (5000, 50000), "coco-val": (5000, 5000)},
-            ["imagenet-val: evaluated 5000 of 50000 samples; accuracy.samples in model.yaml must declare a subset"],
+            ["imagenet-val: evaluated 5000 of 50000 samples; its samples in model.yaml must declare a subset"],
         ),
         (5000, {"imagenet-val": (5000, 50000), "coco-val": (5000, 5000)}, []),
     ],
@@ -289,7 +289,7 @@ def test_accuracy_sample_shortfalls_need_a_declared_subset(
     model_dir = accuracy_model_dir(tmp_path, {})
     if samples is not None:
         model = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))
-        model["accuracy"]["samples"] = samples
+        model["accuracy"]["datasets"][0]["samples"] = samples
         (model_dir / "model.yaml").write_text(yaml.safe_dump(model), encoding="utf-8")
     report = {
         "datasets": {
@@ -442,6 +442,12 @@ def _reference(origin: str, split: str, *, accuracy_gate: bool | None = None, **
         ([_reference("published", "val", coco_map=0.5)], {"coco_map": 0.47}, None),
         # A score published for another split is not comparable.
         ([_reference("published", "test", coco_map=0.9)], {"coco_map": 0.45}, None),
+        # A baseline takes precedence over a published score, even if the source split and archive variant differ.
+        (
+            [_reference("published", "val", coco_map=0.45), _reference("baseline", "test", coco_map=0.5)],
+            {"coco_map": 0.45},
+            "coco_map 0.45 is below the reference 0.5 by more than 8%",
+        ),
         # A reference entry with accuracy_gate: false skips the 8% gate.
         ([_reference("fp32_baseline", "val", accuracy_gate=False, coco_map=0.5)], {"coco_map": 0.45}, None),
         ([_reference("published", "val", accuracy_gate=False, coco_map=0.5)], {"coco_map": 0.45}, None),
@@ -511,6 +517,12 @@ def test_reference_rule_rejects_expected_accuracy_far_below_a_comparable_referen
         ),
         # A score published for another split is not comparable, so it decides nothing.
         (_reference("published", "test", coco_map=0.5), 0.455, []),
+        # A baseline is compared whatever split it names.
+        (
+            _reference("baseline", "test", coco_map=0.5),
+            0.455,
+            ["coco-val: coco_map 0.455 is below the reference 0.5 by more than 8%"],
+        ),
         # accuracy_gate: false skips the 8% reference gate while keeping the 5% expected check active.
         (_reference("fp32_baseline", "val", accuracy_gate=False, coco_map=0.5), 0.455, []),
         (

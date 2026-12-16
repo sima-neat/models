@@ -34,7 +34,7 @@ branch filter, build history, the Details section and contributor
 navigation. It also leaves out the MLA's and each rail's power, the SoM temperature,
 the board's Linux memory, MLA Utilization, the
 **Raw result** download, and the commit and workflow links of each result. It leaves
-out each dataset's **Evaluation details** with the **Published scores** and
+out each dataset's **Evaluation details** with the **Published scores**, **Baseline** and
 **FP32 baseline** rows, and the branch in the copied CLI command. The
 developer view keeps all of them. Selecting a branch in the developer view changes
 the catalog, not the view.
@@ -373,8 +373,8 @@ in this order:
    The number in brackets after a score is its difference from a reference score on
    the same dataset: **4.70% (+0.08)** is 0.08 percentage points above the reference.
    The page subtracts the two scores as it shows them, and **(±0.00)** means they show
-   the same number. The reference is the dataset's FP32 baseline, or its published
-   score when `reference_metrics` records no baseline for the dataset. A score with no
+   the same number. The reference is the dataset's measured baseline, **Baseline** or **FP32 baseline**,
+   or its published score when `reference_metrics` records no baseline for the dataset. A score with no
    reference has no brackets. The caption names the reference and the units of the
    differences. For example, it gives EPE differences in pixels and D1-all differences
    in percentage points. When metrics come from different publications, the caption
@@ -390,9 +390,9 @@ in this order:
    In the developer UI, each dataset's **Evaluation details** explains the coverage
    (full when the run evaluated every sample of its split, sampled otherwise), names
    the Dataset Registry archive, such as **coco-2017 val**, and lists
-   the remaining metrics, each with its published score and its FP32 baseline
+   the remaining metrics, each with its published score and its measured baseline
    when `reference_metrics` in `model.yaml` records them for the measured
-   dataset. The **Published scores** and **FP32 baseline** rows list each
+   dataset. The **Published scores**, **Baseline** and **FP32 baseline** rows list each
    origin's entries with their dataset, conditions, and source or script. A
    build with no accuracy result yet shows only the reference scores, each
    origin under its own explanation.
