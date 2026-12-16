@@ -1,8 +1,11 @@
-"""Convert MediaPipe's BlazePose GHUM Heavy TFLite to ONNX with tf2onnx and check ONNX against TFLite."""
+"""Convert MediaPipe's BlazePose GHUM Heavy TFLite to ONNX with tf2onnx, check it against TFLite, and cut it to its
+landmark outputs with surgery.py."""
 
 import argparse
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -10,20 +13,13 @@ import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import INPUT, INPUT_SHAPE, SOURCE_OUTPUT_SHAPES, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 TFLITE = "pose_landmark_heavy.tflite"
-# The same as surgery.INPUT, INPUT_SHAPE and SOURCE_OUTPUT_SHAPES. Importing surgery.py here would leave it out of
-# the conversion fingerprint, so a test ties the two.
-INTERFACE = {
-    "input_1": [1, 256, 256, 3],
-    "Identity": [1, 195],
-    "Identity_1": [1, 1],
-    "Identity_2": [1, 256, 256, 1],
-    "Identity_3": [1, 64, 64, 39],
-    "Identity_4": [1, 117],
-}
+# The tf2onnx export's interface, before surgery.py keeps three of its five outputs.
+INTERFACE = {INPUT: INPUT_SHAPE, **SOURCE_OUTPUT_SHAPES}
 OUTPUTS = list(INTERFACE)[1:]
 # Largest ONNX-against-TFLite difference per output, at least three times what seeds 123-132 measured at the
 # manifest's opset: 0.012 px, 3e-8, 0.015, 0.002 and 2.7e-5 m.
@@ -43,7 +39,7 @@ def validate_export(path):
     require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected input input_1 and outputs {', '.join(OUTPUTS)}")
+        raise ValueError(f"Expected input {INPUT} and outputs {', '.join(OUTPUTS)}")
     for value in values:
         tensor = value.type.tensor_type
         shape = [d.dim_value for d in tensor.shape.dim]
@@ -83,31 +79,43 @@ def compare_outputs(expected, actual):
     return errors
 
 
-def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    converter = [sys.executable, "-m", "tf2onnx.convert", "--opset", str(onnx_opset_version())]
-    subprocess.run([*converter, "--tflite", str(source), "--output", str(output)], check=True)
-    name_constants(output)
-    validate_export(output)
-
+def compare_with_tflite(source, export):
+    """Run the TFLite and the export on seeded random crops, and return each output's largest difference."""
     import onnxruntime as ort
     import tensorflow as tf
 
     interpreter = tf.lite.Interpreter(model_path=str(source))
     interpreter.allocate_tensors()
     (image,) = interpreter.get_input_details()
-    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(export), providers=["CPUExecutionProvider"])
     errors = dict.fromkeys(OUTPUTS, 0.0)
     for seed in SEEDS:
-        sample = np.random.RandomState(seed).uniform(0, 1, INTERFACE["input_1"]).astype(np.float32)
+        sample = np.random.RandomState(seed).uniform(0, 1, INTERFACE[INPUT]).astype(np.float32)
         interpreter.set_tensor(image["index"], sample)
         interpreter.invoke()
         expected = {item["name"]: interpreter.get_tensor(item["index"]) for item in interpreter.get_output_details()}
-        actual = dict(zip(OUTPUTS, session.run(OUTPUTS, {"input_1": sample}), strict=True))
+        actual = dict(zip(OUTPUTS, session.run(OUTPUTS, {INPUT: sample}), strict=True))
         for name, error in compare_outputs(expected, actual).items():
             errors[name] = max(errors[name], error)
-    print(f"TFLite/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, largest errors {errors}: {output}")
+    return errors
+
+
+def convert(source, output_dir):
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output = output_dir / "model.onnx"
+    with tempfile.TemporaryDirectory(prefix="blazepose_ghum_heavy-") as temporary:
+        export = Path(temporary) / "export.onnx"
+        converter = [sys.executable, "-m", "tf2onnx.convert", "--opset", str(onnx_opset_version())]
+        subprocess.run([*converter, "--tflite", str(source), "--output", str(export)], check=True)
+        name_constants(export)
+        validate_export(export)
+        errors = compare_with_tflite(source, export)
+        # prepare_model checks the cut graph against this export, which matched the TFLite above.
+        shutil.move(prepare_model(export, Path(temporary) / "graphs"), output)
+    print(
+        f"TFLite/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, largest errors {errors}, "
+        f"and the cut graph matched the export: {output}"
+    )
     return output
 
 

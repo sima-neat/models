@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cut the converted BlazePose GHUM Heavy ONNX to its landmark outputs and compile it into one Modalix MPK.
+"""Compile the BlazePose GHUM Heavy landmark graph the conversion publishes into one Modalix MPK.
 
 Numerical fidelity compares the quantized graph's three outputs, and the visibility and landmark presence of each of
 Identity's 33 landmarks, with the converted ONNX on the person crops model.yaml selects, before the MLA compile.
@@ -36,7 +36,7 @@ from model_registry.compile_script import compiler_log_level, component_paramete
 from model_registry.fidelity import write_fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, prepare_model
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "blazepose_ghum_heavy"
@@ -45,7 +45,7 @@ COMPONENT_ID = "model"
 INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
 OUTPUT_BYTES = [math.prod(OUTPUT_SHAPES[name]) * 4 for name in OUTPUTS]
 # What numerical fidelity compares the quantized graph with.
-REFERENCE = "Converted ONNX, before surgery.py (ONNX Runtime)"
+REFERENCE = "Converted ONNX, cut to its landmark outputs by surgery.py (ONNX Runtime)"
 # Identity holds 39 records of x, y, z, visibility logit and landmark presence logit, and records 0 to 32 are the
 # landmarks. x and y rule Identity's cosine, which stays above 0.99 when every logit is negated, so fidelity also
 # compares the sigmoid of each logit channel of the landmarks on its own.
@@ -91,8 +91,8 @@ def compare_kept_outputs(source: Path, quantized: Any, samples: np.ndarray) -> l
     """Pair each sample's kept outputs of the converted ONNX with the quantized graph's, and their landmark scores,
     for write_fidelity_report.
 
-    model_registry.fidelity.compare_with_onnx feeds the ONNX channels first and compares every ONNX output. This
-    ONNX takes its crop channels last, as the quantized graph does, and holds two outputs surgery.py drops.
+    model_registry.fidelity.compare_with_onnx feeds the ONNX channels first, and this ONNX takes its crop channels
+    last, as the quantized graph does.
     """
     reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
     compared = []
@@ -135,8 +135,8 @@ def audit_mpk(archive: Path) -> None:
         raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 
-def quantize(source: Path, build_dir: Path, profile_id: str, dataset: Path | None) -> Any:
-    """Cut the converted graph to the package's outputs and quantize it, calibrating only when the profile asks."""
+def quantize(source: Path, profile_id: str, dataset: Path | None) -> Any:
+    """Quantize the converted graph, calibrating only when the profile asks."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     calibration_bins = int(parameters["calibration_bins"]) if "calibration_bins" in parameters else None
     quantization = _quantization(str(parameters["precision"]), calibration_bins)
@@ -147,8 +147,7 @@ def quantize(source: Path, build_dir: Path, profile_id: str, dataset: Path | Non
         samples = calibration_images(dataset, int(parameters["calibration_samples"]))
         logging.info("Calibrating %s with %d person crop(s)", profile_id, len(samples))
         calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
-    graph = prepare_model(source, build_dir / "graphs")
-    importer = onnx_source(str(graph), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NHWC", flexible_batch_size=True)
+    importer = onnx_source(str(source), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NHWC", flexible_batch_size=True)
     loaded = load_model(importer, target=gen2_target)
     try:
         return loaded.quantize(
@@ -190,11 +189,12 @@ def main() -> int:
     # Importing the Model Compiler configures the root logger, so the recipe's INFO lines need force.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
     profile_id = arguments.build_profile
+    (model,) = arguments.models
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         build_dir = Path(temporary)
-        quantized = quantize(arguments.model, build_dir, profile_id, arguments.dataset)
+        quantized = quantize(model, profile_id, arguments.dataset)
         # Before the MLA compile, so a broken quantization shows early.
-        compared = compare_kept_outputs(arguments.model, quantized, fidelity_samples(arguments.fidelity_dataset))
+        compared = compare_kept_outputs(model, quantized, fidelity_samples(arguments.fidelity_dataset))
         arguments.output_dir.mkdir(parents=True, exist_ok=False)
         write_fidelity_report(MODEL_DIR, profile_id, compared, arguments.output_dir, reference=REFERENCE)
         archive = compile_model(quantized, build_dir, arguments.output_dir / COMPONENT_ID, profile_id)

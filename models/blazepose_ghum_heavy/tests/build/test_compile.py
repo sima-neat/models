@@ -409,7 +409,7 @@ def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str]
     recipe = load_script("compile")
 
     with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.quantize(Path("model.onnx"), Path("build"), "w32a32", None)
+        recipe.quantize(Path("model.onnx"), "w32a32", None)
 
 
 @pytest.mark.parametrize("precision", ["w16a16", "w8a8"])
@@ -422,9 +422,8 @@ def test_only_a_calibrating_profile_quantizes_with_calibration_data_and_requires
         parameters |= {"calibration_bins": 2048, "calibration_samples": 2}
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
     monkeypatch.setattr(recipe, "calibration_images", lambda dataset, count: np.zeros((count, 256, 256, 3), np.float32))
-    monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "prepared.onnx")
 
-    quantized = recipe.quantize(tmp_path / "model.onnx", tmp_path, precision, tmp_path / "coco.tgz")
+    quantized = recipe.quantize(tmp_path / "model.onnx", precision, tmp_path / "coco.tgz")
 
     quantize = recipe.load_model.return_value.quantize
     assert quantized is quantize.return_value
@@ -437,7 +436,7 @@ def test_only_a_calibrating_profile_quantizes_with_calibration_data_and_requires
     if calibrates:
         recipe.HistogramMSEMethod.assert_called_once_with(2048)
         with pytest.raises(ValueError, match="requires --dataset"):
-            recipe.quantize(tmp_path / "model.onnx", tmp_path, precision, None)
+            recipe.quantize(tmp_path / "model.onnx", precision, None)
 
 
 def test_quantization_rejects_an_unsupported_precision(load_script: Callable[[str], ModuleType]) -> None:
@@ -452,14 +451,13 @@ def test_compiler_calls_log_at_the_recipe_level_and_fail_the_build_on_system_exi
     recipe = load_script("compile")
     parameters = {"precision": "w16a16"}
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
-    monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "prepared.onnx")
     quantize = recipe.load_model.return_value.quantize
     failing = quantize if stage == "quantize" else quantize.return_value.compile
     failing.side_effect = SystemExit(1)
 
     with pytest.raises(RuntimeError, match=f"failed to {stage}"):
         if stage == "quantize":
-            recipe.quantize(tmp_path / "model.onnx", tmp_path, "w16a16", None)
+            recipe.quantize(tmp_path / "model.onnx", "w16a16", None)
         else:
             recipe.compile_model(quantize.return_value, tmp_path, tmp_path / "out" / "model", "w16a16")
     assert failing.call_args.kwargs["log_level"] == recipe.compiler_log_level()

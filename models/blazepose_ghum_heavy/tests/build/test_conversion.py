@@ -7,7 +7,7 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
-from model_registry.dependencies import onnx_opset_version
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.model import load_model as load_metadata
 
 OPSET = onnx_opset_version()
@@ -115,10 +115,21 @@ def test_name_constants_rejects_an_unused_initializer(tmp_path, converter: Modul
         converter.name_constants(path)
 
 
-def test_the_interface_is_the_one_surgery_takes(converter: ModuleType, load_script: Callable[[str], ModuleType]):
+def test_converted_graph_is_cut_to_the_three_landmark_outputs(
+    converted: Path, load_script: Callable[[str], ModuleType]
+):
     surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
 
-    assert converter.INTERFACE == {surgery.INPUT: surgery.INPUT_SHAPE, **surgery.SOURCE_OUTPUT_SHAPES}
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    require_onnx_opset_version(model)
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())
+    producers = {node.output[0]: node.op_type for node in model.graph.node if node.output}
+    assert {producers[name] for name in surgery.CHANNEL_PADS} == {"Conv"}
 
 
 def test_source_must_be_the_pinned_tflite(model_dir: Path, converter: ModuleType):
