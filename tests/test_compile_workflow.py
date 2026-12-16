@@ -179,6 +179,8 @@ def test_compile_workflow_has_independent_build_stages() -> None:
         "benchmark",
         "benchmark-without-compiles",
         "publish-selection",
+        "production-portal",
+        "publish-production-model-browser",
         "report-partial-publication",
     }
 
@@ -371,12 +373,13 @@ def test_portal_checks_gate_browser_publication_independently_of_model_processin
 
     assert jobs["portal"]["uses"] == "./.github/workflows/developer-docs.yml"
     assert "portal" in ancestors("publish-model-browser")
+    assert "production-portal" in ancestors("publish-production-model-browser")
     for job_id in (
         "plan", "authorize-runner-classes", "initialize-catalog", "compile", "publish-candidates",
         "publish-catalog", "benchmark", "benchmark-without-compiles", "publish-selection",
         "report-partial-publication",
     ):
-        assert "portal" not in ancestors(job_id), job_id
+        assert {"portal", "production-portal"}.isdisjoint(ancestors(job_id)), job_id
     # Model validation and registry configuration must still succeed before planning.
     assert "if" not in jobs["plan"]
     assert load(WORKFLOWS / "target-branch-checks.yml")["jobs"]["portal"]["uses"] == (
@@ -577,6 +580,47 @@ def test_main_publishes_its_selection_after_the_catalog_and_benchmarks(branch, c
     assert job["permissions"]["id-token"] == "write"
     assert "model-registry publish-selection" in publish["run"]
     assert '--git-sha "$GITHUB_SHA"' in publish["run"]
+
+
+@pytest.mark.parametrize("event, branch, environment, expected", [
+    ("push", "main", "production", True),
+    ("push", "main", "staging", False),
+    ("push", "develop", "production", False),
+    ("workflow_dispatch", "main", "production", False),
+])
+def test_production_browser_builds_only_for_a_push_to_main_in_production(event, branch, environment, expected) -> None:
+    jobs = load(WORKFLOW)["jobs"]
+    values = {
+        "github.event_name": event,
+        "github.ref": f"refs/heads/{branch}",
+        "needs.select.outputs.vulcan_environment": environment,
+    }
+
+    assert evaluate(jobs["production-portal"]["if"], values) is expected
+
+
+@pytest.mark.parametrize("attempt, portal, selection, expected", [
+    (1, "success", "success", True),
+    (1, "success", "failure", False),
+    (1, "success", "skipped", False),
+    (1, "failure", "success", False),
+    (1, "skipped", "success", False),
+    (2, "success", "success", False),
+])
+def test_production_browser_publishes_only_on_the_first_attempt(attempt, portal, selection, expected) -> None:
+    job = load(WORKFLOW)["jobs"]["publish-production-model-browser"]
+    values = {
+        "!cancelled()": True,
+        "github.run_attempt": attempt,
+        "needs.production-portal.result": portal,
+        "needs.publish-selection.result": selection,
+    }
+
+    # It reads resolve-vulcan-config's outputs, which are production's because production-portal ran.
+    assert set(job["needs"]) == {"production-portal", "resolve-vulcan-config", "publish-selection"}
+    # Without it, a release run whose compiles and benchmarks are skipped would skip the deploy.
+    assert job["if"].startswith("!cancelled()")
+    assert evaluate(job["if"], values) is expected
 
 
 def test_catalog_snapshot_carries_this_revision_without_build_outputs() -> None:
@@ -1173,7 +1217,7 @@ FAKE_REGISTRY_PYTHON = """#!/usr/bin/env bash
 if [[ "$1" == "-m" && "$2" == "model_registry" ]]; then
   case "$3" in
     matrix) echo '{"include": [{"compile_invocation_id": "model", "component_ids": ["model"]}]}' ;;
-    fetch) echo '{"path": "/sources/model.onnx"}' ;;
+    fetch) printf '%s\\n' "$FETCH_JSON" ;;
     fetch-calibration | fetch-fidelity-dataset) echo '{"path": "/datasets/coco"}' ;;
   esac
   exit 0
@@ -1210,10 +1254,56 @@ def test_compile_runner_leaves_the_output_directory_to_the_recipe(tmp_path: Path
     subprocess.run(
         [ROOT / "scripts" / "run_model_compilation.sh", model_dir, "fixture", "model", output_root],
         check=True,
-        env={**os.environ, "MODEL_COMPILER_PYTHON": str(python), "MODEL_REGISTRY_CACHE_DIR": str(tmp_path / "cache")},
+        env={
+            **os.environ,
+            "MODEL_COMPILER_PYTHON": str(python),
+            "MODEL_REGISTRY_CACHE_DIR": str(tmp_path / "cache"),
+            "FETCH_JSON": json.dumps({"path": "/sources/model.onnx", "paths": ["/sources/model.onnx"]}),
+        },
     )
 
     assert sorted(path.name for path in stale.parent.iterdir()) == ["compile-outputs.json", "compile-timing.json"]
+
+
+# Records the --model files it receives, like a recipe reading several conversion outputs.
+RECORDING_RECIPE = """import argparse
+import json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--model", action="append")
+parser.add_argument("--output-dir", type=Path, required=True)
+args, _ = parser.parse_known_args()
+args.output_dir.mkdir(parents=True)
+(args.output_dir / "compile-outputs.json").write_text(json.dumps(args.model))
+"""
+
+
+@pytest.mark.parametrize("names", [["model.onnx"], ["backbone.onnx", "decoder.onnx"]])
+def test_compile_runner_passes_one_model_per_fetched_path(tmp_path: Path, names: list[str]) -> None:
+    model_dir = tmp_path / "repository" / "models" / "alpha"
+    (model_dir / "scripts").mkdir(parents=True)
+    (model_dir / "scripts" / "compile.py").write_text(RECORDING_RECIPE, encoding="utf-8")
+    python = tmp_path / "python"
+    cache = tmp_path / "cache, with spaces\nand a newline"
+    paths = [str(cache / name) for name in names]
+    python.write_text(FAKE_REGISTRY_PYTHON, encoding="utf-8")
+    python.chmod(0o755)
+    output_root = tmp_path / "output"
+
+    subprocess.run(
+        [ROOT / "scripts" / "run_model_compilation.sh", model_dir, "fixture", "model", output_root],
+        check=True,
+        env={
+            **os.environ,
+            "MODEL_COMPILER_PYTHON": str(python),
+            "MODEL_REGISTRY_CACHE_DIR": str(cache),
+            "FETCH_JSON": json.dumps({"path": paths[0], "paths": paths}),
+        },
+    )
+
+    received = json.loads((output_root / "alpha" / "fixture" / "compile-outputs.json").read_text(encoding="utf-8"))
+    assert received == paths
 
 
 def test_resnet_recipe_is_python_and_uses_the_standard_cli_contract() -> None:

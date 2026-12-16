@@ -11,6 +11,7 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import onnx
 import pytest
+from model_registry.conversion import conversion_outputs
 from model_registry.errors import ValidationError
 from onnx import helper, numpy_helper
 
@@ -112,6 +113,21 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
     if profile_id == "w8a8_mixed":
         assert parameters["calibration_samples"] == 10
         assert parameters["bf16_regions"] == ["normalization_residual", "attention"]
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "graph"), [("w16a16", "folded"), ("w8a8_mixed", "batched"), ("w8a16", "folded")]
+)
+def test_each_build_profile_compiles_the_graph_it_compiled_before(
+    load_script: Callable[[str], ModuleType], profile_id: str, graph: str
+) -> None:
+    recipe = load_script("compile")
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
+    graphs = {"folded": Path("model.onnx"), "batched": Path("model_batched.onnx")}
+
+    picked = recipe.graph_for_profile(graphs["folded"], graphs["batched"], parameters.get("bf16_regions", []))
+
+    assert picked == graphs[graph]
 
 
 def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
@@ -356,13 +372,14 @@ def test_compile_main_rejects_an_unknown_invocation_or_missing_fidelity_dataset(
     message: str,
 ) -> None:
     recipe = load_script("compile")
-    source = tmp_path / "model.onnx"
-    source.touch()
+    models = []
+    for name in conversion_outputs(recipe.MODEL_DIR):
+        (tmp_path / name).touch()
+        models += ["--model", str(tmp_path / name)]
     monkeypatch.setattr(
         sys,
         "argv",
-        ["compile.py", "--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"]
-        + arguments,
+        ["compile.py", *models, "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"] + arguments,
     )
 
     with pytest.raises(SystemExit) as stopped:

@@ -1,11 +1,12 @@
 """Rewrite Nemotron 3.5 ASR Streaming into one fixed-shape cached encoder call and export it with its CPU decoder
 graphs.
 
-prepare_model restores the checkpoint convert.py bundled, loads it through transformers, and exports three graphs:
-the encoder for one chunk of audio, which takes and returns its streaming memory as tensors, and the predictor
-and the joiner, which the application runs on the CPU. It also writes the files the application needs beside
-them: the tokenizer, the processor configuration, the log-mel filters and runtime_config.json, which holds every
-size of the encoder call.
+convert.py calls prepare_model on the fetched Hugging Face checkpoint directory. prepare_model loads the checkpoint
+through transformers and exports three graphs for 320 ms chunks: the encoder for one chunk of audio, which takes and
+returns its streaming memory as tensors, and the predictor and the joiner, which the application runs on the CPU.
+It also writes runtime_config.json, which holds every size of the encoder call. convert.py then calls
+upstream_parity_errors, which checks the encoder graph against upstream's streaming encoder on seeded features.
+compile.py compiles the published graphs and imports only names and graph_interface from here.
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from onnx import compose, helper, numpy_helper
 
-# The graphs prepare_model writes, and the files it writes beside them for the application.
+# The files the conversion publishes, in the order of conversion.outputs in model.yaml: the graphs and
+# runtime_config.json, which prepare_model writes, and the upstream files convert.py writes beside them.
 ENCODER_GRAPH = "model.onnx"
 PREDICTOR_GRAPH = "predictor.onnx"
 JOINER_GRAPH = "joiner.onnx"
@@ -30,8 +32,12 @@ TOKENIZER_FILE = "tokenizer.json"
 PROCESSOR_CONFIG_FILE = "processor_config.json"
 FRONTEND_FILE = "frontend.npz"
 RUNTIME_CONFIG_FILE = "runtime_config.json"
-# The checkpoint file name transformers loads from a model directory.
-CHECKPOINT_FILE = "model.safetensors"
+# The encoder's weights, which exceed the 2 GiB one ONNX file holds, as the external data of ENCODER_GRAPH.
+ENCODER_WEIGHTS_FILE = f"{ENCODER_GRAPH}.ext"
+# The chunk profile the conversion exports the graphs for: each encoder call takes 320 ms of audio, four encoder
+# frames, one frame and its lookahead of three. It fixes every shape of the encoder graph, and chunk_sizes checks it
+# against the checkpoint.
+CHUNK_PROFILE = {"chunk_ms": 320, "lookahead": 3}
 
 # Encoder inputs and outputs. Each block's states are named b<layer>/<state> and returned as b<layer>/next_<state>.
 FEATURES = "features"
@@ -192,11 +198,11 @@ class ChunkSizes:
         return {JOINER_OUTPUTS[0]: (1, 1, self.vocabulary)}
 
 
-def chunk_sizes(parameters: dict[str, Any], config: Any, processor_config: dict[str, Any]) -> ChunkSizes:
-    """The sizes for a component's chunk profile, checked against what the checkpoint and the rewrites support."""
+def chunk_sizes(profile: dict[str, int], config: Any, processor_config: dict[str, Any]) -> ChunkSizes:
+    """The sizes for a chunk profile, checked against what the checkpoint and the rewrites support."""
     encoder = config.encoder_config
     extractor = processor_config["feature_extractor"]
-    lookahead, chunk_ms = int(parameters["lookahead"]), int(parameters["chunk_ms"])
+    lookahead, chunk_ms = int(profile["lookahead"]), int(profile["chunk_ms"])
     supported = processor_config["supported_num_lookahead_tokens"]
     _require(lookahead in supported, f"lookahead {lookahead} is not one of the trained lookaheads {supported}")
     subsampling = (encoder.subsampling_factor, encoder.subsampling_conv_kernel_size, encoder.subsampling_conv_stride)
@@ -241,24 +247,15 @@ def chunk_sizes(parameters: dict[str, Any], config: Any, processor_config: dict[
     return sizes
 
 
-def restore_checkpoint(source: Path, directory: Path) -> dict[str, np.ndarray]:
-    """Write the bundled checkpoint and its processor files as the directory transformers loads; return the
-    log-mel frontend arrays."""
-    import torch
-    from safetensors.torch import save_file
-
-    bundle = torch.load(source, map_location="cpu", weights_only=True)
-    directory.mkdir(parents=True, exist_ok=False)
-    for name, content in bundle["assets"].items():
-        if Path(name).name != name or not name.endswith(".json"):
-            raise ValueError(f"unexpected checkpoint asset {name!r}: expected a JSON file name without a folder")
-        (directory / name).write_bytes(content.encode("utf-8"))
-    save_file(bundle["state_dict"], directory / CHECKPOINT_FILE, metadata={"format": "pt"})
-    return {name: value.numpy() for name, value in bundle["frontend"].items()}
+def load_checkpoint(directory: Path) -> tuple[Any, ChunkSizes, dict[str, Any]]:
+    """The upstream model, the sizes of CHUNK_PROFILE for it, and its processor configuration."""
+    model = load_upstream_model(directory)
+    processor_config = json.loads((directory / PROCESSOR_CONFIG_FILE).read_text(encoding="utf-8"))
+    return model, chunk_sizes(CHUNK_PROFILE, model.config, processor_config), processor_config
 
 
 def load_upstream_model(directory: Path) -> Any:
-    """The checkpoint in a restored directory as transformers' RNN-T model, without reaching the network."""
+    """The checkpoint in a Hugging Face model directory as transformers' RNN-T model, without reaching the network."""
     import torch
     from transformers import AutoModelForRNNT
 
@@ -659,8 +656,7 @@ def export_graphs(model: Any, sizes: ChunkSizes, output_dir: Path, work_dir: Pat
     shared = share_attention_bias(encoder)
     if shared != sizes.layers - 1:
         raise ValueError(f"shared the {ATTENTION_BIAS} preparation of {shared} blocks, expected {sizes.layers - 1}")
-    location = f"{ENCODER_GRAPH}.ext"
-    onnx.save_model(encoder, paths["model"], save_as_external_data=True, location=location)
+    onnx.save_model(encoder, paths["model"], save_as_external_data=True, location=ENCODER_WEIGHTS_FILE)
     validate_graph(paths["model"], sizes.encoder_inputs(), sizes.encoder_outputs())
 
     predictor_shapes, joiner_shapes = sizes.predictor_inputs(), sizes.joiner_inputs()
@@ -798,37 +794,31 @@ def compare_with_upstream(expected: list[np.ndarray], actual: list[np.ndarray]) 
     return errors
 
 
-def prepare_model(source: Path, output_dir: Path, parameters: dict[str, Any]) -> dict[str, Path]:
-    """Export the checkpoint for a component's chunk profile, write the application's files, and check the
-    encoder against upstream. Returns the path of each graph: model, predictor and joiner."""
+def upstream_parity_errors(checkpoint_dir: Path, encoder_graph: Path) -> list[float]:
+    """Run upstream's streaming encoder and the encoder graph on the same seeded features over consecutive chunks.
+    Raises when they differ by more than PARITY_TOLERANCE; returns the largest error of each chunk."""
+    import torch
+
+    torch.set_num_threads(PARITY_THREADS)
+    model, sizes, _ = load_checkpoint(checkpoint_dir)
+    features = parity_features(sizes)
+    expected = upstream_chunks(model, sizes, features)
+    prompt = model.config.default_prompt_id
+    # ONNX Runtime loads the weights again, so the PyTorch copy goes first.
+    del model
+    return compare_with_upstream(expected, encoder_chunks(encoder_graph, sizes, features, prompt))
+
+
+def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
+    """Export the checkpoint for CHUNK_PROFILE into output_dir with runtime_config.json. Returns the path of each
+    graph: model, predictor and joiner."""
     import torch
 
     torch.set_num_threads(EXPORT_THREADS)
-    output_dir.mkdir(parents=True, exist_ok=False)
-    with tempfile.TemporaryDirectory(dir=output_dir, prefix="checkpoint-") as work:
-        checkpoint_dir = Path(work) / "checkpoint"
-        frontend = restore_checkpoint(source, checkpoint_dir)
-        model = load_upstream_model(checkpoint_dir)
-        processor_config = json.loads((checkpoint_dir / PROCESSOR_CONFIG_FILE).read_text(encoding="utf-8"))
-        sizes = chunk_sizes(parameters, model.config, processor_config)
-
-        paths = export_graphs(model, sizes, output_dir, Path(work))
-        for name in (TOKENIZER_FILE, PROCESSOR_CONFIG_FILE):
-            (output_dir / name).write_bytes((checkpoint_dir / name).read_bytes())
-        np.savez(output_dir / FRONTEND_FILE, **frontend)
-        config = runtime_config(sizes, model.config, processor_config)
-        (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-
-        torch.set_num_threads(PARITY_THREADS)
-        features = parity_features(sizes)
-        expected = upstream_chunks(model, sizes, features)
-        prompt = model.config.default_prompt_id
-        # ONNX Runtime loads the weights again, so the PyTorch copy goes first.
-        del model
-        errors = compare_with_upstream(expected, encoder_chunks(paths["model"], sizes, features, prompt))
-    measured = ", ".join(f"{error:.1e}" for error in errors)
-    print(
-        f"Upstream parity check passed: largest {ENCODED} error of consecutive chunks {measured}: {paths['model']}",
-        flush=True,
-    )
-    return paths
+    model, sizes, processor_config = load_checkpoint(checkpoint_dir)
+    # Each part is exported to a file before it joins the encoder graph, inside output_dir and not in a small /tmp.
+    with tempfile.TemporaryDirectory(prefix="parts-", dir=output_dir) as work_dir:
+        graphs = export_graphs(model, sizes, output_dir, Path(work_dir))
+    config = runtime_config(sizes, model.config, processor_config)
+    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    return graphs

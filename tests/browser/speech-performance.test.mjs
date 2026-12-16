@@ -35,6 +35,7 @@ test('a speech report leads with RTFx and the latency of one step, and shows no 
   assert.match(html, /Mean of the step latency\. Time for one step whose audio is ready/);
   assert.match(html, /audio features, encoder, and decoder run one after another, never in parallel/);
   assert.doesNotMatch(html, /Inferences\/Watt|inferences completed per second/);
+  assert.doesNotMatch(decodeURIComponent(html.match(/href="data:text\/csv;charset=utf-8,([^"]*)"/)[1]), /^Power,Inferences\/Watt,/m);
 });
 
 test('the performance card lists the stages of a step under its latency', () => {
@@ -59,13 +60,14 @@ test('a speech report without stage latencies lists none and points to the workl
 test('a report with throughput keeps its end-to-end latency explanation', () => {
   const html = page(JSON.parse(fixture));
 
-  assert.deepEqual(tiles(html).slice(0, 2), ['Pipeline latency', 'Pipeline throughput']);
+  assert.deepEqual(tiles(html).slice(0, 2), ['Pipeline throughput', 'Pipeline latency']);
   assert.match(html, /Mean time for one inference through the whole pipeline: preprocessing, model inference, and postprocessing\./);
   assert.doesNotMatch(html, /whose audio is ready/);
 });
 
-test('the catalog row of a speech model shows RTFx with the latency of one step', () => {
+test('the catalog row of a speech model shows RTFx with the latency of one step, named as on the model page', () => {
   const html = tablePerformance(result(speechReport()), 'automatic_speech_recognition', ['model']);
 
-  assert.match(html, /<span>RTFx: 8\.2<\/span><small>61\.5 ms<\/small>/);
+  assert.equal(html.replace(/<[^>]+>/g, '|').replace(/\|[\s|]*/g, '|'),
+    '|RTFx:|8.2|Pipeline latency:|61.5 ms|');
 });

@@ -1,12 +1,11 @@
-"""Bundle the pinned Fluid Speech Pro NeMo checkpoint in clean mode, under transformers' Parakeet TDT tensor names,
-with clean mode's adapter folded into the weights, its frame cleaner block, its processor files and its log-mel
-frontend arrays for surgery.py, with no graph change and no ONNX export.
+"""Export Fluid Speech Pro in clean mode as its encoder for one audio window, its predictor and its joiner from the
+pinned NeMo checkpoint with surgery.py, with the files the application reads beside them.
 
 The NeMo checkpoint is the full model: Parakeet TDT 0.6B v3's tensors, the frame cleaner block that upstream's
 fluid_speech.py runs between the encoder's subsampling and its first Conformer block, and clean mode's low-rank
-adapter. The bundle renames the Parakeet tensors as transformers' NeMo converter does, so surgery.py restores them
-into transformers' ParakeetForTDT, and keeps the frame cleaner's tensors and kernel size beside them, because
-transformers has no such block.
+adapter. This script renames the Parakeet tensors as transformers' NeMo converter does and writes them as a
+checkpoint directory transformers' ParakeetForTDT loads, with the frame cleaner's tensors and kernel size beside
+them, because transformers has no such block.
 
 It then folds clean mode into the weights as fluid_speech.py does when clean mode is on: it adds scale * B @ A, with
 scale alpha / rank from the checkpoint's fluid_speech configuration, to each adapted weight of every Conformer block,
@@ -15,15 +14,20 @@ after the predictor. The sums run in float64, where fluid_speech.py sums in floa
 the pinned checkpoint the folded weights differ from upstream's by at most 2.4e-7. Every other tensor value is kept
 unchanged.
 
-It adds the two arrays the upstream feature extractor computes at load time, its mel filters and its analysis
-window, because the Model Compiler environment has no librosa to compute the filters with. NeMo's own copies of
-them, which the bundle leaves out, must equal them.
+surgery.py's prepare_model then rewrites the model in PyTorch and exports the graphs, and its
+largest_encoder_difference checks them against the upstream model on seeded inputs. This script writes upstream's
+tokenizer and processor configuration as they are, and the two arrays the upstream feature extractor computes at
+load time, its mel filters and its analysis window, which the application applies without librosa. NeMo's own
+copies of them must equal them. Every file is written to a temporary directory beside --output-dir, and only once
+every check passed are the outputs conversion.outputs in model.yaml declares moved into --output-dir, with
+model.onnx.ext, which holds the encoder's weights.
 """
 
 import argparse
 import json
 import math
 import re
+import shutil
 import tarfile
 import tempfile
 from pathlib import Path
@@ -32,16 +36,26 @@ import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import (
+    CHECKPOINT_FILE,
+    ENCODER_WEIGHTS_FILE,
+    FRAME_CLEANER_FILE,
+    FRONTEND_FILE,
+    GRAPHS,
+    PROCESSOR_FILE,
+    TOKENIZER_FILE,
+    largest_encoder_difference,
+    prepare_model,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "fluid-speech-pro.nemo"
-# The processor and model configuration surgery.py restores the checkpoint with, kept as their original text.
+# The processor and model files transformers reads beside the checkpoint, copied unchanged.
 ASSETS = ("config.json", "generation_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json")
-PROCESSOR_CONFIG = "processor_config.json"
-# The two members of the NeMo archive the bundle reads. The archive holds no other file it needs.
+# The two members of the NeMo archive the conversion reads. The archive holds no other file it needs.
 NEMO_CONFIG, NEMO_WEIGHTS = "model_config.yaml", "model_weights.ckpt"
-# NeMo's own log-mel filters and window, by the frontend_arrays entry that replaces each in the bundle.
+# NeMo's own log-mel filters and window, by the frontend_arrays entry each must equal.
 NEMO_FRONTEND_TENSORS = {"preprocessor.featurizer.fb": "mel_filters", "preprocessor.featurizer.window": "window"}
 # The largest difference check_nemo_frontend allows. The pinned checkpoint's filters equal frontend_arrays' exactly,
 # and its window differs by at most 6e-8, a float32 rounding; a periodic window would differ by 6e-3.
@@ -115,7 +129,6 @@ FIXED_PREPROCESSOR_SETTINGS = {
 }
 # NeMo's pre-emphasis when its configuration leaves preemph out, as the pinned one does.
 NEMO_DEFAULT_PREEMPHASIS = 0.97
-BUNDLE_ENTRIES = {"state_dict", "assets", "frontend", "frame_cleaner"}
 SEEDS = range(440, 443)
 # Samples of each seeded check recording: 3 s at 16 kHz.
 CHECK_SAMPLES = 48000
@@ -169,7 +182,7 @@ def check_config(nemo_config, config, extractor):
     differing = {name: values for name, values in found.items() if values[0] != values[1]}
     if differing or encoder["subsampling"] != "dw_striding":
         raise ValueError(
-            f"config.json and {PROCESSOR_CONFIG} differ from {NEMO_CONFIG} as (NeMo, transformers): {differing}, "
+            f"config.json and {PROCESSOR_FILE} differ from {NEMO_CONFIG} as (NeMo, transformers): {differing}, "
             f"subsampling {encoder['subsampling']!r} where dw_striding was expected"
         )
 
@@ -307,7 +320,7 @@ def frontend_arrays(extractor):
 
 
 def check_nemo_frontend(tensors, frontend):
-    """Check that NeMo's own log-mel filters and window, which the bundle leaves out, equal the bundled arrays."""
+    """Check that NeMo's own log-mel filters and window equal the frontend arrays the conversion publishes."""
     import torch
 
     for nemo, name in NEMO_FRONTEND_TENSORS.items():
@@ -317,13 +330,13 @@ def check_nemo_frontend(tensors, frontend):
             tensor.reshape(expected.shape).double(), expected.double(), rtol=0, atol=NEMO_FRONTEND_ATOL
         ):
             raise ValueError(
-                f"NeMo's {nemo} {list(tensor.shape)} differs from the bundled {name} {list(expected.shape)} by more "
+                f"NeMo's {nemo} {list(tensor.shape)} differs from the published {name} {list(expected.shape)} by more "
                 f"than {NEMO_FRONTEND_ATOL}"
             )
 
 
 def log_mel(audio, frontend, extractor):
-    """The extractor's normalized log-mel features of one recording, from the bundled arrays alone."""
+    """The extractor's normalized log-mel features of one recording, from the frontend arrays alone."""
     filters, window = frontend["mel_filters"].numpy(), frontend["window"].numpy()
     emphasized = np.concatenate((audio[:1], audio[1:] - np.float32(extractor.preemphasis) * audio[:-1]))
     padded = np.pad(emphasized, extractor.n_fft // 2)
@@ -334,7 +347,7 @@ def log_mel(audio, frontend, extractor):
 
 
 def compare_frontend(frontend, extractor):
-    """Check that the bundled arrays reproduce the upstream feature extractor on seeded recordings."""
+    """Check that the frontend arrays reproduce the upstream feature extractor on seeded recordings."""
     for seed in SEEDS:
         audio = np.random.default_rng(seed).uniform(-0.5, 0.5, CHECK_SAMPLES).astype(np.float32)
         expected = extractor(audio, sampling_rate=extractor.sampling_rate, return_tensors="np")["input_features"][0]
@@ -343,58 +356,74 @@ def compare_frontend(frontend, extractor):
         np.testing.assert_allclose(actual, expected[: len(actual)], rtol=1e-3, atol=1e-3)
 
 
-def validate_bundle(path, tensors, frame_cleaner, assets):
-    """Check that the written bundle loads without pickled code and holds every tensor and file unchanged."""
+def write_checkpoint(source, frontend, checkpoint_dir):
+    """Write the NeMo checkpoint as the directory transformers loads, with clean mode folded into the weights and
+    the frame cleaner beside them, after checking it against the pinned configuration and the frontend arrays."""
     import torch
+    from safetensors.torch import save_file
+    from transformers import AutoConfig
 
-    bundle = torch.load(path, map_location="cpu", weights_only=True)
-    if set(bundle) != BUNDLE_ENTRIES:
-        raise ValueError(f"Unexpected bundle entries: {sorted(bundle)}")
-    if bundle["assets"] != assets:
-        raise ValueError("The bundle changed a processor or configuration file")
-    if set(bundle["frame_cleaner"]) != {"state_dict", "kernel_size"}:
-        raise ValueError(f"Unexpected frame cleaner entries: {sorted(bundle['frame_cleaner'])}")
-    for saved, expected in ((bundle["state_dict"], tensors), (bundle["frame_cleaner"]["state_dict"], frame_cleaner)):
-        if saved.keys() != expected.keys():
-            raise ValueError("The bundle holds other tensors than the checkpoint")
-        for name, tensor in expected.items():
-            if saved[name].dtype != tensor.dtype or not torch.equal(saved[name], tensor):
-                raise ValueError(f"The bundle changed the tensor {name}")
-
-
-def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / filename
-
-    import torch
-    from transformers import AutoConfig, ParakeetFeatureExtractor
-
-    assets = {name: (source.parent / name).read_bytes().decode("utf-8") for name in ASSETS}
     config = AutoConfig.from_pretrained(source.parent, local_files_only=True)
-    extractor = ParakeetFeatureExtractor.from_pretrained(source.parent, local_files_only=True)
-    frontend = frontend_arrays(extractor)
-    compare_frontend(frontend, extractor)
-    with tempfile.TemporaryDirectory(dir=output_dir, prefix="nemo-") as directory:
+    extractor = json.loads((source.parent / PROCESSOR_FILE).read_text(encoding="utf-8"))["feature_extractor"]
+    checkpoint_dir.mkdir()
+    with tempfile.TemporaryDirectory(dir=checkpoint_dir.parent, prefix="nemo-") as directory:
         nemo_config, tensors = read_nemo(source, Path(directory))
-        check_config(nemo_config, config, json.loads(assets[PROCESSOR_CONFIG])["feature_extractor"])
+        check_config(nemo_config, config, extractor)
         spec = nemo_config["fluid_speech"]
         state_dict, frame_cleaner, adapter = split_checkpoint(tensors)
         check_nemo_frontend(tensors, frontend)
         check_state_dict(state_dict, config)
         state_dict = fold_clean_mode(state_dict, adapter, spec["clean_mode"], config.encoder_config.num_hidden_layers)
         check_frame_cleaner(frame_cleaner, spec, config.encoder_config.hidden_size)
+        save_file(state_dict, checkpoint_dir / CHECKPOINT_FILE, metadata={"format": "pt"})
         cleaner = {"state_dict": frame_cleaner, "kernel_size": spec["insert_kernel"]}
-        torch.save(
-            {"state_dict": state_dict, "assets": assets, "frontend": frontend, "frame_cleaner": cleaner}, output
-        )
-        validate_bundle(output, state_dict, frame_cleaner, assets)
+        torch.save(cleaner, checkpoint_dir / FRAME_CLEANER_FILE)
+    for name in ASSETS:
+        shutil.copyfile(source.parent / name, checkpoint_dir / name)
+
+
+def write_application_files(fetched_dir, frontend, converted_dir):
+    """Write upstream's tokenizer and processor configuration as they are, and the log-mel frontend arrays."""
+    for name in (TOKENIZER_FILE, PROCESSOR_FILE):
+        shutil.copyfile(fetched_dir / name, converted_dir / name)
+    np.savez(converted_dir / FRONTEND_FILE, **{name: array.numpy() for name, array in frontend.items()})
+
+
+def publish_outputs(converted_dir, output_dir):
+    """Move every declared conversion output, and the encoder's external weights, into a new output_dir."""
+    names = [*conversion_outputs(MODEL_DIR), ENCODER_WEIGHTS_FILE]
+    missing = [name for name in names if not (converted_dir / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"the conversion did not write {', '.join(missing)} in {converted_dir}")
+    output_dir.mkdir()
+    for name in names:
+        (converted_dir / name).rename(output_dir / name)
+
+
+def convert(source, output_dir):
+    from transformers import ParakeetFeatureExtractor
+
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    # The fetched file set holds the NeMo checkpoint and the transformers files side by side.
+    fetched_dir = source.parent
+    extractor = ParakeetFeatureExtractor.from_pretrained(fetched_dir, local_files_only=True)
+    frontend = frontend_arrays(extractor)
+    compare_frontend(frontend, extractor)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        checkpoint_dir, converted_dir = Path(temporary) / "checkpoint", Path(temporary) / "converted"
+        write_checkpoint(source, frontend, checkpoint_dir)
+        graphs = prepare_model(checkpoint_dir, converted_dir)
+        encoder_difference = largest_encoder_difference(checkpoint_dir, graphs)
+        write_application_files(fetched_dir, frontend, converted_dir)
+        publish_outputs(converted_dir, output_dir)
+    encoder_graph = output_dir / GRAPHS["model"]
     print(
-        f"Checkpoint bundle check passed with {len(state_dict)} transformers tensors, {len(frame_cleaner)} frame "
-        f"cleaner tensors and {len(adapter)} clean mode tensors folded in, and upstream log-mel check passed with "
-        f"seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}"
+        f"Upstream log-mel check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, and upstream PyTorch/ONNX check "
+        f"passed with largest encoder difference {encoder_difference:.2e}: {encoder_graph}"
     )
-    return output
 
 
 def main():

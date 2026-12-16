@@ -1,8 +1,8 @@
 """Measure the FP32 baseline: LightStereo-L's ONNX on a host, scored exactly as accuracy.py scores the MPK.
 
 The baseline is the accuracy the package would reach without quantization, on the same frames and Scene Flow test
-pairs, and checks this package's protocol against OpenStereo's published EPE. Export the ONNX with surgery.py, then
-run it on a host with numpy, pillow and onnxruntime, and tools/model_report on PYTHONPATH:
+pairs, and checks this package's protocol against OpenStereo's published EPE. Take the model.onnx the conversion
+publishes, and run it on a host with numpy, pillow and onnxruntime, and tools/model_report on PYTHONPATH:
 
     PYTHONPATH=tools python models/lightstereo_l/scripts/fp32_baseline_accuracy.py \\
         --onnx model.onnx --dataset scene-flow-val=<directory> --output fp32-baseline.json
@@ -22,7 +22,7 @@ from scene_flow import INPUT
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--onnx", type=Path, required=True, help="the model.onnx surgery.py exports")
+    parser.add_argument("--onnx", type=Path, required=True, help="the model.onnx the conversion publishes")
     parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the two metrics")
     parser.add_argument("--limit", type=int, help="score a seeded sample of pairs, for a quick check")

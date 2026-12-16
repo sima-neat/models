@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -10,17 +11,17 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.artifact import validate_compile_outputs
-from model_registry.compile_script import component_parameters
 from model_registry.dependencies import onnx_opset_version
 from model_registry.errors import ValidationError
 from model_registry.fingerprints import _compile_input_files
+from model_registry.model import conversion_outputs
 from model_registry.model import load_model as load_metadata
 from model_registry.runtime_files import read_runtime_files
 from onnx import TensorProto, helper, numpy_helper
 
 OPSET = onnx_opset_version()
 # A chunk profile small enough to export in seconds: 2-frame chunks and a 4-frame attention memory.
-TINY_PARAMETERS = {"precision": "w8a16", "chunk_ms": 160, "lookahead": 1}
+TINY_PROFILE = {"chunk_ms": 160, "lookahead": 1}
 TINY_PROCESSOR = {
     "feature_extractor": {
         "feature_size": 16,
@@ -36,7 +37,7 @@ TINY_PROCESSOR = {
 TOLERANCE = 1e-5
 
 
-def test_each_declared_profile_gives_the_shipped_encoder_interface(
+def test_the_chunk_profile_gives_the_shipped_encoder_interface(
     model_dir: Path,
     load_script: Callable[[str], ModuleType],
     nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
@@ -44,29 +45,27 @@ def test_each_declared_profile_gives_the_shipped_encoder_interface(
     surgery = load_script("surgery")
     config, processor_config = nemotron_checkpoint_config(model_dir)
 
-    for profile in load_metadata(model_dir)["build_profiles"]:
-        parameters = component_parameters(model_dir, profile["id"], "model")
-        sizes = surgery.chunk_sizes(parameters, config, processor_config)
+    sizes = surgery.chunk_sizes(surgery.CHUNK_PROFILE, config, processor_config)
 
-        inputs, outputs = sizes.encoder_inputs(), sizes.encoder_outputs()
-        assert (sizes.chunk_frames, sizes.history_frames) == (4, 56)
-        assert (sizes.first_mel_frames, sizes.mel_frames) == (25, 32)
-        assert sizes.first_chunk_zero_mask_rows == [0, 1, 2, 32]
-        assert list(inputs.items())[:9] == [
-            ("features", (1, 32, 128)),
-            ("sub0", (1, 1, 1, 136)),
-            ("sub1", (1, 256, 1, 68)),
-            ("sub2", (1, 256, 1, 36)),
-            ("subsampling_mask", (1, 1, 48, 1)),
-            ("b00/keys", (1, 128, 8, 56)),
-            ("b00/values", (1, 128, 8, 56)),
-            ("b00/conv", (1, 1024, 8)),
-            ("attention_bias", (1, 1, 4, 64)),
-        ]
-        assert list(inputs)[-2:] == ["b23/conv", "language_one_hot"] and inputs["language_one_hot"] == (1, 1, 128)
-        assert (len(inputs), len(outputs)) == (79, 75)
-        assert list(outputs.items())[:2] == [("encoded", (1, 4, 640)), ("sub/next_sub1", (1, 256, 1, 68))]
-        assert all(outputs[output] == inputs[name] for output, name in sizes.state_feedback().items())
+    inputs, outputs = sizes.encoder_inputs(), sizes.encoder_outputs()
+    assert (sizes.chunk_frames, sizes.history_frames) == (4, 56)
+    assert (sizes.first_mel_frames, sizes.mel_frames) == (25, 32)
+    assert sizes.first_chunk_zero_mask_rows == [0, 1, 2, 32]
+    assert list(inputs.items())[:9] == [
+        ("features", (1, 32, 128)),
+        ("sub0", (1, 1, 1, 136)),
+        ("sub1", (1, 256, 1, 68)),
+        ("sub2", (1, 256, 1, 36)),
+        ("subsampling_mask", (1, 1, 48, 1)),
+        ("b00/keys", (1, 128, 8, 56)),
+        ("b00/values", (1, 128, 8, 56)),
+        ("b00/conv", (1, 1024, 8)),
+        ("attention_bias", (1, 1, 4, 64)),
+    ]
+    assert list(inputs)[-2:] == ["b23/conv", "language_one_hot"] and inputs["language_one_hot"] == (1, 1, 128)
+    assert (len(inputs), len(outputs)) == (79, 75)
+    assert list(outputs.items())[:2] == [("encoded", (1, 4, 640)), ("sub/next_sub1", (1, 256, 1, 68))]
+    assert all(outputs[output] == inputs[name] for output, name in sizes.state_feedback().items())
 
 
 @pytest.mark.parametrize(
@@ -90,11 +89,11 @@ def test_chunk_sizes_rejects_what_the_rewrites_do_not_support(
 ) -> None:
     surgery = load_script("surgery")
     config, processor_config = nemotron_checkpoint_config(model_dir)
-    parameters = {"precision": "w8a16", "chunk_ms": 320, "lookahead": 3}
+    profile = dict(surgery.CHUNK_PROFILE)
     if case == "untrained lookahead":
-        parameters.update(lookahead=5, chunk_ms=480)
+        profile.update(lookahead=5, chunk_ms=480)
     elif case == "chunk of another length":
-        parameters["chunk_ms"] = 480
+        profile["chunk_ms"] = 480
     elif case == "other subsampling":
         config.encoder_config.subsampling_factor = 4
     elif case == "attention biases":
@@ -105,10 +104,10 @@ def test_chunk_sizes_rejects_what_the_rewrites_do_not_support(
         config.encoder_config.num_mel_bins = processor_config["feature_extractor"]["feature_size"] = 160
 
     if message is None:
-        assert surgery.chunk_sizes(parameters, config, processor_config).lookahead == 3
+        assert surgery.chunk_sizes(profile, config, processor_config).lookahead == 3
     else:
         with pytest.raises(ValueError, match=f"Unsupported Nemotron checkpoint: .*{message}"):
-            surgery.chunk_sizes(parameters, config, processor_config)
+            surgery.chunk_sizes(profile, config, processor_config)
 
 
 def test_subsampling_step_matches_upstream_on_consecutive_chunks(
@@ -119,7 +118,7 @@ def test_subsampling_step_matches_upstream_on_consecutive_chunks(
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
     model = small_nemotron_asr()
-    sizes = surgery.chunk_sizes(TINY_PARAMETERS, model.config, TINY_PROCESSOR)
+    sizes = surgery.chunk_sizes(TINY_PROFILE, model.config, TINY_PROCESSOR)
     features = surgery.parity_features(sizes, chunks=3)
     trace = nemotron_upstream_trace(surgery, model, sizes, features)
     shapes = sizes.encoder_inputs()
@@ -144,7 +143,7 @@ def test_block_step_matches_upstream_while_its_memory_fills_and_slides(
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
     model = small_nemotron_asr()
-    sizes = surgery.chunk_sizes(TINY_PARAMETERS, model.config, TINY_PROCESSOR)
+    sizes = surgery.chunk_sizes(TINY_PROFILE, model.config, TINY_PROCESSOR)
     # The 4-frame memory is full after two 2-frame chunks, so the last two chunks drop its oldest frames.
     features = surgery.parity_features(sizes, chunks=4)
     trace = nemotron_upstream_trace(surgery, model, sizes, features)
@@ -167,7 +166,7 @@ def test_projection_step_matches_the_upstream_projectors(
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
     model = small_nemotron_asr()
-    sizes = surgery.chunk_sizes(TINY_PARAMETERS, model.config, TINY_PROCESSOR)
+    sizes = surgery.chunk_sizes(TINY_PROFILE, model.config, TINY_PROCESSOR)
     hidden = torch.randn(1, sizes.chunk_frames, sizes.hidden_size)
     prompt = torch.nn.functional.one_hot(torch.tensor([[2]]), sizes.language_prompts).float()
     with torch.inference_mode():
@@ -188,7 +187,7 @@ def test_exported_graphs_match_upstream_on_consecutive_chunks(
     ort = pytest.importorskip("onnxruntime")
     surgery = load_script("surgery")
     model = small_nemotron_asr()
-    sizes = surgery.chunk_sizes(TINY_PARAMETERS, model.config, TINY_PROCESSOR)
+    sizes = surgery.chunk_sizes(TINY_PROFILE, model.config, TINY_PROCESSOR)
     features = surgery.parity_features(sizes, chunks=4)
     (tmp_path / "graphs").mkdir()
 
@@ -308,33 +307,35 @@ def test_audit_mpk_requires_one_mla_plugin_between_bf16_casts(
             recipe.audit_mpk(archive, INTERFACE_INPUTS, INTERFACE_OUTPUTS)
 
 
-def _run_fake_phases(
-    recipe: ModuleType, seen: dict[str, Any], write_encoder_mpk: Callable[..., Path]
-) -> Callable[..., None]:
-    """Stand in for the two compile phases: write what surgery and the Model Compiler leave behind."""
+def _write_conversion_outputs(directory: Path, model_dir: Path) -> dict[str, Path]:
+    """Write stand-ins for the files the conversion publishes and return each by name: the encoder graph with the
+    test interface, and each other file holding its own name and the chunk length."""
+    encoder_graph, *others = conversion_outputs(model_dir)
+    directory.mkdir()
+    for name in others:
+        (directory / name).write_text(json.dumps({"chunk_ms": 320, "file": name}), encoding="utf-8")
+    graph = helper.make_graph(
+        [
+            helper.make_node("Identity", [name], [output])
+            for name, output in zip(INTERFACE_INPUTS, INTERFACE_OUTPUTS, strict=True)
+        ],
+        "encoder",
+        [_value(name, shape) for name, shape in INTERFACE_INPUTS.items()],
+        [_value(name, shape) for name, shape in INTERFACE_OUTPUTS.items()],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=8)
+    onnx.save(model, directory / encoder_graph)
+    return {name: directory / name for name in conversion_outputs(model_dir)}
+
+
+def _run_fake_compile(seen: dict[str, Any], write_encoder_mpk: Callable[..., Path]) -> Callable[..., None]:
+    """Stand in for the compile phase: write the encoder MPK the Model Compiler leaves behind."""
 
     def run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None:
         seen[target.__name__] = arguments
-        if target is recipe._export_phase:
-            graphs_dir = arguments["graphs_dir"]
-            graphs_dir.mkdir()
-            graph = helper.make_graph(
-                [
-                    helper.make_node("Identity", [source], [output])
-                    for source, output in zip(INTERFACE_INPUTS, INTERFACE_OUTPUTS, strict=True)
-                ],
-                "encoder",
-                [_value(name, shape) for name, shape in INTERFACE_INPUTS.items()],
-                [_value(name, shape) for name, shape in INTERFACE_OUTPUTS.items()],
-            )
-            model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=8)
-            onnx.save(model, graphs_dir / recipe.ENCODER_GRAPH)
-            for filename in recipe.RUNTIME_FILES:
-                (graphs_dir / filename).write_text(json.dumps({"chunk_ms": 320, "file": filename}), encoding="utf-8")
-        else:
-            arguments["build_dir"].mkdir()
-            archive = arguments["build_dir"] / f"{arguments['model_name']}_mpk.tar.gz"
-            write_encoder_mpk(archive, "valid", INTERFACE_INPUTS, INTERFACE_OUTPUTS)
+        arguments["build_dir"].mkdir()
+        archive = arguments["build_dir"] / f"{arguments['model_name']}_mpk.tar.gz"
+        write_encoder_mpk(archive, "valid", INTERFACE_INPUTS, INTERFACE_OUTPUTS)
 
     return run_phase
 
@@ -348,15 +349,24 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
 ) -> None:
     recipe = load_script("compile")
     seen: dict[str, Any] = {}
-    monkeypatch.setattr(recipe, "_run_phase", _run_fake_phases(recipe, seen, write_nemotron_encoder_mpk))
-    source, output_dir = tmp_path / "weights.pth", tmp_path / "out"
+    quantized: list[tuple[str, str]] = []
 
-    archive = recipe.compile_model(source, "w8a16", output_dir)
+    def quantize_cpu_graph(graph: Path, int8_graph: Path) -> None:
+        quantized.append((graph.name, int8_graph.name))
+        shutil.copyfile(graph, int8_graph)
+
+    monkeypatch.setattr(recipe, "_run_phase", _run_fake_compile(seen, write_nemotron_encoder_mpk))
+    monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
+    converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "out"
+    converted_files = sorted(path.name for path in (tmp_path / "converted").iterdir())
+
+    archive = recipe.compile_model(converted, "w8a16", output_dir)
 
     assert archive == output_dir / "model" / f"{model_dir.name}_w8a16_mpk.tar.gz"
-    assert seen["_export_phase"]["source"] == source
-    assert seen["_export_phase"]["parameters"] == component_parameters(model_dir, "w8a16", "model")
-    assert seen["_compile_phase"]["precision"] == "w8a16"
+    assert (seen["_compile_phase"]["graph"], seen["_compile_phase"]["precision"]) == (converted["model.onnx"], "w8a16")
+    assert quantized == [("predictor.onnx", "predictor_cpu_int8.onnx"), ("joiner.onnx", "joiner_cpu_int8.onnx")]
+    # Each --model is a fetched conversion output, which the next build profile reads again.
+    assert sorted(path.name for path in (tmp_path / "converted").iterdir()) == converted_files
     manifest = validate_compile_outputs(
         output_dir / "compile-outputs.json",
         output_dir,
@@ -369,6 +379,8 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
     assert sorted(path.name for path in (output_dir / "model").iterdir()) == sorted(
         [archive.name, *recipe.RUNTIME_FILES]
     )
+    for name in ("tokenizer.json", "processor_config.json", "frontend.npz"):
+        assert (output_dir / "model" / name).read_bytes() == converted[name].read_bytes()
     config = json.loads((output_dir / "model" / "runtime_config.json").read_text())
     assert config["chunk_ms"] == 320
     assert [port["name"] for port in config["inputs"]] == list(INTERFACE_INPUTS)
@@ -379,27 +391,50 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
     assert f"Revision: {metadata['upstream']['revision']}" in notice and metadata["license"]["spdx"] in notice
 
 
+def test_a_failed_cpu_graph_quantization_stops_before_the_compile_and_leaves_no_output(
+    tmp_path: Path, model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = load_script("compile")
+    phases: list[str] = []
+
+    def quantize_cpu_graph(graph: Path, int8_graph: Path) -> None:
+        raise RuntimeError(f"cannot quantize {graph.name}")
+
+    monkeypatch.setattr(recipe, "_run_phase", lambda name, target, **arguments: phases.append(name))
+    monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
+    converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "out"
+
+    with pytest.raises(RuntimeError, match="cannot quantize predictor.onnx"):
+        recipe.compile_model(converted, "w8a16", output_dir)
+
+    assert phases == [] and not output_dir.exists()
+
+
 def test_compile_model_rejects_an_undeclared_profile(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
 
     with pytest.raises(ValidationError, match="unknown build profile: w16a16"):
-        recipe.compile_model(tmp_path / "weights.pth", "w16a16", tmp_path / "out")
+        recipe.compile_model({}, "w16a16", tmp_path / "out")
 
 
-@pytest.mark.parametrize("case", ["another invocation", "an ONNX source", "a missing bundle"])
+@pytest.mark.parametrize("case", ["another invocation", "only the encoder", "a missing file"])
 def test_compile_command_line_rejects_what_the_runner_would_not_pass(
     tmp_path: Path,
+    model_dir: Path,
     load_script: Callable[[str], ModuleType],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     case: str,
 ) -> None:
     recipe = load_script("compile")
-    bundle = tmp_path / ("model.onnx" if case == "an ONNX source" else "weights.pth")
-    if case != "a missing bundle":
-        bundle.write_bytes(b"bundle")
+    converted = _write_conversion_outputs(tmp_path / "converted", model_dir)
+    if case == "only the encoder":
+        converted = {"model.onnx": converted["model.onnx"]}
+    elif case == "a missing file":
+        converted["frontend.npz"].unlink()
     invocation = "other" if case == "another invocation" else "w8a16"
-    arguments = ["--model", str(bundle), "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16"]
+    models = [item for path in converted.values() for item in ("--model", str(path))]
+    arguments = [*models, "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16"]
     monkeypatch.setattr("sys.argv", ["compile.py", *arguments, "--compile-invocation", invocation])
 
     with pytest.raises(SystemExit):
@@ -407,8 +442,8 @@ def test_compile_command_line_rejects_what_the_runner_would_not_pass(
 
     expected = {
         "another invocation": "one invocation named after it",
-        "an ONNX source": "--model must be the verified weights.pth",
-        "a missing bundle": "model does not exist",
+        "only the encoder": "pass one --model per conversion output: " + ", ".join(conversion_outputs(model_dir)),
+        "a missing file": "model does not exist",
     }
     assert expected[case] in capsys.readouterr().err
 

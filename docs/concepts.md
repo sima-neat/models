@@ -91,10 +91,11 @@ Example: the package of the `w8a8` build is `resnet_50_w8a8_default.zip`. It hol
 
 ## Conversion
 
-Conversion exports the official checkpoint of a model to ONNX, the format the compile
-stage reads. The model's `scripts/convert.py` does it, started by
-`scripts/run_model_conversion.sh`. A model needs no conversion when its `model.yaml` pins
-an ONNX file.
+Conversion makes the official model ready for the compiler. It exports the official
+checkpoint to ONNX, the format the compile stage reads, and rewrites the graph with the
+model's `scripts/surgery.py` when the compiler needs a rewrite. The model's
+`scripts/convert.py` does it, started by `scripts/run_model_conversion.sh`. A model needs
+no conversion when its `model.yaml` pins an ONNX file that compiles as it is.
 
 Example: `resnet_50` has no conversion. Its `compilation.source` pins `onnx/model.onnx`
 from a Hugging Face repository, with the file's SHA-256 and size.
@@ -154,9 +155,10 @@ Example: `models/resnet_50/tests/tests.yaml` records 1508.0 as the expected
 A reference score is an accuracy of the source model before compilation, which
 `reference_metrics` in `model.yaml` records. The source model's authors published it, or
 the model's `scripts/fp32_baseline_accuracy.py` measured it as an FP32 baseline.
-Validation and the DevKit accuracy test compare each build profile with one reference
-score per dataset: the FP32 baseline, else the published score for the evaluated split.
-They fail a profile more than 8% below it
+Validation and the DevKit accuracy test compare each build profile with one gated
+reference score per dataset: the FP32 baseline, else the published score for the
+evaluated split, skipping entries that set `accuracy_gate: false`. They fail a
+profile more than 8% below it
 ([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
 
 Example: `resnet_50` records a published top-1 accuracy of 0.80382 on the ImageNet

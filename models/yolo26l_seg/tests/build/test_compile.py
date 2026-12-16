@@ -279,7 +279,6 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
         parameters |= {"calibration_bins": 2048, "calibration_samples": 2}
     monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
     monkeypatch.setattr(recipe, "calibration_images", lambda dataset, count: np.zeros((count, 640, 640, 3), np.float32))
-    monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "cut.onnx")
 
     with pytest.raises(RuntimeError, match="expected one MPK"):
         recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", precision, tmp_path / "coco.tgz")

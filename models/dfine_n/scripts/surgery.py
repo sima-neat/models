@@ -3,7 +3,7 @@
 Shape freezing and the proposal split preserve numerical operations. The decoder then
 gets three rewrites for the compiler: per-head attention sampling and a batch-preserving
 Integral, which reorder no arithmetic, and the bounded reference logits below, a measured
-approximation that compile.py checks against the original floating model.
+approximation that convert.py checks against the export on seeded inputs.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from model_registry.dependencies import onnx_opset_version
 from model_registry.fetch import sha256_file
 from onnx import TensorProto, helper, numpy_helper
 from onnx.reference import ReferenceEvaluator
-from onnxruntime.tools.symbolic_shape_infer import SymbolicShapeInference
 
 MODEL_ID = "dfine_n"
 IMAGE_SIZE = 640
@@ -153,6 +152,8 @@ def validate_source(model):
 
 def infer_and_freeze_shapes(model):
     """Use existing symbolic inference without merging/guessing unknown dimensions."""
+    from onnxruntime.tools.symbolic_shape_infer import SymbolicShapeInference
+
     source = deepcopy(model)
     operations = [x.SerializeToString() for x in source.graph.node]
     weights = [x.SerializeToString() for x in source.graph.initializer]

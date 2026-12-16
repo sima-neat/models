@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Compile the pinned ViT-B/16 ONNX source, after surgery.py, into a Modalix MPK and measure its numerical fidelity."""
+"""Compile the converted ViT-B/16 ONNX, whose attention projections convert.py fused, into a Modalix MPK and measure its
+numerical fidelity."""
 
 from __future__ import annotations
 
 import logging
-import os
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +24,6 @@ from model_inputs.images import read_images
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments
 from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
-from surgery import prepare_model
 
 LOG = logging.getLogger("vit_b_16.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -66,13 +64,9 @@ def compile_model(source: Path, component_dir: Path, profile_id: str) -> AfeMode
 
     component_dir.mkdir(parents=True, exist_ok=False)
     model_name = f"{MODEL_ID}_{profile_id}"
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        graph = prepare_model(source, Path(temporary))
-        importer = onnx_source(str(graph), {input_name: input_shape}, {input_name: ScalarType.float32})
-        loaded = load_model(importer, target=gen2_target)
-        quantized = loaded.quantize(
-            None, _quantization(precision), model_name=model_name, log_level=compiler_log_level()
-        )
+    importer = onnx_source(str(source), {input_name: input_shape}, {input_name: ScalarType.float32})
+    loaded = load_model(importer, target=gen2_target)
+    quantized = loaded.quantize(None, _quantization(precision), model_name=model_name, log_level=compiler_log_level())
     quantized.save(model_name=model_name, output_directory=str(component_dir))
     saved = AfeModel.load(model_name=f"{model_name}.sima", network_directory=str(component_dir))
     saved.compile(output_path=str(component_dir), log_level=compiler_log_level())
@@ -97,12 +91,11 @@ def main() -> int:
     # The compiler's imports already give the root logger a handler, which a plain basicConfig would keep.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
 
+    (model,) = arguments.models
     component_dir = arguments.output_dir / COMPONENT_ID
-    candidate = compile_model(arguments.model, component_dir, arguments.build_profile)
+    candidate = compile_model(model, component_dir, arguments.build_profile)
     input_name = str(component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)["input_name"])
-    compared = compare_with_onnx(
-        arguments.model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"]
-    )
+    compared = compare_with_onnx(model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"])
     write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
     return 0
 

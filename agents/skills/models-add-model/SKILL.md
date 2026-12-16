@@ -34,15 +34,18 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and the source
    model's published scores in `reference_metrics`. The step is
    done when `model-registry validate models/<model_id>` passes.
-3. When upstream publishes a checkpoint, write `convert.py` and its requirements as
-   [`coding-style.md` "convert.py"](../../coding-style.md#convertpy) and [what `convert.py`
-   exports](../../../docs/conversion-artifacts.md#what-convertpy-exports) describe, and run
-   `scripts/run_model_conversion.sh`. Then run **Vulcan Model Convert** in each environment
-   that builds the model ([publish a
+3. When upstream publishes a checkpoint, or an ONNX graph the compiler needs rewritten, write
+   `convert.py`, `surgery.py`, and their requirements as [`coding-style.md`
+   "convert.py"](../../coding-style.md#convertpy), its "surgery.py" section, and [what
+   `convert.py` exports](../../../docs/conversion-artifacts.md#what-convertpy-exports)
+   describe, with every rewrite in `surgery.py` ([`rules.md`
+   "Conversion"](../../rules.md#conversion)). Run `scripts/run_model_conversion.sh`, then run
+   **Vulcan Model Convert** in each environment that builds the model ([publish a
    conversion](../../../docs/conversion-artifacts.md#publish-a-conversion)). The step is done
    when the conversion tests pass and a published conversion matches the current conversion
    inputs.
-4. Write `surgery.py`, `calibration.py`, and `compile.py` as `coding-style.md` describes.
+4. Write `calibration.py` and `compile.py` as `coding-style.md` describes. `compile.py` takes
+   one `--model` per conversion output and compiles them as they are.
    `compile.py` imports the shared helpers from `model_registry.compile_script` and
    `model_registry.fidelity`, `calibration.py` lists and reads images with
    `model_inputs.images`, and both keep the recipe, and each component calibrates on at most 20 samples, as [`rules.md`
@@ -85,11 +88,13 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    `tests/test_target_branch_checks.py` rejects a committed file that `.gitignore` excludes or
    that is larger than [`rules.md` "Limits"](../../rules.md#limits) allows, unless
    `ALLOWED_FILES` lists it. The step is done when all three pass.
-9. Compile each changed build in the pinned Model Compiler with the backend's runner,
-   `scripts/run_model_compilation.sh` or `scripts/run_llima_compilation.sh`, and check each
-   artifact with `model-registry verify-artifact` ([qualify
-   locally](../../../docs/local-development.md)). The step is done when every changed build
-   compiled and verified, and `scripts/run_model_tests.sh compile` passed on its output.
+9. Compile each changed build in the pinned Model Compiler, and check each artifact with
+   `model-registry verify-artifact` ([qualify locally](../../../docs/local-development.md)).
+   Use `scripts/run_llima_compilation.sh` for LLiMa models and
+   `scripts/run_model_compilation.sh` for a pinned `compilation.source`. A conversion-backed
+   model compiles locally by passing its local conversion outputs as `--model` to
+   `scripts/compile.py`. The step is done when every changed build compiled and verified, and
+   `scripts/run_model_tests.sh compile` passed on its output.
 10. On a DevKit prepared as [set up a DevKit](../../../docs/benchmarking.md#set-up-a-devkit)
     describes, run `scripts/run_model_performance.sh <model_dir> <profile>
     <compile-output-root> <result-dir>` for each changed build, and

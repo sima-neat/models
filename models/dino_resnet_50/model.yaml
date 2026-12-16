@@ -25,7 +25,6 @@ conversion:
     uri: https://dl.fbaipublicfiles.com/dino/dino_resnet50_pretrain/dino_resnet50_pretrain.pth
     sha256: 156f8c4166a23dc2951ae811e39d76a06269c565932edf647c0187e65cd7aa7c
     size_bytes: 94345885
-  outputs: [weights.pth, reference.onnx]
 
 resources:
   license:
@@ -69,8 +68,10 @@ accuracy:
 
 performance: {}
 
-# facebookresearch/dino's k-NN and linear top-1 on the full ImageNet val set, as its eval_knn.py and eval_linear.py
-# measure them; scripts/fp32_baseline_accuracy.py measures the baseline on this package's own inputs and protocol.
+# facebookresearch/dino's k-NN top-1 classifies each val image against the ImageNet-1k train set after a 256 resize
+# and a 224x224 center crop, while this package scores leave-one-out k-NN over 5,000 val images of 100 classes, each
+# stretched to 224x224, so it is kept below and not shown. No build measures the linear top-1.
+# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
@@ -79,11 +80,14 @@ reference_metrics:
   metrics: {knn_top1_accuracy: 0.8002}
 - source: https://github.com/facebookresearch/dino/blob/7c446df5b9f45747937fb0d72314eb9f7b66930a/README.md
   dataset: {id: imagenet-2012, split: val}
-  conditions: 256 bicubic shorter-side resize and 224x224 center crop; 20-NN classifier on the pooled embedding over the ImageNet-1k train set
-  metrics: {knn_top1_accuracy: 0.675}
-- source: https://github.com/facebookresearch/dino/blob/7c446df5b9f45747937fb0d72314eb9f7b66930a/README.md
-  dataset: {id: imagenet-2012, split: val}
   conditions: 256 bicubic shorter-side resize and 224x224 center crop; linear classifier on the frozen pooled embedding, trained on ImageNet-1k train
   note: >-
     Meta's linear classifier is not part of these weights.
   metrics: {top1_accuracy: 0.753}
+
+# The published table, kept for reference and not shown:
+# reference_metrics:
+# - source: https://github.com/facebookresearch/dino/blob/7c446df5b9f45747937fb0d72314eb9f7b66930a/README.md
+#   dataset: {id: imagenet-2012, split: val}
+#   conditions: 256 bicubic shorter-side resize and 224x224 center crop; 20-NN classifier on the pooled embedding over the ImageNet-1k train set
+#   metrics: {knn_top1_accuracy: 0.675}

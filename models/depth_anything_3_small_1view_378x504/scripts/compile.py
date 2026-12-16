@@ -21,7 +21,7 @@ from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments
 from model_registry.model import load_model as load_metadata
-from surgery import INPUT_SHAPES, prepare_model
+from surgery import INPUT_SHAPES
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 COMPONENT_ID = "model"
@@ -67,8 +67,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str) -> Path:
 
     component_dir = output_dir / COMPONENT_ID
     component_dir.mkdir(parents=True, exist_ok=False)
-    prepared = prepare_model(source, output_dir / "prepared")
-    importer = onnx_source(str(prepared), {"image": tuple(INPUT_SHAPES["image"])}, {"image": ScalarType.float32})
+    importer = onnx_source(str(source), {"image": tuple(INPUT_SHAPES["image"])}, {"image": ScalarType.float32})
     name = f"{metadata['id']}_{profile_id}"
     try:
         model = load_model(importer, target=gen2_target).quantize(
@@ -93,7 +92,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str) -> Path:
 def main() -> None:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, force=True)
-    print(compile_model(arguments.model, arguments.output_dir, arguments.build_profile))
+    (model,) = arguments.models
+    print(compile_model(model, arguments.output_dir, arguments.build_profile))
 
 
 if __name__ == "__main__":

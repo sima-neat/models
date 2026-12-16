@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cut the converted YOLO26m-pose ONNX at its raw heads and compile it into one Modalix MPK."""
+"""Compile the converted YOLO26m-pose ONNX, which convert.py cut at its raw heads, into one Modalix MPK."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from afe.load.importers.general_importer import onnx_source
 from calibration import calibration_images
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, prepare_model
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "yolo26m_pose"
@@ -104,9 +104,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         build_dir = Path(temporary)
-        graph = prepare_model(source, build_dir / "graphs")
         importer = onnx_source(
-            str(graph), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW", flexible_batch_size=True
+            str(source), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW", flexible_batch_size=True
         )
         loaded = load_model(importer, target=gen2_target)
         quantized = loaded.quantize(
@@ -135,7 +134,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    archive = compile_model(arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    (model,) = arguments.models
+    archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     logging.info("Compiled MPK: %s", archive)
     return 0
 

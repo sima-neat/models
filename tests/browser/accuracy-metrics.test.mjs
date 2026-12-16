@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-const {accuracyDisplay, accuracyMetricLabel, formatAccuracy, orderedMetricNames, referenceNotes, referenceScores} = await import(new URL('../../artifact-browser/accuracy-metrics.js', import.meta.url));
+const {
+  accuracyDisplay, accuracyMetricLabel, comparisonOrigin, formatAccuracy, formatAccuracyDifference, orderedMetricNames,
+  referenceScores,
+} = await import(new URL('../../artifact-browser/accuracy-metrics.js', import.meta.url));
 
 test('detection metrics follow the label order whatever order the registry returns', () => {
   // The registry returned RF-DETR Small's metrics in this order.
@@ -54,11 +57,26 @@ test('published and FP32 baseline scores stay apart', () => {
   assert.deepEqual(referenceScores(reference, 'coco-2017', 'fp32_baseline'), {});
 });
 
-test('an accuracy tile notes each origin that scores its metric, published first', () => {
-  const scores = {published: {pose_auc_5: 0.3902}, fp32_baseline: {pose_auc_5: 0.2865, matching_score: 0.2783}};
-  assert.deepEqual(referenceNotes('pose_auc_5', scores), ['Published 39.02%', 'FP32 baseline 28.65%']);
-  assert.deepEqual(referenceNotes('matching_score', scores), ['FP32 baseline 27.83%']);
-  assert.deepEqual(referenceNotes('match_precision', scores), []);
+test('a dataset compares with its FP32 baseline, and with its published scores only without one', () => {
+  const published = {pose_auc_5: 0.3902};
+  assert.equal(comparisonOrigin({published, fp32_baseline: {matching_score: 0.2783}}), 'fp32_baseline');
+  assert.equal(comparisonOrigin({published, fp32_baseline: {}}), 'published');
+  assert.equal(comparisonOrigin({published: {}, fp32_baseline: {}}), null);
+});
+
+test('a difference is signed and in the score\'s display unit', () => {
+  assert.equal(formatAccuracyDifference('wer', 0.047, 0.0462), '+0.08');
+  assert.equal(formatAccuracyDifference('coco_map', 0.401, 0.53), '−12.90');
+  assert.equal(formatAccuracyDifference('epe', 0.7763, 0.73), '+0.046');
+  assert.equal(formatAccuracyDifference('d1_all', 2.8183, 3), '−0.18');
+  assert.equal(formatAccuracyDifference('abs_rel', 0.0924, 0.1), '−0.008');
+  // Two scores that show the same number have no difference, whichever way they lean.
+  assert.equal(formatAccuracyDifference('wer', 0.04621, 0.0462), '±0.00');
+  assert.equal(formatAccuracyDifference('wer', 0.04619, 0.0462), '±0.00');
+  // The difference is between the scores as shown: 4.70% against 4.62%, not 0.088 points rounded up.
+  assert.equal(formatAccuracyDifference('wer', 0.04704, 0.04616), '+0.08');
+  assert.equal(formatAccuracyDifference('wer', 0.047, undefined), '');
+  assert.equal(formatAccuracyDifference('wer', undefined, 0.0462), '');
 });
 
 test('ratios show as percentages and other units as reported, each with its direction', () => {

@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""Build DINOv3 ViT-B/16 from the converted weights with surgery.py, compile it into a Modalix MPK and measure its
-numerical fidelity.
+"""Compile the converted DINOv3 ViT-B/16 graph, which surgery.py rebuilt from timm's weights, into a Modalix MPK and
+measure its numerical fidelity.
 
-surgery.py exports a static ONNX: a 224x224 image in, the class embedding and the patch embeddings out. Numerical
-fidelity compares the quantized graph with reference.onnx, timm's own DINOv3, on the declared imagenet-2012 cal
-images.
+The converted graph is a static ONNX: a 224x224 image in, the class embedding and the patch embeddings out. Numerical
+fidelity compares the quantized graph with the converted graph on the declared imagenet-2012 cal images.
 """
 
 from __future__ import annotations
 
-import argparse
 import math
-import os
-import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -29,17 +25,16 @@ from afe.apis.loaded_net import load_model
 from afe.apis.model import L2CachingMode
 from afe.load.importers.general_importer import onnx_source
 from calibration import load_images, select_names
-from model_registry.compile_script import compiler_log_level, component_parameters, read_mpk_manifest
-from model_registry.conversion import conversion_outputs
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
-from surgery import INPUTS, OUTPUTS, export_encoder
+from surgery import INPUTS, OUTPUTS
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = MODEL_DIR.name
 COMPONENT_ID = "model"
 # What numerical fidelity compares the quantized graph with.
-REFERENCE = "timm's DINOv3 as reference.onnx (ONNX Runtime)"
+REFERENCE = "the converted graph, surgery.py's rebuilt DINOv3 (ONNX Runtime)"
 (INPUT_NAME,) = INPUTS
 
 
@@ -128,31 +123,16 @@ def fidelity_samples(dataset: Path) -> Iterator[np.ndarray]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True, help="the converted weights.pth")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--fidelity-dataset", type=Path, required=True, help="dataset-registry fidelity archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-
-    weights = args.model.expanduser().resolve()
-    if weights.suffix != ".pth" or not weights.is_file():
-        parser.error(f"--model must be the converted weights.pth, not {weights}")
-    reference = weights.with_name(conversion_outputs(MODEL_DIR)[1])
-    precision = str(component_parameters(MODEL_DIR, args.build_profile, COMPONENT_ID)["precision"])
-    output_dir = args.output_dir.expanduser().resolve()
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-onnx-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        source = export_encoder(weights, reference, Path(temporary) / "model.onnx")
-        quantized = quantize(source, args.build_profile, precision)
-        # Before the MLA compile, so a broken quantization shows early.
-        samples = fidelity_samples(args.fidelity_dataset.expanduser().resolve())
-        compared = compare_with_onnx(reference, quantized, samples, INPUT_NAME, list(OUTPUTS))
-        output_dir.mkdir(parents=True, exist_ok=False)
-        write_fidelity_report(MODEL_DIR, args.build_profile, compared, output_dir, reference=REFERENCE)
-        compile_model(quantized, output_dir / COMPONENT_ID)
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    (model,) = arguments.models
+    precision = str(component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)["precision"])
+    quantized = quantize(model, arguments.build_profile, precision)
+    # Before the MLA compile, so a broken quantization shows early.
+    samples = fidelity_samples(arguments.fidelity_dataset)
+    compared = compare_with_onnx(model, quantized, samples, INPUT_NAME, list(OUTPUTS))
+    arguments.output_dir.mkdir(parents=True, exist_ok=False)
+    write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir, reference=REFERENCE)
+    compile_model(quantized, arguments.output_dir / COMPONENT_ID)
     return 0
 
 

@@ -243,7 +243,7 @@ qualification attests only that the catalog is complete and names the pinned rel
 deterministic `onnx.tar.gz` with the declared outputs, every external tensor file an ONNX
 output references, and a `manifest.json` that lists each file's SHA-256 and size. It fails
 when a declared output is missing and runs the ONNX checker on every `.onnx` file. Nothing
-shared checks a `.pt` or `.pth` output.
+shared checks a `.json`, `.npy` or `.npz` output, so the model's conversion tests do.
 
 The bundle is stored under `models/conversions/<model_id>/<bundle sha256>/`. The run keeps
 the artifact name `onnx` and type `model-onnx` whatever the bundle holds. Its

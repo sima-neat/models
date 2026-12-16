@@ -19,34 +19,57 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
 
 
-def _outputs():
-    predictions = np.random.default_rng(352).normal(0, 1, (1, 116, 8400)).astype(np.float32)
-    prototypes = np.random.default_rng(353).normal(0, 1, (1, 32, 160, 160)).astype(np.float32)
-    return (predictions, prototypes), [predictions.copy(), prototypes.copy()]
+class Reference:
+    """Stands in for the torch tensors Ultralytics returns: compare_heads only calls numpy()."""
+
+    def __init__(self, array):
+        self.array = array
+
+    def numpy(self):
+        return self.array
 
 
-@pytest.mark.parametrize("case", ["valid", "shape", "nan", "changed", "proto", "proto_nan"])
-def test_complete_upstream_output_agreement(case, converter: ModuleType):
-    expected, actual = _outputs()
-    if case == "valid":
-        converter.compare_outputs(expected, actual)
-        return
-    error, match = ValueError, "Unexpected or non-finite output0"
-    if case == "shape":
+def _heads():
+    levels = [80, 40, 20]
+    actual, expected = [], {}
+    for key, channels, scale in (("boxes", 64, 4), ("scores", 80, 4), ("mask_coefficient", 32, 2)):
+        values = [
+            np.random.RandomState(level + channels).normal(0, scale, (1, channels, level, level)).astype(np.float32)
+            for level in levels
+        ]
+        expected[key] = Reference(np.concatenate([value.reshape(1, channels, -1) for value in values], axis=2))
+        actual.extend(values)
+    proto = np.random.RandomState(7).normal(0, 1, (1, 32, 160, 160)).astype(np.float32)
+    expected["proto"] = Reference(proto)
+    return expected, actual, proto.copy()
+
+
+@pytest.mark.parametrize("case", ["valid", "level_order", "shape", "nan", "coefficient", "proto", "proto_nan"])
+def test_head_agreement(case, converter: ModuleType):
+    expected, actual, proto = _heads()
+    error, match = ValueError, "Unexpected or non-finite"
+    if case == "level_order":
+        actual[3], actual[4] = actual[4], actual[3]
+        error, match = AssertionError, "scores"
+    elif case == "shape":
         actual[0] = actual[0][:, :, :-1]
     elif case == "nan":
-        actual[0][0, 0, 0] = np.nan
-    elif case == "changed":
-        actual[0][0, 100, 0] += 1
-        error, match = AssertionError, "output0"
+        actual[5] = actual[5].copy()
+        actual[5][0, 0, 0, 0] = np.nan
+    elif case == "coefficient":
+        actual[7] = actual[7] + 0.1
+        error, match = AssertionError, "mask_coefficient"
     elif case == "proto":
-        actual[1][0, 3] += 0.1
-        error, match = AssertionError, "output1"
+        proto[0, 3] += 0.1
+        error, match = AssertionError, "proto"
+    elif case == "proto_nan":
+        proto[0, 3, 5, 5] = np.nan
     else:
-        actual[1][0, 3, 5, 5] = np.nan
-        match = "Unexpected or non-finite output1"
+        actual = [value + 1e-5 for value in actual]
+        converter.compare_heads(expected, actual, proto + 1e-5)
+        return
     with pytest.raises(error, match=match):
-        converter.compare_outputs(expected, actual)
+        converter.compare_heads(expected, actual, proto)
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
@@ -83,6 +106,21 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     else:
         with pytest.raises(ValueError):
             converter.validate_export(path)
+
+
+def test_converted_graph_is_cut_at_the_nine_raw_heads_and_prototypes(
+    converted: Path, load_script: Callable[[str], ModuleType]
+):
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())
 
 
 def test_source_must_be_the_pinned_checkpoint(converter: ModuleType):

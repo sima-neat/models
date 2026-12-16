@@ -41,7 +41,7 @@ def test_compile_rejects_an_undeclared_build_profile(load_script):
     ("source", "invocation", "message"),
     [
         ("model.onnx", "model", "a build profile compiles in one invocation named after it"),
-        ("weights.pth", "w8a16", "--model must be the verified ONNX source"),
+        ("weights.pth", "w8a16", "pass one --model per conversion output: model.onnx"),
     ],
 )
 def test_compile_main_rejects_an_invocation_the_runner_would_not_make(

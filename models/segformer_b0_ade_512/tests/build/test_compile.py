@@ -397,16 +397,16 @@ def _segformer_block_graph() -> onnx.ModelProto:
 
 
 @pytest.fixture
-def block_surgery(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    surgery = load_script("surgery")
-    monkeypatch.setattr(surgery, "BF16_REGIONS", BLOCK_REGIONS)
-    return surgery
+def block_precision(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    precision = load_script("precision")
+    monkeypatch.setattr(precision, "BF16_REGIONS", BLOCK_REGIONS)
+    return precision
 
 
-def test_each_region_finds_its_operations_in_a_block(block_surgery: ModuleType) -> None:
-    graph = block_surgery._index(_segformer_block_graph())
+def test_each_region_finds_its_operations_in_a_block(block_precision: ModuleType) -> None:
+    graph = block_precision._index(_segformer_block_graph())
     found = {
-        region: sorted(node.name for node in find(graph)) for region, find in block_surgery.REGION_OPERATIONS.items()
+        region: sorted(node.name for node in find(graph)) for region, find in block_precision.REGION_OPERATIONS.items()
     }
 
     assert found["attention_core"] == sorted(
@@ -428,8 +428,8 @@ def test_each_region_finds_its_operations_in_a_block(block_surgery: ModuleType) 
     assert found["gelu"] == ["/block.0.0/mlp/intermediate_act_fn/Mul_1"]
 
 
-def test_attention_and_norm_marks_end_at_their_first_int8_readers(block_surgery: ModuleType) -> None:
-    marks = block_surgery.precision_marks(_segformer_block_graph(), ["attention_core", "norms"])
+def test_attention_and_norm_marks_end_at_their_first_int8_readers(block_precision: ModuleType) -> None:
+    marks = block_precision.precision_marks(_segformer_block_graph(), ["attention_core", "norms"])
 
     assert sum(precision == "bfloat16" for precision in marks.values()) == 10
     # Readers looked up through layout operations: every Linear layer and convolution after a region stays INT8, a
@@ -443,8 +443,8 @@ def test_attention_and_norm_marks_end_at_their_first_int8_readers(block_surgery:
     }
 
 
-def test_gelu_marks_end_at_the_second_linear_layer(block_surgery: ModuleType) -> None:
-    marks = block_surgery.precision_marks(_segformer_block_graph(), ["gelu"])
+def test_gelu_marks_end_at_the_second_linear_layer(block_precision: ModuleType) -> None:
+    marks = block_precision.precision_marks(_segformer_block_graph(), ["gelu"])
 
     # The depthwise convolution and both Linear layers of the Mix-FFN stay INT8; no mark splits the GELU pattern.
     assert [name for name, precision in marks.items() if precision == "bfloat16"] == [
@@ -453,24 +453,24 @@ def test_gelu_marks_end_at_the_second_linear_layer(block_surgery: ModuleType) ->
     assert {name for name, precision in marks.items() if precision == "int8"} == {"/block.0.0/mlp/dense2/Add"}
 
 
-def test_precision_marks_reject_an_unknown_region_or_count(block_surgery: ModuleType, monkeypatch) -> None:
+def test_precision_marks_reject_an_unknown_region_or_count(block_precision: ModuleType, monkeypatch) -> None:
     model = _segformer_block_graph()
     with pytest.raises(ValueError, match="unknown BF16 regions"):
-        block_surgery.precision_marks(model, ["decoder"])
-    monkeypatch.setitem(block_surgery.BF16_REGIONS, "gelu", 2)
+        block_precision.precision_marks(model, ["decoder"])
+    monkeypatch.setitem(block_precision.BF16_REGIONS, "gelu", 2)
     with pytest.raises(ValueError, match="expected 2 gelu operations, found 1"):
-        block_surgery.precision_marks(model, ["gelu"])
+        block_precision.precision_marks(model, ["gelu"])
 
 
-def test_annotation_writes_the_marks_and_keeps_the_interface(tmp_path: Path, block_surgery: ModuleType) -> None:
+def test_annotation_writes_the_marks_and_keeps_the_interface(tmp_path: Path, block_precision: ModuleType) -> None:
     path = tmp_path / "model.onnx"
     onnx.save(_segformer_block_graph(), path)
 
-    written = block_surgery.annotate_bf16_regions(path, ["attention_core", "norms"])
+    written = block_precision.annotate_bf16_regions(path, ["attention_core", "norms"])
 
     model = onnx.load(path)
     annotations = [node for node in model.graph.node if node.op_type == "AnnotatePrecision"]
-    assert written == block_surgery.precision_marks(_segformer_block_graph(), ["attention_core", "norms"])
+    assert written == block_precision.precision_marks(_segformer_block_graph(), ["attention_core", "norms"])
     assert Counter(written.values()) == {"bfloat16": 10, "int8": 5}
     assert len(annotations) == 15 and all(node.domain == "ai.sima" for node in annotations)
     assert [value.name for value in model.graph.output] == ["logits"]
@@ -478,6 +478,6 @@ def test_annotation_writes_the_marks_and_keeps_the_interface(tmp_path: Path, blo
 
 
 def test_the_full_graph_regions_have_the_declared_operation_counts(load_script: Callable[[str], ModuleType]) -> None:
-    surgery = load_script("surgery")
+    precision = load_script("precision")
 
-    assert surgery.BF16_REGIONS == {"attention_core": 32, "norms": 40, "gelu": 8}
+    assert precision.BF16_REGIONS == {"attention_core": 32, "norms": 40, "gelu": 8}

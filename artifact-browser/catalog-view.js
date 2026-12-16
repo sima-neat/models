@@ -372,9 +372,14 @@ function modelCardImage(model) {
 
 let tableRequestId = 0;
 
-function catalogMetric(measurements, key) {
-  const reading = metricDisplay(measurements[key], metricDefinition(key));
-  return reading ? `${reading.value.toFixed(1)} ${reading.unit}` : null;
+// One line that names its reading as metrics.js does, such as "Pipeline latency: 14.4 ms", or "" when it is not
+// measured. A narrow cell breaks the line only between the name and the value.
+function catalogReading(measurements, key, unit = true) {
+  const definition = metricDefinition(key);
+  const reading = metricDisplay(measurements[key], definition);
+  if (!reading) return "";
+  const value = `${reading.value.toFixed(1)}${unit ? ` ${reading.unit}` : ""}`;
+  return `<span class="catalog-named"><span>${escapeHtml(definition.label)}:</span> <span>${escapeHtml(value)}</span></span>`;
 }
 
 // A row shows one reading: the smallest text input bucket when the model has buckets. Other workloads,
@@ -395,8 +400,8 @@ function workloadRange(workloads, key) {
   return low === high ? low : `${low}–${high}`;
 }
 
-// Show token rates per task for generation, RTFx and step latency for speech recognition, or inference
-// throughput and latency for other models.
+// Show token rates per task for generation, RTFx and step latency for speech recognition, or pipeline
+// throughput and latency for other models. RTFx and the pipeline readings carry their labels from metrics.js.
 export function tablePerformance(performance, task, componentOrder) {
   const result = readPerformance(performance, componentOrder);
   if (result.kind === "supported" && result.value.generation) {
@@ -411,19 +416,15 @@ export function tablePerformance(performance, task, componentOrder) {
       : `Input: ${workloads.map((workload) => workload.label).join(", ")}`;
     return `<span class="catalog-reading"><span>TPS: ${escapeHtml(rate)}</span>${ttft ? `<span>TTFT: ${escapeHtml(ttft)} ${metricDefinition("ttft_ms").unit}</span>` : ""}<span>${escapeHtml(input)}</span></span>`;
   }
+  // RTFx, like TPS, is shown without its unit.
+  const readings = (measurements) => `${catalogReading(measurements, "rtfx", false)
+    || catalogReading(measurements, "throughput_fps")}${catalogReading(measurements, "latency_avg_ms")}`
+    || "<span>Not measured</span>";
   if (result.kind === "supported" && result.value.scope === "components") {
-    return result.value.components.map(({ id, measurements }) => {
-      const label = id.replaceAll("_", " ");
-      const rate = catalogMetric(measurements, "throughput_fps");
-      const latency = catalogMetric(measurements, "latency_avg_ms");
-      return `<span class="catalog-reading"><small>${escapeHtml(label)}</small><span>${escapeHtml(rate || "Not measured")}</span>${latency ? `<small>${escapeHtml(latency)}</small>` : ""}</span>`;
-    }).join("");
+    return result.value.components.map(({ id, measurements }) =>
+      `<span class="catalog-reading"><small>${escapeHtml(id.replaceAll("_", " "))}</small>${readings(measurements)}</span>`).join("");
   }
-  const measurements = result.kind === "supported" ? result.value.measurements : {};
-  const rtfx = metricDisplay(measurements.rtfx, metricDefinition("rtfx"));
-  const rate = rtfx ? `RTFx: ${rtfx.value.toFixed(1)}` : catalogMetric(measurements, "throughput_fps");
-  const latency = catalogMetric(measurements, "latency_avg_ms");
-  return `<span class="catalog-reading"><span>${escapeHtml(rate || "Not measured")}</span>${latency ? `<small>${escapeHtml(latency)}</small>` : ""}</span>`;
+  return `<span class="catalog-reading">${readings(result.kind === "supported" ? result.value.measurements : {})}</span>`;
 }
 
 function renderCatalogTable(models) {

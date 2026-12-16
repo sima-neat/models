@@ -306,17 +306,15 @@ def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str
         recipe._quantization("w8a8")
 
 
-def test_bf16_builds_quantize_the_prepared_graph_without_calibration_data(
+def test_bf16_builds_quantize_the_converted_graph_without_calibration_data(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     load_script: Callable[[str], ModuleType],
 ) -> None:
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "fused.onnx")
 
     with pytest.raises(RuntimeError, match="expected exactly one MPK archive"):
         recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16")
-    assert recipe.onnx_source.call_args.args[0].endswith("fused.onnx")
+    assert recipe.onnx_source.call_args.args[0] == str(tmp_path / "model.onnx")
     assert recipe.load_model.return_value.quantize.call_args.args[0] is None
 
 

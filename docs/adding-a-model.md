@@ -121,11 +121,13 @@ model-registry validate models/<model-id>
 model-registry fetch models/<model-id> --component <component-id>
 ```
 
+`model-registry fetch` applies to a pinned `compilation.source`, and
 `--component` may be omitted when the model has one component.
 
-When upstream publishes a checkpoint instead of ONNX, declare it under
-`conversion` and provide `scripts/convert.py` with
-`scripts/requirements-convert.txt`. `convert.py` receives `--conversion
+When upstream publishes a checkpoint instead of ONNX, or an ONNX graph that needs
+a rewrite, declare it under `conversion` and provide `scripts/convert.py` with
+`scripts/requirements-convert.txt`. `convert.py` calls the model's `surgery.py`, so
+pin every package `surgery.py` imports in `requirements-convert.txt` too. `convert.py` receives `--conversion
 <entry>` and `--output-dir <directory>` and writes `model.onnx` there, or the
 files [`conversion.outputs`](conversion-artifacts.md#publish-other-files) names.
 `scripts/run_model_conversion.sh` runs it in a fresh Python 3.12 environment:
@@ -141,12 +143,12 @@ the exporter uses in `requirements-convert.txt`.
 
 In CI, the **Vulcan Model Convert** workflow runs the same script and
 publishes its outputs. Declare `compilation.source: conversion` once they are
-published. `compile.py` receives the first output in `conversion.outputs`: the
-converted ONNX in most models, or a checkpoint such as `weights.pth` when the
-model's `surgery.py` exports the graph itself. After you edit `convert.py`, the
-workflow must run again. The model recompiles only when the conversion outputs
-change. See
-[conversion artifacts](conversion-artifacts.md).
+published. `compile.py` receives one `--model` per output in `conversion.outputs`.
+After you edit `convert.py` or `requirements-convert.txt`, run the workflow again,
+and the model recompiles only when `conversion.outputs` change. After you edit
+`surgery.py` or another `.py` file under `scripts/` that `convert.py` imports, run
+the workflow again, and the model always recompiles because it is also a compile
+input. See [conversion artifacts](conversion-artifacts.md).
 
 ## 4. Declare the compilation
 
@@ -212,12 +214,14 @@ ONNX recipes use the following interface. For Hugging Face checkpoints, use the
 [LLiMa recipe](#llima-language-and-vision-language-models) instead:
 
 ```text
-scripts/compile.py --model <verified-source> --output-dir <new-directory> \
+scripts/compile.py --model <verified-source> [--model <verified-source> ...] --output-dir <new-directory> \
   --build-profile <profile-id> --compile-invocation <profile-id> \
   [--dataset <verified-calibration>] [--fidelity-dataset <verified-fidelity-dataset>]
 ```
 
-`--model` is the verified source. The runner passes `--dataset` when the
+A model whose `compilation.source` is `conversion` takes one `--model` per
+conversion output, in any order. A model that pins an ONNX under
+`compilation.source` takes that one file. The runner passes `--dataset` when the
 profile names a calibration and `--fidelity-dataset` when `model.yaml`
 declares `numerical_fidelity`. The recipe does this:
 
@@ -248,7 +252,7 @@ way. Import them instead of copying them:
 
 | Function | Module | What it does |
 | --- | --- | --- |
-| `parse_arguments(__doc__, MODEL_DIR)` | `model_registry.compile_script` | Parses the command line above when `--model` is an `.onnx` file. It stops when the compile invocation is not the build profile, a path does not exist, or `--fidelity-dataset` is missing while `model.yaml` declares `numerical_fidelity`. It returns `model`, `output_dir`, `build_profile`, `dataset`, and `fidelity_dataset` with each path resolved. A dataset the runner did not pass is `None`. |
+| `parse_arguments(__doc__, MODEL_DIR)` | `model_registry.compile_script` | Parses the command line above. It stops when the `--model` file names are not the names in `conversion.outputs`, or not one `.onnx` file for a pinned source, when the compile invocation is not the build profile, when a path does not exist, or when `--fidelity-dataset` is missing while `model.yaml` declares `numerical_fidelity`. It returns `models` in `conversion.outputs` order, `output_dir`, `build_profile`, `dataset`, and `fidelity_dataset` with each path resolved. A dataset the runner did not pass is `None`. |
 | `component_parameters(MODEL_DIR, profile_id, component_id)` | `model_registry.compile_script` | Returns one component's parameters in a build profile. For a profile or component `model.yaml` does not declare, it raises `ValidationError`, such as `unknown build profile: <name>`. |
 | `read_mpk_manifest(archive)` | `model_registry.compile_script` | Returns an MPK's member names and its manifest, and refuses a link or a path outside the archive. |
 | `compiler_log_level()` | `model_registry.compile_script` | Returns the log level a recipe passes to `quantize` and `compile` as `log_level`: `DEBUG` in a GitHub Actions job, so a failed CI compile leaves its full log, and `INFO` anywhere else. |
@@ -259,8 +263,8 @@ way. Import them instead of copying them:
 
 The recipe stays in the model's scripts: quantization, the compile call,
 preprocessing, which samples calibrate the model and which measure fidelity,
-graph surgery, and the MPK audit. A recipe that takes a checkpoint such as
-`weights.pth` as `--model` parses its own command line.
+and the MPK audit. Graph surgery runs in `convert.py`, so `compile.py` compiles the
+conversion outputs as they are.
 
 A build compiles on the default runner unless its profile sets `runner_class`
 or `runner_market`. They default independently to `default` and `spot`. A
@@ -271,8 +275,8 @@ larger class and the `on-demand` market each need an approval first. Follow
 
 ### Ship supporting files
 
-When surgery extracts or derives CPU files needed by the application, write
-those files under the profile's `<output-dir>`. Declare each relative `path`
+When the application needs files on the CPU that the conversion published, such as
+a tokenizer, `compile.py` copies them under the profile's `<output-dir>`. Declare each relative `path`
 and its actual `sha256` in `compile-outputs.json` alongside `outputs`:
 
 ```json
@@ -322,7 +326,9 @@ performance](metadata-schema.md#quality-and-performance).
 Record the scores the source model's authors published under
 [`reference_metrics`](metadata-schema.md#reference-metrics), with the dataset,
 conditions, and pinned page of each. Record only numbers the page prints for
-these weights; leave the field out when none are published.
+these weights; leave the field out when none are published. Comment out a score
+of a metric the package measures when it comes from a different test, as
+[reference metrics](metadata-schema.md#reference-metrics) says.
 
 Follow [Accuracy and fidelity](local-accuracy-development.md) for the fidelity
 and accuracy scripts, and [DevKit performance](benchmarking.md#the-performance-script)
@@ -343,7 +349,7 @@ separate request. See [on-demand builds](#on-demand-builds).
 
 | Stage | Fingerprint inputs |
 | --- | --- |
-| conversion | the model's own conversion inputs: the upstream checkpoint, `conversion.outputs`, `convert.py` with its requirements and the files it uses, and the ONNX opset `deps/manifest.json` sets. No shared file is an input. See [when to run Convert again](conversion-artifacts.md#when-to-run-convert-again) |
+| conversion | the model's own conversion inputs: the pinned official model, `conversion.outputs`, `convert.py` with its requirements and the files it uses, such as `surgery.py`, and the ONNX opset `deps/manifest.json` sets. No shared file is an input. See [when to run Convert again](conversion-artifacts.md#when-to-run-convert-again) |
 | compile (ONNX) | the model and profile IDs, the target, each component's ID and the source identity and layout, each component's `parameters`, the model's pinned `resources`, the profile's calibration pin, the `numerical_fidelity` section, compile/surgery code, the Model Compiler version, the ONNX opset `deps/manifest.json` sets, `scripts/run_model_compilation.sh`, the shared model loader, the shared compile helpers (`tools/model_registry/compile_script.py`), the shared image listing (`tools/model_inputs/images.py`), the MLA stage simulation (`tools/model_registry/mla_stage_simulation.py`), and, for a model that declares `numerical_fidelity`, the fidelity measurement (`tools/model_registry/fidelity.py`) |
 | compile (LLiMa) | checkpoint content hashes, the target, component graph `parameters`, and the pinned Model Compiler identity including its build revision |
 | performance | each component's compile run (plus its MPK digest for ONNX), the `performance` declaration, the optional `benchmark_baseline` and its compile fingerprint, `performance.py` and its requirements, shared benchmark tooling and runner scripts, including `scripts/unpack_benchmark_datasets.sh`, the shared benchmark frame (`tools/model_inputs/frame.py`) for a model that PyNeat measures, the shared speech measurement (`SPEECH_PERFORMANCE_TOOLING`) for a model with the task `automatic_speech_recognition`, and the Core/MoLE runtime pins |
@@ -371,7 +377,8 @@ them for the models it builds, and for every other model when CI next builds it.
 | --- | --- |
 | README, display metadata, `example_app`, `license`, `artifact-browser/licenses.json`, `pipeline`, `reference_metrics`, `runner_class`, `runner_market`, `tools/model_report/metrics.json`, registry tooling outside a stage's tooling | nothing |
 | `build-on-demand` | nothing; changes scheduling and catalog metadata only |
-| the upstream checkpoint, `conversion.outputs`, or `convert.py`, its requirements and the files it uses | with `source: conversion`, planning fails until you run Vulcan Model Convert again. The model recompiles only if a file in `conversion.outputs` changes. |
+| the pinned official model, `conversion.outputs`, `convert.py`, `requirements-convert.txt`, or a non-Python conversion file under `scripts/` | with `source: conversion`, planning fails until you run Vulcan Model Convert again. The model recompiles only if a file in `conversion.outputs` changes. |
+| `surgery.py` or another `.py` file under `scripts/` that `convert.py` imports | with `source: conversion`, planning fails until you run Vulcan Model Convert again. The model also always recompiles, then its benchmarks run again, because every `.py` file under `scripts/` outside `NON_COMPILE_SCRIPTS` is a compile input. |
 | the ONNX opset, `onnx.opset` in `deps/manifest.json` | planning fails until Vulcan Model Convert has run for every conversion-backed model. Every ONNX build then recompiles, and its benchmarks run again. |
 | the Convert workflow, `scripts/run_model_conversion.sh`, or the registry's conversion, fetch or source code | nothing. When the change alters converted output, raise `FINGERPRINT_VERSION` in `conversion.py`, and every conversion-backed model then needs Convert again. |
 | a model's `resources`: a source pin or an `install_path` | that model's compilation, and the stages after it |
@@ -554,8 +561,11 @@ model's [reference score](concepts.md#reference-score), relative to that score.
 The reference score is the model's FP32 baseline on the dataset. Without one,
 it is the score its authors published for the split the model evaluates. The
 check uses the first metric of that reference score that `expected` names. A
-dataset with no such reference score passes. Every model uses this limit,
-`ACCURACY_ALLOWED_REFERENCE_DROP` in `tools/model_registry/model_tests.py`.
+dataset with no such reference score passes. Entries with `accuracy_gate: false`
+(which require a `note` explaining the protocol difference and code owner
+approval) appear on the model page without gating this check. Every model uses
+this limit, `ACCURACY_ALLOWED_REFERENCE_DROP` in
+`tools/model_registry/model_tests.py`.
 
 Two checks apply it:
 
