@@ -463,7 +463,7 @@ def _optimize_decoder_attention(model: onnx.ModelProto, layers: int) -> onnx.Mod
             and following[0].op_type == "Reshape"
         ):
             flattening.append(_sole_reader(graph.users, flattening[-1], "Reshape"))
-        # onnxsim 0.7 fuses the projection into 2-D Gemm + Reshape; the SDK's 0.4 keeps 3-D MatMul + Add.
+        # The projection is Gemm + Reshape when onnxsim fuses its bias, or MatMul + Add when it does not.
         following = graph.users[flattening[-1].output[0]]
         _require(len(following) == 1 and following[0] is not None, f"private {flattening[-1].name} projection")
         projection = following[0]
@@ -867,6 +867,8 @@ def prepare_model(source: Path, output_dir: Path) -> tuple[Path, Path]:
             PROPOSALS: BOUNDARY_SHAPES[PROPOSALS],
         },
         dynamic_input_shape=False,
+        # Keep the mask projections' batched MatMul + Add for quantization instead of Gemm.
+        skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"],
     )
     if not valid:
         raise RuntimeError("RF-DETR decoder simplification failed validation")

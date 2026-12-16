@@ -99,6 +99,15 @@ def test_converted_graphs_are_the_backbone_and_decoder(converted: Path, load_scr
     assert _shapes(decoder.graph.input) == [(name, boundary[name]) for name in (surgery.FEATURES, surgery.PROPOSALS)]
     assert _shapes(decoder.graph.output) == list(surgery.OUTPUT_SHAPES.items())
 
+    # Project each mask block's 4-D features directly, without flattening them for Gemm.
+    mask_features = {
+        node.output[0]
+        for node in decoder.graph.node
+        if node.op_type == "LayerNormalization" and node.name.startswith("/model/blocks.")
+    }
+    projected = {node.input[0] for node in decoder.graph.node if node.op_type == "MatMul"}
+    assert mask_features and mask_features <= projected
+
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):
     model = load_metadata(ROOT / "models/rf_detr_seg_small")
