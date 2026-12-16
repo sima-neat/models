@@ -4,6 +4,7 @@ scripts share."""
 from __future__ import annotations
 
 import io
+import random
 import struct
 import tarfile
 import wave
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from model_inputs import fleurs, genai_transcription
+from model_inputs import fleurs, genai_transcription, subset
 from model_inputs.frame import FILL, FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.images import image_names, read_images
 
@@ -169,6 +170,45 @@ def test_fleurs_sample_is_the_same_seeded_recordings_every_time() -> None:
     assert sampled != available[:10] and sampled[-1].filename > "050.wav"
     assert fleurs.sample(available, None) == available
     assert fleurs.sample(available, 0) == []
+
+
+def test_subset_sample_without_a_limit_is_a_copy_of_every_item() -> None:
+    available = ("b.jpg", "a.jpg")
+
+    sampled = subset.sample(available, None)
+
+    assert sampled == ["b.jpg", "a.jpg"] and isinstance(sampled, list)
+
+
+@pytest.mark.parametrize("limit", [0, -1, 4])
+def test_subset_sample_rejects_a_limit_outside_the_population(limit: int) -> None:
+    with pytest.raises(ValueError, match=f"cannot select {limit} samples from 3"):
+        subset.sample(["a", "b", "c"], limit)
+
+
+def test_subset_sample_keeps_the_populations_order() -> None:
+    available = [f"{index:04}" for index in reversed(range(1000))]
+
+    sampled = subset.sample(available, 100)
+
+    chosen = set(sampled)
+    assert sampled == [name for name in available if name in chosen]
+
+
+@pytest.mark.parametrize(("population", "limit"), [(50000, 5000), (5000, 2000), (1000, 100), (7, 3)])
+def test_subset_sample_selects_what_the_inline_seeded_draw_selected(population: int, limit: int) -> None:
+    available = [f"{index:06}.jpg" for index in range(population)]
+
+    sampled = subset.sample(available, limit)
+
+    # Accuracy scripts drew sorted(random.Random(0).sample(available, limit)) before this module.
+    assert sampled == sorted(random.Random(0).sample(available, limit))
+
+
+def test_subset_sample_draws_the_classes_the_inline_draw_drew() -> None:
+    sampled = subset.sample(list(range(1000)), 100)
+
+    assert set(sampled) == set(random.Random(0).sample(range(1000), 100))
 
 
 def test_fleurs_performance_recordings_are_the_first_that_hold_thirty_seconds(tmp_path: Path) -> None:

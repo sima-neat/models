@@ -1,13 +1,13 @@
-"""convert.py bundles the pinned checkpoint unchanged with the upstream log-mel frontend arrays and the upstream
-model's outputs on seeded inputs."""
+"""Check the conversion's graph and frontend comparisons and the files it publishes."""
 
 import hashlib
 import json
 import shutil
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
-from model_registry.conversion import conversion_fingerprint
+from model_registry.conversion import conversion_fingerprint, conversion_outputs
 from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
 from model_registry.model import load_model
 
@@ -34,10 +34,6 @@ PROMPT_TEMPLATE = [
 ]
 
 
-def declared_source(model_dir):
-    return load_model(model_dir)["conversion"]["default"]["source"]
-
-
 @pytest.mark.parametrize(
     ("change", "error"),
     [
@@ -46,9 +42,9 @@ def declared_source(model_dir):
         ("missing file", "Expected the checkpoint and files"),
     ],
 )
-def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, model_dir, change, error):
+def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, declared_source, change, error):
     convert = load_script("convert")
-    source = declared_source(model_dir)
+    source = declared_source
     if change == "entrypoint":
         source = {**source, "entrypoint": "tokenizer.json"}
     if change == "missing file":
@@ -61,38 +57,108 @@ def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, m
             convert.validate_source(source)
 
 
-@pytest.mark.parametrize(
-    ("change", "error"),
-    [
-        (None, None),
-        ("tensor", "changed the tensor weight"),
-        ("dtype", "changed the tensor weight"),
-        ("file", "changed a processor or configuration file"),
-        ("entry", "Unexpected bundle entries"),
-    ],
-)
-def test_validate_bundle_rejects_a_changed_tensor_file_or_entry(tmp_path, load_script, change, error):
-    torch = pytest.importorskip("torch")
-    convert = load_script("convert")
-    tensors = {"weight": torch.ones(2, 2, dtype=torch.bfloat16)}
-    assets = {"config.json": "{}"}
-    saved = {"state_dict": dict(tensors), "assets": dict(assets), "frontend": {}, "reference": {}}
-    if change == "tensor":
-        saved["state_dict"]["weight"] = torch.zeros(2, 2, dtype=torch.bfloat16)
-    if change == "dtype":
-        saved["state_dict"]["weight"] = torch.ones(2, 2)
-    if change == "file":
-        saved["assets"]["config.json"] = "{ }"
-    if change == "entry":
-        saved["code"] = "print()"
-    path = tmp_path / "weights.pth"
-    torch.save(saved, path)
+def test_declared_outputs_match_the_export_and_runtime_files(model_dir, load_script):
+    surgery = load_script("surgery")
 
-    if error is None:
-        convert.validate_bundle(path, tensors, assets)
+    names = conversion_outputs(model_dir)
+
+    assert names == [*surgery.GRAPHS.values(), *surgery.RUNTIME_FILES]
+
+
+@pytest.mark.parametrize("failure", [None, "upstream", "frontend", "missing decoder"])
+def test_conversion_publishes_only_complete_checked_outputs(tmp_path, model_dir, load_script, monkeypatch, failure):
+    convert = load_script("convert")
+    source = tmp_path / convert.CHECKPOINT
+    output = tmp_path / "output"
+    names = conversion_outputs(model_dir)
+    checked = []
+
+    def export(checkpoint, directory):
+        assert checkpoint == source
+        paths = {"model": directory / "model.onnx", "decoder": directory / "decoder.onnx"}
+        for name in ("model.onnx", "decoder.onnx", "runtime_config.json"):
+            if name != "decoder.onnx" or failure != "missing decoder":
+                (directory / name).write_bytes(b"graph or config")
+        (directory / "scratch").touch()
+        return paths
+
+    def upstream(directory, graphs):
+        assert directory == source.parent
+        assert graphs["model"].is_file()
+        checked.append("upstream")
+        if failure == "upstream":
+            raise AssertionError("upstream mismatch")
+        return 0.001, 0.0001
+
+    def application_files(checkpoint_dir, directory):
+        assert checkpoint_dir == source.parent
+        checked.append("frontend")
+        for name in ("tokenizer.json", "processor_config.json", "frontend.npz"):
+            (directory / name).write_bytes(b"asset")
+        if failure == "frontend":
+            raise AssertionError("frontend mismatch")
+
+    monkeypatch.setattr(convert, "prepare_model", export)
+    monkeypatch.setattr(convert, "check_upstream", upstream)
+    monkeypatch.setattr(convert, "write_application_files", application_files)
+
+    if failure:
+        error = FileNotFoundError if failure == "missing decoder" else AssertionError
+        with pytest.raises(error, match="decoder.onnx" if failure == "missing decoder" else f"{failure} mismatch"):
+            convert.convert(source, output)
+        assert not list(tmp_path.iterdir())
     else:
-        with pytest.raises(ValueError, match=error):
-            convert.validate_bundle(path, tensors, assets)
+        convert.convert(source, output)
+
+        assert checked == ["upstream", "frontend"]
+        assert [path.name for path in tmp_path.iterdir()] == ["output"]
+        assert sorted(path.name for path in output.iterdir()) == sorted(names)
+        with pytest.raises(FileExistsError):
+            convert.convert(source, output)
+
+
+@pytest.mark.parametrize("mismatch", [None, "encoder", "second logit"])
+def test_reference_check_ignores_padding_and_advances_the_decoder_cache(load_script, monkeypatch, mismatch):
+    surgery = load_script("surgery")
+    clip = surgery.Clip(mel_frames=16, state_size=2)
+    steps = surgery.Decoder(layers=1, heads=1, key_value_heads=1, head_size=1, max_tokens=2, vocabulary=2)
+    # Eight valid frames give one audio row. The second row differs only in padding.
+    states = np.array([[[1, 2], [9, 9]]], np.float32)
+    reference = {
+        "features": SimpleNamespace(numpy=lambda: np.zeros((1, 16, 128), np.float32)),
+        "valid_frames": [8],
+        "cross_states": SimpleNamespace(numpy=lambda: np.array([[[1, 2], [0, 0]]], np.float32)),
+        "decoder_clip": 0,
+        "tokens": np.array([0, 1]),
+        "logits": SimpleNamespace(numpy=lambda: np.array([[0, 1], [1, 0]], np.float32)),
+    }
+    if mismatch == "encoder":
+        states[0, 0, 0] += 1
+    decoded = []
+
+    def decode(_, feeds):
+        position = int(feeds["position"][0])
+        decoded.append(feeds["token"].item())
+        np.testing.assert_array_equal(feeds["cross_bias"], [[[0, -10000]]])
+        if position == 1:
+            assert feeds["past_keys"][0, 0, 0, 0] == 3
+            assert feeds["past_values"][0, 0, 0, 0] == 4
+            np.testing.assert_array_equal(feeds["self_bias"], [[[0, -10000]]])
+        logits = [[1, 0]] if position and mismatch != "second logit" else [[0, 1]]
+        return np.array(logits, np.float32), np.full((1, 1, 1, 1), 3), np.full((1, 1, 1, 1), 4)
+
+    sessions = {"model": SimpleNamespace(run=lambda *_: [states]), "decoder": SimpleNamespace(run=decode)}
+    monkeypatch.setattr(surgery, "_session", sessions.__getitem__)
+    paths = {"model": "model", "decoder": "decoder"}
+
+    if mismatch:
+        with pytest.raises(AssertionError, match="Not equal to tolerance"):
+            surgery.compare_with_reference(paths, reference, clip, steps)
+    else:
+        errors = surgery.compare_with_reference(paths, reference, clip, steps)
+
+        assert errors == (0.0, 0.0)
+        assert decoded == [0, 1]
 
 
 @pytest.mark.parametrize("window", ["upstream", "periodic"])
@@ -125,32 +191,50 @@ def test_prompt_fills_the_processors_template_with_english_and_verbatim(load_scr
     assert tokens == [0, 1, 2, 5, 7, 9]
 
 
-def test_converted_bundle_holds_the_pinned_files_frontend_and_reference(converted, model_dir):
-    import torch
+def test_converted_graphs_and_runtime_files_match_the_pinned_checkpoint(
+    converted, model_dir, load_script, declared_source
+):
+    surgery = load_script("surgery")
+    pinned = {item["path"]: item for item in declared_source["files"]}
+    encoder_graph, decoder_graph, *runtime_files = conversion_outputs(model_dir)
+    clip = surgery.Clip(mel_frames=3500, state_size=8192)
+    steps = surgery.Decoder(layers=4, heads=8, key_value_heads=4, head_size=128, max_tokens=512, vocabulary=16384)
+    shapes = steps.shapes(clip)
 
-    bundle = torch.load(converted, map_location="cpu", weights_only=True)
-
-    assert set(bundle) == {"state_dict", "assets", "frontend", "reference"}
-    pinned = {item["path"]: item for item in declared_source(model_dir)["files"] if item["path"].endswith(".json")}
-    assert set(bundle["assets"]) == set(pinned)
-    for name, content in bundle["assets"].items():
-        data = content.encode("utf-8")
+    assert converted.name == encoder_graph
+    assert all(converted.with_name(name).is_file() for name in runtime_files)
+    surgery.validate_graph(converted, clip.input_shapes, {surgery.OUTPUT: clip.output_shape})
+    surgery.validate_graph(
+        converted.with_name(decoder_graph),
+        {name: shapes[name] for name in surgery.DECODER_INPUTS},
+        {name: shapes[name] for name in surgery.DECODER_OUTPUTS},
+    )
+    for name in (surgery.TOKENIZER_FILE, surgery.PROCESSOR_FILE):
+        data = converted.with_name(name).read_bytes()
         assert (hashlib.sha256(data).hexdigest(), len(data)) == (pinned[name]["sha256"], pinned[name]["size_bytes"])
-    assert {name.partition(".")[0] for name in bundle["state_dict"]} >= {"encoder", "transf_decoder"}
-    extractor = json.loads(bundle["assets"]["processor_config.json"])["feature_extractor"]
-    filters, window = bundle["frontend"]["mel_filters"], bundle["frontend"]["window"]
+    config = json.loads(converted.with_name(surgery.RUNTIME_CONFIG_FILE).read_text(encoding="utf-8"))
+    assert config == surgery.runtime_config(clip, steps, {"decoder_start_token_id": 13764, "eos_token_id": 3})
+    processor = json.loads(converted.with_name(surgery.PROCESSOR_FILE).read_text(encoding="utf-8"))
+    extractor = processor["feature_extractor"]
+    with np.load(converted.with_name(surgery.FRONTEND_FILE)) as frontend:
+        filters, window = frontend["mel_filters"], frontend["window"]
     assert filters.shape == (extractor["feature_size"], extractor["n_fft"] // 2 + 1)
     assert window.shape == (extractor["win_length"],)
-    assert filters.dtype == window.dtype == torch.float32
-    reference = bundle["reference"]
-    assert reference["features"].shape == (3, 3500, 128)
-    assert reference["cross_states"].shape == (3, 438, 8192)
-    assert reference["tokens"][:6].tolist() == [13764, 7, 4, 5, 221, 62]
-    assert reference["logits"].shape == (len(reference["tokens"]), 16384)
+    assert filters.dtype == window.dtype == np.float32
+    assert np.isfinite(filters).all() and filters.min() >= 0 and filters.max() > 0
+    np.testing.assert_allclose(window, np.hanning(extractor["win_length"]), atol=1e-6)
 
 
-@pytest.mark.parametrize("changed_file", ["surgery.py", "compile.py"])
-def test_compile_changes_do_not_invalidate_conversion(tmp_path, model_dir, changed_file):
+@pytest.mark.parametrize(
+    ("changed_file", "reconverts", "recompiles"),
+    [
+        ("surgery.py", True, True),
+        ("compile.py", False, True),
+        ("performance.py", False, False),
+        ("accuracy.py", False, False),
+    ],
+)
+def test_only_surgery_changes_both_graphs_and_the_build(tmp_path, model_dir, changed_file, reconverts, recompiles):
     root = model_dir.parents[1]
     for name in ("schemas", "taxonomies", "datasets", "deps"):
         shutil.copytree(root / name, tmp_path / name)
@@ -161,9 +245,11 @@ def test_compile_changes_do_not_invalidate_conversion(tmp_path, model_dir, chang
         shutil.copyfile(root / name, tmp_path / name)
     model = load_model(target)
     conversion = conversion_fingerprint(tmp_path, model)
-    selected = {model["id"]: {"conversion_fingerprint": conversion, "sha256": "a" * 64}}
 
     def compiled():
+        selected = {
+            model["id"]: {"conversion_fingerprint": conversion_fingerprint(tmp_path, model), "sha256": "a" * 64}
+        }
         return compile_fingerprint(tmp_path, model["id"], "w8a16", "w8a16", "test", conversion_sources=selected)
 
     before = compiled()
@@ -171,5 +257,5 @@ def test_compile_changes_do_not_invalidate_conversion(tmp_path, model_dir, chang
     with (target / "scripts" / changed_file).open("a", encoding="utf-8") as script:
         script.write("\n# changed\n")
 
-    assert conversion_fingerprint(tmp_path, model) == conversion
-    assert compiled() != before
+    assert (conversion_fingerprint(tmp_path, model) != conversion) == reconverts
+    assert (compiled() != before) == recompiles

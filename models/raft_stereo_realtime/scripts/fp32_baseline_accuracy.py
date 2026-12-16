@@ -2,8 +2,8 @@
 
 The baseline is the accuracy the package would reach without quantization, on the same frames and Scene Flow test
 pairs, and stands in for a published score, since princeton-vl publishes none for the realtime model on Scene Flow.
-Export the ONNX with surgery.py, then run it on a host with numpy, pillow and onnxruntime, and tools/model_report on
-PYTHONPATH:
+Take the model.onnx the conversion publishes, and run it on a host with numpy, pillow and onnxruntime, and
+tools/model_report on PYTHONPATH:
 
     PYTHONPATH=tools python models/raft_stereo_realtime/scripts/fp32_baseline_accuracy.py \\
         --onnx model.onnx --dataset scene-flow-val=<directory> --output fp32-baseline.json
@@ -17,12 +17,13 @@ from pathlib import Path
 
 import accuracy
 import numpy as np
+from model_inputs import subset
 from scene_flow import INPUT
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--onnx", type=Path, required=True, help="the model.onnx surgery.py exports")
+    parser.add_argument("--onnx", type=Path, required=True, help="the model.onnx the conversion publishes")
     parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the two metrics")
     parser.add_argument("--limit", type=int, help="score a seeded sample of pairs, for a quick check")
@@ -31,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     if dataset_id != accuracy.DATASET:
         raise SystemExit(f"--dataset must be {accuracy.DATASET}, got {dataset_id}")
     dataset = Path(directory)
-    pairs = accuracy.sampled_pairs(accuracy.listed_pairs(dataset), args.limit)
+    pairs = subset.sample(accuracy.listed_pairs(dataset), args.limit)
 
     import onnxruntime
 

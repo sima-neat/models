@@ -25,11 +25,10 @@ describes.
      [`deps/manifest.json`](https://github.com/sima-neat/models/blob/main/deps/manifest.json)
      pins as `platform-version` and `neat-core.install_target`. CI installs Core
      with `sima-cli neat install --env production --type minimal core@<ref>:<tag>`,
-     where `<ref>` is the target after `core@`. A target that names no tag, such
-     as `core@v0.6.2`, gives `<ref>` `v0.6.2`, and CI installs the newest
-     published tag of that ref. Core's board installer also installs
-     Sentinel, the telemetry daemon that supplies power, temperature, CPU, and
-     memory readings.
+     where `<ref>` is the target after `core@`. When the target names no tag,
+     CI installs the newest published tag of that ref. Core's board installer
+     also installs Sentinel, the telemetry daemon that supplies power,
+     temperature, CPU, and memory readings.
    - Read the two clocks that throughput depends on. Published results use the
      MLA at 1 GHz and the CPU at 1.4 GHz:
 

@@ -97,7 +97,7 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     conversion.add_argument("--validation", required=True, choices=["passed"])
 
     entrypoint = subcommands.add_parser(
-        "conversion-entrypoint", help="print the conversion output compile.py receives as --model"
+        "conversion-entrypoint", help="print the first conversion output, which the conversion tests receive"
     )
     entrypoint.add_argument("model_dir", type=Path)
 
@@ -279,6 +279,14 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     check.add_argument("--stage", choices=BENCHMARK_STAGES, required=True)
     check.add_argument("--model", required=True)
     check.add_argument("--build-profile", required=True)
+
+    samples = subcommands.add_parser(
+        "check-accuracy-samples",
+        help="fail when an accuracy report scored a subset that accuracy.samples in model.yaml does not declare",
+    )
+    samples.add_argument("output_dir", type=Path, help="the accuracy output check-report accepted")
+    samples.add_argument("--repository", type=Path, default=Path.cwd())
+    samples.add_argument("--model", required=True)
 
     mpk = subcommands.add_parser(
         "verify-mpk", aliases=["verify-artifact"], help="validate and checksum a compiled artifact"
@@ -603,13 +611,16 @@ def _fetch_resources(args: argparse.Namespace) -> int:
 def _fetch(args: argparse.Namespace) -> int:
     model = load_and_validate_model(args.model_dir, args.schema)
     component = _selected_component(model, args.component)
-    from .conversion import apply_selection, fetch_conversion
+    from .conversion import apply_selection, conversion_outputs, fetch_conversion
 
     apply_selection(model, root=args.model_dir.resolve().parents[1])
+    # compile.py receives each of paths as a --model: every conversion output, or the one pinned source.
     if component["source"]["type"] == "conversion":
         path, cache_hit, source_sha256, size_bytes = fetch_conversion(component["source"], args.cache_dir)
+        paths = [path.parent / name for name in conversion_outputs(args.model_dir)]
     else:
         path, cache_hit, source_sha256, size_bytes = Fetcher(args.cache_dir).fetch_source(component["source"])
+        paths = [path]
     source_root = path.parent
     if component["source"]["type"] == "file_set":
         source_root = path
@@ -620,6 +631,7 @@ def _fetch(args: argparse.Namespace) -> int:
         "component_id": component["id"],
         "model_id": model["id"],
         "path": str(path),
+        "paths": [str(item) for item in paths],
         "root": str(source_root),
         "sha256": source_sha256,
         "size_bytes": size_bytes,
@@ -1040,6 +1052,19 @@ def _check_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_accuracy_samples(args: argparse.Namespace) -> int:
+    from model_report import REPORT_FILE
+
+    from .model_tests import accuracy_sample_shortfalls
+    from .report_publication import _read_json
+
+    report = _read_json(args.output_dir / REPORT_FILE, "model report")
+    shortfalls = accuracy_sample_shortfalls(args.repository / "models" / args.model, report)
+    for shortfall in shortfalls:
+        print(shortfall, file=sys.stderr)
+    return 1 if shortfalls else 0
+
+
 def _publish_report(args: argparse.Namespace) -> int:
     from .report_publication import publish_report
 
@@ -1261,6 +1286,8 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return 0
         if args.command == "check-report":
             return _check_report(args)
+        if args.command == "check-accuracy-samples":
+            return _check_accuracy_samples(args)
         if args.command in {"verify-mpk", "verify-artifact"}:
             return _verify_mpk(args)
         if args.command == "assemble-package":

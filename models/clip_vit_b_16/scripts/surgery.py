@@ -1,12 +1,15 @@
 """Adapt CLIP ViT-B/16 in PyTorch, export ONNX and split its image and text encoders.
 
-The image encoder returns its raw embedding. ImageNet scoring stays in accuracy.py.
-The text encoder starts after token lookup and returns each token's projected row; the CPU selects end-of-text.
-Its static causal mask uses -1e4, which gives zero masked softmax probabilities while remaining finite in BF16.
-A separate prompts.npz holds 64 fixed prompts for numerical fidelity; neither encoder needs calibration.
+convert.py calls prepare_model on the fetched checkpoint. prepare_model rewrites the image encoder,
+exports both encoders as one graph and splits it into image_encoder.onnx and text_encoder.onnx, the graphs the
+conversion publishes and compile.py compiles. The image encoder returns its raw embedding. ImageNet scoring stays
+in accuracy.py. The text encoder starts after token lookup and returns each token's projected row; the CPU selects
+end-of-text. Its static causal mask uses -1e4, which gives zero masked softmax probabilities while remaining finite
+in BF16. The conversion also publishes prompts.npz, 64 fixed prompts for numerical fidelity; neither encoder needs
+calibration.
 
-Run with --weights weights.pth --output-dir graphs. To regenerate scripts/text_probe.npz, pass --text-probe
-<graphs/model.onnx> and a fresh --output-dir, then update the checksum in accuracy.py and performance.py.
+To regenerate scripts/text_probe.npz, pass --checkpoint <fetched pytorch_model.bin>, --text-probe
+<converted text_encoder.onnx> and a fresh --output-dir, then update the checksum in accuracy.py and performance.py.
 """
 
 import argparse
@@ -25,8 +28,12 @@ TEXT_LENGTH = 77
 EMBED_DIM = 512
 CLASS_COUNT = 1000
 FIDELITY_PROMPTS = 64
+# The files the conversion publishes after the two encoder graphs, in the order of conversion.outputs in model.yaml:
+# upstream's tokenizer, its token embedding table, and the fidelity prompts compile.py reads.
 TOKENIZER_FILE = "tokenizer.json"
 TOKEN_EMBEDDINGS_FILE = "token_embeddings.npy"
+PROMPTS_FILE = "prompts.npz"
+# The files the package ships under text_encoder/, as the conversion published them.
 RUNTIME_FILES = (TOKENIZER_FILE, TOKEN_EMBEDDINGS_FILE)
 INTERFACE = {
     "pixel_values": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
@@ -174,49 +181,30 @@ def build_image_encoder(clip):
 
 
 def load_clip(source):
-    """Restore the upstream model, processor and original assets from the conversion bundle."""
+    """Load upstream CLIP from the fetched checkpoint file and its processor from the files beside it."""
     import torch
     from transformers import CLIPConfig, CLIPModel, CLIPProcessor
 
-    checkpoint = torch.load(source, map_location="cpu", weights_only=True)
-    assets = checkpoint["assets"]
-    with tempfile.TemporaryDirectory(prefix="clip-processor-") as directory:
-        for name, content in assets.items():
-            (Path(directory) / name).write_text(content, encoding="utf-8")
-        processor = CLIPProcessor.from_pretrained(directory, local_files_only=True)
-    config = CLIPConfig.from_dict(json.loads(assets["config.json"]))
+    processor = CLIPProcessor.from_pretrained(source.parent, local_files_only=True)
+    config = CLIPConfig.from_dict(json.loads((source.parent / "config.json").read_text(encoding="utf-8")))
     config._attn_implementation = "eager"
     config.text_config._attn_implementation = "eager"
     config.vision_config._attn_implementation = "eager"
     clip = CLIPModel(config).float().eval()
-    state = checkpoint["state_dict"]
+    state = torch.load(source, map_location="cpu", weights_only=True)
     # Older checkpoints persist these deterministic buffers; current Transformers does not.
     for name, length in (("text_model", TEXT_LENGTH), ("vision_model", 197)):
         positions = state.pop(f"{name}.embeddings.position_ids")
         if not torch.equal(positions, torch.arange(length)[None]):
             raise ValueError(f"unexpected {name} position IDs")
     clip.load_state_dict(state, strict=True)
-    return clip, processor, assets
-
-
-def write_runtime_files(clip, assets, directory):
-    """Write the original tokenizer and FP32 lookup weights beside the exported text graph."""
-    directory.mkdir(parents=True, exist_ok=True)
-    tokenizer = assets[TOKENIZER_FILE]
-    (directory / TOKENIZER_FILE).write_bytes(tokenizer.encode("utf-8") if isinstance(tokenizer, str) else tokenizer)
-    table = clip.text_model.embeddings.token_embedding.weight.detach().numpy()
-    np.save(directory / TOKEN_EMBEDDINGS_FILE, table, allow_pickle=False)
+    return clip, processor
 
 
 def tokenize(tokenizer, prompts, padding="max_length"):
     return tokenizer(list(prompts), padding=padding, max_length=TEXT_LENGTH, truncation=True, return_tensors="pt")[
         "input_ids"
     ]
-
-
-def text_features(clip, input_ids):
-    features = clip.get_text_features(input_ids=input_ids)
-    return getattr(features, "pooler_output", features)
 
 
 def prepare_prompts(clip, tokenizer):
@@ -233,6 +221,18 @@ def prepare_prompts(clip, tokenizer):
         )
         prompt_embeds = clip.text_model.embeddings.token_embedding(prompt_ids)
     return prompt_ids, prompt_embeds
+
+
+def seeded_pixel_values(processor):
+    """Three seeded random images of different shapes, preprocessed by the checkpoint's processor."""
+    from PIL import Image
+
+    rng = np.random.RandomState(0)
+    images = [
+        Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8))
+        for h, w in ((300, 400), (400, 300), (224, 224))
+    ]
+    return processor(images=images, return_tensors="pt")["pixel_values"]
 
 
 def build_model(clip):
@@ -276,76 +276,18 @@ def export_onnx(model, pixel_values, prompt_embeds, output):
     validate_export(output)
 
 
-def compare_checkpoint(output, clip, pixel_values, prompt_ids, prompt_embeds):
-    """Compare the exported image and end-of-text outputs with upstream CLIP."""
+def write_text_probe(source, text_encoder_graph, output_dir):
     import onnxruntime as ort
-    import torch
 
-    # The end-of-text token has the highest id in CLIP's vocabulary.
-    prompt_ends = prompt_ids.argmax(-1)
-    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
-    with torch.inference_mode():
-        expected_image = clip.get_image_features(pixel_values=pixel_values)
-        expected_image = getattr(expected_image, "pooler_output", expected_image).numpy()
-        expected_text = text_features(clip, prompt_ids[:4]).numpy()
-    for index, image in enumerate(pixel_values):
-        (image_embeds,) = session.run(
-            ["image_embeds"], {"pixel_values": image[None].numpy(), "token_embeds": prompt_embeds[:1].numpy()}
-        )
-        np.testing.assert_allclose(image_embeds[0], expected_image[index], rtol=1e-3, atol=1e-3)
-    for index in range(4):
-        (text_embeds,) = session.run(
-            ["text_embeds"],
-            {"pixel_values": pixel_values[:1].numpy(), "token_embeds": prompt_embeds[index : index + 1].numpy()},
-        )
-        np.testing.assert_allclose(text_embeds[0, int(prompt_ends[index])], expected_text[index], rtol=1e-3, atol=1e-3)
-
-
-def export_model(source, output_dir):
-    """Restore CLIP, prepare its static inputs, export the graph and verify checkpoint parity."""
-    import torch
-    from PIL import Image
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    clip, processor, assets = load_clip(source)
-    write_runtime_files(clip, assets, output_dir / "text_encoder")
-    prompt_ids, prompt_embeds = prepare_prompts(clip, processor.tokenizer)
-    model = build_model(clip)
-    rng = np.random.RandomState(0)
-    images = [
-        Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8))
-        for h, w in ((300, 400), (400, 300), (224, 224))
-    ]
-    pixel_values = processor(images=images, return_tensors="pt")["pixel_values"]
-    export_onnx(model, pixel_values[:1], prompt_embeds, output)
-    compare_checkpoint(output, clip, pixel_values, prompt_ids, prompt_embeds)
-    np.savez(output_dir / "prompts.npz", prompts=prompt_embeds.numpy(), ends=prompt_ids.argmax(-1).numpy())
-    print(f"PyTorch/ONNX check passed: {output}")
-    return output
-
-
-def write_text_probe(source, converted, output_dir):
-    import onnxruntime as ort
-    import torch
-    from transformers import CLIPProcessor
-
-    checkpoint = torch.load(source, map_location="cpu", weights_only=True)
-    validate_export(converted)
-    with tempfile.TemporaryDirectory(prefix="clip-tokenizer-") as directory:
-        for name, content in checkpoint["assets"].items():
-            (Path(directory) / name).write_text(content, encoding="utf-8")
-        tokenizer = CLIPProcessor.from_pretrained(directory, local_files_only=True).tokenizer
-    token_ids = tokenizer(
+    clip, processor = load_clip(source)
+    token_ids = processor.tokenizer(
         list(TEXT_PROBE_PROMPTS), padding="max_length", max_length=TEXT_LENGTH, truncation=True, return_tensors="np"
     )["input_ids"]
-    table = checkpoint["state_dict"]["text_model.embeddings.token_embedding.weight"].numpy()
-    session = ort.InferenceSession(str(converted), providers=["CPUExecutionProvider"])
-    pixel_values = np.zeros(INTERFACE["pixel_values"], dtype=np.float32)
+    table = clip.text_model.embeddings.token_embedding.weight.detach().numpy()
+    session = ort.InferenceSession(str(text_encoder_graph), providers=["CPUExecutionProvider"])
     text_embeds = []
     for ids in token_ids:
-        (rows,) = session.run(["text_embeds"], {"pixel_values": pixel_values, "token_embeds": table[ids][None]})
+        (rows,) = session.run(["text_embeds"], {"token_embeds": table[ids][None]})
         # The end-of-text token has the highest id in CLIP's vocabulary.
         text_embeds.append(rows[0, ids.argmax()])
     row_ids = np.unique(token_ids)
@@ -378,17 +320,14 @@ COMPONENT_GRAPHS = {
         "outputs": {"text_embeds": tuple(INTERFACE["text_embeds"])},
     },
 }
+# The graph file of each component, the first conversion outputs.
+GRAPH_FILES = {component: f"{component}.onnx" for component in COMPONENT_GRAPHS}
 
 
-def graph_paths(directory):
-    return {component: directory / f"{component}.onnx" for component in COMPONENT_GRAPHS}
-
-
-def prepare_model(weights, directory):
-    """Adapt CLIP in PyTorch, export it, and split the independent encoders for compilation."""
-    source = export_model(weights, directory)
-    extractor = onnx.utils.Extractor(onnx.load(source))
-    paths = graph_paths(directory)
+def split_encoders(export, output_dir):
+    """Extract each encoder from the export into its own graph in output_dir."""
+    extractor = onnx.utils.Extractor(onnx.load(export))
+    paths = {component: output_dir / filename for component, filename in GRAPH_FILES.items()}
     for component, path in paths.items():
         graph = COMPONENT_GRAPHS[component]
         model = extractor.extract_model(list(graph["inputs"]), list(graph["outputs"]))
@@ -397,16 +336,28 @@ def prepare_model(weights, directory):
     return paths
 
 
+def prepare_model(source, output_dir):
+    """Adapt CLIP in PyTorch, export it, and split the independent encoders into output_dir. Returns the path of
+    each encoder graph."""
+    import torch
+
+    torch.set_num_threads(4)
+    clip, processor = load_clip(source)
+    _, prompt_embeds = prepare_prompts(clip, processor.tokenizer)
+    # The export of both encoders is a work file; only the split graphs stay in output_dir.
+    with tempfile.TemporaryDirectory(prefix="export-", dir=output_dir) as work_dir:
+        export = Path(work_dir) / "model.onnx"
+        export_onnx(build_model(clip), seeded_pixel_values(processor)[:1], prompt_embeds, export)
+        return split_encoders(export, output_dir)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True, help="the fetched pytorch_model.bin")
+    parser.add_argument("--text-probe", type=Path, required=True, metavar="ONNX", help="converted text_encoder.onnx")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--text-probe", type=Path, metavar="ONNX", help="regenerate the text probe from this export")
     args = parser.parse_args()
-    if args.text_probe:
-        write_text_probe(args.weights, args.text_probe, args.output_dir)
-    else:
-        prepare_model(args.weights, args.output_dir)
+    write_text_probe(args.checkpoint, args.text_probe, args.output_dir)
 
 
 if __name__ == "__main__":

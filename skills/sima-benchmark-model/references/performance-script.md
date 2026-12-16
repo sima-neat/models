@@ -4,8 +4,11 @@ A performance script measures a build's whole model on the DevKit: every
 compiled MPK and the CPU work between them. It loads each MPK with
 `pyneat.Model`, and a single-component script measures with shared code, most
 often Neat Core's benchmark API. That code owns warm-up, timing, board
-telemetry, and runner lifetime. The script hands the results to `model_report`,
-which writes the report.
+telemetry, and runner lifetime. A model whose result needs CPU steps that its
+Model does not run, such as a keypoint matcher's keypoint encoding or match
+extraction, still measures the Model alone with one `Model.benchmark()` call,
+and its `workload` names those steps as not timed. The script hands the results
+to `model_report`, which writes the report.
 
 The script needs PyNeat, and `tools/model_report` and `tools/model_inputs` on
 `PYTHONPATH`. It needs no registry installation or YAML configuration.
@@ -53,10 +56,8 @@ options = pyneat.ModelOptions()
 options.preprocess.kind = pyneat.InputKind.Image
 options.preprocess.input_max_width = FRAME_WIDTH
 options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
+options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 model = pyneat.Model(args.mpk, options)
 
@@ -111,13 +112,26 @@ Set the model's own resize and normalization:
 
 | Model | Resize | Normalization |
 | --- | --- | --- |
-| YOLO26 | `ResizeMode.Letterbox` | Neat's default scaling of pixels to [0, 1] |
+| YOLO26 | `ResizeMode.Letterbox` | `normalize.has_explicit_stats = True`, which marks the default mean 0 and standard deviation 1 as explicit: pixels / 255 |
 | ResNet-50, RF-DETR's backbone | `ResizeMode.Stretch` | `preprocess.preset = NormalizePreset.ImageNet` |
 | ViT-B/16, CLIP ViT-B/16, SigLIP 2 ViT-B/16 | `ResizeMode.Stretch` | their own `preprocess.normalize.mean` and `stddev` (0.5 for ViT-B/16), with `normalize.has_explicit_stats = True` |
 
-Without a preset or explicit statistics, Neat applies no mean or standard
-deviation. Give a Model one frame size only, because Core builds the benchmark
-runner for the frame it receives.
+Ask for each step with the settings that describe it:
+
+- Normalization turns on only from a preset or from
+  `normalize.has_explicit_stats = True`. Without either, Neat does not
+  normalize the frame.
+- Color conversion turns on from `color_convert.input_format` or
+  `output_format`.
+- Set `resize.enable = AutoFlag.On` beside `resize.mode` or
+  `resize.pad_value`, so the resize runs with that mode. Leave `resize.width` and `height` unset, so Neat takes the size from the MPK.
+- Leave `preprocess.enable` unset, and `color_convert.enable` and
+  `normalize.enable` at their default, `Auto`: the settings above already turn
+  each step on. Set one of them to `AutoFlag.Off` only to turn its step off, as
+  the tensor route below does.
+
+Give a Model one frame size only, because Core builds the benchmark runner for
+the frame it receives.
 
 Other inputs:
 
@@ -125,11 +139,16 @@ Other inputs:
   `random.Random(0)`, as one side-by-side frame with the left view beside the
   right one. It skips the letterbox, stretches, and sets the ImageNet preset.
 - A model whose inputs are not images, such as a keypoint matcher, measures one
-  sample of its accuracy dataset, picked with `random.Random(0)`. It passes the
-  arrays as `pyneat.Tensor` inputs on the tensor route
+  sample of its accuracy dataset, picked with `random.Random(0)`. It prepares the
+  arrays once, passes them as `pyneat.Tensor` inputs on the tensor route
   (`preprocess.kind = InputKind.Tensor`, with resizing, color conversion, and
-  normalization off). Each timed sample also runs the CPU steps that turn the
-  MPK's outputs into the model's result.
+  normalization off), and measures them with one `Model.benchmark()` call. The
+  result covers the Model only: `workload` names each CPU step the application
+  runs before or after it, such as a matcher's match extraction, which the
+  measurement leaves out. An array whose leading axes come from `[None, None]`
+  has stride 0 there, and PyNeat 0.6.2 under NumPy 2.5 fails to copy it
+  (`standard DMA-BUF payload copy failed`); pass `array.copy()`, because
+  `np.ascontiguousarray` keeps the zero stride.
 - A model without an accuracy dataset builds a fixed, realistic input in its
   own script and takes no `--dataset`. An image model passes one 1280x720 RGB
   frame on the image route.
@@ -343,10 +362,10 @@ report.save(output)
   as the frontend, the encoder calls, and the decoder. Keep the two copies the
   same, so the timed model is the scored one.
 - When the decoder stage dominates the latency, profile one decoder step on the
-  DevKit before changing the graph: time the ONNX Runtime session alone at 1, 2,
+  DevKit before changing the graph. Time the ONNX Runtime session alone at 1, 2,
   4 and 8 intra-op threads, then run it with `SessionOptions.enable_profiling`
   and sum each node's `kernel_time` by `op_name`. Cohere Transcribe 2.0 Nano's
-  step spent 55% of its time in `Einsum` and 9% in `Split`; the CPU decoder
+  step spent 55% of its time in `Einsum` and 9% in `Split`. The CPU decoder
   layout in the `sima-compile-model` skill's model recipe took its RTFx on single
   FLEURS recordings from 3.3 to 9.3. Name the thread count the script uses beside
   the step times that chose it.
@@ -425,7 +444,8 @@ model's end-to-end latency.
 
 `mla-rt --stats` writes two averages per stage. `tile.lat` is the time the MLA
 spends executing the stage: reports hold it as `latency_us`, and the Model
-Browser shows a component's sum as its MLA-only latency. `api.lat` is one
+Browser shows a component's sum as its accelerator-only
+latency. `api.lat` is one
 synchronous MLA-RT run call, 54 µs longer for YOLO26n w8a8 on a Modalix
 DevKit with the MLA clock at 1 GHz: 836 against 782 µs. Compare your own
 `tile.lat` with `latency_us`.

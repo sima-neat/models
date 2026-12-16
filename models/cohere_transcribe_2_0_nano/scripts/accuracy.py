@@ -10,7 +10,7 @@ rates after the shared English normalization and the word error rate as written.
 
 Transcriber runs the model: the clip split and the log-mel frontend, the encoder through the Model API one clip at a
 time, and greedy decoding with the INT8 decoder step on the CPU, prompted with the recording's language. Every size
-it uses comes from the package's runtime_config.json and processor_config.json, which surgery.py writes.
+it uses comes from the package's runtime_config.json and processor_config.json, which convert.py publishes.
 performance.py runs the model with the same code, and tests/test_speech_models.py fails when the two differ.
 """
 

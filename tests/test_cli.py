@@ -47,6 +47,7 @@ def test_benchmark_job_scopes_baseline_and_timeout(model, profile, stages, backe
     [
         "model-component-mpks",
         "check-report",
+        "check-accuracy-samples",
         "publish",
         "promotion",
         "conversion-entrypoint",
@@ -255,11 +256,11 @@ def test_validation_rejects_a_profile_far_below_its_reference_that_loading_accep
 def test_fetch_reports_file_set_root(monkeypatch, tmp_path: Path, capsys) -> None:
     source_root = tmp_path / "source"
     source_root.mkdir()
-    checkpoint = source_root / "checkpoint_best_regular.pth"
-    checkpoint.write_bytes(b"checkpoint")
+    graph = source_root / "model.onnx"
+    graph.write_bytes(b"graph")
     monkeypatch.setattr(
         "model_registry.cli.Fetcher.fetch_source",
-        lambda self, source: (checkpoint, True, "a" * 64, len(b"checkpoint")),
+        lambda self, source: (graph, True, "a" * 64, len(b"graph")),
     )
 
     result = main(
@@ -273,7 +274,24 @@ def test_fetch_reports_file_set_root(monkeypatch, tmp_path: Path, capsys) -> Non
     )
 
     assert result == 0
-    assert f'"root": "{source_root}"' in capsys.readouterr().out
+    output = json.loads(capsys.readouterr().out)
+    assert output["root"] == str(source_root)
+    assert output["paths"] == [str(graph)]
+
+
+def test_fetch_reports_every_conversion_output_as_a_path(monkeypatch, tmp_path: Path, capsys) -> None:
+    bundle = tmp_path / "conversions" / ("b" * 64)
+    monkeypatch.setattr("model_registry.conversion.apply_selection", lambda model, root: None)
+    monkeypatch.setattr(
+        "model_registry.conversion.fetch_conversion",
+        lambda source, cache_dir: (bundle / "backbone.onnx", True, "b" * 64, 1),
+    )
+
+    assert main(["fetch", str(ROOT / "models" / "rf_detr_nano"), "--component", "backbone", "--json"]) == 0
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["path"] == str(bundle / "backbone.onnx")
+    assert output["paths"] == [str(bundle / "backbone.onnx"), str(bundle / "decoder.onnx")]
 
 
 def test_fetch_calibration_resolves_registered_dataset(monkeypatch, tmp_path: Path, capsys) -> None:
@@ -630,6 +648,17 @@ def test_check_report_records_the_devkit_beside_the_checked_report(monkeypatch, 
     assert capsys.readouterr().out == "Checked the performance report: latency_avg_ms, throughput_fps\n"
 
 
+@pytest.mark.parametrize(("evaluated", "code"), [(50000, 0), (5000, 1)])
+def test_check_accuracy_samples_fails_an_undeclared_subset(tmp_path: Path, capsys, evaluated: int, code: int) -> None:
+    report = {"datasets": {"imagenet-2012-val": {"evaluated_samples": evaluated, "available_samples": 50000}}}
+    (tmp_path / "model-report.json").write_text(json.dumps(report), encoding="utf-8")
+
+    result = main(["check-accuracy-samples", str(tmp_path), "--repository", str(ROOT), "--model", "resnet_50"])
+
+    assert result == code
+    assert ("must declare a subset" in capsys.readouterr().err) == bool(code)
+
+
 def test_check_report_accepts_independent_components_without_top_level_metrics(monkeypatch, tmp_path, capsys):
     fixture = json.loads((ROOT / "artifact-browser/fixtures/model-report-performance.json").read_text())
     report = {key: fixture[key] for key in ("schema", "schema_version", "stage", "runtime")}
@@ -814,7 +843,7 @@ def test_publish_catalog_passes_optional_base_branches(monkeypatch, argument, ba
     assert calls[0]["environment"] == "staging"
 
 
-@pytest.mark.parametrize(("declared", "printed"), [({}, "model.onnx"), ({"outputs": ["a.onnx", "b.pth"]}, "a.onnx")])
+@pytest.mark.parametrize(("declared", "printed"), [({}, "model.onnx"), ({"outputs": ["a.onnx", "b.npz"]}, "a.onnx")])
 def test_conversion_entrypoint_prints_the_first_output(tmp_path, capsys, declared, printed):
     (tmp_path / "model.yaml").write_text(yaml.safe_dump({"conversion": declared}))
     assert main(["conversion-entrypoint", str(tmp_path)]) == 0

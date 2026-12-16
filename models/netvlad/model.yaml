@@ -34,7 +34,6 @@ conversion:
     uri: hf://models/TobiasRobotics/Patch-NetVLAD@fdb01d151cb91509adcfc7020ab7fb2d492077b5/pitts_WPCA4096.pth.tar
     sha256: 2c3cf17de91974156cb6aee40a6f7a229825095273d7de87c0792084ae1bf4aa
     size_bytes: 1132901186
-  outputs: [weights.pth]
 
 compilation:
   format: onnx

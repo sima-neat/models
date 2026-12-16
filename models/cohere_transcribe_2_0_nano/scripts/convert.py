@@ -1,28 +1,34 @@
-"""Bundle the pinned Cohere Transcribe 2.0 Nano checkpoint with its processor files, its log-mel frontend arrays,
-and the upstream model's outputs on seeded inputs, for surgery.py, with no graph change and no ONNX export.
+"""Export Cohere Transcribe 2.0 Nano's encoder and decoder step and check both against the pinned checkpoint.
 
-surgery.py rebuilds the model in plain PyTorch at compile time, so the bundle holds every tensor and every processor
-file unchanged. It adds the two arrays the upstream feature extractor computes at load time, its mel filters and its
-analysis window, and what transformers' model computes on seeded inputs: the cross-attention keys and values the
-encoder feeds the decoder, and the decoder's logits. The Model Compiler's transformers predates this model, so
-surgery.py checks its graphs against these outputs in place of the model itself.
+The upstream model supplies the cross-attention states and next-token logits for seeded clips. Only after both
+graphs match those outputs and the saved log-mel arrays reproduce the upstream frontend does the conversion
+publish the graphs, tokenizer, processor configuration, frontend arrays and runtime configuration.
 """
 
 import argparse
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import (
+    FRONTEND_FILE,
+    PROCESSOR_FILE,
+    TOKENIZER_FILE,
+    checkpoint_sizes,
+    compare_with_reference,
+    prepare_model,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "model.safetensors"
-# The processor and model configuration surgery.py rebuilds the model from, kept as their original text.
-ASSETS = ("config.json", "generation_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json")
-BUNDLE_ENTRIES = {"state_dict", "assets", "frontend", "reference"}
+# The upstream tokenizer, processor and model load these files beside the checkpoint.
+ASSETS = ("config.json", "generation_config.json", PROCESSOR_FILE, TOKENIZER_FILE, "tokenizer_config.json")
 SEEDS = range(440, 443)
 # Samples of each seeded check recording: 3 s at 16 kHz.
 CHECK_SAMPLES = 48000
@@ -54,7 +60,7 @@ def frontend_arrays(extractor):
 
 
 def log_mel(audio, frontend, extractor):
-    """The extractor's normalized log-mel features of one recording, from the bundled arrays alone, without its
+    """The extractor's normalized log-mel features of one recording, from the saved arrays alone, without its
     dither."""
     filters, window = frontend["mel_filters"].numpy(), frontend["window"].numpy()
     emphasized = np.concatenate((audio[:1], audio[1:] - np.float32(extractor.preemphasis) * audio[:-1]))
@@ -66,13 +72,13 @@ def log_mel(audio, frontend, extractor):
 
 
 def compare_frontend(frontend, extractor):
-    """Check that the bundled arrays reproduce the upstream feature extractor on seeded recordings."""
+    """Check that the saved arrays reproduce the upstream feature extractor on seeded recordings."""
     for seed in SEEDS:
         audio = np.random.default_rng(seed).uniform(-0.5, 0.5, CHECK_SAMPLES).astype(np.float32)
         expected = extractor(audio, sampling_rate=extractor.sampling_rate, return_tensors="np")["input_features"][0]
         actual = log_mel(audio, frontend, extractor)
-        # The extractor returns one more frame, which its attention mask marks as padding. Its dither adds noise
-        # 50 dB below these recordings, which the tolerance covers.
+        # The extractor masks its extra frame as padding. The tolerance covers its dither, which the FP32
+        # baseline and the deployed frontend both omit.
         np.testing.assert_allclose(actual, expected[: len(actual)], rtol=1e-3, atol=1e-3)
 
 
@@ -118,58 +124,65 @@ def reference_outputs(model, tokenizer, processor, mel_bins):
         ).logits
     return {
         "features": features,
-        "valid_frames": torch.tensor(valid_frames),
+        "valid_frames": valid_frames,
         "cross_states": torch.cat(states, dim=-1),
-        "decoder_clip": torch.tensor(decoder_clip),
+        "decoder_clip": decoder_clip,
         "tokens": tokens[0],
         "logits": logits[0],
     }
 
 
-def validate_bundle(path, tensors, assets):
-    """Check that the written bundle loads without pickled code and holds every tensor and file unchanged."""
+def check_upstream(checkpoint_dir, graphs):
+    """Run the original model independently of the rewrite, releasing its weights before loading the ONNX graphs."""
     import torch
+    from transformers import AutoTokenizer, CohereAsrV2ForConditionalGeneration
 
-    bundle = torch.load(path, map_location="cpu", weights_only=True)
-    if set(bundle) != BUNDLE_ENTRIES:
-        raise ValueError(f"Unexpected bundle entries: {sorted(bundle)}")
-    if bundle["assets"] != assets:
-        raise ValueError("The bundle changed a processor or configuration file")
-    if bundle["state_dict"].keys() != tensors.keys():
-        raise ValueError("The bundle holds other tensors than the checkpoint")
-    for name, tensor in tensors.items():
-        saved = bundle["state_dict"][name]
-        if saved.dtype != tensor.dtype or not torch.equal(saved, tensor):
-            raise ValueError(f"The bundle changed the tensor {name}")
+    processor = json.loads((checkpoint_dir / PROCESSOR_FILE).read_text(encoding="utf-8"))
+    tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir, local_files_only=True)
+    model = CohereAsrV2ForConditionalGeneration.from_pretrained(
+        checkpoint_dir, dtype=torch.float32, attn_implementation="eager", local_files_only=True
+    ).eval()
+    reference = reference_outputs(model, tokenizer, processor, processor["feature_extractor"]["feature_size"])
+    del model
+    _, clip, steps = checkpoint_sizes(checkpoint_dir)
+    return compare_with_reference(graphs, reference, clip, steps)
+
+
+def write_application_files(checkpoint_dir, directory):
+    """Copy the upstream text assets byte for byte and check the frontend arrays as saved."""
+    import torch
+    from transformers import CohereAsrFeatureExtractor
+
+    for name in (TOKENIZER_FILE, PROCESSOR_FILE):
+        shutil.copyfile(checkpoint_dir / name, directory / name)
+    extractor = CohereAsrFeatureExtractor.from_pretrained(checkpoint_dir, local_files_only=True)
+    arrays = frontend_arrays(extractor)
+    np.savez(directory / FRONTEND_FILE, **{name: array.numpy() for name, array in arrays.items()})
+    with np.load(directory / FRONTEND_FILE) as saved:
+        compare_frontend({name: torch.from_numpy(saved[name]) for name in saved.files}, extractor)
 
 
 def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / filename
-
-    import torch
-    from safetensors.torch import load_file
-    from transformers import AutoTokenizer, CohereAsrFeatureExtractor, CohereAsrV2ForConditionalGeneration
-
-    tensors = load_file(source)
-    assets = {name: (source.parent / name).read_bytes().decode("utf-8") for name in ASSETS}
-    processor = json.loads(assets["processor_config.json"])
-    extractor = CohereAsrFeatureExtractor.from_pretrained(source.parent, local_files_only=True)
-    frontend = frontend_arrays(extractor)
-    compare_frontend(frontend, extractor)
-    tokenizer = AutoTokenizer.from_pretrained(source.parent, local_files_only=True)
-    model = CohereAsrV2ForConditionalGeneration.from_pretrained(
-        source.parent, dtype=torch.float32, attn_implementation="eager", local_files_only=True
-    ).eval()
-    reference = reference_outputs(model, tokenizer, processor, extractor.feature_size)
-    del model
-    torch.save({"state_dict": tensors, "assets": assets, "frontend": frontend, "reference": reference}, output)
-    validate_bundle(output, tensors, assets)
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    names = conversion_outputs(MODEL_DIR)
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        directory = Path(temporary)
+        graphs = prepare_model(source, directory)
+        state_error, logit_error = check_upstream(source.parent, graphs)
+        write_application_files(source.parent, directory)
+        missing = [name for name in names if not (directory / name).is_file()]
+        if missing:
+            raise FileNotFoundError(f"conversion did not write {', '.join(missing)} in {directory}")
+        output_dir.mkdir()
+        for name in names:
+            (directory / name).rename(output_dir / name)
     print(
-        f"Checkpoint bundle check and upstream log-mel check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}"
+        f"Upstream and log-mel checks passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest cross-attention state difference {state_error:.2e} and logit difference {logit_error:.2e}: "
+        f"{output_dir / names[0]}"
     )
-    return output
 
 
 def main():

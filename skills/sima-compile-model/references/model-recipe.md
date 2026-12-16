@@ -19,14 +19,27 @@ The public pages hold the full rules:
 ## The path every model takes
 
 ```text
-model.yaml pins the official model
-  -> convert.py exports it to ONNX
-  -> compile.py runs surgery.py, quantizes with calibration data, writes one MPK per component
+model.yaml pins the official checkpoint or ONNX
+  -> convert.py exports or loads ONNX, calling surgery.py when a rewrite is needed
+  -> convert.py checks the graphs and writes the files ready for the compiler
+  -> compile.py quantizes those graphs as they are, writes one MPK per component
   -> performance.py and accuracy.py measure the MPKs on a DevKit
 ```
 
-A model that pins an ONNX file under `compilation.source` has no `convert.py`
-and starts at `compile.py`.
+For a new recipe, compare each graph with a reference independent of the
+rewrite, such as the official model or an export checked against it. For an
+existing recipe, check which outputs and reference the converter uses.
+
+- YOLO-World compares its ONNX graphs with the rewritten PyTorch modules it
+  exported. A mistake in the rewrite can affect both sides and pass this check.
+- Nemotron 3.5 ASR Streaming compares only its encoder graph with the official
+  streaming encoder. The conversion does not compare the predictor or joiner
+  with the official model on the pinned checkpoint.
+
+`convert.py` is the one script that makes the official model ready for the
+compiler. `compile.py` never rewrites a graph, exports one, or loads a
+checkpoint. A model that pins an ONNX file that compiles as it is, under
+`compilation.source`, has no `convert.py` and starts at `compile.py`.
 
 ## The folder
 
@@ -61,7 +74,7 @@ helper therefore recompiles the model, even when only `accuracy.py` imports it.
 | --- | --- |
 | `upstream` | the official model's `repository` and `revision` |
 | `license` | the source model's license: `spdx`, `redistribution`, and `attribution` |
-| `conversion.source` | the checkpoint `convert.py` downloads, with its SHA-256 and size |
+| `conversion.source` | the checkpoint or official ONNX `convert.py` downloads, with its SHA-256 and size |
 | `conversion.outputs` | the files `convert.py` writes, `[model.onnx]` by default |
 | `compilation` | the source's `format` (`onnx` or `huggingface`), its pinned `source` (or `conversion`), and the `components` in run order |
 | `calibrations` | the dataset archives build profiles calibrate on |
@@ -145,62 +158,107 @@ and `size_bytes`. An archive goes by its source ID, `<id>-<variant>`, such as
 `convert.py` exports the official model as it is: its forward pass at the input
 shape the package ships, from the model's input to the final outputs the package
 keeps. It may simplify the ONNX with `onnxsim.simplify`, including constant
-folding, when that keeps the same inputs, outputs, and computation.
+folding, when that keeps the same inputs, outputs, and computation. It then
+calls `surgery.py` and publishes the graphs after surgery.
 
 - It receives `--conversion <entry>` and `--output-dir <directory>`, and writes
-  `model.onnx` there, or the files `conversion.outputs` names.
+  `model.onnx` there, or the files `conversion.outputs` names. The output
+  directory must not exist.
 - YOLO26n's `convert.py` downloads its checkpoint, checks it against the SHA-256
-  in `model.yaml`, and then exports it.
+  in `model.yaml`, and exports it. It then cuts the export with `surgery.py` and
+  compares the cut graph with the official PyTorch model on ten seeded random
+  inputs.
 - It exports at the ONNX opset `deps/manifest.json` sets as `onnx.opset`, which it
   reads with `onnx_opset_version()` from `model_registry.dependencies`, and checks
   the written file with `require_onnx_opset_version(model)`. The repository exports at
   opset 17, because the [operator database](operator_database.md) supports `ReduceL1`,
   `ReduceLogSum`, `ReduceLogSumExp`, and `ReduceSumSquare` only up to opset 17, where
   their axes are an attribute.
-- `requirements-convert.txt` pins its packages.
+- A PyTorch `max_pool2d` on an unbatched `[C, H, W]` tensor exports an ONNX
+  `MaxPool` whose input lacks the batch axis, and ONNX shape inference cannot type
+  its output, so the export ends with a symbolic dimension. Pool a `[N, C, H, W]`
+  tensor: add the axis before the pool and remove it after, as SuperPoint Open's
+  `convert.py` does around its NMS.
+- When the official model is an ONNX graph that needs a rewrite,
+  `conversion.source` pins that graph, and `convert.py` passes it to `surgery.py`
+  without an export. The published graph keeps the official opset. ViT-B/16
+  fuses its attention projections this way.
+- Conversions use seeded inputs for numerical checks because they have no dataset.
+  Read the last line for the check that passed and the first output path.
+- Check the conversion command's exit status before using any file in `--output-dir`.
+  Some converters write the graph before checking it. On failure, discard the
+  outputs and retry in a new directory. On success, keep any external data file,
+  such as `model.onnx.ext`, beside its ONNX graph so the loader can find it.
+- `requirements-convert.txt` pins every package `convert.py` and `surgery.py`
+  import, because the conversion environment comes from that file.
   `requirements-convert-nodeps.txt` optionally pins packages to install without
   their dependencies.
-- Scripts read the output names from `model.yaml` with `conversion_outputs()`
-  and never hard-code them, so a rename takes one edit.
-- The output directory must not exist. The script creates it.
 
 `scripts/run_model_conversion.sh <model-dir> default <output-dir>` runs it in a
 fresh Python 3.12 environment. `default` names the model's one conversion.
+
+### Conversion outputs
+
+`conversion.outputs` lists every file the conversion publishes. The first name
+ends in `.onnx`. Further graphs and `.json`, `.npy`, or `.npz` files may follow.
+A file the package ships that only the official model can produce, such as a
+tokenizer, a token table, or the arrays of an audio frontend, is a conversion
+output under the name the package ships it with:
+
+```yaml
+conversion:
+  outputs: [model.onnx, predictor.onnx, joiner.onnx, tokenizer.json, processor_config.json, frontend.npz, runtime_config.json]
+```
+
+In `convert.py` and build tests, read the output names with `conversion_outputs()`.
+Pass one `--model` per output to `compile.py` in any order. `parse_arguments`
+checks the file names and returns the paths in `conversion.outputs` order.
+When renaming an output, update `conversion.outputs` and any scripts or tests
+that use the old name. Check where the application opens packaged files such
+as `tokenizer.json` by name. Then run the conversion again.
+
+A published graph does not depend on a build profile. When a build profile needs
+a structurally different graph, the conversion publishes both, and `compile.py`
+picks one from the profile's parameters.
 
 ## `surgery.py`
 
 Every other change made for the compiler belongs in `surgery.py`, even one that
 leaves the results exactly the same. That includes a cut: an export that ends at
 an inner tensor, such as the raw heads before the official decode step, or one
-that starts after an official step. This split keeps the converted ONNX
-comparable with the official model.
+that starts after an official step. This split keeps the export comparable
+with the official model.
 
-- `compile.py` runs `surgery.py` first. YOLO26n's surgery cuts the graph at its
-  raw detection heads, before the box decode. A model without `surgery.py`
-  compiles the ONNX as it is.
-- For graph surgery in PyTorch, publish the checkpoint with
-  `outputs: [weights.pth]`. `surgery.py` edits the model and exports the ONNX to
-  compile, so `compilation.format` stays `onnx`.
-- When surgery derives files the application runs on the CPU, such as a
-  tokenizer or lookup tables, `compile.py` writes them under the profile's output
-  directory and lists each `path` and `sha256` as `runtime_files` in
-  `compile-outputs.json`.
-- PyTorch surgery runs with the packages the Model Compiler's Python already
-  has, which include `torch`, `transformers`, `onnx`, `onnxsim`, and ONNX Runtime.
-  `compile.py` installs nothing and downloads nothing. Check a package with
-  `python -c "import <package>"` in the compiler environment before relying on it.
-  A value that needs a package the compiler lacks, such as mel filters built with
-  `librosa`, is computed in `convert.py`, whose environment comes from
-  `requirements-convert.txt`, and saved in `weights.pth`.
-- When the compiler's `transformers` lacks the model's class, `surgery.py`
-  rebuilds the modules in plain PyTorch from the checkpoint's tensors. `convert.py`,
-  which installs the newer `transformers`, then also runs the upstream model on
-  seeded inputs and saves its outputs in `weights.pth`, and `surgery.py` checks
-  its exported graphs against those outputs. Cohere Transcribe 2.0 Nano works
-  this way.
-- Run a PyTorch export in a process started with
-  `multiprocessing.get_context("spawn")`, so its memory is free before the
-  compiler starts on a large graph.
+- `surgery.py` is a module `convert.py` imports, with no command line. Its
+  entry point, `prepare_model`, writes into a temporary directory of
+  `convert.py` and returns the files it wrote. YOLO26n's surgery cuts the graph
+  at its raw detection heads, before the box decode. A model without
+  `surgery.py` publishes the export as it is.
+- When surgery edits an ONNX graph, `convert.py` exports first and passes the
+  export to `prepare_model`. When surgery rewrites the model in PyTorch,
+  `convert.py` passes the checkpoint, and `prepare_model` rewrites the model and
+  exports the graphs. Either way `convert.py` hands over the file it already has
+  and writes no intermediate file only for `surgery.py` to read back.
+- A value that fixes the exported graph's shapes, such as a streaming chunk
+  size, is a constant in `surgery.py`, not a build parameter, because the
+  published graph cannot depend on a build profile.
+- Precision marks that depend on the build profile, such as the operations a
+  mixed profile runs in BF16, are a compile step. `compile.py` applies them to
+  a copy of the published graph in its temporary directory. A module that holds
+  only such marks is `precision.py`, not `surgery.py`.
+- When the application runs a file on the CPU that the conversion published,
+  such as a tokenizer or lookup tables, `compile.py` copies it under the
+  profile's output directory and lists each `path` and `sha256` as
+  `runtime_files` in `compile-outputs.json`.
+- Check for a batched `MatMul` and `Add` fused into `Gemm` when the compiler
+  includes the token count in attention weights or reports a mismatch between
+  a spatial dimension and the channel count. In RF-DETR Seg Nano, the mask
+  blocks project `[1, 78, 78, 256]` features. The fusion flattens them to
+  `[6084, 256]` before the projection and restores the spatial axes afterward.
+  For Depth Anything V2 Small, the compiler tried to reshape 384 × 384 weights
+  to `(384, 1814, 6, 64)`. With `onnxsim==0.7.3`, pass
+  `skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"]` to `simplify`
+  to keep the batched projection and still fold constants.
 - One ONNX file holds at most 2 GiB without external data, so one export of a
   larger graph cannot be simplified as a whole. Export each part, such as one
   encoder block, join the parts with `onnx.compose`, and save the result with
@@ -213,9 +271,9 @@ comparable with the official model.
   replaces a submodule's output, does not run in an export that calls each part's
   own forward function. Export the block as a part of its own. Compare the joined
   export with the upstream model run with its hook registered, on input without
-  padding, and keep that comparison in the compile so that every build runs it.
-  Fluid Speech Pro's frame cleaner is such a block. The compile's upstream check
-  finds its verbatim encoder within 9.56e-4 of the upstream encoder.
+  padding, and keep that comparison in the conversion so that every conversion
+  runs it. Fluid Speech Pro's frame cleaner is such a block. Its upstream check
+  found its verbatim encoder within 9.56e-4 of the upstream encoder.
 - An export for a fixed window pads its input. A stage with a bias, such as a
   projection, leaves nonzero values in the padded rows, where the upstream model
   on the unpadded input has no rows. A convolution over rows after that stage,
@@ -232,19 +290,20 @@ comparable with the official model.
   WER on all 647 FLEURS en-US test recordings was 0.0826 at both 320 and 560 ms,
   so the FP32 model alone does not show what a chunk costs: measure the compiled
   build on a DevKit at each chunk you consider.
-
-- A token-by-token decoder that `surgery.py` exports for ONNX Runtime on the
-  DevKit's CPU runs fastest as plain `MatMul`s whose inputs need no transpose.
-  Give the cached and cross-attention keys transposed, as `(head, head size,
-  slot)`, and the values as `(head, slot, head size)`, with each layer's cache
-  as its own input: one slice of a stacked input copies the whole input every
-  step. Score the new token against itself with a `Mul` and `ReduceSum` beside
-  the cached scores, so no step concatenates the cache, and fold the attention
-  scaling into the query norm's weight. On a Modalix DevKit with ONNX Runtime
-  1.32, a `(8, 1, 128) × (8, 128, 438)` `MatMul` took 0.47 ms, and 1.81 ms once
-  ONNX Runtime fused a following scaling `Mul` into it. This layout made
-  Cohere Transcribe 2.0 Nano's decoder three times faster than its `Einsum`
-  form. Check the step's logits against the source model token by token.
+- When a decoder runs one token at a time on the CPU, profile its attention
+  products on the DevKit. For Cohere Transcribe 2.0 Nano, the ONNX Runtime
+  step uses plain `MatMul` with keys shaped `(layer, head, head size, slot)`
+  and values shaped `(layer, head, slot, head size)`. Each layer indexes its
+  slice of the stacked tensors. Score the current token separately with
+  `Mul` and `ReduceSum` so the step need not concatenate the entire cache.
+  Folding the attention scale into the query norm's weight avoids a slower
+  fused kernel. On a Modalix DevKit with ONNX Runtime 1.32, a
+  `(8, 1, 128) × (8, 128, 438)` product took 0.47 ms alone and 1.81 ms with
+  the scaling fused into it.
+- When rebuilding an encoder and decoder in PyTorch, check both graphs against
+  the official model during conversion. Compare the encoder's keys and values
+  on full and padded inputs, then feed them to the decoder and compare logits
+  token by token. This exercises the cache after the first token fills it.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.
@@ -281,11 +340,15 @@ is one example.
 An ONNX recipe takes this interface:
 
 ```text
-scripts/compile.py --model <verified-source> --output-dir <new-directory> \
+scripts/compile.py --model <verified-source> [--model <verified-source> ...] \
+  --output-dir <new-directory> \
   --build-profile <profile-id> --compile-invocation <profile-id> \
   [--dataset <verified-calibration>] [--fidelity-dataset <verified-fidelity-dataset>]
 ```
 
+A model with a conversion takes one `--model` per conversion output, in any
+order, and the recipe receives them in `conversion.outputs` order. A model that
+pins an ONNX under `compilation.source` takes that one file.
 `--compile-invocation` repeats the profile ID, because a profile compiles all
 its components in one invocation named after it. The recipe does this:
 
@@ -304,10 +367,9 @@ its components in one invocation named after it. The recipe does this:
   directory that exists. The recipe does not copy any of them. The recipe
   itself stays in the model's scripts:
   quantization, the compile call, preprocessing, which samples calibrate the
-  model and which measure fidelity, graph surgery, and the MPK audit. A recipe
-  whose step differs from a helper keeps its own code, such as one that takes
-  a checkpoint like `weights.pth` as `--model` and parses its own command line,
-  or one that compares outputs between several components.
+  model and which measure fidelity, and the MPK audit. A recipe whose step
+  differs from a helper keeps its own code, such as one that compares outputs
+  between several components.
 - The MPK audit identifies the model's outputs by their order and byte sizes,
   not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
   that no other plugin reads, and the compiler names them after its last
@@ -329,8 +391,7 @@ its components in one invocation named after it. The recipe does this:
   Compiler 3.0.0.2, `Model.compile` takes extra keyword arguments through
   `**kwargs` and raises no error for one it never reads, so a leftover argument
   looks like a setting and changes nothing.
-- It rewrites the graph with `surgery.py` and quantizes it. It then writes
-  exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
+- It quantizes each published graph as it is. It then writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
   several components adds `_<component-id>` to both.
@@ -502,16 +563,17 @@ calibration images.
 6. Measure the MPK on a DevKit with the `sima-benchmark-model` skill.
 
 `scripts/run_model_compilation.sh` is the runner CI uses. For a model whose
-`compilation.source` is `conversion`, it fetches the ONNX that CI published,
-which needs CI's registry credentials. Call `compile.py` with your own ONNX
-instead.
+`compilation.source` is `conversion`, it fetches the conversion outputs that CI
+published and passes each as a `--model`. That fetch needs CI's registry
+credentials. Call `compile.py` with your own conversion outputs instead.
 
 | What you see | Fix |
 | --- | --- |
 | `No module named 'afe'` | Activate the Model Compiler environment. In the Neat SDK, run `activate-model-compiler`. |
 | `No module named 'model_registry'` or `No module named 'model_inputs'` | Run from the repository root with `PYTHONPATH=tools`. |
 | `FileExistsError` from `convert.py` or `compile.py` | Delete the output directory, or name a new one. |
-| `--model must be the verified ONNX source, not <path>` | Pass a file whose name ends in `.onnx`. |
+| `pass one --model per conversion output: <names>` | Pass one `--model` for each name the message lists, as the conversion wrote them. |
+| `pass one --model, the verified ONNX source, not <paths>` | For a model that pins its ONNX, pass that one `.onnx` file. |
 | `model does not exist: <path>` | Pass the ONNX that step 3 wrote or fetched. |
 | `a build profile compiles in one invocation named after it` | Pass the same profile ID as `--build-profile` and `--compile-invocation`. |
 | `unknown build profile` or `model.yaml declares no build profile` | Pass a name from `build_profiles`. |
@@ -519,7 +581,7 @@ instead.
 | `dataset does not exist: <path>` | Pass `--dataset` an existing calibration archive or directory. |
 | `cannot select 20 calibration images from 0 cal2017 images` | Put at least 20 images in a folder named `cal2017`. |
 | `model.yaml declares numerical_fidelity; pass --fidelity-dataset` | Pass the dataset that `numerical_fidelity.dataset` names. |
-| `yolo26n: resolve conversion with plan-stages before compilation` | Pass your own ONNX to `compile.py` with `--model`. |
+| `yolo26n: resolve conversion with plan-stages before compilation` | Pass your own conversion outputs to `compile.py` with `--model`. |
 
 A model with `compilation.format: huggingface` is a language, vision-language,
 or speech model. Its `scripts/compile.sh` compiles the pinned checkpoint through

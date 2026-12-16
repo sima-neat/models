@@ -1,18 +1,13 @@
-"""Score the FP32 Cohere Transcribe 2.0 Nano graphs on FLEURS English test as accuracy.py scores the package, on a
-host CPU.
+"""Score the converted FP32 Cohere Transcribe 2.0 Nano graphs on FLEURS English test.
 
-Run it from the repository root, on a host with the Model Compiler's Python packages and the accuracy
-requirements installed:
+Run from the repository root on a host with the accuracy requirements installed:
 
     PYTHONPATH=tools python models/cohere_transcribe_2_0_nano/scripts/fp32_baseline_accuracy.py \\
-        --weights <weights.pth from convert.py> --graphs <export directory> \\
+        --model <model.onnx from convert.py> \\
         --dataset fleurs-en-us-test=<extracted dataset> --output fp32-baseline.json
 
-It reads the ONNX graphs and runtime files surgery.py writes, and exports them from --weights when --graphs does not
-exist yet. accuracy.py's Transcriber then runs unchanged except for where the tensors go: the encoder runs as FP32
-ONNX on ONNX Runtime in place of the compiled package, and the decoder step runs unquantized. The clips, the log-mel
-frontend, the prompt, the greedy decoding, the recording order and the scorer are the ones accuracy.py uses, so the
-scores differ from the DevKit's only by the BF16 encoder and the INT8 decoder step.
+Keep decoder.onnx and the conversion's runtime files beside model.onnx. ONNX Runtime runs both FP32 graphs
+on the host CPU. The clip split, log-mel features, prompt, greedy decoding and scoring match accuracy.py.
 """
 
 from __future__ import annotations
@@ -26,7 +21,6 @@ import onnxruntime as ort
 import surgery
 from model_inputs import fleurs
 from model_report import speech_accuracy, speech_error_rates
-from tokenizers import Tokenizer
 
 
 def session(path: Path, threads: int) -> ort.InferenceSession:
@@ -40,6 +34,8 @@ class FP32Transcriber(accuracy.Transcriber):
     """accuracy.py's Transcriber with the FP32 ONNX encoder and decoder step on the host CPU."""
 
     def __init__(self, graphs: dict[str, Path], threads: int, language: str):
+        from tokenizers import Tokenizer
+
         package = graphs["model"].parent
         self.config = json.loads((package / "runtime_config.json").read_text(encoding="utf-8"))
         self.frontend = accuracy.load_frontend(package)
@@ -58,24 +54,21 @@ class FP32Transcriber(accuracy.Transcriber):
         return accuracy.encoded_rows(self.config, encoded)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, help="weights.pth from convert.py, to export the graphs from")
-    parser.add_argument("--graphs", type=Path, required=True, help="surgery.py's output directory")
+    parser.add_argument("--model", type=Path, required=True, help="the converted model.onnx, with the rest beside it")
     parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics and transcripts")
     parser.add_argument("--threads", type=int, default=8, help="encoder ONNX Runtime threads")
     parser.add_argument("--limit", type=int, help="score a seeded sample of recordings")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     dataset_id, separator, dataset_dir = args.dataset.partition("=")
     if dataset_id != accuracy.DATASET or not separator:
         parser.error(f"--dataset must be {accuracy.DATASET}=<directory>")
-    graphs_dir = args.graphs.resolve()
-    graphs = {name: graphs_dir / filename for name, filename in surgery.GRAPHS.items()}
-    if not graphs_dir.exists():
-        if args.weights is None:
-            parser.error("--weights is required to export the FP32 graphs")
-        surgery.prepare_model(args.weights.resolve(strict=True), graphs_dir)
+    if args.model.name != surgery.GRAPHS["model"]:
+        parser.error("--model must point to the converted model.onnx")
+    converted_dir = args.model.resolve(strict=True).parent
+    graphs = {name: converted_dir / filename for name, filename in surgery.GRAPHS.items()}
 
     dataset = Path(dataset_dir)
     available = fleurs.recordings(dataset)

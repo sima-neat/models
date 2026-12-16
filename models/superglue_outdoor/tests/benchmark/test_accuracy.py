@@ -4,7 +4,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -135,6 +135,55 @@ def test_evaluate_reports_auc_precision_and_matching_score(load_script: Callable
     assert 0.45 < metrics["pose_auc_5"] <= 0.5 and metrics["pose_auc_20"] <= 0.5
     assert metrics["match_precision"] == 0.5 and metrics["matching_score"] == 0.25
     assert totals == {"matches": accuracy.KEYPOINTS / 4}
+
+
+@pytest.mark.parametrize("scorers", [1, 2])
+def test_each_pair_keeps_its_own_scores_with_any_number_of_scorer_threads(
+    scorers: int, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    pytest.importorskip("cv2")
+    accuracy = load_script("accuracy")
+    dataset, truth = _scene(accuracy)
+    # Seven pairs, more than either queue holds, each with its own number of matches.
+    match_counts = [100, 250, 0, 200, 50, 256, 150]
+    couplings = [_couplings(accuracy, np.where(np.arange(len(truth)) < count, truth, -1)) for count in match_counts]
+    outputs = iter(couplings)
+    monkeypatch.setattr(accuracy, "SCORERS", scorers)
+
+    scores = list(accuracy.pair_scores(dataset, range(7), lambda inputs: next(outputs)))
+
+    assert [score["matches"] for score in scores] == match_counts
+    assert scores == [accuracy.score_pair(values, dataset, pair) for pair, values in enumerate(couplings)]
+
+
+def test_the_matcher_runs_ahead_of_the_scorers_by_two_pairs_per_thread(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    accuracy = load_script("accuracy")
+    dataset, truth = _scene(accuracy)
+    runs: list[int] = []
+    monkeypatch.setattr(accuracy, "SCORERS", 1)
+    monkeypatch.setattr(accuracy, "score_pair", lambda couplings, dataset, pair: {})
+
+    scored = accuracy.pair_scores(dataset, range(7), lambda inputs: runs.append(1) or _couplings(accuracy, truth))
+    runs_at_each_score = [len(runs) for _ in scored]
+
+    assert runs_at_each_score == [3, 4, 5, 6, 7, 7, 7]
+
+
+def test_a_pair_that_fails_to_score_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    accuracy = load_script("accuracy")
+    dataset, truth = _scene(accuracy)
+
+    def score_pair(couplings: np.ndarray, dataset: Any, pair: int) -> dict[str, float]:
+        raise RuntimeError(f"pair {pair} has no pose")
+
+    monkeypatch.setattr(accuracy, "score_pair", score_pair)
+
+    with pytest.raises(RuntimeError, match="pair 0 has no pose"):
+        accuracy.evaluate(dataset, [0, 1], lambda inputs: _couplings(accuracy, truth))
 
 
 def test_keypoints_normalize_to_superglue_frame(load_script: Callable[[str], ModuleType]) -> None:
@@ -298,6 +347,64 @@ def test_fp32_baseline_reads_the_onnx_couplings_transposed(load_script: Callable
         baseline.couplings_from_onnx(_onnx_layout(couplings))
 
 
+def test_accuracy_scores_a_seeded_sample_of_the_usable_pairs(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    dataset, _ = _scene(script)
+    # The first pair has an image with too few keypoints, so 3,999 pairs are usable.
+    dataset.pairs.usable[0] = False
+    scored: list[list[int]] = []
+
+    def evaluate(dataset: Any, pairs: list[int], couplings_of: Callable) -> tuple[dict[str, float], dict[str, float]]:
+        scored.append(pairs)
+        return {}, {"matches": 0.0}
+
+    reports: list[dict] = []
+    monkeypatch.setattr(script, "load_dataset", lambda directory: dataset)
+    monkeypatch.setattr(script, "evaluate", evaluate)
+    monkeypatch.setattr(script.model_report, "from_accuracy", lambda datasets: (
+        reports.append(datasets) or SimpleNamespace(save=lambda output: None)
+    ))
+
+    script.main(["--mpk", "model=m.tar.gz", "--dataset", f"{script.DATASET}=data", "--output", "out", "--limit", "1"])
+
+    # The seeded draw from the usable pairs, not the first of them.
+    assert scored == [[3459]]
+    report = reports[0][script.DATASET]
+    assert (report["evaluated_samples"], report["available_samples"]) == (1, 3999)
+    assert report["details"]["skipped_pairs"] == 1
+
+
+def test_couplings_keep_their_values_while_the_next_pair_runs(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    dataset, _ = _scene(script)
+    # A runner that returns every result in the same memory.
+    memory = np.zeros(script.OUTPUT_SHAPES[0], np.float32)
+
+    def run(tensors: list, timeout_ms: int) -> list[SimpleNamespace]:
+        memory[:] += 1
+        return [SimpleNamespace(to_numpy=lambda copy: memory.copy() if copy else memory)]
+
+    returned: list[np.ndarray] = []
+
+    def evaluate(dataset: Any, pairs: list[int], couplings_of: Callable) -> tuple[dict[str, float], dict[str, float]]:
+        returned.extend([couplings_of([]), couplings_of([])])
+        return {}, {"matches": 0.0}
+
+    sys.modules["pyneat"].Model.return_value.build.return_value.run.side_effect = run
+    monkeypatch.setattr(script, "load_dataset", lambda directory: dataset)
+    monkeypatch.setattr(script, "evaluate", evaluate)
+    monkeypatch.setattr(script.model_report, "from_accuracy",
+                        lambda datasets: SimpleNamespace(save=lambda output: None))
+
+    script.main(["--mpk", "model=m.tar.gz", "--dataset", f"{script.DATASET}=data", "--output", "out"])
+
+    assert [couplings.max() for couplings in returned] == [1, 2]
+
+
 def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
@@ -326,7 +433,8 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     baseline.main(["--onnx", "model.onnx", "--dataset", f"{accuracy.DATASET}=data", "--output", str(output),
                    "--limit", "1"])
 
-    expected, _ = accuracy.evaluate(dataset, [0], lambda inputs: couplings)
+    # A --limit 1 run scores the seeded draw from the usable pairs, as accuracy.py does.
+    expected, _ = accuracy.evaluate(dataset, [3458], lambda inputs: couplings)
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result == {"pairs": 1, "metrics": {name: round(value, 4) for name, value in expected.items()}}
     assert feeds == [{"keypoints0": (1, 2, 1, 512), "scores0": (1, 1, 1, 512), "descriptors0": (1, 256, 1, 512),

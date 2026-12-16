@@ -12,7 +12,7 @@
 
 ## What changed
 
-<!-- One line per change, naming the file, command, or workflow it touches. Files that get the same change share one line. -->
+<!-- One line per change: **Added**, **Changed**, or **Removed**, what the file, command, or workflow says or does now and what it said or did before, and why. Files that get the same change share one line. -->
 
 ## Tests
 

@@ -23,7 +23,7 @@ from model_registry.fingerprints import (
     compile_fingerprint,
 )
 from model_registry.model import load_and_validate_model, load_models
-from model_registry.registry import RegistryPublicationError, publish_catalog
+from model_registry.registry import LICENSES_RELATIVE_PATH, RegistryPublicationError, publish_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "fixture_model"
@@ -80,6 +80,8 @@ def model_repository(tmp_path: Path) -> Path:
         TAXONOMY.read_text(encoding="utf-8"), encoding="utf-8"
     )
     shutil.copytree(ROOT / "datasets", tmp_path / "datasets")
+    (tmp_path / "artifact-browser").mkdir()
+    shutil.copyfile(ROOT / LICENSES_RELATIVE_PATH, tmp_path / LICENSES_RELATIVE_PATH)
     (tmp_path / "deps").mkdir()
     (tmp_path / "deps" / "manifest.json").write_text(
         (ROOT / "deps" / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
@@ -930,10 +932,13 @@ def test_native_performance_fingerprint_tracks_core_and_mole(tmp_path, dependenc
     model_dir = _copy_repository(tmp_path, "qwen3_0_6b")
     model = load_and_validate_model(model_dir)
     builds = {"model": {"run_id": "compiled-target"}}
-    before = benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance")
     path = tmp_path / "deps/manifest.json"
     manifest = json.loads(path.read_text())
-    manifest[dependency]["install_target"] = f"{'core' if dependency == 'neat-core' else 'llima'}@develop:{'1' * 12}"
+    # A Core branch package has no release version, so the LLiMa release can change on its own.
+    manifest["neat-core"]["install_target"] = f"core@develop:{'1' * 12}"
+    path.write_text(json.dumps(manifest))
+    before = benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance")
+    manifest[dependency]["install_target"] = f"core@develop:{'2' * 12}" if dependency == "neat-core" else "llima@v0.6.3"
     path.write_text(json.dumps(manifest))
 
     assert benchmark_fingerprint(tmp_path, model, "w4a16", builds, "performance") != before

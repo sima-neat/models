@@ -82,7 +82,7 @@ customers see would be a line such as `customerNotice: !developer`.
 | `buildDetails` | the Details section of a model page: components, build provenance, package and source inputs |
 | `measurementSource` | the commit and workflow that measured a result |
 | `rawResult` | the model report as the registry stores it |
-| `boardMemory` | memory every process on the board uses. `api.js` removes that reading from a performance report when the fact is false |
+| `internalReadings` | MLA power, each SoM rail, the SoM temperature, and memory every process on the board uses. `api.js` removes all but the rails from a performance report when the fact is false, and `performance-section.js` leaves out the rails, which it needs for SoC power |
 | `mlaUtilization` | MLA Utilization under Performance |
 | `evaluationDetails` | how an accuracy run was evaluated |
 | `referenceTables` | the tables of published and FP32 baseline scores |

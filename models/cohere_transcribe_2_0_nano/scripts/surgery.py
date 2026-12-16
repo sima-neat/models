@@ -8,15 +8,11 @@ every decoder layer's cross-attention keys and values, so those projections run 
 decoder step runs one token on the CPU, with its self-attention cache, the encoder's keys and values, and the
 padding of both as inputs.
 
-The Model Compiler's transformers has no Cohere ASR v2 model, so the modules read the checkpoint's own tensors, and
-the check compares the graphs with the upstream outputs convert.py bundles.
-
-Run with --weights weights.pth --output-dir graphs.
+convert.py checks the exported graphs against the upstream model on the same features and text tokens.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +21,6 @@ from typing import Any
 import numpy as np
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 
-MODEL_DIR = Path(__file__).resolve().parents[1]
 COMPONENT_ID = "model"
 
 SAMPLE_RATE = 16000
@@ -55,7 +50,6 @@ DECODER_INPUTS = (
 DECODER_OUTPUTS = ("logits", "next_keys", "next_values")
 # The graphs prepare_model writes: the compiled component, then the one the CPU runs.
 GRAPHS = {COMPONENT_ID: "model.onnx", "decoder": "decoder.onnx"}
-BUNDLE_ENTRIES = {"state_dict", "assets", "frontend", "reference"}
 TOKENIZER_FILE = "tokenizer.json"
 PROCESSOR_FILE = "processor_config.json"
 FRONTEND_FILE = "frontend.npz"
@@ -64,7 +58,7 @@ RUNTIME_FILES = (TOKENIZER_FILE, PROCESSOR_FILE, FRONTEND_FILE, RUNTIME_CONFIG_F
 # The ONNX IR version every exported graph declares.
 IR_VERSION = 8
 
-# The largest differences the checks allow, against the upstream outputs in the bundle.
+# Allow for FP32 rounding when folding the bridge and changing the order of the attention products.
 ENCODER_ATOL, ENCODER_RTOL = 3e-3, 2e-4
 LOGITS_ATOL, LOGITS_RTOL = 3e-3, 2e-4
 
@@ -580,7 +574,13 @@ def validate_graph(path: Path, inputs: dict[str, list[int]], outputs: dict[str, 
         _require(
             list(found.items()) == list(expected.items()), f"{path.name} has the {kind} {found}, expected {expected}"
         )
-    # The checker reads a model above 2 GiB only from its path.
+        for value in values:
+            dtype = onnx.TensorProto.INT64 if value.name in ("token", "position") else onnx.TensorProto.FLOAT
+            _require(
+                value.type.tensor_type.elem_type == dtype,
+                f"{path.name} expects {value.name} as {onnx.TensorProto.DataType.Name(dtype)}",
+            )
+    _require(not any(tensor.external_data for tensor in model.graph.initializer), f"{path.name} has external weights")
     onnx.checker.check_model(str(path))
 
 
@@ -611,15 +611,6 @@ def runtime_config(clip: Clip, steps: Decoder, config: dict[str, Any]) -> dict[s
     }
 
 
-def write_runtime_files(bundle: dict[str, Any], clip: Clip, steps: Decoder, config: dict, directory: Path) -> None:
-    """Write the files the CPU steps read: the tokenizer, the processor configuration, the log-mel frontend
-    arrays, and the runtime configuration."""
-    for name in (TOKENIZER_FILE, PROCESSOR_FILE):
-        (directory / name).write_bytes(bundle["assets"][name].encode("utf-8"))
-    np.savez(directory / FRONTEND_FILE, **{name: array.numpy() for name, array in bundle["frontend"].items()})
-    (directory / RUNTIME_CONFIG_FILE).write_text(json.dumps(runtime_config(clip, steps, config), indent=2) + "\n")
-
-
 def cross_attention_inputs(states: np.ndarray, steps: Decoder) -> tuple[np.ndarray, np.ndarray]:
     """Split the encoder's (1, rows, size) output into the decoder's per-layer cross-attention keys, transposed to
     (layer, head, head size, row), and values, (layer, head, row, head size)."""
@@ -641,17 +632,17 @@ def _session(path: Path) -> Any:
 def compare_with_reference(
     paths: dict[str, Path], reference: dict[str, Any], clip: Clip, steps: Decoder
 ) -> tuple[float, float]:
-    """Compare the exported graphs with the upstream outputs convert.py bundles; the largest differences."""
+    """Return the largest errors on unpadded encoder rows and on each step of the reference sequence."""
     encoder = _session(paths[COMPONENT_ID])
     largest_state = 0.0
     states = []
-    for features, valid in zip(reference["features"].numpy(), reference["valid_frames"].tolist(), strict=True):
+    for features, valid in zip(reference["features"].numpy(), reference["valid_frames"], strict=True):
         masks, bias = padding_inputs(clip, valid)
         (actual,) = encoder.run([OUTPUT], dict(zip(INPUTS, (features[None, None], masks, bias), strict=True)))
         states.append(actual)
     del encoder
     for actual, expected, valid in zip(
-        states, reference["cross_states"].numpy(), reference["valid_frames"].tolist(), strict=True
+        states, reference["cross_states"].numpy(), reference["valid_frames"], strict=True
     ):
         # Upstream's padded rows hold values the decoder never reads, because the cross-attention bias masks them.
         rows = _ceil_div(valid, SUBSAMPLING_STRIDES[-1])
@@ -688,18 +679,20 @@ def compare_with_reference(
     return largest_state, largest_logit
 
 
-def prepare_model(source: Path, output_dir: Path) -> dict[str, Path]:
-    """Export the rewritten encoder and the decoder step from the conversion bundle, write the runtime files beside
-    them, and check the graphs against the bundled upstream outputs."""
-    import torch
+def checkpoint_sizes(directory: Path) -> tuple[dict[str, Any], Clip, Decoder]:
+    files = ("config.json", "generation_config.json", PROCESSOR_FILE)
+    return read_sizes({name: (directory / name).read_text(encoding="utf-8") for name in files})
 
-    output_dir.mkdir(parents=True, exist_ok=False)
+
+def prepare_model(source: Path, output_dir: Path) -> dict[str, Path]:
+    """Export the encoder and decoder from the original safetensors checkpoint and describe their interface."""
+    import torch
+    from safetensors.torch import load_file
+
     torch.set_num_threads(4)
-    bundle = torch.load(source, map_location="cpu", weights_only=True)
-    _require(set(bundle) == BUNDLE_ENTRIES, f"the bundle holds {sorted(bundle)}, expected {sorted(BUNDLE_ENTRIES)}")
-    config, clip, steps = read_sizes(bundle["assets"])
+    config, clip, steps = checkpoint_sizes(source.parent)
     paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
-    export_graphs(bundle.pop("state_dict"), config, clip, steps, paths)
+    export_graphs(load_file(source), config, clip, steps, paths)
     validate_graph(paths[COMPONENT_ID], clip.input_shapes, {OUTPUT: clip.output_shape})
     shapes = steps.shapes(clip)
     validate_graph(
@@ -707,22 +700,8 @@ def prepare_model(source: Path, output_dir: Path) -> dict[str, Path]:
         {name: shapes[name] for name in DECODER_INPUTS},
         {name: shapes[name] for name in DECODER_OUTPUTS},
     )
-    write_runtime_files(bundle, clip, steps, config, output_dir)
-    largest_state, largest_logit = compare_with_reference(paths, bundle["reference"], clip, steps)
-    print(
-        f"Upstream reference check passed, largest cross-attention state difference {largest_state:.2e} and "
-        f"logit difference {largest_logit:.2e}: {paths[COMPONENT_ID]}"
+    paths["runtime_config"] = output_dir / RUNTIME_CONFIG_FILE
+    paths["runtime_config"].write_text(
+        json.dumps(runtime_config(clip, steps, config), indent=2) + "\n", encoding="utf-8"
     )
     return paths
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, required=True, help="weights.pth from convert.py")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    prepare_model(args.weights.resolve(), args.output_dir.resolve())
-
-
-if __name__ == "__main__":
-    main()

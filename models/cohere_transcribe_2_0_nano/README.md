@@ -10,21 +10,21 @@ The compiled encoder reads each clip once, and a CPU decoder writes one token pe
 
 ## Inputs
 
-One clip of up to 35 seconds of 16 kHz mono audio, as float32.
+Use 16 kHz mono float32 audio.
 
 | Input | Size | Holds |
 | --- | --- | --- |
 | `features` | 1×3500×128×1 (batch, frame, mel bin, channel) | Log-mel frames, one per 10 ms |
-| `padding_masks` | 1×3088×1×1 (batch, row, 1, channel) | 1 for audio, 0 for padding; parts start at rows 0, 1760, 2640 |
-| `attention_bias` | 1×1×448×1 (batch, 1, row, channel) | 0 for audio rows, else -10000 |
+| `padding_masks` | 1×3088×1×1 (batch, row, 1, channel) | Three masks starting at rows 0, 1760, 2640 |
+| `attention_bias` | 1×1×448×1 (batch, 1, row, channel) | 0 for audio, -10000 for padding |
 
 Preprocessing:
 
-1. Keep a recording of up to 35 seconds whole. Otherwise end each clip at the quietest, by root mean square, of the 1,600-sample stretches that tile its last 5 of 35 seconds, and start the next clip there.
-2. Apply preemphasis 0.97, then a 512-point transform with the 400-sample Hann window, 160-sample hop and mel filters in `frontend.npz`.
-3. Take log(mel energy + 2^-24) for 128 bins, and normalize each bin over the clip.
-4. Zero-pad a clip's n frames to 3,500.
-5. Set the first n/2, n/4, and n/8 values, rounded up, of the three `padding_masks` parts to 1, and `attention_bias` past those n/8 rows to -10000.
+1. While over 35 seconds remain, compare 49 consecutive 100 ms windows starting at 30.0, 30.1, …, 34.8 seconds into the remaining audio. Split at the start of the first window with minimum root mean square amplitude.
+2. Right-pad each clip with zeros to at least 320 samples. Set n = ⌊samples/160⌋. Apply 0.97 preemphasis, then pad both ends with 256 zeros.
+3. Compute n 512-point power spectra with a centered 400-sample Hann window and 160-sample hop. Use the window and mel filters from `frontend.npz`.
+4. Compute ln(mel energy + 2^-24). Subtract each bin's mean and divide by its sample standard deviation plus 1e-5. Zero-pad to 3,500 frames.
+5. Set the masks' first ⌈n/2⌉, ⌈n/4⌉ and ⌈n/8⌉ entries respectively to 1, the rest to 0. Mark ⌈n/8⌉ audio rows in `attention_bias`.
 
 ## Outputs
 
@@ -34,11 +34,11 @@ Preprocessing:
 
 Postprocessing:
 
-1. Start with the prompt `▁`, `<|startofcontext|>`, `<|startoftranscript|>`, `<|pnc|>`, `<|verbatim|>`, and the language token such as `<|en|>`, from `tokenizer.json`.
-2. Split `cross_states` into each decoder layer's keys, then values, as 8 heads of 128: `cross_keys` 4×8×128×438 (layer, head, value, row) and `cross_values` 4×8×438×128.
-3. Feed each token to `decoder_cpu_int8.onnx` with its `position`, zeroed `past_keys` 4×4×128×512 and `past_values` 4×4×512×128, `self_bias` of 512 values at -10000, both cross inputs, and `cross_bias` at 0 for the first n/8 rows, rounded up, and -10000 after. Write `next_keys` and `next_values` into slot `position`, and set `self_bias` there to 0.
-4. After the prompt, take the largest `logits` entry as the next token, until token 3 or 512 tokens in all.
-5. Decode the tokens after the prompt, and join clip texts with a space, or none for Japanese and Chinese.
+1. Prompt with `▁`, `<|startofcontext|>`, `<|startoftranscript|>`, `<|pnc|>`, `<|verbatim|>` and the language token (e.g. `<|en|>`) from `tokenizer.json`.
+2. Split each `cross_states` row by layer, then keys and values, then head. Arrange `cross_keys` as 4×8×128×438 (layer, head, value, row) and `cross_values` as 4×8×438×128.
+3. Initialize `past_keys` 4×4×128×512 and `past_values` 4×4×512×128 to zero, `self_bias` 1×1×512 to -10000 and `cross_bias` 1×1×438 to the first 438 entries of `attention_bias`.
+4. Run `decoder_cpu_int8.onnx` with each `token` (1×1), its zero-based `position` (1), caches, biases and cross inputs. Store `next_keys` and `next_values` at `position` and clear that `self_bias` entry.
+5. After the prompt, choose argmax(`logits`) until token 3 or 512 tokens including the prompt. Decode generated tokens. Join clip texts with spaces except in Japanese and Chinese.
 
 ## Building applications
 

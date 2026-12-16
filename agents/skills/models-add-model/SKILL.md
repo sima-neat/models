@@ -16,6 +16,10 @@ Keep the change inside the model's folder. A shared file such as
 `scripts/run_model_compilation.sh` is an input of every model, so an edit to it reruns models
 this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#before-a-push)).
 
+Before a change to what a model publishes, such as its license's `downloadable`, a catalog field,
+or the files in its package, check how [`sima-cli`](https://github.com/sima-neat/sima-cli) reads it
+([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)).
+
 ## Steps
 
 1. Decide what the product contains, as
@@ -26,17 +30,22 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    request will state.
 2. Declare `model.yaml` as [steps 2 to 8](../../../docs/adding-a-model.md#2-create-the-directory)
    and the [`model.yaml` reference](../../../docs/metadata-schema.md) describe, including the
-   license resource and the source model's published scores in `reference_metrics`. The step is
+   license resource, the `NOTICE` and `CREDITS.md` files of a [model SiMa.ai
+   fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and the source
+   model's published scores in `reference_metrics`. The step is
    done when `model-registry validate models/<model_id>` passes.
-3. When upstream publishes a checkpoint, write `convert.py` and its requirements as
-   [`coding-style.md` "convert.py"](../../coding-style.md#convertpy) and [what `convert.py`
-   exports](../../../docs/conversion-artifacts.md#what-convertpy-exports) describe, and run
-   `scripts/run_model_conversion.sh`. Then run **Vulcan Model Convert** in each environment
-   that builds the model ([publish a
+3. When upstream publishes a checkpoint, or an ONNX graph the compiler needs rewritten, write
+   `convert.py`, `surgery.py`, and their requirements as [`coding-style.md`
+   "convert.py"](../../coding-style.md#convertpy), its "surgery.py" section, and [what
+   `convert.py` exports](../../../docs/conversion-artifacts.md#what-convertpy-exports)
+   describe, with every rewrite in `surgery.py` ([`rules.md`
+   "Conversion"](../../rules.md#conversion)). Run `scripts/run_model_conversion.sh`, then run
+   **Vulcan Model Convert** in each environment that builds the model ([publish a
    conversion](../../../docs/conversion-artifacts.md#publish-a-conversion)). The step is done
    when the conversion tests pass and a published conversion matches the current conversion
    inputs.
-4. Write `surgery.py`, `calibration.py`, and `compile.py` as `coding-style.md` describes.
+4. Write `calibration.py` and `compile.py` as `coding-style.md` describes. `compile.py` takes
+   one `--model` per conversion output and compiles them as they are.
    `compile.py` imports the shared helpers from `model_registry.compile_script` and
    `model_registry.fidelity`, `calibration.py` lists and reads images with
    `model_inputs.images`, and both keep the recipe, and each component calibrates on at most 20 samples, as [`rules.md`
@@ -53,9 +62,10 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    fidelity](../../../docs/local-accuracy-development.md). Judge the workload and the
    measurement settings with
    [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md). The step is done
-   when each script runs with only the arguments those pages name, `accuracy.py` draws no
-   subset of its own, and each output is checked as [`rules.md`
-   "Benchmark"](../../rules.md#benchmark) says.
+   when each script runs with only the arguments those pages name, `accuracy.py` draws its
+   sample through `subset.sample`, or `fleurs.sample` for a speech model ([`coding-style.md`
+   "accuracy.py"](../../coding-style.md#accuracypy)), and each output is checked as
+   [`rules.md` "Benchmark"](../../rules.md#benchmark) says.
 6. Write the tests and `tests/tests.yaml` as [the tests
    step](../../../docs/adding-a-model.md#10-write-the-models-tests) and `coding-style.md`
    "Tests" describe. A measurement stage with no published report to take values from sets
@@ -78,11 +88,13 @@ this work has nothing to do with ([`rules.md` "Before a push"](../../rules.md#be
    `tests/test_target_branch_checks.py` rejects a committed file that `.gitignore` excludes or
    that is larger than [`rules.md` "Limits"](../../rules.md#limits) allows, unless
    `ALLOWED_FILES` lists it. The step is done when all three pass.
-9. Compile each changed build in the pinned Model Compiler with the backend's runner,
-   `scripts/run_model_compilation.sh` or `scripts/run_llima_compilation.sh`, and check each
-   artifact with `model-registry verify-artifact` ([qualify
-   locally](../../../docs/local-development.md)). The step is done when every changed build
-   compiled and verified, and `scripts/run_model_tests.sh compile` passed on its output.
+9. Compile each changed build in the pinned Model Compiler, and check each artifact with
+   `model-registry verify-artifact` ([qualify locally](../../../docs/local-development.md)).
+   Use `scripts/run_llima_compilation.sh` for LLiMa models and
+   `scripts/run_model_compilation.sh` for a pinned `compilation.source`. A conversion-backed
+   model compiles locally by passing its local conversion outputs as `--model` to
+   `scripts/compile.py`. The step is done when every changed build compiled and verified, and
+   `scripts/run_model_tests.sh compile` passed on its output.
 10. On a DevKit prepared as [set up a DevKit](../../../docs/benchmarking.md#set-up-a-devkit)
     describes, run `scripts/run_model_performance.sh <model_dir> <profile>
     <compile-output-root> <result-dir>` for each changed build, and

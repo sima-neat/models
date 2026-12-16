@@ -12,7 +12,6 @@ import contextlib
 import io
 import json
 import multiprocessing
-import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -25,6 +24,7 @@ import numpy as np
 from calibration import IMAGE_SIZE, MEAN, QUERY_COUNT, STD, select_top_proposals
 from faster_coco_eval import COCO, COCOeval_faster
 from faster_coco_eval.core import mask as mask_util
+from model_inputs import subset
 from model_report import log
 from PIL import Image
 
@@ -193,7 +193,7 @@ def evaluate(
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset / ANNOTATIONS))
     available = sorted(ground_truth.getImgIds())
-    image_ids = sorted(random.Random(0).sample(available, limit)) if limit else available
+    image_ids = subset.sample(available, limit)
     records = ground_truth.loadImgs(image_ids)
     valid = np.isin(np.arange(CLASSES), ground_truth.getCatIds())
 
@@ -256,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="component=path, for backbone and decoder")
     parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of images")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     result = evaluate(board_pipeline(parse_mpks(args.mpk)), Path(dataset_dir), args.limit)

@@ -101,12 +101,13 @@ def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     # The compiler's imports already give the root logger a handler, which a plain basicConfig would keep.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
+    (model,) = arguments.models
 
     component_dir = arguments.output_dir / COMPONENT_ID
-    candidate = compile_model(arguments.model, component_dir, arguments.build_profile, arguments.dataset)
+    candidate = compile_model(model, component_dir, arguments.build_profile, arguments.dataset)
     input_name = str(component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)["input_name"])
     compared = compare_with_onnx(
-        arguments.model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"]
+        model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"]
     )
     write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
     return 0

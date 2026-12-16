@@ -1,4 +1,4 @@
-"""Checks of the conversion's source pin, its checkpoint guard, and the weights.pth it publishes."""
+"""Checks of the conversion's source pin, its checkpoint guard, its reference check, and the model.onnx it publishes."""
 
 from __future__ import annotations
 
@@ -6,7 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+import numpy as np
+import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
 
 
@@ -38,9 +41,49 @@ def test_source_must_be_the_pinned_checkpoint(converter: ModuleType, model_dir: 
         )
 
 
-def test_converted_weights_are_the_float32_netvlad_tensors(converted: Path, converter: ModuleType) -> None:
-    """The conversion stage's real output: VGG16's encoder and the NetVLAD and WPCA tensors, all float32."""
-    torch = pytest.importorskip("torch")
-    weights = torch.load(converted, weights_only=True)
-    converter.validate_state(weights)
-    assert all(value.dtype == torch.float32 for value in weights.values())
+def test_reference_aggregates_soft_assigned_residuals_per_cluster(converter: ModuleType) -> None:
+    # Two clusters over three-channel features with an identity WPCA, so the descriptor is the normalized VLAD.
+    centroids = np.asarray([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    assignment = np.zeros((2, 3, 1, 1))
+    identity, no_bias = np.eye(6), np.zeros(6)
+    # One cell holding 3 * e_0 normalizes to e_0; equal logits split it evenly, leaving residual e_0 - c_k per cluster.
+    one_cell = np.asarray([3.0, 0.0, 0.0]).reshape(3, 1, 1)
+    expected = np.asarray([[1.0, -1.0, 0.0], [1.0, 0.0, -1.0]]) / np.sqrt(2) / np.sqrt(2)
+
+    descriptor = converter.reference_descriptor(one_cell, centroids, assignment, identity, no_bias)
+
+    np.testing.assert_allclose(descriptor, expected.ravel())
+    # A strong assignment to cluster 0 moves the cell's weight there; cluster 1's residual shrinks to zero.
+    assignment[0, 0] = 100.0
+    descriptor = converter.reference_descriptor(one_cell, centroids, assignment, identity, no_bias)
+    np.testing.assert_allclose(descriptor, np.asarray([1.0, -1.0, 0.0, 0.0, 0.0, 0.0]) / np.sqrt(2), atol=1e-12)
+
+
+def test_descriptor_comparison_rejects_shape_nan_and_drift(converter: ModuleType) -> None:
+    expected = converter._l2_normalize(np.random.RandomState(1).normal(0, 1, converter.DESCRIPTOR_DIM), 0)
+    actual = expected[None].astype(np.float32)
+
+    assert converter.compare_descriptors(expected, actual) == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="Unexpected or non-finite"):
+        converter.compare_descriptors(expected, actual[:, :512])
+    with pytest.raises(ValueError, match="Unexpected or non-finite"):
+        converter.compare_descriptors(expected, np.where(np.arange(actual.size) == 7, np.nan, actual))
+    drifted = actual.copy()
+    drifted[0, 0] += 1e-3
+    with pytest.raises(AssertionError, match="descriptor"):
+        converter.compare_descriptors(expected, drifted)
+
+
+def test_converted_graph_is_the_self_contained_descriptor_network(
+    converted: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", onnx_opset_version())]
+    assert {**shapes(model.graph.input), **shapes(model.graph.output)} == surgery.INTERFACE
+    surgery.validate_export(converted)

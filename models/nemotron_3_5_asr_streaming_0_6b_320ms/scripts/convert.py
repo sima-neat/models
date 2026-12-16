@@ -1,22 +1,39 @@
-"""Bundle the pinned Nemotron 3.5 ASR Streaming checkpoint, its processor files and its log-mel filters for surgery.py.
+"""Export Nemotron 3.5 ASR Streaming's cached encoder, predictor and joiner for 320 ms chunks from the pinned
+checkpoint with surgery.py, with the files the application reads beside them.
 
-The bundle keeps every upstream tensor and file unchanged, so the conversion exports no ONNX: surgery.py restores
-the checkpoint at compile time, rewrites the model in PyTorch and exports it there. The mel filters and the
-analysis window are computed here because the upstream feature extractor builds its filters with librosa, which the
-Model Compiler environment lacks.
+Upstream keeps the encoder's streaming memory in Python cache objects, so surgery.py rewrites the model in PyTorch
+before it exports, and writes runtime_config.json. This script then checks the encoder graph against upstream's
+streaming encoder on seeded features with surgery.py's upstream_parity_errors. It writes upstream's tokenizer and
+processor configuration as they are, and the mel filters and analysis window, which the upstream feature extractor
+builds with librosa. Every file is written to a temporary directory beside --output-dir, and only once every check
+passed are the outputs conversion.outputs in model.yaml declares moved into --output-dir, with model.onnx.ext,
+which holds the encoder's weights.
 """
 
 import argparse
+import shutil
+import tempfile
 from pathlib import Path
 
+import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import (
+    ENCODED,
+    ENCODER_GRAPH,
+    ENCODER_WEIGHTS_FILE,
+    FRONTEND_FILE,
+    PROCESSOR_CONFIG_FILE,
+    TOKENIZER_FILE,
+    prepare_model,
+    upstream_parity_errors,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "model.safetensors"
-# The processor and model files transformers reads beside the checkpoint. surgery.py restores them as files.
+# The processor and model files transformers reads beside the checkpoint.
 ASSETS = (
     "config.json",
     "generation_config.json",
@@ -38,60 +55,52 @@ def validate_source(source):
 
 
 def frontend_arrays(directory):
-    """The mel filters and the analysis window of the upstream feature extractor, as float32 tensors."""
+    """The mel filters and the analysis window of the upstream feature extractor, as float32 arrays."""
     import torch
     from transformers import AutoProcessor
 
     extractor = AutoProcessor.from_pretrained(directory, local_files_only=True).feature_extractor
     return {
-        "mel_filters": extractor.mel_filters.to(torch.float32),
+        "mel_filters": extractor.mel_filters.to(torch.float32).numpy(),
         # The extractor builds this window inside its STFT call and keeps no copy of it.
-        "window": torch.hann_window(extractor.win_length, periodic=False, dtype=torch.float32),
+        "window": torch.hann_window(extractor.win_length, periodic=False, dtype=torch.float32).numpy(),
     }
 
 
-def validate_bundle(path, source, frontend):
-    """Require the saved bundle to hold every source tensor, every asset and the frontend arrays unchanged."""
-    import torch
-    from safetensors import safe_open
+def write_application_files(checkpoint_dir, converted_dir):
+    """Write upstream's tokenizer and processor configuration as they are, and the log-mel frontend arrays."""
+    for name in (TOKENIZER_FILE, PROCESSOR_CONFIG_FILE):
+        shutil.copyfile(checkpoint_dir / name, converted_dir / name)
+    np.savez(converted_dir / FRONTEND_FILE, **frontend_arrays(checkpoint_dir))
 
-    bundle = torch.load(path, map_location="cpu", weights_only=True)
-    with safe_open(source, framework="pt") as tensors:
-        if set(bundle["state_dict"]) != set(tensors.keys()):
-            raise ValueError(f"{path.name} does not hold the tensor names of {source.name}")
-        for name, value in bundle["state_dict"].items():
-            expected = tensors.get_tensor(name)
-            if value.dtype != expected.dtype or not torch.equal(value, expected):
-                raise ValueError(f"{path.name} changed the tensor {name}")
-    for name in ASSETS:
-        if bundle["assets"].get(name) != (source.parent / name).read_bytes().decode("utf-8"):
-            raise ValueError(f"{path.name} changed the asset {name}")
-    if set(bundle["assets"]) != set(ASSETS) or set(bundle["frontend"]) != set(frontend):
-        raise ValueError(f"{path.name} holds assets {sorted(bundle['assets'])} and arrays {sorted(bundle['frontend'])}")
-    for name, value in frontend.items():
-        saved = bundle["frontend"][name]
-        if saved.dtype != torch.float32 or not torch.equal(saved, value) or not torch.isfinite(saved).all():
-            raise ValueError(f"{path.name} changed the frontend array {name}")
-    return len(bundle["state_dict"])
+
+def publish_outputs(converted_dir, output_dir):
+    """Move every declared conversion output, and the encoder's external weights, into a new output_dir."""
+    names = [*conversion_outputs(MODEL_DIR), ENCODER_WEIGHTS_FILE]
+    missing = [name for name in names if not (converted_dir / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"the conversion did not write {', '.join(missing)} in {converted_dir}")
+    output_dir.mkdir()
+    for name in names:
+        (converted_dir / name).rename(output_dir / name)
 
 
 def convert(source, output_dir):
-    import torch
-    from safetensors.torch import load_file
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / filename
-    assets = {name: (source.parent / name).read_bytes().decode("utf-8") for name in ASSETS}
-    frontend = frontend_arrays(source.parent)
-    torch.save({"state_dict": load_file(source), "assets": assets, "frontend": frontend}, output)
-
-    tensors = validate_bundle(output, source, frontend)
-    print(
-        f"Bundle check passed: {tensors} tensors, {len(ASSETS)} processor files and the log-mel filters and window "
-        f"match the pinned checkpoint: {output}"
-    )
-    return output
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    # The fetched file set holds the checkpoint and its processor files side by side, as transformers loads them.
+    checkpoint_dir = source.parent
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        converted_dir = Path(temporary)
+        graphs = prepare_model(checkpoint_dir, converted_dir)
+        parity_errors = upstream_parity_errors(checkpoint_dir, graphs["model"])
+        write_application_files(checkpoint_dir, converted_dir)
+        publish_outputs(converted_dir, output_dir)
+    measured = ", ".join(f"{error:.1e}" for error in parity_errors)
+    encoder_graph = output_dir / ENCODER_GRAPH
+    print(f"Upstream parity check passed: largest {ENCODED} error of consecutive chunks {measured}: {encoder_graph}")
 
 
 def main():

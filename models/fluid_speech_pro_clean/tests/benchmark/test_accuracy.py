@@ -17,14 +17,13 @@ from model_report.speech_transcript import STAGES, Step
 
 
 def runtime_config(load_script) -> dict[str, Any]:
-    """runtime_config.json of the w8a16 build profile, from surgery.py."""
+    """runtime_config.json as surgery.py writes it for the window it exports."""
     surgery = load_script("surgery")
     config = SimpleNamespace(
         decoder_hidden_size=640, num_decoder_layers=2, vocab_size=8193, durations=[0, 1, 2, 3, 4],
         blank_token_id=8192, max_symbols_per_step=10,
     )
-    window = surgery.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
-    return surgery.runtime_config(SimpleNamespace(config=config), window)
+    return surgery.runtime_config(SimpleNamespace(config=config), surgery.WINDOW)
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

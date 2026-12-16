@@ -205,5 +205,6 @@
   the key norm after its projection, on the channel axis of a `[1, head size, heads,
   rows]` tensor ([RMSNorm](composite_patterns.md#rmsnorm-onnx-opset-22-and-earlier)).
 - **Guards:** The decoder must read the keys and values unchanged for every token of the
-  clip. Check that the output width, layers × 2 × decoder width, fits the transfer per
-  clip, and mask padded encoder rows in the decoder's cross-attention bias.
+  clip. Sum the key and value projection widths across all layers to get the output
+  width. Check the transfer size per clip and mask padded encoder rows in the
+  decoder's cross-attention bias.

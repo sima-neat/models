@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,7 +29,8 @@ def repository(tmp_path):
         "tools/model_registry", "tools/model_report", "tools/model_inputs", ".github/workflows",
     ):
         shutil.copytree(ROOT / name, root / name)
-    for name in ("conftest.py", "pyproject.toml"):
+    (root / "artifact-browser").mkdir()
+    for name in ("conftest.py", "pyproject.toml", "artifact-browser/licenses.json"):
         shutil.copyfile(ROOT / name, root / name)
     shutil.copytree(ROOT / "models/yolo26x", root / "models/yolo26x")
     path = root / "models/yolo26x/model.yaml"
@@ -295,25 +295,16 @@ def test_bundle_delivers_every_output_beside_the_first(tmp_path, monkeypatch):
     directory = output(tmp_path / "output", external=True)
     (directory / "model.onnx").rename(directory / "vector_estimator.onnx")
     shutil.copyfile(directory / "vector_estimator.onnx", directory / "vocoder.onnx")
-    (directory / "weights.pth").write_bytes(b"checkpoint")
+    (directory / "runtime_data.npz").write_bytes(b"arrays")
     (directory / "registry-publication.json").write_text("{}")
-    outputs = ["vector_estimator.onnx", "vocoder.onnx", "weights.pth"]
+    outputs = ["vector_estimator.onnx", "vocoder.onnx", "runtime_data.npz"]
     bundle = conversion.bundle_conversion(directory, tmp_path / "bundle.tar.gz", outputs)
     entrypoint = fetch_bundle(bundle, tmp_path / "cache", monkeypatch)
     assert entrypoint.name == "vector_estimator.onnx"
     assert sorted(p.name for p in entrypoint.parent.iterdir() if p.name[0] != ".") == [
-        "manifest.json", "vector_estimator.onnx", "vocoder.onnx", "weights.bin", "weights.pth",
+        "manifest.json", "runtime_data.npz", "vector_estimator.onnx", "vocoder.onnx", "weights.bin",
     ]
     assert fetch_bundle(bundle, tmp_path / "cache", monkeypatch) == entrypoint
-
-
-def test_pth_only_bundle_needs_no_onnx_package(tmp_path, monkeypatch):
-    directory = tmp_path / "output"
-    directory.mkdir()
-    (directory / "weights.pth").write_bytes(b"checkpoint")
-    monkeypatch.setitem(sys.modules, "onnx", None)
-    bundle = conversion.bundle_conversion(directory, tmp_path / "bundle.tar.gz", ["weights.pth"])
-    assert fetch_bundle(bundle, tmp_path / "cache", monkeypatch).read_bytes() == b"checkpoint"
 
 
 def test_bundle_names_a_declared_output_convert_did_not_write(tmp_path):
@@ -334,19 +325,29 @@ def test_bundle_checks_every_onnx_output(tmp_path):
 
 @pytest.mark.parametrize(
     "outputs",
-    [[], ["model.onnx", "model.onnx"], ["manifest.json"], ["onnx.tar.gz"], ["nested/model.onnx"], ["model.ONNX"],
-     [".model.onnx"]],
+    [[], ["model.onnx", "model.onnx"], ["manifest.json"], ["model.onnx", "manifest.json"], ["onnx.tar.gz"],
+     ["nested/model.onnx"], ["model.ONNX"], [".model.onnx"], ["model.onnx", "weights.pth"],
+     ["model.onnx", "weights.pt"], ["tokenizer.json", "model.onnx"]],
 )
-def test_schema_rejects_outputs_a_bundle_cannot_hold(repository, outputs):
+def test_schema_rejects_outputs_a_conversion_may_not_declare(repository, outputs):
     with pytest.raises(ValidationError):
         load_and_validate_model(declare_outputs(repository, outputs))
+
+
+def test_schema_accepts_graphs_and_the_files_an_application_reads(repository):
+    outputs = ["model.onnx", "decoder.onnx", "tokenizer.json", "frontend.npz", "table.npy"]
+    model_dir = declare_outputs(repository, outputs)
+
+    load_and_validate_model(model_dir)
+
+    assert conversion.conversion_outputs(model_dir) == outputs
 
 
 def test_publication_records_declared_outputs(repository, tmp_path):
     directory = output(tmp_path / "output")
     (directory / "model.onnx").rename(directory / "encoder.onnx")
-    (directory / "weights.pth").write_bytes(b"checkpoint")
-    declare_outputs(repository, ["encoder.onnx", "weights.pth"])
+    (directory / "frontend.npz").write_bytes(b"arrays")
+    declare_outputs(repository, ["encoder.onnx", "frontend.npz"])
     registry = Registry()
     store = SimpleNamespace(ensure_native_sha256=lambda path, key, sha: SimpleNamespace(key=key, version_id="v1"))
     conversion.publish_conversion(
@@ -355,7 +356,7 @@ def test_publication_records_declared_outputs(repository, tmp_path):
     )
     bodies = {call[1].rsplit("/", 1)[-1]: call[2] for call in registry.calls}
     assert bodies["onnx"]["metadata"]["entrypoint"] == "encoder.onnx"
-    assert bodies["parameters"]["parameters"]["outputs"] == ["encoder.onnx", "weights.pth"]
+    assert bodies["parameters"]["parameters"]["outputs"] == ["encoder.onnx", "frontend.npz"]
     assert bodies["conversion"]["summary"]["onnx_checked"] == ["encoder.onnx"]
 
 
@@ -554,7 +555,6 @@ if "--no-deps" in sys.argv and os.environ["MODEL_CONVERSION_TEST_FAIL"] == "1":
         "models/yolo26x/tests/build/test_conversion.py",
         "models/yolo26x/scripts/compile.py",
         "models/yolo26x/scripts/calibration.py",
-        "models/yolo26x/scripts/surgery.py",
         "models/yolo26x/scripts/performance.py",
     ],
 )
@@ -572,6 +572,14 @@ def test_other_stage_requirements_keep_the_saved_selection(repository):
     for name in conversion.OTHER_STAGE_REQUIREMENTS:
         (repository / "models/yolo26x/scripts" / name).write_text("package==1.0\n")
     assert conversion.conversion_fingerprint(repository, model) == original
+
+
+def test_the_surgery_convert_calls_invalidates_saved_selection(repository):
+    model = load_and_validate_model(repository / "models/yolo26x")
+    original = conversion.conversion_fingerprint(repository, model)
+    surgery = repository / "models/yolo26x/scripts/surgery.py"
+    surgery.write_bytes(surgery.read_bytes() + b"\n")
+    assert conversion.conversion_fingerprint(repository, model) != original
 
 
 def test_modules_convert_imports_invalidate_saved_selection(repository):
@@ -753,7 +761,9 @@ def test_targeted_plan_publishes_catalog_with_unselected_conversion(
              "build_on_demand": not deferred_pending, "build_requirements": {"unchanged": "requirements"},
              "documentation": {"source_commit": "b" * 40},
              # Published under an older taxonomy whose architecture ID was since renamed.
-             "categories": {"architecture": {"id": "yolo", "paradigm": "cnn"}}}
+             "categories": {"architecture": {"id": "yolo", "paradigm": "cnn"}},
+             # Published before catalogs carried `downloadable`.
+             "license": {"spdx": "AGPL-3.0-only"}}
     documentation = {model_id: {"source_commit": "a" * 40, "run_id": model_id + "-docs"}
                      for model_id in ("yolo26x", "yolo26l")}
     monkeypatch.setattr(publication, "read_current_catalog", lambda *args: (None, None))
@@ -779,11 +789,13 @@ def test_targeted_plan_publishes_catalog_with_unselected_conversion(
                 validate_model_categorization,
             )
             taxonomy = canonical_taxonomy_document(load_taxonomy(repository / "taxonomies/model-taxonomy.yaml"))
-            categories = validate_model_categorization(
-                load_and_validate_model(repository / "models/yolo26x"), taxonomy
-            )
+            model = load_and_validate_model(repository / "models/yolo26x")
+            categories = validate_model_categorization(model, taxonomy)
             assert categories["architecture"]["id"] != "yolo"
-            assert entries["yolo26x"] == {**prior, "documentation": documentation["yolo26x"], "categories": categories}
+            assert entries["yolo26x"] == {
+                **prior, "documentation": documentation["yolo26x"], "categories": categories,
+                "license": {**model["license"], "downloadable": True},
+            }
         else:
             assert "yolo26x" not in entries
         expected_pending_models = {"yolo26l", "yolo26x"} if has_previous and deferred_pending else {"yolo26l"}
@@ -869,3 +881,13 @@ def test_offline_browser_preview_supports_conversion_models(repository, monkeypa
     assert result["models"]["yolo26x"]["components"][0]["source"]["sha256"]
     import os
     assert os.environ["MODEL_REGISTRY_CONVERSIONS"] == '{"untouched": true}'
+
+
+def test_convert_calls_the_surgery_of_a_model_that_has_one():
+    surgery_outside_conversion = set()
+    for surgery in (ROOT / "models").glob("*/scripts/surgery.py"):
+        scripts = surgery.parent
+        if not (scripts / "convert.py").is_file() or surgery not in conversion._imported_modules(scripts):
+            surgery_outside_conversion.add(scripts.parent.name)
+
+    assert not surgery_outside_conversion

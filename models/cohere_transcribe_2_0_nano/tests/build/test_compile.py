@@ -2,14 +2,11 @@
 
 import json
 import math
-import shutil
 
 import numpy as np
 import pytest
-from model_registry.conversion import conversion_fingerprint
 from model_registry.errors import ValidationError
-from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
-from model_registry.model import load_model
+from model_registry.model import conversion_outputs
 from model_registry.runtime_files import read_runtime_files
 
 # A clip short enough for a random model: 200 log-mel frames and 25 encoder rows.
@@ -358,28 +355,6 @@ def test_encoder_compiles_without_calibration_data(tmp_path, load_script):
     assert archive == build_dir / "nested" / "encoder_mpk.tar.gz"
 
 
-def test_export_phase_quantizes_the_decoder_and_keeps_the_runtime_files(tmp_path, load_script, monkeypatch):
-    recipe = load_script("compile")
-    graphs_dir, runtime_dir = tmp_path / "graphs", tmp_path / "model"
-    runtime_dir.mkdir()
-
-    def prepare_model(source, output_dir):
-        assert source == tmp_path / "weights.pth"
-        output_dir.mkdir()
-        for filename in recipe.SURGERY_RUNTIME_FILES:
-            (output_dir / filename).write_text(filename)
-        return {name: output_dir / filename for name, filename in recipe.GRAPHS.items()}
-
-    quantized = []
-    monkeypatch.setattr(recipe, "prepare_model", prepare_model)
-    monkeypatch.setattr(recipe, "quantize_cpu_graph", lambda *paths: quantized.append(paths))
-
-    recipe._export_phase(tmp_path / "weights.pth", graphs_dir, runtime_dir)
-
-    assert quantized == [(graphs_dir / "decoder.onnx", runtime_dir / "decoder_cpu_int8.onnx")]
-    assert sorted(path.name for path in runtime_dir.iterdir()) == sorted(recipe.SURGERY_RUNTIME_FILES)
-
-
 def test_cpu_quantization_keeps_the_graph_interface_and_quantizes_the_tied_embedding(tmp_path, load_script):
     onnx = pytest.importorskip("onnx")
     ort = pytest.importorskip("onnxruntime")
@@ -414,36 +389,52 @@ def test_cpu_quantization_keeps_the_graph_interface_and_quantizes_the_tied_embed
     assert all(tensor.data_type != TensorProto.FLOAT or tensor.dims != [16, 32] for tensor in model.graph.initializer)
 
 
+@pytest.fixture
+def converted_files(tmp_path, model_dir, load_script):
+    directory = tmp_path / "converted"
+    directory.mkdir()
+    files = {name: directory / name for name in conversion_outputs(model_dir)}
+    for name, path in files.items():
+        path.write_bytes(name.encode())
+    files["runtime_config.json"].write_text(json.dumps(runtime_config(load_script)))
+    return files
+
+
 @pytest.mark.parametrize("profile_id", ["w8a16"])
 def test_recipe_writes_the_package_of_each_declared_build_profile(
-    tmp_path, load_script, monkeypatch, write_mpk, profile_id
+    tmp_path, load_script, monkeypatch, write_mpk, converted_files, profile_id
 ):
     from model_registry.artifact import validate_compile_outputs
 
     recipe = load_script("compile")
-    phases, audited = [], []
+    compiled, quantized, audited = [], [], []
+    original = {name: path.read_bytes() for name, path in converted_files.items()}
 
-    def run_phase(name, target, *, source, graphs_dir, runtime_dir):
-        phases.append((target, source))
-        for filename in (*recipe.CPU_GRAPHS.values(), *recipe.SURGERY_RUNTIME_FILES):
-            (runtime_dir / filename).write_bytes(filename.encode())
-        (runtime_dir / recipe.RUNTIME_CONFIG_FILE).write_text('{"inputs": []}')
+    def quantize_cpu_graph(graph, destination):
+        quantized.append(graph)
+        destination.write_bytes(b"int8 decoder")
 
     def compile_encoder(graph, build_dir, name, quantization):
+        compiled.append(graph)
         build_dir.mkdir()
         return write_mpk(build_dir / f"{name}_mpk.tar.gz", {})
 
-    monkeypatch.setattr(recipe, "_run_phase", run_phase)
+    monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
     monkeypatch.setattr(recipe, "_compile_encoder", compile_encoder)
     monkeypatch.setattr(recipe, "audit_mpk", lambda archive, config: audited.append(config))
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     output_dir = tmp_path / "output"
 
-    archive = recipe.compile_model(tmp_path / "weights.pth", output_dir, profile_id)
+    archive = recipe.compile_model(converted_files, output_dir, profile_id)
 
     assert archive == output_dir / "model" / f"{recipe.MODEL_ID}_{profile_id}_mpk.tar.gz"
-    assert phases == [(recipe._export_phase, tmp_path / "weights.pth")]
-    assert audited == [{"inputs": []}]
+    assert compiled == [converted_files["model.onnx"]]
+    assert quantized == [converted_files["decoder.onnx"]]
+    assert audited == [runtime_config(load_script)]
+    assert (archive.parent / "decoder_cpu_int8.onnx").read_bytes() == b"int8 decoder"
+    for filename in recipe.SURGERY_RUNTIME_FILES:
+        assert (archive.parent / filename).read_bytes() == original[filename]
+    assert {path.name: path.read_bytes() for path in (tmp_path / "converted").iterdir()} == original
     manifest = validate_compile_outputs(
         output_dir / "compile-outputs.json",
         output_dir,
@@ -456,15 +447,33 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(
         f"model/{filename}" for filename in recipe.RUNTIME_FILES
     )
     notice = (output_dir / "model" / recipe.NOTICE_FILE).read_text()
-    assert "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano" in notice and "{" not in notice
+    assert "Cohere Labs" in notice and "Apache-2.0" in notice
+    assert "rewrites the encoder graph" in notice and "quantizes" in notice
+    assert "Revision:" not in notice and "{" not in notice
     assert sorted(path.name for path in output_dir.iterdir()) == ["compile-outputs.json", "model"]
+
+
+def test_failed_decoder_quantization_leaves_no_package(tmp_path, load_script, monkeypatch, converted_files):
+    recipe = load_script("compile")
+    output_dir = tmp_path / "output"
+
+    def reject_decoder(graph, destination):
+        raise RuntimeError(f"cannot quantize {graph.name}")
+
+    monkeypatch.setattr(recipe, "quantize_cpu_graph", reject_decoder)
+
+    with pytest.raises(RuntimeError, match="cannot quantize decoder.onnx"):
+        recipe.compile_model(converted_files, output_dir, "w8a16")
+
+    recipe.load_model.assert_not_called()
+    assert not output_dir.exists()
 
 
 def test_recipe_rejects_an_undeclared_build_profile(tmp_path, load_script):
     recipe = load_script("compile")
 
     with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.compile_model(tmp_path / "weights.pth", tmp_path / "output", "w32a32")
+        recipe.compile_model({}, tmp_path / "output", "w32a32")
 
 
 @pytest.mark.parametrize(
@@ -472,50 +481,43 @@ def test_recipe_rejects_an_undeclared_build_profile(tmp_path, load_script):
     [
         (None, None),
         ("invocation", "one invocation named after it"),
-        ("suffix", "must be the verified weights.pth"),
+        ("checkpoint", "pass one --model per conversion output"),
+        ("only encoder", "pass one --model per conversion output"),
         ("missing", "model does not exist"),
     ],
 )
-def test_command_line_accepts_only_what_the_runner_passes(tmp_path, load_script, capsys, change, error):
+def test_command_line_accepts_only_what_the_runner_passes(
+    tmp_path, load_script, monkeypatch, converted_files, capsys, change, error
+):
     recipe = load_script("compile")
-    source = tmp_path / ("model.onnx" if change == "suffix" else "weights.pth")
-    if change != "missing":
-        source.write_bytes(b"checkpoint")
+    # The runner can pass a symlink to a content-addressed file with no extension.
+    decoder = converted_files["decoder.onnx"]
+    digest = decoder.rename(tmp_path / "digest")
+    decoder.symlink_to(digest)
+    paths = list(reversed(converted_files.values()))
+    if change == "checkpoint":
+        paths = [tmp_path / "weights.pth"]
+        paths[0].write_bytes(b"checkpoint")
+    if change == "only encoder":
+        paths = [converted_files["model.onnx"]]
+    if change == "missing":
+        converted_files["frontend.npz"].unlink()
     invocation = "other" if change == "invocation" else "w8a16"
-    argv = ["--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16"]
-    argv += ["--compile-invocation", invocation]
+    models = [item for path in paths for item in ("--model", str(path))]
+    argv = ["compile.py", *models, "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16"]
+    monkeypatch.setattr("sys.argv", [*argv, "--compile-invocation", invocation])
+    compiled = []
+    monkeypatch.setattr(recipe, "compile_model", lambda *args: compiled.append(args) or tmp_path / "mpk")
 
     if error is None:
-        args = recipe.parse_arguments(argv)
-        assert (args.model, args.output_dir, args.build_profile) == (source.resolve(), tmp_path / "out", "w8a16")
+        assert recipe.main() == 0
+        expected = {name: path.resolve() for name, path in converted_files.items()}
+        assert compiled == [(expected, tmp_path / "out", "w8a16")]
     else:
         with pytest.raises(SystemExit):
-            recipe.parse_arguments(argv)
+            recipe.main()
         assert error in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("changed_file", ["performance.py", "accuracy.py"])
-def test_benchmark_script_changes_do_not_recompile(tmp_path, model_dir, changed_file):
-    root = model_dir.parents[1]
-    for name in ("schemas", "taxonomies", "datasets", "deps"):
-        shutil.copytree(root / name, tmp_path / name)
-    target = tmp_path / "models" / model_dir.name
-    shutil.copytree(model_dir, target)
-    for name in COMPILE_TOOLING:
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, tmp_path / name)
-    conversion = conversion_fingerprint(tmp_path, load_model(target))
-    selected = {model_dir.name: {"conversion_fingerprint": conversion, "sha256": "a" * 64}}
-
-    def compiled():
-        return compile_fingerprint(tmp_path, model_dir.name, "w8a16", "w8a16", "test", conversion_sources=selected)
-
-    before = compiled()
-
-    with (target / "scripts" / changed_file).open("a", encoding="utf-8") as script:
-        script.write("\n# changed\n")
-
-    assert compiled() == before
+        assert compiled == []
 
 
 def test_compiled_package_holds_the_encoder_and_its_runtime_files(compiled):

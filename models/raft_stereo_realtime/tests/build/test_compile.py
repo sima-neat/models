@@ -336,6 +336,21 @@ def test_fidelity_compares_the_quantized_disparity_with_the_onnx_source(
     assert "Scene Flow EPE on the 2 fidelity pairs: 2.500 px ONNX, 2.250 px quantized (-10.0%)" in caplog.text
 
 
+def test_compile_requires_the_calibration_dataset(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = tmp_path / "model.onnx"
+    model.touch()
+    profile = "w16a16"
+    argv = [
+        "compile.py", "--model", str(model), "--output-dir", str(tmp_path / "out"),
+        "--build-profile", profile, "--compile-invocation", profile, "--fidelity-dataset", str(tmp_path),
+    ]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(ValueError, match="--dataset"):
+        load_script("compile").main()
+
+
 def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str], ModuleType]) -> None:
     compile_module = load_script("compile")
     model_dir, component_id = compile_module.MODEL_DIR, compile_module.COMPONENT_ID

@@ -30,7 +30,6 @@ conversion:
       model.safetensors: {sha256: 45172f209c9583c40538afc26b60a07033e6fcc2e8c30228338e6b2e932e7941, size_bytes: 1212347640}
       config.json: {sha256: a71f705b0074e173540d0bdbd3aa940fa8d7d3c6c7f020a683004c46ca605b24, size_bytes: 671}
       LICENSE.md: {sha256: 25d122eb8f5b880fd23c736fb6ea8018ee45c12237e00b8a86d14c653904999e, size_bytes: 7503}
-  outputs: [weights.pth, reference.onnx]
 
 resources:
   license:
@@ -48,7 +47,7 @@ compilation:
 
 # BF16 activations take no ranges from calibration images, so w16a16 and w8a16 skip calibration.
 # No INT8-activation build. Measured on ViT-S/16 with an earlier graph that folded the rotary encoding into the
-# weights: w8a8 kept class embedding cosine 0.006 with reference.onnx, and 0.58 with attention, residuals, norms,
+# weights: w8a8 kept class embedding cosine 0.006 with timm's DINOv3, and 0.58 with attention, residuals, norms,
 # MLP activation and rotary encoding left in BF16. INT8 activations into the convolutions lose the per-token scales
 # w8a16 relies on; without those scales w8a16 itself fell to 0.46 on that graph.
 # Both builds compile on-demand: each takes 43 to 75 minutes in CI, and a Spot reclamation would discard that work.
@@ -76,12 +75,16 @@ numerical_fidelity:
 accuracy:
   datasets:
   - {id: imagenet-2012, variant: val, sha256: 018bf95eb75b8b7f1d7766303cdecf3c45ecb02ccf4cf161122ae885c4d7a36f, size_bytes: 6666407650}
+  # The leave-one-out k-NN scores whole classes: a seeded 5,000 images are all 50 val images of 100 classes, which
+  # keeps a DevKit run short.
+  samples: 5000
 
 performance: {}
 
 # The published scores below come from a linear classifier that is not part of these weights, on larger inputs.
 # scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead, on the
-# reference.onnx convert.py exports.
+# model.onnx convert.py publishes. The fp32_baseline value was measured on timm's own graph with exact GELU, before the
+# conversion published surgery.py's graph.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py

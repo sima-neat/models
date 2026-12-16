@@ -407,9 +407,11 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_inputs(
     ("arguments", "message"),
     [
         (["--compile-invocation", "model"], "a build profile compiles in one invocation named after it"),
-        (["--build-profile", "w8a8", "--compile-invocation", "w8a8"], "w8a8 calibrates; pass --dataset"),
         (["--compile-invocation", "w16a16"], "pass --fidelity-dataset"),
-        (["--compile-invocation", "w16a16", "--model", "model.onnx"], "--model must be the converted weights.pth"),
+        (
+            ["--compile-invocation", "w16a16", "--model", "weights.pth"],
+            "pass one --model per conversion output: model.onnx",
+        ),
     ],
 )
 def test_compile_main_rejects_an_incomplete_invocation(
@@ -421,7 +423,7 @@ def test_compile_main_rejects_an_incomplete_invocation(
     message: str,
 ) -> None:
     recipe = load_script("compile")
-    source = tmp_path / "weights.pth"
+    source = tmp_path / "model.onnx"
     source.touch()
     monkeypatch.setattr(
         sys,
@@ -436,6 +438,17 @@ def test_compile_main_rejects_an_incomplete_invocation(
     assert stopped.value.code == 2
     assert message in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+def test_the_int8_activation_build_needs_the_calibration_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    monkeypatch.setattr(recipe, "onnx_source", lambda *args, **kwargs: None)
+    monkeypatch.setattr(recipe, "load_model", lambda *args, **kwargs: None)
+
+    with pytest.raises(ValueError, match="w8a8 calibrates; pass --dataset"):
+        recipe.quantize(tmp_path / "model.onnx", "w8a8", None, 42, tmp_path)
 
 
 def test_build_holds_the_matcher_and_follows_the_onnx(

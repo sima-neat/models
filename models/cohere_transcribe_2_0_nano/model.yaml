@@ -17,7 +17,7 @@ upstream:
   repository: https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
   revision: 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8
 conversion:
-  outputs: [weights.pth]
+  outputs: [model.onnx, decoder.onnx, tokenizer.json, processor_config.json, frontend.npz, runtime_config.json]
   source:
     repository: CohereLabs/cohere-transcribe-2.0-nano
     revision: 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8
@@ -81,5 +81,16 @@ reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder and decoder on ONNX Runtime CPU; recordings split at quiet points into clips of up to 35 seconds; language en given; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
+  conditions: >-
+    ONNX Runtime CPU runs both FP32 graphs on all 647 FLEURS en-US test recordings with English given,
+    no dither and quiet-point splits at up to 35 seconds. WER and CER use Whisper's English normalization
+    with bracketed words retained. WER as written uses NFKC, lowercase, punctuation and symbols replaced
+    by spaces, and collapsed whitespace.
   metrics: {wer: 0.0405, wer_as_written: 0.0462, cer: 0.0177}
+
+# The published table, kept for reference and not shown:
+# reference_metrics:
+# - source: https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/blob/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/README.md#L397
+#   dataset: {id: fleurs, split: test}
+#   conditions: FLEURS English with language detection, verbatim mode and Cohere's text normalization
+#   metrics: {wer: 0.0395}

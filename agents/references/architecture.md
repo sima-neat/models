@@ -89,11 +89,11 @@ marked CI only from the author package.
 | Module | Owns |
 | --- | --- |
 | `cli.py` | The `model-registry` command. `AUTHOR_COMMANDS` lists the commands the author package exposes. |
-| `model.py` | Loading and validating `model.yaml` and the model folder (`load_models`). Expanding it into components, build profiles with their one compile invocation, and the `default` package. MPK file names (`mpk_filename`). It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build: a rule that only a benchmark needs goes in `benchmark_declarations.py`. |
+| `model.py` | Loading and validating `model.yaml` and the model folder (`load_models`). Expanding it into components, build profiles with their one compile invocation, and the `default` package. Declared conversion outputs (`conversion_outputs`) and MPK file names (`mpk_filename`). It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build: a rule that only a benchmark needs goes in `benchmark_declarations.py`. |
 | `compile_matrix.py` | The compile matrix: one entry per compile invocation, with its compile fingerprint and the benchmark stages that measure it (`build_matrix`). |
 | `fingerprints.py` | `compile_fingerprint`, `benchmark_fingerprint`, the shared files each one hashes, and each benchmark's run type. |
 | `stage_plan.py` | Which models a push plans (`load_representative_models`, `models_planned_by_push`), which builds compile and which benchmarks run (`plan_stages`), the registry reads that decision needs, base-branch resolution, the merge of source catalogs, and the check that `main` can take a merge from `develop` without compiling, losing a result, promoting a build without results, or keeping a promoted build of a profile that no longer builds on demand (`find_main_merge_blockers`). |
-| `conversion.py` | The conversion fingerprint, declared outputs, bundles, conversion publication, the saved selection a plan records, and exact downloads. |
+| `conversion.py` | The conversion fingerprint, bundles, conversion publication, the saved selection a plan records, and exact downloads. |
 | `registry_http.py` | The signed HTTP transport, and registry reads that sign only the configured IAM API. |
 | `registry.py` (CI only) | Publishing compile runs, packages with their fidelity report and MLA stage simulation, model documentation, and the branch catalog. Staging a published build's receipts and file list for a benchmark (`stage-registry-build`). |
 | `candidates.py` (CI only) | On-demand candidates: publication, run binding, finalization, and selection in a feature catalog. |
@@ -114,7 +114,7 @@ marked CI only from the author package.
 | `taxonomy.py` | Loading the taxonomy and validating a model's categories. |
 | `documentation.py` | Loading and validating a model's README and hero image, and the example application page the model browser links. |
 | `runner_approval.py` | Authorizing requested compile runner classes and markets, and selecting the runner audit fields a compile run records. |
-| `model_tests.py` | Each model's test files and `tests/tests.yaml`, the comparison of a report with its expected values and of measured accuracy with the reference score, the reference rule for expected accuracy that `validate` and `validate-models` apply (`require_reference_accuracy`), and the test outcomes. |
+| `model_tests.py` | Each model's test files and `tests/tests.yaml`, the comparison of a report with its expected values and of measured accuracy with the reference score, an accuracy report's sample counts against `accuracy.samples` (`accuracy_sample_shortfalls`), the reference rule for expected accuracy that `validate` and `validate-models` apply (`require_reference_accuracy`), and the test outcomes. |
 | `errors.py` | The error types every module raises. |
 
 `__init__.py` exports the loaders and error types, `__main__.py` runs `cli.main`, and
@@ -142,9 +142,10 @@ no compiler dependency.
 | Module | Owns |
 | --- | --- |
 | `images.py` | Listing a dataset's images from its directory or tar archive (`image_names`) and reading the named ones (`read_images`). It needs only the Python standard library. It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build, including those whose `calibration.py` does not import it. |
+| `subset.py` | The samples an `accuracy.py` scores (`sample`): every item of its population, or with `--limit` a draw of that many seeded with `random.Random(0)`, kept in the population's order. It needs only the Python standard library. It is in `ACCURACY_TOOLING`, so an edit remeasures every model's accuracy and nothing else. |
 | `frame.py` | The 720p benchmark frame of an image model: `read_rgb`, `letterbox_to_720p`, and the frame size. It needs OpenCV and NumPy, and a performance fingerprint hashes it for a model that PyNeat measures. |
 | `genai_transcription.py` | Transcribing with a deployment loaded in Neat's GenAI server: `TranscriptionServer` starts the server on a free local port and sends each recording as one PCM16 WAV request (`wav_upload`, `transcription_request`). It imports PyNeat when it starts the server. Hashed into both benchmark fingerprints of a speech model packaged as a deployment folder (`GENAI_TRANSCRIPTION_TOOLING`). |
-| `fleurs.py` | The test split of a FLEURS dataset: its recordings in filename order (`recordings`), the seeded `--limit` sample (`sample`), the first recordings that hold 30 s for a performance run (`performance_recordings`), the clips of consecutive recordings that fit a fixed window, for a model that transcribes one window per request (`window_clips`), and a recording's samples from its PCM16 or float32 WAV (`read_audio`). It needs NumPy. Hashed into both speech tooling lists. |
+| `fleurs.py` | The test split of a FLEURS dataset: its recordings in filename order (`recordings`), the seeded `--limit` sample (`sample`), which draws the way `subset.sample` does, the first recordings that hold 30 s for a performance run (`performance_recordings`), the clips of consecutive recordings that fit a fixed window, for a model that transcribes one window per request (`window_clips`), and a recording's samples from its PCM16 or float32 WAV (`read_audio`). It needs NumPy. Hashed into both speech tooling lists. |
 
 ## Stages and fingerprints
 

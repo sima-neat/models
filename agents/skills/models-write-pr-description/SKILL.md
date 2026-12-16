@@ -40,7 +40,7 @@ how it meets that need. Say what changed only where the reason does not already 
 
 ## <model_id>
 - **Source:** [<repository>@<short revision>](<repository>/tree/<revision>)
-- **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>. <Which license file ships in the package and where it is pinned, or why none ships.>
+- **License:** <spdx>, redistribution <allowed, restricted, prohibited, or unknown>, <downloadable or not available for download>. <Which license file ships in the package and where it is pinned, or why none ships. For weights SiMa.ai fine-tuned, also the `NOTICE` and `CREDITS.md` files.>
 - **Components:** <each component in run order, where it runs, and the host step between them>
 - **Surgery:** <each rewrite and why the compiler or the MLA needs it, or none>
 - **Compile:** <weights, activations, and calibration per build profile, and each compiler option away from its default with its reason>
@@ -87,7 +87,7 @@ line.
 | Field | Source |
 |---|---|
 | Source | `upstream.repository` and `upstream.revision` in `model.yaml`. When `upstream` is absent, the file-set source's `repository` as `https://huggingface.co/<repository>` and its `revision` ([product identity](../../../docs/metadata-schema.md#product-identity-and-provenance)) |
-| License | `license.spdx` and `license.redistribution` in `model.yaml`, and the `downloadable` value of that ID in `artifact-browser/licenses.json`. How it is handled: each `license` resource under `resources`, with the repository and commit its `uri` pins and its `install_path` under `licenses/`. Say so when the weights carry a second license, when the text is pinned from another repository, when the change adds the license to `licenses.json`, and when no file ships because the license forbids redistribution ([license](../../../docs/metadata-schema.md#license), [license files in the package](../../../docs/metadata-schema.md#license-files-in-the-package)) |
+| License | `license.spdx` and `license.redistribution` in `model.yaml`, and the `downloadable` value of that ID in `artifact-browser/licenses.json`. How it is handled: each `license` resource under `resources`, with the repository and commit that its `uri`, or its `repository` and `revision`, pin, and where its files install. Say so when the weights carry a second license, when the text is pinned from another repository, when the change adds the license to `licenses.json`, when no file ships because the license forbids redistribution, and, for weights SiMa.ai fine-tuned, which `NOTICE` and `CREDITS.md` ship or why no `CREDITS.md` is needed ([license](../../../docs/metadata-schema.md#license), [license files in the package](../../../docs/metadata-schema.md#license-files-in-the-package), [models SiMa.ai fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned)) |
 | Reference | the `reference_metrics` values for the metric and dataset the Accuracy cell reports: the `published` score of the source model's authors and the `fp32_baseline` score on the package's own inputs, each labelled ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). Give both when the model declares both. Write `none` when it declares neither, and say so under `Not verified`, because the accuracy then has nothing to be judged against |
 | Variants | `build_profiles` in `model.yaml`, each with the parameters that differ from the others, and each commented-out profile with the reason in its comment |
 | Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the FP32 baseline when `reference_metrics` declares one for that dataset, and the published score otherwise ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
@@ -102,6 +102,7 @@ line.
 | Accuracy | the published value of the first metric `datasets/<id>.yaml` requires for the model's task, on its first accuracy dataset, with the digits `tools/model_report/metrics.json` gives |
 | Benchmark time | the durations of the `Measure performance on DevKit` and `Measure accuracy on DevKit` steps of the build's `Benchmark on DevKit` job, as `<performance> + <accuracy>`. No registry run records them. The job's own duration adds the DevKit setup: tooling, the build's download from the registry, the dataset unpacked for the job, Core, and MoLE for a model it measures ([benchmark workflow](../../references/ci-flow.md#benchmark-workflow)). |
 | Reruns, the first line under `Risk` | [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), per model and build profile, with the input that causes each. When a shared file reruns models the pull request is not about, the line opens with that: the file, the stages, and all models or how many ([`rules.md` "Before a push"](../../rules.md#before-a-push)). It also says that the branch reruns only the models `representative-models.yaml` lists and that the others stay pending until a commit sets `scope: all` |
+| `sima-cli`, a line under `Risk` | for a change to a catalog field, a published run or report, or a package's files: the code in `sima_cli/models/` of [`sima-cli`](https://github.com/sima-neat/sima-cli) the author read, what the installed release and an older catalog do with the change, and the `sima-cli` pull request when one is needed ([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)) |
 | Tested locally | the stages run before the push and the result of each: compile, `verify-artifact`, the compile tests, performance, and accuracy. For a shared change, `ruff check .`, `python -m pytest`, and the browser checks |
 | Links | the pull request that published the conversion when that was a separate one, and the Dataset Registry change when the change adds data |
 
@@ -153,7 +154,7 @@ how it meets that need. Say what changed only where the reason does not already 
 - <Each other thing that can break, and for whom. Leave the line out when nothing can.>
 
 ## What changed
-- <One line per change, naming the file, command, or workflow it touches. Files that get the same change share one line.>
+- <One line per change: **Added**, **Changed**, or **Removed**, what the file, command, or workflow says or does now and what it said or did before, and why. Files that get the same change share one line.>
 
 ## Tests
 | Test | Checks |
@@ -246,6 +247,14 @@ Refs #<issue>
   pull request is not about opens the `Reruns` line: the file, the stages, and how many models.
 - **One line per field, and no line a reviewer would not act on.** A model block fits on one
   screen.
+- **A `What changed` line says what is different and why.** A reader who has not opened the diff
+  knows from it what was added, changed, or removed, what was there before, and the reason.
+  Naming the file and its topic is not enough:
+  - Unclear: "`agents/rules.md`: the rule under Sources, because no test looks for a `NOTICE`."
+  - Clear: "**Added** a rule to `agents/rules.md`: every package of a model SiMa.ai fine-tuned
+    holds a `NOTICE` file. No test checks this, so an author has to read it there."
+
+  Files that only link to or repeat a change share one line that says so.
 - **The table has one row per variant**, with that variant's own performance and accuracy. A
   value never stands for several variants.
 - **Keep only what the reviewer needs to judge the change:** what changed, what it measured,

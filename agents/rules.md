@@ -14,11 +14,10 @@ files that change together.
 | accuracy | DevKit | `scripts/accuracy.py` + `requirements-accuracy.txt` | `scripts/run_model_accuracy.sh` |
 
 Conversion comes before the stages when a model declares it: `scripts/convert.py`,
-run by `scripts/run_model_conversion.sh`, produces the files in
-`conversion.outputs`, and `compile.py` receives the first as `--model`. That is
-the ONNX in most models, and the checkpoint `weights.pth` where `surgery.py`
-exports the graph itself, as in `clip_vit_b_16`, `dino_resnet_50` and the DINOv3
-models.
+run by `scripts/run_model_conversion.sh`, exports the official model, rewrites it with
+`scripts/surgery.py`, checks it, and produces the files in `conversion.outputs`.
+`compile.py` receives one `--model` per conversion output and compiles the graphs
+the build profile needs.
 
 Each stage's registry run carries its fingerprint, and CI runs a stage only
 when no completed run carries the current fingerprint. A change therefore
@@ -93,6 +92,11 @@ later or never. Apply them while you write.
   form](../docs/adding-a-model.md#3-pin-every-input), such as an official
   upstream GitHub release asset, only as a fallback, with its SHA-256 and byte
   count, and explain the fallback in a comment in `model.yaml`.
+- **Ship the notices of weights SiMa.ai fine-tuned.** Every package of such a downloadable
+  ONNX model installs `licenses/NOTICE`, which says SiMa.ai changed the original weights, and
+  `licenses/CREDITS.md` when a work in the training data asks for attribution. The model page
+  and the checkpoint's repository do not travel with a package
+  ([models SiMa.ai fine-tuned](../docs/metadata-schema.md#models-simaai-fine-tuned)).
 
 ### Conversion
 
@@ -104,11 +108,34 @@ later or never. Apply them while you write.
   one. That includes a cut: an export that ends at an inner tensor, such as raw
   heads before the upstream decode, or starts after an upstream step
   ([what `convert.py` exports](../docs/conversion-artifacts.md#what-convertpy-exports)).
-- **Read conversion output names from `model.yaml`.** When a model declares
-  `conversion.outputs`, `convert.py`, `compile.py`, and the build tests read
-  the names with `conversion_outputs()`, so renaming a file changes only
-  `model.yaml`. The benchmark scripts take their paths as arguments, because
-  they run without `model_registry`.
+- **`convert.py` is the one entry point to the compiler-ready model.** `convert.py` imports
+  `prepare_model` from `surgery.py`, and the conversion publishes the graphs after surgery.
+  `compile.py` never rewrites, exports, or loads a checkpoint. A shared test fails for a
+  `surgery.py` that `convert.py` does not import. `surgery.py` is then a conversion input and
+  stays a compile input. After editing it, push the commit so Vulcan Model Convert can
+  check it out. Run Convert on that branch in each environment that builds the model.
+  If Vulcan Model Orchestrator stopped with `no matching validated conversion`, rerun it
+  after Convert publishes the outputs.
+- **One environment runs the conversion.** `requirements-convert.txt` pins every package
+  `convert.py` and `surgery.py` import, because `scripts/run_model_conversion.sh` builds the
+  conversion environment from that file.
+- **A published graph does not depend on a build profile.** A value that fixes the exported
+  graph's shapes, such as a streaming chunk size, is a constant in `surgery.py`, not a build
+  parameter, because a build parameter cannot change a conversion output. When a profile needs a
+  structurally different graph, the conversion publishes both and `compile.py` picks one from
+  the profile's parameters. Precision marks that depend on the profile stay a compile step on a
+  copy of the published graph. A module that holds only such marks is `precision.py`, not
+  `surgery.py`.
+- **Publish what only the official model can produce.** A file the package ships that only the
+  official model can produce, such as a tokenizer or a token table, is a conversion output under
+  the name the package ships it with. The first conversion output is an `.onnx` graph, which the
+  schema requires.
+- **Read conversion output names from `model.yaml`.** In `convert.py` and build tests,
+  use `conversion_outputs()` to read the declared names in order. In `compile.py`,
+  `parse_arguments` checks the `--model` file names and returns the paths in that order.
+  When renaming an output, update `conversion.outputs` and any scripts or tests that
+  refer to the old name. Check the benchmark scripts too, because they run without
+  `model_registry` and may open a packaged file by name.
 
 ### Compile
 
@@ -149,7 +176,8 @@ later or never. Apply them while you write.
 - **Every model exports at the opset `deps/manifest.json` sets.** An export passes
   `onnx_opset_version()` as its opset, and `validate_export` calls
   `require_onnx_opset_version(model)`, both from `model_registry.dependencies`. A model
-  script or test writes no opset number, so one edit to the manifest moves every model.
+  script writes no opset number, so one edit to the manifest moves every model. A conversion
+  that rewrites a pinned official ONNX exports nothing and keeps the official opset.
 - **A recipe takes its compiler log level from `compiler_log_level()`.** It passes the
   result to every `quantize` and `compile` call as `log_level`, so CI keeps the full log
   of a failed compile and a local compile stays readable. A hard-coded level loses one of
@@ -178,8 +206,8 @@ later or never. Apply them while you write.
   two packages from it, without `model_registry` imports, YAML configuration, registry
   credentials, or downloads. They take verified local paths: `--mpk`, or `--deployment` for
   a build packaged as a deployment folder, `--dataset`, `--output`, and `--resources` when
-  the model declares supporting files. `accuracy.py` also takes `--limit`, the number of
-  samples to score. `model_report` needs only the Python standard library,
+  the model declares supporting files. `accuracy.py` also takes `--limit`, the size of
+  the seeded sample to score. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
 - **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each
@@ -195,10 +223,16 @@ later or never. Apply them while you write.
 - **Benchmark code that chooses nothing about the measurement is written once, in a new module
   under `tools/model_inputs`.** List the module in its stage's tooling list in
   `fingerprints.py`, because no fingerprint reads it until then, and `images.py` and `frame.py`
-  are inputs of every model. Preprocessing, the sample selection, the decode, and the scorer
-  stay in the model's script, because they show how the number was measured. Move a copy that
-  models already hold only in a change that remeasures every model, because an edit to
-  `accuracy.py` or `performance.py` reruns that model's stage.
+  are inputs of every model. Preprocessing, the decode, and the scorer stay in the model's
+  script, because they show how the number was measured. The loop that runs the model and hands
+  its outputs to scorer threads stays there too, even where several models' loops match, so a
+  reader follows the run and the scoring in one file. Of these choices, only the sample selection
+  is shared. Each `accuracy.py` builds the population its protocol scores and draws from it with
+  `sample` from `tools/model_inputs/subset.py`, because a subset decides the published score and
+  every model must draw it the same declared way ([`coding-style.md`
+  "accuracy.py"](coding-style.md#accuracypy)). Move a copy that models already hold only in a
+  change that remeasures every model, because an edit to `accuracy.py` or `performance.py`
+  reruns that model's stage.
 - **A task whose models must compare measures through one shared module per stage.** Speech
   recognition is that task today. Every model with the task `automatic_speech_recognition`
   times its recordings with `measure_transcription` and writes its report with `report` from
@@ -206,9 +240,10 @@ later or never. Apply them while you write.
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
   `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
-  `tools/model_inputs/fleurs.py`. The sample selection and the scorer are shared here, unlike the rule
-  above, because two speech models compare only when both transcribe the same recordings and
-  count the same errors. The model keeps what is its own: a `Transcriber` whose
+  `tools/model_inputs/fleurs.py`, whose `sample` is the speech form of the shared seeded draw.
+  The scorer is shared here, unlike the rule above, because two speech models compare only when
+  both transcribe the same recordings and count the same errors. The model keeps what is its
+  own: a `Transcriber` whose
   `transcribe(audio)` starts from fresh state and yields a `Step` after each step: the text so
   far, the seconds the step took, and the seconds of its features, encoder, and decoder
   stages, which a `StageClock` from `speech_transcript.py` times. A model that cannot time
@@ -242,6 +277,12 @@ later or never. Apply them while you write.
   `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, comment the profile out
   instead ([the reference rule](../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)),
   because `model-registry validate` fails that `expected` value.
+- **Disabling `accuracy_gate` requires code owner approval.** Setting `accuracy_gate: false`
+  on a `reference_metrics` entry turns off the 8% reference accuracy gate for that entry
+  (default `true`). Use it only when the reference and deployment differ in protocol, such as
+  beam search with fallback versus greedy decoding, never to waive quantization loss. The
+  entry must carry a `note` stating the protocol difference, and a code owner in
+  `.github/CODEOWNERS` must approve the pull request.
 - **Comment out a profile that fails the reference test on `develop` before the merge into
   `main`.** The DevKit accuracy test fails a measured accuracy more than
   `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, but the stage still publishes
@@ -257,6 +298,27 @@ later or never. Apply them while you write.
 
 - **Approval comes from the server.** Read `approved_deployments` and
   `branch_deployments` as Vulcan returns them. Never write or infer one.
+- **Check `sima-cli` before you change what it reads.** `sima-cli models` reads each branch's
+  catalog, reads the registry runs and their reports, and downloads the package as a ZIP, an
+  MPK, or an LLiMa folder through its manifest. No test here runs it. Before you add, rename,
+  remove, or reinterpret a field or file in one of these, read the code that uses it in
+  `sima_cli/models/` of [`sima-neat/sima-cli`](https://github.com/sima-neat/sima-cli), on
+  `develop` and in the latest release. The change must work with the installed release, which
+  customers update on their own schedule. The new `sima-cli` must work with older catalogs
+  too, because a branch's catalog changes only when a commit that contains the change
+  publishes it. The description names the code you read, what it does in both cases, and the
+  `sima-cli` pull request when one is needed.
+
+### Dependency pins
+
+- **Pin only stable releases.** Each pin in `deps/manifest.json`, the platform, Model
+  Compiler, Neat Core, and LLiMa, names a published release, never a branch build such as
+  `develop`, because a customer reproduces the published results with released packages.
+- **Pin the LLiMa release of the Core release's version,** such as `llima@v0.6.2` beside
+  `core@v0.6.2`. Installing Core puts LLiMa's runtime packages of Core's version
+  (`sima-lmm-core`, `sima-lmm-cli`) on the DevKit, but not MoLE. The LLiMa pin installs MoLE
+  separately, and MoLE drives that runtime. Move both pins in one change.
+  `resolve-benchmark-runtime` in `dependencies.py` rejects any other LLiMa pin.
 
 ### Machine-specific values
 

@@ -1,23 +1,37 @@
-"""Bundle the pinned Parakeet TDT 0.6B v3 checkpoint, its processor files and its log-mel frontend arrays for
-surgery.py, with no graph change and no ONNX export.
+"""Export Parakeet TDT 0.6B v3's encoder for one fixed audio window, its predictor and its joiner from the pinned
+checkpoint with surgery.py, with the files the application reads beside them.
 
-surgery.py rewrites the model in PyTorch at compile time, so the bundle holds every tensor and every processor
-file unchanged. It adds the two arrays the upstream feature extractor computes at load time, its mel filters and
-its analysis window, because the Model Compiler environment has no librosa to compute the filters with.
+surgery.py rewrites the encoder in PyTorch before it exports, and writes runtime_config.json. This script then
+checks the graphs against the upstream model on seeded inputs with surgery.py's upstream_encoder_difference. It
+writes upstream's tokenizer and processor configuration as they are, and the mel filters and analysis window the
+upstream feature extractor computes at load time with librosa, and checks that those arrays reproduce the
+extractor on seeded recordings. Every file is written to a temporary directory beside --output-dir, and only once
+every check passed are the outputs conversion.outputs in model.yaml declares moved into --output-dir, with
+model.onnx.ext, which holds the encoder's weights.
 """
 
 import argparse
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import (
+    ENCODER_WEIGHTS_FILE,
+    FRONTEND_FILE,
+    PROCESSOR_FILE,
+    TOKENIZER_FILE,
+    prepare_model,
+    upstream_encoder_difference,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "model.safetensors"
-# The processor and model configuration surgery.py restores the checkpoint with, kept as their original text.
+# The processor and model configuration transformers reads beside the checkpoint.
 ASSETS = ("config.json", "generation_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json")
 SEEDS = range(440, 443)
 # Samples of each seeded check recording: 3 s at 16 kHz.
@@ -29,6 +43,13 @@ def validate_source(source):
     expected = (CHECKPOINT, sorted((CHECKPOINT, *ASSETS)))
     if declared != expected:
         raise ValueError(f"Expected the checkpoint and files {expected}, model.yaml declares {declared}")
+
+
+def feature_extractor(checkpoint_dir):
+    """The upstream feature extractor of the checkpoint, loaded offline."""
+    from transformers import ParakeetFeatureExtractor
+
+    return ParakeetFeatureExtractor.from_pretrained(checkpoint_dir, local_files_only=True)
 
 
 def frontend_arrays(extractor):
@@ -43,7 +64,7 @@ def frontend_arrays(extractor):
 
 
 def log_mel(audio, frontend, extractor):
-    """The extractor's normalized log-mel features of one recording, from the bundled arrays alone."""
+    """The extractor's normalized log-mel features of one recording, from the frontend arrays alone."""
     filters, window = frontend["mel_filters"].numpy(), frontend["window"].numpy()
     emphasized = np.concatenate((audio[:1], audio[1:] - np.float32(extractor.preemphasis) * audio[:-1]))
     padded = np.pad(emphasized, extractor.n_fft // 2)
@@ -54,7 +75,7 @@ def log_mel(audio, frontend, extractor):
 
 
 def compare_frontend(frontend, extractor):
-    """Check that the bundled arrays reproduce the upstream feature extractor on seeded recordings."""
+    """Check that the frontend arrays reproduce the upstream feature extractor on seeded recordings."""
     for seed in SEEDS:
         audio = np.random.default_rng(seed).uniform(-0.5, 0.5, CHECK_SAMPLES).astype(np.float32)
         expected = extractor(audio, sampling_rate=extractor.sampling_rate, return_tensors="np")["input_features"][0]
@@ -63,43 +84,53 @@ def compare_frontend(frontend, extractor):
         np.testing.assert_allclose(actual, expected[: len(actual)], rtol=1e-3, atol=1e-3)
 
 
-def validate_bundle(path, tensors, assets):
-    """Check that the written bundle loads without pickled code and holds every tensor and file unchanged."""
+def write_application_files(checkpoint_dir, converted_dir):
+    """Write upstream's tokenizer and processor configuration as they are, and the log-mel frontend arrays."""
+    for name in (TOKENIZER_FILE, PROCESSOR_FILE):
+        shutil.copyfile(checkpoint_dir / name, converted_dir / name)
+    frontend = frontend_arrays(feature_extractor(checkpoint_dir))
+    np.savez(converted_dir / FRONTEND_FILE, **{name: array.numpy() for name, array in frontend.items()})
+
+
+def compare_published_frontend(checkpoint_dir, converted_dir):
+    """Check the written frontend.npz against the upstream feature extractor with compare_frontend."""
     import torch
 
-    bundle = torch.load(path, map_location="cpu", weights_only=True)
-    if set(bundle) != {"state_dict", "assets", "frontend"}:
-        raise ValueError(f"Unexpected bundle entries: {sorted(bundle)}")
-    if bundle["assets"] != assets:
-        raise ValueError("The bundle changed a processor or configuration file")
-    if bundle["state_dict"].keys() != tensors.keys():
-        raise ValueError("The bundle holds other tensors than the checkpoint")
-    for name, tensor in tensors.items():
-        saved = bundle["state_dict"][name]
-        if saved.dtype != tensor.dtype or not torch.equal(saved, tensor):
-            raise ValueError(f"The bundle changed the tensor {name}")
+    with np.load(converted_dir / FRONTEND_FILE) as published:
+        frontend = {name: torch.from_numpy(published[name]) for name in published.files}
+    compare_frontend(frontend, feature_extractor(checkpoint_dir))
+
+
+def publish_outputs(converted_dir, output_dir):
+    """Move every declared conversion output, and the encoder's external weights, into a new output_dir."""
+    names = [*conversion_outputs(MODEL_DIR), ENCODER_WEIGHTS_FILE]
+    missing = [name for name in names if not (converted_dir / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"the conversion did not write {', '.join(missing)} in {converted_dir}")
+    output_dir.mkdir()
+    for name in names:
+        (converted_dir / name).rename(output_dir / name)
 
 
 def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / filename
-
-    import torch
-    from safetensors.torch import load_file
-    from transformers import ParakeetFeatureExtractor
-
-    tensors = load_file(source)
-    assets = {name: (source.parent / name).read_bytes().decode("utf-8") for name in ASSETS}
-    extractor = ParakeetFeatureExtractor.from_pretrained(source.parent, local_files_only=True)
-    frontend = frontend_arrays(extractor)
-    compare_frontend(frontend, extractor)
-    torch.save({"state_dict": tensors, "assets": assets, "frontend": frontend}, output)
-    validate_bundle(output, tensors, assets)
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    # The fetched file set holds the checkpoint and its processor files side by side, as transformers loads them.
+    checkpoint_dir = source.parent
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        converted_dir = Path(temporary)
+        graphs = prepare_model(checkpoint_dir, converted_dir)
+        encoder_difference = upstream_encoder_difference(checkpoint_dir, graphs)
+        write_application_files(checkpoint_dir, converted_dir)
+        compare_published_frontend(checkpoint_dir, converted_dir)
+        publish_outputs(converted_dir, output_dir)
+    encoder_graph = output_dir / graphs["model"].name
     print(
-        f"Checkpoint bundle check and upstream log-mel check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}"
+        f"Upstream PyTorch/ONNX check and upstream log-mel check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest encoder difference {encoder_difference:.2e}: {encoder_graph}"
     )
-    return output
 
 
 def main():

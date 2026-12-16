@@ -31,13 +31,11 @@ image = sample_image(Path(dataset_dir))
 options = pyneat.ModelOptions()
 # Neat resizes, normalizes, quantizes and tessellates the frame inside the measured pipeline.
 options.preprocess.kind = pyneat.InputKind.Image
-options.preprocess.enable = pyneat.AutoFlag.On
 options.preprocess.input_max_width = FRAME_WIDTH
 options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
-# Without a preset Neat only scales pixels to [0, 1]; the model expects ImageNet mean and std.
+options.preprocess.resize.enable = pyneat.AutoFlag.On
+# The model expects ImageNet mean and std, which the preset sets and turns on.
 options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 model = pyneat.Model(args.mpk, options)
 # Request 1000 samples and a 60 s minimum measurement duration.

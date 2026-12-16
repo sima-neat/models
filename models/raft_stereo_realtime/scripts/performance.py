@@ -47,11 +47,9 @@ options.preprocess.kind = pyneat.InputKind.Image
 # Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
 options.preprocess.input_max_width = frame.shape[1]
 options.preprocess.input_max_height = frame.shape[0]
-options.preprocess.enable = pyneat.AutoFlag.On
-options.preprocess.resize.enable = pyneat.AutoFlag.On
 options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.normalize.enable = pyneat.AutoFlag.On
-# Without a preset Neat only scales pixels to [0, 1]; the model expects ImageNet mean and std.
+options.preprocess.resize.enable = pyneat.AutoFlag.On
+# The model expects ImageNet mean and std, which the preset sets and turns on.
 options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 model = pyneat.Model(args.mpk, options)
 # Request 1000 samples and a 60 s minimum measurement duration.

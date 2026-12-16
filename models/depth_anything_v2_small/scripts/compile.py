@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Compile the pinned Depth Anything V2 Small ONNX source into a Modalix MPK and measure its numerical fidelity."""
+"""Compile a converted Depth Anything V2 Small ONNX, which convert.py folded, into a Modalix MPK and measure its
+numerical fidelity."""
 
 from __future__ import annotations
 
 import json
 import logging
 import math
+import os
 import tarfile
+import tempfile
 from pathlib import Path
 
 import numpy as np
+import onnx
 from afe.apis.defines import (
     CalibrationMethod,
     QuantizationParams,
@@ -27,8 +31,8 @@ from calibration import HEIGHT, WIDTH, calibration_samples, fidelity_names, prep
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments
 from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
+from precision import annotate_bf16_regions
 from sima_utils.data.data_generator import DataGenerator
-from surgery import prepare_model
 
 LOG = logging.getLogger("depth_anything_v2_small.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -76,6 +80,11 @@ def audit_mpk(archive: Path) -> None:
         raise RuntimeError("expected one float32 depth map")
 
 
+def graph_for_profile(folded_graph: Path, batched_graph: Path, bf16_regions: list[str]) -> Path:
+    """The converted graph a build profile compiles: BF16 regions mark the graph with batched attention projections."""
+    return batched_graph if bf16_regions else folded_graph
+
+
 def compile_model(source: Path, component_dir: Path, variant_id: str, dataset: Path | None) -> AfeModel:
     parameters = component_parameters(MODEL_DIR, variant_id, COMPONENT_ID)
     precision = parameters["precision"]
@@ -101,19 +110,28 @@ def compile_model(source: Path, component_dir: Path, variant_id: str, dataset: P
         data = convert_data_generator_to_iterable(DataGenerator({input_name: samples}))
 
     component_dir.mkdir(parents=True, exist_ok=False)
-    prepared = prepare_model(source, component_dir.parent / f"{MODEL_ID}_prepared.onnx", bf16_regions)
-    LOG.info("Prepared graph: %s", prepared)
-    importer = onnx_source(str(prepared), {input_name: input_shape}, {input_name: ScalarType.float32})
     model_name = f"{MODEL_ID}_{variant_id}"
-    try:
-        quantized = load_model(importer, target=gen2_target).quantize(
-            calibration_data=data, quantization_config=config, model_name=model_name,
-            log_level=compiler_log_level(),
-        )
-        quantized.compile(output_path=str(component_dir), log_level=compiler_log_level())
-    except SystemExit as error:
-        # The compiler can report a fatal error through SystemExit(0).
-        raise RuntimeError(f"Model Compiler failed for {model_name}") from error
+    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
+        graph = source
+        if bf16_regions:
+            # The precision marks go on a copy, so --model stays as the conversion published it.
+            marked = onnx.load(source)
+            annotate_bf16_regions(marked, bf16_regions)
+            graph = Path(temporary) / f"{MODEL_ID}_marked.onnx"
+            onnx.save(marked, graph)
+        LOG.info("Compiling graph: %s", graph)
+        importer = onnx_source(str(graph), {input_name: input_shape}, {input_name: ScalarType.float32})
+        try:
+            quantized = load_model(importer, target=gen2_target).quantize(
+                calibration_data=data,
+                quantization_config=config,
+                model_name=model_name,
+                log_level=compiler_log_level(),
+            )
+            quantized.compile(output_path=str(component_dir), log_level=compiler_log_level())
+        except SystemExit as error:
+            # The compiler can report a fatal error through SystemExit(0).
+            raise RuntimeError(f"Model Compiler failed for {model_name}") from error
 
     archives = sorted(component_dir.glob("*_mpk.tar.gz"))
     if len(archives) != 1:
@@ -135,11 +153,13 @@ def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
 
+    folded_graph, batched_graph = arguments.models
+    parameters = component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)
+    graph = graph_for_profile(folded_graph, batched_graph, parameters.get("bf16_regions", []))
     component_dir = arguments.output_dir / COMPONENT_ID
-    candidate = compile_model(arguments.model, component_dir, arguments.build_profile, arguments.dataset)
-    input_name = component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)["input_name"]
+    candidate = compile_model(graph, component_dir, arguments.build_profile, arguments.dataset)
     compared = compare_with_onnx(
-        arguments.model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["predicted_depth"]
+        graph, candidate, fidelity_samples(arguments.fidelity_dataset), parameters["input_name"], ["predicted_depth"]
     )
     write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
     return 0

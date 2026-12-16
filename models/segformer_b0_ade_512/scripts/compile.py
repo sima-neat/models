@@ -35,8 +35,8 @@ from model_inputs.images import read_images
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import fidelity_report
 from model_registry.model import load_model as load_metadata
+from precision import BF16_REGIONS, annotate_bf16_regions
 from sima_utils.data.data_generator import DataGenerator
-from surgery import BF16_REGIONS, annotate_bf16_regions
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "segformer_b0_ade_512"
@@ -244,12 +244,11 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
 
     fidelity = load_metadata(MODEL_DIR)["numerical_fidelity"]
-    archive, quantized = compile_model(
-        arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset
-    )
+    (model,) = arguments.models
+    archive, quantized = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     logging.info("Compiled MPK: %s", archive)
     logging.info("Measuring numerical fidelity on %d images", fidelity["selection"]["samples"])
-    report = measure_fidelity(arguments.model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile)
+    report = measure_fidelity(model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile)
     (arguments.output_dir / "fidelity.json").write_text(
         json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

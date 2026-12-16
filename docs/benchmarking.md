@@ -11,7 +11,10 @@ model whose inputs are not images (see [Benchmark input](#benchmark-input)).
 Scripts of single-component models load the MPK
 with `pyneat.Model` and call Neat Core's benchmark API; a multi-component model
 such as RF-DETR times its pipeline itself in its script, then calls Core's
-benchmark on each component alone. Core owns
+benchmark on each component alone. A model whose result needs CPU steps that its
+Model does not run, such as a keypoint matcher's keypoint encoding, Sinkhorn
+iterations, or match extraction, still measures the Model alone with Core's
+benchmark, and its `workload` names those steps as not timed. Core owns
 warmup, latency and throughput measurement, board telemetry, and runner
 lifetime. The scripts hand Core's results to `tools/model_report`, which
 writes the one report the registry publishes.
@@ -187,14 +190,19 @@ not the MPK alone:
    It sets `preprocess.input_max_width` and `input_max_height` to the frame
    size. Otherwise Neat sizes its input buffers for 1920x1080, and the
    execution plan shows that size as the model's input.
-   YOLO26 resizes with `ResizeMode.Letterbox` and keeps Neat's default
-   scaling of pixels to [0, 1]. ResNet-50 and RF-DETR's backbone resize with
-   `ResizeMode.Stretch` and set `preprocess.preset =
+   YOLO26 resizes with `ResizeMode.Letterbox` and scales pixels to [0, 1]
+   with `normalize.has_explicit_stats = True`, which marks the default mean 0
+   and standard deviation 1 as explicit. ResNet-50 and RF-DETR's backbone
+   resize with `ResizeMode.Stretch` and set `preprocess.preset =
    NormalizePreset.ImageNet`. ViT-B/16, CLIP ViT-B/16 and SigLIP 2 ViT-B/16
    also stretch, and set their own mean and standard deviation (0.5 for
    ViT-B/16) in `preprocess.normalize.mean` and `stddev` with
    `normalize.has_explicit_stats = True`. Without a preset or explicit
-   statistics, Neat applies no mean or standard deviation.
+   statistics, Neat does not normalize the frame.
+   Each script sets `resize.enable = AutoFlag.On` beside the resize mode, so
+   the resize runs with that mode. It leaves the other `enable` switches at `Auto` and the resize
+   size unset: the formats, the preset and the statistics turn their steps
+   on, and Neat takes the size from the MPK.
 
 The report's `workload` names the dataset, the image, the frame, and the
 decoder settings. Preprocessing is part of the measurement and can bound
@@ -212,25 +220,28 @@ pair's left image.
 A model whose inputs are not images, such as a keypoint matcher, measures one
 sample of its accuracy dataset instead of a frame. The script picks the sample
 from the dataset's validation list with `random.Random(0)` (for SuperGlue, one
-pair of `pairs_val.txt` whose images both hold 512 keypoints), passes its arrays
-to Core as `pyneat.Tensor` inputs on the tensor route (`preprocess.kind =
-InputKind.Tensor`, with resizing, color conversion and normalization off), and
-names the dataset and the sample in `workload`. Each timed sample also runs the
-CPU steps that turn the MPK's outputs into the model's result, such as
-SuperGlue's Sinkhorn iterations and match extraction, so throughput is what an
-application gets from inputs to matches, as for image models. The shared
-dataset-image test in `tests/test_model_report.py` skips a model without an
-image input, so its own `tests/benchmark/test_performance.py` checks the sample,
-the tensors and the CPU steps.
+pair of `pairs_val.txt` whose images both hold 512 keypoints), prepares its
+arrays once before the measurement, passes them to Core as `pyneat.Tensor`
+inputs on the tensor route (`preprocess.kind = InputKind.Tensor`, with resizing,
+color conversion and normalization off), and measures them with one
+`Model.benchmark()` call, as an image model does. Its throughput and latency
+cover the Model only. The CPU steps an application runs before or after it, such
+as LightGlue's keypoint encoding and match extraction or SuperGlue's Sinkhorn
+iterations and match extraction, stay in `accuracy.py`, and `workload` names
+each one as not timed. The shared dataset-image test in
+`tests/test_model_report.py` skips a model without an image input, so its own
+`tests/benchmark/test_performance.py` checks the sample, the tensors and the
+benchmark request.
 
 A speech recognition model measures recordings of its accuracy dataset, and
 every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
-Nemotron 3.5 ASR Streaming 0.6B, and the Whisper models read FLEURS en-US test.
+Nemotron 3.5 ASR Streaming 0.6B, Cohere Transcribe 2.0 Nano and the Whisper models
+read FLEURS en-US test.
 For Parakeet and Nemotron, `performance_recordings` in
 [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
 first recordings in filename order that together hold at least 30 s of audio,
-and each recording stays whole. The Whisper models measure window clips, which
-the end of this section describes.
+and each recording stays whole. Cohere and Whisper measure clips made from
+whole recordings, as described below.
 [`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
 then times them. One pass transcribes each recording once, one after another,
 each from fresh model state, as fast as the model allows. Two warm-up passes run
@@ -240,20 +251,24 @@ above 1 is faster than real time. `latency_avg_ms` and its percentiles are the
 time for one step whose audio is ready, such as one Parakeet window or one
 Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
 `decoder_latency_ms` are the mean time of that step's log-mel features, its
-encoder call with its tensors, and its token decoding. A recording's first step
-also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+encoder call with its tensors, and its token decoding. When a recording's first
+step sets up the model, as for Parakeet and Nemotron, only `rtfx` includes it.
+
+For Cohere and Whisper, `window_clips` in `fleurs.py` joins consecutive recordings
+in filename order while they fit in one window. The script times the first 10
+clips. A FLEURS recording lasts about 10 s, so timing one recording per request
+would mostly measure padding. Each clip takes one step, which counts toward both
+`rtfx` and latency. Cohere uses a 35 s window and times the frontend, encoder and
+decoder separately.
+
 A Whisper model runs behind Neat's GenAI server, which takes one whole recording
 per request and transcribes it in one 30 s window. Shorter audio is padded with
 silence, and audio past 30 s is dropped. Both Whisper scripts read the window
 from `n_samples` and `sampling_rate` in the deployment's
 `devkit/preprocessor_config.json`, and send each request through
 [`tools/model_inputs/genai_transcription.py`](../tools/model_inputs/genai_transcription.py).
-Its performance measures clips: `window_clips` in `fleurs.py` joins consecutive
-recordings in filename order as far as whole recordings fit in the window, and
-the script measures the first 10 clips. A FLEURS recording holds about 10 s, so one recording per request would
-time mostly the padding. Its step is one clip, its first step counts toward the
-latencies, and its report holds no stage latencies, because the script cannot
-time the stages apart from outside the server. Both Whisper scripts stop with an
+Whisper reports no stage latencies because the script cannot time the stages
+separately from outside the server. Both Whisper scripts stop with an
 error for a recording longer than the window, whose transcript would miss the rest.
 The report holds no `throughput_fps` and no `energy_per_inference_joules`,
 because a step of one model holds a different amount of audio from a step of
@@ -353,7 +368,7 @@ whole unless each component also carries `metrics`, `workload` and `telemetry`
 measured alone, so the model's publication fails without them.
 The model page keeps the whole-model result as the headline and lists each
 component's own latency and throughput in the Performance card, under the whole
-model's Throughput and Latency rows, in both the customer and developer views.
+model's Pipeline throughput and Pipeline latency rows, in both the customer and developer views.
 
 Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where `fps_i` is component i's
 throughput alone on the same board and `n_i` the inferences of it one output needs,
@@ -446,7 +461,7 @@ keeps under each component:
 - `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`, the
   time the MLA spends executing the stage, which MLA-RT's `--stats` file reports
   as `tile.lat`. The model browser shows a component's sum as its
-  [MLA-only latency](model-browser.md#the-model-page).
+  [accelerator-only latency](model-browser.md#the-model-page).
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
 A stage index counts all executable stages, including CPU (`A65`) stages, so MLA
@@ -516,7 +531,7 @@ throughput pass:
 
 | Metric | Reading |
 | --- | --- |
-| `peak_power_watts` | Peak SoM power; the browser shows each power rail from the report's telemetry |
+| `peak_power_watts` | Peak SoM power; the browser's developer view shows each power rail from the report's telemetry |
 | `avg_mla_power_watts`, `peak_mla_power_watts` | MLA rail power |
 | `avg_die_temperature_c`, `peak_die_temperature_c` | SoC temperature: the hottest on-die sensor at each sample |
 | `avg_board_temperature_c`, `peak_board_temperature_c` | SoM temperature: the hotter of the top-side and bottom-side board sensors |
@@ -586,7 +601,11 @@ without recompiling. See
 ## LLiMa text and image performance
 
 LLMs and VLMs declare `performance: {}`. The stage uses Core's LLiMa runtime and
-MoLE from the LLiMa revision that `deps/manifest.json` pins.
+MoLE from the LLiMa release that `deps/manifest.json` pins. It is the release of the
+same version as the Core release, such as `llima@v0.6.2` beside `core@v0.6.2`. Installing
+Core puts LLiMa's runtime packages of its version on the DevKit, but not MoLE, which the
+LLiMa pin installs and which drives that runtime. `resolve-benchmark-runtime`
+rejects any other LLiMa pin.
 
 | Deployment | Workloads |
 | --- | --- |

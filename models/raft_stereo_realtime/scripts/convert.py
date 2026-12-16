@@ -1,24 +1,25 @@
-"""Publish RAFT-Stereo's pinned realtime checkpoint as the weights.pth that surgery.py builds the network from.
+"""Export RAFT-Stereo's realtime network from its pinned checkpoint with surgery.py as one static graph, and check the
+exported ONNX against the network's iterative form.
 
-Conversion only changes the file format: princeton-vl saved raftstereo-realtime.pth from a DataParallel wrapper, so
-every tensor is named under module.; the conversion drops that prefix, and surgery.py rebuilds and exports the network
-for the MLA at compile time.
+surgery.py rebuilds the network in PyTorch with its MLA rewrites and exports it to a temporary directory. The graph is
+moved into --output-dir only after it matched on every seeded synthetic pair.
 """
 
 from __future__ import annotations
 
 import argparse
+import shutil
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
+from surgery import SEEDS, prepare_model, upstream_parity_errors
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "raftstereo-realtime.pth"
-WRAPPER = "module."
 
 
 def validate_source(source: dict[str, Any]) -> None:
@@ -27,23 +28,18 @@ def validate_source(source: dict[str, Any]) -> None:
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
 
 
-def unwrap(state: dict[str, Any]) -> dict[str, Any]:
-    """The network's state dict under its own module names, from the DataParallel checkpoint's."""
-    wrapped = [name for name in state if not name.startswith(WRAPPER)]
-    if not state or wrapped:
-        raise ValueError(f"Expected every tensor of {CHECKPOINT} under {WRAPPER!r}; found {wrapped[:3]}")
-    return {name.removeprefix(WRAPPER): value for name, value in state.items()}
-
-
 def convert(checkpoint: Path, output_dir: Path) -> Path:
-    import torch
-
     output_dir.mkdir(parents=True, exist_ok=False)
-    (weights,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / weights
-    torch.save(unwrap(torch.load(checkpoint, map_location="cpu", weights_only=True)), output)
-    print(f"Wrote {output}")
-    return output
+    output_graph = output_dir / "model.onnx"
+    with tempfile.TemporaryDirectory(prefix="raft_stereo_realtime-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        parity_errors = upstream_parity_errors(checkpoint, graph)
+        shutil.move(graph, output_graph)
+    print(
+        f"Seeded stereo-pair iterative/ONNX disparity check passed with seeds {SEEDS.start}-{SEEDS.stop - 1} "
+        f"(max {max(parity_errors):.1e} px): {output_graph}"
+    )
+    return output_graph
 
 
 def main() -> None:

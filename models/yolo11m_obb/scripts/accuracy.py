@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -16,6 +15,7 @@ import numpy as np
 import pyneat
 import shapely
 from calibration import IMAGE_SIZE, decode_image, letterbox_geometry, preprocess_tile, tile_windows
+from model_inputs import subset
 from model_report import log
 
 IMAGES = "val/images"
@@ -296,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="dota-v1-0-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of images")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     dataset = Path(dataset_dir)
@@ -306,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     available = sorted(path.name for path in image_dir.glob("*.jpg"))
     if len(available) != VAL_IMAGES:
         raise SystemExit(f"expected {VAL_IMAGES} DOTA-v1.0 val images, found {len(available)}")
-    names = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
+    names = subset.sample(available, args.limit)
 
     runner = None
     detections: dict[str, np.ndarray] = {}

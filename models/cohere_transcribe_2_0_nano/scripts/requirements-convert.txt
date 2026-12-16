@@ -4,3 +4,6 @@ tokenizers==0.23.3
 huggingface_hub==2.6.0
 safetensors==0.8.0
 numpy==2.5.5
+onnx==1.17.0
+onnxruntime==1.21.1
+onnxsim==0.7.3

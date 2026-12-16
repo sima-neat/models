@@ -15,11 +15,11 @@ required metric fails the stage in CI.
 
 | Metric | Label | Unit | Better | Comes from |
 | --- | --- | --- | --- | --- |
-| `latency_avg_ms` (required) | Average latency | ms | lower | Core `latency_ms` |
-| `latency_p50_ms` | Latency p50 | ms | lower | Core `latency_p50_ms` |
-| `latency_p95_ms` | Latency p95 | ms | lower | Core `latency_p95_ms` |
-| `latency_p99_ms` | Latency p99 | ms | lower | Core `latency_p99_ms` |
-| `throughput_fps` (required) | Throughput | inferences/s | higher | Core `fps` |
+| `latency_avg_ms` (required) | Pipeline latency | ms | lower | Core `latency_ms` |
+| `latency_p50_ms` | Pipeline latency p50 | ms | lower | Core `latency_p50_ms` |
+| `latency_p95_ms` | Pipeline latency p95 | ms | lower | Core `latency_p95_ms` |
+| `latency_p99_ms` | Pipeline latency p99 | ms | lower | Core `latency_p99_ms` |
+| `throughput_fps` (required) | Pipeline throughput | inferences/s | higher | Core `fps` |
 | `avg_power_watts` (required) | SoM power | W | lower | mean of telemetry `power_som_watts` |
 | `energy_per_inference_joules` (required) | Energy / inference | J/inference | lower | `avg_power_watts / throughput_fps` |
 | `peak_power_watts` | Peak SoM power | W | lower | maximum of `power_som_watts` |
@@ -70,12 +70,12 @@ of `throughput_fps` and `energy_per_inference_joules`:
 
 A step is what the model runs on one piece of audio that is ready, such as one
 window or one chunk of a streaming model. `latency_avg_ms` and its percentiles
-are the time of one step, and the three stage latencies add up to it. A
-recording's first step also sets the model up, so it counts toward `rtfx` and
-not toward the latencies. A model that cannot time its stages apart, such as
-one behind a server that takes a whole recording per request, reports no
-stage latencies. When its first step sets nothing up, its script says so, and
-that step counts toward the latencies too.
+measure one step. Every step counts toward `rtfx`. Exclude the first step
+from latency only when it sets up the model. Cohere Transcribe 2.0 Nano
+times one clip per step and includes every step in the latency.
+The three stage latencies add up to the mean step latency. A script that
+cannot time stages separately, such as a client of a transcription server,
+reports only the whole step's latency and `rtfx`.
 
 An `rtfx` above 1 is faster than real time. `rtfx` is the number to compare
 between speech models. The latency is not, because a step of one model holds a

@@ -105,6 +105,63 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     assert (sampled["evaluated_samples"], sampled["available_samples"]) == (1, 2)
 
 
+def test_fp32_baseline_scores_the_converted_graphs(load_script, tmp_path, monkeypatch, write_silent_fleurs):
+    baseline = load_script("fp32_baseline_accuracy")
+    model = tmp_path / "converted/model.onnx"
+    model.parent.mkdir()
+    model.touch()
+    output = tmp_path / "baseline.json"
+    write_silent_fleurs(tmp_path, {"sample.wav": 1})
+
+    def initialize(self, graphs, threads, language):
+        assert graphs == {"model": model, "decoder": model.with_name("decoder.onnx")}
+        assert language == "en"
+        self.runner = None
+
+    def transcribe(self, audio):
+        assert len(audio) == 16000
+        yield Step("sentence inserted", dict.fromkeys(STAGES, 0.0), 0.0)
+
+    monkeypatch.setattr(baseline.FP32Transcriber, "__init__", initialize)
+    monkeypatch.setattr(baseline.FP32Transcriber, "transcribe", transcribe)
+    arguments = ["--model", str(model), "--dataset", f"fleurs-en-us-test={tmp_path}", "--output", str(output)]
+
+    assert baseline.main(arguments) == 0
+
+    result = json.loads(output.read_text())
+    assert result["precision"] == "fp32"
+    assert result["evaluated_samples"] == result["available_samples"] == 1
+    assert result["transcripts"] == [
+        {"file": "sample.wav", "reference": "Sentence.", "transcript": "sentence inserted"}
+    ]
+    # One inserted word after the shared English normalization strips punctuation and case.
+    assert result["metrics"]["wer"] == 1.0
+    assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
+
+
+def test_fp32_encoder_feeds_every_input_channels_first(load_script):
+    baseline = load_script("fp32_baseline_accuracy")
+    inputs = {
+        "features": np.arange(6, dtype=np.float32).reshape(1, 3, 2, 1),
+        "padding_masks": np.array([1, 1, 0], np.float32).reshape(1, 3, 1, 1),
+        "attention_bias": np.array([0, -10000], np.float32).reshape(1, 1, 2, 1),
+    }
+    ports = [SimpleNamespace(name=name, shape=value.transpose(0, 3, 1, 2).shape) for name, value in inputs.items()]
+    states = np.arange(8, dtype=np.float32).reshape(1, 2, 4)
+
+    def run(outputs, feeds):
+        assert feeds.keys() == inputs.keys()
+        for name, value in inputs.items():
+            np.testing.assert_array_equal(feeds[name], value.transpose(0, 3, 1, 2))
+        return [states.ravel()]
+
+    transcriber = baseline.FP32Transcriber.__new__(baseline.FP32Transcriber)
+    transcriber.config = {"outputs": [{"shape": states.shape}]}
+    transcriber.encoder = SimpleNamespace(get_inputs=lambda: ports, run=run)
+
+    np.testing.assert_array_equal(transcriber.encode(inputs), states)
+
+
 @pytest.mark.parametrize(
     ("values", "accepted"),
     [
@@ -150,6 +207,9 @@ def test_runtime_marks_padding_as_surgery_does(load_script, valid):
         (35, [], [(0, 560000)]),
         # Each clip ends where the quietest stretch of its last 5 s starts, and the next clip starts there.
         (80, [33.0, 64.0], [(0, 528000), (528000, 1024000), (1024000, 1280000)]),
+        # The 49 candidate windows start at 30.0 through 34.8 seconds. A dip at 34.9 is outside the search.
+        (36, [34.8], [(0, 556800), (556800, 576000)]),
+        (36, [34.9], [(0, 480000), (480000, 576000)]),
         # A recording without a quiet stretch splits at the first one of the search.
         (36, None, [(0, 480000), (480000, 576000)]),
     ],

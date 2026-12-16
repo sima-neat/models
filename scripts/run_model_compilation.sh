@@ -66,9 +66,23 @@ print(json.dumps(matches[0]))
 COMPONENT_IDS="$(json_field component_ids <<< "$invocation")"
 IFS=',' read -ra components <<< "$COMPONENT_IDS"
 
-# compile.py receives the first component's source; multi-component recipes derive the rest from it.
-source_path="$("$PYTHON" -m model_registry fetch "$MODEL_DIR" --component "${components[0]}" \
-  ${cache_args[@]+"${cache_args[@]}"} --json | json_field path)"
+# compile.py receives one --model per file of the first component's source: each conversion output, or the one
+# pinned ONNX. Components of one invocation share that source.
+source_json="$("$PYTHON" -m model_registry fetch "$MODEL_DIR" --component "${components[0]}" \
+  ${cache_args[@]+"${cache_args[@]}"} --json)"
+# Only NUL cannot occur in a path. Keep fetch outside the process substitution so a failed fetch stops the build.
+model_args=()
+while IFS= read -r -d '' path; do
+  model_args+=(--model "$path")
+done < <("$PYTHON" -c '
+import json, os, sys
+paths = json.load(sys.stdin)["paths"]
+sys.stdout.buffer.write(b"".join(os.fsencode(path) + b"\0" for path in paths))
+' <<< "$source_json")
+if (( ${#model_args[@]} == 0 )); then
+  echo "model-registry fetch returned no model paths for $MODEL_ID" >&2
+  exit 1
+fi
 dataset_args=()
 resolve_single_dataset fetch-calibration
 if [[ -n "$DATASET" ]]; then
@@ -84,7 +98,7 @@ rm -rf "$PROFILE_OUTPUT_DIR"
 mkdir -p "$(dirname "$PROFILE_OUTPUT_DIR")"
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$PYTHON" "$MODEL_DIR/scripts/compile.py" \
-  --model "$source_path" \
+  "${model_args[@]}" \
   --output-dir "$PROFILE_OUTPUT_DIR" \
   --build-profile "$BUILD_PROFILE_ID" \
   --compile-invocation "$COMPILE_INVOCATION_ID" \

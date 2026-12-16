@@ -15,6 +15,7 @@ from pathlib import Path
 import accuracy
 import numpy as np
 import onnxruntime as ort
+from model_inputs import subset
 
 
 def original_frames(directory: Path) -> list[Path]:
@@ -55,7 +56,7 @@ def main(argv=None):
         if dataset_id != accuracy.DATASET:
             parser.error(f"--dataset must name {accuracy.DATASET}")
         images = accuracy.frames(Path(directory))
-    images = accuracy.selected_frames(images, args.limit)
+    images = subset.sample(images, args.limit)
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
     session = ort.InferenceSession(str(args.onnx), options, providers=["CPUExecutionProvider"])
