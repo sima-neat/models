@@ -9,7 +9,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-import yaml
 from model_inputs.librispeech import SAMPLE_RATE
 from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
@@ -24,11 +23,8 @@ def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> Non
     assert fleurs["evaluated_samples"] == fleurs["available_samples"]
 
 
-def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], model_dir: Path) -> None:
-    declared = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))["accuracy"]["samples"]
-    librispeech = accuracy["datasets"]["librispeech-val"]
-    assert librispeech["evaluated_samples"] == min(declared, librispeech["available_samples"])
-    assert librispeech["available_samples"] == 2939
+def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], declared_sample_scored) -> None:
+    declared_sample_scored(accuracy, "librispeech-val", available=2939)
 
 
 def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(

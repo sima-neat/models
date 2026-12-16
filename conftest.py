@@ -156,6 +156,20 @@ def declared_source(model_dir: Path) -> dict[str, Any]:
 
 
 @pytest.fixture
+def declared_sample_scored(model_dir: Path) -> Callable[..., None]:
+    """Assert that a dataset's accuracy report scored the sample model.yaml's accuracy.samples declares, clamped to
+    the dataset's size, less the recordings the script left out."""
+    declared = load_model(model_dir)["accuracy"]["samples"]
+
+    def check(accuracy: dict[str, Any], dataset_name: str, available: int, left_out: int = 0) -> None:
+        dataset = accuracy["datasets"][dataset_name]
+        assert dataset["available_samples"] == available
+        assert dataset["evaluated_samples"] == min(declared, available) - left_out
+
+    return check
+
+
+@pytest.fixture
 def load_script(model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], ModuleType]:
     """Import one of the model's scripts by its path under scripts/, such as "compile" or "calibration"."""
     for name in MISSING_MODULES:

@@ -79,9 +79,9 @@ accuracy:
 
 performance: {}
 
-# The model card's FLEURS score (google/fleurs, en_us, test) is for offline decoding of whole recordings, so it does
-# not match this package's buffered windows. scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the
-# package's own pipeline.
+# The model card's FLEURS and LibriSpeech test-other scores are for offline decoding of whole recordings, so they do
+# not match this package's buffered windows; the LibriSpeech one is kept below and not shown.
+# scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the package's own pipeline.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
@@ -93,10 +93,10 @@ reference_metrics:
   dataset: {id: librispeech, split: test-other}
   conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk; no language given; the seeded sample of 2,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores, re-scored with the shared scorer from the whole-split run's saved transcripts; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0477, wer_as_written: 0.0503, cer: 0.0253}
-# The model card's Open ASR Leaderboard table scores LibriSpeech test-other with offline decoding of whole
-# recordings, so it does not match this package's buffered windows either.
-- source: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/blob/541d1f99c6b0c3cd0b11a95167540bb8edefd82b/README.md
-  dataset: {id: librispeech, split: test-other}
-  conditions: Open ASR Leaderboard protocol in the model card; offline decoding of whole recordings; LibriSpeech test-other WER 3.59 as a percentage
-  note: The package scores a seeded sample of 2,000 of the 2,939 recordings in 14-second windows.
-  metrics: {wer: 0.0359}
+
+# The published table, kept for reference and not shown:
+# reference_metrics:
+# - source: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/blob/541d1f99c6b0c3cd0b11a95167540bb8edefd82b/README.md
+#   dataset: {id: librispeech, split: test-other}
+#   conditions: Open ASR Leaderboard protocol in the model card; offline decoding of whole recordings; LibriSpeech test-other WER 3.59 as a percentage
+#   metrics: {wer: 0.0359}

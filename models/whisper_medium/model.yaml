@@ -52,6 +52,8 @@ accuracy:
 
 performance: {}
 
+# The model card's model-index scores LibriSpeech test-other with decoding and normalization not stated, on the
+# whole split, while the package scores a seeded sample in one 30 s window, so it is kept below and not shown.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py
@@ -69,10 +71,10 @@ reference_metrics:
   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 1,999 recordings of a seeded sample of 2,000 of the librispeech-val dataset's 2,939 that fit the window, leaving out the 1 longer one; wer and cer after Whisper's English text normalization
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
   metrics: {wer: 0.0768, wer_as_written: 0.0845, cer: 0.0434}
-# The model card's model-index reports LibriSpeech test-other, scored by its authors with no decoding or
-# normalization stated. The package scores a seeded sample of 2,000, less the recordings longer than 30 s.
-- source: https://huggingface.co/openai/whisper-medium/blob/abdf7c39ab9d0397620ccaea8974cc764cd0953e/README.md
-  dataset: {id: librispeech, split: test-other}
-  conditions: Self-reported in the model card's model-index; LibriSpeech test-other WER 5.9 as a percentage, decoding and normalization not stated
-  note: The package scores the 1,999 recordings of a seeded sample of 2,000 that fit the 30-second window, not the whole split.
-  metrics: {wer: 0.059}
+
+# The published table, kept for reference and not shown:
+# reference_metrics:
+# - source: https://huggingface.co/openai/whisper-medium/blob/abdf7c39ab9d0397620ccaea8974cc764cd0953e/README.md
+#   dataset: {id: librispeech, split: test-other}
+#   conditions: Self-reported in the model card's model-index; LibriSpeech test-other WER 5.9 as a percentage, decoding and normalization not stated
+#   metrics: {wer: 0.059}

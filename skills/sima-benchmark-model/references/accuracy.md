@@ -63,8 +63,10 @@ image that has keypoint labels, in a fixed order. It passes the population and
 the limit to `sample` from `model_inputs.subset`. Without a limit, `sample`
 returns the whole population. With one, it returns that many, drawn with
 `random.Random(0)` and kept in the population's order, the same draw in every
-model. A speech model draws its recordings with `fleurs.sample`, which selects
-the same way. A protocol that counts classes or pairs passes those to `sample`
+model. A speech model that scores one dataset draws its recordings with
+`fleurs.sample`, which selects the same way; one that scores several passes each
+dataset's recordings and the limit to `subset.sample`, clamped to that dataset's
+size (speech recognition, below). A protocol that counts classes or pairs passes those to `sample`
 and scores each drawn one whole, so a DINO model's limit is a multiple of the
 50 images in an ImageNet class. Draw no subset any other way, such as the first
 n samples or a fixed number of classes, because `model.yaml` then no longer
@@ -72,7 +74,8 @@ declares what the published score covers. Without `accuracy.samples`, CI fails
 an accuracy run when a dataset's `evaluated_samples` is below its
 `available_samples`, so count in `available_samples` the population the script
 draws from. Keep the limit at or below the dataset's sample count, because
-`sample` stops with an error when the dataset holds fewer.
+`sample` stops with an error when the dataset holds fewer; only the clamped
+multi-dataset speech scripts take a limit above a dataset's size.
 
 Optional `scripts/requirements-accuracy.txt` pins extra wheels, which
 install into a separate folder beside PyNeat's environment and never into it.
