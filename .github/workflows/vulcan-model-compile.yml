@@ -197,16 +197,18 @@ jobs:
       # For a one-off try only, not to be merged: no Model Compiler build contains this LLiMa branch, so its
       # published compiler wheel is laid over the image, as LLiMa's own CI does. activate-model-compiler puts the
       # image's site-packages and bin first again, so the compile step sources the overlay after activating.
+      # LLIMA_COMMIT pins the branch's wheel to the first 12 digits of the commit it was built from.
       - name: Lay the LLiMa compiler of a branch over the read-only compiler image
         if: ${{ env.COMPILE_RUNNER == 'scripts/run_llima_compilation.sh' }}
         env:
-          LLIMA_BRANCH: feature/vla-action-models
+          LLIMA_BRANCH: feature/vla-openfly-whole-frame
+          LLIMA_COMMIT: 4a903a0b5d12
           SIMA_CLI_CHECK_FOR_UPDATE: "0"
         run: |
           set -euo pipefail
           sima_cli="${HOME}/.sima-cli/.venv/bin/sima-cli"
           test -x "$sima_cli"
-          package_spec="llima/compiler@${LLIMA_BRANCH}"
+          package_spec="llima/compiler@${LLIMA_BRANCH}:${LLIMA_COMMIT}"
           download="$RUNNER_TEMP/llima-compiler-wheel"
           overlay="$RUNNER_TEMP/llima-compiler"
           if ! "$sima_cli" neat install --env production --type wheel --json "$package_spec"; then
@@ -239,6 +241,7 @@ jobs:
           source "$RUNNER_TEMP/llima-compiler.sh"
           "$MODEL_COMPILER_PYTHON" - "$overlay" <<'PY'
           import importlib.metadata
+          import os
           import sys
           from pathlib import Path
 
@@ -252,6 +255,9 @@ jobs:
           if not commit:
               raise SystemExit("The LLiMa compiler wheel does not record the commit it was built from")
           print(f"Built from commit: {commit}")
+          # The wheel records a shorter prefix of the commit than the pin.
+          if not os.environ["LLIMA_COMMIT"].startswith(commit):
+              raise SystemExit(f"The LLiMa compiler wheel was built from {commit}, not {os.environ['LLIMA_COMMIT']}")
           print(f"sima_lmm imports from: {module}")
           if overlay not in module.parents:
               raise SystemExit(f"sima_lmm does not import from the overlay {overlay}")
