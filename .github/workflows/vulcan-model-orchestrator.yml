@@ -536,7 +536,7 @@ jobs:
       - name: Publish this candidate in the feature-branch catalog
         if: github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master'
         run: |
-          model-registry publish-branch-deployment --candidate _candidate/candidate.json \
+          model-registry publish-branch-deployment --candidate _candidate/candidate.json --git-sha "$GITHUB_SHA" \
             --api-url "$REGISTRY_API_URL" --read-api-url "$REGISTRY_READ_API_URL" --aws-region "$AWS_REGION"
 
       - name: Retain publication receipts even when publication fails

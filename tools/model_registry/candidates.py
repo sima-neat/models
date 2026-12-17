@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from .registry import (
     _head_matrix,
     _preflight_compilations,
     _public_registry_json,
+    _refresh_selected_benchmarks,
     canonical_sha256,
     publish_compilations,
     publish_packages,
@@ -37,9 +39,42 @@ def _save(path: Path, value: JsonObject) -> None:
     temporary.replace(path)
 
 
+def refresh_branch_benchmarks(
+    client: SigV4RegistryClient, candidate: JsonObject, *, repository: Path, revision: str,
+    read_api_url: str, read: ReadRequest,
+) -> None:
+    """Add links only while this revision and deployment are still selected."""
+    ref = candidate["git_ref"]
+    for attempt in range(8):
+        record, source = read_current_catalog(read, read_api_url, ref.removeprefix("refs/heads/"))
+        if not record or not source or record.get("catalog_revision") != revision or source.get("git_ref") != ref:
+            return
+        model_id, profile = candidate["model_id"], candidate["profile_id"]
+        entry = next((m for m in source["models"] if m["id"] == model_id), {})
+        selected = entry.get("branch_deployments", {}).get(profile, {})
+        if selected.get("deployment_id") != candidate["deployment_id"]:
+            return
+        document = copy.deepcopy(source)
+        _refresh_selected_benchmarks(repository, document, source, read_api_url, read,
+                                     model_id=model_id, profile_id=profile)
+        if document == source:
+            return
+        document["schema_version"] = 2
+        document.setdefault("pending_builds", [])
+        body = {"initialize": False, "previous_snapshot": record["canonical_sha256"], "catalog": document}
+        try:
+            client.request("POST", f"/v1/repositories/sima-neat/models/catalogs/{revision}/snapshots",
+                           body, "branch-benchmarks-" + canonical_sha256(body))
+            return
+        except RegistryPublicationError as exc:
+            if "catalog_snapshot_conflict" not in str(exc) or attempt == 7:
+                raise
+
+
 def publish_branch_deployment(
     candidate_file: str | Path, *, api_url: str, read_api_url: str, aws_region: str,
     request: Request | None = None, read_request: ReadRequest | None = None,
+    revision: str | None = None,
 ) -> JsonObject:
     """Select a finalized candidate in its source feature catalog without approving it."""
     path = Path(candidate_file)
@@ -75,6 +110,9 @@ def publish_branch_deployment(
                 raise
             continue
         _save(path.parent / "branch-publication.json", result)
+        if revision:
+            refresh_branch_benchmarks(client, candidate, repository=Path.cwd(), revision=revision,
+                                      read_api_url=read_api_url, read=read_request or _public_registry_json)
         return result
     raise AssertionError("unreachable")
 

@@ -93,9 +93,69 @@ def test_branch_publication_cli_stays_ci_only_and_forwards_arguments(candidate, 
     monkeypatch.setattr("model_registry.candidates.publish_branch_deployment", publish)
     args = ["publish-branch-deployment", "--candidate", str(candidate), "--api-url", "https://writer.invalid",
             "--read-api-url", "https://reader.invalid", "--aws-region", "us-west-2"]
+    args.extend(["--git-sha", "a" * 40])
     assert main(args) == 0
     assert calls == [(candidate, {"api_url": "https://writer.invalid", "read_api_url": "https://reader.invalid",
-                                 "aws_region": "us-west-2"})]
+                                 "aws_region": "us-west-2", "revision": "a" * 40})]
     assert json.loads(capsys.readouterr().out) == result
     with pytest.raises(SystemExit, match="2"):
         author_main(args)
+
+
+@pytest.mark.parametrize("change", ["none", "revision", "deployment"])
+def test_branch_benchmark_refresh_rechecks_selection_after_conflict(candidate, change):
+    receipt = dict(json.loads(candidate.read_text()), model_id="gpt_oss_20b", profile_id="w4a16")
+    candidate.write_text(json.dumps(receipt))
+    profile = receipt["profile_id"]
+    selection = {"deployment_id": receipt["deployment_id"],
+                 "artifacts": [{"component_id": "model", "run_id": "selected"}]}
+    entry = {"id": receipt["model_id"], "build_on_demand": True, "builds": [],
+             "build_requirements": {profile: {"invocations": [
+                 {"component_ids": ["model"], "compile_fingerprint": "a" * 64}]}},
+             "branch_deployments": {profile: selection}}
+    document = {"git_ref": receipt["git_ref"], "models": [entry]}
+    catalog = {"catalog_revision": "a" * 40, "document": document, "canonical_sha256": "b" * 64}
+    writes = []
+
+    def write(method, path, body, key):
+        if path.endswith("/branch-deployments"):
+            return {"result_snapshot": catalog["canonical_sha256"]}
+        assert path.endswith("/catalogs/" + "a" * 40 + "/snapshots")
+        assert not body["initialize"]
+        assert body["previous_snapshot"] == catalog["canonical_sha256"]
+        model = body["catalog"]["models"][0]
+        assert len(model["benchmark_fingerprints"][profile]["performance"]) == 64
+        assert model["branch_deployments"] == entry["branch_deployments"]
+        writes.append(body)
+        if len(writes) == 1:
+            catalog["canonical_sha256"] = "c" * 64
+            if change == "revision":
+                catalog["catalog_revision"] = "d" * 40
+            if change == "deployment":
+                selection["deployment_id"] = "replacement"
+            raise RegistryPublicationError("catalog_snapshot_conflict")
+        return {}
+
+    publish_branch_deployment(candidate, api_url="https://writer.invalid", read_api_url="https://reader.invalid",
+                              aws_region="us-west-2", request=write, read_request=lambda _: {"catalog": catalog},
+                              revision="a" * 40)
+    assert len(writes) == (2 if change == "none" else 1)
+    assert "benchmark_fingerprints" not in entry
+
+
+@pytest.mark.parametrize("change", ["requirements", "branch"])
+def test_branch_refresh_does_not_link_released_or_inherited_selections(change):
+    from pathlib import Path
+
+    from model_registry.registry import _refresh_selected_benchmarks
+
+    ref = "refs/heads/feature"
+    prior = {"id": "removed", "build_requirements": {"profile": {"version": 1}},
+             "branch_deployments": {"profile": {}}}
+    entry = {"id": prior["id"], "build_on_demand": True, "build_requirements": prior["build_requirements"]}
+    if change == "requirements":
+        entry["build_requirements"] = {"profile": {"version": 2}}
+    source = {"git_ref": "refs/heads/other" if change == "branch" else ref, "models": [prior]}
+    _refresh_selected_benchmarks(Path.cwd(), {"git_ref": ref, "models": [entry]}, source,
+                                 "https://reader.invalid", lambda _: pytest.fail("unexpected read"))
+    assert "benchmark_fingerprints" not in entry

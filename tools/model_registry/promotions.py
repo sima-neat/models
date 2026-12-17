@@ -18,7 +18,7 @@ from .registry import (
     RegistryPublicationError,
     SigV4RegistryClient,
     _public_registry_json,
-    _refresh_approved_benchmarks,
+    _refresh_selected_benchmarks,
     canonical_sha256,
     read_current_catalog,
 )
@@ -215,7 +215,7 @@ def refresh_benchmarks(
         document = copy.deepcopy(catalog["document"])
         document["schema_version"] = 2
         document.setdefault("pending_builds", [])
-        _refresh_approved_benchmarks(
+        _refresh_selected_benchmarks(
             repository, document, catalog["document"], read_api_url, read,
             model_id=record["source"]["model_id"], profile_id=record["source"]["profile_id"],
         )

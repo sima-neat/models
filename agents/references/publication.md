@@ -208,8 +208,9 @@ their profiles (`_without_selections`), because the registry rejects fingerprint
 profile without a build. A new conversion-backed model enters the catalog once a plan
 selects its conversion.
 
-On `develop` and `main`, `_refresh_approved_benchmarks` recomputes the benchmark
-fingerprints of each approved deployment from its producing runs.
+On `develop` and `main`, `_refresh_selected_benchmarks` recomputes the benchmark
+fingerprints of each approved deployment from its producing runs. On feature branches,
+it uses the branch selections whose build requirements still match.
 
 The model browser reads the current snapshot, its runs, and download URLs through the
 registry's read API.

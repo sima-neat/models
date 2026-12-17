@@ -1218,7 +1218,7 @@ def test_approved_onnx_catalog_and_manual_benchmark_use_the_same_fingerprint(
 
 
 def test_approved_profile_without_a_benchmark_declaration_drops_legacy_fingerprints(monkeypatch):
-    from model_registry.registry import _refresh_approved_benchmarks
+    from model_registry.registry import _refresh_selected_benchmarks
 
     # Old automatic measurements must not survive approval after a declaration is removed.
     model_id = "gpt_oss_20b"
@@ -1228,7 +1228,7 @@ def test_approved_profile_without_a_benchmark_declaration_drops_legacy_fingerpri
     monkeypatch.setattr("model_registry.registry.load_and_validate_model", lambda *args: model)
     document = {"git_ref": "refs/heads/develop", "models": [{"id": model_id, "builds": [],
         "approved_deployments": {"w4a16": {}}, "benchmark_fingerprints": {"w4a16": {"accuracy": "a" * 64}}}]}
-    _refresh_approved_benchmarks(ROOT, document, document, "https://reader.example.invalid", lambda url: {})
+    _refresh_selected_benchmarks(ROOT, document, document, "https://reader.example.invalid", lambda url: {})
     assert "benchmark_fingerprints" not in document["models"][0]
 
 
@@ -1720,7 +1720,7 @@ def test_main_seeds_a_new_revision_with_the_builds_develop_finished(monkeypatch,
         {"model_id": "x", "build_profile_id": "w8a8", "component_ids": ["model"], "compile_fingerprint": "k"},
     ])
     monkeypatch.setattr("model_registry.registry.build_catalog_snapshot", lambda **kwargs: kwargs["previous"])
-    monkeypatch.setattr("model_registry.registry._refresh_approved_benchmarks", lambda *args, **kwargs: None)
+    monkeypatch.setattr("model_registry.registry._refresh_selected_benchmarks", lambda *args, **kwargs: None)
     result = publish_catalog(
         repository=ROOT, api_url="https://registry.example.invalid",
         read_api_url="https://registry.example.invalid", aws_region="us-west-2",
@@ -1898,7 +1898,7 @@ def test_catalog_conflict_rereads_the_catalog_and_publishes_both_builds(monkeypa
 def test_catalog_conflict_reads_each_approved_checksum_once(monkeypatch) -> None:
     publish, calls, _ = _conflicting_publishers(monkeypatch, conflicts=2)
     caches = []
-    monkeypatch.setattr("model_registry.registry._refresh_approved_benchmarks",
+    monkeypatch.setattr("model_registry.registry._refresh_selected_benchmarks",
                         lambda *args, digests: caches.append(digests))
 
     publish()

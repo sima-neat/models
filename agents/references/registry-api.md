@@ -68,7 +68,7 @@ repository. It passes the credentials on stdin the same way.
 | `GET /v1/runs/{id}/artifacts/{name}` | no, or yes under `MODEL_REGISTRY_IAM_READ_API_URL` | conversion fetches, `plan-stages`, `stage-registry-build`, `download-build`, `publish-catalog`, the model browser |
 | `GET {repository}/catalogs/{revision}` | no | the model browser |
 | `GET {repository}/catalogs/current?git_ref=` | no | `plan-stages`, `publish-catalog`, `publish-branch-deployment`, `scripts/model_promotion.py`, `check-main-merge`, `plan-promoted-benchmarks`, the model browser |
-| `POST {repository}/catalogs/{revision}/snapshots` | yes | `publish-catalog`, `scripts/model_promotion.py` (benchmark refresh) |
+| `POST {repository}/catalogs/{revision}/snapshots` | yes | `publish-catalog`, `publish-branch-deployment`, `scripts/model_promotion.py` (benchmark refresh) |
 | `GET {repository}/resolve?run_type=&fingerprint=` | no | `plan-stages`, the model browser |
 | `GET {repository}/runs`, `/branches` | no | the model browser |
 | `GET {repository}/models/filters`, `POST {repository}/catalog-selections`, `/catalog-selections/default` | read no, write yes | `publish-selection` |

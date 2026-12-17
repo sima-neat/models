@@ -427,22 +427,32 @@ def _catalog_outputs(model: JsonObject) -> tuple[list[JsonObject], list[JsonObje
     return builds, packages
 
 
-def _refresh_approved_benchmarks(
+def _refresh_selected_benchmarks(
     root: Path, document: JsonObject, source: JsonObject, read_api_url: str, read: ReadRequest,
     *, model_id: str | None = None, profile_id: str | None = None, digests: dict[str, str] | None = None,
 ) -> None:
-    """Point at the approved producing runs, without changing approval-owned outputs or fingerprint formats.
+    """Point at the selected producing runs without changing server-owned selections.
 
     A caller that refreshes repeatedly passes `digests`, so each run's immutable MPK checksum is read once.
     """
-    if document.get("git_ref") not in {"refs/heads/develop", "refs/heads/main"}:
+    ref = document.get("git_ref")
+    approved = ref in {"refs/heads/develop", "refs/heads/main"}
+    if not approved and (not ref or ref == "refs/heads/master" or source.get("git_ref") != ref):
         return
+    field = "approved_deployments" if approved else "branch_deployments"
     previous = {model["id"]: model for model in source.get("models", [])}
     digests = {} if digests is None else digests
     for entry in document.get("models", []):
         if model_id is not None and entry["id"] != model_id:
             continue
-        selections = previous.get(entry["id"], {}).get("approved_deployments", {})
+        prior = previous.get(entry["id"], {})
+        selections = prior.get(field, {})
+        if not approved:
+            # The server releases a branch selection when its requirements change.
+            requirements = entry.get("build_requirements", {})
+            selections = {key: value for key, value in selections.items()
+                          if entry.get("build_on_demand") and key in requirements
+                          and requirements[key] == prior.get("build_requirements", {}).get(key)}
         if not selections:
             continue
         model = load_and_validate_model(root / "models" / entry["id"])
@@ -457,7 +467,7 @@ def _refresh_approved_benchmarks(
             if not stages:
                 continue
             builds = {build["component_id"]: build for build in _catalog_outputs({
-                "approved_deployments": {selected_profile: selection},
+                field: {selected_profile: selection}, "build_requirements": entry.get("build_requirements", {}),
             })[0]}
             if set(builds) != {component["id"] for component in model["components"]}:
                 continue
@@ -1202,7 +1212,7 @@ def publish_catalog(
             all_models=models,
             matrix=matrix,
         )
-        _refresh_approved_benchmarks(
+        _refresh_selected_benchmarks(
             root, document, target_catalog.get("document", {}) if target_catalog else {}, read_api_url, read,
             digests=digests,
         )

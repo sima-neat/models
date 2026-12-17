@@ -394,6 +394,7 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
         "publish-branch-deployment", help="select a finalized candidate in its source feature-branch catalog"
     )
     branch_deployment.add_argument("--candidate", type=Path, required=True)
+    branch_deployment.add_argument("--git-sha", help="refresh benchmark links from this checkout revision")
     branch_deployment.add_argument("--api-url", required=True)
     branch_deployment.add_argument("--read-api-url", required=True)
     branch_deployment.add_argument("--aws-region", default="us-west-2")
@@ -1297,6 +1298,7 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
 
             result = publish_branch_deployment(
                 args.candidate, api_url=args.api_url, read_api_url=args.read_api_url, aws_region=args.aws_region,
+                revision=args.git_sha,
             )
             print(json.dumps(result, sort_keys=True))
             return 0

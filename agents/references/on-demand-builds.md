@@ -204,7 +204,7 @@ branch.
   model entry it carries over (`_without_selections`), because the registry rejects a
   snapshot that holds another ref's selections. It also drops the `benchmark_fingerprints`
   of those profiles, because the registry rejects fingerprints of a profile without a build.
-  On `develop` and `main`, `_refresh_approved_benchmarks` recomputes them.
+  `_refresh_selected_benchmarks` recomputes them for selections the target branch retains.
 - Readers resolve a selection through `_catalog_outputs` in `registry.py`. A branch
   selection wins over an approved one for the same profile, and both replace the
   profile's raw `builds` and `packages`. A completed run that is not selected cannot
@@ -227,6 +227,8 @@ on every branch except `develop`, `main`, and `master`. `publish_branch_deployme
 4. On `catalog_snapshot_conflict`, read the catalog again and retry, up to eight attempts.
    Each attempt derives a new key from its body.
 5. Save the result as `branch-publication.json`.
+6. With `--git-sha`, refresh the selected profile’s benchmark fingerprints in a catalog
+   snapshot. On conflict, read the selection again. Stop if the revision or deployment changed.
 
 A failed selection can be retried by rerunning the job. It does not recompile. The
 selection makes the candidate the branch's download for that profile. It does not approve
@@ -254,7 +256,7 @@ Its `promoted_missing` input queues the missing benchmarks of promoted builds on
 `develop` or `main` ([manual dispatch](ci-flow.md#manual-dispatch)). It queues a profile
 only for stages its catalog entry lists under `benchmark_fingerprints`
 (`plan_promoted_benchmarks` in `stage_plan.py`). The promotion report job and
-`publish_catalog` write those through `_refresh_approved_benchmarks` in `registry.py`.
+`publish_catalog` write those through `_refresh_selected_benchmarks` in `registry.py`.
 
 ## Forced rebuilds
 
