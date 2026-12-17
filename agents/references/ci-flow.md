@@ -203,8 +203,10 @@ because only a call can be fanned out a second time.
 Batches start at once, so they change no concurrency. A failed build stops neither its batch
 nor another one, and `needs.<outer job>.result` is `failure` when any build failed.
 **Re-run failed jobs** reruns only the failed builds, in the batch they ran in, because the
-batches come from a job output the rerun keeps. A cancel ends every batch, as it ends a flat
-matrix, but a run of several hundred builds takes minutes to show as completed.
+batches come from a job output the rerun keeps. In sandbox runs of up to 768 builds a cancel
+started no new build, though the largest took over 5 minutes to show as completed. One cancel
+made while the matrices were still expanding started 289 more build jobs, for no known cause,
+so check the first large cancelled run here for builds that start after the cancel.
 
 Two limits remain ([Limits](../rules.md#limits)). GitHub fails a job whose outputs together
 exceed 1,048,576 bytes, counted as UTF-16, so about 524,000 ASCII characters. `split-matrix`

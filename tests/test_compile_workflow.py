@@ -850,6 +850,17 @@ done
     assert recorded.stat().st_size > ENVIRONMENT_VARIABLE_LIMIT
 
 
+@pytest.mark.parametrize(("entries", "expected"), [
+    ([{"build_on_demand": False}, {}], "false"),
+    ([{}, {"build_on_demand": True}], "true"),
+])
+def test_authorization_says_whether_the_run_builds_an_on_demand_model(entries, expected) -> None:
+    script = step(load(WORKFLOW)["jobs"]["authorize-runner-classes"], "Authorize the selected runner requests")["run"]
+    program = re.search(r"has_on_demand=\"\$\(jq -r '([^']*)'", script).group(1)
+
+    assert run_jq(program, {"include": entries}) == (expected == "true")
+
+
 @pytest.mark.parametrize(("branch", "on_demand", "publishable", "expected"), [
     ("feature/llima-models", True, "false", True),
     ("feature/llima-models", False, "false", False),

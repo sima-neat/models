@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -218,18 +219,15 @@ def test_validate_models_checks_every_manifest(capsys) -> None:
     assert '"valid": true' in output
 
 
-def test_validate_models_accepts_more_automatic_invocations_than_one_matrix_expands(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    # CI runs the builds in batches, so only the size of the authorized matrix limits them.
+def test_validate_models_accepts_more_automatic_invocations_than_one_matrix_expands(tmp_path: Path, capsys) -> None:
+    # CI runs the builds in batches, so only the size of the authorized matrix limits them. 87 models of 3 automatic
+    # invocations each build 261, one more than GitHub's 256 per matrix plus a second batch's worth.
     repository = repository_without_w16a16_accuracy(tmp_path)
-    build_matrix = cli.build_matrix
-    monkeypatch.setattr(
-        "model_registry.cli.build_matrix",
-        lambda *args, **kwargs: {"include": build_matrix(*args, **kwargs)["include"] * 171},
-    )
+    for index in range(86):
+        shutil.copytree(repository / "models" / "resnet_50", repository / "models" / f"resnet_50_copy_{index:03d}")
 
-    assert main(["validate-models", "--repository", str(repository)]) == 0, capsys.readouterr().err
+    assert main(["validate-models", "--repository", str(repository), "--json"]) == 0, capsys.readouterr().err
+    assert '"model_count": 87' in capsys.readouterr().out
 
 
 def test_validate_models_rejects_automatic_builds_whose_authorized_matrix_outgrows_one_jobs_outputs(
