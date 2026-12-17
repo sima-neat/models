@@ -193,6 +193,12 @@ the script's options. It rejects a Core result that holds a non-finite number.
 
 ## Multi-component models
 
+When large feature tensors make the default profiling queues exhaust CMA, set
+`ModelOptions.advanced_execution.internal_queue_depth` to the application's bounded
+depth before constructing the profiling Model. In [Modalix DevKit validation](https://github.com/sima-neat/models/pull/1536),
+Core 0.6.2 profiling at depth 1 collected MLA layer/stage stats and execution plans
+for all 13 components using existing packages after default queues exhausted CMA.
+
 A multi-component script measures every MPK and the CPU work between them as one
 pipeline. RF-DETR's
 [script](https://github.com/sima-neat/models/blob/main/models/rf_detr_nano/scripts/performance.py)

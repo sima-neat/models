@@ -1,0 +1,6 @@
+# Install into an already activated Model Compiler environment on the compile machine.
+onnx==1.17.0
+onnxruntime==1.21.1
+onnxsim==0.7.3
+jsonschema==4.23.0
+PyYAML==6.0.2
