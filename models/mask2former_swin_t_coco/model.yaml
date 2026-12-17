@@ -21,6 +21,8 @@ upstream:
   revision: 22c4a2f15dc88149b8b8d9f4d42c54431fbd66f6
   derived_from: https://github.com/facebookresearch/Mask2Former/tree/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a
 
+# surgery.py rebuilds the checkpoint in PyTorch for the compiler; the conversion publishes one graph per component,
+# in compile order.
 conversion:
   source:
     repository: facebook/mask2former-swin-tiny-coco-instance
@@ -29,13 +31,14 @@ conversion:
     files:
       config.json: {sha256: 86e17340334de554d19f0ed176ca97ada069b72a40dfc880db6d07043e9a56ec, size_bytes: 79763}
       model.safetensors: {sha256: 3550e8b21381d082c4d12b06a4b7c5f0f4a530125eee4c5f264b1e5f43dfab80, size_bytes: 189998168}
+  outputs: [backbone_0.onnx, backbone_1.onnx, pixel_decoder_0.onnx, pixel_decoder_1.onnx, pixel_decoder_2.onnx,
+    pixel_decoder_3.onnx, pixel_decoder_4.onnx, pixel_decoder_5.onnx, pixel_decoder_6.onnx, pixel_decoder_7.onnx,
+    pixel_decoder_8.onnx, pixel_decoder_9.onnx, pixel_decoder_10.onnx, pixel_decoder_11.onnx, pixel_decoder_12.onnx,
+    transformer_decoder.onnx]
 
 compilation:
   format: onnx
-  source:
-    uri: https://artifacts.stg.neat.sima.ai/models-onnx/mask2former_swin_t_coco/aed70d203241d55926326fa141f35ad523c7ad7797fcdc781c81ac392d1b09ce/41450724183-1/model.onnx
-    sha256: aed70d203241d55926326fa141f35ad523c7ad7797fcdc781c81ac392d1b09ce
-    size_bytes: 227346436
+  source: conversion
   # Each part compiles apart, one MLA segment each; the CPU only prepares the image and decodes the instances. The
   # backbone compiles as two components; the pixel decoder as two per deformable attention layer (four heads each),
   # plus one for its 1/4 level. Compiled whole, the backbone and the pixel decoder each took 25-30 GiB, and the CI

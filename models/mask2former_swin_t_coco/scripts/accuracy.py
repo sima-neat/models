@@ -1,8 +1,8 @@
 """Measure Mask2Former's COCO mask AP and AR with its MPKs on a Modalix board.
 
 Given one --mpk <component>=<path> per component and --dataset coco-2017-val=<extracted directory>, the script
-runs each val2017 image through the five components (pipeline.py), and decodes instances
-as Mask2Former's instance inference does (pipeline.decode): the top 100 (query, class) pairs by class probability,
+runs each val2017 image through the sixteen components, each input taking the earlier output of the same name, and
+decodes instances as Mask2Former's instance inference does: the top 100 (query, class) pairs by class probability,
 each mask upsampled to the image and thresholded at 0, each score the class probability times the mean mask
 probability inside the mask. The instances are scored with COCO's mask AP and AR.
 """
@@ -13,8 +13,6 @@ import argparse
 import contextlib
 import io
 import json
-import random
-import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -25,14 +23,48 @@ import cv2
 import model_report
 import numpy as np
 import pyneat
+from calibration import IMAGE_SIZE, preprocess_image
 from faster_coco_eval import COCO, COCOeval_faster
 from faster_coco_eval.core import mask as mask_util
-from pipeline import CLASSES, COMPONENTS, IMAGE_SIZE, MASK_SIZE, OUTPUT_SHAPES, QUERIES, preprocess, route
+from model_inputs import subset
+from model_report import log
 
+PIXEL_LAYERS = 6  # same as surgery.PIXEL_LAYERS
+# Each component's inputs and outputs by name, in the order the components run, same as surgery.INTERFACES: each
+# deformable layer runs as two components, the first returning its heads' share of the output projection (partial),
+# the second completing the layer (tokens).
+INPUTS = {
+    "backbone_0": ("image",),
+    "backbone_1": ("stage3_input",),
+    "pixel_decoder_0": ("features1", "features2", "features3"),
+    **{f"pixel_decoder_{2 * layer}": (f"tokens{layer - 1}",) for layer in range(1, PIXEL_LAYERS)},
+    **{
+        f"pixel_decoder_{2 * layer + 1}": ("embedded" if layer == 0 else f"tokens{layer - 1}", f"partial{layer}")
+        for layer in range(PIXEL_LAYERS)
+    },
+    f"pixel_decoder_{2 * PIXEL_LAYERS}": (f"tokens{PIXEL_LAYERS - 1}", "features0"),
+    "transformer_decoder": ("mask_features", f"tokens{PIXEL_LAYERS - 1}"),
+}
+OUTPUTS = {
+    "backbone_0": ("features0", "features1", "stage3_input"),
+    "backbone_1": ("features2", "features3"),
+    "pixel_decoder_0": ("embedded", "partial0"),
+    **{f"pixel_decoder_{2 * layer}": (f"partial{layer}",) for layer in range(1, PIXEL_LAYERS)},
+    **{f"pixel_decoder_{2 * layer + 1}": (f"tokens{layer}",) for layer in range(PIXEL_LAYERS)},
+    f"pixel_decoder_{2 * PIXEL_LAYERS}": ("mask_features",),
+    "transformer_decoder": ("class_logits", "mask_logits"),
+}
+COMPONENTS = (
+    "backbone_0",
+    "backbone_1",
+    *(f"pixel_decoder_{index}" for index in range(2 * PIXEL_LAYERS + 1)),
+    "transformer_decoder",
+)
+QUERIES = 100  # same as surgery.QUERIES
+CLASSES = 80  # same as surgery.CLASSES
+MASK_SIZE = IMAGE_SIZE // 4  # same as surgery.MASK_SIZE
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
-# The published metrics are over the full val2017 split.
-VAL2017_IMAGES = 5000
 TIMEOUT_MS = 120000
 # Metric name in model.yaml -> COCOeval_faster.stats_as_dict label. With maxDets [1, 10, 100], AR_all, AR_second
 # and AR_third are the recall at 1, 10 and 100 masks per image.
@@ -51,62 +83,18 @@ METRICS = {
     "coco_mask_ar_large": "AR_large",
 }
 MAX_DETECTIONS = [1, 10, 100]
+# How many (query, class) pairs Mask2Former's instance inference keeps per image.
 TOP_K = 100
 # Images decode and instances decode on worker threads while the MPKs run; OpenCV releases the GIL.
 WORKERS = 4
 PREFETCH = 8
 
 
-def output_layout(class_logits: np.ndarray, mask_logits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The transformer decoder's outputs as [QUERIES, CLASSES + 1] class logits and [QUERIES, MASK_SIZE,
-    MASK_SIZE] mask logits, from NCHW or NHWC."""
-    classes = np.asarray(class_logits, np.float32)
-    if classes.size != QUERIES * (CLASSES + 1):
-        raise ValueError(f"unexpected class output shape {classes.shape}")
-    classes = (
-        classes.reshape(QUERIES, CLASSES + 1)
-        if classes.shape[-1] == CLASSES + 1
-        else classes.reshape(CLASSES + 1, QUERIES).T
-    )
-    masks = np.asarray(mask_logits, np.float32)
-    if masks.size != QUERIES * MASK_SIZE**2:
-        raise ValueError(f"unexpected mask output shape {masks.shape}")
-    if masks.shape[-1] == QUERIES and masks.shape[-2] == MASK_SIZE:
-        masks = masks.reshape(MASK_SIZE, MASK_SIZE, QUERIES).transpose(2, 0, 1)
-    return np.ascontiguousarray(classes), masks.reshape(QUERIES, MASK_SIZE, MASK_SIZE)
-
-
-def instances(
-    classes: np.ndarray, masks: np.ndarray, original_size: tuple[int, int]
-) -> list[tuple[int, float, np.ndarray]]:
-    """pipeline.decode with OpenCV's resizes, which are faster on the board's CPU and resize the same way."""
-    logits = classes - classes.max(axis=1, keepdims=True)
-    probabilities = np.exp(logits)
-    probabilities = (probabilities / probabilities.sum(axis=1, keepdims=True))[:, :CLASSES]
-    flat = probabilities.ravel()
-    order = np.argsort(-flat, kind="stable")[:TOP_K]
-    height, width = original_size
-    found = []
-    for index in order:
-        query, label = divmod(int(index), CLASSES)
-        upsampled = cv2.resize(masks[query], (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_LINEAR)
-        logit = cv2.resize(upsampled, (width, height), interpolation=cv2.INTER_LINEAR)
-        binary = logit > 0
-        mask_score = float((1 / (1 + np.exp(-logit[binary]))).sum() / (binary.sum() + 1e-6))
-        found.append((label, float(flat[index]) * mask_score, binary))
-    return found
-
-
-def results(
-    image_id: int, category_ids: list[int], classes: np.ndarray, masks: np.ndarray, original_size: tuple[int, int]
-) -> list[dict]:
-    """One image's COCO results."""
-    items = []
-    for label, score, binary in instances(classes, masks, original_size):
-        rle = mask_util.encode(np.asfortranarray(binary[:, :, None].astype(np.uint8)))[0]
-        rle["counts"] = rle["counts"].decode("ascii") if isinstance(rle["counts"], bytes) else rle["counts"]
-        items.append({"image_id": image_id, "category_id": category_ids[label], "segmentation": rle, "score": score})
-    return items
+def read_rgb(path: Path) -> np.ndarray:
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if image is None:
+        raise SystemExit(f"could not read {path}")
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def prefetched(load: Callable, items: Sequence) -> Iterator:
@@ -120,41 +108,83 @@ def prefetched(load: Callable, items: Sequence) -> Iterator:
             yield pending.popleft().result()
 
 
-def read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read {path}")
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+def tensor_options() -> pyneat.ModelOptions:
+    """Every component's: the script prepares the inputs; Neat still quantizes and tessellates them."""
+    options = pyneat.ModelOptions()
+    options.preprocess.kind = pyneat.InputKind.Tensor
+    options.preprocess.resize.enable = pyneat.AutoFlag.Off
+    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
+    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+    return options
 
 
-def evaluate(
-    ground_truth: COCO,
-    image_ids: list[int],
-    image_dir: Path,
-    infer: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
-) -> list[dict]:
-    """Every image's COCO results. infer takes the backbone's HWC input and returns the transformer decoder's
-    class and mask logits in any layout output_layout accepts."""
-    category_ids = sorted(ground_truth.getCatIds())
-    if len(category_ids) != CLASSES:
-        raise SystemExit(f"expected {CLASSES} COCO categories, found {len(category_ids)}")
-    records = ground_truth.loadImgs(image_ids)
-    found: list[dict] = []
-    started = time.monotonic()
-    load = lambda record: preprocess(read_rgb(image_dir / record["file_name"]))  # noqa: E731
-    with ThreadPoolExecutor(WORKERS) as decoders:
-        pending: deque = deque()
-        for count, (record, image) in enumerate(zip(records, prefetched(load, records)), start=1):
-            classes, masks = output_layout(*infer(image))
-            size = (record["height"], record["width"])
-            pending.append(decoders.submit(results, record["id"], category_ids, classes, masks, size))
-            while len(pending) > 2 * WORKERS:
-                found.extend(pending.popleft().result())
-            if count == 1 or count % 250 == 0 or count == len(records):
-                log(f"{count}/{len(records)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
-        for future in pending:
-            found.extend(future.result())
-    return found
+def without_batch(array: np.ndarray) -> np.ndarray:
+    """An MPK output as HWC. Neat 0.6 gives a 4D output a leading batch axis."""
+    return array[0] if array.ndim == 4 else array
+
+
+def as_input(array: np.ndarray) -> pyneat.Tensor:
+    return pyneat.Tensor.from_numpy(np.ascontiguousarray(array), copy=True, layout=pyneat.TensorLayout.HWC)
+
+
+def board_pipeline(mpks: dict[str, Path]) -> Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]:
+    """Load every component on the board. The returned function takes the backbone's HWC input and returns the
+    transformer decoder's class and mask logits, as HWC."""
+    models = {name: pyneat.Model(str(mpks[name]), tensor_options()) for name in COMPONENTS}
+    runners: dict[str, pyneat.ModelRunner] = {}
+
+    def infer(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        tensors = {"image": image}
+        for component in COMPONENTS:
+            inputs = [as_input(tensors[name]) for name in INPUTS[component]]
+            # Each runner is built from its first real input.
+            if component not in runners:
+                runners[component] = models[component].build(inputs)
+            outputs = runners[component].run(inputs, timeout_ms=TIMEOUT_MS)
+            # Copies, because the runner reuses its output buffers, and its own views of them are read-only, which
+            # from_numpy rejects.
+            tensors.update(zip(OUTPUTS[component], (without_batch(output.to_numpy(copy=True)) for output in outputs)))
+        return tensors["class_logits"], tensors["mask_logits"]
+
+    return infer
+
+
+def decode(class_logits: np.ndarray, mask_logits: np.ndarray, record: dict, category_ids: list[int]) -> list[dict]:
+    """Return the COCO results, each with an RLE mask, for the image that record describes.
+
+    class_logits holds each query's logits as [1, query, class], with "no object" last, and mask_logits each query's
+    mask logits as [height, width, query]. The masks are resized with OpenCV, which resizes bilinearly as
+    transformers does and is faster on the board's CPU.
+    """
+    if class_logits.shape != (1, QUERIES, CLASSES + 1) or mask_logits.shape != (MASK_SIZE, MASK_SIZE, QUERIES):
+        raise ValueError(f"unexpected decoder outputs: classes={class_logits.shape}, masks={mask_logits.shape}")
+    if not (np.isfinite(class_logits).all() and np.isfinite(mask_logits).all()):
+        raise ValueError("MPK output contains non-finite values")
+    logits = class_logits[0] - class_logits[0].max(axis=1, keepdims=True)
+    probabilities = np.exp(logits)
+    probabilities = (probabilities / probabilities.sum(axis=1, keepdims=True))[:, :CLASSES].ravel()
+    width, height = record["width"], record["height"]
+    results = []
+    for index in np.argsort(-probabilities, kind="stable")[:TOP_K]:
+        query, label = divmod(int(index), CLASSES)
+        # As transformers does: to the model input first, then to the image.
+        upsampled = cv2.resize(
+            np.ascontiguousarray(mask_logits[:, :, query]), (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_LINEAR
+        )
+        logit = cv2.resize(upsampled, (width, height), interpolation=cv2.INTER_LINEAR)
+        binary = logit > 0
+        mask_score = float((1 / (1 + np.exp(-logit[binary]))).sum() / (binary.sum() + 1e-6))
+        rle = mask_util.encode(np.asfortranarray(binary[:, :, None].astype(np.uint8)))[0]
+        rle["counts"] = rle["counts"].decode("ascii") if isinstance(rle["counts"], bytes) else rle["counts"]
+        results.append(
+            {
+                "image_id": record["id"],
+                "category_id": category_ids[label],
+                "segmentation": rle,
+                "score": float(probabilities[index]) * mask_score,
+            }
+        )
+    return results
 
 
 def coco_stats(scorer: COCOeval_faster) -> dict[str, float]:
@@ -169,58 +199,58 @@ def coco_stats(scorer: COCOeval_faster) -> dict[str, float]:
     return stats
 
 
-def score(ground_truth: COCO, found: list[dict], image_ids: list[int]) -> dict[str, float]:
+def evaluate(infer: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]], dataset: Path, limit: int | None) -> dict:
+    """Run infer on every val2017 image and return the dataset's mask result for the accuracy report."""
     with contextlib.redirect_stdout(io.StringIO()):
-        loaded = ground_truth.loadRes(found)
+        ground_truth = COCO(str(dataset / ANNOTATIONS))
+    category_ids = sorted(ground_truth.getCatIds())
+    if len(category_ids) != CLASSES:
+        raise SystemExit(f"expected {CLASSES} COCO categories, found {len(category_ids)}")
+    available = sorted(ground_truth.getImgIds())
+    image_ids = subset.sample(available, limit)
+    records = ground_truth.loadImgs(image_ids)
+
+    results: list[dict] = []
+    started = time.monotonic()
+    images = prefetched(lambda record: preprocess_image(read_rgb(dataset / IMAGES / record["file_name"])), records)
+    # Worker threads decode earlier images while the next ones run; results keep image order.
+    with ThreadPoolExecutor(WORKERS) as decoders:
+        pending: deque = deque()
+        for count, (record, image) in enumerate(zip(records, images), start=1):
+            class_logits, mask_logits = infer(image)
+            pending.append(decoders.submit(decode, class_logits, mask_logits, record, category_ids))
+            if len(pending) > 2 * WORKERS:
+                results.extend(pending.popleft().result())
+            if count == 1 or count % 250 == 0 or count == len(records):
+                log(f"{count}/{len(records)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
+        while pending:
+            results.extend(pending.popleft().result())
+    inference_seconds = time.monotonic() - started
+
+    if not results:
+        raise SystemExit("the model found no instances")
+    started = time.monotonic()
+    with contextlib.redirect_stdout(io.StringIO()):
+        loaded = ground_truth.loadRes(results)
     scorer = COCOeval_faster(ground_truth, loaded, "segm", print_function=log)
     scorer.params.imgIds = image_ids
     scorer.evaluate()
     scorer.accumulate()
     scorer.summarize()
-    return coco_stats(scorer)
+    stats = coco_stats(scorer)
+    scoring_seconds = time.monotonic() - started
 
-
-def tensor_options() -> pyneat.ModelOptions:
-    """Every component's: the script prepares the inputs; Neat still quantizes and tessellates them."""
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    return options
-
-
-def hwc(value: np.ndarray) -> pyneat.Tensor:
-    return pyneat.Tensor.from_numpy(np.ascontiguousarray(value), copy=True, layout=pyneat.TensorLayout.HWC)
-
-
-def handoff(tensors: list[pyneat.Tensor]) -> list[pyneat.Tensor]:
-    """One component's outputs as fresh HWC inputs of the next. Neat 0.6 gives them a leading batch axis, and
-    its own views of its outputs are read-only, which from_numpy rejects."""
-    arrays = [tensor.to_numpy(copy=True) for tensor in tensors]
-    return [hwc(array[0] if array.ndim == 4 else array) for array in arrays]
-
-
-class Runners:
-    """Every component on the board, each runner built from its first real input."""
-
-    def __init__(self, mpks: dict[str, Path]) -> None:
-        self.models = {name: pyneat.Model(str(mpks[name]), tensor_options()) for name in COMPONENTS}
-        self.runners: dict[str, pyneat.ModelRunner] = {}
-
-    def run(self, component: str, inputs: list[pyneat.Tensor]) -> list[pyneat.Tensor]:
-        if component not in self.runners:
-            self.runners[component] = self.models[component].build(inputs)
-        return self.runners[component].run(inputs, timeout_ms=TIMEOUT_MS)
-
-    def infer(self, image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        available: dict[str, pyneat.Tensor] = {"image": hwc(image)}
-        for component in COMPONENTS[:-1]:
-            outputs = handoff(self.run(component, route(component, available)))
-            available.update(zip(OUTPUT_SHAPES[component], outputs))
-        classes, masks = self.run(COMPONENTS[-1], route(COMPONENTS[-1], available))
-        # Copies, because the runner reuses its output buffers while a worker may still read them.
-        return classes.to_numpy(copy=True), masks.to_numpy(copy=True)
+    return {
+        "metrics": stats,
+        "split": IMAGES,
+        "evaluated_samples": len(image_ids),
+        "available_samples": len(available),
+        "details": {
+            "instances_per_image": TOP_K,
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
+    }
 
 
 def parse_mpks(values: list[str]) -> dict[str, Path]:
@@ -230,55 +260,17 @@ def parse_mpks(values: list[str]) -> dict[str, Path]:
     return {name: Path(path) for name, path in mpks.items()}
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
     parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of images (local runs only)")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
-    dataset = Path(dataset_dir)
-
-    runners = Runners(parse_mpks(args.mpk))
-    with contextlib.redirect_stdout(io.StringIO()):
-        ground_truth = COCO(str(dataset / ANNOTATIONS))
-    available = sorted(ground_truth.getImgIds())
-    if len(available) != VAL2017_IMAGES:
-        raise SystemExit(f"expected {VAL2017_IMAGES} val2017 images, found {len(available)}")
-    image_ids = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
-
-    started = time.monotonic()
-    found = evaluate(ground_truth, image_ids, dataset / IMAGES, runners.infer)
-    inference_seconds = time.monotonic() - started
-    if not found:
-        raise SystemExit("the model found no instances")
-    started = time.monotonic()
-    stats = score(ground_truth, found, image_ids)
-    scoring_seconds = time.monotonic() - started
-
-    report = model_report.from_accuracy(
-        {
-            dataset_id: {
-                "metrics": stats,
-                "split": IMAGES,
-                "evaluated_samples": len(image_ids),
-                "available_samples": len(available),
-                "details": {
-                    "instances_per_image": TOP_K,
-                    "inference_seconds": round(inference_seconds, 1),
-                    "scoring_seconds": round(scoring_seconds, 1),
-                },
-            },
-        }
-    )
-    report.save(args.output)
-    measured = report.document["datasets"][dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
+    result = evaluate(board_pipeline(parse_mpks(args.mpk)), Path(dataset_dir), args.limit)
+    model_report.from_accuracy({dataset_id: result}).save(args.output)
+    print(json.dumps({name: round(value, 4) for name, value in result["metrics"].items()}))
     return 0
 
 

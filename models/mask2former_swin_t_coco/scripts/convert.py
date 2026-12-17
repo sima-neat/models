@@ -1,52 +1,53 @@
-"""Export Mask2Former Swin-T (COCO instance) as its three components side by side in one ONNX, and check it against
-transformers.
+"""Convert Mask2Former Swin-T (COCO instance) from its pinned checkpoint into the graphs surgery.py builds for the
+compiler.
 
-The checkpoint is facebook/mask2former-swin-tiny-coco-instance, built with transformers' Mask2Former. Each exported
-component is mask2former_4d's rearrangement of transformers' modules into the layout the compiler maps to the MLA,
-for a fixed 384x384 input (pipeline.py). Each component is checked against its transformers counterpart on seeded
-images before export, then each component's ONNX against PyTorch.
+The checkpoint is facebook/mask2former-swin-tiny-coco-instance, which transformers' Mask2Former loads. In a
+temporary directory, surgery.py's prepare_model rebuilds the model for a fixed 384x384 input and exports one graph
+per component. ONNX Runtime then runs the graphs on seeded images, each input taking the output of the same name,
+and compares them with transformers' own modules:
+
+- the backbone's graphs, on the image, with the Swin backbone's four feature maps;
+- the pixel decoder's graphs, on transformers' feature maps, with its mask features and multi-scale features;
+- the transformer decoder's graph, on transformers' pixel decoder outputs, with the class and mask logits.
 
 The masked attention masks a key by the sign of a mask logit, so a logit within float rounding of 0 can be masked
-in one implementation and not another (different operation order, thread counts or CPUs round differently), and
-through self-attention move every query's logits. The transformer decoder's checks therefore take mask features
-scaled by MASK_SCALE: every mask logit scales with them, which makes such a logit MASK_SCALE times rarer, while the
-masked path is still compared.
+in one implementation and not in the other, and through self-attention that moves every query's logits. The
+transformer decoder's check therefore takes mask features scaled by MASK_SCALE: every mask logit scales with them,
+which makes such a logit MASK_SCALE times rarer while the masked path is still compared. It compares what decoding
+uses, each query's class and each mask pixel's sign.
 
-Loading reports two expected differences from transformers' current Swin, both checked: the checkpoint lacks the
-Swin classifier's final LayerNorm, which the backbone never uses (it normalizes each feature map with its own
-hidden_states_norms), and holds relative_position_index buffers that transformers now rebuilds itself.
+Only once every check passed are the graphs conversion.outputs in model.yaml declares moved into --output-dir.
 """
 
 import argparse
-import functools
-import shutil
 import tempfile
 from pathlib import Path
 
 import numpy as np
-import onnx
+from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
-from pipeline import (
-    BACKBONE_SHAPES,
-    COMPONENTS,
-    IMAGE_SIZE,
-    INPUT_SHAPES,
-    OUTPUT_SHAPES,
-    SCALE_SIZES,
-    route,
-    tensor_name,
-)
+from surgery import COMPONENTS, IMAGE_SIZE, INTERFACES, STAGE_INPUT, load_checkpoint, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 FILES = ("config.json", "model.safetensors")
 EXPORTER = "5.16.1"
-OPSET = 17
 SEEDS = range(123, 126)
+# PyTorch and ONNX Runtime threads. The order a sum runs in follows the thread count, and with it the rounding of a
+# mask logit near 0.
+THREADS = 4
+# The largest difference the feature checks accept between a graph and transformers, absolute and relative.
+TOLERANCE = 1e-3
 MASK_SCALE = 100.0
-SWIN = "model.pixel_level_module.encoder.swin"
-EXPECTED_MISSING = {f"{SWIN}.layernorm.weight", f"{SWIN}.layernorm.bias"}
+# The share of queries that must pick transformers' class, and of mask pixels that must have its sign.
+CLASS_AGREEMENT = 0.98
+MASK_AGREEMENT = 0.9999
+# The components of each part of the model.
+BACKBONE, PIXEL_DECODER, TRANSFORMER_DECODER = (
+    [component for component in COMPONENTS if component.startswith(part)]
+    for part in ("backbone", "pixel_decoder", "transformer_decoder")
+)
 
 
 def validate_source(source):
@@ -55,244 +56,144 @@ def validate_source(source):
         raise ValueError(f"the source must be Mask2Former's {', '.join(FILES)}, opened at config.json")
 
 
-def build(directory):
-    """transformers' Mask2Former from the checkpoint, with only the expected loading differences."""
-    import transformers
-    from transformers import Mask2FormerForUniversalSegmentation
-
-    if transformers.__version__ != EXPORTER:
-        raise RuntimeError(f"Expected transformers {EXPORTER}, found {transformers.__version__}")
-    model, info = Mask2FormerForUniversalSegmentation.from_pretrained(
-        directory, local_files_only=True, output_loading_info=True
-    )
-    unexpected = {key for key in info["unexpected_keys"] if not key.endswith(".relative_position_index")}
-    if set(info["missing_keys"]) != EXPECTED_MISSING or unexpected or info["mismatched_keys"]:
-        raise ValueError(f"unexpected checkpoint differences: {info}")
-    if model.config.num_labels != 80 or model.config.num_queries != 100:
-        raise ValueError("expected the 80-class COCO checkpoint with 100 queries")
-    return model.eval()
-
-
-def modules(model):
-    """The side-by-side export module."""
-    import torch
-    from mask2former_4d import PixelDecoder4D, Swin4D, TransformerDecoder4D
-
-    pixel = model.model.pixel_level_module
-
-    class SideBySide(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.backbone = Swin4D(pixel.encoder, IMAGE_SIZE)
-            self.pixel_decoder = PixelDecoder4D(pixel.decoder, [(shape[1], shape[2]) for shape in BACKBONE_SHAPES])
-            self.transformer_decoder = TransformerDecoder4D(
-                model.model.transformer_module, model.class_predictor, list(SCALE_SIZES)
-            )
-            layers = len(self.pixel_decoder.layers)
-            self.parts = {
-                "backbone_0": self.backbone.start,
-                "backbone_1": self.backbone.finish,
-                "pixel_decoder_0": self.pixel_decoder.start,
-                **{
-                    f"pixel_decoder_{2 * layer}": functools.partial(self.pixel_decoder.first_half, layer)
-                    for layer in range(1, layers)
-                },
-                **{
-                    f"pixel_decoder_{2 * layer + 1}": functools.partial(self.pixel_decoder.second_half, layer)
-                    for layer in range(layers)
-                },
-                f"pixel_decoder_{2 * layers}": self.pixel_decoder.finish,
-                "transformer_decoder": self.transformer_decoder,
-            }
-            self.parts = {component: self.parts[component] for component in COMPONENTS if component in self.parts}
-            if list(self.parts) != list(COMPONENTS):
-                raise ValueError(f"the pixel decoder has {layers} deformable layers, pipeline.py expects others")
-
-        def run(self, component, inputs):
-            outputs = self.parts[component](*inputs)
-            return outputs if isinstance(outputs, tuple) else (outputs,)
-
-        def forward(self, *inputs):
-            """Every component side by side, each on its own inputs in session_inputs() order."""
-            outputs, start = [], 0
-            for component in COMPONENTS:
-                count = len(INPUT_SHAPES[component])
-                outputs.extend(self.run(component, inputs[start : start + count]))
-                start += count
-            return tuple(outputs)
-
-    return SideBySide().eval()
-
-
 def seeded_image(seed):
     """A smooth seeded image in the normalized range."""
     import torch
 
     noise = torch.from_numpy(np.random.RandomState(seed).uniform(-2.1, 2.6, (1, 3, 24, 24)).astype(np.float32))
-    return torch.nn.functional.interpolate(noise, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear").numpy()
+    return torch.nn.functional.interpolate(noise, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear")
 
 
-def check_parts(model, side_by_side):
-    """The components give their transformers counterparts' outputs on seeded images: the two backbone parts,
-    chained, its feature maps; the pixel decoder parts, chained on transformers' feature maps, its mask and
-    multi-scale features; and the transformer decoder, on transformers' pixel decoder outputs with mask features
-    scaled by MASK_SCALE, its class and mask logits."""
-    import torch
-
-    pixel = model.model.pixel_level_module
-    for seed in SEEDS:
-        image = torch.from_numpy(seeded_image(seed))
-        with torch.inference_mode():
-            features = pixel.encoder(image).feature_maps
-            *early, stage3_input = side_by_side.backbone.start(image)
-            for index, (want, got) in enumerate(zip(features, (*early, *side_by_side.backbone.finish(stage3_input)))):
-                compare(want.numpy(), got.numpy(), f"backbone features{index} (seed {seed})")
-            decoded = pixel.decoder(list(features))
-            expected = (decoded.mask_features, *decoded.multi_scale_features)
-            tokens, partial = side_by_side.pixel_decoder.start(*features[1:])
-            tokens = side_by_side.pixel_decoder.second_half(0, tokens, partial)
-            for layer in range(1, len(side_by_side.pixel_decoder.layers)):
-                partial = side_by_side.pixel_decoder.first_half(layer, tokens)
-                tokens = side_by_side.pixel_decoder.second_half(layer, tokens, partial)
-            got = (side_by_side.pixel_decoder.finish(tokens, features[0]), *side_by_side.pixel_decoder.scales(tokens))
-            for name, want, value in zip(("mask_features", "scale0", "scale1", "scale2"), expected, got):
-                compare(want.numpy(), value.numpy(), f"pixel decoder {name} (seed {seed})")
-            mask_features = decoded.mask_features * MASK_SCALE
-            reference = model.model.transformer_module(list(decoded.multi_scale_features), mask_features)
-            classes = model.class_predictor(reference.intermediate_hidden_states[-1].transpose(0, 1))
-            scales = torch.cat([scale.reshape(1, scale.shape[1], 1, -1) for scale in decoded.multi_scale_features], 3)
-            got_classes, got_masks = side_by_side.transformer_decoder(mask_features, scales)
-        compare_decoder(classes.numpy(), got_classes[0, :, 0].T[None].numpy(), f"class logits (seed {seed})")
-        compare_masks(reference.masks_queries_logits[-1].numpy(), got_masks.numpy(), f"mask logits (seed {seed})")
+def run_components(sessions, components, tensors):
+    """Run the components' graphs in order, each input taking the tensor of the same name. Returns every tensor by
+    name, the given ones included."""
+    tensors = dict(tensors)
+    for component in components:
+        interface = INTERFACES[component]
+        feeds = {name: tensors[name] for name in interface["inputs"]}
+        tensors.update(zip(interface["outputs"], sessions[component].run(list(interface["outputs"]), feeds)))
+    return tensors
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [OPSET]:
-        raise ValueError(f"Mask2Former export requires opset {OPSET}")
-    shape = lambda value: tuple(d.dim_value for d in value.type.tensor_type.shape.dim)  # noqa: E731
-    expected = (
-        {tensor_name(c, n): s for c in COMPONENTS for n, s in INPUT_SHAPES[c].items()},
-        {tensor_name(c, n): s for c in COMPONENTS for n, s in OUTPUT_SHAPES[c].items()},
-    )
-    actual = ({v.name: shape(v) for v in model.graph.input}, {v.name: shape(v) for v in model.graph.output})
-    if actual != expected:
-        raise ValueError(f"Unexpected interface: {actual}")
-    if any(
-        value.type.tensor_type.elem_type != onnx.TensorProto.FLOAT
-        for value in [*model.graph.input, *model.graph.output]
-    ):
-        raise ValueError("Every input and output must be float32")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
+def largest_difference(expected, actual, name):
+    """Fail unless the graph's tensor equals transformers' within TOLERANCE; return the largest difference."""
+    np.testing.assert_allclose(actual, expected, rtol=TOLERANCE, atol=TOLERANCE, err_msg=name)
+    return float(np.max(np.abs(actual - expected)))
 
 
-def fold_constants(path):
-    from onnxsim import simplify
+def decision_agreement(expected, actual, decide, limit, name):
+    """Fail unless the transformer decoder's logits lead to transformers' decisions; return the share that agree.
 
-    model, valid = simplify(onnx.load(path), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded Mask2Former export")
-    onnx.save(model, path)
-
-
-def compare(expected, actual, name):
+    The masked attention makes the logits discontinuous (see the module docstring): a flipped mask decision moves
+    one query's logits, and self-attention spreads a smaller change to the others, by more than an element-wise
+    tolerance allows on some CPUs. So the check is on what decoding uses. decide turns logits into decisions, of
+    which at least limit must agree, and the typical relative difference must stay within TOLERANCE. A real export
+    error moves far more.
+    """
     if actual.shape != expected.shape or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite {name}: {actual.shape} vs {expected.shape}")
-    np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-3, err_msg=name)
-
-
-def compare_decoder(expected, actual, name, masks=False):
-    """The transformer decoder's logits, which the masked attention makes discontinuous (see the module docstring):
-    a flipped mask decision moves one query's logits, and self-attention spreads a smaller change to others, by
-    more than an element-wise tolerance allows on some CPUs. So the check is on what decoding uses: the typical
-    error must stay within 1e-3 relative, and mask logits must agree in sign at 99.99% of pixels, or class logits
-    pick the same class for 98 of 100 queries. A real export error moves far more."""
-    if actual.shape != expected.shape or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite {name}: {actual.shape} vs {expected.shape}")
+        raise ValueError(f"unexpected or non-finite {name}: {actual.shape}, expected {expected.shape}")
     typical = float(np.median(np.abs(actual - expected) / (1 + np.abs(expected))))
-    if masks:
-        agreement = float(np.mean((expected > 0) == (actual > 0)))
-        limit = 0.9999
-    else:
-        # Class logits as [1, queries, classes], the layout transformers returns.
-        agreement = float(np.mean(expected.argmax(-1) == actual.argmax(-1)))
-        limit = 0.98
-    if agreement < limit or typical > 1e-3:
+    agreement = float(np.mean(decide(expected) == decide(actual)))
+    if agreement < limit or typical > TOLERANCE:
         raise ValueError(f"{name}: agreement {agreement:.4%}, typical relative difference {typical:.2e}")
+    return agreement
 
 
-def compare_masks(expected, actual, name):
-    compare_decoder(expected, actual, name, masks=True)
-
-
-def check_onnx(side_by_side, path):
-    """Each component's ONNX outputs match PyTorch's, each component fed the previous one's PyTorch outputs of the
-    same seeded image; the transformer decoder takes those mask features scaled by MASK_SCALE (see the module
-    docstring)."""
+def compare_with_transformers(model, graphs):
+    """Compare every graph with transformers' modules on seeded images (see the module docstring). Returns the
+    largest feature difference of the backbone and of the pixel decoder, and the transformer decoder's lowest class
+    and mask agreement."""
     import onnxruntime as ort
     import torch
 
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
-    outputs = [tensor_name(c, n) for c in COMPONENTS for n in OUTPUT_SHAPES[c]]
-    for seed in SEEDS[:2]:
-        available = {"image": torch.from_numpy(seeded_image(seed))}
-        inputs = []
+    options.intra_op_num_threads = THREADS
+    sessions = {
+        component: ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+        for component, graph in graphs.items()
+    }
+    pixel_level = model.model.pixel_level_module
+    # The backbone's outputs but the tensor its second component takes from its first: the four feature maps.
+    feature_names = [name for component in BACKBONE for name in INTERFACES[component]["outputs"] if name != STAGE_INPUT]
+    mask_features_name, tokens_name = INTERFACES[TRANSFORMER_DECODER[0]]["inputs"]
+    measured = {"backbone": 0.0, "pixel decoder": 0.0, "class agreement": 1.0, "mask agreement": 1.0}
+    for seed in SEEDS:
+        image = seeded_image(seed)
         with torch.inference_mode():
-            for component in COMPONENTS:
-                feeds = route(component, available)
-                if component == "transformer_decoder":
-                    feeds[0] = feeds[0] * MASK_SCALE
-                inputs.extend(feeds)
-                available.update(zip(OUTPUT_SHAPES[component], side_by_side.run(component, feeds)))
-            expected = side_by_side(*inputs)
-        feeds = {name: value.numpy() for name, value in zip(session_inputs(), inputs)}
-        for name, want, got in zip(outputs, expected, session.run(outputs, feeds)):
-            want = want.numpy()
-            if name == tensor_name("transformer_decoder", "class_logits"):
-                compare_decoder(want[0, :, 0].T[None], got[0, :, 0].T[None], f"{name} (seed {seed})")
-            elif name == tensor_name("transformer_decoder", "mask_logits"):
-                compare_masks(want, got, f"{name} (seed {seed})")
-            else:
-                compare(want, got, f"{name} (seed {seed})")
+            features = pixel_level.encoder(image).feature_maps
+            decoded = pixel_level.decoder(list(features))
+            mask_features = decoded.mask_features * MASK_SCALE
+            reference = model.model.transformer_module(list(decoded.multi_scale_features), mask_features)
+            class_logits = model.class_predictor(reference.intermediate_hidden_states[-1].transpose(0, 1))
+        features = dict(zip(feature_names, (value.numpy() for value in features)))
+        # The multi-scale features as the pixel decoder's tokens: one sequence, 1/32 to 1/8.
+        tokens = np.concatenate(
+            [scale.numpy().reshape(1, scale.shape[1], 1, -1) for scale in decoded.multi_scale_features], axis=3
+        )
+
+        backbone = run_components(sessions, BACKBONE, {"image": image.numpy()})
+        for name, expected in features.items():
+            difference = largest_difference(expected, backbone[name], f"backbone {name} (seed {seed})")
+            measured["backbone"] = max(measured["backbone"], difference)
+        pixel_decoder = run_components(sessions, PIXEL_DECODER, features)
+        for name, expected in ((mask_features_name, decoded.mask_features.numpy()), (tokens_name, tokens)):
+            difference = largest_difference(expected, pixel_decoder[name], f"pixel decoder {name} (seed {seed})")
+            measured["pixel decoder"] = max(measured["pixel decoder"], difference)
+        logits = run_components(
+            sessions, TRANSFORMER_DECODER, {mask_features_name: mask_features.numpy(), tokens_name: tokens}
+        )
+        classes = decision_agreement(
+            class_logits.numpy(),
+            # [1, classes, 1, queries] as transformers' [1, queries, classes].
+            logits["class_logits"][0, :, 0].T[None],
+            lambda value: value.argmax(-1),
+            CLASS_AGREEMENT,
+            f"class logits (seed {seed})",
+        )
+        masks = decision_agreement(
+            reference.masks_queries_logits[-1].numpy(),
+            logits["mask_logits"],
+            lambda value: value > 0,
+            MASK_AGREEMENT,
+            f"mask logits (seed {seed})",
+        )
+        measured["class agreement"] = min(measured["class agreement"], classes)
+        measured["mask agreement"] = min(measured["mask agreement"], masks)
+    return measured
 
 
-def session_inputs():
-    return [tensor_name(c, n) for c in COMPONENTS for n in INPUT_SHAPES[c]]
+def publish_outputs(graphs, output_dir):
+    """Move the graphs, which must be exactly the declared conversion outputs, into a new output_dir."""
+    names = conversion_outputs(MODEL_DIR)
+    written = [path.name for path in graphs.values()]
+    if written != names:
+        raise ValueError(f"surgery.py wrote {written}, model.yaml declares the conversion outputs {names}")
+    output_dir.mkdir()
+    for path in graphs.values():
+        path.rename(output_dir / path.name)
 
 
 def convert(source, output_dir):
     import torch
+    import transformers
 
-    torch.set_num_threads(4)
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    model = build(source.parent)
-    side_by_side = modules(model)
-    check_parts(model, side_by_side)
-    with tempfile.TemporaryDirectory(prefix="mask2former-") as temporary:
-        exported = Path(temporary) / "model.onnx"
-        with torch.inference_mode():
-            torch.onnx.export(
-                side_by_side,
-                tuple(torch.zeros(INPUT_SHAPES[c][n]) for c in COMPONENTS for n in INPUT_SHAPES[c]),
-                str(exported),
-                input_names=session_inputs(),
-                output_names=[tensor_name(c, n) for c in COMPONENTS for n in OUTPUT_SHAPES[c]],
-                opset_version=OPSET,
-                do_constant_folding=True,
-                dynamo=False,
-            )
-        fold_constants(exported)
-        validate_export(exported)
-        shutil.move(exported, output)
-    check_onnx(side_by_side, output)
-    seeds = f"{SEEDS.start}-{SEEDS.stop - 1}"
-    print(f"4D components and PyTorch/ONNX checks passed with seeds {seeds}: {output}")
-    return output
+    if transformers.__version__ != EXPORTER:
+        raise RuntimeError(f"Expected transformers {EXPORTER}, found {transformers.__version__}")
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    torch.set_num_threads(THREADS)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        graphs = prepare_model(source, Path(temporary) / "converted")
+        measured = compare_with_transformers(load_checkpoint(source), graphs)
+        publish_outputs(graphs, output_dir)
+    first_graph = output_dir / conversion_outputs(MODEL_DIR)[0]
+    print(
+        f"transformers/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: largest difference "
+        f"{measured['backbone']:.1e} in the backbone's features and {measured['pixel decoder']:.1e} in the pixel "
+        f"decoder's, transformer decoder agreement {measured['class agreement']:.2%} of classes and "
+        f"{measured['mask agreement']:.4%} of mask pixels: {first_graph}"
+    )
 
 
 def main():

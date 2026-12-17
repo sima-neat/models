@@ -1,9 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 from model_registry.model_tests import measured_shortfalls
+
+
+def test_performance_script_restates_the_interface_of_surgery(load_script: Callable[[str], ModuleType]) -> None:
+    surgery, performance = load_script("surgery"), load_script("performance")
+
+    assert list(performance.COMPONENTS) == surgery.COMPONENTS
+    assert performance.INPUTS == {name: tuple(surgery.INTERFACES[name]["inputs"]) for name in surgery.COMPONENTS}
+    assert performance.OUTPUTS == {name: tuple(surgery.INTERFACES[name]["outputs"]) for name in surgery.COMPONENTS}
+    for constant in ("IMAGE_SIZE", "PIXEL_LAYERS"):
+        assert getattr(performance, constant) == getattr(surgery, constant), constant
 
 
 def test_performance_meets_its_expected_values(
@@ -12,13 +24,10 @@ def test_performance_meets_its_expected_values(
     assert measured_shortfalls(model_dir, "performance", build_profile, performance) == []
 
 
-def test_performance_records_each_components_execution_plan(performance: dict[str, Any]) -> None:
-    assert list(performance["components"]) == [
-        "backbone_0",
-        "backbone_1",
-        *(f"pixel_decoder_{index}" for index in range(13)),
-        "transformer_decoder",
-    ]
+def test_performance_records_each_components_execution_plan(
+    performance: dict[str, Any], load_script: Callable[[str], ModuleType]
+) -> None:
+    assert list(performance["components"]) == list(load_script("performance").COMPONENTS)
     for item in performance["components"].values():
         plan = item["execution_plan"]
         assert (plan["schema"], plan["schema_version"]) == ("sima.neat.execution_plan", 1)

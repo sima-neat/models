@@ -1,7 +1,10 @@
+"""Checks of Mask2Former's preprocessing, its compile recipe, and the MPKs a build publishes."""
+
 from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tarfile
 from collections.abc import Callable
@@ -10,140 +13,162 @@ from types import ModuleType
 
 import numpy as np
 import pytest
-from PIL import Image
+
+
+@pytest.fixture
+def compiler(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("compile")
 
 
 def test_preprocessing_stretches_and_normalizes(load_script: Callable[[str], ModuleType]) -> None:
-    pipeline = load_script("pipeline")
+    calibration = load_script("calibration")
     image = np.full((300, 400, 3), 128, np.uint8)
 
-    result = pipeline.preprocess(image)
+    result = calibration.preprocess_image(image)
 
-    assert (result.shape, result.dtype) == ((384, 384, 3), np.float32)
+    size = load_script("surgery").IMAGE_SIZE
+    assert (result.shape, result.dtype) == ((size, size, 3), np.float32)
     np.testing.assert_allclose(
-        result, np.broadcast_to((128 - pipeline.PIXEL_MEAN) / pipeline.PIXEL_STD, result.shape), atol=1e-5
+        result, np.broadcast_to((128 - calibration.MEAN) / calibration.STD, result.shape), atol=1e-5
     )
 
 
-def test_decode_picks_the_top_query_class_pairs_and_scores_masks(load_script: Callable[[str], ModuleType]) -> None:
-    pipeline = load_script("pipeline")
-    classes = np.full((pipeline.CLASSES + 1, pipeline.QUERIES), -10.0, np.float32)
-    classes[pipeline.CLASSES] = 10.0  # every query "no object" ...
-    classes[:, 3] = -10.0
-    classes[5, 3] = 10.0  # ... except query 3, class 5
-    masks = np.full((pipeline.QUERIES, pipeline.MASK_SIZE, pipeline.MASK_SIZE), -10.0, np.float32)
-    # Query 3's mask covers the top-left quarter of the 384x384 input, stretched over a 300x400 image.
-    masks[3, :48, :48] = 10.0
+def test_build_profile_binds_every_component_in_order(compiler: ModuleType) -> None:
+    parameters = compiler._component_parameters("w16a16")
 
-    label, score, binary = pipeline.decode(classes[None, :, None, :], masks[None], (300, 400))[0]
-
-    # The mask's border pixels sit near logit 0 after the bilinear resizes, which lowers the mean probability a little.
-    assert label == 5 and score == pytest.approx(1.0, abs=1e-2)
-    assert binary.shape == (300, 400)
-    # The top-left quarter of the input is the top-left 150x200 of the image.
-    assert binary[:145, :195].all() and not binary[155:].any() and not binary[:, 205:].any()
-
-
-def test_every_component_input_comes_from_an_earlier_output(load_script: Callable[[str], ModuleType]) -> None:
-    pipeline = load_script("pipeline")
-    shapes = {"image": pipeline.INPUT_SHAPES["backbone_0"]["image"]}
-
-    for component in pipeline.COMPONENTS:
-        assert pipeline.route(component, shapes) == list(pipeline.INPUT_SHAPES[component].values())
-        shapes.update(pipeline.OUTPUT_SHAPES[component])
-
-
-def test_performance_script_routes_like_the_pipeline(load_script: Callable[[str], ModuleType]) -> None:
-    pipeline, performance = load_script("pipeline"), load_script("performance")
-
-    assert performance.COMPONENTS == pipeline.COMPONENTS
-    assert performance.INPUTS == {c: tuple(pipeline.INPUT_SHAPES[c]) for c in pipeline.COMPONENTS}
-    assert performance.OUTPUTS == {c: tuple(pipeline.OUTPUT_SHAPES[c]) for c in pipeline.COMPONENTS}
-
-
-def test_compile_binds_every_component(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-    parameters = recipe._component_parameters("w16a16")
-
-    assert list(parameters) == [
-        "backbone_0",
-        "backbone_1",
-        *(f"pixel_decoder_{index}" for index in range(13)),
-        "transformer_decoder",
-    ]
+    assert list(parameters) == compiler.COMPONENTS
     assert {item["precision"] for item in parameters.values()} == {"w16a16"}
     with pytest.raises(ValueError, match="no build profile 'w8a8'"):
-        recipe._component_parameters("w8a8")
+        compiler._component_parameters("w8a8")
 
 
-def test_calibration_draws_a_seeded_sample_from_cal2017_only(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+def test_w16a16_is_bf16_weights_and_activations_without_calibration(compiler: ModuleType) -> None:
+    compiler.quantization({"precision": "w16a16"})
+
+    arguments = compiler.QuantizationParams.call_args.kwargs
+    assert arguments == {
+        "calibration_method": compiler.SkipCalibration.return_value,
+        "activation_quantization_scheme": compiler.bfloat16_scheme.return_value,
+        "weight_quantization_scheme": compiler.bfloat16_scheme.return_value,
+    }
+
+
+def test_quantization_rejects_another_precision(compiler: ModuleType) -> None:
+    with pytest.raises(ValueError, match="unsupported precision: w8a8"):
+        compiler.quantization({"precision": "w8a8"})
+
+
+def _mpk_manifest(compiler: ModuleType, component: str) -> dict:
+    interface = compiler.INTERFACES[component]
+    return {
+        "input_nodes": [{"name": name, "size": int(np.prod(shape)) * 4} for name, shape in interface["inputs"].items()],
+        "plugins": [
+            {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
+            {"sequence": 1, "processor": "MLA", "config_params": {}},
+            {
+                "sequence": 2,
+                "processor": "EV74",
+                "config_params": {"kernel": "pass_through"},
+                "output_nodes": [{"size": int(np.prod(shape)) * 4} for shape in interface["outputs"].values()],
+            },
+        ],
+    }
+
+
+def _write_mpk(path: Path, manifest: dict, files: tuple[str, ...] = ("model.elf",)) -> None:
+    contents = {name: b"binary" for name in files} | {"model_mpk.json": json.dumps(manifest).encode()}
+    with tarfile.open(path, "w:gz") as stream:
+        for name, content in contents.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            stream.addfile(info, io.BytesIO(content))
+
+
+def _drop_an_input(manifest: dict) -> None:
+    manifest["input_nodes"].pop()
+
+
+def _shrink_an_output(manifest: dict) -> None:
+    manifest["plugins"][-1]["output_nodes"][0]["size"] = 4
+
+
+def _add_an_mla_segment(manifest: dict) -> None:
+    manifest["plugins"].insert(2, {"sequence": 1, "processor": "MLA", "config_params": {}})
+
+
+def _add_host_code(manifest: dict) -> None:
+    manifest["plugins"].insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
+
+
+# The backbone's first component, a deformable layer's two halves, and the last component.
+AUDITED = ["backbone_0", "pixel_decoder_2", "pixel_decoder_3", "transformer_decoder"]
+
+
+@pytest.mark.parametrize("component", AUDITED)
+def test_mpk_audit_accepts_one_mla_segment_with_the_declared_interface(
+    tmp_path: Path, compiler: ModuleType, component: str
 ) -> None:
-    recipe = load_script("compile")
-    archive = tmp_path / "coco.tgz"
-    with tarfile.open(archive, "w:gz") as stream:
-        for name in [*(f"cal2017/{index:02d}.jpg" for index in range(6)), "val2017/x.jpg"]:
-            content = io.BytesIO()
-            Image.new("RGB", (64, 48), (200, 100, 50)).save(content, format="JPEG")
-            member = tarfile.TarInfo(f"./{name}")
-            member.size = content.tell()
-            content.seek(0)
-            stream.addfile(member, content)
+    archive = tmp_path / "model_mpk.tar.gz"
+    _write_mpk(archive, _mpk_manifest(compiler, component))
 
-    images = recipe.calibration_images(archive, 4)
-
-    assert [image.shape for image in images] == [(48, 64, 3)] * 4
-    with pytest.raises(ValueError, match="cannot select 7 calibration images from 6"):
-        recipe.calibration_images(archive, 7)
+    compiler.audit_mpk(archive, component)
 
 
-def _mpk(path: Path, processors: list[str]) -> Path:
-    manifest = {"plugins": [{"processor": p} for p in processors]}
-    content = json.dumps(manifest).encode()
-    with tarfile.open(path, "w:gz") as archive:
-        member = tarfile.TarInfo("model_mpk.json")
-        member.size = len(content)
-        archive.addfile(member, io.BytesIO(content))
-    return path
-
-
-def test_audit_requires_one_mla_segment_and_no_host_code(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+@pytest.mark.parametrize("break_manifest", [_drop_an_input, _shrink_an_output, _add_an_mla_segment, _add_host_code])
+@pytest.mark.parametrize("component", AUDITED)
+def test_mpk_audit_rejects_another_interface_or_placement(
+    tmp_path: Path, compiler: ModuleType, component: str, break_manifest: Callable[[dict], None]
 ) -> None:
-    recipe = load_script("compile")
-    recipe.audit_mpk(_mpk(tmp_path / "ok.tar.gz", ["EV74", "MLA", "EV74"]), "backbone_0")
-    for name, processors in [("two", ["MLA", "MLA"]), ("host", ["MLA", "A65"])]:
-        with pytest.raises(RuntimeError):
-            recipe.audit_mpk(_mpk(tmp_path / f"{name}.tar.gz", processors), "backbone_0")
+    manifest = _mpk_manifest(compiler, component)
+    break_manifest(manifest)
+    archive = tmp_path / "model_mpk.tar.gz"
+    _write_mpk(archive, manifest)
+
+    with pytest.raises(RuntimeError):
+        compiler.audit_mpk(archive, component)
+
+
+@pytest.mark.parametrize("files", [(), ("model.elf", "other.elf"), ("model.elf", "libhost.so")])
+def test_mpk_audit_requires_one_elf_and_no_shared_object(
+    tmp_path: Path, compiler: ModuleType, files: tuple[str, ...]
+) -> None:
+    archive = tmp_path / "model_mpk.tar.gz"
+    _write_mpk(archive, _mpk_manifest(compiler, "backbone_0"), files)
+
+    with pytest.raises(RuntimeError, match="invalid backbone_0 MPK"):
+        compiler.audit_mpk(archive, "backbone_0")
+
+
+def test_compiled_build_holds_one_audited_mpk_per_component_in_run_order(compiled: Path, compiler: ModuleType) -> None:
+    manifest = json.loads((compiled / "compile-outputs.json").read_text(encoding="utf-8"))
+    assert [output["component_id"] for output in manifest["outputs"]] == compiler.COMPONENTS
+    assert [graph["component_id"] for graph in manifest["derived_graphs"]] == compiler.COMPONENTS
+    for output in manifest["outputs"]:
+        compiler.audit_mpk(compiled / output["mpk_path"], output["component_id"])
+
+
+def test_peak_memory_grows_with_what_the_process_holds(compiler: ModuleType) -> None:
+    before = compiler.peak_memory_gib()
+    held = np.ones(2**28, np.uint8)
+
+    assert compiler.peak_memory_gib() - before == pytest.approx(held.nbytes / 2**30, abs=0.1)
+
+
+def test_a_killed_build_process_fails_the_build(compiler: ModuleType) -> None:
+    with pytest.raises(RuntimeError, match="exit code 9"):
+        compiler.run_in_process(os._exit, 9)
 
 
 def test_compile_main_rejects_an_unknown_invocation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    load_script: Callable[[str], ModuleType],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], compiler: ModuleType
 ) -> None:
-    recipe = load_script("compile")
-    source = tmp_path / "model.onnx"
+    source = tmp_path / "backbone_0.onnx"
     source.touch()
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "compile.py",
-            "--model",
-            str(source),
-            "--output-dir",
-            str(tmp_path / "out"),
-            "--build-profile",
-            "w16a16",
-            "--compile-invocation",
-            "model",
-        ],
-    )
+    arguments = ["--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"]
+    monkeypatch.setattr(sys, "argv", ["compile.py", *arguments, "--compile-invocation", "model"])
 
     with pytest.raises(SystemExit) as stopped:
-        recipe.main()
+        compiler.main()
 
     assert stopped.value.code == 2
     assert "a build profile compiles in one invocation named after it" in capsys.readouterr().err
