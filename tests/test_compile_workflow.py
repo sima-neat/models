@@ -1361,8 +1361,8 @@ def test_mpk_candidate_selects_its_branch_with_private_or_public_registry_reads(
     assert json.loads((tmp_path / "branch-publication.json").read_text()) == result
 
 
-# For a one-off try only: the compile-only path, the default, stores nothing, and the full path stays refused
-# until FULL_PATH_OPEN is "true".
+# For a one-off try only: the compile-only path, the default, stores nothing, and the full path is refused
+# unless FULL_PATH_OPEN is "true".
 
 # Every orchestrator job that stores, publishes or benchmarks a build.
 FULL_PATH_JOBS = (
@@ -1372,13 +1372,13 @@ FULL_PATH_JOBS = (
 )
 
 
-def test_the_compile_only_path_is_the_default_and_the_full_path_is_closed() -> None:
+def test_the_compile_only_path_is_the_default_and_the_full_path_is_open() -> None:
     workflow = load(WORKFLOW)
     path = workflow["on"]["workflow_dispatch"]["inputs"]["path"]
 
     assert path["type"] == "choice" and path["options"] == ["compile-only", "full"]
     assert path["default"] == "compile-only"
-    assert workflow["env"]["FULL_PATH_OPEN"] == "false"
+    assert workflow["env"]["FULL_PATH_OPEN"] == "true"
     assert load(BUILD_WORKFLOW)["on"]["workflow_call"]["inputs"]["compile_only"]["default"] == "true"
 
 
@@ -1453,3 +1453,42 @@ def test_a_compile_only_build_lists_its_files_stores_nothing_and_deletes_its_cop
     assert 'TMPDIR=$RUNNER_TEMP/tmp' in step(compile_job, "Prepare isolated output and cache locations")["run"]
     assert jobs["publish"]["if"].startswith("${{ !inputs.compile_only && ")
     assert jobs["benchmark"]["if"].startswith("!inputs.compile_only &&")
+
+
+def test_publish_deletes_the_compiler_output_it_downloaded_before_it_publishes() -> None:
+    jobs = load(BUILD_WORKFLOW)["jobs"]
+    upload = step(jobs["compile"], "Retain the complete compiler output")
+    publish = jobs["publish"]
+    names = [item.get("name") for item in publish["steps"]]
+    download = step(publish, "Download this compiler output")
+    deletion = step(publish, "Delete this compiler output from the run")
+
+    assert upload["with"]["retention-days"] == "1"
+    assert names.index(deletion["name"]) == names.index("Verify the complete component set") + 1
+    assert names.index(deletion["name"]) < names.index("Publish and finalize the complete candidate")
+    assert deletion["uses"].startswith("actions/github-script@")
+    assert "if" not in deletion and "continue-on-error" not in deletion
+    assert deletion["env"]["ARTIFACT_NAME"] == download["with"]["name"] == upload["with"]["name"]
+    script = deletion["with"]["script"]
+    assert "listWorkflowRunArtifacts" in script and "run_id: context.runId" in script and "name," in script
+    assert "deleteArtifact" in script and "throw new Error" in script
+    assert publish["permissions"]["actions"] == "write"
+
+
+def test_no_later_job_reads_a_llima_builds_compiler_output() -> None:
+    orchestrator = load(WORKFLOW)
+    compile_workflow = load(BUILD_WORKFLOW)
+    readers = [
+        (workflow_name, job_id)
+        for workflow_name, workflow in (("orchestrator", orchestrator), ("compile", compile_workflow))
+        for job_id, job in workflow["jobs"].items()
+        for item in job.get("steps", [])
+        if item.get("uses", "").startswith("actions/download-artifact")
+        and "compiler-output-" in (item["with"].get("name", "") + item["with"].get("pattern", ""))
+    ]
+
+    assert readers == [("orchestrator", "publish-candidates"), ("compile", "publish")]
+    # The orchestrator's candidates are the on-demand builds that do not use the LLiMa runner.
+    assert '.runner_script != "scripts/run_llima_compilation.sh"' in step(
+        orchestrator["jobs"]["plan"], "Compare fingerprints with published runs"
+    )["run"]

@@ -41,8 +41,8 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  # For a one-off try only, not to be merged: the full path stays refused until this is "true".
-  FULL_PATH_OPEN: "false"
+  # For a one-off try only, not to be merged: the full path is refused unless this is "true".
+  FULL_PATH_OPEN: "true"
 
 # A push to develop or main waits for the running push run of that ref, so a merge never cancels compiles in
 # flight. GitHub keeps one waiting run per group: a newer push replaces the waiting one, whose changes the newer

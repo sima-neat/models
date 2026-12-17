@@ -407,7 +407,9 @@ jobs:
           name: compiler-output-${{ fromJSON(inputs.entry).model_id }}-${{ fromJSON(inputs.entry).build_profile_id }}-${{ fromJSON(inputs.entry).compile_invocation_id }}
           path: ${{ env.ARTIFACT_ROOT }}
           if-no-files-found: error
-          retention-days: 14
+          # For a one-off try only, not to be merged: Publish deletes it once downloaded; one day covers a run
+          # whose Publish job never starts.
+          retention-days: 1
 
       # Runs whatever happened before, so no compiled file, weight or temporary file stays on the runner.
       - name: Delete the compiled files, the downloaded weights and the compiler's temporary files
@@ -475,6 +477,27 @@ jobs:
           for component in "${components[@]}"; do
             test -f "$profile_output/$component/compile-result.json"
           done
+
+      # For a one-off try only, not to be merged: the registry holds the build from here on, so the run keeps no
+      # copy. A failed step after this one needs a new run, because a re-run of this job finds no compiler output.
+      - name: Delete this compiler output from the run
+        uses: actions/github-script@v8
+        env:
+          ARTIFACT_NAME: compiler-output-${{ fromJSON(inputs.entry).model_id }}-${{ fromJSON(inputs.entry).build_profile_id }}-${{ fromJSON(inputs.entry).compile_invocation_id }}
+        with:
+          script: |
+            const name = process.env.ARTIFACT_NAME;
+            const { owner, repo } = context.repo;
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              owner, repo, run_id: context.runId, name, per_page: 100,
+            });
+            if (artifacts.length === 0) {
+              throw new Error(`This run holds no artifact named ${name}`);
+            }
+            for (const artifact of artifacts) {
+              await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: artifact.id });
+              core.info(`Deleted ${artifact.name} (${artifact.id})`);
+            }
 
       - name: Configure artifact-registry publisher credentials
         uses: aws-actions/configure-aws-credentials@v6
