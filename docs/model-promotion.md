@@ -3,14 +3,18 @@
 Promotion makes a tested build available for download from the Develop or Main
 catalog. It reuses the existing files; it does not compile the model again.
 
-Build-on-demand models need substantial compute resources and time to build.
-They have `build-on-demand: true` in `model.yaml`, so CI builds them only when
-someone requests a build. Pushing or merging their source updates the model
-definition but does not start a build.
+Promotion applies to on-demand models only. An on-demand model sets
+`build-on-demand: true` in `model.yaml`, and only a model that LLiMa compiles
+sets it: an LLM, a VLM, or Whisper. CI builds such a model only when someone
+requests a build. Pushing or merging its source updates the model definition
+but does not start a build.
 
-Use this promotion process to make a tested build of one of these models
-available for download. Models that build automatically follow the normal
-pull request and CI process. A successful compile alone does not show that a
+Every other model needs no promotion. CI builds and benchmarks it after a push,
+and the branch catalog offers the build once CI publishes it ([which models a
+push builds](contributing.md#which-models-a-push-builds)).
+
+Use this promotion process to make a tested build of an on-demand model
+available for download. A successful compile alone does not show that a
 model works correctly: test it on the target device before requesting approval.
 
 The steps below run GitHub workflows, which needs write access to this

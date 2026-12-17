@@ -12,9 +12,12 @@ from unittest.mock import MagicMock, call
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
+from model_registry.model import conversion_outputs
 from onnx import numpy_helper
 from PIL import Image
 
+OPSET = onnx_opset_version()
 MODEL_DIR = Path(__file__).resolve().parents[2]
 # W8A16 CI on 50 ImageNet images and 64 prompts measured 0.99303 image,
 # 0.99899 text cosine. Keep margin for compiler rounding.
@@ -122,14 +125,6 @@ def test_validation_labels_come_from_the_labels_file(tmp_path: Path, load_script
     path.write_text(json.dumps({**labels, "categories": categories[1:]}), encoding="utf-8")
     with pytest.raises(ValueError, match="expected 1000 validation classes, found 999"):
         calibration.validation_labels(tmp_path)
-
-
-def test_read_images_reports_a_missing_image(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-    archive = _write_archive(tmp_path / "cal.tar.gz", {"imagenet/cal2012/a.JPEG": b"a"})
-    assert calibration.read_images(archive, ["imagenet/cal2012/a.JPEG"]) == {"imagenet/cal2012/a.JPEG": b"a"}
-    with pytest.raises(ValueError, match="missing 1 requested images"):
-        calibration.read_images(archive, ["imagenet/cal2012/a.JPEG", "imagenet/cal2012/b.JPEG"])
 
 
 def test_compile_reads_both_encoders_of_each_build_profile(load_script: Callable[[str], ModuleType]) -> None:
@@ -266,6 +261,45 @@ def test_compile_main_rejects_an_invocation_not_named_after_the_build_profile(
     assert not (tmp_path / "out").exists()
 
 
+def test_compile_main_requires_one_model_per_conversion_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    recipe = load_script("compile")
+    image_encoder_graph = tmp_path / "image_encoder.onnx"
+    image_encoder_graph.write_bytes(b"graph")
+    arguments = ["--model", str(image_encoder_graph), "--output-dir", str(tmp_path / "out"), "--fidelity-dataset"]
+    arguments += [str(tmp_path), "--build-profile", "w16a16", "--compile-invocation", "w16a16"]
+    monkeypatch.setattr("sys.argv", ["compile.py", *arguments])
+
+    with pytest.raises(SystemExit):
+        recipe.main()
+
+    expected = "pass one --model per conversion output: " + ", ".join(conversion_outputs(MODEL_DIR))
+    assert expected in capsys.readouterr().err
+
+
+def test_the_package_ships_the_converted_tokenizer_and_table_unchanged(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    tokenizer_file, table_file = recipe.RUNTIME_FILES
+    converted = {name: tmp_path / name for name in recipe.RUNTIME_FILES}
+    # Windows line ends must survive: the tokenizer ships as upstream wrote it.
+    converted[tokenizer_file].write_bytes(b'{"model": "clip"}\r\n')
+    np.save(converted[table_file], np.arange(12, dtype=np.float32).reshape(3, 4), allow_pickle=False)
+    component_dir = tmp_path / "text_encoder"
+    component_dir.mkdir()
+
+    recipe.ship_application_files(converted, component_dir)
+
+    assert sorted(path.name for path in component_dir.iterdir()) == sorted(recipe.RUNTIME_FILES)
+    for name, path in converted.items():
+        assert (component_dir / name).read_bytes() == path.read_bytes()
+
+
 def _check_fidelity(fidelity: dict, build_profile: str) -> None:
     floors = FIDELITY_MIN_COSINE[build_profile]
     assert [metric["name"] for metric in fidelity["metrics"]] == list(floors)
@@ -351,7 +385,7 @@ def _interface_model(exporter: ModuleType, case: str) -> onnx.ModelProto:
         array = np.zeros(shape, dtype=np.int64 if dtype == onnx.TensorProto.INT64 else np.float32)
         nodes.append(helper.make_node("Constant", [], [output.name], value=numpy_helper.from_array(array)))
     graph = helper.make_graph(nodes, "fixture", inputs, outputs)
-    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18 if case == "opset" else 17)])
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])

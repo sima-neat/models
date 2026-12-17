@@ -1,14 +1,19 @@
-"""Export DETR ResNet-101 from its Hugging Face checkpoint and check ONNX against PyTorch."""
+"""Export DETR ResNet-101 from its Hugging Face checkpoint, rewrite it for the MLA with surgery.py, and check the
+converted ONNX against PyTorch."""
 
 import argparse
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
 import onnx
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
 from PIL import Image
+from surgery import INPUT, OUTPUT_SHAPES, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -20,6 +25,7 @@ QUERY_COUNT = 100
 CLASS_COUNT = 92
 BACKBONE = "resnet101"
 DILATION = False
+# The export's interface, before surgery.py rewrites it and cuts the box head before its sigmoid.
 INTERFACE = {
     "input": [1, 3, INPUT_HEIGHT, INPUT_WIDTH],
     "logits": [1, QUERY_COUNT, CLASS_COUNT],
@@ -48,8 +54,7 @@ def validate_config(directory):
 def validate_export(path):
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [17]:
-        raise ValueError("DETR export requires opset 17")
+    require_onnx_opset_version(model)
     names = ([value.name for value in model.graph.input], [value.name for value in model.graph.output])
     if names != (["input"], list(OUTPUTS)):
         raise ValueError(f"Expected input, logits and pred_boxes in that order, found {names}")
@@ -85,18 +90,14 @@ def fold_constants(path):
     onnx.save(model, path)
 
 
-def convert(source, output_dir):
-    import onnxruntime as ort
-    import torch
+def load_detector(directory):
+    """Load the checkpoint and its image processor, requiring every weight but the unused counters to match."""
     from transformers import AutoImageProcessor, DetrForObjectDetection
 
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    validate_config(source.parent)
-    processor = AutoImageProcessor.from_pretrained(source.parent, local_files_only=True)
+    validate_config(directory)
+    processor = AutoImageProcessor.from_pretrained(directory, local_files_only=True)
     detector, loading = DetrForObjectDetection.from_pretrained(
-        source.parent,
+        directory,
         local_files_only=True,
         use_safetensors=True,
         attn_implementation="eager",
@@ -106,6 +107,33 @@ def convert(source, output_dir):
         loading.get(key) for key in ("missing_keys", "mismatched_keys", "error_msgs")
     ):
         raise ValueError(f"Checkpoint does not match the model: {loading}")
+    return detector.cpu().float().eval(), processor
+
+
+def synthetic_image(processor, seed):
+    """Return a seeded random image, preprocessed as the model expects."""
+    image = Image.fromarray(np.random.RandomState(seed).randint(0, 256, (INPUT_HEIGHT, INPUT_WIDTH, 3), dtype=np.uint8))
+    size = {"height": INPUT_HEIGHT, "width": INPUT_WIDTH}
+    return processor(images=image, size=size, return_tensors="pt")["pixel_values"]
+
+
+def reference_outputs(detector, samples):
+    """Run PyTorch on each sample and return its logits and boxes.
+
+    Tracing leaves the eager model returning different outputs, so the references come before the export. The
+    reference passes the all-ones mask explicitly; the export derives the same mask from the input shape.
+    """
+    import torch
+
+    mask = torch.ones(1, INPUT_HEIGHT, INPUT_WIDTH, dtype=torch.long)
+    with torch.inference_mode():
+        references = [detector(pixel_values=sample, pixel_mask=mask) for sample in samples]
+    return [[result.logits.numpy(), result.pred_boxes.numpy()] for result in references]
+
+
+def export_detector(detector, sample, path):
+    """Export the detector to ONNX, fold its constants, and check the interface of the written file."""
+    import torch
 
     class Wrapper(torch.nn.Module):
         """The upstream forward pass on one unpadded image, so the pixel mask covers every pixel."""
@@ -118,41 +146,52 @@ def convert(source, output_dir):
             result = self.model(pixel_values=value, return_dict=True)
             return result.logits, result.pred_boxes
 
-    def synthetic(seed):
-        image = Image.fromarray(
-            np.random.RandomState(seed).randint(0, 256, (INPUT_HEIGHT, INPUT_WIDTH, 3), dtype=np.uint8)
-        )
-        size = {"height": INPUT_HEIGHT, "width": INPUT_WIDTH}
-        return processor(images=image, size=size, return_tensors="pt")["pixel_values"]
-
-    detector = detector.cpu().float().eval()
-    samples = [synthetic(seed) for seed in SEEDS]
-    # Tracing leaves the eager model returning different outputs, so the references come first. The reference
-    # passes the all-ones mask explicitly; the export derives the same mask from the input shape.
-    mask = torch.ones(1, INPUT_HEIGHT, INPUT_WIDTH, dtype=torch.long)
-    with torch.inference_mode():
-        references = [detector(pixel_values=sample, pixel_mask=mask) for sample in samples]
-    expected = [[result.logits.numpy(), result.pred_boxes.numpy()] for result in references]
     with torch.inference_mode():
         torch.onnx.export(
             Wrapper(detector),
-            (samples[0],),
-            str(output),
+            (sample,),
+            str(path),
             input_names=["input"],
             output_names=list(OUTPUTS),
-            opset_version=17,
+            opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(output)
-    validate_export(output)
+    fold_constants(path)
+    validate_export(path)
+
+
+def compare_graph_with_pytorch(expected, samples, graph):
+    """Compare the rewritten graph's logits and its box logits, after the decoder's sigmoid, with PyTorch's logits
+    and boxes on each sample."""
+    import onnxruntime as ort
 
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
     for sample, reference in zip(samples, expected, strict=True):
-        compare_outputs(reference, session.run(list(OUTPUTS), {"input": sample.numpy()}))
-    print(f"Synthetic-input PyTorch/ONNX check passed for seeds {list(SEEDS)}: {output}")
-    return output
+        logits, box_logits = session.run(list(OUTPUT_SHAPES), {INPUT: sample.numpy()})
+        compare_outputs(reference, [logits, 1 / (1 + np.exp(-box_logits))])
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    detector, processor = load_detector(source.parent)
+    samples = [synthetic_image(processor, seed) for seed in SEEDS]
+    expected = reference_outputs(detector, samples)
+    with tempfile.TemporaryDirectory(prefix="detr_resnet_101-") as temporary:
+        export = Path(temporary) / "export.onnx"
+        export_detector(detector, samples[0], export)
+        # The conversion output is the export rewritten for the MLA and ending at the box logits, which is the graph
+        # compile.py compiles.
+        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_graph_with_pytorch(expected, samples, rewritten_graph)
+        shutil.move(rewritten_graph, output_graph)
+    print(f"Synthetic-input PyTorch/rewritten ONNX check passed for seeds {list(SEEDS)}: {output_graph}")
+    return output_graph
 
 
 def main():

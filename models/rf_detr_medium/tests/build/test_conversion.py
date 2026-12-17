@@ -8,8 +8,11 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
+from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
 
+OPSET = onnx_opset_version()
 ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -65,7 +68,7 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
         for value in values[1:]
     ]
     graph = helper.make_graph(nodes, "fixture", values[:1], values[1:])
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18 if case == "opset" else 17)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
@@ -73,6 +76,28 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     else:
         with pytest.raises(ValueError):
             converter.validate_export(path)
+
+
+def _shapes(values) -> list[tuple[str, list[int]]]:
+    return [(value.name, [d.dim_value for d in value.type.tensor_type.shape.dim]) for value in values]
+
+
+def test_converted_graphs_are_the_backbone_and_decoder(converted: Path, load_script: Callable[[str], ModuleType]):
+    surgery = load_script("surgery")
+    backbone_name, decoder_name = conversion_outputs(ROOT / "models/rf_detr_medium")
+    assert converted.name == backbone_name
+    backbone, decoder = onnx.load(converted), onnx.load(converted.with_name(decoder_name))
+    for graph in (backbone, decoder):
+        onnx.checker.check_model(graph)
+        assert {opset.domain: opset.version for opset in graph.opset_import} == {"": OPSET}
+
+    boundary = surgery.BOUNDARY_SHAPES
+    assert _shapes(backbone.graph.input) == [(surgery.INPUT, surgery.INPUT_SHAPE)]
+    assert _shapes(backbone.graph.output) == [
+        (name, boundary[name]) for name in (surgery.FEATURES, surgery.SCORES, surgery.BOXES)
+    ]
+    assert _shapes(decoder.graph.input) == [(name, boundary[name]) for name in (surgery.FEATURES, surgery.PROPOSALS)]
+    assert _shapes(decoder.graph.output) == list(surgery.OUTPUT_SHAPES.items())
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):

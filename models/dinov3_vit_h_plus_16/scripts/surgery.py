@@ -1,5 +1,4 @@
-"""Rebuild DINOv3 ViT-H+/16 for the MLA from the weights in reference.onnx, export it and check it against
-reference.onnx.
+"""Rebuild DINOv3 ViT-H+/16 for the MLA from timm's weights and export it.
 
 The rebuilt encoder runs timm's DINOv3 on the 5 prefix tokens (the class token and 4 registers) and the 196 patch
 tokens of a 224x224 image as 4D, batch-one operations on a [1, HIDDEN_SIZE, 1, 201] tensor, channels on C and tokens
@@ -13,24 +12,21 @@ on W, and returns the same class_embedding and patch_embeddings. Each rewrite is
 - the attention scale 1/8, a power of two, folds into the query weights, and each LayerScale into the convolution
   before it. Each LayerNorm keeps its own scale and shift: folded into the INT8 weights of the convolution after it,
   they would scale its input channels, which per-output-channel weight scales cannot absorb (the ViT-S/16 w8a16 class
-  embedding keeps cosine 0.976 with reference.onnx folded, 0.997 kept);
+  embedding keeps cosine 0.976 with timm's DINOv3 folded, 0.997 kept);
 - attention runs for all heads at once as two Einsums and one Softmax over keys on axis 1 of the scores, a
   [1, 201 keys, HEADS, 201 queries] tensor;
 - the MLP is timm's SwiGLU, SiLU(gate projection) * value projection, as two convolutions and a SiLU.
 
-compile.py calls export_encoder. To get the FP32 ONNX on a host, run:
-
-    python models/dinov3_vit_h_plus_16/scripts/surgery.py --weight-index weight-index.pth \
-        --reference reference.onnx --output model.onnx
+convert.py calls prepare_model on timm's official checkpoint, compares the graph with timm's
+DINOv3 with compare_embeddings, and publishes it as the graph compile.py compiles.
 """
 
-import argparse
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import onnx
-from onnx import numpy_helper
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 
 IMAGE_SIZE = 224
 PATCH_SIZE = 16
@@ -43,23 +39,23 @@ DEPTH = 32
 REGISTERS = 4
 PREFIX = 1 + REGISTERS
 EPSILON = 1e-5
-# convert.py's weight-index.pth entry with timm's rotary embedding of the 14x14 grid: [196, 128], sines then cosines.
+# The load_weights entry with timm's rotary embedding of the 14x14 grid: [196, 128], sines then cosines.
 ROTARY_EMBEDDING = "rope.embedding"
-# convert.py's weight-index.pth entry mapping each state dict name to its reference.onnx initializer and whether it
-# is stored transposed.
-INITIALIZERS = "initializers"
+# The temperature of timm's DINOv3 rotary embedding, as every timm vit_*_dinov3 model sets it.
+ROTARY_TEMPERATURE = 100
 INPUTS = {"pixel_values": [1, 3, IMAGE_SIZE, IMAGE_SIZE]}
 OUTPUTS = {"class_embedding": [1, HIDDEN_SIZE], "patch_embeddings": [1, PATCHES, HIDDEN_SIZE]}
 INTERFACE = {**INPUTS, **OUTPUTS}
-OPSET = 17
 SEEDS = range(123, 127)
-# The export's least cosine with reference.onnx per output on the seeded inputs; float32 rounding alone separates
-# them, and the least output measured 0.9999998.
+# The graph's weights, above protobuf's 2 GB limit, as the one external data file of model.onnx.
+WEIGHTS_FILE = "model.onnx.data"
+# The export's least cosine with timm's DINOv3 per output on the seeded inputs; float32 rounding alone separates
+# them, and both outputs measured 1.0000000.
 MIN_COSINE = 0.99999
 
 
 def weight_shapes():
-    """The shape of every weight of timm's DINOv3 ViT-H+/16 that convert.py indexes, and of the rotary embedding."""
+    """The shape of every load_weights entry: timm's DINOv3 ViT-H+/16 state dict and the rotary embedding."""
     shapes = {
         "cls_token": [1, 1, HIDDEN_SIZE],
         "reg_token": [1, REGISTERS, HIDDEN_SIZE],
@@ -84,24 +80,33 @@ def weight_shapes():
     return shapes
 
 
-def load_weights(weight_index, reference):
-    """timm's state dict with the rotary embedding, each weight read from the reference.onnx initializer
-    weight-index.pth names."""
+def rotary_embedding():
+    """timm's DINOv3 rotary embedding of the 14x14 patch grid of a 224x224 image, which timm computes from the input
+    shape and keeps in no checkpoint: [196, 2 * HEAD_SIZE], sines then cosines."""
     import torch
+    from timm.layers.pos_embed_sincos import RotaryEmbeddingDinoV3
 
-    index = torch.load(weight_index, weights_only=True)
-    initializers = {initializer.name: initializer for initializer in onnx.load(reference).graph.initializer}
-    weights = {ROTARY_EMBEDDING: index[ROTARY_EMBEDDING]}
-    for name, (initializer, transposed) in index[INITIALIZERS].items():
-        array = numpy_helper.to_array(initializers[initializer])
-        weights[name] = torch.from_numpy(np.ascontiguousarray(array.T if transposed else array))
+    grid = IMAGE_SIZE // PATCH_SIZE
+    rotary = RotaryEmbeddingDinoV3(HEAD_SIZE, temperature=ROTARY_TEMPERATURE, feat_shape=[grid, grid])
+    with torch.inference_mode():
+        return rotary.get_embed()
+
+
+def load_weights(checkpoint):
+    """timm's state dict from the official checkpoint, with the rotary embedding as its own entry, in float64."""
+    import torch
+    from safetensors.torch import load_file
+
+    weights = {**load_file(checkpoint), ROTARY_EMBEDDING: rotary_embedding()}
     expected = weight_shapes()
     differing = sorted(name for name in {*weights, *expected}
                        if name not in weights or list(weights[name].shape) != expected.get(name))
     if differing:
-        raise ValueError(f"weight-index.pth and reference.onnx are not DINOv3 ViT-H+/16 as convert.py writes them; "
-                         f"they differ at {differing[:4]}")
-    return {name: value.to(torch.float64) for name, value in weights.items()}
+        raise ValueError(f"the checkpoint is not timm's DINOv3 ViT-H+/16; it differs at {differing[:4]}")
+    # Convert in place so the 3.4 GB float32 tensors do not live alongside the 6.8 GB float64 copy.
+    for name in list(weights):
+        weights[name] = weights[name].to(torch.float64)
+    return weights
 
 
 def rotate_half(heads):
@@ -127,10 +132,10 @@ def build_encoder(weights):
     class Norm(nn.Module):
         """timm's LayerNorm over each token's channels, with its own scale and shift."""
 
-        def __init__(self, prefix):
+        def __init__(self, state, prefix):
             super().__init__()
-            self.register_buffer("scale", weights[f"{prefix}.weight"].float().clone())
-            self.register_buffer("shift", weights[f"{prefix}.bias"].float().clone())
+            self.register_buffer("scale", state[f"{prefix}.weight"].float().clone())
+            self.register_buffer("shift", state[f"{prefix}.bias"].float().clone())
 
         def forward(self, hidden):
             channels_last = hidden.permute(0, 2, 3, 1)
@@ -141,16 +146,14 @@ def build_encoder(weights):
         # [1, heads * 64, 1, T] -> [1, 64, heads, T]; channel h * 64 + d is head h, as timm splits heads.
         return torch.cat(torch.split(tensor, HEAD_SIZE, dim=1), dim=2)
 
-    sines, cosines = weights[ROTARY_EMBEDDING].T.tensor_split(2)
-
     class Block(nn.Module):
-        def __init__(self, index):
+        def __init__(self, state, index, sines, cosines):
             super().__init__()
-            weight = {name.removeprefix(f"blocks.{index}."): value for name, value in weights.items()
+            weight = {name.removeprefix(f"blocks.{index}."): value for name, value in state.items()
                       if name.startswith(f"blocks.{index}.")}
             query, key, value = weight["attn.qkv.weight"].chunk(3)
             query = query * HEAD_SIZE**-0.5
-            self.norm1, self.norm2 = Norm(f"blocks.{index}.norm1"), Norm(f"blocks.{index}.norm2")
+            self.norm1, self.norm2 = Norm(state, f"blocks.{index}.norm1"), Norm(state, f"blocks.{index}.norm2")
             self.query, self.key, self.value = conv(query), conv(key), conv(value)
             tokens = PREFIX + PATCHES
             cosine, sine = torch.ones(1, HEAD_SIZE, 1, tokens), torch.zeros(1, HEAD_SIZE, 1, tokens)
@@ -180,15 +183,16 @@ def build_encoder(weights):
             return hidden + self.fc2(nn.functional.silu(self.gate(normalized)) * self.fc1(normalized))
 
     class Encoder(nn.Module):
-        def __init__(self):
+        def __init__(self, state):
             super().__init__()
+            sines, cosines = state[ROTARY_EMBEDDING].T.tensor_split(2)
             self.patches = nn.Conv2d(3, HIDDEN_SIZE, PATCH_SIZE, PATCH_SIZE)
-            self.patches.weight.data = weights["patch_embed.proj.weight"].float().clone()
-            self.patches.bias.data = weights["patch_embed.proj.bias"].float().clone()
-            prefix = torch.cat([weights["cls_token"], weights["reg_token"]], dim=1)
+            self.patches.weight.data = state["patch_embed.proj.weight"].float().clone()
+            self.patches.bias.data = state["patch_embed.proj.bias"].float().clone()
+            prefix = torch.cat([state["cls_token"], state["reg_token"]], dim=1)
             self.register_buffer("prefix", prefix.permute(0, 2, 1)[:, :, None].float().clone())
-            self.blocks = nn.ModuleList(Block(index) for index in range(DEPTH))
-            self.norm = Norm("norm")
+            self.blocks = nn.ModuleList(Block(state, index, sines, cosines) for index in range(DEPTH))
+            self.norm = Norm(state, "norm")
 
         def forward(self, pixel_values):
             hidden = torch.cat([self.prefix, self.patches(pixel_values).reshape(1, HIDDEN_SIZE, 1, PATCHES)], dim=3)
@@ -198,15 +202,14 @@ def build_encoder(weights):
             return (hidden[..., 0].reshape(1, HIDDEN_SIZE),
                     hidden[..., PREFIX:].reshape(1, HIDDEN_SIZE, PATCHES).transpose(1, 2))
 
-    return Encoder().eval()
+    return Encoder(weights).eval()
 
 
 def validate_export(path):
     model = onnx.load(path, load_external_data=False)
     # From the path, the checker finds the external data beside the file.
     onnx.checker.check_model(path)
-    if [item.version for item in model.opset_import if not item.domain] != [OPSET]:
-        raise ValueError(f"The DINOv3 export requires opset {OPSET}")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
         raise ValueError(f"Expected inputs and outputs {list(INTERFACE)}")
@@ -223,11 +226,11 @@ def validate_export(path):
 def save_export(exported, path):
     """Save exported to path, with the weights, above protobuf's 2 GB limit, in one external data file beside it.
 
-    torch has folded the constants. onnxsim 0.4 in the Model Compiler cannot read a model above 2 GB; on ViT-S+/16 it
-    only turns torch's Constant nodes into initializers and drops its Identity nodes, and changes no output.
+    torch has folded the constants. onnxsim in the conversion environment cannot read a model above 2 GB; on ViT-S+/16
+    it only turns torch's Constant nodes into initializers and drops its Identity nodes, and changes no output.
     """
     onnx.save(onnx.load(exported), path, save_as_external_data=True, all_tensors_to_one_file=True,
-              location=f"{path.name}.data")
+              location=WEIGHTS_FILE)
 
 
 def cosine(expected, actual):
@@ -236,52 +239,42 @@ def cosine(expected, actual):
 
 
 def compare_embeddings(expected, actual):
-    """Each output must have reference.onnx's shape, be finite and keep at least MIN_COSINE with it."""
+    """Each output must have timm's shape, be finite and keep at least MIN_COSINE with timm's output. Returns the
+    least cosine similarity of an output."""
+    similarities = []
     for name, want, got in zip(OUTPUTS, expected, actual, strict=True):
         if got.shape != want.shape or not np.isfinite(got).all():
-            raise ValueError(f"{name} has shape {got.shape} or non-finite values; reference.onnx gives {want.shape}")
-        if cosine(want, got) < MIN_COSINE:
-            raise ValueError(f"{name} keeps cosine {cosine(want, got):.7f} with reference.onnx, below {MIN_COSINE}")
+            raise ValueError(f"{name} has shape {got.shape} or non-finite values; timm gives {want.shape}")
+        similarities.append(cosine(want, got))
+        if similarities[-1] < MIN_COSINE:
+            raise ValueError(f"{name} keeps cosine {similarities[-1]:.7f} with timm, below {MIN_COSINE}")
+    return min(similarities)
 
 
 def synthetic_pixels(seed):
     return np.random.RandomState(seed).standard_normal(INPUTS["pixel_values"]).astype(np.float32)
 
 
-def export_encoder(weight_index, reference, output):
-    """Export the rebuilt encoder to output and require its embeddings to follow reference.onnx."""
-    import onnxruntime as ort
+def prepare_model(source, output_dir):
+    """Export the encoder rebuilt from timm's checkpoint at source to output_dir / model.onnx, with its weights in
+    WEIGHTS_FILE beside it, and return its path."""
     import torch
 
+    output = output_dir / "model.onnx"
     torch.set_num_threads(4)
-    encoder = build_encoder(load_weights(weight_index, reference))
+    weights = load_weights(source)
+    encoder = build_encoder(weights)
+    # Release the 6.8 GB float64 checkpoint before export, and the 3.4 GB encoder before onnx.load repacks its weights.
+    del weights
     # Above 2 GB torch writes each weight to its own file beside the export, so it exports into a directory of its own.
-    with tempfile.TemporaryDirectory(dir=output.parent) as temporary, torch.inference_mode():
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         exported = Path(temporary) / output.name
-        torch.onnx.export(
-            encoder, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(exported), input_names=list(INPUTS),
-            output_names=list(OUTPUTS), opset_version=OPSET, do_constant_folding=True, dynamo=False,
-        )
+        with torch.inference_mode():
+            torch.onnx.export(
+                encoder, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(exported), input_names=list(INPUTS),
+                output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+            )
+        del encoder
         save_export(exported, output)
     validate_export(output)
-    sessions = [ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]) for path in (reference, output)]
-    for seed in SEEDS:
-        pixels = synthetic_pixels(seed)
-        expected, actual = (session.run(list(OUTPUTS), {"pixel_values": pixels}) for session in sessions)
-        compare_embeddings(expected, actual)
-    print(f"Seeded-input reference.onnx/export check passed at cosine {MIN_COSINE} with seeds "
-          f"{SEEDS.start}-{SEEDS.stop - 1}: {output}", flush=True)
     return output
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weight-index", type=Path, required=True, help="the converted weight-index.pth")
-    parser.add_argument("--reference", type=Path, required=True, help="the converted reference.onnx")
-    parser.add_argument("--output", type=Path, required=True, help="the ONNX to write")
-    args = parser.parse_args()
-    export_encoder(args.weight_index.resolve(), args.reference.resolve(), args.output.resolve())
-
-
-if __name__ == "__main__":
-    main()

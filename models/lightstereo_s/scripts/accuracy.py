@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
-import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -27,6 +25,8 @@ from pathlib import Path
 
 import model_report
 import numpy as np
+from model_inputs import subset
+from model_report import log
 from scene_flow import HEIGHT, MAX_DISPARITY, WIDTH, Pair, end_point_error, preprocess_image, read_pfm
 
 DATASET = "scene-flow-val"
@@ -58,13 +58,6 @@ def listed_pairs(dataset: Path) -> list[Pair]:
     if not pairs or any(len(pair) != 3 for pair in pairs):
         raise SystemExit(f"{dataset / TEST_LIST} must name a left view, a right view and a disparity per line")
     return pairs
-
-
-def sampled_pairs(pairs: list[Pair], limit: int | None) -> list[Pair]:
-    """Every pair, or a seeded sample of limit pairs in list order for a quick local run."""
-    if not limit:
-        return pairs
-    return [pairs[index] for index in sorted(random.Random(0).sample(range(len(pairs)), limit))]
 
 
 def read_pair(dataset: Path, pair: Pair) -> tuple[np.ndarray, np.ndarray]:
@@ -107,23 +100,19 @@ def parse_mpks(values: list[str]) -> Path:
     return Path(mpks["model"])
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of pairs (local runs only)")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many pairs")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
     if dataset_id != DATASET:
         raise SystemExit(f"--dataset must be {DATASET}, got {dataset_id}")
     dataset = Path(directory)
     available = listed_pairs(dataset)
-    pairs = sampled_pairs(available, args.limit)
+    pairs = subset.sample(available, args.limit)
 
     import pyneat
 

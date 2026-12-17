@@ -22,8 +22,10 @@ You can still rebuild every model from its scripts.
 ```text
 ┌──────────────────┐  convert.py   ┌─────────────┐  compile.py   ┌───────────────┐
 │ Official model   │──────────────►│ ONNX model  │──────────────►│ MPK           │
-│ pinned in        │               │             │               │ runs on the   │
-│ model.yaml       │               │             │               │ DevKit        │
+│ pinned in        │  surgery.py   │ after       │               │ runs on the   │
+│ model.yaml       │               │ surgery,    │               │ DevKit        │
+│                  │               │ ready for   │               │               │
+│                  │               │ the compiler│               │               │
 └──────────────────┘               └─────────────┘               └───────────────┘
                                                                          │
                                          performance.py and accuracy.py  │
@@ -36,9 +38,12 @@ You can still rebuild every model from its scripts.
 
 1. `model.yaml` names the official model and pins its files, so everyone starts from the
    same bytes.
-2. `convert.py` downloads the official model and exports it to ONNX.
-3. `compile.py` prepares the ONNX for the chip and compiles it into an MPK, the archive
-   a DevKit runs. An 8-bit variant also needs calibration images.
+2. `convert.py` downloads the official model and exports it to ONNX. When the compiler
+   cannot read that graph as it is, `convert.py` rewrites it with the model's `surgery.py`.
+   The [conversion checks](conversion-artifacts.md#what-a-conversion-check-proves) vary
+   by model. For YOLO26n, the converter compares the ONNX outputs with PyTorch.
+3. `compile.py` quantizes that ONNX as it is and compiles it into an MPK, the archive a
+   DevKit runs. An 8-bit variant also needs calibration images.
 4. `performance.py` measures speed on the DevKit, and `accuracy.py` scores the model on
    its dataset.
 5. You compare your results with the model page.
@@ -142,12 +147,12 @@ it:
 
 | Script and argument | What it reads |
 | --- | --- |
-| `compile.py --dataset` | A directory or a `.tar.gz` archive. It takes the `.jpg`, `.jpeg`, and `.webp` images in a folder named `cal2017` and picks 50 of them with a fixed seed. |
+| `compile.py --dataset` | A directory or a `.tar.gz` archive. It takes the `.jpg`, `.jpeg`, and `.webp` images in a folder named `cal2017` and picks 20 of them with a fixed seed. |
 | `performance.py --dataset coco-2017-val=<directory>` | The `.jpg` images in `<directory>/val2017/`. It picks one with a fixed seed. |
 | `accuracy.py --dataset coco-2017-val=<directory>` | `<directory>/val2017/` and `<directory>/annotations/instances_val2017.json`. It scores every image the annotation file lists. |
 
 The COCO 2017 validation download uses the `val2017` and `annotations` names. `cal2017`
-is not part of the COCO download. Create it and copy at least 50 COCO images into it,
+is not part of the COCO download. Create it and copy at least 20 COCO images into it,
 taken from outside `val2017`, so that calibration and evaluation use different images.
 Point `calibration` at the directory that holds `cal2017`:
 
@@ -171,7 +176,9 @@ scripts/run_model_conversion.sh models/yolo26n default build/yolo26n/onnx
 The runner creates a fresh Python environment in `build/yolo26n/onnx-venv`. It installs
 this repository and `models/yolo26n/scripts/requirements-convert.txt` there, then runs
 `convert.py`. `convert.py` downloads `yolo26n.pt`, checks it against the SHA-256 in
-`model.yaml`, and exports it to ONNX. `default` names the model's one conversion.
+`model.yaml`, and exports it to ONNX. It then cuts the graph with `surgery.py` at the raw
+detection heads, before the box decode, and compares the cut graph with PyTorch on ten seeded
+random images. `default` names the model's one conversion.
 
 The last line reads `Synthetic-input PyTorch/ONNX head check passed with seeds 123-132`,
 followed by the full path of `build/yolo26n/onnx/model.onnx`. `build/` is in
@@ -179,7 +186,8 @@ followed by the full path of `build/yolo26n/onnx/model.onnx`. `build/` is in
 
 Other models differ here:
 
-- A model that lists `conversion.outputs` in `model.yaml` writes those files instead of `model.onnx`.
+- A model that lists `conversion.outputs` in `model.yaml` writes those files instead of `model.onnx`. `rf_detr_nano`, for example, splits its export with `surgery.py` into `backbone.onnx` and `decoder.onnx`, one graph per model component.
+- A model without `surgery.py` writes the export as it is.
 - A model that pins an ONNX file under `compilation.source`, as [`models/resnet_50`](../models/resnet_50/model.yaml) does, has no `convert.py`. Skip this step. `model-registry fetch models/resnet_50` downloads the file, verifies it, and prints its path.
 
 ### 5. Compile the model
@@ -195,14 +203,30 @@ PYTHONPATH=tools python models/yolo26n/scripts/compile.py \
   --dataset "$calibration"
 ```
 
-`compile.py` works in three parts:
+`compile.py` works in two parts:
 
-1. It rewrites the graph with `surgery.py`, which cuts YOLO26n at its raw detection heads, before the box decode. A model without `surgery.py` compiles the ONNX as it is.
-2. It quantizes the graph. The `w8a8` build profile uses 50 calibration images to choose its INT8 ranges.
-3. It writes one MPK per model component. An MPK is the archive a DevKit runs.
+1. It quantizes the graph that `convert.py` wrote, without changing it. The `w8a8` build profile uses 20 calibration images to choose its INT8 ranges.
+2. It writes one MPK per model component. An MPK is the archive a DevKit runs.
 
-`PYTHONPATH=tools` lets `compile.py` import the `model_registry` package from your clone,
-which reads `model.yaml`. `--compile-invocation` repeats the build profile name, because a
+`compile.py` takes one `--model` per file the conversion wrote. YOLO26n writes one file. A
+model with several conversion outputs, such as `rf_detr_nano`, passes each of them, in any
+order. Its `w8a16_w16a16` build profile also calibrates and measures numerical fidelity on
+the same `coco-2017-cal` images:
+
+```bash
+PYTHONPATH=tools python models/rf_detr_nano/scripts/compile.py \
+  --model build/rf_detr_nano/onnx/backbone.onnx \
+  --model build/rf_detr_nano/onnx/decoder.onnx \
+  --output-dir build/rf_detr_nano/w8a16_w16a16 \
+  --build-profile w8a16_w16a16 \
+  --compile-invocation w8a16_w16a16 \
+  --dataset "$calibration" \
+  --fidelity-dataset "$calibration"
+```
+
+`PYTHONPATH=tools` lets `compile.py` import two packages from your clone: `model_registry`,
+which reads `model.yaml`, and `model_inputs`, which lists the calibration images.
+`--compile-invocation` repeats the build profile name, because a
 build profile compiles in one invocation named after it.
 
 The compiler ends with a summary whose last line starts with `Compiled model:`. `compile.py`
@@ -219,16 +243,16 @@ Other models differ here:
 - The `w16a16` and `w8a16` build profiles take no `--dataset`.
 - A model that declares `numerical_fidelity` in `model.yaml`, such as `resnet_50`, also takes `--fidelity-dataset`. Pass the archive or directory of the dataset that `numerical_fidelity.dataset` names. Without it, `compile.py` stops before it compiles.
 - A model with several components, such as `rf_detr_nano`, writes one folder and one MPK per component.
-- `scripts/run_model_compilation.sh` is the runner CI uses. For a model whose `compilation.source` is `conversion`, it fetches the ONNX that CI published, which needs CI's registry credentials. Call `compile.py` with your own ONNX instead.
+- `scripts/run_model_compilation.sh` is the runner CI uses. For a model whose `compilation.source` is `conversion`, it fetches the conversion outputs that CI published and passes each as a `--model`. That fetch needs CI's registry credentials. Call `compile.py` with your own conversion outputs instead.
 
 ### 6. Copy the build and the dataset to the DevKit
 
-Set `devkit` to your DevKit's user and address, then copy the model folder, the report
-tooling, and the MPK:
+Set `devkit` to your DevKit's user and address, then copy the model folder, the two
+shared modules its scripts import, and the MPK:
 
 ```bash
-devkit=sima@192.168.1.20
-tar -czf - models/yolo26n tools/model_report build/yolo26n/w8a8/model \
+devkit=sima@<devkit-ip>
+tar -czf - models/yolo26n tools/model_report tools/model_inputs build/yolo26n/w8a8/model \
   | ssh "$devkit" 'mkdir -p /media/nvme/neat-tests/yolo26n && tar -xzf - -C /media/nvme/neat-tests/yolo26n'
 ```
 
@@ -278,9 +302,11 @@ PYTHONPATH=tools ~/pyneat/bin/python models/yolo26n/scripts/performance.py \
   --output results/performance
 ```
 
-`PYTHONPATH=tools` lets the script import `model_report`, which writes the report. The
-script places one `val2017` image in a 1280x720 frame. It measures latency over 1000
-inferences and throughput over at least 60 seconds, then writes
+`PYTHONPATH=tools` lets the script import `model_report`, which writes the report, and
+`model_inputs`, which builds the benchmark frame. The
+script places one `val2017` image in a 1280x720 frame. It measures latency over at least
+1000 inferences, with the latency and throughput passes each lasting at least 60 seconds,
+then writes
 `results/performance/model-report.json`.
 
 Other models differ here:
@@ -313,14 +339,15 @@ component.
 against the annotations. It prints its progress every 250 images. It ends with one JSON
 line that holds each score, and writes `results/accuracy/model-report.json`.
 
-Add `--limit 100` for a first trial on 100 images. Compare only a full run with the
-published scores.
+Add `--limit 100` for a first trial on 100 images. A trial does not compare with the
+model page.
 
 Other models differ here:
 
 - A model without `scripts/accuracy.py` has no accuracy stage. Skip this step.
 - A model without `scripts/requirements-accuracy.txt` needs no `pip` command.
 - A model with several components takes one `--mpk <component>=<archive>` per component.
+- When a model's `model.yaml` sets `accuracy.samples`, CI scores at most that many samples of each dataset. Pass the same number as `--limit` to compare with the model page.
 - [Accuracy and fidelity](local-accuracy-development.md) describes the arguments of `accuracy.py`.
 
 ### 9. Compare with the model page
@@ -330,18 +357,18 @@ fields of the two reports with the page:
 
 | Report | Field in `model-report.json` | Label on the model page |
 | --- | --- | --- |
-| `results/performance` | `metrics.throughput_fps` | Throughput |
-| `results/performance` | `metrics.latency_avg_ms` | Average latency |
+| `results/performance` | `metrics.throughput_fps` | Pipeline throughput |
+| `results/performance` | `metrics.latency_avg_ms` | Pipeline latency |
 | `results/accuracy` | `datasets["coco-2017-val"].metrics.coco_map` | mAP 50–95, shown as a percentage |
 
-The page's SoC power tile adds up separate power readings and matches no single field
-of the report, so compare throughput, latency, and accuracy.
+The page's SoC power tile adds up separate power readings and a fixed 0.5 W estimate, and
+matches no single field of the report, so compare throughput, latency, and accuracy.
 
 The clone also holds the published values. `models/yolo26n/tests/tests.yaml` lists the
-expected values of each build profile, which are `throughput_fps: 964.5` and
-`coco_map: 0.3808` for `w8a8`. CI fails a model's accuracy test when a score falls more
-than 5% below its expected value, and its performance test when throughput falls more
-than 10%.
+expected values of a build profile once CI has published its report. For `w8a8` they are
+`throughput_fps: 964.5` and `coco_map: 0.3808`. CI fails a model's accuracy test when a
+score falls more than 5% below its expected value, and its performance test when
+its performance value falls more than 10%.
 
 ## Language models
 
@@ -364,7 +391,7 @@ the details.
 
 The result is a folder, not an MPK, so the DevKit commands of steps 7 and 8 do not apply.
 A language model's `performance.py` takes the folder with `--deployment` and writes its report
-to `--output`. The speech models have no `performance.py`.
+to `--output`. The speech deployment folders have no `performance.py`.
 [LLiMa text and image performance](benchmarking.md#llima-text-and-image-performance)
 describes that run.
 
@@ -376,14 +403,15 @@ describes that run.
 | `python3.12: command not found` | `scripts/run_model_conversion.sh` starts the conversion with `python3.12`. | Install Python 3.12, or set `CONVERSION_PYTHON` to its path. |
 | `FileExistsError` from `convert.py` or `compile.py` | The output directory exists. Both scripts create it themselves. | Delete the directory, or name a new one. |
 | `No module named 'afe'` | The command does not run in the Model Compiler environment. | Activate the Model Compiler environment, then run the command again. In the Neat SDK, run `activate-model-compiler`. |
-| `model.yaml declares no build profile` or `expected exactly one build profile` | `--build-profile` names a variant that `model.yaml` does not declare. | Pass a name from `build_profiles`, as step 2 describes. |
+| `unknown build profile: <name>` | `--build-profile` names a variant that `model.yaml` does not declare. | Pass a name from `build_profiles`, as step 2 describes. |
 | `model.yaml declares numerical_fidelity; pass --fidelity-dataset` | The model measures numerical fidelity during the compile. | Pass `--fidelity-dataset` with the dataset that `numerical_fidelity.dataset` names. |
 | `No module named 'model_registry'` | `PYTHONPATH` lacks `tools`, or the command runs outside the repository root. | Run the command from the repository root with `PYTHONPATH=tools`. |
 | `the INT8 build requires --dataset from dataset-registry` | `compile.py` ran for `w8a8` without `--dataset`. | Pass the calibration archive or directory from step 3. |
-| `cannot select 50 calibration images from 0 cal2017 images` | The calibration input has no folder named `cal2017`, or the folder holds fewer than 50 images. | Put at least 50 images in a folder named `cal2017`. |
-| `--model must be the verified ONNX from the conversion workflow` | The `--model` path does not end in `.onnx`. | Pass `build/yolo26n/onnx/model.onnx`. |
+| `cannot select 20 calibration images from 0 cal2017 images` | The calibration input has no folder named `cal2017`, or the folder holds fewer than 20 images. | Put at least 20 images in a folder named `cal2017`. |
+| `pass one --model per conversion output: model.onnx` | The `--model` files do not match the names in `conversion.outputs`. | Pass `build/yolo26n/onnx/model.onnx`. For a model with several conversion outputs, pass one `--model` for each name the message lists. |
 | `has no images under val2017/` | The dataset directory does not hold `val2017/` directly. | Pass the folder that contains `val2017/` and `annotations/`. |
 | `No module named 'model_report'` | `PYTHONPATH` lacks `tools`, or the command runs outside the folder that holds `tools/`. | Run from `/media/nvme/neat-tests/yolo26n` with `PYTHONPATH=tools`. |
+| `No module named 'model_inputs'` | The DevKit folder lacks `tools/model_inputs`, which the model's scripts import. | Copy it as [step 6](#6-copy-the-build-and-the-dataset-to-the-devkit) does. |
 | `No module named 'faster_coco_eval'` | The accuracy packages are missing, or `PYTHONPATH` lacks `site-packages`. | Run both commands of step 8 from the same folder. |
 | A clock in step 7 prints a lower value | The DevKit runs the MLA or the CPU below the clock CI measures at. | Set both clocks with the commands below, then read them again. |
 | The MLA clock stays below `1000000000` after you set it | The DevKit started with a lower limit for the MLA clock. `cat /sys/class/devfreq/5000000.mla/max_freq` prints that limit. | Restart the DevKit with `sudo reboot` and read the clock again. Repeat until it prints `1000000000`. |

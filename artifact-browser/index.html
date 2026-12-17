@@ -12,6 +12,15 @@
           location.replace(`/models/${location.search}${location.hash}`);
           return;
         }
+        // A page that embeds the browser, such as the Palette Code VS Code extension, asks for a
+        // theme with ?theme=dark|light (sima-neat/models#1246). It wins and is never stored;
+        // data-theme-source="url" tells app.js not to store it.
+        const requested = new URLSearchParams(location.search).get("theme");
+        if (requested === "light" || requested === "dark") {
+          document.documentElement.dataset.theme = requested;
+          document.documentElement.dataset.themeSource = "url";
+          return;
+        }
         let stored = null;
         try {
           stored = localStorage.getItem("portal-theme") || localStorage.getItem("theme") || localStorage.getItem("sima-neat-artifact-theme");
@@ -54,10 +63,9 @@
       </div>
     </header>
 
-    <aside id="release-notice" class="release-notice" aria-label="Model browser release information" hidden>
+    <aside id="release-notice" class="release-notice" aria-label="Model browser environment" hidden>
       <div class="release-notice-inner">
-        <strong>Unofficial release of the model browser</strong>
-        <span class="release-notice-description">You’re viewing a staging build. Features may change before release.</span>
+        <strong>Staging environment</strong>
         <div class="release-notice-meta">
           <span>Backend <b id="release-backend"></b></span>
           <span>Browser build <code id="release-branch"></code> <span aria-hidden="true">·</span> <code id="release-commit"></code></span>
@@ -102,8 +110,10 @@
             <aside id="filter-drawer" class="filter-drawer" data-open="false" aria-label="Filters">
               <label><span>Task</span><select id="task-filter"><option value="">Any task</option></select></label>
               <label><span>Model family</span><select id="architecture-filter"><option value="">Any family</option></select></label>
+              <label id="platform-field" hidden><span>Platform</span><select id="platform-filter"></select></label>
+              <label id="core-field" hidden><span>Neat Core</span><select id="core-filter"></select></label>
               <label class="developer-only branch-filter"><span>Branch</span><select id="branch-filter"><option value="">All branches</option></select></label>
-              <label class="developer-only"><span>Compiler</span><select id="compiler-filter"><option value="">Any version</option></select></label>
+              <label><span>Compiler</span><select id="compiler-filter"><option value="">Any version</option></select></label>
               <div class="toggle-filter developer-only">
                 <span>Build history</span>
                 <label class="switch-row">
@@ -146,12 +156,12 @@
       <p id="download-description"></p>
       <dl id="download-package-info" class="download-package-info" hidden></dl>
       <ul id="download-list" class="download-list"></ul>
-      <p class="download-note">Files download separately and in parallel. Your browser may ask you to allow multiple downloads.</p>
+      <p class="download-note"></p>
       <p id="download-status" role="status"></p>
       <div class="download-actions">
         <button id="download-cancel" class="download-cancel-button" type="button" autofocus>Cancel</button>
         <button id="download-copy-cli" class="download-copy-button" type="button" hidden>Copy CLI command</button>
-        <button id="download-confirm" class="download-button" type="button" disabled>Download all files</button>
+        <button id="download-confirm" class="download-button" type="button" disabled>Download</button>
       </div>
     </dialog>
 

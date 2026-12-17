@@ -1,30 +1,27 @@
-"""Build NetVLAD for the MLA from the converted weights, export it and check it against Patch-NetVLAD's forward.
+"""Rebuild NetVLAD for the MLA from Patch-NetVLAD's checkpoint and export it.
 
 The rebuilt network keeps Patch-NetVLAD's VGG16 conv5_3 encoder, NetVLAD pooling and WPCA projection, and makes two
 exact rewrites the Model Compiler needs: it aggregates the soft-assigned residuals with one MatMul instead of a loop
 over the 64 clusters, and it scales the WPCA bias by the VLAD's norm instead of normalizing all 32768 values.
 
-compile.py compiles what export_netvlad writes and measures its fidelity against reference_netvlad. To get the FP32
-ONNX on a host, run:
-
-    python models/netvlad/scripts/surgery.py --weights weights.pth --output model.onnx
+convert.py calls prepare_model on the fetched checkpoint and checks the exported graph against Patch-NetVLAD's
+forward. compile.py compiles the published graph and imports the interface constants and the precision marks from
+here.
 """
 
 from __future__ import annotations
 
-import argparse
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import onnx
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 
 IMAGE_HEIGHT, IMAGE_WIDTH = 480, 640
 FEATURE_DIM = 512
 CLUSTERS = 64
 DESCRIPTOR_DIM = 4096
-OPSET = 17
 INTERFACE = {"image": [1, 3, IMAGE_HEIGHT, IMAGE_WIDTH], "descriptor": [1, DESCRIPTOR_DIM]}
 # torchvision's VGG16 configuration up to conv5_3: output channels of each 3x3 convolution, "M" for a 2x2 max pool.
 ENCODER_CONFIG = (64, 64, "M", 128, 128, "M", 256, 256, 256, "M", 512, 512, 512, "M", 512, 512, 512)
@@ -32,17 +29,12 @@ ENCODER_CONFIG = (64, 64, "M", 128, 128, "M", 256, 256, 256, "M", 512, 512, 512,
 ENCODER_SCOPE = "/encoder/"
 # torch.nn.functional.normalize's default epsilon.
 NORM_EPS = 1e-12
-SEEDS = range(123, 128)
-# The export must match the reference, which runs the same float32 weights cluster by cluster in float64.
-MIN_COSINE = 0.9999
-ATOL = 1e-4
 
 
 def validate_export(path: Path) -> None:
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [OPSET]:
-        raise ValueError(f"NetVLAD export requires opset {OPSET}")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
         raise ValueError("Expected input image and output descriptor")
@@ -56,37 +48,6 @@ def validate_export(path: Path) -> None:
     unfolded = sorted({node.op_type for node in model.graph.node} & {"Constant", "Shape"})
     if unfolded:
         raise ValueError(f"The export still computes static values with {unfolded}; fold it with onnxsim")
-
-
-def _l2_normalize(value: np.ndarray, axis: int) -> np.ndarray:
-    return value / np.maximum(np.linalg.norm(value, axis=axis, keepdims=True), NORM_EPS)
-
-
-def reference_descriptor(
-    features: np.ndarray, centroids: np.ndarray, assignment: np.ndarray, wpca_weight: np.ndarray, wpca_bias: np.ndarray
-) -> np.ndarray:
-    """Patch-NetVLAD's NetVLAD forward and WPCA projection for one conv5_3 map (C, H, W), cluster by cluster."""
-    local = _l2_normalize(features.reshape(features.shape[0], -1).astype(np.float64), axis=0)
-    logits = assignment.reshape(len(centroids), -1).astype(np.float64) @ local
-    soft = np.exp(logits - logits.max(axis=0))
-    soft /= soft.sum(axis=0)
-    vlad = np.stack(
-        [((local - centroids[cluster, :, None]) * soft[cluster]).sum(axis=1) for cluster in range(len(centroids))]
-    )
-    vlad = _l2_normalize(_l2_normalize(vlad, axis=1).ravel(), axis=0)
-    return _l2_normalize(wpca_weight.reshape(len(wpca_bias), -1) @ vlad + wpca_bias, axis=0)
-
-
-def compare_descriptors(expected: np.ndarray, actual: np.ndarray) -> float:
-    """Return the cosine similarity of two descriptors after checking shape, finiteness and closeness."""
-    if actual.shape != tuple(INTERFACE["descriptor"]) or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite descriptor: {actual.shape}")
-    actual = actual[0].astype(np.float64)
-    cosine = float(np.dot(expected, actual) / (np.linalg.norm(expected) * np.linalg.norm(actual)))
-    if cosine < MIN_COSINE:
-        raise ValueError(f"Descriptor cosine similarity {cosine:.6f} is below {MIN_COSINE}")
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=ATOL, err_msg="descriptor")
-    return cosine
 
 
 def fold_constants(path: Path) -> None:
@@ -120,35 +81,19 @@ def build_encoder() -> Any:
     return torch.nn.Sequential(*layers[:-1])
 
 
-def load_netvlad(weights: Path) -> tuple[Any, dict[str, np.ndarray]]:
-    """The checkpoint's encoder as a module, and its NetVLAD and WPCA tensors as arrays."""
+def load_netvlad(checkpoint: Path) -> tuple[Any, dict[str, np.ndarray]]:
+    """The checkpoint's encoder as a module, and its NetVLAD and WPCA tensors as float32 arrays."""
     import torch
 
-    state = torch.load(weights, map_location="cpu", weights_only=True)
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
+    # The checkpoint stores WPCA in float64; upstream's float32 modules cast it when they load it, as this does.
+    state = {name: value.float().contiguous() for name, value in state.items()}
     encoder = build_encoder()
     encoder.load_state_dict(
         {name.removeprefix("encoder."): value for name, value in state.items() if name.startswith("encoder.")}
     )
     pooling = {name: value.numpy() for name, value in state.items() if not name.startswith("encoder.")}
     return encoder.eval(), pooling
-
-
-def reference_netvlad(encoder: Any, pooling: dict[str, np.ndarray]) -> Callable[[np.ndarray], np.ndarray]:
-    """Patch-NetVLAD's descriptor of an NCHW image: its encoder in PyTorch, then its pooling in float64."""
-    import torch
-
-    def describe(image: np.ndarray) -> np.ndarray:
-        with torch.inference_mode():
-            features = encoder(torch.from_numpy(image))[0].numpy()
-        return reference_descriptor(
-            features,
-            pooling["pool.centroids"],
-            pooling["pool.conv.weight"],
-            pooling["WPCA.0.weight"],
-            pooling["WPCA.0.bias"],
-        )
-
-    return describe
 
 
 def build_netvlad(encoder: Any, pooling: dict[str, np.ndarray]) -> Any:
@@ -229,44 +174,21 @@ def annotate_int8_encoder(path: Path) -> dict[str, int]:
     return {precision: list(marks.values()).count(precision) for precision in ("int8", "bfloat16")}
 
 
-def export_netvlad(weights: Path, output: Path) -> Path:
-    """Export the rebuilt network to output and require its descriptors to match Patch-NetVLAD's forward."""
-    import onnxruntime as ort
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the rebuilt network as output_dir/model.onnx with its static values folded; return its path."""
     import torch
 
-    torch.set_num_threads(4)
-    encoder, pooling = load_netvlad(weights)
-    reference = reference_netvlad(encoder, pooling)
+    output = output_dir / "model.onnx"
+    encoder, pooling = load_netvlad(checkpoint)
     torch.onnx.export(
         build_netvlad(encoder, pooling),
         (torch.zeros(INTERFACE["image"]),),
         str(output),
         input_names=["image"],
         output_names=["descriptor"],
-        opset_version=OPSET,
+        opset_version=onnx_opset_version(),
         dynamo=False,
     )
     fold_constants(output)
     validate_export(output)
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        image = np.random.RandomState(seed).normal(0, 1, INTERFACE["image"]).astype(np.float32)
-        cosine = compare_descriptors(reference(image), session.run(["descriptor"], {"image": image})[0])
-        print(f"seed {seed}: descriptor cosine similarity {cosine:.8f}", flush=True)
-    print(f"NetVLAD reference check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
     return output
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="the converted weights.pth")
-    parser.add_argument("--output", type=Path, required=True, help="the ONNX to write")
-    args = parser.parse_args()
-    export_netvlad(args.weights.resolve(), args.output.resolve())
-
-
-if __name__ == "__main__":
-    main()

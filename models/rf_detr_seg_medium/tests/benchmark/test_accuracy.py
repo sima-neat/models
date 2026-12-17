@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +13,11 @@ from model_registry.model_tests import measured_shortfalls
 
 QUERY = 3
 CATEGORY = 18
+# The tests' stand-in for a missing faster_coco_eval would pass importorskip, so its absence is read first.
+NEEDS_DECODE = pytest.mark.skipif(
+    any(importlib.util.find_spec(name) is None for name in ("cv2", "faster_coco_eval")),
+    reason="needs cv2 and faster_coco_eval",
+)
 
 
 def _outputs(accuracy: ModuleType) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -26,9 +32,8 @@ def _outputs(accuracy: ModuleType) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return dets, labels, masks
 
 
+@NEEDS_DECODE
 def test_decode_scales_the_box_and_encodes_the_resized_mask(load_script: Callable[[str], ModuleType]) -> None:
-    pytest.importorskip("cv2")
-    pytest.importorskip("faster_coco_eval")
     accuracy = load_script("accuracy")
     valid = np.ones(accuracy.CLASSES, bool)
 
@@ -43,11 +48,10 @@ def test_decode_scales_the_box_and_encodes_the_resized_mask(load_script: Callabl
     np.testing.assert_array_equal(accuracy.mask_util.decode(result["segmentation"]), expected)
 
 
+@NEEDS_DECODE
 def test_decode_drops_unused_coco_slots_and_rejects_another_mask_layout(
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    pytest.importorskip("cv2")
-    pytest.importorskip("faster_coco_eval")
     accuracy = load_script("accuracy")
     dets, labels, masks = _outputs(accuracy)
     valid = np.ones(accuracy.CLASSES, bool)
@@ -79,22 +83,33 @@ def test_fp32_baseline_feeds_nchw_and_returns_masks_in_the_mpk_layout(
     baseline = load_script("fp32_baseline_accuracy")
     accuracy = baseline.accuracy
     dets, labels, masks = _outputs(accuracy)
-    feeds = []
+    rng = np.random.default_rng(0)
+    features = rng.random((1, 8, 4, 4), dtype=np.float32)
+    scores = rng.random((1, accuracy.QUERY_COUNT + 10), dtype=np.float32)
+    boxes = rng.random((1, accuracy.QUERY_COUNT + 10, 4), dtype=np.float32)
+    feeds = {}
 
     class Session:
         def __init__(self, path: str, providers: list[str]) -> None:
-            pass
+            self.path = path
+
+        def get_inputs(self) -> list[Any]:
+            return [type("Input", (), {"name": name}) for name in ("backbone_features", "proposals")]
 
         def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
-            feeds.append(inputs["input"])
+            feeds[self.path] = inputs
+            if self.path == "backbone.onnx":
+                return [features, scores, boxes]
             return [dets, labels, masks.transpose(2, 0, 1)[None]]
 
     monkeypatch.setitem(sys.modules, "onnxruntime", type("onnxruntime", (), {"InferenceSession": Session}))
-    image = np.random.default_rng(0).random((accuracy.IMAGE_SIZE, accuracy.IMAGE_SIZE, 3), dtype=np.float32)
+    image = rng.random((accuracy.IMAGE_SIZE, accuracy.IMAGE_SIZE, 3), dtype=np.float32)
 
-    result = baseline.onnx_pipeline(Path("model.onnx"))(image)
+    result = baseline.onnx_pipeline(Path("backbone.onnx"), Path("decoder.onnx"))(image)
 
-    np.testing.assert_array_equal(feeds[0], image.transpose(2, 0, 1)[None])
+    np.testing.assert_array_equal(feeds["backbone.onnx"]["input"], image.transpose(2, 0, 1)[None])
+    np.testing.assert_array_equal(feeds["decoder.onnx"]["backbone_features"], features)
+    np.testing.assert_array_equal(feeds["decoder.onnx"]["proposals"], accuracy.select_top_proposals(scores, boxes))
     for actual, expected in zip(result, (dets, labels, masks), strict=True):
         np.testing.assert_array_equal(actual, expected)
 

@@ -25,6 +25,7 @@ ACCURACY_REQUIREMENTS = "scripts/requirements-accuracy.txt"
 PERFORMANCE_REQUIREMENTS = "scripts/requirements-performance.txt"
 DATASET_REQUIREMENTS_DIR = "datasets"
 DATASET_REQUIREMENTS_SCHEMA = "schemas/dataset-requirements.schema.json"
+SPEECH_RECOGNITION_TASK = "automatic_speech_recognition"
 
 
 def benchmarked_profiles(model: dict[str, Any], stage: str) -> list[str]:
@@ -33,6 +34,20 @@ def benchmarked_profiles(model: dict[str, Any], stage: str) -> list[str]:
     if declaration is None:
         return []
     return declaration.get("build_profiles", [profile["id"] for profile in model["build_profiles"]])
+
+
+def benchmark_runner(model: dict[str, Any]) -> str:
+    """Which Python measures the model on a DevKit: "mole" for a deployment that generates text, else "pyneat".
+
+    A speech model is packaged as a deployment folder too, and PyNeat's speech server runs it.
+    """
+    deployment = model["components"][0]["interface"]["format"] == "huggingface"
+    return "mole" if deployment and model["compositions"][0].get("entrypoint") == "generate" else "pyneat"
+
+
+def recognizes_speech(model: dict[str, Any]) -> bool:
+    """Whether the model transcribes speech, so the shared speech measurement runs its performance."""
+    return SPEECH_RECOGNITION_TASK in model["tasks"]
 
 
 def resolve_accuracy_requirements(model: dict[str, Any], repository: Path, directory: Path) -> None:
@@ -95,6 +110,11 @@ def validate_benchmark_declarations(model: dict[str, Any], directory: Path) -> N
         if unknown_profiles:
             names = ", ".join(sorted(unknown_profiles))
             raise ValidationError(f"{directory}: {stage} names unknown build profiles: {names}")
+    # The DevKit reads performance.samples only from the benchmark-baseline.json a baseline profile stages.
+    if model.get("performance", {}).get("samples") and not any(
+        profile.get("benchmark_baseline") for profile in model["build_profiles"]
+    ):
+        raise ValidationError(f"{directory}: performance.samples needs a build profile with a benchmark_baseline")
     datasets = {dataset["id"] for dataset in model.get("accuracy", {}).get("datasets", {}).values()}
     _validate_reference_metrics(model.get("reference_metrics", []), datasets, directory)
 

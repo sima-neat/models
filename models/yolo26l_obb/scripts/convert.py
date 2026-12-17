@@ -1,4 +1,5 @@
-"""Export YOLO26l-obb from its Ultralytics checkpoint and check ONNX against PyTorch."""
+"""Export YOLO26l-obb from its Ultralytics checkpoint, cut it at its raw heads with surgery.py, and check the
+converted ONNX against PyTorch."""
 
 import argparse
 import os
@@ -8,8 +9,10 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 import onnx
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import INPUT, INPUT_SHAPE, OUTPUTS, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -17,17 +20,8 @@ CHECKPOINT = "yolo26l-obb.pt"
 EXPORTER = "8.4.0"
 IMAGE_SIZE = 1024
 QUERY_COUNT = 300
+# The export's interface, before surgery.py cuts it at the raw heads.
 INTERFACE = {"images": [1, 3, IMAGE_SIZE, IMAGE_SIZE], "output0": [1, QUERY_COUNT, 7]}
-# Last convolution of each one-to-one OBB level: box distances (cv2), class logits (cv3) and raw angles (cv4).
-# The surgery cuts the graph at these tensors, so they are what the comparison checks.
-HEADS = {
-    key: [f"/model.23/{branch.format(level=level)}/Conv_output_0" for level in range(3)]
-    for key, branch in (
-        ("boxes", "one2one_cv2.{level}/one2one_cv2.{level}.2"),
-        ("scores", "one2one_cv3.{level}/one2one_cv3.{level}.2"),
-        ("angle", "one2one_cv4.{level}/one2one_cv4.{level}.2"),
-    )
-}
 SEEDS = range(123, 133)
 
 
@@ -40,8 +34,7 @@ def validate_source(source):
 def validate_export(path):
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [12]:
-        raise ValueError("YOLO26 export requires opset 12")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
         raise ValueError("Expected input images and output output0")
@@ -68,21 +61,9 @@ def fold_constants(path):
     onnx.save(model, path)
 
 
-def with_head_outputs(path):
-    """Also return the raw one-to-one head tensors, located by tensor name."""
-    model = onnx.load(path)
-    names = [name for levels in HEADS.values() for name in levels]
-    produced = {name for node in model.graph.node for name in node.output}
-    missing = [name for name in names if name not in produced]
-    if missing:
-        raise ValueError(f"Export lacks the one-to-one head tensors: {missing}")
-    model.graph.output.extend(onnx.helper.make_empty_tensor_value_info(name) for name in names)
-    return model.SerializeToString(), names
-
-
 def compare_heads(expected, actual):
     """Compare Ultralytics' one-to-one boxes, scores and raw angles with the three ONNX levels joined per role."""
-    for key, levels in zip(HEADS, (actual[0:3], actual[3:6], actual[6:9])):
+    for key, levels in zip(("boxes", "scores", "angle"), (actual[0:3], actual[3:6], actual[6:9])):
         joined = np.concatenate([value.reshape(1, value.shape[1], -1) for value in levels], axis=2)
         reference = expected[key].numpy()
         if joined.shape != reference.shape or not np.isfinite(joined).all():
@@ -90,53 +71,74 @@ def compare_heads(expected, actual):
         np.testing.assert_allclose(joined, reference, rtol=1e-3, atol=1e-3, err_msg=key)
 
 
-def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    with tempfile.TemporaryDirectory(prefix="yolo26l-obb-") as temporary:
-        # Ultralytics must not install packages or reach the network, and keeps its settings here.
-        os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": temporary})
-        import onnxruntime as ort
-        import torch
-        import ultralytics
-        from ultralytics import YOLO
+def load_estimator(source, directory):
+    """Load a private copy of the checkpoint in directory with the pinned Ultralytics, offline."""
+    # Ultralytics must not install packages or reach the network, and keeps its settings here.
+    os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": str(directory)})
+    import ultralytics
+    from ultralytics import YOLO
 
-        if ultralytics.__version__ != EXPORTER:
-            raise RuntimeError(f"Expected Ultralytics {EXPORTER}, found {ultralytics.__version__}")
-        torch.set_num_threads(4)
-        # The exporter writes next to the checkpoint, so it gets a private copy.
-        checkpoint = Path(temporary) / CHECKPOINT
-        shutil.copyfile(source, checkpoint)
-        estimator = YOLO(str(checkpoint))
-        exported = estimator.export(
+    if ultralytics.__version__ != EXPORTER:
+        raise RuntimeError(f"Expected Ultralytics {EXPORTER}, found {ultralytics.__version__}")
+    # The exporter writes next to the checkpoint, so it gets a private copy.
+    checkpoint = directory / CHECKPOINT
+    shutil.copyfile(source, checkpoint)
+    return YOLO(str(checkpoint))
+
+
+def export_estimator(estimator):
+    """Export the estimator to ONNX beside its checkpoint, fold its constants, and check the export's interface."""
+    export = Path(
+        estimator.export(
             format="onnx",
             imgsz=IMAGE_SIZE,
             batch=1,
             device="cpu",
-            opset=12,
+            opset=onnx_opset_version(),
             half=False,
             dynamic=False,
             simplify=False,
             nms=False,
         )
-        shutil.move(exported, output)
-        fold_constants(output)
-        validate_export(output)
+    )
+    fold_constants(export)
+    validate_export(export)
+    return export
 
-        reference = estimator.model.cpu().eval()
-        # OBB then returns its raw one-to-one boxes, scores and angles instead of the selected detections.
-        reference.model[-1].export = False
-        model, heads = with_head_outputs(output)
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 4
-        session = ort.InferenceSession(model, sess_options=options, providers=["CPUExecutionProvider"])
-        for seed in SEEDS:
-            sample = np.random.RandomState(seed).uniform(0, 1, INTERFACE["images"]).astype(np.float32)
-            with torch.inference_mode():
-                expected = reference(torch.from_numpy(sample))[1]["one2one"]
-            compare_heads(expected, session.run(heads, {"images": sample}))
-    print(f"Synthetic-input PyTorch/ONNX head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
-    return output
+
+def compare_graph_with_pytorch(estimator, graph):
+    """Compare the nine raw heads of the cut graph with Ultralytics' one-to-one outputs on each seed."""
+    import onnxruntime as ort
+    import torch
+
+    reference = estimator.model.cpu().eval()
+    # OBB then returns its raw one-to-one boxes, scores and angles instead of the selected detections.
+    reference.model[-1].export = False
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 4
+    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    for seed in SEEDS:
+        sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
+        with torch.inference_mode():
+            expected = reference(torch.from_numpy(sample))[1]["one2one"]
+        compare_heads(expected, session.run(OUTPUTS, {INPUT: sample}))
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    with tempfile.TemporaryDirectory(prefix="yolo26l-obb-") as temporary:
+        estimator = load_estimator(source, Path(temporary))
+        export = export_estimator(estimator)
+        # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
+        cut_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_graph_with_pytorch(estimator, cut_graph)
+        shutil.move(cut_graph, output_graph)
+    print(f"Synthetic-input PyTorch/ONNX head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
+    return output_graph
 
 
 def main():

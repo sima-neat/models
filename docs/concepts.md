@@ -44,7 +44,7 @@ and `accuracy`. Every build compiles. The performance and accuracy stages run wh
 
 | Stage | Where it runs | Model script | What it produces |
 | --- | --- | --- | --- |
-| compile | Model Compiler | `scripts/compile.py` | one [MPK](#mpk) per [model component](#model-component), plus `fidelity.json` when `model.yaml` declares `numerical_fidelity`, a comparison of the compiled model's outputs with the original's |
+| compile | Model Compiler | `scripts/compile.py` | one [MPK](#mpk) per [model component](#model-component), plus `fidelity.json` when `model.yaml` declares `numerical_fidelity`, a comparison of the quantized graph's outputs, run in the Model Compiler, with the original's |
 | performance | Modalix DevKit | `scripts/performance.py` | a model report with the performance of the whole model |
 | accuracy | Modalix DevKit | `scripts/accuracy.py` | a model report with the accuracy on each declared dataset |
 
@@ -91,10 +91,11 @@ Example: the package of the `w8a8` build is `resnet_50_w8a8_default.zip`. It hol
 
 ## Conversion
 
-Conversion exports the official checkpoint of a model to ONNX, the format the compile
-stage reads. The model's `scripts/convert.py` does it, started by
-`scripts/run_model_conversion.sh`. A model needs no conversion when its `model.yaml` pins
-an ONNX file.
+Conversion makes the official model ready for the compiler. It exports the official
+checkpoint to ONNX, the format the compile stage reads, and rewrites the graph with the
+model's `scripts/surgery.py` when the compiler needs a rewrite. The model's
+`scripts/convert.py` does it, started by `scripts/run_model_conversion.sh`. A model needs
+no conversion when its `model.yaml` pins an ONNX file that compiles as it is.
 
 Example: `resnet_50` has no conversion. Its `compilation.source` pins `onnx/model.onnx`
 from a Hugging Face repository, with the file's SHA-256 and size.
@@ -106,7 +107,7 @@ value ranges of an INT8 build. `model.yaml` pins each calibration dataset under
 `calibrations`, and a build profile names the one it uses.
 
 Example: the `w8a8` build profile of `resnet_50` sets
-`calibration_dataset: imagenet-2012-cal` and `calibration_samples: 50`. The `w8a16` and
+`calibration_dataset: imagenet-2012-cal` and `calibration_samples: 20`. The `w8a16` and
 `w16a16` build profiles use no calibration dataset.
 
 ## Fingerprint
@@ -149,13 +150,38 @@ Example: `models/resnet_50/tests/tests.yaml` records 1508.0 as the expected
 `throughput_fps` of the `w8a8` build. That number is a measurement of the metric
 `throughput_fps`.
 
+## Reference score
+
+A reference score is an accuracy of the source model before compilation, which
+`reference_metrics` in `model.yaml` records. The source model's authors published it, or
+the model's `scripts/fp32_baseline_accuracy.py` measured it as an FP32 baseline.
+Validation and the DevKit accuracy test compare each build profile with one gated
+reference score per dataset: the FP32 baseline, else the published score for the
+evaluated split, skipping entries that set `accuracy_gate: false`. They fail a
+profile more than 8% below it
+([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
+
+Example: `resnet_50` records a published top-1 accuracy of 0.80382 on the ImageNet
+validation split. Its `w8a8` build expects 0.7754, which is 3.5% below that reference
+score.
+
+## Representative model
+
+A representative model is a model that
+[`representative-models.yaml`](../representative-models.yaml) lists. CI builds and
+benchmarks the representative models on every push, and every other model when a change
+touches it ([which models a push builds](contributing.md#which-models-a-push-builds)).
+
+Example: the file lists `resnet_18` and not `resnet_50`. A push to your branch that changes
+only shared code therefore builds `resnet_18`, and `resnet_50` keeps its previous build.
+
 ## On-demand build
 
 An on-demand build belongs to a model that sets `build-on-demand: true` in `model.yaml`.
 CI checks such a model on every push, but compiles and benchmarks it only when a
-maintainer starts the build for chosen build profiles. Models that are expensive to
-compile use this setting. [Promote a model](model-promotion.md) describes how such a
-build becomes available for download.
+maintainer starts the build for chosen build profiles. Only a model that LLiMa compiles
+sets it: an LLM, a VLM, or Whisper. [Promote a model](model-promotion.md) describes how
+such a build becomes available for download.
 
 Example: `resnet_50` does not set the field, and its default is `false`. CI therefore
-compiles and benchmarks its builds after each change that affects them.
+compiles and benchmarks its builds without a request, when a push builds the model.

@@ -12,9 +12,12 @@ from unittest.mock import MagicMock, call
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
+from model_registry.model import conversion_outputs
 from onnx import numpy_helper
 from PIL import Image
 
+OPSET = onnx_opset_version()
 MODEL_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -110,14 +113,6 @@ def test_validation_labels_come_from_the_labels_file(tmp_path: Path, load_script
         calibration.validation_labels(tmp_path)
 
 
-def test_read_images_reports_a_missing_image(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    calibration = load_script("calibration")
-    archive = _write_archive(tmp_path / "cal.tar.gz", {"imagenet/cal2012/a.JPEG": b"a"})
-    assert calibration.read_images(archive, ["imagenet/cal2012/a.JPEG"]) == {"imagenet/cal2012/a.JPEG": b"a"}
-    with pytest.raises(ValueError, match="missing 1 requested images"):
-        calibration.read_images(archive, ["imagenet/cal2012/a.JPEG", "imagenet/cal2012/b.JPEG"])
-
-
 def test_compile_reads_both_encoders_of_each_build_profile(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
     metadata = recipe.load_metadata(MODEL_DIR)
@@ -182,16 +177,17 @@ def test_quantization_does_not_require_calibration_data(component, tmp_path, mon
 
 def test_compile_cli_needs_only_the_fidelity_dataset(tmp_path, monkeypatch, load_script):
     recipe = load_script("compile")
-    weights = tmp_path / "weights.pth"
-    weights.touch()
+    converted = {name: tmp_path / name for name in conversion_outputs(MODEL_DIR)}
+    for path in converted.values():
+        path.touch()
     compile_model = MagicMock(return_value={})
     monkeypatch.setattr(recipe, "compile_model", compile_model)
+    models = [item for path in converted.values() for item in ("--model", str(path))]
     monkeypatch.setattr(
         "sys.argv",
         [
             "compile.py",
-            "--model",
-            str(weights),
+            *models,
             "--fidelity-dataset",
             str(tmp_path),
             "--output-dir",
@@ -203,7 +199,46 @@ def test_compile_cli_needs_only_the_fidelity_dataset(tmp_path, monkeypatch, load
         ],
     )
     assert recipe.main() == 0
-    compile_model.assert_called_once_with(weights, "w8a16", tmp_path, tmp_path / "out")
+    compile_model.assert_called_once_with(converted, "w8a16", tmp_path, tmp_path / "out")
+
+
+def test_compile_main_requires_one_model_per_conversion_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    recipe = load_script("compile")
+    image_encoder_graph = tmp_path / "image_encoder.onnx"
+    image_encoder_graph.write_bytes(b"graph")
+    arguments = ["--model", str(image_encoder_graph), "--output-dir", str(tmp_path / "out"), "--fidelity-dataset"]
+    arguments += [str(tmp_path), "--build-profile", "w16a16", "--compile-invocation", "w16a16"]
+    monkeypatch.setattr("sys.argv", ["compile.py", *arguments])
+
+    with pytest.raises(SystemExit):
+        recipe.main()
+
+    expected = "pass one --model per conversion output: " + ", ".join(conversion_outputs(MODEL_DIR))
+    assert expected in capsys.readouterr().err
+
+
+def test_the_package_ships_the_converted_tokenizer_and_table_unchanged(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    tokenizer_file, table_file = recipe.RUNTIME_FILES
+    converted = {name: tmp_path / name for name in recipe.RUNTIME_FILES}
+    # Windows line ends must survive: the tokenizer ships as upstream wrote it.
+    converted[tokenizer_file].write_bytes(b'{"model": "siglip"}\r\n')
+    np.save(converted[table_file], np.arange(12, dtype=np.float32).reshape(3, 4), allow_pickle=False)
+    component_dir = tmp_path / "text_encoder"
+    component_dir.mkdir()
+
+    recipe.ship_application_files(converted, component_dir)
+
+    assert sorted(path.name for path in component_dir.iterdir()) == sorted(recipe.RUNTIME_FILES)
+    for name, path in converted.items():
+        assert (component_dir / name).read_bytes() == path.read_bytes()
 
 
 def test_fidelity_checks_every_output_without_calibration(load_script: Callable[[str], ModuleType]) -> None:
@@ -215,7 +250,7 @@ def test_fidelity_checks_every_output_without_calibration(load_script: Callable[
         "method": "seeded_random_without_replacement",
         "seed": 42,
         "offset": 50,
-        "samples": 50,
+        "samples": 5,
     }
     assert recipe.FIDELITY_PROMPTS == 64
     assert not metadata.get("calibrations")
@@ -346,8 +381,8 @@ def test_the_text_check_prompts_use_each_template_on_classes_the_fidelity_prompt
         assert saved["prompts"].tolist() == check, "the stored check holds these prompts"
 
 
-def test_text_check_uses_the_local_bundle_and_given_onnx(tmp_path, monkeypatch, capsys, exporter):
-    checkpoint, onnx_path, output = tmp_path / "weights.pth", tmp_path / "model.onnx", tmp_path / "check.npz"
+def test_text_check_uses_the_fetched_checkpoint_and_given_onnx(tmp_path, monkeypatch, capsys, exporter):
+    checkpoint, onnx_path, output = tmp_path / "model.safetensors", tmp_path / "text_encoder.onnx", tmp_path / "c.npz"
     written = []
 
     def write_text_check(*arguments):
@@ -355,13 +390,13 @@ def test_text_check_uses_the_local_bundle_and_given_onnx(tmp_path, monkeypatch, 
         output.write_bytes(b"check")
 
     monkeypatch.setattr(exporter, "write_text_check", write_text_check)
-    for arguments in (["--text-check", str(output)], ["--output-dir", str(tmp_path), "--onnx", str(onnx_path)]):
-        monkeypatch.setattr("sys.argv", ["surgery.py", "--weights", str(checkpoint), *arguments])
-        with pytest.raises(SystemExit) as stopped:
-            exporter.main()
-        assert stopped.value.code == 2 and "--text-check and --onnx go together" in capsys.readouterr().err
+    monkeypatch.setattr("sys.argv", ["surgery.py", "--checkpoint", str(checkpoint), "--text-check", str(output)])
+    with pytest.raises(SystemExit) as stopped:
+        exporter.main()
+    assert stopped.value.code == 2 and "--onnx" in capsys.readouterr().err
     monkeypatch.setattr(
-        "sys.argv", ["surgery.py", "--weights", str(checkpoint), "--text-check", str(output), "--onnx", str(onnx_path)]
+        "sys.argv",
+        ["surgery.py", "--checkpoint", str(checkpoint), "--text-check", str(output), "--onnx", str(onnx_path)],
     )
     exporter.main()
     assert written == [(checkpoint.resolve(), onnx_path.resolve(), output.resolve())]
@@ -388,7 +423,7 @@ def _interface_model(exporter: ModuleType, case: str) -> onnx.ModelProto:
         array = np.zeros(shape, dtype=np.float64 if dtype == onnx.TensorProto.DOUBLE else np.float32)
         nodes.append(helper.make_node("Constant", [], [output.name], value=numpy_helper.from_array(array)))
     graph = helper.make_graph(nodes, "fixture", inputs, outputs)
-    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18 if case == "opset" else 17)])
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])

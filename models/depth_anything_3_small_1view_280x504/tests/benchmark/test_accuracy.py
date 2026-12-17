@@ -41,7 +41,6 @@ def test_test_split_excludes_train_and_rejects_duplicates(tmp_path: Path, load_s
     (tmp_path / "train/rgb_9999.jpg").touch()
     images = accuracy.frames(tmp_path)
     assert len(images) == 654 and all(image.parent.name != "train" for image in images)
-    assert accuracy.selected_frames(images, 32) == accuracy.selected_frames(images, 32)
     (tmp_path / "cal/rgb_0000.jpg").touch()
     with pytest.raises(ValueError, match="distinct"):
         accuracy.frames(tmp_path)

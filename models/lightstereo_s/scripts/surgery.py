@@ -1,4 +1,5 @@
-"""Build LightStereo-S for the MLA from the converted weights, export it to ONNX and check it against OpenStereo.
+"""Build LightStereo-S for the MLA from the pinned OpenStereo checkpoint, export it to ONNX and check it against
+OpenStereo.
 
 The network keeps OpenStereo's module names, so the weights load strictly. Its export path replaces five operations
 the MLA cannot run with exact rewrites: the correlation cost volume, the edge padding of the backbone's last
@@ -6,19 +7,19 @@ convolution, instance normalization, disparity regression and the context upsamp
 side-by-side frame, [left | right], repeats each view's top row four times as OpenStereo's RightTopPad pads Scene Flow
 views to 544x960, runs the two views through the network, and crops the disparity back to the 540x960 left view.
 
-compile.py calls export_network. To get the FP32 ONNX on a host, run:
-
-    python models/lightstereo_s/scripts/surgery.py --weights weights.pth --output model.onnx
+convert.py calls prepare_model, which exports the graph, then upstream_parity_errors, which compares it with the
+network built with OpenStereo's own operations on seeded synthetic pairs. compile.py compiles the published graph and
+imports only its interface and annotate_bf16_regions from here.
 """
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import onnx
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from onnx import helper
 from scene_flow import HEIGHT, INPUT, WIDTH
 
@@ -30,7 +31,6 @@ MAX_DISP = 192
 BINS = MAX_DISP // 4
 OUTPUT = "disparity"
 INTERFACE = {INPUT: [1, 3, HEIGHT, 2 * WIDTH], OUTPUT: [1, 1, HEIGHT, WIDTH]}
-OPSET = 17
 # Upstream's cost volume writes slices in place and its upsampling unfolds patches, which export as ScatterND and
 # index arithmetic the MLA cannot run. Edge-mode Pad and INT8 InstanceNormalization do not compile either.
 FORBIDDEN_OPS = {
@@ -285,11 +285,13 @@ def build_network(export: bool) -> Any:
     return LightStereo()
 
 
-def load_network(weights: Path, export: bool) -> Any:
+def load_network(checkpoint: Path, export: bool) -> Any:
+    """Build the network and load the OpenStereo checkpoint's state dict, which it keeps under model_state."""
     import torch
 
     network = build_network(export)
-    network.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True), strict=True)
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)["model_state"]
+    network.load_state_dict(state, strict=True)
     return network.eval()
 
 
@@ -316,8 +318,7 @@ def side_by_side(network: Any) -> Any:
 def validate_export(path: Path) -> None:
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [OPSET]:
-        raise ValueError(f"LightStereo export requires opset {OPSET}")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
         raise ValueError(f"Expected input {INPUT} and output {OUTPUT} in that order")
@@ -428,49 +429,42 @@ def compare_disparity(expected: np.ndarray, actual: np.ndarray) -> float:
     return error
 
 
-def export_network(weights: Path, output: Path) -> Path:
-    """Export the rewritten network from weights.pth to output, then check it against upstream's operations."""
-    import onnxruntime as ort
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the rewritten network from the OpenStereo checkpoint to output_dir/model.onnx; return its path."""
     import torch
 
     torch.set_num_threads(4)
-    reference, network = load_network(weights, export=False), side_by_side(load_network(weights, export=True))
+    graph = output_dir / "model.onnx"
+    network = side_by_side(load_network(checkpoint, export=True))
     with torch.inference_mode():
         torch.onnx.export(
             network,
             (torch.zeros(INTERFACE[INPUT]),),
-            output,
+            graph,
             input_names=[INPUT],
             output_names=[OUTPUT],
-            opset_version=OPSET,
+            opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(output)
-    validate_export(output)
+    fold_constants(graph)
+    validate_export(graph)
+    return graph
 
+
+def upstream_parity_errors(checkpoint: Path, graph: Path) -> list[float]:
+    """Run the network with OpenStereo's own operations and the graph on each seeded synthetic pair. Raises when they
+    differ by more than TOLERANCE_PIXELS; returns the largest disparity difference of each pair."""
+    import onnxruntime as ort
+    import torch
+
+    torch.set_num_threads(4)
+    reference = load_network(checkpoint, export=False)
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
     errors = []
     for seed in SEEDS:
         stereo = synthetic_frame(seed)
         expected = run_upstream(reference, stereo)
         errors.append(compare_disparity(expected, session.run([OUTPUT], {INPUT: stereo})[0]))
-    print(
-        f"Synthetic-pair PyTorch/ONNX disparity check passed with seeds {SEEDS.start}-{SEEDS.stop - 1} "
-        f"(max {max(errors):.2e} px): {output}",
-        flush=True,
-    )
-    return output
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="weights.pth from the conversion")
-    parser.add_argument("--output", type=Path, required=True, help="ONNX file to write")
-    args = parser.parse_args()
-    export_network(args.weights.expanduser().resolve(), args.output.expanduser().resolve())
-
-
-if __name__ == "__main__":
-    main()
+    return errors

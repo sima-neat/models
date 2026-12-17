@@ -5,27 +5,35 @@ from urllib.parse import urlsplit
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model
+
+OPSET = onnx_opset_version()
 
 
 @pytest.mark.parametrize("case", ["valid", "shape", "nan", "changed"])
-def test_complete_upstream_predictions_agree(case, load_script):
+def test_raw_heads_agree_with_the_official_model(case, load_script):
     converter = load_script("convert")
-    expected = np.random.default_rng(443).normal(size=(1, 12, 85)).astype(np.float32)
-    actual = expected.copy()
+    surgery = load_script("surgery")
+    rng = np.random.default_rng(443)
+    expected = {
+        name: rng.normal(size=(1, shape[1], 4, 4)).astype(np.float32) for name, shape in surgery.OUTPUT_SHAPES.items()
+    }
+    actual = [expected[name].copy() for name in converter.OUTPUTS]
     if case == "shape":
+        actual[0] = actual[0][..., :-1]
         with pytest.raises(ValueError):
-            converter.compare_outputs(expected, actual[:, :-1])
+            converter.compare_heads(expected, actual)
     elif case == "nan":
-        actual[0, 0, 0] = np.nan
+        actual[-1][0, 0, 0, 0] = np.nan
         with pytest.raises(ValueError, match="non-finite"):
-            converter.compare_outputs(expected, actual)
+            converter.compare_heads(expected, actual)
     elif case == "changed":
-        actual[0, 0, 0] += 1
+        actual[4][0, 0, 0, 0] += 1
         with pytest.raises(AssertionError):
-            converter.compare_outputs(expected, actual)
+            converter.compare_heads(expected, actual)
     else:
-        converter.compare_outputs(expected, actual)
+        converter.compare_heads(expected, actual)
 
 
 def test_source_is_the_original_megvii_checkpoint(model_dir, load_script):
@@ -69,7 +77,7 @@ def test_converted_interface_is_fixed(tmp_path, case, load_script):
         values[:1],
         values[1:],
     )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14 if case == "opset" else 13)])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
@@ -79,9 +87,14 @@ def test_converted_interface_is_fixed(tmp_path, case, load_script):
             converter.validate_export(path)
 
 
-def test_exported_artifact_keeps_the_upstream_forward(converted, load_script):
-    load_script("convert").validate_export(converted)
-    # The conversion includes probabilities and decoded boxes; only surgery removes this tail.
-    graph = onnx.load(converted)
-    assert any(node.op_type == "Sigmoid" for node in graph.graph.node)
-    assert any(node.op_type == "Exp" for node in graph.graph.node)
+def test_converted_graph_is_cut_at_the_nine_raw_heads(converted, load_script):
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())

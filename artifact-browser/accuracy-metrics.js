@@ -61,6 +61,9 @@ export const ACCURACY_METRIC_LABELS = {
   abs_rel: "AbsRel",
   delta1: "δ1",
   miou: "mIoU",
+  wer: "WER",
+  wer_as_written: "WER as written",
+  cer: "CER",
 };
 
 // Accuracy metrics with non-default units, directions or display settings; matches metrics.json.
@@ -68,25 +71,52 @@ export const ACCURACY_METRIC_SCALES = {
   epe: { unit: "px", direction: "lower" },
   d1_all: { unit: "%", direction: "lower" },
   abs_rel: { unit: "ratio", direction: "lower", display: {unit: "", scale: 1} },
+  wer: { unit: "ratio", direction: "lower" },
+  wer_as_written: { unit: "ratio", direction: "lower" },
+  cer: { unit: "ratio", direction: "lower" },
 };
 
 export function accuracyMetricLabel(name) {
   return ACCURACY_METRIC_LABELS[name] || name;
 }
 
-// Ratios default to percentages; an explicit display setting overrides that without changing the metric's unit.
-export function accuracyDisplay(name, value) {
+// How a metric is shown: its display unit, the factor from its stored value, and its better direction. Ratios
+// default to percentages; an explicit display setting overrides that without changing the metric's unit.
+export function accuracyMetricDisplay(name) {
   const metric = ACCURACY_METRIC_SCALES[name] || {unit: "ratio", direction: "higher"};
   const display = metric.display || (metric.unit === "ratio" ? {unit: "%", scale: 100} : {unit: metric.unit, scale: 1});
-  return {number: value * display.scale, unit: display.unit, direction: metric.direction};
+  return {...display, direction: metric.direction};
+}
+
+export function accuracyDisplay(name, value) {
+  const { unit, scale, direction } = accuracyMetricDisplay(name);
+  return {number: value * scale, unit, direction};
+}
+
+// Percentages show two decimals and every other unit three.
+function displayDecimals(unit) {
+  return unit === "%" ? 2 : 3;
 }
 
 // A score as text: "40.10%" for a ratio or a percentage, "0.776 px" for pixels, and "—" (or blank) when missing.
 export function formatAccuracy(name, value, { blank = false } = {}) {
   if (!Number.isFinite(value)) return blank ? "" : "—";
   const { number, unit } = accuracyDisplay(name, value);
-  if (unit === "%") return `${number.toFixed(2)}%`;
-  return unit ? `${number.toFixed(3)} ${unit}` : number.toFixed(3);
+  const text = number.toFixed(displayDecimals(unit));
+  return unit && unit !== "%" ? `${text} ${unit}` : `${text}${unit}`;
+}
+
+// A score minus its reference score as the page shows them, signed: "+0.08" for 4.70% against 4.62%, so a
+// percentage differs in percentage points. Both are rounded first, so the difference agrees with the two scores
+// a reader sees. Equal shown scores read "±0.00".
+export function formatAccuracyDifference(name, value, reference) {
+  if (!Number.isFinite(value) || !Number.isFinite(reference)) return "";
+  const { unit, scale } = accuracyMetricDisplay(name);
+  const decimals = displayDecimals(unit);
+  const shown = (score) => Number((score * scale).toFixed(decimals));
+  const difference = (shown(value) - shown(reference)).toFixed(decimals);
+  if (Number(difference) === 0) return `±${difference.replace("-", "")}`;
+  return difference.startsWith("-") ? `−${difference.slice(1)}` : `+${difference}`;
 }
 
 // Known metrics follow the label order and any others follow them in the order given.
@@ -99,8 +129,8 @@ export function orderedMetricNames(names) {
 // Who measured a reference score: the source model's authors, or the model's FP32 baseline script on the
 // package's own inputs. Each is labelled apart, so a baseline never reads as the authors' claim.
 export const REFERENCE_ORIGINS = {
-  published: { label: "Published", title: "Published scores", id: "published-scores" },
-  fp32_baseline: { label: "FP32 baseline", title: "FP32 baseline", id: "fp32-baseline-scores" },
+  published: { label: "Published", phrase: "published score", title: "Published scores", id: "published-scores" },
+  fp32_baseline: { label: "FP32 baseline", phrase: "FP32 baseline", title: "FP32 baseline", id: "fp32-baseline-scores" },
 };
 
 export function referenceOrigin(entry) {
@@ -120,13 +150,10 @@ export function referenceScores(reference, datasetId, origin = "published") {
   return scores;
 }
 
-// The reference notes under one accuracy tile, in REFERENCE_ORIGINS order, such as "FP32 baseline 28.65%". Both
-// views show them, so a customer can compare a build with its baseline.
-export function referenceNotes(name, scoresByOrigin) {
-  return Object.entries(REFERENCE_ORIGINS).flatMap(([origin, { label }]) => {
-    const score = formatAccuracy(name, scoresByOrigin[origin]?.[name], { blank: true });
-    return score ? [`${label} ${score}`] : [];
-  });
+// The reference a dataset's scores are compared with: its FP32 baseline when the model has one, because the
+// baseline ran on the package's own inputs, otherwise its published scores. Null when it has neither.
+export function comparisonOrigin(scoresByOrigin) {
+  return ["fp32_baseline", "published"].find((origin) => Object.keys(scoresByOrigin[origin] || {}).length) || null;
 }
 
 // A dataset as readers know it: the name datasets/<id>.yaml gives it, such as "COCO 2017". A dataset without

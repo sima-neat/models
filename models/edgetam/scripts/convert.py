@@ -1,31 +1,34 @@
-"""Convert EdgeTAM's pinned edgetam.pt into the image encoder ONNX and the weights.pth surgery.py builds from.
+"""Convert EdgeTAM's pinned edgetam.pt into the four per-frame graphs surgery.py builds for the compiler.
 
-The checkpoint holds the original facebookresearch/EdgeTAM state dict. Conversion renames its tensors to
-transformers' EdgeTAM video model with the key mapping of transformers' own converter, then:
+The checkpoint holds the original facebookresearch/EdgeTAM state dict, which surgery.py's load_state renames to
+transformers' EdgeTAM video model. Conversion then, in a temporary directory:
 
 - exports the image encoder, which runs the RepViT backbone through timm, as transformers' get_image_features
   computes it: the 64x64 vision features and the two high-resolution features after the mask decoder's 1x1
   projections, for a 1024x1024 normalized RGB image;
-- saves the whole renamed state dict as weights.pth, from which surgery.py rebuilds the memory attention, mask
-  decoder and memory encoder at compile time, where timm is not installed.
+- calls surgery.py's prepare_model on that export and the checkpoint, which adds the no-memory embedding to the
+  image encoder and rebuilds the memory attention, mask decoder and memory encoder in PyTorch.
 
-The export check compares the ONNX with transformers' vision model on seeded images.
+It checks the published image encoder against transformers' vision model with the no-memory embedding added, and the
+other three graphs against transformers' modules with surgery.py's upstream_parity_errors, all on seeded inputs. Only
+once every check passed are the graphs conversion.outputs in model.yaml declares moved into --output-dir.
 """
 
 import argparse
-import re
+import tempfile
 from pathlib import Path, PurePosixPath
 
 import numpy as np
 from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
+from surgery import HIDDEN, INTERFACES, load_state, prepare_model, upstream_parity_errors
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "edgetam.pt"
 IMAGE_SIZE = 1024
-OPSET = 17
 SEEDS = range(123, 126)
 # The largest difference the export check accepts between the ONNX and transformers, relative to the output's range;
 # it allows only for float32 accumulation order.
@@ -47,141 +50,11 @@ OUTPUTS = {
     "high_res_features_1": [1, 64, 128, 128],
 }
 
-# The key mapping of transformers' convert_edgetam_video_to_hf.py at commit f262c71703eb138381d65ced86b3aaa496be0196.
-# Substrings are replaced in order, then the patterns below rename numbered layers.
-RENAMES = {
-    "iou_prediction_head.layers.0": "iou_prediction_head.proj_in",
-    "iou_prediction_head.layers.1": "iou_prediction_head.layers.0",
-    "iou_prediction_head.layers.2": "iou_prediction_head.proj_out",
-    "mask_decoder.output_upscaling.0": "mask_decoder.upscale_conv1",
-    "mask_decoder.output_upscaling.1": "mask_decoder.upscale_layer_norm",
-    "mask_decoder.output_upscaling.3": "mask_decoder.upscale_conv2",
-    "mask_downscaling.0": "mask_embed.conv1",
-    "mask_downscaling.1": "mask_embed.layer_norm1",
-    "mask_downscaling.3": "mask_embed.conv2",
-    "mask_downscaling.4": "mask_embed.layer_norm2",
-    "mask_downscaling.6": "mask_embed.conv3",
-    "dwconv": "depthwise_conv",
-    "pwconv": "pointwise_conv",
-    "fuser": "memory_fuser",
-    "point_embeddings": "point_embed",
-    "pe_layer.positional_encoding_gaussian_matrix": "shared_embedding.positional_embedding",
-    "obj_ptr_tpos_proj": "temporal_positional_encoding_projection_layer",
-    "no_obj_embed_spatial": "occlusion_spatial_embedding_parameter",
-    "sam_prompt_encoder": "prompt_encoder",
-    "sam_mask_decoder": "mask_decoder",
-    "maskmem_tpos_enc": "memory_temporal_positional_encoding",
-    "gamma": "scale",
-    "image_encoder.neck": "vision_encoder.neck",
-    "image_encoder": "vision_encoder.backbone",
-    "neck.0": "neck.conv1",
-    "neck.1": "neck.layer_norm1",
-    "neck.2": "neck.conv2",
-    "neck.3": "neck.layer_norm2",
-    "pix_feat_proj": "feature_projection",
-    "patch_embed.proj": "patch_embed.projection",
-    "no_mem_embed": "no_memory_embedding",
-    "no_mem_pos_enc": "no_memory_positional_encoding",
-    "obj_ptr": "object_pointer",
-    ".norm": ".layer_norm",
-    "trunk.": "",
-    "out_proj": "o_proj",
-    "body.": "timm_model.",
-    "ff.0": "mlp.layer_norm",
-    "ff.1": "mlp.up_proj",
-    "ff.3": "mlp.down_proj",
-}
-PERCEIVER_RENAMES = {
-    r"spatial_perceiver.latents": r"spatial_perceiver.latents_1d",
-    r"spatial_perceiver.latents_1d_2d": r"spatial_perceiver.latents_2d",
-    r"spatial_perceiver.layers.(\d+).attn.layer_norm_x": r"spatial_perceiver.layers.\1.layer_norm_input",
-    r"spatial_perceiver.layers.(\d+).attn.layer_norm_latents": r"spatial_perceiver.layers.\1.layer_norm_latents",
-    r"spatial_perceiver.layers.(\d+).self_attn.layer_norm": r"spatial_perceiver.layers.\1.layer_norm_self",
-    r"spatial_perceiver.layers.(\d+).attn.to_q": r"spatial_perceiver.layers.\1.cross_attention.q_proj",
-    r"spatial_perceiver.layers.(\d+).attn.to_kv": r"spatial_perceiver.layers.\1.cross_attention.kv_proj_combined",
-    r"spatial_perceiver.layers.(\d+).attn.to_out": r"spatial_perceiver.layers.\1.cross_attention.o_proj",
-    r"spatial_perceiver.layers.(\d+).self_attn.to_q": r"spatial_perceiver.layers.\1.self_attention.q_proj",
-    r"spatial_perceiver.layers.(\d+).self_attn.to_kv": r"spatial_perceiver.layers.\1.self_attention.kv_proj_combined",
-    r"spatial_perceiver.layers.(\d+).self_attn.to_out": r"spatial_perceiver.layers.\1.self_attention.o_proj",
-    r"spatial_perceiver.layers.(\d+).attn": r"spatial_perceiver.layers.\1.cross_attention",
-    r"spatial_perceiver.layers.(\d+).self_attn": r"spatial_perceiver.layers.\1.self_attention",
-}
-# Three-layer MLPs whose middle Linear transformers names layers.0, between proj_in and proj_out.
-THREE_LAYER_MLPS = [
-    r"mask_decoder.pred_obj_score_head.layers.(\d+).*",
-    r".*.output_hypernetworks_mlps.(\d+).layers.(\d+).*",
-    r"object_pointer_proj.layers.(\d+).*",
-]
-THREE_LAYER_NAMES = {0: "proj_in", 1: "layers.0", 2: "proj_out"}
-# Two-layer MLPs that transformers names proj_in and proj_out.
-TWO_LAYER_MLPS = {
-    r"vision_encoder.backbone.blocks.(\d+).mlp.layers.(\d+).*": "layers.",
-    r"mask_decoder.transformer.layers.(\d+).mlp.layers.(\d+).*": "mlp.layers.",
-}
-TWO_LAYER_NAMES = {0: "proj_in", 1: "proj_out"}
-MASK_DOWNSAMPLER = r"memory_encoder.mask_downsampler.encoder.(\d+).*"
-
 
 def validate_source(source):
     declared = PurePosixPath(str(source.get("uri", ""))).name
     if declared != CHECKPOINT:
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared!r}")
-
-
-def renamed_key(key):
-    """The transformers name of one original checkpoint tensor."""
-    for old, new in RENAMES.items():
-        key = key.replace(old, new)
-    for pattern, replacement in PERCEIVER_RENAMES.items():
-        if re.match(pattern, key):
-            key = re.sub(pattern, replacement, key)
-    for pattern, prefix in TWO_LAYER_MLPS.items():
-        match = re.match(pattern, key)
-        if match:
-            layer = int(match.group(2))
-            key = key.replace(f"{prefix}{layer}", prefix.replace("layers.", "") + TWO_LAYER_NAMES[layer])
-    if key.startswith("memory_attention."):
-        key = key.replace("linear1", "mlp.up_proj").replace("linear2", "mlp.down_proj")
-    for pattern in THREE_LAYER_MLPS:
-        match = re.match(pattern, key)
-        if match:
-            layer = int(match.groups()[-1])
-            key = key.replace(f"layers.{layer}", THREE_LAYER_NAMES[layer], 1)
-    if re.match(r"vision_encoder.neck.convs.(\d+).conv", key):
-        key = key.replace(".conv.", ".")
-    if key.startswith("memory_encoder.o_proj."):
-        key = key.replace(".o_proj.", ".projection.")
-    match = re.match(MASK_DOWNSAMPLER, key)
-    if match:
-        layer = int(match.group(1))
-        if layer == 12:
-            key = key.replace(f"encoder.{layer}", "final_conv")
-        elif layer % 3 == 0:
-            key = key.replace(f"encoder.{layer}", f"layers.{layer // 3}.conv")
-        elif layer % 3 == 1:
-            key = key.replace(f"encoder.{layer}", f"layers.{layer // 3}.layer_norm")
-    return key
-
-
-def renamed_state_dict(original):
-    """The checkpoint's tensors under transformers' EdgeTAM video model names."""
-    import torch
-
-    state = {}
-    for key, value in original.items():
-        key = renamed_key(key)
-        if "kv_proj_combined" in key:
-            # The perceiver's fused key-value projection becomes separate key and value projections.
-            keys, values = torch.chunk(value, 2, dim=0)
-            state[key.replace("kv_proj_combined", "k_proj")] = keys
-            state[key.replace("kv_proj_combined", "v_proj")] = values
-            continue
-        state[key] = value
-    state["shared_image_embedding.positional_embedding"] = state["prompt_encoder.shared_embedding.positional_embedding"]
-    state["prompt_encoder.point_embed.weight"] = torch.cat(
-        [state.pop(f"prompt_encoder.point_embed.{index}.weight") for index in range(4)]
-    )
-    return state
 
 
 def image_encoder(state):
@@ -231,7 +104,7 @@ def export_image_encoder(encoder, output):
             output,
             input_names=["image"],
             output_names=list(OUTPUTS),
-            opset_version=OPSET,
+            opset_version=onnx_opset_version(),
             dynamo=False,
         )
     # Fold only: onnxsim's graph optimizations turn MatMul+Add into Reshape+Gemm+Reshape, which the compiler
@@ -241,41 +114,69 @@ def export_image_encoder(encoder, output):
         raise RuntimeError("onnxsim could not validate the simplified image encoder")
     onnx.save(simplified, output)
     onnx.checker.check_model(output, full_check=True)
+    return output
 
 
-def check_image_encoder(encoder, path):
-    """The ONNX's three outputs equal transformers' on seeded images."""
+def image_encoder_error(encoder, state, path):
+    """Fail unless the published image encoder's outputs equal transformers' on seeded images, with the no-memory
+    embedding added to the vision features; return the largest difference, relative to each output's range."""
     import onnxruntime as ort
     import torch
 
+    no_memory = state["no_memory_embedding"].reshape(1, HIDDEN, 1, 1).numpy()
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    shapes = {item.name: [int(size) for size in item.shape] for item in session.get_outputs()}
-    if shapes != OUTPUTS:
-        raise ValueError(f"image encoder outputs {shapes}, expected {OUTPUTS}")
+    names = list(INTERFACES["image_encoder"]["outputs"])
+    largest = 0.0
     for seed in SEEDS:
         image = seeded_image(seed)
         with torch.no_grad():
-            expected = [value.numpy() for value in encoder(torch.from_numpy(image))]
-        actual = session.run(list(OUTPUTS), {"image": image})
-        for name, reference, value in zip(OUTPUTS, expected, actual):
+            vision_features, *high_res_features = (value.numpy() for value in encoder(torch.from_numpy(image)))
+        expected = [vision_features + no_memory, *high_res_features]
+        actual = session.run(names, {"image": image})
+        for name, reference, value in zip(names, expected, actual):
             error = float(np.abs(reference - value).max() / max(np.abs(reference).max(), 1e-6))
             if error > MAX_RELATIVE_ERROR:
                 raise ValueError(f"seed {seed}: ONNX {name} differs from transformers' by {error:.2e} of its range")
-    print(f"transformers/ONNX image encoder check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}")
+            largest = max(largest, error)
+    return largest
+
+
+def parity_errors(encoder, state, graphs):
+    """Compare every graph with transformers on seeded inputs; return each component's largest relative error."""
+    return {
+        "image_encoder": image_encoder_error(encoder, state, graphs["image_encoder"]),
+        **upstream_parity_errors(state, graphs),
+    }
+
+
+def publish_outputs(graphs, output_dir):
+    """Move the graphs, which must be exactly the declared conversion outputs, into a new output_dir."""
+    names = conversion_outputs(MODEL_DIR)
+    written = [path.name for path in graphs.values()]
+    if written != names:
+        raise ValueError(f"surgery.py wrote {written}, model.yaml declares the conversion outputs {names}")
+    output_dir.mkdir()
+    for path in graphs.values():
+        path.rename(output_dir / path.name)
 
 
 def convert(checkpoint, output_dir):
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    encoder_name, weights_name = conversion_outputs(MODEL_DIR)
-    state = renamed_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["model"])
-    encoder = image_encoder(state)
-    export_image_encoder(encoder, output_dir / encoder_name)
-    check_image_encoder(encoder, output_dir / encoder_name)
-    torch.save(state, output_dir / weights_name)
-    print(f"Wrote {output_dir / encoder_name} and {output_dir / weights_name}")
-    return output_dir / encoder_name
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        state = load_state(checkpoint)
+        encoder = image_encoder(state)
+        export = export_image_encoder(encoder, Path(temporary) / "image_encoder_export.onnx")
+        graphs = prepare_model((export, checkpoint), Path(temporary) / "converted")
+        errors = parity_errors(encoder, state, graphs)
+        publish_outputs(graphs, output_dir)
+    measured = ", ".join(f"{component} {error:.1e}" for component, error in errors.items())
+    first_graph = output_dir / conversion_outputs(MODEL_DIR)[0]
+    print(
+        f"transformers/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, largest relative error "
+        f"{measured}: {first_graph}"
+    )
 
 
 def main():

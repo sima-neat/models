@@ -1,4 +1,4 @@
-"""Build EdgeTAM's four per-frame graphs for the compiler from the converted image encoder and weights, and check them.
+"""Build EdgeTAM's four per-frame graphs for the compiler from the image encoder export and the pinned checkpoint.
 
 transformers' EdgeTAM video model tracks with Python lists of earlier frames' memories. The graphs here run one frame
 with fixed shapes, and every rewrite but the mask decoder's no-object gate keeps the tracker's numbers:
@@ -21,28 +21,26 @@ with fixed shapes, and every rewrite but the mask decoder's no-object gate keeps
 - memory_encoder encodes a mask, already upsampled to 1024x1024 and turned into probabilities, into the 512 memory
   tokens of one bank slot. Its fuser's pointwise Linears run as 1x1 convolutions.
 
-The export check compares every graph with transformers' modules on seeded inputs. compile.py calls
-export_components. To get the FP32 graphs on a host, run:
-
-    python models/edgetam/scripts/surgery.py \
-        --image-encoder image_encoder.onnx --weights weights.pth --output-dir graphs
+load_state renames the pinned checkpoint's tensors to transformers' EdgeTAM video model with the key mapping of
+transformers' own converter. convert.py calls prepare_model on its image encoder export and the checkpoint, then
+upstream_parity_errors, which compares the memory_attention, mask_decoder and memory_encoder
+graphs with transformers' modules on seeded inputs. compile.py compiles the published graphs and imports only names,
+interfaces and the GELU marks from here.
 """
 
-import argparse
 import math
 import re
 from collections import defaultdict
-from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import onnx
+from model_registry.dependencies import onnx_opset_version
 
 COMPONENTS = ["image_encoder", "memory_attention", "mask_decoder", "memory_encoder"]
 IMAGE_SIZE = 1024
 HIDDEN = 256
 EMBEDDING = [1, HIDDEN, 64, 64]
-TOKENS = 64 * 64
 MEMORY_DIM = 64
 # A memory is 256 latents of the whole frame and 256 latents of 4x4 windows, each MEMORY_DIM wide.
 MEMORY_TOKENS = 512
@@ -98,7 +96,79 @@ INTERFACES = {
         "outputs": {"memory": [1, MEMORY_TOKENS, MEMORY_DIM]},
     },
 }
-OPSET = 17
+# The key mapping of transformers' convert_edgetam_video_to_hf.py at commit f262c71703eb138381d65ced86b3aaa496be0196.
+# Substrings are replaced in order, then the patterns below rename numbered layers.
+RENAMES = {
+    "iou_prediction_head.layers.0": "iou_prediction_head.proj_in",
+    "iou_prediction_head.layers.1": "iou_prediction_head.layers.0",
+    "iou_prediction_head.layers.2": "iou_prediction_head.proj_out",
+    "mask_decoder.output_upscaling.0": "mask_decoder.upscale_conv1",
+    "mask_decoder.output_upscaling.1": "mask_decoder.upscale_layer_norm",
+    "mask_decoder.output_upscaling.3": "mask_decoder.upscale_conv2",
+    "mask_downscaling.0": "mask_embed.conv1",
+    "mask_downscaling.1": "mask_embed.layer_norm1",
+    "mask_downscaling.3": "mask_embed.conv2",
+    "mask_downscaling.4": "mask_embed.layer_norm2",
+    "mask_downscaling.6": "mask_embed.conv3",
+    "dwconv": "depthwise_conv",
+    "pwconv": "pointwise_conv",
+    "fuser": "memory_fuser",
+    "point_embeddings": "point_embed",
+    "pe_layer.positional_encoding_gaussian_matrix": "shared_embedding.positional_embedding",
+    "obj_ptr_tpos_proj": "temporal_positional_encoding_projection_layer",
+    "no_obj_embed_spatial": "occlusion_spatial_embedding_parameter",
+    "sam_prompt_encoder": "prompt_encoder",
+    "sam_mask_decoder": "mask_decoder",
+    "maskmem_tpos_enc": "memory_temporal_positional_encoding",
+    "gamma": "scale",
+    "image_encoder.neck": "vision_encoder.neck",
+    "image_encoder": "vision_encoder.backbone",
+    "neck.0": "neck.conv1",
+    "neck.1": "neck.layer_norm1",
+    "neck.2": "neck.conv2",
+    "neck.3": "neck.layer_norm2",
+    "pix_feat_proj": "feature_projection",
+    "patch_embed.proj": "patch_embed.projection",
+    "no_mem_embed": "no_memory_embedding",
+    "no_mem_pos_enc": "no_memory_positional_encoding",
+    "obj_ptr": "object_pointer",
+    ".norm": ".layer_norm",
+    "trunk.": "",
+    "out_proj": "o_proj",
+    "body.": "timm_model.",
+    "ff.0": "mlp.layer_norm",
+    "ff.1": "mlp.up_proj",
+    "ff.3": "mlp.down_proj",
+}
+PERCEIVER_RENAMES = {
+    r"spatial_perceiver.latents": r"spatial_perceiver.latents_1d",
+    r"spatial_perceiver.latents_1d_2d": r"spatial_perceiver.latents_2d",
+    r"spatial_perceiver.layers.(\d+).attn.layer_norm_x": r"spatial_perceiver.layers.\1.layer_norm_input",
+    r"spatial_perceiver.layers.(\d+).attn.layer_norm_latents": r"spatial_perceiver.layers.\1.layer_norm_latents",
+    r"spatial_perceiver.layers.(\d+).self_attn.layer_norm": r"spatial_perceiver.layers.\1.layer_norm_self",
+    r"spatial_perceiver.layers.(\d+).attn.to_q": r"spatial_perceiver.layers.\1.cross_attention.q_proj",
+    r"spatial_perceiver.layers.(\d+).attn.to_kv": r"spatial_perceiver.layers.\1.cross_attention.kv_proj_combined",
+    r"spatial_perceiver.layers.(\d+).attn.to_out": r"spatial_perceiver.layers.\1.cross_attention.o_proj",
+    r"spatial_perceiver.layers.(\d+).self_attn.to_q": r"spatial_perceiver.layers.\1.self_attention.q_proj",
+    r"spatial_perceiver.layers.(\d+).self_attn.to_kv": r"spatial_perceiver.layers.\1.self_attention.kv_proj_combined",
+    r"spatial_perceiver.layers.(\d+).self_attn.to_out": r"spatial_perceiver.layers.\1.self_attention.o_proj",
+    r"spatial_perceiver.layers.(\d+).attn": r"spatial_perceiver.layers.\1.cross_attention",
+    r"spatial_perceiver.layers.(\d+).self_attn": r"spatial_perceiver.layers.\1.self_attention",
+}
+# Three-layer MLPs whose middle Linear transformers names layers.0, between proj_in and proj_out.
+THREE_LAYER_MLPS = [
+    r"mask_decoder.pred_obj_score_head.layers.(\d+).*",
+    r".*.output_hypernetworks_mlps.(\d+).layers.(\d+).*",
+    r"object_pointer_proj.layers.(\d+).*",
+]
+THREE_LAYER_NAMES = {0: "proj_in", 1: "layers.0", 2: "proj_out"}
+# Two-layer MLPs that transformers names proj_in and proj_out.
+TWO_LAYER_MLPS = {
+    r"vision_encoder.backbone.blocks.(\d+).mlp.layers.(\d+).*": "layers.",
+    r"mask_decoder.transformer.layers.(\d+).mlp.layers.(\d+).*": "mlp.layers.",
+}
+TWO_LAYER_NAMES = {0: "proj_in", 1: "proj_out"}
+MASK_DOWNSAMPLER = r"memory_encoder.mask_downsampler.encoder.(\d+).*"
 SEEDS = range(123, 126)
 # The largest difference check_graph accepts between the ONNX and transformers, relative to the output's range.
 MAX_RELATIVE_ERROR = 1e-3
@@ -116,6 +186,69 @@ MASK_BIAS = -10.0
 INT8_GELUS = {"image_encoder": (r"/vision/.*/act1?/Mul_1", 27)}
 # Operations that move values without computing: a GELU's INT8 ends at the first other operation that reads it.
 LAYOUT_OPS = {"Reshape", "Transpose", "Split", "Concat", "Slice", "Squeeze", "Unsqueeze"}
+
+
+def renamed_key(key):
+    """The transformers name of one original checkpoint tensor."""
+    for old, new in RENAMES.items():
+        key = key.replace(old, new)
+    for pattern, replacement in PERCEIVER_RENAMES.items():
+        if re.match(pattern, key):
+            key = re.sub(pattern, replacement, key)
+    for pattern, prefix in TWO_LAYER_MLPS.items():
+        match = re.match(pattern, key)
+        if match:
+            layer = int(match.group(2))
+            key = key.replace(f"{prefix}{layer}", prefix.replace("layers.", "") + TWO_LAYER_NAMES[layer])
+    if key.startswith("memory_attention."):
+        key = key.replace("linear1", "mlp.up_proj").replace("linear2", "mlp.down_proj")
+    for pattern in THREE_LAYER_MLPS:
+        match = re.match(pattern, key)
+        if match:
+            layer = int(match.groups()[-1])
+            key = key.replace(f"layers.{layer}", THREE_LAYER_NAMES[layer], 1)
+    if re.match(r"vision_encoder.neck.convs.(\d+).conv", key):
+        key = key.replace(".conv.", ".")
+    if key.startswith("memory_encoder.o_proj."):
+        key = key.replace(".o_proj.", ".projection.")
+    match = re.match(MASK_DOWNSAMPLER, key)
+    if match:
+        layer = int(match.group(1))
+        if layer == 12:
+            key = key.replace(f"encoder.{layer}", "final_conv")
+        elif layer % 3 == 0:
+            key = key.replace(f"encoder.{layer}", f"layers.{layer // 3}.conv")
+        elif layer % 3 == 1:
+            key = key.replace(f"encoder.{layer}", f"layers.{layer // 3}.layer_norm")
+    return key
+
+
+def renamed_state_dict(original):
+    """The checkpoint's tensors under transformers' EdgeTAM video model names."""
+    import torch
+
+    state = {}
+    for key, value in original.items():
+        key = renamed_key(key)
+        if "kv_proj_combined" in key:
+            # The perceiver's fused key-value projection becomes separate key and value projections.
+            keys, values = torch.chunk(value, 2, dim=0)
+            state[key.replace("kv_proj_combined", "k_proj")] = keys
+            state[key.replace("kv_proj_combined", "v_proj")] = values
+            continue
+        state[key] = value
+    state["shared_image_embedding.positional_embedding"] = state["prompt_encoder.shared_embedding.positional_embedding"]
+    state["prompt_encoder.point_embed.weight"] = torch.cat(
+        [state.pop(f"prompt_encoder.point_embed.{index}.weight") for index in range(4)]
+    )
+    return state
+
+
+def load_state(checkpoint):
+    """The pinned edgetam.pt's tensors under transformers' EdgeTAM video model names."""
+    import torch
+
+    return renamed_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["model"])
 
 
 def video_config():
@@ -137,12 +270,10 @@ def _load(module, state, prefix):
     return module.eval()
 
 
-def edgetam_modules(weights):
-    """transformers' EdgeTAM modules after the image encoder, with the converted weights."""
-    import torch
+def edgetam_modules(state):
+    """transformers' EdgeTAM modules after the image encoder, with the renamed checkpoint's tensors."""
     from transformers.models.edgetam_video import modeling_edgetam_video as edgetam
 
-    state = torch.load(weights, map_location="cpu", weights_only=True)
     config = video_config()
     config.mask_decoder_config._attn_implementation = "eager"
     modules = {
@@ -256,11 +387,12 @@ class EdgeTam(NamedTuple):
     tensors: dict  # checkpoint tensor name -> tensor
 
 
-def build_components(weights):
-    """The memory_attention, mask_decoder and memory_encoder modules the compiler builds."""
+def build_components(state):
+    """The memory_attention, mask_decoder and memory_encoder modules the compiler builds, from the renamed
+    checkpoint's tensors."""
     import torch
 
-    modules, tensors = edgetam_modules(weights)
+    modules, tensors = edgetam_modules(state)
     no_memory = tensors["no_memory_embedding"].reshape(1, HIDDEN, 1, 1)
     rotation = rotation_matrix(HIDDEN)
 
@@ -636,7 +768,7 @@ def export_graph(module, component, output):
             output,
             input_names=list(interface["inputs"]),
             output_names=list(interface["outputs"]),
-            opset_version=OPSET,
+            opset_version=onnx_opset_version(),
             dynamo=False,
         )
     # Fold only: onnxsim's graph optimizations turn MatMul+Add into Reshape+Gemm+Reshape, which the compiler
@@ -678,7 +810,8 @@ def validate_export(path, component):
 
 
 def check_graph(path, component, edgetam):
-    """Fail unless the ONNX's outputs equal transformers' modules' on seeded inputs.
+    """Fail unless the ONNX's outputs equal transformers' modules' on seeded inputs; return the largest difference,
+    relative to each output's range.
 
     The measured differences are about 1e-6 of each output's range; MAX_RELATIVE_ERROR only allows for float32
     accumulation order."""
@@ -687,6 +820,7 @@ def check_graph(path, component, edgetam):
 
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     names = list(INTERFACES[component]["outputs"])
+    largest = 0.0
     for seed in SEEDS:
         inputs = seeded_inputs(component, seed)
         with torch.no_grad():
@@ -696,20 +830,34 @@ def check_graph(path, component, edgetam):
             error = float(np.abs(reference - value).max() / max(np.abs(reference).max(), 1e-6))
             if error > MAX_RELATIVE_ERROR:
                 raise ValueError(f"seed {seed}: ONNX {component} {name} differs from transformers' by {error:.2e}")
-    print(f"transformers/ONNX {component} check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}", flush=True)
+            largest = max(largest, error)
+    return largest
 
 
-def export_components(image_encoder, weights, output_dir):
-    """Write each component's FP32 graph, checked against transformers, as <output_dir>/<component>.onnx."""
+def upstream_parity_errors(state, graphs):
+    """Compare the memory_attention, mask_decoder and memory_encoder graphs with transformers' modules, loaded with
+    the renamed checkpoint's tensors, on seeded inputs. Raises when one differs by more than MAX_RELATIVE_ERROR;
+    returns each graph's largest difference."""
+    edgetam = build_components(state)
+    return {component: check_graph(graphs[component], component, edgetam) for component in REFERENCES}
+
+
+def prepare_model(source, output_dir):
+    """Write each component's FP32 graph as <output_dir>/<component>.onnx.
+
+    source is the image encoder export convert.py wrote and the pinned edgetam.pt, in that order. Returns the path of
+    each graph, in COMPONENTS order."""
+    image_encoder_export, checkpoint = source
     output_dir.mkdir(parents=True, exist_ok=True)
-    edgetam = build_components(weights)
+    edgetam = build_components(load_state(checkpoint))
     paths = {component: output_dir / f"{component}.onnx" for component in COMPONENTS}
-    add_no_memory_embedding(image_encoder, paths["image_encoder"], edgetam.tensors["no_memory_embedding"].numpy())
+    add_no_memory_embedding(
+        image_encoder_export, paths["image_encoder"], edgetam.tensors["no_memory_embedding"].numpy()
+    )
     validate_export(paths["image_encoder"], "image_encoder")
     for component, module in edgetam.components.items():
         export_graph(module, component, paths[component])
         validate_export(paths[component], component)
-        check_graph(paths[component], component, edgetam)
     return paths
 
 
@@ -784,17 +932,3 @@ def annotate_int8_gelus(source, output, component):
     onnx.checker.check_model(model)
     onnx.save(model, output)
     return {precision: list(marks.values()).count(precision) for precision in ("bfloat16", "int8")}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--image-encoder", type=Path, required=True, help="the converted image_encoder.onnx")
-    parser.add_argument("--weights", type=Path, required=True, help="the converted weights.pth")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    for path in export_components(args.image_encoder, args.weights, args.output_dir).values():
-        print(f"Wrote {path}")
-
-
-if __name__ == "__main__":
-    main()

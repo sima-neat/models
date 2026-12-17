@@ -88,10 +88,10 @@ def test_fp32_baseline_feeds_the_onnx_the_nchw_image_and_reads_both_outputs(
     pytest.importorskip("onnxruntime")
     baseline = load_script("fp32_baseline_accuracy")
     helper = onnx.helper
-    # logits echo the NCHW input and pred_boxes undo the transpose, so each output shows the layout it received.
+    # logits echo the NCHW input and box_logits undo the transpose, so each output shows the layout it received.
     nodes = [
         helper.make_node("Identity", ["input"], ["logits"]),
-        helper.make_node("Transpose", ["input"], ["pred_boxes"], perm=[0, 2, 3, 1]),
+        helper.make_node("Transpose", ["input"], ["box_logits"], perm=[0, 2, 3, 1]),
     ]
     graph = helper.make_graph(
         nodes,
@@ -99,7 +99,7 @@ def test_fp32_baseline_feeds_the_onnx_the_nchw_image_and_reads_both_outputs(
         [helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, [1, 3, 2, 4])],
         [
             helper.make_tensor_value_info("logits", onnx.TensorProto.FLOAT, [1, 3, 2, 4]),
-            helper.make_tensor_value_info("pred_boxes", onnx.TensorProto.FLOAT, [1, 2, 4, 3]),
+            helper.make_tensor_value_info("box_logits", onnx.TensorProto.FLOAT, [1, 2, 4, 3]),
         ],
     )
     model = tmp_path / "model.onnx"
@@ -109,7 +109,7 @@ def test_fp32_baseline_feeds_the_onnx_the_nchw_image_and_reads_both_outputs(
     logits, boxes = baseline.onnx_inference(model)(image)
 
     np.testing.assert_array_equal(logits, image.transpose(2, 0, 1)[None])
-    np.testing.assert_array_equal(boxes, image[None])
+    np.testing.assert_allclose(boxes, 1 / (1 + np.exp(-image[None])), rtol=1e-6)
 
 
 def test_fp32_baseline_scores_with_the_accuracy_evaluation(

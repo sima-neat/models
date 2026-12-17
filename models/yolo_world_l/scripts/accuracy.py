@@ -11,8 +11,6 @@ import argparse
 import contextlib
 import io
 import json
-import random
-import sys
 import tarfile
 import time
 from collections import deque
@@ -24,6 +22,8 @@ import model_report
 import numpy as np
 from calibration import IMAGE_SIZE, letterbox_geometry, preprocess_image
 from faster_coco_eval import COCO, COCOeval_faster
+from model_report import log
+from model_inputs import subset
 
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
@@ -282,17 +282,13 @@ def coco_stats(scorer: COCOeval_faster) -> dict[str, float]:
     return stats
 
 
-def log(*values: object) -> None:
-    print(*values, file=sys.stderr, flush=True)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", action="append", required=True, help="component=<path>; text_encoder and detector")
     parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
     parser.add_argument("--resources", type=Path, help="package root; prompt_assets default to the MPK location")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of images (local runs only)")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     dataset = Path(dataset_dir)
@@ -302,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset / ANNOTATIONS))
     available = sorted(ground_truth.getImgIds())
-    image_ids = sorted(random.Random(0).sample(available, args.limit)) if args.limit else available
+    image_ids = subset.sample(available, args.limit)
     records = ground_truth.loadImgs(image_ids)
     # Ultralytics numbers the 80 COCO classes in category-id order.
     categories = np.array(sorted(ground_truth.getCatIds()))

@@ -1,16 +1,22 @@
-"""Export RF-DETR Seg Nano from its Hugging Face checkpoint and check ONNX against PyTorch."""
+"""Export RF-DETR Seg Nano from its Hugging Face checkpoint, check the ONNX against PyTorch, and split it into the
+backbone and decoder graphs with surgery.py."""
 
 import argparse
 import json
+import shutil
+import tempfile
 import types
 from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
 import onnx
+from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
 from PIL import Image
+from surgery import prepare_model, validate_float_split
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -22,6 +28,7 @@ QUERY_COUNT = 100
 CLASS_COUNT = 91
 # The segmentation head predicts each query's mask at a quarter of the input resolution.
 MASK_SIZE = IMAGE_SIZE // 4
+# The export's interface, before surgery.py splits it.
 INTERFACE = {
     "input": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
     "dets": [1, QUERY_COUNT, 4],
@@ -49,8 +56,7 @@ def validate_config(directory):
 def validate_export(path):
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [17]:
-        raise ValueError("RF-DETR export requires opset 17")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in model.graph.input] != ["input"] or [value.name for value in model.graph.output] != list(
         OUTPUTS
@@ -116,19 +122,14 @@ def with_selection_outputs(path):
     return model.SerializeToString(), names
 
 
-def convert(source, output_dir):
-    import onnxruntime as ort
-    import torch
+def load_segmenter(directory):
+    """Load the checkpoint and its image processor, requiring every weight to match the model."""
     from transformers import AutoImageProcessor, RfDetrForInstanceSegmentation
 
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    torch.manual_seed(123)
-    validate_config(source.parent)
-    processor = AutoImageProcessor.from_pretrained(source.parent, local_files_only=True)
+    validate_config(directory)
+    processor = AutoImageProcessor.from_pretrained(directory, local_files_only=True)
     segmenter, loading = RfDetrForInstanceSegmentation.from_pretrained(
-        source.parent,
+        directory,
         local_files_only=True,
         use_safetensors=True,
         attn_implementation="eager",
@@ -136,6 +137,12 @@ def convert(source, output_dir):
     )
     if any(loading.get(key) for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")):
         raise ValueError(f"Checkpoint does not match the model: {loading}")
+    return segmenter, processor
+
+
+def boxes_logits_and_masks(segmenter):
+    """Wrap the segmenter so that its forward pass takes the image and returns the boxes, class logits and masks."""
+    import torch
 
     class Wrapper(torch.nn.Module):
         def __init__(self, model):
@@ -146,13 +153,13 @@ def convert(source, output_dir):
             result = self.model(pixel_values=value, return_dict=True)
             return result.pred_boxes, result.logits, result.pred_masks
 
-    def synthetic(seed):
-        image = Image.fromarray(
-            np.random.RandomState(seed).randint(0, 256, (IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.uint8)
-        )
-        return processor(images=image, return_tensors="pt")["pixel_values"]
+    return Wrapper(segmenter).cpu().float().eval()
 
-    reference = Wrapper(segmenter).cpu().float().eval()
+
+def with_fixed_position_encoding(reference):
+    """Copy the network with its positional encoding computed once for the shipped image size."""
+    import torch
+
     prepared = deepcopy(reference)
     embeddings = [m for m in prepared.modules() if m.__class__.__name__ == "RfDetrDinov2Embeddings"]
     if len(embeddings) != 1:
@@ -164,18 +171,41 @@ def convert(source, output_dir):
         fixed = module.interpolate_pos_encoding(dummy, IMAGE_SIZE, IMAGE_SIZE)
     module.register_buffer("fixed_position_encoding", fixed.detach().clone())
     module.interpolate_pos_encoding = types.MethodType(lambda self, *args: self.fixed_position_encoding, module)
+    return prepared
+
+
+def synthetic_image(processor, seed):
+    """Return a seeded random image, preprocessed as the model expects."""
+    image = Image.fromarray(np.random.RandomState(seed).randint(0, 256, (IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.uint8))
+    return processor(images=image, return_tensors="pt")["pixel_values"]
+
+
+def export_segmenter(prepared, sample, path):
+    """Export the network to ONNX, fold its constants, and check the interface of the written file."""
+    import torch
+
     with torch.inference_mode():
         torch.onnx.export(
             prepared,
-            (synthetic(SEEDS[0]),),
-            str(output),
+            (sample,),
+            str(path),
             input_names=["input"],
             output_names=list(OUTPUTS),
-            opset_version=17,
+            opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(output)
-    validate_export(output)
+    fold_constants(path)
+    validate_export(path)
+
+
+def matching_image(reference, processor, export):
+    """Return the first seeded image on which the export's boxes, logits and masks match PyTorch's.
+
+    An image whose tied proposal scores swap order between the two is skipped, because its outputs
+    cannot be compared.
+    """
+    import onnxruntime as ort
+    import torch
 
     scores = []
 
@@ -183,24 +213,49 @@ def convert(source, output_dir):
         if value.shape[1] == PROPOSAL_COUNT:
             scores.append(value.detach().amax(-1).numpy())
 
-    # The segmenter wraps the detector, whose model scores the proposals.
-    segmenter.model.model.enc_out_class_embed[0].register_forward_hook(capture_scores)
-    model, selection = with_selection_outputs(output)
+    # reference.model is the segmenter, which wraps the detector whose encoder scores every proposal before TopK
+    # selects.
+    reference.model.model.model.enc_out_class_embed[0].register_forward_hook(capture_scores)
+    model, selection = with_selection_outputs(export)
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
     session = ort.InferenceSession(model, sess_options=options, providers=["CPUExecutionProvider"])
     for seed in SEEDS:
-        sample = synthetic(seed)
+        sample = synthetic_image(processor, seed)
         scores.clear()
         with torch.inference_mode():
             expected = reference(sample)
         *actual, proposal_scores, indices = session.run([*OUTPUTS, *selection], {"input": sample.numpy()})
         if compare_selection(scores[0], proposal_scores, indices):
             compare_outputs([value.numpy() for value in expected], actual)
-            print(f"Synthetic-input PyTorch/ONNX smoke check passed with seed {seed}: {output}")
-            return output
+            return sample.numpy()[0]
         print(f"Seed {seed}: tied proposal scores swapped order; trying the next input")
     raise RuntimeError(f"Every synthetic input in {SEEDS} swapped tied proposals; outputs were not compared")
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    # The graphs this conversion publishes, one per component: backbone.onnx and decoder.onnx.
+    output_graphs = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+    torch.set_num_threads(4)
+    torch.manual_seed(123)
+    segmenter, processor = load_segmenter(source.parent)
+    reference = boxes_logits_and_masks(segmenter)
+    with tempfile.TemporaryDirectory(prefix="rf_detr_seg_nano-") as temporary:
+        export = Path(temporary) / "export.onnx"
+        export_segmenter(with_fixed_position_encoding(reference), synthetic_image(processor, SEEDS[0]), export)
+        image = matching_image(reference, processor, export)
+        # surgery.py splits the export into the backbone and decoder graphs compile.py compiles. They are checked on
+        # the same image against the export they split.
+        split_graphs = prepare_model(export, Path(temporary) / "split")
+        validate_float_split(export, *split_graphs, image)
+        for split_graph, output_graph in zip(split_graphs, output_graphs, strict=True):
+            shutil.move(split_graph, output_graph)
+    names = ", ".join(str(path) for path in output_graphs)
+    print(f"Synthetic-input PyTorch/ONNX check and split check passed: {names}")
+    return output_graphs
 
 
 def main():

@@ -1,19 +1,24 @@
-"""Export the unmodified DA3-Small forward pass to ONNX at the shipped input shape.
+"""Export the unmodified DA3-Small forward pass to ONNX at the shipped input shape, rewrite it for MLA with
+surgery.py, and check the rewritten ONNX against PyTorch.
 
-Only static constant folding runs here; surgery.py owns all MLA-specific rewrites.
+Only static constant folding runs on the export; surgery.py owns all MLA-specific rewrites.
 The Cartesian-product symbolic fills an unsupported PyTorch-to-ONNX export operator.
 """
 
 import argparse
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
 import onnx
 from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
 from preprocess import HEIGHT, WIDTH
+from surgery import prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 PRESET = "da3-small"
@@ -85,8 +90,7 @@ def cartesian_product(graph, values):
 def validate_export(path):
     model = onnx.load(path)
     onnx.checker.check_model(model, full_check=True)
-    if [version.version for version in model.opset_import if not version.domain] != [17]:
-        raise ValueError("expected ONNX opset 17")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
         raise ValueError("expected image, depth and depth_conf")
@@ -97,16 +101,9 @@ def validate_export(path):
             raise ValueError(f"unexpected input/output: {value.name}")
 
 
-def convert(source: Path, output_dir: Path) -> Path:
-    import onnxruntime as ort
+def single_view(network):
+    """Wrap the network so it takes one image and returns its depth and confidence maps."""
     import torch
-    from onnxsim import simplify
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / filename
-    torch.set_num_threads(4)
-    network = build_network(source.parent)
 
     class Upstream(torch.nn.Module):
         def __init__(self, model):
@@ -117,38 +114,76 @@ def convert(source: Path, output_dir: Path) -> Path:
             result = self.model(image[:, None], ref_view_strategy="first")
             return result.depth, result.depth_conf
 
-    upstream = Upstream(network).eval()
-    samples = sample_inputs()
+    return Upstream(network).eval()
+
+
+def pytorch_outputs(upstream, samples):
+    """The upstream depth and confidence maps of each sample."""
+    import torch
+
     with torch.inference_mode():
-        references = [[value.numpy() for value in upstream(torch.from_numpy(sample))] for sample in samples]
-        torch.onnx.register_custom_op_symbolic("aten::cartesian_prod", cartesian_product, 17)
+        return [[value.numpy() for value in upstream(torch.from_numpy(sample))] for sample in samples]
+
+
+def export_network(upstream, sample, export):
+    """Export the forward pass to export, fold its constants, and check the export's interface."""
+    import torch
+    from onnxsim import simplify
+
+    with torch.inference_mode():
+        torch.onnx.register_custom_op_symbolic("aten::cartesian_prod", cartesian_product, onnx_opset_version())
         try:
             torch.onnx.export(
                 upstream,
-                (torch.from_numpy(samples[0]),),
-                str(output),
-                opset_version=17,
+                (torch.from_numpy(sample),),
+                str(export),
+                opset_version=onnx_opset_version(),
                 input_names=["image"],
                 output_names=["depth", "depth_conf"],
                 dynamo=False,
             )
         finally:
-            torch.onnx.unregister_custom_op_symbolic("aten::cartesian_prod", 17)
-    model, valid = simplify(onnx.load(output), perform_optimization=False)
+            torch.onnx.unregister_custom_op_symbolic("aten::cartesian_prod", onnx_opset_version())
+    model, valid = simplify(onnx.load(export), perform_optimization=False)
     if not valid:
         raise RuntimeError("ONNX constant folding failed")
-    onnx.save(model, output)
-    validate_export(output)
+    onnx.save(model, export)
+    validate_export(export)
+    return export
+
+
+def compare_graph_with_pytorch(graph, samples, references):
+    """Compare the rewritten graph's depth and confidence maps with PyTorch's on each sample."""
+    import onnxruntime as ort
+
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), options, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(graph), options, providers=["CPUExecutionProvider"])
     for sample, expected in zip(samples, references, strict=True):
         for reference, actual in zip(expected, session.run(None, {"image": sample}), strict=True):
             if not np.isfinite(actual).all():
                 raise ValueError("non-finite ONNX output")
             np.testing.assert_allclose(actual, reference, rtol=1e-3, atol=1e-3)
-    print(f"Exported the original {PRESET} forward pass: {output}")
-    return output
+
+
+def convert(source: Path, output_dir: Path) -> Path:
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    (filename,) = conversion_outputs(MODEL_DIR)
+    output_graph = output_dir / filename
+    torch.set_num_threads(4)
+    upstream = single_view(build_network(source.parent))
+    samples = sample_inputs()
+    references = pytorch_outputs(upstream, samples)
+    with tempfile.TemporaryDirectory(prefix="depth-anything-3-") as temporary:
+        export = export_network(upstream, samples[0], Path(temporary) / "export.onnx")
+        # The conversion output is the export rewritten for MLA, which is the graph compile.py compiles.
+        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_graph_with_pytorch(rewritten_graph, samples, references)
+        shutil.move(rewritten_graph, output_graph)
+    print(f"Seeded-input PyTorch/ONNX depth and confidence check passed on {len(samples)} samples: {output_graph}")
+    return output_graph
 
 
 def main():

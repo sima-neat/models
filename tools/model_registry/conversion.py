@@ -15,33 +15,27 @@ from typing import Any
 from urllib.parse import quote
 from urllib.request import urlopen
 
+from .dependencies import onnx_opset_version
 from .errors import ValidationError
 from .fetch import sha256_file
-from .model import _read_model, load_and_validate_model
+from .model import conversion_outputs, load_and_validate_model
 from .source import source_identity
 
 REPOSITORY_PATH = "/v1/repositories/sima-neat/models"
 ARTIFACT = "onnx"
 FIELDS = ("s3_bucket", "s3_key", "s3_version_id", "sha256", "size_bytes", "media_type")
 
-# The conversion fingerprint holds a model's own inputs and no shared file, so editing shared tooling reconverts
-# nothing. Raise this in the change that makes shared tooling produce a different converted model from the same
-# inputs, such as a new Python version in scripts/run_model_conversion.sh or a new bundle layout. Every
-# conversion-backed model then needs Vulcan Model Convert again.
+# The conversion fingerprint holds a model's own inputs, the ONNX opset and no shared file, so editing shared
+# tooling reconverts nothing. Raise this in the change that makes shared tooling produce a different converted
+# model from the same inputs, such as a new Python version in scripts/run_model_conversion.sh or a new bundle
+# layout. Every conversion-backed model then needs Vulcan Model Convert again.
 FINGERPRINT_VERSION = 1
 # Other stages' dependencies, which never reach the conversion environment.
 OTHER_STAGE_REQUIREMENTS = {"requirements-compile.txt", "requirements-accuracy.txt", "requirements-performance.txt"}
-DEFAULT_OUTPUTS = ["model.onnx"]
 
 
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def conversion_outputs(model_dir: str | Path) -> list[str]:
-    """Return the files a model's conversion publishes. The first is the one compile.py receives as --model."""
-    # Read from model.yaml: model.py is a compile input, so changing what it normalizes recompiles every ONNX model.
-    return _read_model(model_dir)["conversion"].get("outputs", DEFAULT_OUTPUTS)
 
 
 def _imported_modules(scripts: Path) -> set[Path]:
@@ -70,12 +64,13 @@ def _imported_modules(scripts: Path) -> set[Path]:
 
 
 def conversion_fingerprint(root: Path, model: dict) -> str:
-    """Return the digest of what decides a model's converted output: its checkpoint, conversion code and outputs."""
+    """Return the digest of what decides a model's converted output: its source, conversion code and outputs."""
     scripts = root / "models" / model["id"] / "scripts"
     imported = _imported_modules(scripts)
     paths = [scripts / "requirements-convert.txt"]
-    # A module beside convert.py counts only when imported: compile, benchmark, calibration and surgery code
-    # does not. Anything else under scripts/, such as an exporter patch or a helper package, always counts.
+    # A module beside convert.py counts only when imported: surgery.py imported by convert.py counts, while
+    # unimported modules such as compile, benchmark, calibration, and precision code do not. Anything else
+    # under scripts/, such as an exporter patch or a helper package, always counts.
     paths += [
         path
         for path in scripts.rglob("*")
@@ -96,6 +91,7 @@ def conversion_fingerprint(root: Path, model: dict) -> str:
             "model_id": model["id"],
             "source": source_identity(model["conversion"]["default"]["source"]),
             "outputs": conversion_outputs(scripts.parent),
+            "onnx_opset": onnx_opset_version(root),
             "files": files,
         }
     )
@@ -268,11 +264,10 @@ def bundle_conversion(directory: Path, output: Path, outputs: list[str]) -> Path
             raise ValidationError(f"Conversion bundle would overwrite model data: {name}")
         sha, size = sha256_file(path)
         files.append({"path": name, "sha256": sha, "size_bytes": size})
-    if onnx_outputs:
-        import onnx
+    import onnx
 
-        for path in onnx_outputs:
-            onnx.checker.check_model(str(path))
+    for path in onnx_outputs:
+        onnx.checker.check_model(str(path))
     manifest = json.dumps({"version": 1, "entrypoint": outputs[0], "files": files}, sort_keys=True).encode()
     import io
 

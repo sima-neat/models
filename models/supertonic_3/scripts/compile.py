@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""Prepare, quantize, verify, and compile Supertonic 3's vector estimator and vocoder."""
+"""Quantize, verify, and compile Supertonic 3's converted vector estimator and vocoder."""
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import multiprocessing
 import os
 import shutil
-import tarfile
 import tempfile
 from collections.abc import Callable
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from graph_tools import compare
+from model_registry.compile_script import compiler_log_level, parse_arguments, read_mpk_manifest
+from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import resolve_model_compiler
 from model_registry.model import load_model as load_metadata
 from model_registry.model import mpk_filename
 from runtime_inputs import MAX_SEQUENCE_LENGTH, build_time_table, pack_rope_input
-from surgery import prepare_model, sha256
+from surgery import DENOISING_STEPS, sha256
 from vector_contract import COMPILED_INPUT_SHAPES, COMPILED_OUTPUT_SHAPES
 from vocoder_surgery import EXPANDED_LENGTH, LATENT_CHANNELS, LATENT_LENGTH, PCM_PER_FRAME
 
@@ -32,22 +32,8 @@ MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "supertonic_3"
 COMPILER_VERSION = resolve_model_compiler(MODEL_DIR.parents[1])["version"]
 COMPONENT_IDS = ("vector_estimator", "vocoder")
-# The source is Supertone's ONNX folder; the vector estimator is its main file and the vocoder sits beside it.
-VOCODER_SOURCE = "vocoder.onnx"
-DENOISING_STEPS = 8
-# Graph surgery fixes every sequence at its longest length and builds the step table for DENOISING_STEPS.
-SURGERY_PARAMETERS: dict[str, dict[str, Any]] = {
-    "vector_estimator": {
-        "component": "vector_estimator",
-        "text_length": MAX_SEQUENCE_LENGTH,
-        "latent_length": LATENT_LENGTH,
-        "steps": DENOISING_STEPS,
-    },
-    "vocoder": {"component": "vocoder", "latent_length": LATENT_LENGTH},
-}
 # One seeded synthetic sample compares the quantized graph with the float graph.
 VERIFICATION_SEED = 1101
-RUNTIME_DATA = "supertonic_runtime_data.npz"
 COMPILE_REPORT = "compile-report.json"
 
 COMPONENTS: dict[str, dict[str, Any]] = {
@@ -84,15 +70,13 @@ def _to_afe_layout(value: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(value.transpose(0, 2, 3, 1), dtype=np.float32)
 
 
-def _verification_inputs(component_id: str, runtime_data: Path | None) -> dict[str, np.ndarray]:
+def _verification_inputs(component_id: str, runtime_data: Path) -> dict[str, np.ndarray]:
     """One seeded synthetic input set with the masks, step table and rotary tables the engine builds."""
     rng = np.random.default_rng(VERIFICATION_SEED)
     shapes = COMPONENTS[component_id]["inputs"]
     if component_id == "vocoder":
         return {"latent": rng.standard_normal(shapes["latent"], dtype=np.float32)}
 
-    if runtime_data is None:
-        raise ValueError("vector-estimator preparation did not produce runtime data")
     latent_mask = np.zeros(shapes["latent_mask"], dtype=np.float32)
     latent_mask[..., : MAX_SEQUENCE_LENGTH - 32] = 1.0
     text_mask = np.zeros(shapes["text_mask"], dtype=np.float32)
@@ -165,7 +149,7 @@ def _load_and_quantize(
         calibration_data=None,
         quantization_config=_quantization(parameters),
         model_name=model_name,
-        log_level=logging.INFO,
+        log_level=compiler_log_level(),
     )
     return loaded, quantized, afe_inputs
 
@@ -217,25 +201,8 @@ def _verify_quantized(
     ]
 
 
-def _read_mpk_manifest(archive: Path) -> tuple[list[str], dict[str, Any]]:
-    with tarfile.open(archive, "r:gz") as stream:
-        members = stream.getmembers()
-        for member in members:
-            path = PurePosixPath(member.name)
-            if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk():
-                raise RuntimeError(f"unsafe MPK member: {member.name}")
-        names = [member.name for member in members]
-        manifests = [name for name in names if name.endswith("_mpk.json")]
-        if len(manifests) != 1:
-            raise RuntimeError(f"expected one MPK manifest, found {manifests}")
-        source = stream.extractfile(manifests[0])
-        if source is None:
-            raise RuntimeError(f"cannot read MPK manifest: {manifests[0]}")
-        return names, json.load(source)
-
-
 def audit_mpk(archive: Path, component_id: str, batch_size: int = 1) -> dict[str, Any]:
-    names, manifest = _read_mpk_manifest(archive)
+    names, manifest = read_mpk_manifest(archive)
     plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
     mla = [item for item in plugins if str(item.get("processor", "")).upper() == "MLA"]
     host = [item for item in plugins if str(item.get("processor", "")).upper() in {"A65", "APU"}]
@@ -268,7 +235,7 @@ def _compile(quantized: Any, build_dir: Path, component_id: str, batch_size: int
         batch_size=batch_size,
         compress=True,
         preserve=True,
-        log_level=logging.INFO,
+        log_level=compiler_log_level(),
         layer_norm_use_fp32_intermediates=True,
     )
     archives = sorted(build_dir.glob("*_mpk.tar.gz"))
@@ -279,30 +246,30 @@ def _compile(quantized: Any, build_dir: Path, component_id: str, batch_size: int
 
 
 def _component_phase(
-    source: Path, temporary_dir: Path, profile_id: str, component_id: str, parameters: dict[str, Any]
+    graph: Path,
+    runtime_data: Path,
+    temporary_dir: Path,
+    profile_id: str,
+    component_id: str,
+    parameters: dict[str, Any],
 ) -> None:
-    """Prepare, quantize, verify and compile one component into <temporary_dir>/<component_id>/."""
+    """Quantize, verify and compile one converted graph into <temporary_dir>/<component_id>/."""
     work_dir = temporary_dir / component_id
-    prepared = prepare_model(source, work_dir / "surgery", component_id, SURGERY_PARAMETERS[component_id])
-    graph = prepared["model"]
     model_name = mpk_filename(load_metadata(MODEL_DIR), profile_id, component_id).removesuffix("_mpk.tar.gz")
-    inputs = _verification_inputs(component_id, prepared.get("runtime_data"))
+    inputs = _verification_inputs(component_id, runtime_data)
     _, quantized, afe_inputs = _load_and_quantize(graph, component_id, model_name, parameters, inputs)
     verification = _verify_quantized(graph, component_id, quantized, inputs, afe_inputs)
     build_dir = work_dir / "compiled"
-    build_dir.mkdir()
+    build_dir.mkdir(parents=True)
     batch_size = _batch_size(parameters)
     archive = _compile(quantized, build_dir, component_id, batch_size)
     report = {
         "derived_graph_sha256": sha256(graph),
         "mpk": archive.name,
         "batch_size": batch_size,
-        "surgery": prepared["report"],
         "quantized_verification": verification,
         "mpk_audit": audit_mpk(archive, component_id, batch_size),
     }
-    if prepared.get("runtime_data") is not None:
-        shutil.copyfile(prepared["runtime_data"], work_dir / RUNTIME_DATA)
     (work_dir / COMPILE_REPORT).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -327,7 +294,7 @@ def _run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None
 
 
 def _write_outputs(
-    temporary_dir: Path, source: Path, profile_id: str, output_dir: Path
+    temporary_dir: Path, graphs: dict[str, Path], runtime_data: Path, profile_id: str, output_dir: Path
 ) -> dict[str, Path]:
     """Copy each MPK to <output_dir>/<component>/ and write compile-outputs.json and the compile report."""
     archives: dict[str, Path] = {}
@@ -340,8 +307,11 @@ def _write_outputs(
         component_dir.mkdir()
         archives[component_id] = component_dir / reports[component_id]["mpk"]
         shutil.copyfile(work_dir / "compiled" / reports[component_id]["mpk"], archives[component_id])
-    # The engine reads these tables at run time; they come from the same surgery as the compiled graph.
-    shutil.copyfile(temporary_dir / "vector_estimator" / RUNTIME_DATA, output_dir / RUNTIME_DATA)
+    estimator_name, vocoder_name, runtime_data_name = conversion_outputs(MODEL_DIR)
+    graph_names = {"vector_estimator": estimator_name, "vocoder": vocoder_name}
+    # The engine reads these tables at run time; they come from the same conversion as the compiled graphs.
+    packaged_runtime_data = output_dir / runtime_data_name
+    shutil.copyfile(runtime_data, packaged_runtime_data)
     outputs = {
         "model_id": MODEL_ID,
         "build_profile_id": profile_id,
@@ -359,56 +329,51 @@ def _write_outputs(
             for component_id in COMPONENT_IDS
         ],
         # The package carries the runtime tables beside the MPKs they were derived with.
-        "runtime_files": [{"path": RUNTIME_DATA, "sha256": sha256(output_dir / RUNTIME_DATA)}],
+        "runtime_files": [{"path": runtime_data_name, "sha256": sha256(packaged_runtime_data)}],
     }
     (output_dir / "compile-outputs.json").write_text(json.dumps(outputs, indent=2, sort_keys=True) + "\n", "utf-8")
     report = {
         "model_id": MODEL_ID,
         "build_profile_id": profile_id,
         "compiler_version": COMPILER_VERSION,
-        "source_sha256": {path.name: sha256(path) for path in (source, source.with_name(VOCODER_SOURCE))},
-        "runtime_data_sha256": sha256(output_dir / RUNTIME_DATA),
+        "source_sha256": {graph_names[component_id]: sha256(graphs[component_id]) for component_id in COMPONENT_IDS},
+        "runtime_data_sha256": sha256(packaged_runtime_data),
         "components": reports,
     }
     (output_dir / COMPILE_REPORT).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return archives
 
 
-def compile_model(source: Path, profile_id: str, output_dir: Path) -> dict[str, Path]:
+def compile_model(
+    estimator_graph: Path, vocoder_graph: Path, runtime_data: Path, profile_id: str, output_dir: Path
+) -> dict[str, Path]:
     if output_dir.exists():
         raise FileExistsError(f"output directory already exists: {output_dir}")
     parameters = _component_parameters(load_metadata(MODEL_DIR), profile_id)
-    sources = {"vector_estimator": source, "vocoder": source.with_name(VOCODER_SOURCE)}
+    graphs = {"vector_estimator": estimator_graph, "vocoder": vocoder_graph}
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         temporary_dir = Path(temporary)
         for component_id in COMPONENT_IDS:
             _run_phase(
                 f"Supertonic {component_id} compilation",
                 _component_phase,
-                source=sources[component_id],
+                graph=graphs[component_id],
+                runtime_data=runtime_data,
                 temporary_dir=temporary_dir,
                 profile_id=profile_id,
                 component_id=component_id,
                 parameters=parameters[component_id],
             )
-        return _write_outputs(temporary_dir, source, profile_id, output_dir)
+        return _write_outputs(temporary_dir, graphs, runtime_data, profile_id, output_dir)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True, help="the verified onnx/vector_estimator.onnx")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    source = args.model.expanduser().resolve()
-    for path in (source, source.with_name(VOCODER_SOURCE)):
-        if not path.is_file():
-            parser.error(f"source does not exist: {path}")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    archives = compile_model(source, args.build_profile, args.output_dir.expanduser().resolve())
+    estimator_graph, vocoder_graph, runtime_data = arguments.models
+    archives = compile_model(
+        estimator_graph, vocoder_graph, runtime_data, arguments.build_profile, arguments.output_dir
+    )
     for component_id, archive in archives.items():
         logging.info("Compiled %s MPK: %s", component_id, archive)
     return 0

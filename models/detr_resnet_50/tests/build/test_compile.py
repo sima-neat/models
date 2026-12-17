@@ -11,7 +11,10 @@ import numpy as np
 import onnx
 import onnx.reference
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from PIL import Image
+
+OPSET = onnx_opset_version()
 
 
 def _png(width: int, height: int, color: tuple[int, int, int]) -> bytes:
@@ -66,7 +69,7 @@ def _model(nodes, inputs, outputs, initializers) -> onnx.ModelProto:
         [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in outputs.items()],
         [onnx.numpy_helper.from_array(value, name) for name, value in initializers.items()],
     )
-    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10)
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=10)
 
 
 def _run(model: onnx.ModelProto, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
@@ -264,7 +267,7 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
             {
                 "precision": "w8a8",
                 "calibration_bins": 2048,
-                "calibration_samples": 50,
+                "calibration_samples": 20,
                 "bf16_regions": ["attention", "residual", "ffn", "heads"],
             },
         ),
@@ -273,7 +276,9 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
 def test_compile_reads_the_declared_build_parameters(
     load_script: Callable[[str], ModuleType], profile_id: str, expected: dict
 ) -> None:
-    assert load_script("compile")._parameters(profile_id) == expected
+    recipe = load_script("compile")
+
+    assert recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID) == expected
 
 
 def test_bf16_regions_belong_to_a_w8a8_profile_marked_mixed(load_script: Callable[[str], ModuleType]) -> None:
@@ -559,17 +564,18 @@ def test_only_int8_builds_calibrate_and_fp32_layer_norms_need_every_layer_norm_b
     from collections import Counter
 
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "_parameters", lambda profile_id: parameters)
+    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
     monkeypatch.setattr(recipe, "calibration_images", lambda dataset, count: np.zeros((count, 640, 640, 3), np.float32))
-    monkeypatch.setattr(recipe, "prepare_model", lambda source, output_dir: output_dir / "rewritten.onnx")
     annotated, checked = [], []
     monkeypatch.setattr(recipe, "annotate_bf16_regions", lambda graph, regions: annotated.append(regions) or {})
     bf16 = Counter(LayerNormOp=30 - int8_layer_norms, SoftmaxOp=17)
     monkeypatch.setattr(recipe, "_operation_counts", lambda quantized: (Counter(LayerNormOp=30, SoftmaxOp=17), bf16))
     monkeypatch.setattr(recipe, "_require_bf16_regions", lambda counts, regions: checked.append(regions))
+    source = tmp_path / "model.onnx"
+    source.write_bytes(b"converted")
 
     with pytest.raises(RuntimeError, match="expected one MPK"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile_id, tmp_path / "coco.tgz")
+        recipe.compile_model(source, tmp_path / "out", profile_id, tmp_path / "coco.tgz")
 
     int8 = parameters["precision"] == "w8a8"
     quantize = recipe.load_model.return_value.quantize

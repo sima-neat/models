@@ -1,22 +1,20 @@
-"""Build SuperGlue outdoor's matcher for the MLA from the converted weights, export it and check it.
+"""Build SuperGlue outdoor's matcher for the MLA from the pinned checkpoint, export it and check it.
 
 The rebuilt matcher runs the keypoint encoder, the attentional GNN and the final projection of one image pair as
 4D, batch-one operations on [1, C, 1, N] tensors, and returns the Sinkhorn couplings: the descriptor scores bordered
 by the learned dustbin score. The application runs the Sinkhorn iterations and match extraction on the CPU; the
 export check below runs them as SuperGlue's log_optimal_transport does, on transformers' own layers and on the ONNX.
 
-compile.py calls export_matcher. To get the FP32 ONNX on a host, run:
-
-    python models/superglue_outdoor/scripts/surgery.py --weights weights.pth --output model.onnx
+convert.py calls prepare_model on the fetched checkpoint, then upstream_parity_errors, which runs that check on
+seeded synthetic pairs. compile.py compiles the published ONNX and imports from here only the BF16 annotation.
 """
 
-import argparse
 import re
 from collections import defaultdict
-from pathlib import Path
 
 import numpy as np
 import onnx
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 
 # transformers' SuperGlueConfig default, which the exported couplings are checked under.
 SINKHORN_ITERATIONS = 100
@@ -65,8 +63,7 @@ MIN_ASSIGNMENT_AGREEMENT = 0.995
 def validate_export(path):
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [17]:
-        raise ValueError("SuperGlue export requires opset 17")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
         raise ValueError(f"Expected inputs and outputs {list(INTERFACE)}")
@@ -79,13 +76,13 @@ def validate_export(path):
         raise ValueError("This conversion workflow requires one self-contained ONNX file")
 
 
-def load_superglue(weights):
-    """Return transformers' SuperGlue with the converted weights."""
-    import torch
+def load_superglue(checkpoint):
+    """Return transformers' SuperGlue with the checkpoint's weights."""
+    from safetensors.torch import load_file
     from transformers import SuperGlueConfig, SuperGlueForKeypointMatching
 
     model = SuperGlueForKeypointMatching(SuperGlueConfig(**CONFIG))
-    model.load_state_dict(torch.load(weights, weights_only=True), strict=True)
+    model.load_state_dict(load_file(str(checkpoint)), strict=True)
     return model.eval()
 
 
@@ -369,48 +366,40 @@ def annotate_bf16_regions(source, output, regions):
     return {precision: list(marks.values()).count(precision) for precision in ("bfloat16", "int8")}
 
 
-def export_matcher(weights, output):
-    """Export the rebuilt matcher to output and require its matches to follow transformers' layers."""
+def upstream_parity_errors(superglue, graph):
+    """Run transformers' layers and the exported graph on each seeded pair, and require the same matches after
+    Sinkhorn and match extraction. Returns the largest coupling error of each pair."""
     import onnxruntime as ort
     import torch
 
-    torch.set_num_threads(4)
-    model = load_superglue(weights)
-    reference, matcher = reference_matcher(model), build_matcher(model)
-    sample = to_inputs(synthetic_pair(SEEDS.start))
-    arguments = tuple(torch.from_numpy(sample[name]) for name in INPUTS)
-    torch.onnx.export(
-        matcher, arguments, str(output), input_names=list(INPUTS), output_names=list(OUTPUT),
-        opset_version=17, do_constant_folding=True, dynamo=False,
-    )
-    fold_constants(output)
-    validate_export(output)
-
+    reference = reference_matcher(superglue)
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    errors = []
     for seed in SEEDS:
         pair = synthetic_pair(seed)
         with torch.inference_mode():
             expected = reference(*(torch.from_numpy(pair[name])[None] for name in INPUTS))[0].numpy()
         actual = couplings_matrix(session.run(None, to_inputs(pair))[0])
-        agreement = compare_matches(expected, actual)
-        print(
-            f"seed {seed}: exported and reference matches agree on {agreement:.4f} of keypoints, "
-            f"max coupling difference {np.abs(actual - expected).max():.2e}",
-            flush=True,
-        )
-    print(f"Synthetic-input PyTorch/ONNX match check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
-    return output
+        compare_matches(expected, actual)
+        errors.append(float(np.abs(actual - expected).max()))
+    return errors
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="the converted weights.pth")
-    parser.add_argument("--output", type=Path, required=True, help="the ONNX to write")
-    args = parser.parse_args()
-    export_matcher(args.weights.resolve(), args.output.resolve())
+def prepare_model(checkpoint, output_dir):
+    """Export the rebuilt matcher of the checkpoint to model.onnx in output_dir; return its path."""
+    import torch
 
-
-if __name__ == "__main__":
-    main()
+    torch.set_num_threads(4)
+    graph = output_dir / "model.onnx"
+    matcher = build_matcher(load_superglue(checkpoint))
+    sample = to_inputs(synthetic_pair(SEEDS.start))
+    arguments = tuple(torch.from_numpy(sample[name]) for name in INPUTS)
+    torch.onnx.export(
+        matcher, arguments, str(graph), input_names=list(INPUTS), output_names=list(OUTPUT),
+        opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+    )
+    fold_constants(graph)
+    validate_export(graph)
+    return graph

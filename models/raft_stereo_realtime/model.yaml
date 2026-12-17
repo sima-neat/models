@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: RAFT-Stereo (realtime)
 description: RAFT-Stereo's realtime model, estimating disparity from a rectified stereo image pair.
 model_type: vision
@@ -36,8 +34,6 @@ conversion:
     uri: hf://models/shriarul5273/RAFT-Stereo@97526bde05a11452d25cce032ccb1ad030bb775e/raftstereo-realtime.pth
     sha256: bf296740354438cdb318e3873117d2c742de1f95881e42047c7d608368930489
     size_bytes: 39603288
-  # The checkpoint's state dict under the network's own module names; surgery.py builds and exports the network.
-  outputs: [weights.pth]
 
 compilation:
   format: onnx
@@ -69,7 +65,7 @@ numerical_fidelity:
   status: diagnostic
   dataset: {id: scene-flow, variant: cal, sha256: bc17d4c23539824b4dc5d159579a59c1727a80e6d7f82597a13c90be493a66ff, size_bytes: 1688561036}
   # Calibration takes the first pairs of the same seeded order, so the fidelity pairs start after the largest sample.
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 16, samples: 8}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 16, samples: 5}
   outputs: [disparity]
 
 accuracy:

@@ -1,10 +1,16 @@
 """Validate the static D-FINE Nano export and fail closed on incompatible source contracts."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import onnx
 import pytest
+from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version
+
+OPSET = onnx_opset_version()
+ROOT = Path(__file__).resolve().parents[4]
 
 
 @pytest.fixture
@@ -67,7 +73,7 @@ def test_fixed_onnx_interface(tmp_path, converter, case):
     ]
     model = helper.make_model(
         helper.make_graph(nodes, "fixture", values[:1], values[1:]),
-        opset_imports=[helper.make_opsetid("", 18 if case == "opset" else 17)],
+        opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)],
     )
     metadata = dict(converter.METADATA)
     if case == "model_id":
@@ -139,17 +145,23 @@ def test_source_requires_complete_file_set(converter):
         converter.validate_source(source)
 
 
-def test_converted_interface(converter, converted):
-    converter.validate_export(converted)
+def _shapes(values):
+    return [(value.name, tuple(d.dim_value for d in value.type.tensor_type.shape.dim)) for value in values]
 
 
-def test_conversion_report_describes_the_upstream_export(converted):
-    report = json.loads((converted.parent / "conversion.json").read_text(encoding="utf-8"))
-    assert report["model_id"] == "dfine_n"
-    assert report["effective_refinement"] == {"reg_scale": 4.0, "up": 0.5}
-    assert report["static_position_embeddings"] == 1
-    assert "preparation" not in report
-    assert [list(check) for check in report["max_absolute_errors"]] == [["pred_boxes", "pred_logits"]] * 3
+def test_converted_graphs_are_the_backbone_and_decoder(converted, load_script):
+    surgery = load_script("surgery")
+    backbone_name, decoder_name = conversion_outputs(ROOT / "models/dfine_n")
+    assert converted.name == backbone_name
+    backbone, decoder = onnx.load(converted), onnx.load(converted.with_name(decoder_name))
+    for graph in (backbone, decoder):
+        onnx.checker.check_model(graph)
+        assert {opset.domain: opset.version for opset in graph.opset_import} == {"": OPSET}
+
+    assert _shapes(backbone.graph.input) == [("input", surgery.INPUT_SHAPE)]
+    assert _shapes(backbone.graph.output) == list(surgery.BACKBONE_OUTPUTS.items())
+    assert _shapes(decoder.graph.input) == list(surgery.DECODER_INPUTS.items())
+    assert _shapes(decoder.graph.output) == list(surgery.OUTPUTS.items())
 
 
 @pytest.mark.parametrize("case", ["same", "tie", "far", "different_set", "duplicate", "negative", "nan", "shape"])
@@ -205,7 +217,7 @@ def test_selection_diagnostics_do_not_modify_published_graph(tmp_path, converter
             [scores],
             [helper.make_tensor_value_info("values0", onnx.TensorProto.FLOAT, [1, 4])],
         ),
-        opset_imports=[helper.make_opsetid("", 17)],
+        opset_imports=[helper.make_opsetid("", OPSET)],
     )
     path = tmp_path / "model.onnx"
     onnx.save(model, path)

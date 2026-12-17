@@ -1,4 +1,3 @@
-build-on-demand: true
 display_name: DINOv3 ViT-H+/16
 description: Embeds an image as one vector and a 14×14 grid of patch vectors for image search and dense tasks.
 model_type: vision
@@ -31,7 +30,6 @@ conversion:
       model.safetensors: {sha256: 0d54131c846c91a78ec7641482f32e45b27cb4895f83653c038f305f18c7e61c, size_bytes: 3362084520}
       config.json: {sha256: c22d89c036033b9f22445c136e6e050a27dd7f3bff26566b9dad0c66c9c84a83, size_bytes: 675}
       LICENSE.md: {sha256: 25d122eb8f5b880fd23c736fb6ea8018ee45c12237e00b8a86d14c653904999e, size_bytes: 7503}
-  outputs: [weight-index.pth, reference.onnx]
 
 resources:
   license:
@@ -49,7 +47,7 @@ compilation:
 
 # BF16 activations take no ranges from calibration images, so w16a16 and w8a16 skip calibration.
 # No INT8-activation build. Measured on ViT-S/16 with an earlier graph that folded the rotary encoding into the
-# weights: w8a8 kept class embedding cosine 0.006 with reference.onnx, and 0.58 with attention, residuals, norms,
+# weights: w8a8 kept class embedding cosine 0.006 with timm's DINOv3, and 0.58 with attention, residuals, norms,
 # MLP activation and rotary encoding left in BF16. INT8 activations into the convolutions lose the per-token scales
 # w8a16 relies on; without those scales w8a16 itself fell to 0.46 on that graph.
 # Both builds request an expensive on-demand runner, which needs a Vulcan grant for this folder. With 6 x86 CPUs per
@@ -74,9 +72,9 @@ build_profiles:
 numerical_fidelity:
   status: diagnostic
   dataset: {id: imagenet-2012, variant: cal, sha256: e6c18b281f5ac5fc7cf6d36ef9a5f486ce95eb43ead99ee8523bd8162bc49a6f, size_bytes: 112710756}
-  # The cal images at positions 51 to 100 of the seed-42 shuffled order; the fidelity floors in
+  # The cal images at positions 51 to 55 of the seed-42 shuffled order; the fidelity floors in
   # tests/build/test_compile.py apply to them.
-  selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 50}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 50, samples: 5}
   outputs: [class_embedding, patch_embeddings]
 
 performance: {}

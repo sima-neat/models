@@ -1,5 +1,3 @@
-# A build profile of this model compiles for over 20 minutes, so it builds only on request.
-build-on-demand: true
 display_name: YOLO-Worldv2-M
 description: Open-vocabulary detection with a BF16 CLIP text encoder and a mostly INT8 image detector, supporting 80 dynamic
   prompt slots.
@@ -37,8 +35,10 @@ resources:
       size_bytes: 1064
     install_path: licenses/LICENSE-CLIP
 conversion:
-  outputs:
-  - weights.pth
+  # The graphs surgery.py exports, the text encoder first, then the files the build reads beside them: the text
+  # graph that encodes calibration prompts in rows, and the CLIP tokenizer and token embedding table, which the
+  # package ships unchanged in prompt_assets.
+  outputs: [text_encoder.onnx, detector.onnx, text_calibration.onnx, tokenizer.json, token_embedding_table.npy]
   source:
     repository: wondervictor/YOLO-World
     revision: 4340b03f4f59f46279a6581bbb818e0f77765d4d
@@ -93,7 +93,7 @@ build_profiles:
         parameters:
           precision: w8a8
           prompt_slots: 80
-          calibration_samples: 64
+          calibration_samples: 20
           calibration_method: mse
           bf16_regions: [projection_attention]
 pipeline:

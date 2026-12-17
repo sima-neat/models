@@ -28,6 +28,7 @@ A typical new-model change contains:
 
 ```text
 models/<model-id>/README.md
+models/<model-id>/hero.png                          # required, the image the README opens with
 models/<model-id>/model.yaml                        # identity, builds, fidelity, accuracy, performance
 models/<model-id>/scripts/compile.py
 models/<model-id>/scripts/performance.py
@@ -37,6 +38,11 @@ models/<model-id>/scripts/requirements-accuracy.txt # optional, with accuracy.py
 models/<model-id>/scripts/convert.py                # only with a declared conversion
 models/<model-id>/scripts/requirements-convert.txt  # required with convert.py
 models/<model-id>/scripts/surgery.py                # only when the recipe rewrites the graph
+models/<model-id>/tests/tests.yaml                  # required, one entry per stage the model has
+models/<model-id>/tests/build/test_compile.py       # one test file per stage whose tests run
+models/<model-id>/tests/build/test_conversion.py    # only with convert.py
+models/<model-id>/tests/benchmark/test_performance.py
+models/<model-id>/tests/benchmark/test_accuracy.py  # only with an accuracy declaration
 ```
 
 A taxonomy change may also be necessary, but it changes a repository-wide
@@ -115,21 +121,32 @@ authors do not invoke those publication steps themselves.
 
 ## Pull request description
 
-Give reviewers enough evidence to reproduce and assess the contribution:
+The pull request template holds the sections of a change to shared files. A model change
+replaces `What changed` and `Tests` with one block per model. Fill each section so a reviewer
+can judge the change without running it:
 
-- model purpose, upstream project, immutable revision, and conversion history;
-- license and redistribution assessment;
-- source, calibration, fidelity, and accuracy dataset identities and hashes;
-- components, build profiles, packages, and any model-specific surgery or compiler workarounds;
-- exact local commands and pass/fail summaries for each build's compilation,
-  MPK verification, fidelity report, performance stage, and accuracy stage;
-- the pinned Model Compiler, DevKit platform, Core, and dataset versions used;
-- known limitations, unsupported combinations, and follow-up work.
+- **Summary:** two or three plain sentences that say why the change is needed and how it meets
+  that need.
+- **Risk:** first which stages the change reruns for which models, following [what a change
+  reruns](adding-a-model.md#9-know-what-a-change-reruns), then each other thing that can break.
+- **What changed:** for each change to a shared file, what was added, changed, or removed, what
+  was there before, and why.
+- **One block per changed model:** the upstream source and revision, the license and its
+  redistribution terms, the components in run order, each graph rewrite with its reason, the
+  quantization and compiler options of each build profile, the variants, the accuracy dataset,
+  whether the result is judged against the FP32 baseline or a published score and where that
+  score comes from, and a table with each variant's performance and accuracy.
+- **Not verified:** each stage or check that did not run, and why.
+- **Tested locally:** which stages you ran for each build and whether each passed:
+  compilation, MPK verification, the compile tests, performance, and accuracy.
+- **Rule, skill, and knowledge updates:** each guide or skill the change corrects or extends,
+  or `none` with the reason.
 
 Link the model's tracking issue, upstream model card or conversion pull
-request, and Dataset Registry change when new data was introduced. Keep the
-machine-readable local results available for review; screenshots alone are not
-reproducible evidence.
+request, and Dataset Registry change when new data was introduced. `model.yaml`
+and `deps/manifest.json` already pin every input hash and tool version, so the
+description does not repeat them. Keep the machine-readable local results
+available for review. Screenshots alone are not reproducible evidence.
 
 ## Publication boundary
 
@@ -147,6 +164,17 @@ A pull request runs `Target Branch Checks` on the merge result:
   and reject the committed files described above
 - the `model-registry` package build
 - the model browser build and its checks
+- for a pull request into `main`, a check that `develop` has built and measured
+  everything `main` will show. It reads the registry and prints each missing build
+  or result. A maintainer re-runs it once those exist. It also fails while `develop`
+  or `main` still promotes a build of a profile that `model.yaml` no longer declares
+  as an on-demand build, and it names the branch to withdraw it on
+  ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
+
+A pull request also runs `PR Sanitization`. A pull request into `main` must come from
+`develop` or a `release-*` branch. Any other pull request must target `develop`,
+`release-*`, or `integration/*`, and its description must reference a GitHub issue, as in
+`Refs #123`.
 
 A pull request never compiles a model, measures it on a DevKit, or publishes a
 result. Those steps run only after a push to this repository.
@@ -168,11 +196,13 @@ The merge to `develop` starts the **Vulcan Model Orchestrator** workflow on the
 merged revision. You start nothing yourself. The workflow:
 
 1. validates every model
-2. compiles each build whose compile fingerprint has no published result, and
-   runs the model's compile tests on the output
-3. runs the performance and accuracy stages of each new build on a DevKit, and
+2. selects the models your change touched and the representative models
+   ([which models a push builds](#which-models-a-push-builds))
+3. compiles each of their builds whose compile fingerprint has no published
+   result, and runs the model's compile tests on the output
+4. runs the performance and accuracy stages of each new build on a DevKit, and
    the model's benchmark tests on each report
-4. publishes the builds and reports, which the model browser then shows
+5. publishes the builds and reports, which the model browser then shows
 
 CI reuses a build whose fingerprints did not change, as [what a change
 reruns](adding-a-model.md#9-know-what-a-change-reruns) explains. CI validates a
@@ -181,6 +211,12 @@ model with `build-on-demand: true` but compiles it only on request. See
 
 The workflow runs on every push to this repository, not only on a merge. When
 you push your branch here, CI compiles and benchmarks its changed builds too.
+
+A merge never stops a run that is already working. When another merge to
+`develop` is still running, yours waits for it and then starts. When several
+merges arrive while one runs, only the newest waits. It holds the changes of
+the ones it replaced. On your own branch, a newer push stops the running run
+and starts again, keeping the builds and results the stopped run published.
 
 Follow the run in the repository's Actions tab. Each build has its own compile
 job and benchmark jobs, grouped under the build's name. A successful compile
@@ -195,11 +231,58 @@ When a stage fails:
 - A failed benchmark test still publishes its report, with test status
   `failed`, and then fails the run. Fix the script, or update `expected` in
   `tests/tests.yaml` when a reviewed change moved the value ([set up
-  `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)).
+  `tests/tests.yaml`](adding-a-model.md#set-up-teststestsyaml)). When the new
+  value is more than 8% below the reference score, comment the profile out
+  instead ([comment out a variant far below its reference
+  score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
 - When the failure is not in your model's files, tell a maintainer.
 
 Each fix is a focused change to `model.yaml`, the recipe, or a script, with
 the local results that show it works.
+
+### Which models a push builds
+
+A push does not build every model.
+[`representative-models.yaml`](../representative-models.yaml) lists the
+representative models, one small model for each path through the shared code.
+CI builds and benchmarks them on every push, so that each push tests a change
+to shared code.
+
+| Push to | CI builds and benchmarks |
+| --- | --- |
+| your branch | the representative models, and each model the branch changed since it left its base branch |
+| `develop`, a `release-*` branch, or an `integration/*` branch | the representative models, each model changed since the revision CI last published for that branch, and each model that has no build on that branch. When the file sets `scope: all`, every model. |
+| `main` | every model, whatever the file says |
+
+- A push changes a model when it changes a file in `models/<model-id>/` other
+  than `README.md`, `hero.png`, and the files under `tests/`.
+- Among the selected models, CI compiles or measures only a build whose
+  fingerprint has no published result.
+- CI never selects a model with `build-on-demand: true` on a push.
+- A workflow run that a maintainer starts with `models` set builds those
+  models, whatever the file lists.
+
+Every other model waits, and what its page shows depends on the change:
+
+- After a change to a compile input, such as `scripts/run_model_compilation.sh`,
+  the model keeps its previous build with that build's results.
+- After a change to benchmark code only, such as `scripts/run_model_accuracy.sh`,
+  the model keeps its build, and its results are missing until CI measures it
+  again.
+
+When you change your model, CI therefore builds it on your branch and again
+after the merge, even when the file does not list it. When you change a shared
+file, CI builds only the representative models. It builds and measures the
+other models again once the file sets `scope: all`, which a maintainer sets on
+`develop` before a release into `main` and sets back to `scope: representative`
+afterwards. A pull request that must measure every model again sets
+`scope: all` itself.
+
+`model-registry validate-models` checks the file. It accepts only the keys
+`scope` and `models`, and it rejects a repeated model ID, an unknown one, and a
+model with `build-on-demand: true`. It also fails when more than 256 compile
+invocations build without a request, because CI compiles each invocation in
+its own job and GitHub Actions runs at most 256 jobs of one matrix.
 
 ## Review and merge expectations
 
@@ -223,4 +306,8 @@ If CI exposes a model-specific failure after the merge, update the recipe or
 `model.yaml` with reproducible evidence and tests. To withhold a build profile
 that does not work, comment it out in `model.yaml`, so that CI neither
 compiles nor benchmarks it. Do that only after the profile is proven unusable,
-not as a shortcut around an unresolved failure.
+not as a shortcut around an unresolved failure. A profile whose accuracy is
+more than 8% below its reference score counts as unusable, as [comment out a
+variant far below its reference
+score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
+describes.

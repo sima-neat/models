@@ -1,15 +1,20 @@
-"""Export the pinned D-FINE Nano checkpoint to static, raw-box/raw-logit ONNX and check it against PyTorch."""
+"""Export the pinned D-FINE Nano checkpoint to static, raw-box/raw-logit ONNX, check it against PyTorch, and split it
+into the backbone and decoder graphs with surgery.py."""
 
 import argparse
-import hashlib
 import json
+import shutil
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
 import onnx
+from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_and_validate_model
+from surgery import DECODER_INPUTS, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "dfine_n"
@@ -17,6 +22,7 @@ IMAGE_SIZE = 640
 QUERY_COUNT = 300
 CLASSES = 80
 OUTPUTS = ("pred_boxes", "pred_logits")
+# The export's interface, before surgery.py splits it.
 INTERFACE = {
     "input": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
     "pred_boxes": [1, QUERY_COUNT, 4],
@@ -83,8 +89,7 @@ def validate_export(path):
     metadata = {item.key: item.value for item in model.metadata_props}
     if any(metadata.get(key) != value for key, value in METADATA.items()):
         raise ValueError(f"Unexpected D-FINE semantic identity: {metadata}")
-    if [item.version for item in model.opset_import if not item.domain] != [17]:
-        raise ValueError("D-FINE export requires opset 17")
+    require_onnx_opset_version(model)
     if [v.name for v in model.graph.input] != ["input"] or [v.name for v in model.graph.output] != list(OUTPUTS):
         raise ValueError("Expected input, pred_boxes and pred_logits in that order")
     for value in [*model.graph.input, *model.graph.output]:
@@ -176,19 +181,12 @@ def load_reference(source):
     effective = {"reg_scale": float(decoder.reg_scale.item()), "up": float(decoder.up.item())}
     if effective != REFINEMENT:
         raise ValueError(f"Unexpected checkpoint refinement parameters: {effective}")
-    return detector.cpu().float().eval(), effective
+    return detector.cpu().float().eval()
 
 
-def convert(source, output_dir):
-    import onnxruntime as ort
+def raw_outputs(detector):
+    """Wrap the detector so that its forward pass takes the image and returns the raw boxes and class logits."""
     import torch
-    import transformers
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    torch.manual_seed(123)
-    detector, effective = load_reference(source)
 
     class RawOutputs(torch.nn.Module):
         def __init__(self, model):
@@ -202,8 +200,16 @@ def convert(source, output_dir):
                 result.logits.reshape(INTERFACE["pred_logits"]),
             )
 
-    reference = RawOutputs(detector).eval()
-    prepared = deepcopy(reference)
+    return RawOutputs(detector).eval()
+
+
+def with_fixed_positions(reference):
+    """Copy the network with the encoder's positional constants computed once for the static input.
+
+    The input is static 640x640. Evaluating the constants before tracing avoids runtime float64
+    Sin/Cos that ONNX Runtime cannot run, without changing their values.
+    """
+    import torch
 
     class FixedPosition(torch.nn.Module):
         def __init__(self, value):
@@ -213,71 +219,111 @@ def convert(source, output_dir):
         def forward(self, width, height, device, dtype):
             return self.value
 
-    # The input is static 640x640. Evaluate the encoder's positional constants before tracing, which
-    # avoids runtime float64 Sin/Cos that ONNX Runtime cannot run, without changing their values.
-    for layer, index in zip(prepared.model.model.encoder.aifi, detector.config.encode_proj_layers, strict=True):
-        side = IMAGE_SIZE // detector.config.feat_strides[index]
+    prepared = deepcopy(reference)
+    config = prepared.model.config
+    for layer, index in zip(prepared.model.model.encoder.aifi, config.encode_proj_layers, strict=True):
+        side = IMAGE_SIZE // config.feat_strides[index]
         value = layer.position_embedding(side, side, torch.device("cpu"), torch.float32)
         layer.position_embedding = FixedPosition(value.detach())
-    samples = [np.random.default_rng(seed).random(INTERFACE["input"], dtype=np.float32) for seed in SEEDS]
+    return prepared
+
+
+def export_detector(prepared, sample, path):
+    """Export the network to ONNX, stamp its output semantics, and check the interface of the written file."""
+    import torch
+
     with torch.inference_mode():
         torch.onnx.export(
             prepared,
-            (torch.from_numpy(samples[0]),),
-            str(output),
+            (torch.from_numpy(sample),),
+            str(path),
             input_names=["input"],
             output_names=list(OUTPUTS),
-            opset_version=17,
+            opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    model = onnx.load(output)
+    model = onnx.load(path)
     onnx.helper.set_model_props(model, METADATA)
-    onnx.save(model, output)
-    validate_export(output)
+    onnx.save(model, path)
+    validate_export(path)
+
+
+def session(model):
+    """An ONNX Runtime CPU session on a graph path or serialized graph."""
+    import onnxruntime as ort
+
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
-    diagnostic_model, selection = selection_model(output)
-    session = ort.InferenceSession(diagnostic_model, sess_options=options, providers=["CPUExecutionProvider"])
+    return ort.InferenceSession(model, sess_options=options, providers=["CPUExecutionProvider"])
+
+
+def compare_with_pytorch(reference, export, samples):
+    """Compare the export's boxes and logits with PyTorch's on each seeded input.
+
+    Queries are paired through the proposals each side selected, so a rounding-level tie that swaps
+    two proposals does not pair a query with another query's box.
+    """
+    import torch
+
+    diagnostic_model, selection = selection_model(export)
+    export_session = session(diagnostic_model)
     captured_scores = []
-    detector.model.enc_score_head.register_forward_hook(
+    # reference.model is the detector, whose encoder scores every proposal before TopK selects.
+    reference.model.model.enc_score_head.register_forward_hook(
         lambda _module, _inputs, value: captured_scores.append(value.detach().max(-1).values)
     )
-    checks = []
-    alignment_checks = []
     for sample in samples:
         captured_scores.clear()
         with torch.inference_mode():
             expected = [v.numpy() for v in reference(torch.from_numpy(sample))]
-        boxes, logits, scores, indices = session.run([*OUTPUTS, *selection], {"input": sample})
+        boxes, logits, scores, indices = export_session.run([*OUTPUTS, *selection], {"input": sample})
         if len(captured_scores) != 1:
             raise ValueError("Expected one proposal scoring call")
         expected_scores = captured_scores[0].numpy()
         expected_indices = captured_scores[0].topk(QUERY_COUNT, dim=1).indices.numpy()
         order = proposal_alignment(expected_scores, scores, expected_indices, indices)
-        checks.append(compare_outputs(expected, [boxes[:, order], logits[:, order]]))
-        alignment_checks.append({"reordered_queries": int(np.count_nonzero(order != np.arange(QUERY_COUNT)))})
-    report = {
-        "model_id": MODEL_ID,
-        "effective_refinement": effective,
-        "static_position_embeddings": len(detector.config.encode_proj_layers),
-        "software": {
-            "torch": torch.__version__,
-            "transformers": transformers.__version__,
-            "onnx": onnx.__version__,
-            "onnxruntime": ort.__version__,
-            "numpy": np.__version__,
-        },
-        "sources": {name: hashlib.sha256((source.parent / name).read_bytes()).hexdigest() for name in SOURCE[2]},
-        "output_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
-        "output_size_bytes": output.stat().st_size,
-        "interface": INTERFACE,
-        "smoke_seeds": list(SEEDS),
-        "max_absolute_errors": checks,
-        "proposal_alignment": alignment_checks,
-        "qualification": "PyTorch-to-ONNX smoke only; original-checkpoint parity and COCO accuracy are separate gates",
-    }
-    (output_dir / "conversion.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    return output
+        compare_outputs(expected, [boxes[:, order], logits[:, order]])
+
+
+def compare_split_with_export(export, backbone, decoder, samples):
+    """Compare the split pipeline with the export on each seeded input.
+
+    The pipeline is the backbone, stable Top300 proposal selection matching calibration.decoder_inputs, and the
+    decoder. The decoder's bounded reference logits are an approximation, so this check bounds its error.
+    """
+    export_session, backbone_session, decoder_session = (session(str(path)) for path in (export, backbone, decoder))
+    for sample in samples:
+        expected = export_session.run(None, {"input": sample})
+        memory, content, scores, references = backbone_session.run(None, {"input": sample})
+        order = np.argsort(-scores, axis=1, kind="stable")[0, :QUERY_COUNT]
+        selected = (memory, content[:, order, :], references[:, order, :])
+        actual = decoder_session.run(None, dict(zip(DECODER_INPUTS, selected, strict=True)))
+        compare_outputs(expected, actual)
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    # The graphs this conversion publishes, one per component: backbone.onnx and decoder.onnx.
+    output_graphs = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+    torch.set_num_threads(4)
+    torch.manual_seed(123)
+    reference = raw_outputs(load_reference(source))
+    samples = [np.random.default_rng(seed).random(INTERFACE["input"], dtype=np.float32) for seed in SEEDS]
+    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-") as temporary:
+        export = Path(temporary) / "export.onnx"
+        export_detector(with_fixed_positions(reference), samples[0], export)
+        compare_with_pytorch(reference, export, samples)
+        # surgery.py splits the export into the backbone and decoder graphs compile.py compiles. They are checked on
+        # the same seeded inputs against the export they split.
+        split_graphs = prepare_model(export, Path(temporary) / "split")
+        compare_split_with_export(export, *split_graphs, samples)
+        for split_graph, output_graph in zip(split_graphs, output_graphs, strict=True):
+            shutil.move(split_graph, output_graph)
+    names = ", ".join(str(path) for path in output_graphs)
+    print(f"Synthetic-input PyTorch/ONNX check and split check passed: {names}")
+    return output_graphs
 
 
 def main():
@@ -291,7 +337,7 @@ def main():
     source = conversions[args.conversion]["source"]
     validate_source(source)
     path, *_ = Fetcher().fetch_source(source)
-    print(convert(path, args.output_dir))
+    convert(path, args.output_dir)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import onnx
 import pytest
+from model_registry.conversion import conversion_outputs
+from model_registry.errors import ValidationError
 from onnx import helper, numpy_helper
 
 
@@ -104,7 +106,7 @@ def test_the_benchmarks_read_the_directory_the_runners_pass(
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8_mixed", "w8a16"])
 def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
     recipe = load_script("compile")
-    parameters = recipe._parameters(profile_id)
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
 
     assert parameters["precision"] == profile_id.removesuffix("_mixed")
     assert parameters["input_shape"] == [1, 3, 518, 686]
@@ -113,23 +115,37 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
         assert parameters["bf16_regions"] == ["normalization_residual", "attention"]
 
 
+@pytest.mark.parametrize(
+    ("profile_id", "graph"), [("w16a16", "folded"), ("w8a8_mixed", "batched"), ("w8a16", "folded")]
+)
+def test_each_build_profile_compiles_the_graph_it_compiled_before(
+    load_script: Callable[[str], ModuleType], profile_id: str, graph: str
+) -> None:
+    recipe = load_script("compile")
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
+    graphs = {"folded": Path("model.onnx"), "batched": Path("model_batched.onnx")}
+
+    picked = recipe.graph_for_profile(graphs["folded"], graphs["batched"], parameters.get("bf16_regions", []))
+
+    assert picked == graphs[graph]
+
+
 def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
-    with pytest.raises(ValueError, match="exactly one build profile named 'w32a32'"):
-        recipe._parameters("w32a32")
+    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
+        recipe.component_parameters(recipe.MODEL_DIR, "w32a32", recipe.COMPONENT_ID)
 
 
 def test_compile_rejects_another_input_shape_before_compiling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    metadata = recipe.load_metadata(recipe.MODEL_DIR)
-    profile = metadata["build_profiles"][0]
-    profile["components"][0]["parameters"]["input_shape"] = [1, 3, 518, 518]
-    monkeypatch.setattr(recipe, "load_metadata", lambda _: metadata)
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, "w16a16", recipe.COMPONENT_ID)
+    parameters["input_shape"] = [1, 3, 518, 518]
+    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
 
     with pytest.raises(ValueError, match="unsupported Depth Anything V2 input shape"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", profile["id"], None)
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "model", "w16a16", None)
     assert not (tmp_path / "model").exists()
 
 
@@ -141,8 +157,9 @@ def test_only_int8_activations_need_calibration(load_script, monkeypatch, profil
     monkeypatch.setattr(recipe, "quantization_scheme", lambda **kwargs: kwargs)
     monkeypatch.setattr(recipe, "SkipCalibration", lambda: "skip")
     monkeypatch.setattr(recipe, "CalibrationMethod", SimpleNamespace(from_str=lambda name: name))
+    precision = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)["precision"]
 
-    config = recipe.quantization(recipe._parameters(profile_id)["precision"])
+    config = recipe.quantization(precision)
 
     assert config.calibration_method == ("mse" if profile_id == "w8a8_mixed" else "skip")
     assert config.per_token_quant == (profile_id == "w8a16")
@@ -164,9 +181,32 @@ def test_only_int8_activations_need_calibration(load_script, monkeypatch, profil
 )
 def test_mixed_precision_requires_a_matching_profile(load_script, monkeypatch, tmp_path, profile, parameters, message):
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "_parameters", lambda _: parameters)
+    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
     with pytest.raises(ValueError, match=message):
         recipe.compile_model(tmp_path / "source.onnx", tmp_path / "model", profile, None)
+
+
+def test_fidelity_samples_are_the_declared_selection_preprocessed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    recipe = load_script("compile")
+    selections = []
+
+    def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
+        selections.append((dataset, seed, offset, samples))
+        return ["first", "second"]
+
+    monkeypatch.setattr(recipe, "fidelity_names", fidelity_names)
+    monkeypatch.setattr(recipe, "read_images", lambda dataset, names: {name: name.encode() for name in names})
+    monkeypatch.setattr(recipe, "preprocess_image", lambda content: content.decode().upper())
+
+    samples = recipe.fidelity_samples(tmp_path / "dataset")
+
+    selection = recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]["selection"]
+    assert selections == [(tmp_path / "dataset", selection["seed"], selection["offset"], selection["samples"])]
+    assert samples == ["FIRST", "SECOND"]
 
 
 def test_precision_hints_end_at_the_first_compute_reader(load_script, monkeypatch):
@@ -332,13 +372,14 @@ def test_compile_main_rejects_an_unknown_invocation_or_missing_fidelity_dataset(
     message: str,
 ) -> None:
     recipe = load_script("compile")
-    source = tmp_path / "model.onnx"
-    source.touch()
+    models = []
+    for name in conversion_outputs(recipe.MODEL_DIR):
+        (tmp_path / name).touch()
+        models += ["--model", str(tmp_path / name)]
     monkeypatch.setattr(
         sys,
         "argv",
-        ["compile.py", "--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"]
-        + arguments,
+        ["compile.py", *models, "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"] + arguments,
     )
 
     with pytest.raises(SystemExit) as stopped:

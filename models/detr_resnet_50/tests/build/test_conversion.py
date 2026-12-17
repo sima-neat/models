@@ -8,8 +8,10 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
 
+OPSET = onnx_opset_version()
 ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -66,7 +68,7 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     ]
     graph = helper.make_graph(nodes, "fixture", values[:1], values[1:])
     model = helper.make_model(
-        graph, opset_imports=[helper.make_opsetid("", 18 if case == "opset" else 17)], ir_version=10
+        graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)], ir_version=10
     )
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
@@ -75,6 +77,22 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     else:
         with pytest.raises(ValueError):
             converter.validate_export(path)
+
+
+def test_converted_graph_is_rewritten_and_ends_at_the_box_logits(
+    converted: Path, load_script: Callable[[str], ModuleType]
+):
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())
+    assert "Sigmoid" not in {node.op_type for node in model.graph.node}
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):

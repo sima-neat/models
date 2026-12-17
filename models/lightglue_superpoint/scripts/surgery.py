@@ -1,4 +1,4 @@
-"""Build LightGlue's matcher for the MLA from the converted weights, export it and check it.
+"""Build LightGlue's matcher for the MLA from the pinned checkpoint, export it and check it.
 
 The rebuilt matcher runs LightGlue's nine transformer layers and its final match assignment on two images' 512
 keypoints as 4D, batch-one operations on [1, C, 1, 512] tensors, one per image, and returns the soft assignment: the
@@ -12,17 +12,14 @@ static. Each rewrite is exact and spares the compiler data movement:
   similarity scales into the weights before them;
 - the all-zero masks transformers adds are left out, since every keypoint is real.
 
-The export check compares the ONNX's assignment with transformers' own matcher on seeded synthetic pairs.
-compile.py calls export_matcher. To get the FP32 ONNX on a host, run:
-
-    python models/lightglue_superpoint/scripts/surgery.py --weights weights.pth --output model.onnx
+convert.py calls prepare_model on the fetched checkpoint, then upstream_parity_errors, which compares the ONNX's
+assignment with transformers' own matcher on seeded synthetic pairs. compile.py compiles the published ONNX and
+imports from here only its interface and the BF16 annotation.
 """
 
-import argparse
 import math
 import re
 from collections import defaultdict
-from pathlib import Path
 
 import numpy as np
 import onnx
@@ -38,6 +35,7 @@ from calibration import (
     matches,
     normalized,
 )
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 
 # LightGlueConfig of ETH-CVG/lightglue_superpoint, which convert.py checks config.json against, with early stopping
 # and keypoint pruning off. config validation rejects the integer -1, so they are floats.
@@ -66,7 +64,6 @@ INPUTS = {
 # it as [i, j].
 OUTPUT = {"assignment": [1, KEYPOINTS, 1, KEYPOINTS]}
 INTERFACE = {**INPUTS, **OUTPUT}
-OPSET = 17
 SEEDS = range(123, 128)
 # The operations a W8A8 build can run in BF16: each region's operations by the names the export gives them, and how
 # many the matcher's nine layers of self and cross attention on two images have.
@@ -83,8 +80,7 @@ LAYOUT_OPS = {"Reshape", "Transpose", "Split", "Concat", "Slice"}
 def validate_export(path):
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
-    if [item.version for item in model.opset_import if not item.domain] != [OPSET]:
-        raise ValueError(f"LightGlue export requires opset {OPSET}")
+    require_onnx_opset_version(model)
     values = [*model.graph.input, *model.graph.output]
     if [value.name for value in values] != list(INTERFACE):
         raise ValueError(f"Expected inputs and outputs {list(INTERFACE)}")
@@ -100,18 +96,18 @@ def validate_export(path):
         raise ValueError(f"The folded export still computes shapes or control flow: {dynamic}")
 
 
-def load_lightglue(weights):
-    """transformers' LightGlue with the converted matcher weights. The converted weights leave out SuperPoint, so only
-    its keypoint detector stays unloaded."""
-    import torch
+def load_lightglue(checkpoint):
+    """transformers' LightGlue with the checkpoint's weights, SuperPoint's included, though only the matcher is
+    exported."""
+    from safetensors.torch import load_file
     from transformers import LightGlueConfig, LightGlueForKeypointMatching
 
     config = LightGlueConfig(**CONFIG)
     config._attn_implementation = "eager"
     model = LightGlueForKeypointMatching(config)
-    missing, unexpected = model.load_state_dict(torch.load(weights, weights_only=True), strict=False)
-    if unexpected or any(not name.startswith("keypoint_detector.") for name in missing):
-        raise ValueError(f"weights.pth does not hold LightGlue's matcher: missing {missing}, unexpected {unexpected}")
+    missing, unexpected = model.load_state_dict(load_file(str(checkpoint)), strict=False)
+    if missing or unexpected:
+        raise ValueError(f"{checkpoint.name} does not hold LightGlue: missing {missing}, unexpected {unexpected}")
     projection = model.positional_encoder.projector.weight.detach().numpy()
     # The CPU encoding uses calibration's copy of the positional encoder's projection; it must be the checkpoint's.
     if not np.array_equal(projection, KEYPOINT_PROJECTION):
@@ -295,7 +291,8 @@ def assignment_matrix(output):
 
 def compare_assignment(expected, actual):
     """The exported assignment must equal transformers' to float32 rounding and give the same matches; a pair whose
-    assignment sits at the threshold may fall either side, so 1% of the matches may differ."""
+    assignment sits at the threshold may fall either side, so 1% of the matches may differ. Returns the largest
+    assignment error."""
     if actual.shape != expected.shape or not np.isfinite(actual).all():
         raise ValueError(f"Unexpected or non-finite assignment: {actual.shape} vs {expected.shape}")
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-3, err_msg="assignment")
@@ -306,6 +303,7 @@ def compare_assignment(expected, actual):
     if len(reference ^ exported) > len(reference) // 100:
         raise ValueError(f"The export matches {len(exported)} pairs and transformers {len(reference)}; "
                          f"{len(reference ^ exported)} differ")
+    return float(np.abs(actual - expected).max())
 
 
 def fold_constants(path):
@@ -379,27 +377,18 @@ def annotate_bf16_regions(source, output, regions):
     return {precision: list(marks.values()).count(precision) for precision in ("bfloat16", "int8")}
 
 
-def export_matcher(weights, output):
-    """Export the rebuilt matcher to output and require its assignment to follow transformers' matcher."""
+def upstream_parity_errors(lightglue, graph):
+    """Run transformers' matcher and the exported graph on each seeded pair, and require the same assignment and
+    matches. Returns the largest assignment error of each pair."""
     import onnxruntime as ort
     import torch
-
-    torch.set_num_threads(4)
-    lightglue = load_lightglue(weights)
-    matcher = build_matcher(lightglue)
-    example = tuple(torch.from_numpy(value) for value in onnx_inputs(sample_pair(SEEDS.start)).values())
-    torch.onnx.export(
-        matcher, example, str(output), input_names=list(INPUTS), output_names=list(OUTPUT),
-        opset_version=OPSET, do_constant_folding=True, dynamo=False,
-    )
-    fold_constants(output)
-    validate_export(output)
 
     # transformers' own matcher keeps its log assignment in the last match assignment layer's output.
     captured = {}
     lightglue.match_assignment_layers[-1].register_forward_hook(
         lambda module, inputs, scores: captured.update(scores=scores))
-    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
+    errors = []
     for seed in SEEDS:
         pair = sample_pair(seed)
         (pixels0, descriptors0), (pixels1, descriptors1) = pair
@@ -408,19 +397,22 @@ def export_matcher(weights, output):
                                         torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
                                         IMAGE_HEIGHT, IMAGE_WIDTH, mask=torch.ones((1, 2, KEYPOINTS)))
         expected = captured["scores"][0, :-1, :-1].exp().numpy()
-        compare_assignment(expected, assignment_matrix(session.run(None, onnx_inputs(pair))[0]))
-    print(f"Seeded-pair transformers/ONNX assignment and match check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: "
-          f"{output}", flush=True)
-    return output
+        errors.append(compare_assignment(expected, assignment_matrix(session.run(None, onnx_inputs(pair))[0])))
+    return errors
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--weights", type=Path, required=True, help="the converted weights.pth")
-    parser.add_argument("--output", type=Path, required=True, help="the ONNX to write")
-    args = parser.parse_args()
-    export_matcher(args.weights.resolve(), args.output.resolve())
+def prepare_model(checkpoint, output_dir):
+    """Export the rebuilt matcher of the checkpoint to model.onnx in output_dir; return its path."""
+    import torch
 
-
-if __name__ == "__main__":
-    main()
+    torch.set_num_threads(4)
+    graph = output_dir / "model.onnx"
+    matcher = build_matcher(load_lightglue(checkpoint))
+    example = tuple(torch.from_numpy(value) for value in onnx_inputs(sample_pair(SEEDS.start)).values())
+    torch.onnx.export(
+        matcher, example, str(graph), input_names=list(INPUTS), output_names=list(OUTPUT),
+        opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+    )
+    fold_constants(graph)
+    validate_export(graph)
+    return graph

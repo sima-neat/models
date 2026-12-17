@@ -26,7 +26,6 @@ conversion:
     uri: hf://models/magic-leap-community/superglue_outdoor@f4041f88aa6789c46558efaafc98316c6b58a382/model.safetensors
     sha256: 9bf0577b46cd76feedbc1e6908f56e10b7d92212d33338086c9156d0287d6e38
     size_bytes: 53413232
-  outputs: [weights.pth]
 
 compilation:
   format: onnx
@@ -46,7 +45,7 @@ build_profiles:
         parameters:
           precision: w8a8
           calibration_bins: 2048
-          calibration_samples: 32
+          calibration_samples: 20
           bf16_regions: [attention, residual, encoder, outputs]
 
   w16a16:
@@ -61,7 +60,7 @@ build_profiles:
   #   calibration_dataset: yfcc100m-keypoints-cal
   #   components:
   #     model:
-  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 32}
+  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   # W8A16 passes the compile gate (96.9% of FP32's best matches), but Model Compiler 3.0.0's simulator check rejects
   # it ("Check FAILED", no MPK) with per-token quantization on, and every push would retry the failing compile.
@@ -80,7 +79,7 @@ performance: {}
 # No published score is comparable to this package. SuperGlue's YFCC100M table scored up to 2048 SuperPoint keypoints
 # per image at a 1600-pixel longer side; this package matches 512 keypoints from a 640x480 image, and no source
 # publishes a score at that setting. scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this
-# package's own inputs instead, on the ONNX surgery.py exports from the converted weights.
+# package's own inputs instead, on the converted ONNX.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py

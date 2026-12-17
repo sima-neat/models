@@ -1,11 +1,11 @@
-"""Classical Model Compiler build: BF16 CLIP and a mostly INT8 image detector.
+"""Classical Model Compiler build of the converted graphs: BF16 CLIP and a mostly INT8 image detector.
 
 CLIP uses SkipCalibration and no calibration samples. Only detector INT8
-activation ranges are calibrated, using 64 images from the pinned Dataset
-Registry COCO calibration archive with all 80 COCO prompts. The build profile
-declares the detector calibration method and BF16 regions.
+activation ranges are calibrated, on images from the pinned Dataset Registry
+COCO calibration archive with all 80 COCO prompts. The build profile declares
+the detector's calibration sample count, calibration method, and BF16 regions,
+which are marked on a copy of the converted detector graph.
 """
-import argparse
 import json
 import logging
 from pathlib import Path
@@ -18,10 +18,14 @@ from afe.apis.defines import (HistogramMSEMethod, MinMaxMethod, QuantizationPara
                              gen2_target, quantization_scheme)
 from afe.apis.loaded_net import load_model
 from afe.load.importers.general_importer import onnx_source
+import onnx
 from calibration import calibration_inputs
 from model_registry.fetch import sha256_file
-from model_registry.model import build_profile_for, load_model as load_metadata
-from surgery import COMPONENTS, prepare_model
+from model_registry.model import build_profile_for, conversion_outputs, load_model as load_metadata
+from precision import annotate, regions
+from surgery import (COMPONENTS, DETECTOR_GRAPH, TEXT_CALIBRATION_GRAPH, TEXT_ENCODER_GRAPH, TOKEN_TABLE_FILE,
+                     TOKENIZER_FILE)
+from model_registry.compile_script import compiler_log_level, parse_arguments
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -74,18 +78,29 @@ def _bf16_regions(profile_id, component_parameters):
     return selected
 
 
-def compile_model(source, output, profile_id, dataset=None):
+def mark_bf16_regions(detector_graph, directory, selected):
+    """Write a copy of the converted detector graph with the profile's precision marks, and return its path."""
+    graph = onnx.load(detector_graph)
+    available_regions = regions(graph)
+    marked, _ = annotate(graph, set().union(*(available_regions[name] for name in selected)))
+    path = directory / DETECTOR_GRAPH
+    onnx.save(marked, path)
+    return path
+
+
+def compile_model(converted, output, profile_id, dataset=None):
+    """Compile the conversion outputs, keyed by file name; the detector compiles from its marked copy."""
     profile = build_profile_for(load_metadata(MODEL_DIR), profile_id)
     parameters = {component["id"]: component["parameters"] for component in profile["components"]}
     selected = _bf16_regions(profile_id, parameters)
     with tempfile.TemporaryDirectory(prefix=MODEL_DIR.name + "-") as temporary:
-        directory = Path(temporary)
-        prepare_model(source, directory, bf16_regions=selected)
-        compile_prepared(directory, output, profile_id, dataset)
+        graphs = {"text_encoder": converted[TEXT_ENCODER_GRAPH],
+                  "detector": mark_bf16_regions(converted[DETECTOR_GRAPH], Path(temporary), selected)}
+        compile_prepared(graphs, converted, output, profile_id, dataset)
 
 
-def compile_prepared(directory, output, profile_id, dataset=None, quantized_output=None):
-    """Compile the exported graphs; usable separately to move compilation to another host."""
+def compile_prepared(graphs, converted, output, profile_id, dataset=None, quantized_output=None):
+    """Compile each component's graph, keyed by component, with the other conversion outputs keyed by file name."""
     import numpy as np
 
     metadata = load_metadata(MODEL_DIR)
@@ -98,7 +113,7 @@ def compile_prepared(directory, output, profile_id, dataset=None, quantized_outp
     if dataset is None:
         raise ValueError("the detector requires --dataset from dataset-registry")
     output.mkdir(parents=True, exist_ok=False)
-    table = np.load(directory / "token_embedding_table.npy", allow_pickle=False)
+    table = np.load(converted[TOKEN_TABLE_FILE], allow_pickle=False)
     manifest = {
         "model_id": metadata["id"],
         "build_profile_id": profile_id,
@@ -108,28 +123,28 @@ def compile_prepared(directory, output, profile_id, dataset=None, quantized_outp
     }
 
     def create_text_calibrator():
-        loaded = load_model(onnx_source(str(directory / "text_calibration.onnx"), layout="NCHW", flexible_batch_size=False),
+        loaded = load_model(onnx_source(str(converted[TEXT_CALIBRATION_GRAPH]), layout="NCHW", flexible_batch_size=False),
                             target=gen2_target)
         return loaded.quantize(calibration_data=None, quantization_config=quantization("text_encoder", parameters["text_encoder"]),
-                               model_name="yolo_world_text_calibration", log_level=logging.INFO)
+                               model_name="yolo_world_text_calibration", log_level=compiler_log_level())
 
     with tempfile.TemporaryDirectory(prefix=metadata["id"] + "-compile-") as temporary:
         build = Path(temporary)
         for component in COMPONENTS:
             name = f"{metadata['id']}_{profile_id}_{component}"
-            graph = directory / (component + ".onnx")
+            graph = graphs[component]
             manifest["derived_graphs"].append({"component_id": component, "sha256": sha256_file(graph)[0]})
             loaded = load_model(onnx_source(str(graph), layout="NCHW", flexible_batch_size=False), target=gen2_target)
-            data = (calibration_inputs(dataset, directory / "text_calibration.onnx", directory / "tokenizer.json", table,
+            data = (calibration_inputs(dataset, converted[TEXT_CALIBRATION_GRAPH], converted[TOKENIZER_FILE], table,
                                        create_text_calibrator, detector["calibration_samples"])
                     if component == "detector" else None)
             quantized = loaded.quantize(calibration_data=data, quantization_config=quantization(component, parameters[component]),
-                                        model_name=name, log_level=logging.INFO)
+                                        model_name=name, log_level=compiler_log_level())
             if quantized_output is not None:
                 quantized.save(model_name=name, output_directory=str(quantized_output / component),
                                include_unquantized_net=False)
             quantized.compile(output_path=str(build / component), batch_size=1,
-                              log_level=logging.INFO, layer_norm_use_fp32_intermediates=True)
+                              log_level=compiler_log_level(), layer_norm_use_fp32_intermediates=True)
             (archive,) = (build / component).glob("*_mpk.tar.gz")
             audit_mpk(archive)
             destination = output / component
@@ -143,9 +158,9 @@ def compile_prepared(directory, output, profile_id, dataset=None, quantized_outp
     assets = output / "prompt_assets"
     assets.mkdir()
     manifest["runtime_files"] = []
-    for name in ("token_embedding_table.npy", "tokenizer.json"):
+    for name in (TOKEN_TABLE_FILE, TOKENIZER_FILE):
         destination = assets / name
-        shutil.copyfile(directory / name, destination)
+        shutil.copyfile(converted[name], destination)
         manifest["runtime_files"].append({
             "path": destination.relative_to(output).as_posix(),
             "sha256": sha256_file(destination)[0],
@@ -155,19 +170,11 @@ def compile_prepared(directory, output, profile_id, dataset=None, quantized_outp
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--dataset", type=Path, required=True, help="verified Dataset Registry calibration archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("one compile invocation per build profile")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO)
-    import torch
-    torch.set_num_threads(4)
-    compile_model(args.model.resolve(), args.output_dir.resolve(), args.build_profile, args.dataset)
+    # Keyed by declared name: a resolved path may be a content-addressed file without it.
+    converted = dict(zip(conversion_outputs(MODEL_DIR), arguments.models, strict=True))
+    compile_model(converted, arguments.output_dir, arguments.build_profile, arguments.dataset)
 
 
 if __name__ == "__main__":

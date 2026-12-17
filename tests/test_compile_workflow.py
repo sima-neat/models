@@ -7,10 +7,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from model_registry.cli import MATRIX_JOB_LIMIT
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -133,14 +135,28 @@ def test_environment_selection_and_runner_mapping(tmp_path, environment) -> None
         ]
 
 
-def test_newer_pushes_supersede_runs_but_manual_dispatches_run_to_completion() -> None:
+@pytest.mark.parametrize(("event", "ref", "cancels"), [
+    ("push", "refs/heads/feat/new-model", True),
+    # A merge waits for the running run of develop or main instead of cancelling its compiles.
+    ("push", "refs/heads/develop", False),
+    ("push", "refs/heads/main", False),
+    ("workflow_dispatch", "refs/heads/feat/new-model", False),
+    ("workflow_dispatch", "refs/heads/develop", False),
+])
+def test_feature_pushes_supersede_runs_while_develop_main_and_dispatches_run_to_completion(
+    event: str, ref: str, cancels: bool
+) -> None:
     concurrency = load(WORKFLOW)["concurrency"]
 
-    assert concurrency["cancel-in-progress"] == "${{ github.event_name != 'workflow_dispatch' }}"
+    assert evaluate(concurrency["cancel-in-progress"].strip()[3:-3], {
+        "github.event_name": event, "github.ref": ref,
+    }) is cancels
     # Only dispatches get a per-run group, so they never cancel or replace one another.
     assert "github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id)" in concurrency["group"]
     assert "github.ref" in concurrency["group"]
     assert "vars.VULCAN_ENV" in concurrency["group"]
+    # GitHub keeps one waiting run per group; a longer queue would compile revisions a newer push replaces.
+    assert "queue" not in concurrency
 
 
 # Job graph and pull-request isolation
@@ -164,6 +180,9 @@ def test_compile_workflow_has_independent_build_stages() -> None:
         "publish-candidates",
         "benchmark",
         "benchmark-without-compiles",
+        "publish-selection",
+        "production-portal",
+        "publish-production-model-browser",
         "report-partial-publication",
     }
 
@@ -356,11 +375,13 @@ def test_portal_checks_gate_browser_publication_independently_of_model_processin
 
     assert jobs["portal"]["uses"] == "./.github/workflows/developer-docs.yml"
     assert "portal" in ancestors("publish-model-browser")
+    assert "production-portal" in ancestors("publish-production-model-browser")
     for job_id in (
         "plan", "authorize-runner-classes", "initialize-catalog", "compile", "publish-candidates",
-        "publish-catalog", "benchmark", "benchmark-without-compiles", "report-partial-publication",
+        "publish-catalog", "benchmark", "benchmark-without-compiles", "publish-selection",
+        "report-partial-publication",
     ):
-        assert "portal" not in ancestors(job_id), job_id
+        assert {"portal", "production-portal"}.isdisjoint(ancestors(job_id)), job_id
     # Model validation and registry configuration must still succeed before planning.
     assert "if" not in jobs["plan"]
     assert load(WORKFLOWS / "target-branch-checks.yml")["jobs"]["portal"]["uses"] == (
@@ -390,7 +411,7 @@ def test_plan_compares_fingerprints_with_the_environment_registry() -> None:
     assert plan_job["outputs"] == {
         "conversion_sources": "${{ steps.plan.outputs.conversion_sources }}",
         "compile_count": "${{ steps.plan.outputs.compile_count }}",
-        "compile_matrix": "${{ steps.plan.outputs.compile_matrix }}",
+        "compile_matrix_artifact": "${{ steps.plan.outputs.compile_matrix_artifact }}",
         "benchmark_count": "${{ steps.plan.outputs.benchmark_count }}",
         "benchmark_matrix": "${{ steps.plan.outputs.benchmark_matrix }}",
         "candidate_count": "${{ steps.plan.outputs.candidate_count }}",
@@ -422,7 +443,7 @@ def test_runner_classes_are_authorized_before_builds_are_queued() -> None:
     assert admission["permissions"]["id-token"] == "write"
     authorization = next(item for item in admission["steps"] if item.get("id") == "authorization")
     assert "authorize-runner-matrix" in authorization["run"]
-    assert authorization["env"]["SELECTED_MATRIX"] == "${{ needs.plan.outputs.compile_matrix }}"
+    assert '--matrix "$matrix_file"' in authorization["run"]
     assert authorization["env"]["VULCAN_CONFIG_S3_URI"] == "${{ needs.resolve-vulcan-config.outputs.config_s3_uri }}"
 
     assert build["needs"] == [
@@ -446,13 +467,186 @@ def test_catalog_marks_authorized_builds_pending_before_they_run() -> None:
     assert initialize["needs"] == ["select", "plan", "resolve-vulcan-config", "authorize-runner-classes"]
     assert "needs.select.outputs.publishable == 'true'" in initialize["if"]
     assert "needs.authorize-runner-classes.result == 'success'" in initialize["if"]
-    assert publish["env"]["SELECTED_MATRIX"] == "${{ needs.authorize-runner-classes.outputs.matrix }}"
     assert "model-registry publish-catalog" in publish["run"]
     assert '--selected-matrix "$matrix_file"' in publish["run"]
     assert publish["env"]["FORCE_REBUILD_ALL"] == "${{ inputs.force_rebuild_all }}"
     assert "force_args+=(--force-rebuild-all)" in publish["run"]
     assert '"${force_args[@]}"' in publish["run"]
     assert '--base-branches "$BASE_BRANCHES"' in publish["run"]
+
+
+# The compile matrix between jobs
+
+# Linux refuses to start a process when one environment variable holds more than this many bytes (MAX_ARG_STRLEN).
+ENVIRONMENT_VARIABLE_LIMIT = 131_072
+# A job output whose name ends in "matrix", as every output that holds a whole matrix is named.
+WHOLE_MATRIX = re.compile(r"outputs\.\w*matrix\b")
+MATRIX_DOWNLOAD = "Download the compile matrix"
+# Each job that reads the compile matrix, and the step that reads it.
+MATRIX_READERS = {
+    "authorize-runner-classes": "Authorize the selected runner requests",
+    "initialize-catalog": "Publish the pending invocation plan",
+}
+APPROVALS_WITHOUT_GRANTS = {
+    "model_runner_approvals_schema_version": 2,
+    "model_runner_approvals_revision": "a" * 64,
+    "model_runner_approvals": [],
+}
+
+
+def oversized_compile_matrix() -> dict:
+    """The most invocations one run builds, each with four components, so its JSON outgrows one variable."""
+    include = []
+    for index in range(MATRIX_JOB_LIMIT):
+        invocation_id = f"w8a8_part_{index:03d}"
+        component_ids = [f"part_{index:03d}_{name}" for name in ("backbone", "encoder", "decoder", "head")]
+        include.append({
+            "model_dir": "models/generated_model", "model_id": "generated_model", "build_profile_id": "w8a8",
+            "compile_invocation_id": invocation_id, "component_id": component_ids[0], "component_ids": component_ids,
+            "requested_runner_class": "default", "requested_runner_market": "spot", "target": "modalix",
+            "stages": ["performance", "accuracy"], "runner_script": "scripts/run_model_compilation.sh",
+            "build_on_demand": False, "compile_fingerprint": f"{index:064x}",
+        })
+    return {"include": include}
+
+
+def write_compact(path: Path, document: object) -> Path:
+    """Write JSON the way `jq -c` does."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
+    return path
+
+
+def runner_path(expression: str, runner_temp: Path) -> Path:
+    return Path(expression.replace("${{ runner.temp }}", str(runner_temp)))
+
+
+def run_step(item: dict, tmp_path: Path, env: dict[str, str], commands: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run a step's script as the runner does, with each of ``commands`` as an executable on PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, script in commands.items():
+        command = bin_dir / name
+        command.write_text(script, encoding="utf-8")
+        command.chmod(0o755)
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", item["run"]],
+        env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", **env},
+        capture_output=True, text=True,
+    )
+
+
+def test_no_step_receives_a_whole_matrix_through_env_or_inputs() -> None:
+    values = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_id, job in load(path)["jobs"].items():
+            for item in [job, *job.get("steps", [])]:
+                for name, value in {**item.get("env", {}), **item.get("with", {})}.items():
+                    values.append((path.name, job_id, name, value))
+
+    assert [value for value in values if WHOLE_MATRIX.search(value[3])] == []
+
+
+def test_jobs_that_read_the_compile_matrix_download_the_artifact_the_plan_named() -> None:
+    jobs = load(WORKFLOW)["jobs"]
+
+    downloads = {job_id: step(jobs[job_id], MATRIX_DOWNLOAD) for job_id in MATRIX_READERS}
+
+    for job_id, reader in MATRIX_READERS.items():
+        assert downloads[job_id]["with"]["name"] == "${{ needs.plan.outputs.compile_matrix_artifact }}"
+        assert "plan" in jobs[job_id]["needs"]
+        assert step_index(jobs[job_id], MATRIX_DOWNLOAD) < step_index(jobs[job_id], reader)
+
+
+def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path: Path) -> None:
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    job = load(WORKFLOW)["jobs"]["plan"]
+    plan = step(job, "Compare fingerprints with published runs")
+    matrix = oversized_compile_matrix()
+    plan_file = write_compact(tmp_path / "plan.json", {
+        "conversion_sources": {}, "compile": matrix, "benchmark": {"include": []},
+    })
+    runner_temp = tmp_path / "runner"
+    runner_temp.mkdir()
+    outputs = tmp_path / "outputs"
+    env = {
+        **{name: "" for name in plan["env"]},
+        "REGISTRY_READ_API_URL": "https://read.example.invalid", "MANUAL_BUILD": "false", "PLAN": str(plan_file),
+        "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(outputs), "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), "GITHUB_REF_NAME": "develop",
+    }
+
+    result = run_step(plan, tmp_path, env, {"model-registry": '#!/usr/bin/env bash\ncat "$PLAN"\n'})
+
+    assert result.returncode == 0, result.stderr
+    uploaded = runner_path(step(job, "Retain the compile matrix for authorization and the catalog")["with"]["path"],
+                           runner_temp)
+    assert uploaded.stat().st_size > ENVIRONMENT_VARIABLE_LIMIT
+    assert json.loads(uploaded.read_text(encoding="utf-8")) == matrix
+    lines = outputs.read_text(encoding="utf-8").splitlines()
+    assert "compile_matrix_artifact=compile-matrix-2" in lines
+    assert f"compile_count={MATRIX_JOB_LIMIT}" in lines
+    assert not [line for line in lines if line.startswith("compile_matrix=")]
+
+
+def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path: Path) -> None:
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    job = load(WORKFLOW)["jobs"]["authorize-runner-classes"]
+    runner_temp = tmp_path / "runner"
+    matrix = oversized_compile_matrix()
+    matrix_file = write_compact(runner_path(step(job, MATRIX_DOWNLOAD)["with"]["path"], runner_temp)
+                                / "compile-matrix.json", matrix)
+    assert matrix_file.stat().st_size > ENVIRONMENT_VARIABLE_LIMIT
+    spec = write_compact(tmp_path / "vulcan-environment.json", APPROVALS_WITHOUT_GRANTS)
+    outputs = tmp_path / "outputs"
+    env = {
+        "VULCAN_CONFIG_S3_URI": "s3://config/vulcan-environment.json", "SPEC": str(spec),
+        "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(outputs),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), "GITHUB_REPOSITORY": "sima-neat/models",
+    }
+    commands = {
+        # aws s3 cp <uri> <file>
+        "aws": '#!/usr/bin/env bash\ncp "$SPEC" "$4"\n',
+        "model-registry": f'#!/usr/bin/env bash\nexec "{sys.executable}" -m model_registry "$@"\n',
+    }
+
+    result = run_step(step(job, "Authorize the selected runner requests"), tmp_path, env, commands)
+
+    assert result.returncode == 0, result.stderr
+    [line] = outputs.read_text(encoding="utf-8").splitlines()
+    authorized = json.loads(line.removeprefix("matrix="))["include"]
+    assert [{key: entry[key] for key in matrix["include"][0]} for entry in authorized] == matrix["include"]
+    assert {entry["runner_class"] for entry in authorized} == {"default"}
+
+
+def test_catalog_initialization_passes_the_downloaded_compile_matrix_file(tmp_path: Path) -> None:
+    job = load(WORKFLOW)["jobs"]["initialize-catalog"]
+    publish = step(job, "Publish the pending invocation plan")
+    runner_temp = tmp_path / "runner"
+    matrix_file = write_compact(runner_path(step(job, MATRIX_DOWNLOAD)["with"]["path"], runner_temp)
+                                / "compile-matrix.json", oversized_compile_matrix())
+    recorded = tmp_path / "selected-matrix.json"
+    env = {
+        **{name: "placeholder" for name in publish["env"]},
+        "FORCE_REBUILD_ALL": "false", "RECORDED": str(recorded), "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_REF_NAME": "develop", "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "sima-neat/models", "GITHUB_RUN_ID": "1", "GITHUB_SHA": "a" * 40,
+    }
+    # Copies the file publish-catalog gets as --selected-matrix.
+    recording_cli = """#!/usr/bin/env bash
+while (( $# )); do
+  if [[ "$1" == --selected-matrix ]]; then cp "$2" "$RECORDED"; fi
+  shift
+done
+"""
+
+    result = run_step(publish, tmp_path, env, {"model-registry": recording_cli})
+
+    assert result.returncode == 0, result.stderr
+    assert recorded.read_bytes() == matrix_file.read_bytes()
+    assert recorded.stat().st_size > ENVIRONMENT_VARIABLE_LIMIT
 
 
 @pytest.mark.parametrize(("branch", "on_demand", "publishable", "expected"), [
@@ -545,6 +739,62 @@ def test_catalog_snapshot_publishes_even_when_builds_fail(
 
     assert "compile" in job["needs"]
     assert "needs.compile.result" not in job["if"]
+    assert evaluate(job["if"], values) is expected
+
+
+@pytest.mark.parametrize("branch,catalog_result,expected", [
+    ("main", "success", True), ("develop", "success", False), ("main", "failure", False),
+])
+def test_main_publishes_its_selection_after_the_catalog_and_benchmarks(branch, catalog_result, expected) -> None:
+    job = load(WORKFLOW)["jobs"]["publish-selection"]
+    publish = step(job, "Publish the selection and the platform default")
+    values = {"!cancelled()": True, "github.ref_name": branch, "needs.publish-catalog.result": catalog_result}
+
+    assert {"publish-catalog", "benchmark", "benchmark-without-compiles"} <= set(job["needs"])
+    assert evaluate(job["if"], values) is expected
+    assert job["permissions"]["id-token"] == "write"
+    assert "model-registry publish-selection" in publish["run"]
+    assert '--git-sha "$GITHUB_SHA"' in publish["run"]
+
+
+@pytest.mark.parametrize("event, branch, environment, expected", [
+    ("push", "main", "production", True),
+    ("push", "main", "staging", False),
+    ("push", "develop", "production", False),
+    ("workflow_dispatch", "main", "production", False),
+])
+def test_production_browser_builds_only_for_a_push_to_main_in_production(event, branch, environment, expected) -> None:
+    jobs = load(WORKFLOW)["jobs"]
+    values = {
+        "github.event_name": event,
+        "github.ref": f"refs/heads/{branch}",
+        "needs.select.outputs.vulcan_environment": environment,
+    }
+
+    assert evaluate(jobs["production-portal"]["if"], values) is expected
+
+
+@pytest.mark.parametrize("attempt, portal, selection, expected", [
+    (1, "success", "success", True),
+    (1, "success", "failure", False),
+    (1, "success", "skipped", False),
+    (1, "failure", "success", False),
+    (1, "skipped", "success", False),
+    (2, "success", "success", False),
+])
+def test_production_browser_publishes_only_on_the_first_attempt(attempt, portal, selection, expected) -> None:
+    job = load(WORKFLOW)["jobs"]["publish-production-model-browser"]
+    values = {
+        "!cancelled()": True,
+        "github.run_attempt": attempt,
+        "needs.production-portal.result": portal,
+        "needs.publish-selection.result": selection,
+    }
+
+    # It reads resolve-vulcan-config's outputs, which are production's because production-portal ran.
+    assert set(job["needs"]) == {"production-portal", "resolve-vulcan-config", "publish-selection"}
+    # Without it, a release run whose compiles and benchmarks are skipped would skip the deploy.
+    assert job["if"].startswith("!cancelled()")
     assert evaluate(job["if"], values) is expected
 
 
@@ -645,8 +895,7 @@ def test_reused_builds_are_benchmarked_one_call_per_build(job_id) -> None:
     assert job["secrets"] == "inherit"
     assert job["with"] == {
         "environment": "${{ needs.select.outputs.vulcan_environment }}",
-        # An empty source run restores each reused build from the registry at this catalog revision.
-        "source_run_id": "",
+        # Each benchmark stages its build from the registry at this catalog revision.
         "source_sha": "${{ github.sha }}",
         "source_branch": "${{ github.ref_name }}",
         "model_id": "${{ matrix.model_id }}",
@@ -987,34 +1236,22 @@ def test_build_publication_runner_and_steps(runner_script: str, runner_environme
             "Assemble the packages this build completes",
             "Publish the finalized packages",
             "Publish this build in the catalog",
-            # Last, so a rerun of a Publish job that failed in the catalog step uploads the artifact once.
-            "Retain the published model output for the benchmarks",
         )
     ]
     assert order == sorted(order)
 
 
-def test_published_output_is_the_artifact_the_benchmark_verifies() -> None:
-    publish = load(BUILD_WORKFLOW)["jobs"]["publish"]
-    retained = step(publish, "Retain the published model output for the benchmarks")
-    stage = load(BENCHMARK_WORKFLOW)["jobs"]["stage"]
-    verify = step(stage, "Verify the source run and compiled artifact")["run"]
+def test_no_model_file_reaches_the_benchmark_through_an_actions_artifact() -> None:
+    workflow = load(BUILD_WORKFLOW)
+    publish = workflow["jobs"]["publish"]
+    uploads = [item for item in publish["steps"] if item.get("uses", "").startswith("actions/upload-artifact")]
 
-    assert retained["with"]["name"] == (
-        "compiled-model-${{ fromJSON(inputs.entry).model_id }}-${{ fromJSON(inputs.entry).build_profile_id }}"
-        "-${{ fromJSON(inputs.entry).compile_invocation_id }}"
-    )
-    assert 'artifact_name="compiled-model-$MODEL_ID-$BUILD_PROFILE_ID-$COMPILE_INVOCATION_ID"' in verify
-    # Only a published build, with its package, is retained for the benchmarks.
-    assert retained["if"] == "inputs.publishable && !fromJSON(inputs.entry).build_on_demand"
-
-
-def test_published_package_receipt_travels_with_the_build() -> None:
-    packages = step(load(BUILD_WORKFLOW)["jobs"]["publish"], "Publish the finalized packages")["run"]
-
-    assert 'receipt="$MODEL_ID/$BUILD_PROFILE_ID/packages/default/registry-publication.json"' in packages
-    assert 'cp "_packages/$receipt" "_compiled/$receipt"' in packages
-    assert packages.index("model-registry publish-package") < packages.index('cp "_packages/$receipt"')
+    # The benchmark stages the build from the registry catalog this job publishes, so the job retains only the
+    # candidate receipts an on-demand rerun resumes from.
+    assert [item["name"] for item in uploads] == ["Retain candidate publication receipts"]
+    assert all('"_compiled/$receipt"' not in item.get("run", "") for item in publish["steps"])
+    assert "compiled-model-" not in BUILD_WORKFLOW.read_text(encoding="utf-8")
+    assert "source_run_id" not in workflow["jobs"]["benchmark"]["with"]
 
 
 @pytest.mark.parametrize(
@@ -1060,8 +1297,7 @@ def test_new_build_benchmarks_its_own_compile_output() -> None:
     assert benchmark["secrets"] == "inherit"
     assert benchmark["with"] == {
         "environment": "${{ inputs.vulcan_environment }}",
-        # The benchmark downloads this compile run's output.
-        "source_run_id": "${{ github.run_id }}",
+        # The benchmark stages this build from the catalog the publish job wrote at this revision.
         "source_sha": "${{ github.sha }}",
         "source_branch": "${{ github.ref_name }}",
         "model_id": "${{ fromJSON(inputs.entry).model_id }}",
@@ -1156,7 +1392,7 @@ FAKE_REGISTRY_PYTHON = """#!/usr/bin/env bash
 if [[ "$1" == "-m" && "$2" == "model_registry" ]]; then
   case "$3" in
     matrix) echo '{"include": [{"compile_invocation_id": "model", "component_ids": ["model"]}]}' ;;
-    fetch) echo '{"path": "/sources/model.onnx"}' ;;
+    fetch) printf '%s\\n' "$FETCH_JSON" ;;
     fetch-calibration | fetch-fidelity-dataset) echo '{"path": "/datasets/coco"}' ;;
   esac
   exit 0
@@ -1193,22 +1429,76 @@ def test_compile_runner_leaves_the_output_directory_to_the_recipe(tmp_path: Path
     subprocess.run(
         [ROOT / "scripts" / "run_model_compilation.sh", model_dir, "fixture", "model", output_root],
         check=True,
-        env={**os.environ, "MODEL_COMPILER_PYTHON": str(python), "MODEL_REGISTRY_CACHE_DIR": str(tmp_path / "cache")},
+        env={
+            **os.environ,
+            "MODEL_COMPILER_PYTHON": str(python),
+            "MODEL_REGISTRY_CACHE_DIR": str(tmp_path / "cache"),
+            "FETCH_JSON": json.dumps({"path": "/sources/model.onnx", "paths": ["/sources/model.onnx"]}),
+        },
     )
 
     assert sorted(path.name for path in stale.parent.iterdir()) == ["compile-outputs.json", "compile-timing.json"]
 
 
+# Records the --model files it receives, like a recipe reading several conversion outputs.
+RECORDING_RECIPE = """import argparse
+import json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--model", action="append")
+parser.add_argument("--output-dir", type=Path, required=True)
+args, _ = parser.parse_known_args()
+args.output_dir.mkdir(parents=True)
+(args.output_dir / "compile-outputs.json").write_text(json.dumps(args.model))
+"""
+
+
+@pytest.mark.parametrize("names", [["model.onnx"], ["backbone.onnx", "decoder.onnx"]])
+def test_compile_runner_passes_one_model_per_fetched_path(tmp_path: Path, names: list[str]) -> None:
+    model_dir = tmp_path / "repository" / "models" / "alpha"
+    (model_dir / "scripts").mkdir(parents=True)
+    (model_dir / "scripts" / "compile.py").write_text(RECORDING_RECIPE, encoding="utf-8")
+    python = tmp_path / "python"
+    cache = tmp_path / "cache, with spaces\nand a newline"
+    paths = [str(cache / name) for name in names]
+    python.write_text(FAKE_REGISTRY_PYTHON, encoding="utf-8")
+    python.chmod(0o755)
+    output_root = tmp_path / "output"
+
+    subprocess.run(
+        [ROOT / "scripts" / "run_model_compilation.sh", model_dir, "fixture", "model", output_root],
+        check=True,
+        env={
+            **os.environ,
+            "MODEL_COMPILER_PYTHON": str(python),
+            "MODEL_REGISTRY_CACHE_DIR": str(cache),
+            "FETCH_JSON": json.dumps({"path": paths[0], "paths": paths}),
+        },
+    )
+
+    received = json.loads((output_root / "alpha" / "fixture" / "compile-outputs.json").read_text(encoding="utf-8"))
+    assert received == paths
+
+
 def test_resnet_recipe_is_python_and_uses_the_standard_cli_contract() -> None:
-    recipe = ROOT / "models" / "resnet_50" / "scripts" / "compile.py"
-    tree = ast.parse(recipe.read_text(encoding="utf-8"))
+    recipe = ast.parse((ROOT / "models" / "resnet_50" / "scripts" / "compile.py").read_text(encoding="utf-8"))
+    imported = {
+        (node.module, alias.name)
+        for node in ast.walk(recipe)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    }
+    # The recipe's command line is the shared parser's.
+    parser = ast.parse((ROOT / "tools" / "model_registry" / "compile_script.py").read_text(encoding="utf-8"))
     option_strings = {
         value.value
-        for node in ast.walk(tree)
+        for node in ast.walk(parser)
         if isinstance(node, ast.Call)
         for value in node.args
         if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value.startswith("--")
     }
+    assert ("model_registry.compile_script", "parse_arguments") in imported
     assert {"--model", "--output-dir", "--build-profile", "--dataset"} <= option_strings
     assert "--accuracy-samples" not in option_strings
     assert "--accuracy-workers" not in option_strings

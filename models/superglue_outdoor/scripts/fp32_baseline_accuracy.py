@@ -1,9 +1,8 @@
 """Measure the FP32 baseline: SuperGlue Outdoor's ONNX on a host, scored exactly as accuracy.py scores the MPK.
 
 The baseline is the accuracy the package would reach without quantization, on the same 512-keypoint inputs and
-YFCC100M pairs. model.yaml publishes it as the reference_metrics entry with origin fp32_baseline. Export the ONNX
-with surgery.py, then run it on a host with numpy, opencv-python-headless and onnxruntime, and tools/model_report on
-PYTHONPATH:
+YFCC100M pairs. model.yaml publishes it as the reference_metrics entry with origin fp32_baseline. Run it on the
+converted model.onnx, on a host with numpy, opencv-python-headless and onnxruntime, and tools on PYTHONPATH:
 
     PYTHONPATH=tools python models/superglue_outdoor/scripts/fp32_baseline_accuracy.py \\
         --onnx model.onnx --dataset yfcc100m-keypoints-val=<directory> --output fp32-baseline.json
@@ -17,6 +16,7 @@ from pathlib import Path
 
 import accuracy
 import numpy as np
+from model_inputs import subset
 
 # The ONNX returns couplings[1, j, 1, i]: image-1 keypoints on the channel axis, image-0 keypoints on the width axis.
 COUPLINGS = accuracy.KEYPOINTS + 1
@@ -33,18 +33,16 @@ def couplings_from_onnx(output: np.ndarray) -> np.ndarray:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--onnx", type=Path, required=True, help="the model.onnx surgery.py exports")
+    parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
     parser.add_argument("--dataset", required=True, help=f"{accuracy.DATASET}=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the five metrics")
-    parser.add_argument("--limit", type=int, help="score the first pairs only, for a quick check")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs, for a quick check")
     args = parser.parse_args(argv)
     dataset_id, directory = args.dataset.split("=", 1)
     if dataset_id != accuracy.DATASET:
         raise SystemExit(f"--dataset must be {accuracy.DATASET}, got {dataset_id}")
     dataset = accuracy.load_dataset(Path(directory))
-    usable = dataset.pairs.usable
-    count = min(args.limit, accuracy.PAIRS) if args.limit else accuracy.PAIRS
-    pairs = [pair for pair in range(count) if usable[pair]]
+    pairs = subset.sample(accuracy.usable_pairs(dataset), args.limit)
 
     import onnxruntime
 

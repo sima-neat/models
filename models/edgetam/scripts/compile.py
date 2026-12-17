@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
-"""Build EdgeTAM's four per-frame graphs with surgery.py, quantize each, and compile each into a Modalix MPK.
+"""Quantize EdgeTAM's four converted per-frame graphs and compile each into a Modalix MPK.
 
-compile.py receives the converted image_encoder.onnx as --model, with weights.pth beside it. Every component
-calibrates on the inputs that tracking DAVIS cal objects with the FP32 graphs gives it (calibration.py). A W16A16
-image encoder runs its GELUs as INT8 lookup tables. Each component quantizes and compiles in its own process, so the
+compile.py takes one --model per conversion output: the image encoder, memory attention, mask decoder and memory
+encoder graphs convert.py published. Every component calibrates on the inputs that tracking DAVIS cal objects with
+the FP32 graphs gives it (calibration.py). A W16A16 image encoder runs its GELUs as INT8 lookup tables, marked on a
+copy of its graph in the temporary directory. Each component quantizes and compiles in its own process, so the
 compiler's memory returns to the system between them. Each quantized component's agreement with FP32 on a tracked
 clip it did not calibrate on is printed. compile-outputs.json records every MPK and derived graph.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import multiprocessing
 import os
 import shutil
-import tarfile
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -38,11 +37,11 @@ from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import CalibrationSet, calibration_sets
-from model_registry.conversion import conversion_outputs
+from model_registry.compile_script import compiler_log_level, parse_arguments, read_mpk_manifest
 from model_registry.fetch import sha256_file
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
-from surgery import COMPONENTS, INT8_GELUS, INTERFACES, annotate_int8_gelus, export_components
+from surgery import COMPONENTS, INT8_GELUS, INTERFACES, annotate_int8_gelus
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "edgetam"
@@ -54,7 +53,7 @@ CHECK_FRAMES = 8
 OUTPUT_KERNELS = {"pass_through", "cast_transform", "dequantization_transform"}
 
 
-def component_parameters(profile_id: str) -> dict[str, dict[str, Any]]:
+def _component_parameters(profile_id: str) -> dict[str, dict[str, Any]]:
     profiles = [profile for profile in load_metadata(MODEL_DIR)["build_profiles"] if profile["id"] == profile_id]
     if len(profiles) != 1:
         raise ValueError(f"model.yaml declares no build profile {profile_id!r}")
@@ -148,26 +147,9 @@ def cosine(expected: np.ndarray, actual: np.ndarray) -> float:
     return float(expected @ actual / max(np.linalg.norm(expected) * np.linalg.norm(actual), 1e-12))
 
 
-def _read_mpk_manifest(archive: Path) -> tuple[list[str], dict[str, Any]]:
-    with tarfile.open(archive, "r:gz") as stream:
-        members = stream.getmembers()
-        for member in members:
-            path = PurePosixPath(member.name)
-            if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk():
-                raise RuntimeError(f"unsafe MPK member: {member.name}")
-        names = [member.name for member in members]
-        manifests = [name for name in names if name.endswith("_mpk.json")]
-        if len(manifests) != 1:
-            raise RuntimeError(f"expected one MPK manifest, found {manifests}")
-        source = stream.extractfile(manifests[0])
-        if source is None:
-            raise RuntimeError(f"cannot read MPK manifest: {manifests[0]}")
-        return names, json.load(source)
-
-
 def audit_mpk(archive: Path, component: str) -> None:
     """Require the whole component on one MLA segment, with no host code, and its declared float32 interface."""
-    names, manifest = _read_mpk_manifest(archive)
+    names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
     processors = [str(plugin.get("processor", "")).upper() for plugin in plugins]
@@ -193,6 +175,8 @@ class ComponentBuild:
 
     component: str
     graph: Path
+    # Where a component that runs its GELUs in INT8 writes its graph with them marked, in the temporary directory.
+    marked_graph: Path
     calibration: Path
     build_dir: Path
     model_name: str
@@ -205,7 +189,7 @@ def quantize_component(build: ComponentBuild, samples: list[dict[str, np.ndarray
     gelus = int8_gelus(component, parameters)
     source = build.graph
     if gelus:
-        source = build.graph.with_name(f"{component}-annotated.onnx")
+        source = build.marked_graph
         marks = annotate_int8_gelus(build.graph, source, component)
         print(f"Marked {marks['int8']} {component} GELUs INT8 and the {marks['bfloat16']} operations after them BF16")
     importer = onnx_source(
@@ -220,7 +204,7 @@ def quantize_component(build: ComponentBuild, samples: list[dict[str, np.ndarray
             calibration_data=calibration_data(component, samples),
             quantization_config=quantization(parameters),
             model_name=build.model_name,
-            log_level=logging.INFO,
+            log_level=compiler_log_level(),
         )
     except SystemExit as error:
         raise RuntimeError(f"quantizing {component} failed; the AFE log above names the cause") from error
@@ -270,10 +254,9 @@ def compile_component(quantized: Any, build: ComponentBuild) -> None:
             output_path=str(build.build_dir),
             batch_size=1,
             compress=True,
-            log_level=logging.INFO,
+            log_level=compiler_log_level(),
             tessellate_parameters=None,
             l2_caching_mode=L2CachingMode.NONE,
-            deployable=True,
         )
     except SystemExit as error:
         raise RuntimeError(f"compiling {build.component} failed; the AFE log above names the cause") from error
@@ -325,17 +308,16 @@ def write_compile_outputs(
     )
 
 
-def compile_model(
-    image_encoder: Path, weights: Path, output_dir: Path, profile_id: str, dataset: Path
-) -> dict[str, Path]:
-    parameters = component_parameters(profile_id)
+def compile_model(graphs: dict[str, Path], output_dir: Path, profile_id: str, dataset: Path | None) -> dict[str, Path]:
+    parameters = _component_parameters(profile_id)
     check_profile_id(profile_id, parameters)
+    if dataset is None:
+        raise ValueError("every EdgeTAM component calibrates; pass --dataset, the davis-2017-cal archive")
     if output_dir.exists():
         raise FileExistsError(f"output directory already exists: {output_dir}")
     sample_counts = {component: int(parameters[component]["calibration_samples"]) for component in COMPONENTS}
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         temporary_dir = Path(temporary)
-        graphs = export_components(image_encoder, weights, temporary_dir / "graphs")
         # Each set waits on disk, so this process holds no calibration data while a component builds.
         calibration_paths = {}
         for component, calibration in calibration_sets(
@@ -348,6 +330,7 @@ def compile_model(
             build = ComponentBuild(
                 component=component,
                 graph=graphs[component],
+                marked_graph=temporary_dir / f"{component}-annotated.onnx",
                 calibration=calibration_paths[component],
                 build_dir=temporary_dir / "mpk" / component,
                 model_name=f"{MODEL_ID}_{profile_id}_{component}",
@@ -363,26 +346,15 @@ def compile_model(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True, help="the converted image_encoder.onnx")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--dataset", type=Path, required=True, help="the davis-2017-cal Dataset Registry archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    image_encoder = args.model.expanduser().resolve()
-    _, weights_name = conversion_outputs(MODEL_DIR)
-    weights = image_encoder.with_name(weights_name)
-    if image_encoder.suffix != ".onnx" or not image_encoder.is_file() or not weights.is_file():
-        parser.error(f"--model must be the converted image encoder ONNX, with {weights_name} beside it")
-    dataset = args.dataset.expanduser().resolve()
-    if not dataset.exists():
-        parser.error(f"dataset does not exist: {dataset}")
-    archives = compile_model(
-        image_encoder, weights, args.output_dir.expanduser().resolve(), args.build_profile, dataset
-    )
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    image_encoder, memory_attention, mask_decoder, memory_encoder = arguments.models
+    graphs = {
+        "image_encoder": image_encoder,
+        "memory_attention": memory_attention,
+        "mask_decoder": mask_decoder,
+        "memory_encoder": memory_encoder,
+    }
+    archives = compile_model(graphs, arguments.output_dir, arguments.build_profile, arguments.dataset)
     for component, archive in archives.items():
         print(f"Compiled {component} MPK: {archive}", flush=True)
     return 0
