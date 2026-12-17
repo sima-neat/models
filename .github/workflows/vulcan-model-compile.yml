@@ -202,7 +202,7 @@ jobs:
         if: ${{ env.COMPILE_RUNNER == 'scripts/run_llima_compilation.sh' }}
         env:
           LLIMA_BRANCH: feature/vla-openfly-whole-frame
-          LLIMA_COMMIT: 4a903a0b5d12
+          LLIMA_COMMIT: b87e0223ca81
           SIMA_CLI_CHECK_FOR_UPDATE: "0"
         run: |
           set -euo pipefail
