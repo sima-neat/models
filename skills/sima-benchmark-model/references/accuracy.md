@@ -157,6 +157,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | ADE20K | semantic segmentation | `miou` |
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
+| Drone airfield renders (SuperPoint Open MagicLeapDemoV1 keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 | FLEURS | automatic speech recognition | `wer` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
