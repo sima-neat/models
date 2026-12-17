@@ -1,11 +1,12 @@
-"""Measure LightGlue's relative pose AUC on yfcc100m-superpoint-open val with its MPK on a Modalix board.
+"""Measure LightGlue's relative pose AUC on each accuracy dataset with its MPK on a Modalix board.
 
 Each val pair's SuperPoint Open keypoints run through the matcher, and the CPU extracts LightGlue's matches. The
 relative pose comes from the matched keypoints, in each image's original pixels: RANSAC on the essential matrix with a
 1-pixel threshold, then the decomposition that keeps the most matches in front of both cameras. A pair's pose error is
 the larger of the rotation and translation angle errors, infinite without a pose, and pose_auc_N is the area under the
 recall of the pose error up to N degrees, as SuperGlue's paper evaluates YFCC100M. The matcher takes 512 real keypoints
-per image, so a pair with an image of fewer would be left out; every val image has 512, so all 4,000 pairs count.
+per image, so a pair with an image of fewer is left out: every yfcc100m-superpoint-open val image has 512, so all 4,000
+pairs count, and drone-airfield-renders-superpoint-open-magicleapdemo val keeps 3,545 of its 5,095 pairs.
 fp32_baseline_accuracy.py scores the FP32 ONNX with this script's evaluate().
 """
 
@@ -224,14 +225,14 @@ def parse_mpks(values: list[str]) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="yfcc100m-superpoint-open-val=<extracted directory>")
+    parser.add_argument("--dataset", action="append", required=True,
+                        help="<dataset>=<extracted directory>, once per accuracy dataset")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs of each dataset")
     args = parser.parse_args(argv)
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    root = dataset_root(Path(dataset_dir))
-    usable = usable_pairs(root)
-    pairs = subset.sample(usable, args.limit)
+    datasets = dict(value.split("=", 1) for value in args.dataset)
+    if len(datasets) != len(args.dataset):
+        raise SystemExit("--dataset names a dataset twice")
 
     # PyNeat runs on the board only; fp32_baseline_accuracy.py imports this script on a host.
     import pyneat
@@ -257,19 +258,27 @@ def main(argv: list[str] | None = None) -> int:
         # A scorer thread reads the assignment while the next pair runs, so it needs its own copy.
         return assignment.to_numpy(copy=True)
 
-    started = time.monotonic()
-    metrics, mean_matches = evaluate(root, pairs, assignment_of)
-    report = model_report.from_accuracy({
-        dataset_id: {
+    results = {}
+    for dataset_id, dataset_dir in datasets.items():
+        root = dataset_root(Path(dataset_dir))
+        usable = usable_pairs(root)
+        pairs = subset.sample(usable, args.limit)
+        log(f"{dataset_id}: {len(pairs)} of {len(usable)} usable pairs")
+        started = time.monotonic()
+        metrics, mean_matches = evaluate(root, pairs, assignment_of)
+        results[dataset_id] = {
             "metrics": metrics,
             "split": split_of(root), "evaluated_samples": len(pairs), "available_samples": len(usable),
             "details": {"inference_seconds": round(time.monotonic() - started, 1),
                         "mean_matches": round(mean_matches, 1)},
-        },
-    })
+        }
+    report = model_report.from_accuracy(results)
     report.save(args.output)
-    measured = report.document["datasets"][dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
+    measured = {
+        dataset_id: {name: round(value, 4) for name, value in result["metrics"].items()}
+        for dataset_id, result in report.document["datasets"].items()
+    }
+    print(json.dumps(measured))
     return 0
 
 

@@ -95,10 +95,14 @@ numerical_fidelity:
   outputs: [assignment]
 
 # yfcc100m-keypoints val's 4,000 pairs and ground truth with SuperPoint Open's keypoints and descriptors. Every image
-# has the 512 keypoints the matcher takes, so no pair is left out.
+# has the 512 keypoints the matcher takes, so no pair is left out. The drone airfield renders' val holds 5,095 pairs
+# from 36 flights over the airfield scene the weights were fine-tuned on, on flights left out of the training renders,
+# with keypoints and descriptors decoded as MagicLeapDemoV1 decodes them; 3,545 pairs have 512 keypoints in both images.
+# It measures the drone use the weights were tuned for, not other scenes. performance.py takes the first dataset.
 accuracy:
   datasets:
   - {id: yfcc100m-superpoint-open, variant: val, sha256: ffc3e4d2510f84927db5fb864ead23771274a2dae83d84ebb7164084404b356c, size_bytes: 713800646}
+  - {id: drone-airfield-renders-superpoint-open-magicleapdemo, variant: val, sha256: 6110f8dfc9a55c7dababaa2e35feb763a7b8faea24e7497cf4bd4e5cdaa7f804, size_bytes: 1598151958}
 
 performance: {}
 
@@ -117,3 +121,8 @@ reference_metrics:
   dataset: {id: yfcc100m-superpoint-open, split: val}
   conditions: FP32 ONNX on ONNX Runtime CPU; 512 SuperPoint Open keypoints per image from the image stretched to 640x480, threshold 0.0005 and NMS radius 4; mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 4000 of 4000 pairs
   metrics: {pose_auc_5: 0.1471, pose_auc_10: 0.2791, pose_auc_20: 0.4304}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: drone-airfield-renders-superpoint-open-magicleapdemo, split: val}
+  conditions: FP32 ONNX on ONNX Runtime CPU; the dataset's 512 SuperPoint Open keypoints per 640x480 render, decoded as MagicLeapDemoV1 (threshold 0.0005, NMS radius 4, 4-pixel border); mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 3545 of 5095 pairs, the others have an image with fewer than 512 keypoints
+  metrics: {pose_auc_5: 0.1552, pose_auc_10: 0.2674, pose_auc_20: 0.4084}

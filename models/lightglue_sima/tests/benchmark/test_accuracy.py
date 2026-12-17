@@ -178,6 +178,37 @@ def test_the_mpk_takes_each_input_as_one_row_in_ev74_memory_and_scores_every_pai
     assert (result["evaluated_samples"], result["details"]["mean_matches"]) == (2, 512)
 
 
+def test_one_runner_scores_each_dataset_into_one_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    script = load_script("accuracy")
+    _write_val(tmp_path / "first" / "yfcc100m-superpoint-open-val", 3)
+    _write_val_with_two_usable_pairs(tmp_path / "second" / "drone-airfield-renders-superpoint-open-magicleapdemo-val")
+    pyneat = sys.modules["pyneat"]
+    monkeypatch.setattr(pyneat.Tensor, "from_numpy", lambda array, **options: (array, options))
+    runner = pyneat.Model.return_value.build.return_value
+    runner.run.side_effect = lambda tensors, timeout_ms: [SimpleNamespace(to_numpy=lambda copy: _diagonal())]
+    reports: list[dict] = []
+    monkeypatch.setattr(script.model_report, "from_accuracy", lambda datasets: (
+        reports.append(datasets) or SimpleNamespace(save=lambda output: None, document={"datasets": datasets})
+    ))
+    datasets = [
+        f"yfcc100m-superpoint-open-val={tmp_path / 'first'}",
+        f"drone-airfield-renders-superpoint-open-magicleapdemo-val={tmp_path / 'second'}",
+    ]
+
+    arguments = ["--mpk", "model=m.tar.gz", "--output", "out"]
+    assert script.main([*arguments, "--dataset", datasets[0], "--dataset", datasets[1]]) == 0
+
+    pyneat.Model.return_value.build.assert_called_once()
+    assert runner.run.call_count == 4
+    (report,) = reports
+    assert list(report) == ["yfcc100m-superpoint-open-val", "drone-airfield-renders-superpoint-open-magicleapdemo-val"]
+    assert [(result["evaluated_samples"], result["available_samples"]) for result in report.values()] == [(2, 2)] * 2
+    with pytest.raises(SystemExit, match="names a dataset twice"):
+        script.main([*arguments, "--dataset", datasets[0], "--dataset", datasets[0]])
+
+
 @pytest.mark.parametrize("value", [np.nan, np.inf])
 def test_a_non_finite_assignment_fails_the_run_instead_of_giving_matches(
     value: float, tmp_path: Path, load_script: Callable[[str], ModuleType]

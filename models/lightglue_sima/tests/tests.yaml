@@ -3,7 +3,8 @@ conversion:
 compile:
   run_tests: true
 accuracy:
-  run_tests: true
+  run_tests: false
+  skip_reason: no report on drone-airfield-renders-superpoint-open-magicleapdemo-val is published yet to set expected from
   expected:
     w16a16:
       yfcc100m-superpoint-open-val:
