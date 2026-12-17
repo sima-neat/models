@@ -759,10 +759,15 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
     assert document["components"]["backbone"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
 
 
+def measures_frame_pipeline(script: Path) -> bool:
+    """Image and video pipelines feed a frame to their first component."""
+    model = yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
+    inputs = model["modalities"]["inputs"]
+    return model["performance"].get("scope") != "components" and ("image" in inputs or "video" in inputs)
+
+
 @pytest.mark.parametrize(
-    "script", [path for path in performance_scripts(components=True, accuracy=True)
-               if yaml.safe_load((path.parents[1] / "model.yaml").read_text())["performance"].get("scope")
-               != "components"],
+    "script", [path for path in performance_scripts(components=True, accuracy=True) if measures_frame_pipeline(path)],
     ids=lambda path: path.parents[1].name,
 )
 def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(script, monkeypatch, tmp_path):

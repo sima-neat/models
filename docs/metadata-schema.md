@@ -403,8 +403,8 @@ for a single-component model. A single-component build published before
 packages became ZIPs stays a bare `<model_id>_<profile_id>_mpk.tar.gz` until
 its next compile.
 
-An ONNX model whose application also runs files on the CPU, such as CPU-side
-ONNX graphs, tokenizer tables or voice data, lists them in `resources`. Pin
+An ONNX model lists pinned files that only the application needs, such as
+CPU graphs, tokenizer tables or voice data, in `resources`. Pin
 each resource like a source, but without `main_file`, because no recipe opens
 a resource file. Give each resource its own `repository` and `revision`, even
 when they match the compile source, so a resource can come from another
@@ -428,12 +428,11 @@ must match its compiled graphs, as Supertonic's text encoder must match its
 vector estimator, the model's build test checks that the two pins name the
 same revision.
 
-A file the package ships for the CPU, such as a table the conversion published,
-goes in `compile-outputs.json` as `runtime_files`: a list of `path`,
+The compile lists supporting files from conversion, such as generated
+tables, in `compile-outputs.json` under `runtime_files`. Each entry holds a `path`,
 relative to the profile's output directory, and `sha256`. The package carries
-it at that path, beside the MPKs it was derived with. A resource is a compile
-input, so changing one recompiles the model; LLiMa packages ship their
-deployment folder and take neither.
+each file at that path beside the MPKs. Changing a resource recompiles the
+model. LLiMa packages ship their deployment folder and take neither.
 
 CLIP and SigLIP ship `text_encoder/tokenizer.json` and
 `text_encoder/token_embeddings.npy` as `runtime_files`. The conversion publishes
@@ -441,6 +440,16 @@ both, `compile.py` copies them unchanged, and the package carries them beside th
 encoder MPKs. The
 accuracy runner passes the profile's output directory as `--resources`. Accuracy
 evaluation generates the class embeddings, so the package does not hold them.
+
+BlueV3 also keeps unchanged upstream files in `runtime_files`. Its compile
+checks the generated tables with the CPU graphs, voice and vocabulary from
+the same conversion. The accuracy runner restores only `runtime_files`
+beside the MPKs, so the set includes the English dictionaries and offline
+recognizer. The compile also saves the two FP32 guidance predictions for
+each step of a short prompt in `blue_v3/guidance.npz`. The accuracy script
+checks the compiled batch against them before scoring. The package includes
+the vocoder change notice in `licenses/NOTICE`. For [standalone benchmarks](benchmarking.md#supporting-files),
+extract the complete package.
 
 A multi-component model can add `pipeline` so the model browser shows the
 order its components run in. List each component once, in run order. Add a

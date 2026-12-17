@@ -138,7 +138,8 @@ model-registry fetch-resources models/<model-id> --output-dir <directory>
 selected profile and component. With `--json`, they report `kind: none` when
 the build needs no such input. `fetch-resources` verifies the pinned `resources`
 and lays them out as the package installs them. It prints the directory for a
-model with resources and nothing otherwise.
+model with resources and nothing otherwise. For builds that also need files
+from conversion, follow [Supporting files](benchmarking.md#supporting-files).
 
 The default cache is `~/.cache/model-registry`. For an isolated cache, use
 either form:
@@ -321,14 +322,11 @@ access to it before continuing; validation alone is not enough to submit.
 
 The performance stage runs the model's standalone `scripts/performance.py`
 once per benchmarked build profile, with every component's MPK, and measures
-the whole model. Its input is one image from the model's accuracy dataset in
-a 1280x720 frame, which Neat preprocesses inside the measurement, or one sample
-as tensors for a model whose inputs are not images (see
-[Benchmark input](benchmarking.md#benchmark-input)); the stage does not
-measure accuracy.
+the whole model. The script selects a fixed [benchmark input](benchmarking.md#benchmark-input),
+such as an image, recordings or text prompts. Measure accuracy separately.
 
 Complete the DevKit setup in [DevKit performance](benchmarking.md#set-up-a-devkit)
-once. Then copy the exact compiled MPKs, the model folder,
+once. Copy the MPKs, any [supporting files](benchmarking.md#supporting-files), the model folder,
 `tools/model_report`, and `tools/model_inputs` to the DevKit, extract the model's accuracy dataset as
 for [accuracy](local-accuracy-development.md#run-it-on-a-devkit), and run the
 script:

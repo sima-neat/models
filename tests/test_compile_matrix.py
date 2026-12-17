@@ -16,6 +16,7 @@ from model_registry.fingerprints import (
     COMPILE_TOOLING,
     DATASET_READER_TOOLING,
     FIDELITY_TOOLING,
+    FLEURS_READER,
     GENAI_TRANSCRIPTION_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_METRICS,
@@ -436,15 +437,16 @@ def _copy_repository(repository: Path, model_id: str) -> Path:
 def test_only_speech_performance_reruns_when_the_shared_speech_measurement_changes(
     tmp_path: Path, measurement: str
 ) -> None:
-    """A change to the timed passes or the recording reader reruns the performance of models that recognize
-    speech, and no other model's."""
+    """Transcription uses the reader and timers. Synthesis uses only the reader for its prompts."""
     model_dir = _copy_repository(tmp_path, "rf_detr_small")
     detector = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
     transcriber = {**copy.deepcopy(detector), "tasks": ["automatic_speech_recognition"]}
+    synthesizer = {**detector, "tasks": ["text_to_speech"]}
+    with_prompts = {**synthesizer, "accuracy": {"datasets": {"fleurs-en-us-test": {"id": "fleurs"}}}}
 
     def fingerprints() -> list[str]:
         return [benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, "performance")
-                for model in (detector, transcriber)]
+                for model in (detector, transcriber, synthesizer, with_prompts)]
 
     before = fingerprints()
     path = tmp_path / measurement
@@ -453,6 +455,8 @@ def test_only_speech_performance_reruns_when_the_shared_speech_measurement_chang
 
     assert after[0] == before[0]
     assert after[1] != before[1]
+    assert after[2] == before[2]
+    assert (after[3] != before[3]) == (measurement == FLEURS_READER)
 
 
 @pytest.mark.parametrize("stage", ["performance", "accuracy"])

@@ -81,8 +81,9 @@ ACCURACY_TOOLING = (
 # accuracy and no other model's. Every metric the scorer computes belongs in SPEECH_METRICS: wer_as_written reads
 # the same module, so leaving it out would reuse a result from an older implementation.
 SPEECH_METRICS = {"wer", "wer_as_written", "cer"}
+FLEURS_READER = "tools/model_inputs/fleurs.py"
 SPEECH_ACCURACY_TOOLING = (
-    "tools/model_inputs/fleurs.py",
+    FLEURS_READER,
     "tools/model_report/english_normalizer.py",
     "tools/model_report/english_spelling.json",
     "tools/model_report/speech_accuracy.py",
@@ -92,7 +93,7 @@ SPEECH_ACCURACY_TOOLING = (
 # What a speech model's performance.py shares: the recording reader and the timed passes. Hashed only for models
 # that recognize speech, so a change there reruns their performance and no other model's.
 SPEECH_PERFORMANCE_TOOLING = (
-    "tools/model_inputs/fleurs.py",
+    FLEURS_READER,
     "tools/model_report/speech_performance.py",
     "tools/model_report/speech_transcript.py",
 )
@@ -302,6 +303,11 @@ def benchmark_fingerprint(
         required.extend(LLIMA_PERFORMANCE_TOOLING if benchmark_runner(model) == "mole" else [FRAME_TOOLING])
         if recognizes_speech(model):
             required.extend(SPEECH_PERFORMANCE_TOOLING)
+        elif "text_to_speech" in model["tasks"] and any(
+            dataset["id"] == "fleurs" for dataset in model.get("accuracy", {}).get("datasets", {}).values()
+        ):
+            # Synthesis reads the prompts, but never runs the shared transcription timer.
+            required.append(FLEURS_READER)
     if stage == "accuracy" and any(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):

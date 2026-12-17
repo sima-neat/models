@@ -3,21 +3,14 @@
 For LLMs and VLMs, see [LLiMa performance](#llima-text-and-image-performance).
 
 The Core performance stage measures each build profile's whole model on a Modalix
-DevKit: every compiled MPK and the CPU work between them. Each model's
-standalone `scripts/performance.py` contains its benchmark setup, including
-its input: one image from the model's accuracy dataset in a 1280x720 frame,
-which Neat preprocesses inside the measurement, or one sample as tensors for a
-model whose inputs are not images (see [Benchmark input](#benchmark-input)).
-Scripts of single-component models load the MPK
-with `pyneat.Model` and call Neat Core's benchmark API; a multi-component model
-such as RF-DETR times its pipeline itself in its script, then calls Core's
-benchmark on each component alone. A model whose result needs CPU steps that its
-Model does not run, such as a keypoint matcher's keypoint encoding, Sinkhorn
-iterations, or match extraction, still measures the Model alone with Core's
-benchmark, and its `workload` names those steps as not timed. Core owns
-warmup, latency and throughput measurement, board telemetry, and runner
-lifetime. The scripts hand Core's results to `tools/model_report`, which
-writes the one report the registry publishes.
+DevKit. Each model's standalone `scripts/performance.py` selects a fixed
+[benchmark input](#benchmark-input), such as an image, a set of recordings
+or text prompts. A script that measures one MPK with `Model.benchmark()`
+reports which CPU steps it leaves out. For a
+[multi-component pipeline](#multi-component-models), the script times
+the MPKs and the CPU work between them together. It then measures each
+component alone. The scripts pass the results to `tools/model_report`, which writes
+the report the registry publishes.
 
 ## Set up a DevKit
 
@@ -67,15 +60,14 @@ PYTHONPATH=tools ~/pyneat/bin/python models/resnet_50/scripts/performance.py \
   --output /workspace/performance
 ```
 
-The script takes:
+Set the arguments for your build.
 
-- `--mpk`: the MPK, or `<component>=<path>` once per component for a
-  [multi-component model](#multi-component-models);
-- `--dataset <source id>=<directory>`: the model's accuracy dataset,
-  extracted, as `accuracy.py` takes it (see [the accuracy
-  script](local-accuracy-development.md#the-accuracy-script)); a model that
-  declares no accuracy dataset takes no `--dataset`; and
-- `--output <directory>`.
+- Pass the MPK with `--mpk`. For a [multi-component model](#multi-component-models),
+  pass `--mpk <component>=<path>` once per component.
+- If the model declares an accuracy dataset, pass its extracted folder as
+  `--dataset <source id>=<directory>`, as for [accuracy](local-accuracy-development.md#the-accuracy-script).
+- If the model takes [supporting files](#supporting-files), pass `--resources <directory>`.
+- Choose where to save the report with `--output <directory>`.
 
 The script contains the exact model selection and measurement settings. For
 example, YOLO26 boxes explicitly selects `BoxDecodeType.YoloV26` and keeps the
@@ -217,8 +209,8 @@ the right one (1920x540 for Scene Flow). Its Model resizes with
 `ResizeMode.Stretch` and sets the ImageNet preset, and the workload names the
 pair's left image.
 
-A model whose inputs are not images, such as a keypoint matcher, measures one
-sample of its accuracy dataset instead of a frame. The script picks the sample
+A single-component keypoint matcher measures one tensor sample from its
+accuracy dataset. The script picks the sample
 from the dataset's validation list with `random.Random(0)` (for SuperGlue, one
 pair of `pairs_val.txt` whose images both hold 512 keypoints), prepares its
 arrays once before the measurement, passes them to Core as `pyneat.Tensor`
@@ -233,8 +225,15 @@ each one as not timed. The shared dataset-image test in
 `tests/benchmark/test_performance.py` checks the sample, the tensors and the
 benchmark request.
 
-A speech recognition model measures recordings of its first accuracy dataset, and
-every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
+BlueV3 selects 12 distinct English FLEURS test prompts that each fit one
+chunk, spread across the range of phoneme lengths. A checksum fixes their
+token IDs. Timing starts at those IDs and ends at peak-limited audio, so it
+includes the CPU duration predictor, text encoder, guidance updates and
+audio postprocessing. It excludes text normalization, phonemization and
+the recognizer used to measure word errors.
+
+Speech recognition models use the same timing code to measure recordings
+from their first accuracy dataset. Parakeet TDT 0.6B v3,
 Nemotron 3.5 ASR Streaming 0.6B 320 ms, Fluid Speech Pro, and the Whisper models
 read FLEURS en-US test here, and their accuracy also scores LibriSpeech test-other;
 Nemotron 80 ms scores FLEURS alone.
@@ -280,15 +279,18 @@ frame on the image route, as above, and the shared fixed-frame test in
 `tests/test_model_report.py` checks that every run benchmarks the same
 non-blank frame.
 
-A model whose application also reads files beyond its MPKs, such as Supertonic's
-text models and voices, declares them as `resources` in `model.yaml`, and its
-script takes `--resources <directory>`. The runner passes the directory to
-every model that declares resources, so a model whose only resource is its
-[license](metadata-schema.md#license-files-in-the-package) takes the argument
-and reads nothing from it. For a standalone run, fetch them in the
-layout the package installs, or extract the package ZIP to the same effect, and
-install the model's `scripts/requirements-performance.txt` beside PyNeat's
-environment, as the stage does:
+### Supporting files
+
+For a standalone run, extract the full model package ZIP and pass its root
+as `--resources`. For BlueV3, this is the directory containing both MPKs
+and the `blue_v3/` folder. Keep them together for performance and accuracy.
+The [runtime files](metadata-schema.md#packages-and-pipeline) include
+the CPU graphs, voice, English dictionaries, generated tables and accuracy scorer.
+`model-registry fetch-resources` alone retrieves only BlueV3's license files.
+
+If all the files the model needs beside the MPKs are pinned in `resources`,
+you can also fetch them separately. For example, fetch Supertonic's text
+models and voices and install its performance requirements beside PyNeat.
 
 ```bash
 resources="$(model-registry fetch-resources models/supertonic_3 --output-dir /workspace/resources)"
@@ -370,7 +372,7 @@ model's Pipeline throughput and Pipeline latency rows, in both the customer and 
 Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where `fps_i` is component i's
 throughput alone on the same board and `n_i` the inferences of it one output needs,
 counting each item of a batch, because the MLA runs one MPK at a time. RF-DETR needs
-one backbone and one decoder inference per frame; Supertonic 3 needs 16
+one backbone and one decoder inference per frame. BlueV3 and Supertonic 3 need 16
 vector-estimator inferences, eight batch-2 steps, and one vocoder inference per
 sentence. A result near that rate is limited by the MLA, and one well below it by
 the CPU work or the pipeline.
@@ -507,10 +509,9 @@ threshold includes zero-time layers. Stage indices remain visible per layer.
 
 ## Workload and measurements
 
-The workload is the script's [benchmark input](#benchmark-input) on the image
-route, or on the tensor route for a model whose inputs are not images, with the
-script's model and benchmark options; the report's `workload`
-states both. Results measured before scripts took a dataset image used Core's
+The report's `workload` describes the [benchmark input](#benchmark-input),
+the model and benchmark options, and which steps the script times.
+Results measured before scripts took a dataset image used Core's
 synthetic inputs without image preprocessing, and YOLO26 decoded up to 100
 detections at any score. Do not compare those results with current ones.
 
@@ -522,6 +523,14 @@ it did not measure, and Sentinel provides 0 samples for a reading it did not
 take; those metrics are absent from the report and the browser shows them as
 unavailable. A missing required metric fails the stage before
 publication.
+
+A text-to-speech report can also show how much speech the pipeline produces.
+For a fixed mix of prompts, count only the valid samples completed during
+the throughput pass. Stop the sample count and the clock together.
+
+| Metric | Reading |
+| --- | --- |
+| `tts_rtfx` | Seconds of generated audio per wall second, calculated as valid samples divided by sample rate and elapsed seconds |
 
 `model_report` reads these Sentinel metrics from the telemetry, each over the
 throughput pass:

@@ -417,11 +417,12 @@ changes only `model.yaml`. A test alone does not reach it.
 - It follows the [canonical script](../docs/benchmarking.md#the-performance-script) and the
   [benchmark input](../docs/benchmarking.md#benchmark-input), or the [multi-component
   script](../docs/benchmarking.md#multi-component-models).
-- It takes `read_rgb`, `letterbox_to_720p`, and the frame size from `model_inputs.frame`, and
-  keeps `sample_image`, which says which image the model is measured on.
-- `workload` is one line that names the dataset, the image, the frame, the preprocessing, and
-  the decoder settings the script chose. When the result needs CPU steps the Model does not
-  run, such as a matcher's match extraction, it ends with `Not timed:` and names them.
+- An image model takes `read_rgb`, `letterbox_to_720p`, and the frame size from
+  `model_inputs.frame`, and keeps `sample_image`, which selects the image to measure.
+- `workload` names the dataset, input selection and timed steps. Include the frame,
+  preprocessing and decoder settings for images. For text to speech, name the prompt
+  selection and the CPU work inside the timed interval. If the measurement leaves out
+  steps the application runs, list them after `Not timed:`.
 - Its Neat options, and those of `accuracy.py`, ask for each preprocessing step with the
   settings that describe it: a color format, a preset or `normalize.has_explicit_stats = True`,
   and `resize.mode` or `pad_value` with `resize.enable = AutoFlag.On`, so the resize runs with
@@ -440,7 +441,7 @@ changes only `model.yaml`. A test alone does not reach it.
   with `measure_transcription` and `report` from `model_report.speech_performance`, in place
   of the frame and Core's benchmark. Its `pipeline` sentence names the dataset and what the
   model runs on each recording, with each size read from the runtime files.
-- A speech model's `Transcriber` takes what stays the same for every recording, such as a
+- A speech recognition model's `Transcriber` takes what stays the same for every recording, such as a
   language prompt, in its constructor. Its `transcribe(audio)` takes one recording's samples,
   starts from fresh model state, and yields a `Step` after each step, such as a window or a
   chunk, because the shared speech modules call it that way
@@ -452,7 +453,7 @@ changes only `model.yaml`. A test alone does not reach it.
   `clock.step_without_stages(text)`. It
   reads each size the compile fixed, such as a window length or a tensor shape, from the
   runtime files the package ships, and restates none of them as a number.
-- A speech model's `performance.py` and `accuracy.py` each hold that class and the code it
+- A speech recognition model's `performance.py` and `accuracy.py` each hold that class and the code it
   calls, under the comment `# From here to <last function>, the code that runs the model is
   the same as in <the other script>.` `tests/test_speech_models.py` compares the two copies
   from that comment to that function. The code imports `pyneat`, ONNX Runtime, SciPy, and

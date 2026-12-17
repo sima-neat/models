@@ -49,3 +49,43 @@ fan-out or layout-sensitive operation interrupts the region.
 Validate the isolated rewrite with impulse inputs that expose phase and tap
 ordering, compare full-model outputs after the crop, and inspect the AFE graph to
 confirm the transpose pair was absorbed.
+
+## Replicate an edge in a padded speech sequence
+
+When an edge-mode Pad on a causal convolution falls back to the CPU, slice the
+first frame once and concatenate as many copies as the left padding needs
+before the input. Zero padding changes the start of the waveform.
+
+For a right edge that varies by sentence, use a mask of one or more ones
+followed by zeros. Subtract the mask shifted one frame to the left, filling
+the vacated position with zero. Only the last valid frame has a difference
+of one. Multiply by that difference and sum over time to select the frame.
+Replicate it into the padded positions before the convolution, then mask the
+result. Test single-frame, partially padded and full-length sequences against
+the unpadded model. Compare only valid samples.
+
+The [BlueV3 conversion](https://github.com/sima-neat/models/blob/main/models/blue_v3/scripts/surgery.py)
+uses this rewrite to replace GatherElements. It works for a gather that fills the right edge only when the mask
+describes a contiguous prefix. A mask with gaps would select multiple frames.
+
+## Batch the two guidance branches of a speech flow model
+
+If the source graph duplicates a sentence for classifier-free guidance,
+extract the single-branch velocity prediction before the guidance and Euler
+update. Compile that prediction with batch size two. Send the conditioned
+text and voice in slot zero and the learned unconditional values in slot one.
+Both slots use the same noise, time, masks and positional tables.
+
+For guidance scale four, combine the outputs on the host as four times the
+first velocity minus three times the second. Apply the Euler step and clear
+padded frames before the next call. Compare this update with the original
+guided graph at early, middle and final steps. Include text longer than the
+audio frame count to catch swapped positional tables.
+
+If compilation introduces the batch, checking the two branches separately
+cannot detect a slot swap. Save each branch's float prediction for a short
+prompt at every step. On the DevKit, run both slots together and check that
+each valid output is closer to its own prediction than to the other one.
+Advance with the float predictions so both runs see the same next input.
+On a Modalix DevKit, both BlueV3 slots matched their own branch at all eight
+steps. The accuracy script repeats this check before scoring.

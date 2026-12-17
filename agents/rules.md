@@ -62,7 +62,8 @@ declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 `tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
 `LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
 shared speech timing and recording reader, that of each model with the task
-`automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
+`automatic_speech_recognition`. The FLEURS reader also affects performance for text-to-speech
+models that take their prompts from FLEURS. `SPEECH_ACCURACY_TOOLING`, the recording reader, the
 transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
 datasets require `wer`, `wer_as_written` or `cer`. An edit to one of them, even a comment made
 while working on one model, recompiles or remeasures models the pull request has nothing to do

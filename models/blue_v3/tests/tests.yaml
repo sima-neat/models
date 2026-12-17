@@ -1,0 +1,19 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+performance:
+  run_tests: true
+  expected:
+    w8a16_w16a16:
+      throughput_fps: 9.8
+      tts_rtfx: 74.0
+      components:
+        vector_estimator: {throughput_fps: 257.6}
+        vocoder: {throughput_fps: 74.8}
+accuracy:
+  run_tests: true
+  expected:
+    w8a16_w16a16:
+      fleurs-en-us-test:
+        wer: 0.1185

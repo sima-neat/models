@@ -57,7 +57,9 @@ describes.
      `ls tools/model_report tools/model_inputs` confirms. When it prints an
      error, check out the branch or release this skill came from. Copy the
      whole model folder, because `accuracy.py` can import another file from
-     its `scripts/` folder:
+     its `scripts/` folder. If the build needs supporting files, use the
+     extracted package as `<build-folder>`. Pass its root as `--resources`
+     to both scripts when they accept it.
 
      ```bash
      tar -czf - models/<model-id> tools/model_report tools/model_inputs <build-folder> \
@@ -67,9 +69,9 @@ describes.
    - When the model has an accuracy dataset, extract it under
      `/media/nvme/datasets/<source id>` as
      [accuracy](references/accuracy.md#get-the-dataset) describes. A
-     performance run needs that split too, because a published
-     `performance.py` picks its one benchmark image from it with a fixed seed.
-     The `workload` line of a published report names that image.
+     performance run needs that split too. The model's `performance.py`
+     selects a fixed input or set of inputs, such as an image, recordings
+     or text prompts. The report's `workload` describes that selection.
 
    Done when `~/pyneat/bin/python -c 'import pyneat; print(pyneat.__version__)'`
    prints a version, both clocks read their target, the run folder holds the
@@ -132,7 +134,7 @@ describes.
    The `pip` command needs internet access on the DevKit, and a model without
    `requirements-accuracy.txt` needs no `pip` command. `accuracy.py` takes
    `--mpk model=<path>` even for one component, while a single-component
-   `performance.py` takes the bare path. `--limit <images>` gives a
+   `performance.py` takes the bare path. `--limit <count>` gives a
    quick trial on a subset. Done when `results/accuracy/model-report.json` holds
    a result for each dataset, with every metric that dataset requires, from a
    run without `--limit`, or with `--limit` set to `accuracy.samples` when the
