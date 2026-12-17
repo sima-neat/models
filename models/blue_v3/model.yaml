@@ -1,0 +1,120 @@
+display_name: BlueV3
+description: Synthesizes 44.1 kHz speech from phoneme IDs with a preset voice.
+model_type: audio
+tasks: [text_to_speech]
+
+modalities:
+  inputs: [text]
+  outputs: [audio]
+
+architecture: bluetts
+
+license:
+  spdx: LicenseRef-BigScience-OpenRAIL-M
+  redistribution: restricted
+  attribution: >-
+    BlueV3 weights and BlueTTS are MIT licensed except the vocoder derived from Supertonic 3
+    under BigScience OpenRAIL-M. SiMa.ai rewrote, quantized and compiled the vocoder.
+    Noa uses LibriTTS-R speaker 1088 (CC BY 4.0, see LICENSES.md).
+    English evaluation uses the CMU-derived polyg2p data and the Apache-2.0 Wav2Vec2
+    base 960h recognizer converted to ONNX by Xenova.
+
+upstream:
+  repository: https://huggingface.co/notmax123/BlueV3-onnx
+  revision: e9fbcd90b01e0f265c176ce00533bb14fc329944
+  derived_from: https://github.com/maxmelichov/BlueTTS/tree/6ff5ed0cd2df86803fb7054b7ac2b4a051d33795
+
+conversion:
+  source:
+    repository: notmax123/BlueV3-onnx
+    revision: e9fbcd90b01e0f265c176ce00533bb14fc329944
+    main_file: onnx_plain/vector_estimator.onnx
+    files:
+      onnx_plain/vector_estimator.onnx: {sha256: 674f90f97916ef6b8616fbdd5621aabdc2b7a607f55f9ffbf5a6071f429afd7c, size_bytes: 256529676}
+      onnx_plain/vocoder.onnx: {sha256: f35818e457be14da1b51c70347d5c06e3dbd1839f5acb3486afb8fd4d84c3f7d, size_bytes: 101421247}
+      onnx_plain/duration_predictor_style.onnx: {sha256: 6183799b82d52e56d3e6a3103e376749f3fd937fe5c9d5fcdcb5dd8c28ba71db, size_bytes: 1509423}
+      onnx_plain/text_encoder.onnx: {sha256: 3bf83ff84f8d2a2108d6f379c897f87ca9b41c81ea8314bc6938ff1878389ba8, size_bytes: 27934737}
+      voices/noa.json: {sha256: 34fea6e7746dc16399640604c8de87564bd759659ee91c536c1d30a3e9bab49d, size_bytes: 287992}
+      onnx_plain/vocab.json: {sha256: 9cf96e595f62ea8a36d3be6724b06fb821614c2938d0724852d1a25feff5bad5, size_bytes: 3382}
+      frontend/polyg2p_data/en.lex: {sha256: 713aaed9ce1891e111eab2d213df560f043947b9268c6411b26a8c756ea99d32, size_bytes: 2759393}
+      frontend/polyg2p_data/en.g2p: {sha256: 2f638c5358a2a90075a575024d747931d1d92160e18ce0f9ed7176894a366808, size_bytes: 1780155}
+      frontend/polyg2p_data/en-large.g2p: {sha256: a119ddaabc98ceb2696f2d9af52cfc0733388286d489b175c43129365ea15c4b, size_bytes: 4880559}
+      # Both the FP32 baseline and the DevKit use this offline English recognizer for scoring only.
+      scorer.onnx:
+        uri: hf://models/Xenova/wav2vec2-base-960h@a19f851b3d42865797e410752b4c570c871e4825/onnx/model_quantized.onnx
+        sha256: cd5040c147381580ed73258143dd8e0c28e800a09e74ee42ee2b3e8cb4d760a3
+        size_bytes: 95286046
+      scorer_vocab.json:
+        uri: hf://models/Xenova/wav2vec2-base-960h@a19f851b3d42865797e410752b4c570c871e4825/vocab.json
+        sha256: 4178db26b3c7570f6a47f14ac6a1c7b32950b8c2800fb097287e53776934f1c5
+        size_bytes: 358
+  outputs:
+  - vector_estimator.onnx
+  - vocoder.onnx
+  - blue_v3_runtime_data.npz
+  - duration_predictor_style.onnx
+  - text_encoder.onnx
+  - noa.json
+  - vocab.json
+  - english.npz
+  - scorer.onnx
+  - scorer_vocab.json
+
+compilation:
+  format: onnx
+  source: conversion
+  components: [vector_estimator, vocoder]
+
+resources:
+  license:
+    source:
+      repository: notmax123/BlueV3-onnx
+      revision: e9fbcd90b01e0f265c176ce00533bb14fc329944
+      files:
+        LICENSE.OpenRAIL-M: {sha256: 0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f, size_bytes: 15007}
+        LICENSES.md: {sha256: 0ce770be5624497199372d0bd6728f1c674fc137bb4a8d7fb951c2dc1f1d8730, size_bytes: 4677}
+        frontend/polyg2p_data/LICENSE: {sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4, size_bytes: 11357}
+        frontend/polyg2p_data/NOTICE: {sha256: 1a5544c762f18316b934e03db8ced24931f752f5332aa70c3bb15ca1ba92a114, size_bytes: 2734}
+    install_path: licenses
+  license_bluetts:
+    source:
+      uri: https://raw.githubusercontent.com/maxmelichov/BlueTTS/6ff5ed0cd2df86803fb7054b7ac2b4a051d33795/LICENSE
+      sha256: 54ae7867925aa3b6d2d9c6309a7a0aef5c78647490ae699466cc0bffa00cd917
+      size_bytes: 1061
+    install_path: licenses/LICENSE-BlueTTS
+
+build_profiles:
+  w8a16_w16a16:
+    components:
+      vector_estimator:
+        # One call evaluates both guidance branches at each step.
+        parameters: {precision: w8a16, batch_size: 2}
+      vocoder:
+        # BF16 weights preserve the waveform better than INT8 on the same final latent.
+        parameters: {precision: w16a16}
+
+pipeline:
+- {cpu: Duration predictor and text encoder}
+- {component: vector_estimator}
+- {cpu: 'Guidance and Euler update, 8 steps'}
+- {component: vocoder}
+- {cpu: Select valid audio and limit the peak}
+
+accuracy:
+  samples: 100
+  datasets:
+  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+
+performance: {}
+
+# BlueV3 reports English WER on unnamed sentences with unseen voices and Whisper large-v3.
+# Use the original release on the same FLEURS prompts and recognizer as the compiled build.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: fleurs, split: en-us-test}
+  conditions: >-
+    BlueV3 v3.0.1 ONNX FP32 on 100 seeded unique English FLEURS prompts, Noa at speed 1,
+    eight steps with guidance scale 4 and seed 11 plus the chunk index. Wav2Vec2 Base 960h
+    with quantized ONNX weights, greedy CTC decoding and Whisper English normalization.
+  metrics: {wer: 0.1304}

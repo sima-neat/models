@@ -279,8 +279,14 @@ keypoints from a 640x480 image, the model page can show an FP32 baseline instead
 what the unquantized source model scores on the same inputs (and normally the same
 protocol). A standalone `scripts/fp32_baseline_accuracy.py` measures it by hand on a host. It runs an
 FP32 ONNX with ONNX Runtime and scores it with the model's own `accuracy.py`,
-so only the model execution differs from the DevKit stage. It reads the graph the
-model's `convert.py` published, which is the graph `compile.py` compiles:
+so only the model execution differs from the DevKit stage. Most baselines
+read the graph that `convert.py` published and `compile.py` compiles. When
+conversion splits a guided step between the host and the accelerator, use
+the original graph to check the split as well as quantization. For example,
+BlueV3 scores the four original ONNX graphs with the same English prompts,
+voice, seeds and recognizer as its DevKit run.
+
+For SuperGlue, run the converted graph with the extracted keypoints.
 
 ```bash
 PYTHONPATH=tools python models/superglue_outdoor/scripts/fp32_baseline_accuracy.py \

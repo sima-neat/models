@@ -233,8 +233,14 @@ each one as not timed. The shared dataset-image test in
 `tests/benchmark/test_performance.py` checks the sample, the tensors and the
 benchmark request.
 
-A speech recognition model measures recordings of its first accuracy dataset, and
-every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
+BlueV3 selects 12 distinct English FLEURS test prompts that each fit one
+chunk, spread across the range of phoneme lengths. A checksum fixes their
+token IDs. Timing starts at those IDs and ends at peak-limited audio, so it
+includes the CPU duration predictor and text encoder. It excludes text
+normalization, phonemization and the recognizer used to measure word errors.
+
+Speech recognition models use the same timing code to measure recordings
+from their first accuracy dataset. Parakeet TDT 0.6B v3,
 Nemotron 3.5 ASR Streaming 0.6B 320 ms, Fluid Speech Pro, and the Whisper models
 read FLEURS en-US test here, and their accuracy also scores LibriSpeech test-other;
 Nemotron 80 ms scores FLEURS alone.
@@ -522,6 +528,14 @@ it did not measure, and Sentinel provides 0 samples for a reading it did not
 take; those metrics are absent from the report and the browser shows them as
 unavailable. A missing required metric fails the stage before
 publication.
+
+A text-to-speech report can also show how much speech the pipeline produces.
+For a fixed mix of prompts, count only the valid samples completed during
+the throughput pass. Stop the sample count and the clock together.
+
+| Metric | Reading |
+| --- | --- |
+| `tts_rtfx` | Seconds of generated audio per wall second, calculated as valid samples divided by sample rate and elapsed seconds |
 
 `model_report` reads these Sentinel metrics from the telemetry, each over the
 throughput pass:

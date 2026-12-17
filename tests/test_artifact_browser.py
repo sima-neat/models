@@ -1477,6 +1477,7 @@ def test_performance_rendering_reads_the_model_report_and_is_charted() -> None:
     assert "const tiles = kpiTiles(performance) + socPowerTiles(" in script
     # A speech recognition report's headline is RTFx with the latency of one step.
     assert 'const SPEECH_KPI_METRICS = ["rtfx", "latency_avg_ms"];' in script
+    assert '["Speech generation speed", ["tts_rtfx"],' in script
     assert '"Performance Details", details.markup' in script
     for card in ['["performance", "Performance"', '["temperature", "Temperature (Junction)"', '["cpu", "CPU"',
                  '["power", "Power"', '["memory", "Memory"']:

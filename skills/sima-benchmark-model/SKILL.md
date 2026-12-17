@@ -67,9 +67,9 @@ describes.
    - When the model has an accuracy dataset, extract it under
      `/media/nvme/datasets/<source id>` as
      [accuracy](references/accuracy.md#get-the-dataset) describes. A
-     performance run needs that split too, because a published
-     `performance.py` picks its one benchmark image from it with a fixed seed.
-     The `workload` line of a published report names that image.
+     performance run needs that split too. The model's `performance.py`
+     selects a fixed input or set of inputs, such as an image, recordings
+     or text prompts. The report's `workload` describes that selection.
 
    Done when `~/pyneat/bin/python -c 'import pyneat; print(pyneat.__version__)'`
    prints a version, both clocks read their target, the run folder holds the

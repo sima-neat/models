@@ -256,6 +256,20 @@ A model that carries state from one input to the next cannot give every stage a
 different input. EdgeTAM's throughput pass lets only the image encoder work
 ahead, while one thread runs the stateful stages in order.
 
+### Text to speech
+
+Sentences vary in length, so BlueV3 runs complete cycles of the same prompts
+in both passes. Its throughput pass counts completed sentences and the audio
+samples they produce after the script removes padding and limits the peak.
+For example, the vocoder always decodes 192 frames, but a sentence with 100
+valid frames contributes only `100 × 3072` samples.
+
+Record both counts and the elapsed time together before draining the queue.
+Otherwise, a sentence that finishes after the timer stops can inflate the
+result. Divide the sentence count by the elapsed seconds for `throughput_fps`.
+For `tts_rtfx`, divide the sample count by the sample rate (44,100 Hz for
+BlueV3) and then by the same elapsed seconds.
+
 ## Independent components
 
 Components that run independently, such as CLIP's image and text encoders, are

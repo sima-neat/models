@@ -63,7 +63,8 @@ image that has keypoint labels, in a fixed order. It passes the population and
 the limit to `sample` from `model_inputs.subset`. Without a limit, `sample`
 returns the whole population. With one, it returns that many, drawn with
 `random.Random(0)` and kept in the population's order, the same draw in every
-model. A speech model that scores one dataset draws its recordings with
+model. For text to speech, pass the sorted, distinct prompt texts to
+`subset.sample`. A speech recognition model that scores one dataset draws its recordings with
 `fleurs.sample`, which selects the same way; one that scores several passes each
 dataset's recordings and the limit to `subset.sample`, clamped to that dataset's
 size (speech recognition, below). A protocol that counts classes or pairs passes those to `sample`
@@ -161,6 +162,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | FLEURS | automatic speech recognition | `wer` |
+| FLEURS | text to speech | `wer` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
 | LibriSpeech | automatic speech recognition | `wer` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
@@ -236,3 +238,13 @@ image's k-NN result changed.
 
 Before you record a speech baseline, read the transcripts with the most errors
 to verify that no recording hit a decoding failure or truncation.
+
+## Score synthesized speech with a recognizer
+
+For text to speech, synthesize each distinct prompt once. Join its chunks
+before transcription and compare the transcript with the normalized prompt.
+Sum word edits and reference words across the corpus before dividing. Use
+the same prompts, voice, noise seeds, recognizer, resampling and normalization
+for the float and compiled runs. Compare their word error rates in percentage
+points. Recognition errors affect both scores, and neither score measures
+naturalness. Listen to paired clips as a separate check.
