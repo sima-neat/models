@@ -251,7 +251,7 @@ jobs:
         id: plan
         env:
           VULCAN_ARTIFACT_REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
-          MODEL_REGISTRY_IAM_READ_API_URL: ${{ needs.select.outputs.vulcan_environment == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}
+          MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL || vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           COMPILER_IDENTITY: ${{ needs.select.outputs.model_compiler_identity }}
           BASE_BRANCHES: ${{ needs.select.outputs.base_branches }}
@@ -283,7 +283,7 @@ jobs:
           # Benchmarks run on Modalix boards only.
           benchmark_matrix="$(jq -c '{include: [.benchmark.include[] | select(.target == "modalix")]}' <<< "$plan")"
           compile_count="$(jq -r '.include | length' "$compile_matrix_file")"
-          candidate_matrix="$(jq -c '{include: [.include[] | select(.build_on_demand and .runner_script != "scripts/run_llima_compilation.sh") | {model_id, build_profile_id}] | unique}' "$compile_matrix_file")"
+          candidate_matrix="$(jq -c '{include: [.include[] | select(.build_on_demand and .runner_script != "scripts/run_llima_compilation.sh")] | group_by(.model_id,.build_profile_id) | map({model_id: .[0].model_id, build_profile_id: .[0].build_profile_id, invocations: map(.compile_invocation_id)})}' "$compile_matrix_file")"
           candidate_count="$(jq -r '.include | length' <<< "$candidate_matrix")"
           benchmark_count="$(jq -r '.include | length' <<< "$benchmark_matrix")"
           {
@@ -405,7 +405,7 @@ jobs:
           FORCE_REBUILD_ALL: ${{ inputs.force_rebuild_all }}
           REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           MODEL_REGISTRY_CONVERSIONS: ${{ needs.plan.outputs.conversion_sources || '{}' }}
-          MODEL_REGISTRY_IAM_READ_API_URL: ${{ needs.select.outputs.vulcan_environment == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}
+          MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL || vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           AWS_REGION: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
           ARTIFACT_BUCKET: ${{ needs.resolve-vulcan-config.outputs.artifact_bucket }}
@@ -483,7 +483,7 @@ jobs:
       MODEL_ID: ${{ matrix.model_id }}
       BUILD_PROFILE_ID: ${{ matrix.build_profile_id }}
       REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
-      MODEL_REGISTRY_IAM_READ_API_URL: ${{ needs.select.outputs.vulcan_environment == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}
+      MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
       REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL || vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
       AWS_REGION: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
       ARTIFACT_BUCKET: ${{ needs.resolve-vulcan-config.outputs.artifact_bucket }}
@@ -497,18 +497,29 @@ jobs:
           cache: pip
       - run: python -m pip install .
 
-      - name: Download every invocation of this model/profile
-        uses: actions/download-artifact@v7
-        with:
-          pattern: compiler-output-${{ matrix.model_id }}-${{ matrix.build_profile_id }}-*
-          path: _invocations
-
       - name: Configure artifact-registry publisher credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
           role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
           role-session-name: models-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Resolve compiler output policy
+        id: delivery
+        run: python -m model_registry.compiler_transfer policy >> "$GITHUB_OUTPUT"
+
+      - name: Collect restricted invocations privately
+        if: steps.delivery.outputs.public == 'false'
+        env:
+          INVOCATIONS: ${{ toJSON(matrix.invocations) }}
+        run: python -m model_registry.compiler_transfer collect
+
+      - name: Download every invocation of this model/profile
+        if: steps.delivery.outputs.public == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          pattern: compiler-output-${{ matrix.model_id }}-${{ matrix.build_profile_id }}-*
+          path: _invocations
 
       - name: Restore publication receipts from earlier attempts
         if: github.run_attempt != '1'
@@ -591,7 +602,7 @@ jobs:
           BASE_BRANCHES: ${{ needs.select.outputs.base_branches }}
           REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           MODEL_REGISTRY_CONVERSIONS: ${{ needs.plan.outputs.conversion_sources || '{}' }}
-          MODEL_REGISTRY_IAM_READ_API_URL: ${{ needs.select.outputs.vulcan_environment == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}
+          MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL || vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           AWS_REGION: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
           ARTIFACT_BUCKET: ${{ needs.resolve-vulcan-config.outputs.artifact_bucket }}
@@ -712,7 +723,7 @@ jobs:
       - name: Publish the selection and the platform default
         env:
           REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
-          MODEL_REGISTRY_IAM_READ_API_URL: ${{ needs.select.outputs.vulcan_environment == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}
+          MODEL_REGISTRY_IAM_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL || vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
           AWS_REGION: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
           ARTIFACT_BUCKET: ${{ needs.resolve-vulcan-config.outputs.artifact_bucket }}

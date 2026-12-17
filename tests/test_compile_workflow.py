@@ -676,8 +676,9 @@ def test_native_candidates_are_not_published_again_by_the_multi_invocation_job()
               "runner_script": "scripts/run_llima_compilation.sh"}
     generic = {"model_id": "vision", "build_profile_id": "w8a8", "build_on_demand": True,
                "runner_script": "scripts/run_model_compilation.sh"}
-    assert run_jq(program, {"include": [native, generic, generic, {**generic, "build_on_demand": False}]}) == {
-        "include": [{"model_id": "vision", "build_profile_id": "w8a8"}],
+    entries = [{**generic, "compile_invocation_id": name} for name in ("encoder", "decoder")]
+    assert run_jq(program, {"include": [native, *entries, {**generic, "build_on_demand": False}]}) == {
+        "include": [{"model_id": "vision", "build_profile_id": "w8a8", "invocations": ["encoder", "decoder"]}],
     }
 
 
@@ -1019,7 +1020,7 @@ def test_self_hosted_compile_holds_no_publication_credentials() -> None:
 
     assert compile_job["permissions"] == {"contents": "read", "id-token": "write"}
     credentials = step(compile_job, "Configure read-only conversion registry credentials")
-    assert credentials["if"] == "${{ inputs.vulcan_environment == 'production' && inputs.conversion_sources != '{}' }}"
+    assert credentials["if"] == "${{ inputs.conversion_sources != '{}' }}"
     assert credentials["with"]["output-env-credentials"] == "false"
     assert credentials["with"]["output-credentials"] == "true"
     compile_env = step(compile_job, "Compile the invocation with its model's compile script")["env"]
@@ -1033,7 +1034,7 @@ def test_self_hosted_compile_holds_no_publication_credentials() -> None:
         "Resource": "arn:aws:execute-api:${{ inputs.aws_region }}:*:*/*/GET/v1/runs/*/artifacts/onnx",
     }]
     assert compile_job["env"]["MODEL_REGISTRY_IAM_READ_API_URL"] == (
-        "${{ inputs.vulcan_environment == 'production' && vars.VULCAN_ARTIFACT_REGISTRY_API_URL || '' }}"
+        "${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}"
     )
     assert "${{ secrets." not in text
     for item in compile_job["steps"]:
@@ -1056,7 +1057,9 @@ def test_conversion_fetch_steps_receive_isolated_reader_credentials() -> None:
         }
         assert step(compile_job, name).get("env", {}) == expected
     # Dataset downloads must keep the runner's default AWS credential chain.
-    for env in [compile_job["env"], *(item.get("env", {}) for item in compile_job["steps"])]:
+    upload = step(compile_job, "Upload restricted compiler output privately")
+    assert upload["env"]["AWS_SESSION_TOKEN"] == "${{ steps.transfer.outputs.aws-session-token }}"
+    for env in [compile_job["env"], *(item.get("env", {}) for item in compile_job["steps"] if item != upload)]:
         assert not {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} & env.keys()
 
 
@@ -1121,7 +1124,10 @@ def test_compile_tests_check_the_build_before_its_publication() -> None:
     assert step_index(compile_job, "Test the build with its model's compile tests") < step_index(
         compile_job, "Retain the complete compiler output"
     )
-    assert "if" not in step(compile_job, "Retain the complete compiler output")
+    assert step(compile_job, "Retain the complete compiler output")["if"] == "steps.delivery.outputs.public == 'true'"
+    private = step(compile_job, "Upload restricted compiler output privately")
+    assert private["if"] == "steps.delivery.outputs.public == 'false'"
+    assert "compiler_transfer upload" in private["run"]
     assert workflow["jobs"]["publish"]["needs"] == "compile"
     # pytest is installed before compiling, and only the test step puts it on PYTHONPATH.
     install = step(compile_job, "Install pytest for the model's compile tests")["run"]
@@ -1229,9 +1235,9 @@ def test_build_publication_runner_and_steps(runner_script: str, runner_environme
     order = [
         step_index(publish, name)
         for name in (
+            "Configure artifact-registry publisher credentials",
             "Download this compiler output",
             "Verify the complete component set",
-            "Configure artifact-registry publisher credentials",
             "Publish the complete component set",
             "Assemble the packages this build completes",
             "Publish the finalized packages",
