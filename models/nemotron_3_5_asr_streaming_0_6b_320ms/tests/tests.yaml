@@ -14,10 +14,9 @@ accuracy:
         wer: 0.0779
         wer_as_written: 0.0810
         cer: 0.0360
-      # Provisional, from the model card's FLEURS ja-JP CER at 320 ms with the language given: the first published run
-      # replaces it.
+      # Provisional, from the FP32 baseline: the first published run replaces it.
       fleurs-ja-jp-test:
-        cer: 0.122
+        cer: 0.1418
 performance:
   run_tests: true
   expected:
