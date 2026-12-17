@@ -250,6 +250,18 @@ BlueV3 and Supertonic 3 need 16 vector-estimator inferences, eight batch-2 steps
 per sentence. A result near that rate is limited by the MLA, and one well below it
 by the CPU work or the pipeline.
 
+When ONNX Runtime sessions share CPU cores, idle threads in one session can
+keep checking for work while another session needs those cores. Test one
+session at a time with
+`options.add_session_config_entry("session.intra_op.allow_spinning", "0")`
+before creating it. Compare throughput and single-request latency on the
+same inputs because waking sleeping threads can add latency.
+
+On a Modalix DevKit with nine logical CPUs available to three workers, each
+BlueV3 CPU session used four threads. Letting only the duration predictor's
+idle threads sleep raised throughput from 8.41 to 9.92 sentences/s over
+1,008 sentences. Mean latency over 36 single requests went from 360 to 362 ms.
+
 A model that carries state from one input to the next cannot give every stage a
 different input. EdgeTAM's throughput pass lets only the image encoder work
 ahead, while one thread runs the stateful stages in order.
