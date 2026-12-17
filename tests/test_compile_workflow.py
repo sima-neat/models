@@ -1168,9 +1168,6 @@ def test_failed_builds_are_reported_after_the_snapshot() -> None:
         job("Compile 2/2 (n … z) / x/y (p) / Publish", "cancelled"),
         job("Compile 2/2 (n … z) / w/v (p) / Publish", "success"),
         *(job(f"Compile 2/2 (n … z) / w/v (p) / Benchmark / {name}", "failure") for name in benchmark_names),
-        # A batch that fails before its builds start is listed under its own name.
-        job("Compile 3/3 (s … u)", "failure"),
-        job("Compile 1/3 (a … f)", "skipped"),
     ]}, {"jobs": [
         # A published build's failed benchmark reports itself; the build's catalog entry is not pending.
         *(job(f"a/b (p) / Benchmark / {name}", "failure") for name in benchmark_names),
@@ -1180,8 +1177,43 @@ def test_failed_builds_are_reported_after_the_snapshot() -> None:
     failed = run_jq(program, pages)
     assert [item["name"] for item in failed] == [
         "a/b (p) / Compile", "e/f (p) / Publish", "i/j (p) / Publish",
-        "Compile 1/2 (a … m) / k/l (p) / Compile", "Compile 2/2 (n … z) / x/y (p) / Publish", "Compile 3/3 (s … u)",
+        "Compile 1/2 (a … m) / k/l (p) / Compile", "Compile 2/2 (n … z) / x/y (p) / Publish",
     ]
+
+
+
+def run_report(tmp_path: Path, started: int, selected: int) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run the report step on a run whose first ``started`` of ``selected`` builds started and published."""
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    report = step(load(WORKFLOW)["jobs"]["report-partial-publication"], "List the builds that did not publish")
+    names = [f"Compile 1/1 (m0 … m9) / m{index}/w8a8 (w8a8) / {name}" for index in range(started)
+             for name in ("Compile", "Publish")]
+    pages = tmp_path / "pages.json"
+    pages.write_text(json.dumps([{"jobs": [
+        {"name": name, "conclusion": "success", "html_url": "https://example.test"} for name in names
+    ]}]), encoding="utf-8")
+    summary = tmp_path / "summary"
+    env = {
+        "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "1", "PAGES": str(pages), "BUILD_COUNT": str(selected),
+    }
+    return run_step(report, tmp_path, env, {"gh": '#!/usr/bin/env bash\ncat "$PAGES"\n'}), summary
+
+
+def test_the_report_passes_when_every_selected_build_published(tmp_path: Path) -> None:
+    result, summary = run_report(tmp_path, started=3, selected=3)
+
+    assert result.returncode == 0, result.stderr
+    assert summary.read_text(encoding="utf-8") == "All selected model builds published.\n"
+
+
+def test_the_report_fails_when_a_selected_build_never_started(tmp_path: Path) -> None:
+    # A compile batch that fails before its builds start lists no job, so only the count of builds shows it.
+    result, _ = run_report(tmp_path, started=2, selected=3)
+
+    assert result.returncode == 1
+    assert "::error::1 build(s) never started; see the run's annotations." in result.stdout
 
 
 # Reusable build workflow: compile on the self-hosted compiler

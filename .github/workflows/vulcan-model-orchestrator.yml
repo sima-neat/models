@@ -801,6 +801,8 @@ jobs:
       - name: List the builds that did not publish
         env:
           GH_TOKEN: ${{ github.token }}
+          # authorize-runner-matrix keeps every planned build or fails, so compile starts this many builds.
+          BUILD_COUNT: ${{ needs.plan.outputs.compile_count }}
         run: |
           set -euo pipefail
           jobs="$RUNNER_TEMP/run-jobs.json"
@@ -818,21 +820,33 @@ jobs:
             sleep $(( attempt * 15 ))
           done
           # A build's own jobs end in / Compile or / Publish; its nested benchmark jobs report their own failures.
-          # A batch that fails before its builds start is listed as one job, Compile <k>/<n> (<first> … <last>).
           jq '[.[].jobs[] | select(
-                (.name | test(" / (Compile|Publish)$") or test("^Compile [0-9]+/[0-9]+ \\([^/]*\\)$")) and
+                (.name | test(" / (Compile|Publish)$")) and
                 .conclusion != "success" and .conclusion != "skipped"
               ) | {name, conclusion, html_url}]' "$jobs" > "$failed"
           count="$(jq 'length' "$failed")"
-          if (( count == 0 )); then
+          # A compile batch that fails before its builds start lists no job, only a run annotation.
+          started="$(jq '[.[].jobs[] | select(.name | test(" / Compile$"))] | length' "$jobs")"
+          missing=$(( BUILD_COUNT - started ))
+          if (( count == 0 && missing <= 0 )); then
             echo "All selected model builds published." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           {
             echo "## Partial model publication"
             echo
-            echo "Every other build published on its own. These jobs failed or were cancelled; their catalog entries stay pending:"
-            jq -r '.[] | "- [\(.name)](\(.html_url)) — \(.conclusion)"' "$failed"
+            if (( count > 0 )); then
+              echo "Every other build published on its own. These jobs failed or were cancelled; their catalog entries stay pending:"
+              jq -r '.[] | "- [\(.name)](\(.html_url)) — \(.conclusion)"' "$failed"
+            fi
+            if (( missing > 0 )); then
+              echo "$missing build(s) never started; see the run's annotations."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::error::$count model build job(s) did not publish."
+          if (( count > 0 )); then
+            echo "::error::$count model build job(s) did not publish."
+          fi
+          if (( missing > 0 )); then
+            echo "::error::$missing build(s) never started; see the run's annotations."
+          fi
           exit 1
