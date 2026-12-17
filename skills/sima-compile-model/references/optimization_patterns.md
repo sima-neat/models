@@ -192,3 +192,29 @@
 - **Guards:** Reject trainable or mutable tables, device-state-dependent lookups,
   or cases where transfer cost outweighs the removed graph/storage. Include the
   runtime consumer because this changes the model contract.
+
+## `projection-before-upsample`
+
+- **Match:** A `Resize` that upsamples with `mode: linear` and feeds only a 1x1
+  convolution with stride 1, dilation 1, no padding, and constant weights and
+  bias. A decoder that upsamples a feature map and then projects its channels
+  has this shape.
+- **Rewrite:** Swap the two: `Conv(Resize(x))` becomes `Resize(Conv(x))`, with
+  the convolution's output name kept on the `Resize` for its consumers. Both are
+  linear, the convolution mixes channels pixel by pixel, and the bilinear
+  weights of each output pixel sum to 1, so the bias passes through unchanged and
+  the result is exact. The convolution then runs on the smaller grid, a quarter
+  of the pixels for a 2x upsample, and the `Resize` moves fewer channels when
+  the projection reduces them. In MiDaS v2.1 Small, moving its four decoder
+  projections cut the `w8a8` MLA stage from 804 to 782 µs, and raised throughput
+  from 1217.5 to 1247.5 FPS (+2.5%) on a Modalix DevKit, with the same accuracy.
+- **Guards:** Do not swap a `Resize` whose output has another consumer, a
+  `tf_crop_and_resize` resize that can write `extrapolation_value`, a cubic or
+  nearest resize unless its exactness is proven separately, or a convolution
+  with a spatial kernel, stride, padding, or an activation between the two.
+  Do not swap a `Resize` that changes the batch or channel size: its `scales`
+  must be 1 on those axes, or its `sizes` must equal its input there. When its
+  `sizes` covers the channel axis, set that entry to the convolution's output
+  channels, because the moved `Resize` would otherwise restore the old channel
+  count; a `sizes` that `axes` limits to the spatial axes stays as it is. Check the rewritten graph against the original with ONNX Runtime on several
+  inputs before compiling.
