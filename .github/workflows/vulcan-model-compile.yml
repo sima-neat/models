@@ -398,7 +398,7 @@ jobs:
             echo '```text'
             (cd "$PROFILE_OUTPUT_DIR" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Retain the complete compiler output
         if: ${{ !inputs.compile_only }}
