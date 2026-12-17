@@ -277,27 +277,22 @@ jobs:
             --compiler-version "$COMPILER_IDENTITY" \
             --branch "$GITHUB_REF_NAME" --base-branches "$BASE_BRANCHES" \
             "${scope_args[@]}")"
-          conversion_file="$RUNNER_TEMP/conversion-sources.json"
-          jq -c .conversion_sources <<< "$plan" > "$conversion_file"
+          echo "conversion_sources=$(jq -c .conversion_sources <<< "$plan")" >> "$GITHUB_OUTPUT"
           compile_matrix_file="$RUNNER_TEMP/compile-matrix.json"
           jq -c '.compile' <<< "$plan" > "$compile_matrix_file"
           # Benchmarks run on Modalix boards only, and a benchmark call reads only these fields of its build.
           benchmark_matrix_file="$RUNNER_TEMP/benchmark-matrix.json"
           jq -c '{include: [.benchmark.include[] | select(.target == "modalix") | {model_id, build_profile_id, compile_invocation_id, stages}]}' <<< "$plan" > "$benchmark_matrix_file"
           compile_count="$(jq -r '.include | length' "$compile_matrix_file")"
-          candidate_matrix_file="$RUNNER_TEMP/candidate-matrix.json"
-          jq -c '{include: [.include[] | select(.build_on_demand and .runner_script != "scripts/run_llima_compilation.sh") | {model_id, build_profile_id}] | unique}' "$compile_matrix_file" > "$candidate_matrix_file"
-          candidate_count="$(jq -r '.include | length' "$candidate_matrix_file")"
+          candidate_matrix="$(jq -c '{include: [.include[] | select(.build_on_demand and .runner_script != "scripts/run_llima_compilation.sh") | {model_id, build_profile_id}] | unique}' "$compile_matrix_file")"
+          candidate_count="$(jq -r '.include | length' <<< "$candidate_matrix")"
           benchmark_count="$(jq -r '.include | length' "$benchmark_matrix_file")"
-          # One strategy expands at most 256 jobs, so the benchmark jobs expand batches. The batches share this job's
-          # output budget with conversion_sources and candidate_matrix.
-          benchmark_batches="$(model-registry split-matrix --matrix "$benchmark_matrix_file" \
-            --other-output "$conversion_file" --other-output "$candidate_matrix_file")"
+          # One strategy expands at most 256 jobs, so the benchmark jobs expand batches.
+          benchmark_batches="$(model-registry split-matrix --matrix "$benchmark_matrix_file")"
           {
-            echo "conversion_sources=$(cat "$conversion_file")"
             echo "compile_matrix_artifact=compile-matrix-$GITHUB_RUN_ATTEMPT"
             echo "compile_count=$compile_count"
-            echo "candidate_matrix=$(cat "$candidate_matrix_file")"
+            echo "candidate_matrix=$candidate_matrix"
             echo "candidate_count=$candidate_count"
             echo "benchmark_batches=$benchmark_batches"
             echo "benchmark_count=$benchmark_count"
@@ -445,8 +440,8 @@ jobs:
             --github-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --base-branches "$BASE_BRANCHES" --git-sha "$GITHUB_SHA"
 
-  # One call per batch of at most 200 builds, so no strategy expands more than GitHub's 256 jobs. Every batch starts
-  # at once, and its wrapper calls vulcan-model-compile.yml once per build.
+  # One call per batch of `split-matrix`, so no strategy expands more than GitHub's 256 jobs. Every batch starts at
+  # once, and its wrapper calls vulcan-model-compile.yml once per build.
   compile:
     name: Compile ${{ matrix.batch }}/${{ matrix.of }} (${{ matrix.first }} … ${{ matrix.last }})
     needs: [select, plan, resolve-vulcan-config, resolve-benchmark-runner, authorize-runner-classes, initialize-catalog]
@@ -633,8 +628,8 @@ jobs:
             --base-branches "$BASE_BRANCHES" \
             --git-sha "$GITHUB_SHA"
 
-  # Benchmarks the reused builds still lack, one call per batch of at most 200 builds and one call per build inside
-  # it. The pending catalog already links every reused build, so its benchmarks need not wait for compiles.
+  # Benchmarks the reused builds still lack, one call per batch of `split-matrix` and one call per build inside it.
+  # The pending catalog already links every reused build, so its benchmarks need not wait for compiles.
   benchmark:
     name: Benchmark ${{ matrix.batch }}/${{ matrix.of }} (${{ matrix.first }} … ${{ matrix.last }})
     needs: [select, plan, resolve-vulcan-config, resolve-benchmark-runner, initialize-catalog]

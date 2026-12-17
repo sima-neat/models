@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import io
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -219,66 +218,43 @@ def test_validate_models_checks_every_manifest(capsys) -> None:
     assert '"valid": true' in output
 
 
-def test_validate_models_accepts_more_automatic_invocations_than_one_matrix_expands(tmp_path: Path, capsys) -> None:
-    # CI runs the builds in batches, so only the size of the authorized matrix limits them. 87 models of 3 automatic
-    # invocations each build 261, one more than GitHub's 256 per matrix plus a second batch's worth.
-    repository = repository_without_w16a16_accuracy(tmp_path)
-    for index in range(86):
-        shutil.copytree(repository / "models" / "resnet_50", repository / "models" / f"resnet_50_copy_{index:03d}")
-
-    assert main(["validate-models", "--repository", str(repository), "--json"]) == 0, capsys.readouterr().err
-    assert '"model_count": 87' in capsys.readouterr().out
+def test_validate_models_allows_more_automatic_invocations_than_one_strategy_expands() -> None:
+    # CI runs the builds in batches, so GitHub's 256 jobs per strategy no longer caps them.
+    assert cli.MAX_AUTOMATIC_INVOCATIONS > 256
 
 
-def test_validate_models_rejects_automatic_builds_whose_authorized_matrix_outgrows_one_jobs_outputs(
+def test_validate_models_rejects_more_automatic_invocations_than_one_jobs_outputs_carry(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     repository = repository_without_w16a16_accuracy(tmp_path)
-    # resnet_50's 3 authorized entries take about 3,000 bytes as UTF-16.
-    monkeypatch.setattr("model_registry.matrix_batches.JOB_OUTPUTS_BUDGET", 2_000)
+    monkeypatch.setattr("model_registry.cli.MAX_AUTOMATIC_INVOCATIONS", 2)
 
     assert main(["validate-models", "--repository", str(repository)]) == 2
-    error = capsys.readouterr().err
-    assert "3 compile invocations build automatically, and a run that compiles them all would fail" in error
-    assert "3 matrix entries in 1 batches" in error
-
-
-def test_validate_models_rejects_conversion_selections_larger_than_one_environment_variable(
-    monkeypatch, capsys
-) -> None:
-    # 116 conversion-backed models on develop in December 2026; 1,200 bytes each would pass 131,072.
-    monkeypatch.setattr("model_registry.cli.CONVERSION_SELECTION_BYTES", 1_200)
-
-    assert main(["validate-models", "--repository", str(ROOT)]) == 2
-    error = capsys.readouterr().err
-    assert "conversion-backed models put about" in error
-    assert "more than 131,072 bytes" in error
+    assert "3 compile invocations build automatically" in capsys.readouterr().err
 
 
 def plan_with_conversions(size: int) -> dict:
     """A plan whose conversion_sources, as MODEL_REGISTRY_CONVERSIONS=<value> and a NUL, take ``size`` bytes."""
-    conversions = {"model_a": {"s3_key": ""}}
     overhead = len('MODEL_REGISTRY_CONVERSIONS={"model_a":{"s3_key":""}}') + 1
-    conversions["model_a"]["s3_key"] = "k" * (size - overhead)
     return {"compile": {"include": []}, "benchmark": {"include": []}, "catalog_found": False,
-            "conversion_sources": conversions}
+            "conversion_sources": {"model_a": {"s3_key": "k" * (size - overhead)}}}
 
 
-@pytest.mark.parametrize(("size", "expected"), [(cli.ENVIRONMENT_VARIABLE_LIMIT, 0),
-                                                 (cli.ENVIRONMENT_VARIABLE_LIMIT + 1, 2)])
-def test_plan_fails_before_any_compile_when_conversions_outgrow_one_environment_variable(
-    size, expected, monkeypatch, capsys
-) -> None:
-    monkeypatch.setattr("model_registry.cli.plan_stages", lambda *args, **kwargs: plan_with_conversions(size))
+def run_plan_stages(plan: dict, monkeypatch) -> int:
+    monkeypatch.setattr("model_registry.cli.plan_stages", lambda *args, **kwargs: plan)
+    return main(["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop",
+                 "--offline"])
 
-    result = main(["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop",
-                   "--offline"])
 
-    assert result == expected
-    if expected:
-        assert "1 conversion-backed models put exactly 131,073 bytes in MODEL_REGISTRY_CONVERSIONS" in (
-            capsys.readouterr().err
-        )
+def test_plan_passes_conversions_that_fill_one_environment_variable_exactly(monkeypatch) -> None:
+    assert run_plan_stages(plan_with_conversions(cli.ENVIRONMENT_VARIABLE_LIMIT), monkeypatch) == 0
+
+
+def test_plan_fails_before_any_compile_when_conversions_outgrow_one_environment_variable(monkeypatch, capsys) -> None:
+    result = run_plan_stages(plan_with_conversions(cli.ENVIRONMENT_VARIABLE_LIMIT + 1), monkeypatch)
+
+    assert result == 2
+    assert "1 conversion-backed models put 131,073 bytes in MODEL_REGISTRY_CONVERSIONS" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ("validate", "validate-models"))

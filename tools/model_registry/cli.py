@@ -19,11 +19,13 @@ from .benchmark_declarations import (
 from .compile_matrix import build_matrix
 from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
 from .documentation import example_apps, load_model_documentation
-from .errors import ModelRegistryError, ValidationError
+from .errors import ModelRegistryError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
+from .matrix_batches import JOB_OUTPUTS_BUDGET, compact_json, split_matrix
 from .mla_stage_simulation import write_mla_stage_simulation
 from .model import (
     build_profile_for,
+    compile_invocations_for,
     component_for,
     component_pipelines,
     load_and_validate_model,
@@ -209,10 +211,6 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
         help="split a matrix into batches one GitHub Actions strategy can expand, within one job's outputs (CI only)",
     )
     split.add_argument("--matrix", type=Path, required=True, help='a JSON file holding {"include": [...]}')
-    split.add_argument(
-        "--other-output", type=Path, action="append", default=[],
-        help="a file holding another output of the same job, which shares its budget; repeat for each",
-    )
 
     base = subcommands.add_parser("resolve-base", help="list the base branches whose catalogs builds may come from")
     base.add_argument("--repository", type=Path, default=Path.cwd())
@@ -545,63 +543,12 @@ def _validate(args: argparse.Namespace) -> int:
     return 0
 
 
-# Approval IDs name the repository, so the size check of a full run's authorized matrix assumes this one.
-REPOSITORY_NAME = "sima-neat/models"
+# authorize-runner-classes outputs the authorized matrix, whose largest entry (LLiMa) takes 1,470 bytes as UTF-16.
+MAX_AUTOMATIC_INVOCATIONS = JOB_OUTPUTS_BUDGET // 1_470
 # Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
 # this many bytes (MAX_ARG_STRLEN). Every compile and publish job gets the plan's conversion_sources in this one.
 ENVIRONMENT_VARIABLE_LIMIT = 131_072
 CONVERSIONS_VARIABLE = "MODEL_REGISTRY_CONVERSIONS"
-# One conversion-backed model's selection there takes 585 to 588 bytes plus its model ID twice (a staging run,
-# December 2026). The allowance leaves room for longer bucket and URL names in another environment.
-CONVERSION_SELECTION_BYTES = 640
-
-
-def _conversions_variable_bytes(value: str) -> int:
-    return len(f"{CONVERSIONS_VARIABLE}={value}".encode()) + 1
-
-
-def _require_conversions_fit_one_variable(size: int, conversion_models: int, measure: str) -> None:
-    if size > ENVIRONMENT_VARIABLE_LIMIT:
-        raise ModelRegistryError(
-            f"{conversion_models} conversion-backed models put {measure} {size:,} bytes in {CONVERSIONS_VARIABLE}, "
-            f"which every compile and publish job receives, and Linux refuses to start a step when one environment "
-            f"variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} bytes. Pass conversion_sources to those jobs "
-            "as a file before adding conversion-backed models"
-        )
-
-
-def _require_full_run_fits_authorization_outputs(models: dict[str, dict]) -> None:
-    """Fail when a run that compiles every automatic build would outgrow authorize-runner-classes' job outputs.
-
-    The job outputs the authorized matrix in batches, and GitHub caps one job's outputs in bytes. Entries differ
-    by a quarter in size, so the check measures the matrix that run would authorize rather than count builds.
-    """
-    from .matrix_batches import split_matrix
-
-    automatic = sorted(model_id for model_id, model in models.items() if not model.get("build-on-demand", False))
-    planned = build_matrix(models, automatic, conversion_sources={})["include"]
-    # A planned entry carries its compile fingerprint, and authorization adds the runner fields. This spec approves
-    # every request, as Vulcan must for the run to start.
-    approvals = {
-        "model_runner_approvals_schema_version": 3,
-        "model_runner_approvals_revision": "0" * 64,
-        "model_runner_approvals": [
-            {"repository": REPOSITORY_NAME, "model_id": model_id, "maximum_runner_class": "most-expensive",
-             "approved_by": "size check", "reason": "size check", "evidence": "size check", "allow_on_demand": True}
-            for model_id in automatic
-        ],
-    }
-    authorized = authorize_runner_matrix(
-        {"include": [{**entry, "compile_fingerprint": "0" * 64} for entry in planned]}, approvals,
-        repository=REPOSITORY_NAME,
-    )
-    try:
-        split_matrix(authorized)
-    except ValidationError as exc:
-        raise ModelRegistryError(
-            f"{len(planned)} compile invocations build automatically, and a run that compiles them all would fail "
-            f"to authorize them: {exc}"
-        ) from exc
 
 
 def _validate_models(args: argparse.Namespace) -> int:
@@ -619,17 +566,17 @@ def _validate_models(args: argparse.Namespace) -> int:
             is_genai=any(c["interface"]["format"] == "huggingface" for c in model["components"]),
         )
     load_representative_models(repository, models)
-    _require_full_run_fits_authorization_outputs(models)
-    # A push plans the conversion of every conversion-backed model, whichever models it compiles.
-    conversion_models = sorted(
-        model_id for model_id, model in models.items() if model["components"][0]["source"]["type"] == "conversion"
+    automatic_invocations = sum(
+        len(compile_invocations_for(profile))
+        for model in models.values() if not model.get("build-on-demand", False)
+        for profile in model["build_profiles"]
     )
-    _require_conversions_fit_one_variable(
-        _conversions_variable_bytes("{}")
-        + sum(CONVERSION_SELECTION_BYTES + 2 * len(model_id) for model_id in conversion_models),
-        len(conversion_models),
-        "about",
-    )
+    if automatic_invocations > MAX_AUTOMATIC_INVOCATIONS:
+        raise ModelRegistryError(
+            f"{automatic_invocations} compile invocations build automatically, and one job's outputs carry at most "
+            f"{MAX_AUTOMATIC_INVOCATIONS} authorized entries: a run that builds every model would exceed them "
+            "(agents/rules.md#limits)"
+        )
     result = {"model_count": len(models), "model_ids": sorted(models), "valid": True}
     print(json.dumps(result, sort_keys=True) if args.json_output else f"Valid models: {len(models)}")
     return 0
@@ -846,9 +793,14 @@ def _plan_stages(args: argparse.Namespace) -> int:
         conversion_client=SigV4RegistryClient(args.api_url, args.aws_region) if args.api_url else None,
     )
     conversions = json.dumps(result["conversion_sources"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    _require_conversions_fit_one_variable(
-        _conversions_variable_bytes(conversions), len(result["conversion_sources"]), "exactly"
-    )
+    variable_bytes = len(f"{CONVERSIONS_VARIABLE}={conversions}".encode()) + 1
+    if variable_bytes > ENVIRONMENT_VARIABLE_LIMIT:
+        raise ModelRegistryError(
+            f"{len(result['conversion_sources'])} conversion-backed models put {variable_bytes:,} bytes in "
+            f"{CONVERSIONS_VARIABLE}, which every compile and publish job receives, and Linux refuses to start a step "
+            f"when one environment variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} bytes. Pass "
+            "conversion_sources to those jobs as a file"
+        )
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -871,15 +823,11 @@ def _check_main_merge(args: argparse.Namespace) -> int:
 
 
 def _split_matrix(args: argparse.Namespace) -> int:
-    from .matrix_batches import compact_json, split_matrix
-
     try:
         matrix = json.loads(args.matrix.read_text(encoding="utf-8"))
-        # A step writes each output with $(cat <file>), which drops the final newline.
-        other_outputs = [path.read_text(encoding="utf-8").rstrip("\n") for path in args.other_output]
     except (OSError, json.JSONDecodeError) as exc:
         raise ModelRegistryError(f"could not read the matrix to split: {exc}") from exc
-    print(compact_json(split_matrix(matrix, other_outputs=other_outputs)))
+    print(compact_json(split_matrix(matrix)))
     return 0
 
 

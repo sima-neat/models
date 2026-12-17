@@ -1,9 +1,6 @@
 name: Vulcan Model Compile Batch
 
-# Calls vulcan-model-compile.yml once per build of one batch. GitHub expands one strategy into at most 256 jobs, so
-# the orchestrator's compile job expands the batches of `split-matrix` and calls this workflow per batch. Every
-# batch starts at once. Each input except builds passes through unchanged. No concurrency group, which would cancel
-# waiting batches, and no outputs: each build publishes on its own.
+# Calls vulcan-model-compile.yml once per build of one batch (agents/references/ci-flow.md#matrix-batches).
 
 on:
   workflow_call:
@@ -29,12 +26,10 @@ on:
         required: true
         type: string
       base_branches:
-        description: Comma-separated branches whose catalogs builds may come from; empty for none
         required: false
         type: string
         default: ""
       publishable:
-        description: Whether this build updates the branch catalog
         required: true
         type: boolean
       aws_region:
@@ -50,11 +45,9 @@ on:
         required: true
         type: string
       vulcan_config:
-        description: JSON outputs of vulcan-resolve-config.yml, for the benchmarks
         required: true
         type: string
       devkit_runner:
-        description: JSON outputs of vulcan-resolve-modalix-runner.yml, for the benchmarks
         required: true
         type: string
 
