@@ -195,11 +195,13 @@ label, the runner class, the runner market, and `model-id-…`, `build-profile-i
    `compile-result.json` with provenance: sources, calibration, compiler, fingerprint,
    commit, and runner.
 6. `scripts/run_model_tests.sh compile` runs the model's compile tests.
-7. The job uploads the output as `compiler-output-<model>-<profile>-<invocation>`.
+7. The job uploads each invocation to private encrypted storage scoped to this workflow run.
+   Only the registry can issue public model downloads, using the current develop catalog.
+   GitHub artifacts cannot enforce a later license correction.
 
 A failing test stops the job before the upload, so the build stays unpublished.
 
-In production, when the run's plan selected any conversion, every compile job of the run
+In both environments, when the run's plan selected any conversion, every compile job of the run
 gets a restricted registry session before step 4 and a fresh one before step 5. The
 condition is the run's `conversion_sources`, not the build's own source
 ([private production reads](publication.md#private-production-reads)).
@@ -210,8 +212,8 @@ Runs on a GitHub-hosted runner for an ONNX build. An LLiMa build uses a self-hos
 Ubuntu runner of the default class. The job is skipped for an on-demand build that is not
 LLiMa, because `publish-candidates` publishes those.
 
-1. `validate-compile-outputs` checks the complete component set.
-2. The job assumes the publisher role.
+1. The job assumes the publisher role and downloads the private compiler output.
+2. `validate-compile-outputs` checks the complete component set.
 3. `model-registry publish` records one compile run per component.
 4. `assemble-package --all` and `publish-package` assemble and record the package.
 5. `publish-catalog --compiled-dir --package-dir` records the build in the branch catalog.

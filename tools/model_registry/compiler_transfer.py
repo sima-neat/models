@@ -10,15 +10,6 @@ from pathlib import Path
 
 import boto3
 
-from .model import load_model
-from .registry import LICENSES_RELATIVE_PATH, _catalog_license
-
-
-def public_output(root: Path, model_id: str) -> bool:
-    model = load_model(root / "models" / model_id)
-    licenses = json.loads((root / LICENSES_RELATIVE_PATH).read_text(encoding="utf-8"))
-    return _catalog_license(model, licenses)["downloadable"] is True
-
 
 def transfer(client, bucket: str, key: str, directory: Path, *, upload: bool) -> None:
     with tempfile.TemporaryDirectory() as scratch:
@@ -44,12 +35,9 @@ def main() -> None:
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["policy", "upload", "download", "collect"])
+    parser.add_argument("action", choices=["upload", "download", "collect"])
     action = parser.parse_args().action
     model = os.environ["MODEL_ID"]
-    if action == "policy":
-        print("public=true" if public_output(Path.cwd(), model) else "public=false")
-        return
     profile = os.environ["BUILD_PROFILE_ID"]
     # Run IDs survive partial reruns. Reuse outputs from successful sibling jobs.
     run = os.environ["GITHUB_RUN_ID"]

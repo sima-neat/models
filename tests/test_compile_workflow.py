@@ -1057,7 +1057,7 @@ def test_conversion_fetch_steps_receive_isolated_reader_credentials() -> None:
         }
         assert step(compile_job, name).get("env", {}) == expected
     # Dataset downloads must keep the runner's default AWS credential chain.
-    upload = step(compile_job, "Upload restricted compiler output privately")
+    upload = step(compile_job, "Upload compiler output privately")
     assert upload["env"]["AWS_SESSION_TOKEN"] == "${{ steps.transfer.outputs.aws-session-token }}"
     for env in [compile_job["env"], *(item.get("env", {}) for item in compile_job["steps"] if item != upload)]:
         assert not {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} & env.keys()
@@ -1110,7 +1110,7 @@ def test_compile_script_runs_in_activated_model_compiler_shell() -> None:
             "Compile the invocation with its model's compile script",
             "Verify every MPK and record its provenance",
             "Test the build with its model's compile tests",
-            "Retain the complete compiler output",
+            "Upload compiler output privately",
         )
     ]
     assert order == sorted(order)
@@ -1122,12 +1122,10 @@ def test_compile_tests_check_the_build_before_its_publication() -> None:
     script = step(compile_job, "Test the build with its model's compile tests")["run"]
 
     assert step_index(compile_job, "Test the build with its model's compile tests") < step_index(
-        compile_job, "Retain the complete compiler output"
+        compile_job, "Upload compiler output privately"
     )
-    assert step(compile_job, "Retain the complete compiler output")["if"] == "steps.delivery.outputs.public == 'true'"
-    private = step(compile_job, "Upload restricted compiler output privately")
-    assert private["if"] == "steps.delivery.outputs.public == 'false'"
-    assert "compiler_transfer upload" in private["run"]
+    assert not any(item.get("uses", "").startswith("actions/upload-artifact") for item in compile_job["steps"])
+    assert "if" not in step(compile_job, "Upload compiler output privately")
     assert workflow["jobs"]["publish"]["needs"] == "compile"
     # pytest is installed before compiling, and only the test step puts it on PYTHONPATH.
     install = step(compile_job, "Install pytest for the model's compile tests")["run"]
@@ -1205,7 +1203,7 @@ def test_every_component_mpk_records_runner_and_input_provenance() -> None:
 def test_build_publication_runner_and_steps(runner_script: str, runner_environment: str) -> None:
     jobs = load(BUILD_WORKFLOW)["jobs"]
     compile_job, publish = jobs["compile"], jobs["publish"]
-    upload = step(compile_job, "Retain the complete compiler output")
+    upload = step(compile_job, "Upload compiler output privately")
     download = step(publish, "Download this compiler output")
 
     assert publish["needs"] == "compile"
@@ -1223,8 +1221,9 @@ def test_build_publication_runner_and_steps(runner_script: str, runner_environme
     )
     assert publish["permissions"] == {"actions": "write", "contents": "read", "id-token": "write"}
     assert publish["outputs"] == {"package_count": "${{ steps.packages.outputs.count }}"}
-    assert upload["with"]["name"].startswith("compiler-output-")
-    assert download["with"]["name"] == upload["with"]["name"]
+    assert "compiler_transfer upload" in upload["run"]
+    assert "compiler_transfer download" in download["run"]
+    assert "if" not in download
     assert "continue-on-error" not in download
     verify = step(publish, "Verify the complete component set")["run"]
     assert "validate-compile-outputs" in verify
@@ -1358,9 +1357,11 @@ def test_candidates_join_every_invocation_and_never_promote_catalog() -> None:
     assert job["runs-on"] == "ubuntu-latest"
     assert job["environment"] == "${{ needs.select.outputs.vulcan_environment }}"
     steps = job["steps"]
-    download = next(item for item in steps if item.get("uses") == "actions/download-artifact@v7")
-    assert download["with"]["pattern"].endswith("-${{ matrix.build_profile_id }}-*")
-    assert not download["with"].get("merge-multiple", False)
+    collect = step(job, "Collect compiler invocations privately")
+    assert "compiler_transfer collect" in collect["run"]
+    assert "if" not in collect
+    assert collect["env"]["INVOCATIONS"] == "${{ toJSON(matrix.invocations) }}"
+    assert "compiler-output-" not in yaml.safe_dump(steps)
     text = "\n".join(item.get("run", "") for item in steps)
     assert "model-registry publish-candidate" in text
     assert "model-registry publish-branch-deployment" in text

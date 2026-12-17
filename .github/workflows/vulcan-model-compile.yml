@@ -65,8 +65,6 @@ permissions:
 jobs:
   compile:
     name: Compile
-    outputs:
-      public: ${{ steps.delivery.outputs.public }}
     environment: ${{ inputs.vulcan_environment }}
     permissions:
       contents: read
@@ -297,12 +295,9 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/model-test-tools${PYTHONPATH:+:$PYTHONPATH}" REGISTRY_PYTHON="$MODEL_COMPILER_PYTHON" \
             scripts/run_model_tests.sh compile "$MODEL_DIR" "$PROFILE_OUTPUT_DIR"
 
-      - name: Resolve compiler output policy
-        id: delivery
-        run: '"$MODEL_COMPILER_PYTHON" -m model_registry.compiler_transfer policy >> "$GITHUB_OUTPUT"'
-
+      # GitHub artifacts cannot recheck the current develop policy after a license correction.
+      # Keep every intermediate build private and serve downloads only through the registry.
       - name: Configure private compiler upload
-        if: steps.delivery.outputs.public == 'false'
         uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: ${{ inputs.aws_region }}
@@ -314,8 +309,7 @@ jobs:
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:PutObject","s3:AbortMultipartUpload"],"Resource":"arn:aws:s3:::${{ inputs.artifact_bucket }}/models/ci-compiler/${{ github.run_id }}/*"},{"Effect":"Allow","Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"*"}]}
         id: transfer
 
-      - name: Upload restricted compiler output privately
-        if: steps.delivery.outputs.public == 'false'
+      - name: Upload compiler output privately
         env:
           ARTIFACT_BUCKET: ${{ inputs.artifact_bucket }}
           KMS_KEY_ID: ${{ inputs.artifact_kms_key_id }}
@@ -323,15 +317,6 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.transfer.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.transfer.outputs.aws-session-token }}
         run: '"$MODEL_COMPILER_PYTHON" -m model_registry.compiler_transfer upload'
-
-      - name: Retain the complete compiler output
-        if: steps.delivery.outputs.public == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: compiler-output-${{ fromJSON(inputs.entry).model_id }}-${{ fromJSON(inputs.entry).build_profile_id }}-${{ fromJSON(inputs.entry).compile_invocation_id }}
-          path: ${{ env.ARTIFACT_ROOT }}
-          if-no-files-found: error
-          retention-days: 14
 
   publish:
     name: Publish
@@ -381,16 +366,8 @@ jobs:
           role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
           role-session-name: models-registry-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Download restricted compiler output privately
-        if: needs.compile.outputs.public == 'false'
-        run: python -m model_registry.compiler_transfer download
-
       - name: Download this compiler output
-        if: needs.compile.outputs.public == 'true'
-        uses: actions/download-artifact@v7
-        with:
-          name: compiler-output-${{ fromJSON(inputs.entry).model_id }}-${{ fromJSON(inputs.entry).build_profile_id }}-${{ fromJSON(inputs.entry).compile_invocation_id }}
-          path: _compiled
+        run: python -m model_registry.compiler_transfer download
 
       - name: Verify the complete component set
         run: |

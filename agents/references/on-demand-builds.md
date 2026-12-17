@@ -84,7 +84,7 @@ use the LLiMa runner. `publish-candidates` starts after every compile job ends, 
 it passed or failed, and its matrix sets `fail-fast: false`. One candidate therefore
 publishes even when another model or profile failed.
 
-The `Compile` job uploads `compiler-output-<model>-<profile>-<invocation>` only after the
+The `Compile` job uploads each invocation to private run-scoped storage only after the
 model's compile tests pass, and a build profile has one compile invocation. A failed
 `Compile` job therefore leaves no output for its profile. For a LLiMa build, `Publish`
 needs `compile` and is skipped. For any other build, `publish_candidate` requires the

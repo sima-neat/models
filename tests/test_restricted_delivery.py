@@ -1,18 +1,6 @@
 import shutil
-from pathlib import Path
 
-import pytest
 from model_registry import compiler_transfer
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-@pytest.mark.parametrize("model", [
-    "superpoint", "superglue_outdoor", "lightstereo_s", "lightstereo_m", "lightstereo_l",
-])
-def test_private_compiler_policy(model):
-    assert not compiler_transfer.public_output(ROOT, model)
-    assert compiler_transfer.public_output(ROOT, "resnet_50")
 
 
 def test_private_round_trip(tmp_path, monkeypatch):

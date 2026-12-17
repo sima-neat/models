@@ -504,22 +504,10 @@ jobs:
           role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
           role-session-name: models-candidate-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Resolve compiler output policy
-        id: delivery
-        run: python -m model_registry.compiler_transfer policy >> "$GITHUB_OUTPUT"
-
-      - name: Collect restricted invocations privately
-        if: steps.delivery.outputs.public == 'false'
+      - name: Collect compiler invocations privately
         env:
           INVOCATIONS: ${{ toJSON(matrix.invocations) }}
         run: python -m model_registry.compiler_transfer collect
-
-      - name: Download every invocation of this model/profile
-        if: steps.delivery.outputs.public == 'true'
-        uses: actions/download-artifact@v7
-        with:
-          pattern: compiler-output-${{ matrix.model_id }}-${{ matrix.build_profile_id }}-*
-          path: _invocations
 
       - name: Restore publication receipts from earlier attempts
         if: github.run_attempt != '1'
