@@ -12,8 +12,11 @@ import pytest
 import yaml
 from model_registry import cli
 from model_registry.cli import main
+from model_registry.compile_matrix import build_matrix
 from model_registry.fetch import BuildFile, StagedBuildFiles
+from model_registry.matrix_batches import compact_json, split_matrix
 from model_registry.model import load_and_validate_model, load_models
+from model_registry.runner_approval import authorize_runner_matrix
 
 from tests.test_stage_plan import repository_without_w16a16_accuracy
 
@@ -218,9 +221,27 @@ def test_validate_models_checks_every_manifest(capsys) -> None:
     assert '"valid": true' in output
 
 
-def test_validate_models_allows_more_automatic_invocations_than_one_strategy_expands() -> None:
-    # CI runs the builds in batches, so GitHub's 256 jobs per strategy no longer caps them.
+def test_the_automatic_invocation_cap_is_above_256_and_fits_the_largest_authorized_entry() -> None:
+    # CI runs the builds in batches, so one job's outputs set the cap, not GitHub's 256 jobs per strategy.
+    models = load_models(ROOT)
+    planned = build_matrix(models, sorted(models))["include"]
+    approvals = {
+        "model_runner_approvals_schema_version": 3,
+        "model_runner_approvals_revision": "0" * 64,
+        "model_runner_approvals": [
+            {"repository": "sima-neat/models", "model_id": model_id, "maximum_runner_class": "most-expensive",
+             "approved_by": "test", "reason": "test", "evidence": "test", "allow_on_demand": True}
+            for model_id in models
+        ],
+    }
+    authorized = authorize_runner_matrix(
+        {"include": [{**entry, "compile_fingerprint": "0" * 64} for entry in planned]}, approvals,
+        repository="sima-neat/models",
+    )["include"]
+    largest = max(authorized, key=lambda entry: len(compact_json(entry)))
+
     assert cli.MAX_AUTOMATIC_INVOCATIONS > 256
+    assert split_matrix({"include": [largest] * cli.MAX_AUTOMATIC_INVOCATIONS})
 
 
 def test_validate_models_rejects_more_automatic_invocations_than_one_jobs_outputs_carry(

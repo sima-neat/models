@@ -543,10 +543,12 @@ def _validate(args: argparse.Namespace) -> int:
     return 0
 
 
-# authorize-runner-classes outputs the authorized matrix, whose largest entry (LLiMa) takes 1,470 bytes as UTF-16.
-MAX_AUTOMATIC_INVOCATIONS = JOB_OUTPUTS_BUDGET // 1_470
+# The largest authorized entry, LLiMa's of 735 characters, with its comma and its share of the batch headers, as UTF-16.
+LARGEST_AUTHORIZED_ENTRY_BYTES = 1_475
+# validate-models fails above this many automatic invocations, so a run that builds them all fits one job's outputs.
+MAX_AUTOMATIC_INVOCATIONS = JOB_OUTPUTS_BUDGET // LARGEST_AUTHORIZED_ENTRY_BYTES
 # Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
-# this many bytes (MAX_ARG_STRLEN). Every compile and publish job gets the plan's conversion_sources in this one.
+# this many bytes (MAX_ARG_STRLEN). Every job that compiles or writes the catalog gets conversion_sources in one.
 ENVIRONMENT_VARIABLE_LIMIT = 131_072
 CONVERSIONS_VARIABLE = "MODEL_REGISTRY_CONVERSIONS"
 
@@ -797,9 +799,9 @@ def _plan_stages(args: argparse.Namespace) -> int:
     if variable_bytes > ENVIRONMENT_VARIABLE_LIMIT:
         raise ModelRegistryError(
             f"{len(result['conversion_sources'])} conversion-backed models put {variable_bytes:,} bytes in "
-            f"{CONVERSIONS_VARIABLE}, which every compile and publish job receives, and Linux refuses to start a step "
-            f"when one environment variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} bytes. Pass "
-            "conversion_sources to those jobs as a file"
+            f"{CONVERSIONS_VARIABLE}, which every job that compiles or writes the catalog receives, and Linux "
+            f"refuses to start a step when one environment variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} "
+            "bytes. Pass conversion_sources to those jobs as a file"
         )
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0

@@ -18,6 +18,7 @@ def matrix(count: int, padding: int = 0) -> dict:
 
 
 @pytest.mark.parametrize(("count", "sizes"), [
+    # No batch, and GitHub fails a run whose strategy expands an empty matrix, so the outer jobs keep count guards.
     (0, []),
     (1, [1]),
     (N, [N]),
@@ -40,11 +41,6 @@ def test_every_entry_runs_exactly_once_in_order_in_batches_one_strategy_expands(
     ]
 
 
-def test_an_empty_matrix_has_no_batch() -> None:
-    # GitHub fails a run whose strategy expands an empty matrix, so the outer jobs keep their count guards.
-    assert split_matrix({"include": []}) == {"include": []}
-
-
 def test_each_batch_names_its_first_and_last_model() -> None:
     batches = split_matrix(matrix(N + 2))["include"]
 
@@ -53,20 +49,17 @@ def test_each_batch_names_its_first_and_last_model() -> None:
     ]
 
 
-def test_batches_that_fill_the_budget_exactly_pass(monkeypatch) -> None:
-    document = matrix(N + 1, padding=1000)
-    monkeypatch.setattr("model_registry.matrix_batches.JOB_OUTPUTS_BUDGET", job_output_bytes(
-        compact_json(split_matrix(document))
-    ))
-
-    assert split_matrix(document)
+def test_job_outputs_are_counted_as_utf16() -> None:
+    assert job_output_bytes("é") == 2
 
 
-def test_batches_one_byte_above_the_budget_fail(monkeypatch) -> None:
+def test_batches_pass_at_the_budget_and_fail_one_byte_above_it(monkeypatch) -> None:
     document = matrix(N + 1, padding=1000)
     used = job_output_bytes(compact_json(split_matrix(document)))
-    monkeypatch.setattr("model_registry.matrix_batches.JOB_OUTPUTS_BUDGET", used - 1)
 
+    monkeypatch.setattr("model_registry.matrix_batches.JOB_OUTPUTS_BUDGET", used)
+    assert split_matrix(document)
+    monkeypatch.setattr("model_registry.matrix_batches.JOB_OUTPUTS_BUDGET", used - 1)
     with pytest.raises(ValidationError, match=f"{N + 1} matrix entries in 2 batches take {used:,} bytes"):
         split_matrix(document)
 

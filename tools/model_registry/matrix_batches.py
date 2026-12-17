@@ -13,7 +13,7 @@ from .errors import ValidationError
 
 # Below GitHub's 256, so a full rebuild (248 builds in December 2026) already runs in two batches.
 MATRIX_BATCH_SIZE = 200
-# GitHub fails a job whose outputs exceed 1,048,576 bytes as UTF-16. The rest is left for the short outputs.
+# GitHub fails a job whose outputs exceed 1,048,576 bytes as UTF-16. The rest is left for the job's other outputs.
 JOB_OUTPUTS_BUDGET = 1_000_000
 
 
