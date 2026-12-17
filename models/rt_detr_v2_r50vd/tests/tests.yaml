@@ -1,0 +1,26 @@
+conversion:
+  run_tests: true
+compile:
+  run_tests: true
+accuracy:
+  run_tests: true
+  expected:
+    w16a16:
+      coco-2017-val:
+        coco_map: 0.5160
+        coco_ap50: 0.7098
+        coco_ap75: 0.5520
+        coco_ap_small: 0.3224
+        coco_ap_medium: 0.5658
+        coco_ap_large: 0.7034
+        coco_ar1: 0.3825
+        coco_ar10: 0.6398
+        coco_ar100: 0.7055
+        coco_ar_small: 0.5237
+        coco_ar_medium: 0.7563
+        coco_ar_large: 0.8867
+performance:
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 27.6
