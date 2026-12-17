@@ -219,7 +219,9 @@ the ones it replaced. On your own branch, a newer push stops the running run
 and starts again, keeping the builds and results the stopped run published.
 
 Follow the run in the repository's Actions tab. Each build has its own compile
-job and benchmark jobs, grouped under the build's name. A successful compile
+job and benchmark jobs, grouped under the build's name inside its batch,
+`Compile <k>/<n> (<first model> … <last model>)`. Open the batch whose model
+range holds your model. A successful compile
 does not by itself mean the benchmark succeeded, so check each build's
 benchmark jobs, then the model's page in the model browser.
 
@@ -280,13 +282,9 @@ afterwards. A pull request that must measure every model again sets
 
 `model-registry validate-models` checks the file. It accepts only the keys
 `scope` and `models`, and it rejects a repeated model ID, an unknown one, and a
-model with `build-on-demand: true`. CI compiles each invocation in its own job,
-in batches of at most 200, because GitHub Actions runs at most 256 jobs of one
-matrix. `validate-models` fails when a run that compiles every invocation that
-builds without a request could not pass them all from one job to the next,
-because GitHub caps one job's outputs at 1 MB: about 880 invocations. It also
-fails when the conversion-backed models are too many for the one environment
-variable every compile job reads their sources from: about 200 models.
+model with `build-on-demand: true`. It also fails when more compile
+invocations build without a request than one CI run can carry. Tell a
+maintainer when your change reaches that limit.
 
 ## Review and merge expectations
 

@@ -116,7 +116,7 @@ publishes the catalog.
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `select` | always | Runs `validate-models`, which also checks `representative-models.yaml`, that a run compiling every automatic build could authorize them within one job's outputs, and that the conversion selections fit one environment variable ([Limits](../rules.md#limits)). Reads `vars.VULCAN_ENV`. Resolves the Model Compiler pin (`resolve-compiler`) and the base branches (`resolve-base`). Sets `publishable` to false when the dispatch names profiles or components. |
+| `select` | always | Runs `validate-models`, which also checks `representative-models.yaml` and the number of compile invocations that build automatically ([Limits](../rules.md#limits)). Reads `vars.VULCAN_ENV`. Resolves the Model Compiler pin (`resolve-compiler`) and the base branches (`resolve-base`). Sets `publishable` to false when the dispatch names profiles or components. |
 | `portal` | always, in parallel | Calls `developer-docs.yml` with the staging configuration and uploads the checked site. |
 | `resolve-vulcan-config` | after `select` | Resolves the selected environment's region, buckets, and role settings with the shared resolver. |
 | `resolve-benchmark-runner` | always | Resolves the DevKit runner once. Every benchmark of the run receives it. |
@@ -133,7 +133,7 @@ publishes the catalog.
 | `publish-selection` | on `main`, after `publish-catalog` and the benchmarks | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
 | `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
 | `publish-production-model-browser` | on the first attempt, after `production-portal` and `publish-selection` both succeed | Publishes the checked site to production with the production settings `resolve-vulcan-config` resolved, so customers get the browser of the release whose selection they now read. |
-| `report-partial-publication` | the plan compiles something | Lists each `Compile` or `Publish` job that did not succeed and fails the run. |
+| `report-partial-publication` | the plan compiles something | Lists each `Compile` or `Publish` job that did not succeed, and each compile batch that failed before its builds started. Then it fails the run. |
 
 Three orderings matter:
 
@@ -165,62 +165,31 @@ can succeed while its benchmark jobs fail, so read each build's benchmark jobs t
 
 ### Matrix batches
 
-GitHub expands one strategy into at most 256 jobs, and fails the run when a matrix holds
-more. It caps each strategy, not the run. So every matrix whose entries a run decides is
-split by Python, and YAML only fans the batches out:
+GitHub expands one strategy into at most 256 jobs ([Limits](../rules.md#limits)), so every
+matrix whose entries a run decides expands batches:
 
-1. The job that decides the entries writes them to a file and runs
-   `model-registry split-matrix --matrix <file>`, which splits them, in order, into batches of
-   at most `MATRIX_BATCH_SIZE` entries and never an empty one (`matrix_batches.py`). Each
-   batch holds `batch`, `of`, the `first` and `last` model ID, and its entries as `builds`. The
-   job outputs the batches as `<name>_batches`.
-2. The outer job keeps its ID, so every `needs`, `if`, and `needs.<id>.result` downstream is
-   unchanged. Its strategy, with `fail-fast: false`, expands the batches, and each batch calls
-   a wrapper workflow with `builds: ${{ toJSON(matrix.builds) }}`.
-3. The wrapper's one job expands `fromJSON(inputs.builds)`, with `fail-fast: false`, and calls
-   the target workflow once per entry. It declares every input of the target and passes each
-   through unchanged, grants the permissions the target's jobs request, passes
-   `secrets: inherit` when the target uses it, and declares no concurrency group, which
-   would cancel waiting batches, and no outputs.
+1. The job that decides the entries writes them to a file, runs
+   `model-registry split-matrix --matrix <file>`, and outputs the batches as `<name>_batches`.
+   Each batch holds `batch`, `of`, the `first` and `last` model ID, and its entries as `builds`.
+2. The outer job keeps its ID, so every `needs`, `if`, and result downstream is unchanged. It
+   expands the batches and calls a wrapper workflow with `builds: ${{ toJSON(matrix.builds) }}`.
+   Each target has its own wrapper, because `uses:` takes no expression: `compile` calls
+   `vulcan-model-compile-batch.yml`, and both benchmark jobs call `vulcan-model-benchmark-batch.yml`.
+3. The wrapper's one job expands `fromJSON(inputs.builds)` with `fail-fast: false` and calls the
+   target once per entry. It declares every input of the target and passes it through, grants
+   the permissions the target's jobs request, and passes `secrets: inherit` when the target uses
+   it. It declares no concurrency group, which would cancel waiting batches, and no outputs,
+   because each build publishes on its own.
 
-`compile` calls `vulcan-model-compile-batch.yml` and both benchmark jobs call
-`vulcan-model-benchmark-batch.yml`. A wrapper is needed per target, because `uses:` takes no
-expression. The batch matrix cannot sit inside `vulcan-model-compile.yml` or
-`vulcan-model-benchmarking.yml` instead: a `needs` waits for every configuration of a matrix
-job, so each build's Publish would wait for every Compile of its batch, and a matrix job's
-outputs keep only the last configuration's, which breaks `needs.publish.outputs.package_count`.
-`vulcan-model-benchmarking.yml` is also an input of every benchmark fingerprint, so an edit to
-it remeasures every model.
+`tests/test_compile_workflow.py` enforces this. The wrapper contract test checks each entry of
+`BATCH_WRAPPERS`, and `test_every_matrix_a_run_decides_expands_batches` fails on any other
+`fromJSON` matrix that `BOUNDED_MATRICES` does not list with its reason. A new matrix job that
+calls a workflow gets a wrapper and an entry in `BATCH_WRAPPERS`.
 
-`tests/test_compile_workflow.py` holds the contract: each matrix that reads `fromJSON` reads a
-`*_batches` output that a step made with `split-matrix`, or `inputs.builds` in a wrapper that
-only such jobs call, and each strategy sets `fail-fast: false`. `BOUNDED_MATRICES` lists the
-matrices too small to need batches, with the reason: `publish-candidates` holds only on-demand
-builds that LLiMa does not compile. A new matrix job that calls a workflow gets a wrapper and
-an entry in `BATCH_WRAPPERS`. A job that runs steps first moves them into a workflow it calls,
-because only a call can be fanned out a second time.
-
-Batches start at once, so they change no concurrency. A failed build stops neither its batch
-nor another one, and `needs.<outer job>.result` is `failure` when any build failed.
-**Re-run failed jobs** reruns only the failed builds, in the batch they ran in, because the
-batches come from a job output the rerun keeps. In sandbox runs of up to 768 builds a cancel
-started no new build, though the largest took over 5 minutes to show as completed. One cancel
-made while the matrices were still expanding started 289 more build jobs, for no known cause,
-so check the first large cancelled run here for builds that start after the cancel.
-
-Two limits remain ([Limits](../rules.md#limits)). GitHub fails a job whose outputs together
-exceed 1,048,576 bytes, counted as UTF-16, so about 524,000 ASCII characters. `split-matrix`
-fails first, at `JOB_OUTPUTS_BUDGET`, and counts the job's other large outputs too: `plan`
-passes `conversion_sources` and the candidate matrix. An authorized entry takes about 540 to 740
-characters, about 570 on average, so `authorize-runner-classes` carries about 880 builds. `validate-models`
-measures the authorized matrix of a run that compiles every automatic build against the same
-budget, because a count would misjudge entries a quarter larger or smaller. Going past it
-needs batches passed through an artifact: the deciding job uploads the matrix, the outer
-matrix carries only each batch's position, and the wrapper's first job loads its slice. Every compile and publish job also receives
-`conversion_sources` as `MODEL_REGISTRY_CONVERSIONS`, which holds about 610 bytes per
-conversion-backed model, and Linux refuses one variable above 131,072 bytes: about 200
-conversion-backed models. `validate-models` estimates it and `plan-stages` measures it, and
-both fail before a compile does. Passing `conversion_sources` as a file lifts it.
+**Re-run failed jobs** reruns only the failed builds, in their batches, because the batches
+come from a job output the rerun keeps. A cancel made while the matrices are still expanding
+may start more build jobs. Check that no build starts after a large run is cancelled, and
+force-cancel the run if one does.
 
 ### Dispatch inputs
 
