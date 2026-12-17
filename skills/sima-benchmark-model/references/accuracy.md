@@ -189,12 +189,13 @@ mode.
 
 ## FP32 baseline
 
-When no published score matches the package's setup, a model can report an FP32
-baseline: what the unquantized source model scores on the same inputs and
-protocol. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
-with ONNX Runtime on a host and scores it with the model's own `accuracy.py`, so
-only the model execution differs from the DevKit measurement. Its docstring
-names the ONNX it reads.
+When no published score matches the package's setup, such as a score measured at
+another input size, a model can report an FP32 baseline: what the unquantized
+source model scores on the same inputs and protocol. A standalone
+`scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX with ONNX Runtime on a
+host and scores it with the model's own `accuracy.py`, so only the model
+execution differs from the DevKit measurement. Its docstring names the ONNX it
+reads.
 
 A model packaged as a deployment folder has no ONNX to run on a host. Its
 `fp32_baseline_accuracy.py` runs the pinned checkpoint in FP32 with

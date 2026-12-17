@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -72,6 +73,51 @@ def test_mpk_argument_names_exactly_the_model_component(load_script: Callable[[s
         accuracy.parse_mpks(["backbone=/data/depth_mpk.tar.gz"])
     with pytest.raises(SystemExit, match="exactly model=<path>"):
         accuracy.parse_mpks(["model=first.tar.gz", "model=second.tar.gz"])
+
+
+def test_fp32_baseline_requires_the_whole_test_split(
+    load_script: Callable[[str], ModuleType], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline = load_script("fp32_baseline_accuracy")
+    monkeypatch.setattr(baseline.accuracy, "FRAMES", 2)
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test/rgb_0001.jpg").touch()
+
+    with pytest.raises(SystemExit):
+        baseline.main(["--onnx", "model.onnx", "--dataset", f"nyu-depth-v2-val={tmp_path}", "--output", "out.json"])
+
+
+def test_fp32_baseline_feeds_nchw_and_scores_the_aligned_prediction(
+    load_script: Callable[[str], ModuleType], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline = load_script("fp32_baseline_accuracy")
+    scoring = baseline.accuracy
+    height, width = baseline.HEIGHT, baseline.WIDTH
+    monkeypatch.setattr(scoring, "FRAMES", 1)
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test/rgb_0001.jpg").touch()
+    # One HWC image whose channel c holds c, and a disparity ramp the truth is an affine function of.
+    image = np.broadcast_to(np.arange(3, dtype=np.float32), (height, width, 3))
+    disparity = np.add.outer(np.arange(height) * 0.002, np.arange(width) * 0.001) + 0.5
+    truth = (1 / (0.8 * scoring.resize_align_corners(disparity, 480, 640) + 0.1)).astype(np.float32)
+    monkeypatch.setattr(scoring, "load_sample", lambda root, path: (image, truth))
+
+    def run(names: Any, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+        tensor = inputs["pixel_values"]
+        assert tensor.shape == (1, 3, height, width)
+        assert [float(tensor[0, channel].min()) for channel in range(3)] == [0, 1, 2]
+        assert [float(tensor[0, channel].max()) for channel in range(3)] == [0, 1, 2]
+        return [disparity[None].astype(np.float32)]
+
+    session = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="pixel_values")], run=run)
+    monkeypatch.setattr(baseline.ort, "InferenceSession", lambda *args, **kwargs: session)
+    output = tmp_path / "baseline.json"
+    baseline.main(["--onnx", "model.onnx", "--dataset", f"nyu-depth-v2-val={tmp_path}", "--output", str(output)])
+
+    result = json.loads(output.read_text())
+    assert result["samples"] == 1
+    assert result["metrics"]["abs_rel"] < 1e-5
+    assert result["metrics"]["delta1"] == 1
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

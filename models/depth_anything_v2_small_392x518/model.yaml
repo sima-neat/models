@@ -90,9 +90,21 @@ accuracy:
 
 performance: {}
 
+# The paper scores 518 pixels on the short side, not this package's 392x518 input.
+# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
 reference_metrics:
-- source: https://arxiv.org/abs/2406.09414v2
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
   dataset: {id: nyu-depth-v2, split: test}
-  conditions: Zero-shot relative depth, affine-invariant inverse depth, FP32
-  note: Table 2 of the Depth Anything V2 paper, ViT-S row.
-  metrics: {abs_rel: 0.053, delta1: 0.973}
+  conditions: >-
+    FP32 ONNX on ONNX Runtime CPU; the 654 official NYU test images, bicubic resize to 392x518, ImageNet-normalized;
+    per-image scale-and-shift alignment in inverse depth, as accuracy.py scores
+  metrics: {abs_rel: 0.05519324210215504, delta1: 0.9688673300754627}
+
+# The published table, kept for reference and not shown:
+# reference_metrics:
+# - source: https://arxiv.org/abs/2406.09414v2
+#   dataset: {id: nyu-depth-v2, split: test}
+#   conditions: Zero-shot relative depth, affine-invariant inverse depth, FP32
+#   note: Table 2 of the Depth Anything V2 paper, ViT-S row.
+#   metrics: {abs_rel: 0.053, delta1: 0.973}
