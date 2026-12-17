@@ -1,16 +1,16 @@
 """Measure Nemotron 3.5 ASR Streaming's word and character error rates on FLEURS English test and LibriSpeech
-test-other with its MPK on a Modalix board.
+test-other, and its character error rate on FLEURS Japanese test, with its MPK on a Modalix board.
 
 Usage: PYTHONPATH=tools python accuracy.py --mpk model=encoder_mpk.tar.gz --resources package \
     --dataset fleurs-en-us-test=extracted-dataset --dataset librispeech-val=extracted-dataset \
-    --output results [--limit 1000]
+    --dataset fleurs-ja-jp-test=extracted-dataset --output results [--limit 1000]
 
-Transcribes the recordings of each split in filename order with the en-US prompt, each from fresh encoder
-states, and scores the transcripts against the dataset's own transcriptions, as every speech model does:
+Transcribes the recordings of each split in filename order with the dataset's language prompt, each from fresh
+encoder states, and scores the transcripts against the dataset's own transcriptions, as every speech model does:
 model_inputs.fleurs and model_inputs.librispeech read the recordings, model_report.speech_accuracy runs them, and
 model_report.speech_error_rates gives the word and character error rates with the shared English normalization
-and the word error rate as written. --limit caps each dataset at a seeded sample, and a dataset with fewer
-recordings is scored whole.
+and the word error rate as written, and for Japanese, which is written without spaces, the character error rate
+alone. --limit caps each dataset at a seeded sample, and a dataset with fewer recordings is scored whole.
 
 Transcriber runs the model: log-mel features, the cached BF16 encoder and the INT8 CPU decoder. The encoder runs
 through a hand-built Graph with BF16 tensor input and accelerator-only inference, because its state tensors then
@@ -35,12 +35,18 @@ from model_inputs import fleurs, librispeech, subset
 from model_report import speech_accuracy, speech_error_rates
 from model_report.speech_transcript import StageClock, Step
 
-# The reader of each dataset model.yaml declares, by the dataset's name.
-DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}
-# The prompt the model runs with, one of processor_config.json's prompt_dictionary.
+# The reader of each dataset model.yaml declares, by the dataset's name. FLEURS Japanese has the FLEURS layout.
+DATASETS: dict[str, ModuleType] = {
+    "fleurs-en-us-test": fleurs,
+    "librispeech-val": librispeech,
+    "fleurs-ja-jp-test": fleurs,
+}
+# The prompt the Transcriber opens with and performance.py runs with, one of processor_config.json's
+# prompt_dictionary; score() switches it to each dataset's.
 PROMPT_LANGUAGE = "en-US"
-# The language of the references, which the shared normalization needs.
-TRANSCRIPT_LANGUAGE = "en"
+PROMPT_LANGUAGES = {"fleurs-en-us-test": "en-US", "librispeech-val": "en-US", "fleurs-ja-jp-test": "ja-JP"}
+# The language of each dataset's references, which the shared normalization and the choice of metrics need.
+TRANSCRIPT_LANGUAGES = {"fleurs-en-us-test": "en", "librispeech-val": "en", "fleurs-ja-jp-test": "ja"}
 
 # From here to runtime_directory, the code that runs the model is the same as in performance.py.
 
@@ -360,8 +366,11 @@ def score(
     """One dataset's report entry, and each scored recording with its transcript.
 
     `transcriber` is a Transcriber, or fp32_baseline_accuracy.py's FP32Transcriber with the same transcribe().
+    It runs with the dataset's language prompt from here on.
     """
     reader = DATASETS[name]
+    prompt = PROMPT_LANGUAGES[name]
+    transcriber.language_prompt = transcriber.prompt_index(prompt)
     available = reader.recordings(dataset)
     # --limit caps each dataset, and one with fewer recordings is scored whole, so FLEURS stays whole beside a
     # capped LibriSpeech.
@@ -372,11 +381,11 @@ def score(
     )
     references = [recording.transcription for recording in recordings]
     entry = {
-        "metrics": speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGE),
+        "metrics": speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGES[name]),
         "split": reader.SPLIT,
         "evaluated_samples": len(recordings),
         "available_samples": len(available),
-        "details": {"language": PROMPT_LANGUAGE, "inference_seconds": round(inference_seconds, 1)},
+        "details": {"language": prompt, "inference_seconds": round(inference_seconds, 1)},
     }
     return entry, list(zip(recordings, transcripts, strict=True))
 

@@ -1,18 +1,18 @@
-"""Score the FP32 source model on FLEURS English test and LibriSpeech test-other as accuracy.py scores the package, on
-a host CPU.
+"""Score the FP32 source model on FLEURS English and Japanese test and LibriSpeech test-other as accuracy.py scores the
+package, on a host CPU.
 
 Run it from the repository root, on a host with the accuracy requirements:
 
     PYTHONPATH=tools python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/fp32_baseline_accuracy.py \\
         --model <model.onnx from convert.py> \\
         --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-val=<extracted dataset> \\
-        --output fp32-baseline.json
+        --dataset fleurs-ja-jp-test=<extracted dataset> --output fp32-baseline.json
 
 It reads the FP32 encoder, predictor and joiner graphs and the runtime files the conversion publishes, which sit
 beside --model. accuracy.py's Transcriber then runs unchanged except for where the tensors go: the encoder runs as
 FP32 ONNX on ONNX Runtime instead of the BF16 MPK, and the predictor and joiner run unquantized instead of INT8.
-Windowing, the log-mel frontend, greedy decoding, the language prompt, the recording order and the scorer are the
-ones accuracy.py uses, so the difference is the BF16 encoder and the INT8 CPU models.
+Windowing, the log-mel frontend, greedy decoding, each dataset's language prompt, the recording order and the scorer
+are the ones accuracy.py uses, so the difference is the BF16 encoder and the INT8 CPU models.
 """
 
 from __future__ import annotations

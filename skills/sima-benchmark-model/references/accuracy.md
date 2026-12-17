@@ -194,7 +194,9 @@ lowercases and strips punctuation only, so it also counts a number written as
 digits against one written as words. A model that scores several datasets
 passes each dataset's language, so FLEURS Japanese (`fleurs-ja-jp-test`, the
 FLEURS layout read by `model_inputs.fleurs`) is scored with `ja` beside the
-English datasets with `en`.
+English datasets with `en`. A model that takes a language prompt runs each
+dataset with its own, such as Nemotron's `ja-JP` for FLEURS Japanese beside
+`en-US` for the English sets, and records it in the dataset's `details`.
 
 FLEURS and LibriSpeech references are word for word. A model mode that edits its text, for
 example one that rewrites numbers and units and drops asides, therefore scores
