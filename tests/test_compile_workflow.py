@@ -63,11 +63,6 @@ BENCHMARK_CALLERS = {
     "compile.benchmark": (BUILD_WORKFLOW, "benchmark"),
     "benchmark-batch.benchmark": (BENCHMARK_BATCH_WORKFLOW, "benchmark"),
 }
-# The orchestrator jobs whose inputs each workflow that calls the benchmark workflow forwards.
-FORWARDED_FROM = {
-    BUILD_WORKFLOW: ["compile"],
-    BENCHMARK_BATCH_WORKFLOW: ["benchmark", "benchmark-without-compiles"],
-}
 
 
 def benchmark_caller(caller: str) -> dict:
@@ -77,16 +72,12 @@ def benchmark_caller(caller: str) -> dict:
 
 
 def excess_permissions(caller: dict, called: Path) -> list[str]:
-    """Return each permission a called workflow's job requests above what its caller job grants."""
-    workflow = load(called)
+    """Return each permission a called workflow's jobs request above what its caller job grants."""
     granted = caller["permissions"]
-    excess = []
-    for name, job in workflow["jobs"].items():
-        requested = job.get("permissions", workflow.get("permissions", {}))
-        for scope, level in requested.items():
-            if PERMISSION_LEVELS[level] > PERMISSION_LEVELS[granted.get(scope, "none")]:
-                excess.append(f"{name}: {scope}: {level}")
-    return excess
+    return [
+        f"{scope}: {level}" for scope, level in requested_permissions(called).items()
+        if PERMISSION_LEVELS[level] > PERMISSION_LEVELS[granted.get(scope, "none")]
+    ]
 
 
 # Each orchestrator job that expands batches: the wrapper it calls per batch, the workflow the wrapper calls per
@@ -505,8 +496,6 @@ def test_runner_classes_are_authorized_before_builds_are_queued() -> None:
         "initialize-catalog",
     ]
     assert build["strategy"]["matrix"] == "${{ fromJSON(needs.authorize-runner-classes.outputs.compile_batches) }}"
-    assert build["strategy"]["fail-fast"] == "false"
-    assert build["with"]["builds"] == "${{ toJSON(matrix.builds) }}"
     assert build["with"]["vulcan_environment"] == "${{ needs.select.outputs.vulcan_environment }}"
     assert build["with"]["publishable"] == "${{ needs.select.outputs.publishable == 'true' }}"
     assert build["secrets"] == "inherit"
@@ -626,6 +615,13 @@ def test_every_matrix_a_run_decides_expands_batches() -> None:
         if key not in BOUNDED_MATRICES and not (isinstance(matrix, str) and BATCHED_MATRIX.fullmatch(matrix))
     }
     assert unbatched == {}
+    # Every job that expands batches, and every wrapper, is in BATCH_WRAPPERS, whose contract test then checks it.
+    assert {key for key, matrix in dynamic.items() if "_batches)" in matrix} == {
+        (WORKFLOW.name, job_id) for job_id in BATCH_WRAPPERS
+    }
+    assert {name for (name, _), matrix in dynamic.items() if "inputs.builds" in matrix} == {
+        wrapper.name for wrapper, _, _ in BATCH_WRAPPERS.values()
+    }
 
 
 def test_jobs_that_read_the_compile_matrix_download_the_artifact_the_plan_named() -> None:
@@ -1056,18 +1052,12 @@ def test_the_run_resolves_one_devkit_runner_for_every_benchmark() -> None:
 
 @pytest.mark.parametrize("caller", BENCHMARK_CALLERS)
 def test_every_benchmark_caller_passes_the_json_of_its_resolvers_outputs(caller) -> None:
-    workflow, _ = BENCHMARK_CALLERS[caller]
     job = benchmark_caller(caller)
-    # Each caller forwards what the orchestrator passed it; the batch wrappers check their pass-through themselves.
+
+    # Each caller forwards what the orchestrator's jobs pass it, which their own tests check.
     assert {name: job["with"][name] for name in RESOLVED_JSON} == {
         name: f"${{{{ inputs.{name} }}}}" for name in RESOLVED_JSON
     }
-
-    for job_id in FORWARDED_FROM[workflow]:
-        orchestrator_job = load(WORKFLOW)["jobs"][job_id]
-        assert {"resolve-vulcan-config", "resolve-benchmark-runner"} <= set(orchestrator_job["needs"])
-        assert {"resolve-vulcan-config", "resolve-benchmark-runner"} <= set(load(WORKFLOW)["jobs"])
-        assert {name: orchestrator_job["with"][name] for name in RESOLVED_JSON} == RESOLVED_JSON
 
 
 @pytest.mark.parametrize("caller", BENCHMARK_CALLERS)
@@ -1083,11 +1073,6 @@ def test_every_benchmark_caller_passes_declared_inputs_and_every_required_one(ca
 @pytest.mark.parametrize("caller", BENCHMARK_CALLERS)
 def test_benchmark_callers_grant_every_permission_the_benchmark_jobs_request(caller) -> None:
     assert excess_permissions(benchmark_caller(caller), BENCHMARK_WORKFLOW) == []
-
-
-def test_orchestrator_compile_grants_every_permission_its_build_jobs_request() -> None:
-    # The build workflow's benchmark job passes its own grant on to the benchmark workflow.
-    assert excess_permissions(load(WORKFLOW)["jobs"]["compile"], COMPILE_BATCH_WORKFLOW) == []
 
 
 @pytest.mark.parametrize("caller", BATCH_WRAPPERS)
