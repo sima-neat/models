@@ -125,3 +125,13 @@ def test_error_rates_give_every_speech_metric_of_a_dataset():
     }
     # English scoring matches the spelling and the number, which differ as written.
     assert rates["wer"] == 1 / 8 and rates["wer_as_written"] == 3 / 8
+
+
+@pytest.mark.parametrize("language", ["ja", "ja-JP", "zh", "th"])
+def test_error_rates_give_only_the_character_error_rate_for_an_unspaced_language(language):
+    references, transcripts = ["今日は晴れです。", "明日は雨。"], ["今日は晴れです", "明日は雪"]
+
+    rates = error_rates(references, transcripts, language)
+
+    assert rates == {"cer": char_error_rate(references, transcripts, language)}
+    assert rates["cer"] == pytest.approx(1 / 11)

@@ -12,6 +12,10 @@ vowel signs.
 
 A rate is a corpus total: the edits of every utterance divided by the reference words (or characters) of every
 utterance, so each recording weighs by its length. It can exceed 1 when a model inserts many words.
+
+A language written without spaces, such as Japanese, has no word boundaries in its text, so error_rates() gives
+it the character error rate alone: a word error rate over whitespace-separated runs would score whole sentences
+as single words.
 """
 
 from __future__ import annotations
@@ -22,6 +26,9 @@ from collections.abc import Callable, Sequence
 
 from .english_normalizer import EnglishTextNormalizer
 
+# Languages written without spaces between words, by base language code: scored by character error rate alone.
+UNSPACED_LANGUAGES = frozenset({"ja", "zh", "yue", "th", "lo", "my", "km"})
+
 
 def error_rates(references: Sequence[str], hypotheses: Sequence[str], language: str) -> dict[str, float]:
     """Every speech accuracy metric of one dataset, under its name in metrics.json.
@@ -29,8 +36,11 @@ def error_rates(references: Sequence[str], hypotheses: Sequence[str], language: 
     Args:
         references: Each recording's transcription as the dataset wrote it.
         hypotheses: The model's transcript of each recording, in the same order.
-        language: The language the recordings are spoken in, such as "en" or "hi-IN".
+        language: The language the recordings are spoken in, such as "en", "hi-IN" or "ja". One of
+            UNSPACED_LANGUAGES gets only "cer".
     """
+    if _base(language) in UNSPACED_LANGUAGES:
+        return {"cer": char_error_rate(references, hypotheses, language)}
     return {
         "wer": word_error_rate(references, hypotheses, language),
         "wer_as_written": word_error_rate_as_written(references, hypotheses),
@@ -65,10 +75,14 @@ def char_error_rate(references: Sequence[str], hypotheses: Sequence[str], langua
     return _error_rate(references, hypotheses, lambda text: list("".join(scored(text).split())))
 
 
-def _normalizer(language: str) -> Callable[[str], str]:
+def _base(language: str) -> str:
     if not language:
         raise ValueError("language must name the spoken language, such as en")
-    return _english() if language.partition("-")[0].lower() == "en" else normalize
+    return language.partition("-")[0].lower()
+
+
+def _normalizer(language: str) -> Callable[[str], str]:
+    return _english() if _base(language) == "en" else normalize
 
 
 @functools.cache

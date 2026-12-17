@@ -13,6 +13,9 @@ accuracy:
         wer: 0.0724
         wer_as_written: 0.0804
         cer: 0.0405
+      # Provisional, from the Whisper paper's Table 13 (FLEURS, Japanese scored by CER): the first published run replaces it.
+      fleurs-ja-jp-test:
+        cer: 0.071
 performance:
   run_tests: true
   expected:

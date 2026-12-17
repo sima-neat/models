@@ -49,6 +49,8 @@ accuracy:
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
   - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591}
+  # FLEURS Japanese's 650 recordings stay whole too; it is scored by character error rate alone.
+  - {id: fleurs-ja-jp, variant: test, sha256: 837a8554fe26e869460e1f914b9b6032b018fbc94303ee3f4bcacdb8a1eb5a0e, size_bytes: 448840977}
 
 performance: {}
 
