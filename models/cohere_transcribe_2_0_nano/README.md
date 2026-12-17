@@ -30,7 +30,7 @@ Preprocessing:
 
 | Output | Size | Holds |
 | --- | --- | --- |
-| `cross_states` | 1×438×8192 (batch, row, value), float32 | Decoder attention keys and values, one row per 80 ms |
+| `cast_3/cross_states` (`cross_states` in `runtime_config.json`) | 1×438×8192 (batch, row, value), float32 | Decoder attention keys and values, one row per 80 ms |
 
 Postprocessing:
 

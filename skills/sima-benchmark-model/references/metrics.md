@@ -119,7 +119,7 @@ a value outside its bounds.
 | `delta1` | depth estimation on NYU Depth V2 | ratio | higher |
 | `abs_rel` | depth estimation on NYU Depth V2 | ratio, no upper bound | lower |
 | `epe`, `d1_all` | stereo depth on Scene Flow | px, % | lower |
-| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS | ratio, no upper bound | lower |
+| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS and LibriSpeech test-other | ratio, no upper bound | lower |
 
 ## Language model metrics
 
