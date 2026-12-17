@@ -19,6 +19,11 @@
     "summary": "Redistribution must give attribution, include the license or a link to it, and indicate modifications.",
     "downloadable": true
   },
+  "CC-BY-NC-4.0": {
+    "name": "Creative Commons Attribution-NonCommercial 4.0 International",
+    "summary": "Non-commercial use only. Whoever shares the model or an adaptation must credit its authors, link the license and indicate changes. SiMa.ai does not offer this model for download.",
+    "downloadable": false
+  },
   "BSD-3-Clause": {
     "name": "BSD 3-Clause License",
     "summary": "Permissive license. Redistribution must keep the copyright notice and disclaimer.",

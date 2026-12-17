@@ -186,6 +186,11 @@ architectures:
     description: Describes a whole image as one place descriptor for recognizing places seen before.
     paradigm: cnn
     allowed_model_types: [vision]
+  openfly:
+    display_name: OpenFly
+    description: Turns a drone's camera image, its flight so far and a navigation instruction into its next waypoints.
+    paradigm: transformer
+    allowed_model_types: [vla]
   phi:
     display_name: Phi
     description: Generates text for conversational and reasoning tasks.
@@ -437,4 +442,7 @@ tasks:
     allowed_model_types: [vlm]
   robot_manipulation:
     display_name: Robot Manipulation
+    allowed_model_types: [vla]
+  drone_navigation:
+    display_name: Drone Navigation
     allowed_model_types: [vla]

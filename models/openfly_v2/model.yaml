@@ -1,0 +1,85 @@
+# The authors release the weights under CC BY-NC 4.0, for non-commercial use only (the model card and LICENSE at the
+# pinned revision), so SiMa.ai offers no package of this model for download: compile one from the authors' weights
+# with this folder's recipe.
+build-on-demand: true
+display_name: OpenFlyV2
+# Stored parameters of model.safetensors: 1,158.3 million, of which the action expert's router head, 58.8 million,
+# is unused at inference.
+parameter_count_billion: 1.16
+description: Turns a drone's camera image, its position and heading, and a navigation instruction into its next waypoints.
+model_type: vla
+tasks: [drone_navigation]
+
+modalities:
+  inputs: [image, robot_state, text]
+  outputs: [robot_actions]
+
+architecture: openfly
+
+# The authors' terms, from the model card and LICENSE at the pinned revision: the weights and the OpenFlyV2-130K
+# dataset are CC BY-NC 4.0, commercial use needs separate authorization from the rights holders, and whoever shares
+# the weights or an adaptation credits the OpenFlyV2 authors, links the model and the licence, keeps the supplied
+# notices and indicates the changes. The OpenFlyV2 code is Apache-2.0.
+license:
+  spdx: CC-BY-NC-4.0
+  redistribution: restricted
+  attribution: >-
+    OpenFlyV2 (AeroBrain) by the OpenFlyV2 authors: paper https://arxiv.org/abs/2610.39287, code
+    https://github.com/SHAILAB-IPEC/OpenFlyV2 (Apache-2.0), weights https://huggingface.co/IPEC-COMMUNITY/AeroBrain under
+    CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), for non-commercial use only. SiMa.ai offers no
+    compiled package; a package compiled from these weights is bound by the same licence.
+
+upstream:
+  repository: https://huggingface.co/IPEC-COMMUNITY/AeroBrain
+  revision: 7398d5b2c7df782425a109c82651e315a6c982ca
+  derived_from: https://github.com/SHAILAB-IPEC/OpenFlyV2
+
+compilation:
+  format: huggingface
+  source:
+    repository: IPEC-COMMUNITY/AeroBrain
+    # The revision that added the licence files. Every file the compile reads is byte for byte the one of the
+    # repository's first revision, d09e00630a84, which SiMa.ai's measurements below compiled.
+    revision: 7398d5b2c7df782425a109c82651e315a6c982ca
+    main_file: config.json
+    files:
+      chat_template.jinja: {sha256: 273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80, size_bytes: 7755}
+      config.json: {sha256: aa0ed5ddeb57516592e10be73041f2457d2b1d8486eb48c68c117240e71e7cbb, size_bytes: 148692}
+      generation_config.json: {sha256: b2242db63c6c28aca68b0dcdeccaa5fb985c14f4da8aa9da733fa9ceb486e9e4, size_bytes: 193}
+      model.safetensors: {sha256: 95f561636237f4f0ffa4ac55f78518ef4a532e90a8b0581f5865504522dbfea8, size_bytes: 2902092532}
+      processor_config.json: {sha256: 4850577f68e3808e30b0808d99d879fc48b3f9b997455b09766bd3545465baef, size_bytes: 1238}
+      tokenizer.json: {sha256: f6b67d984465625fc98ae8d441a9fd0fcfb62c6993484662c4f7fdc4ed29038d, size_bytes: 19989537}
+      tokenizer_config.json: {sha256: f74920ab3f01e6410736bfc2862ca72c99decd008c1c9a33edfee12f9c7312f3, size_bytes: 1223}
+      # Not read by the compile: pinned so that every download carries the authors' licence text.
+      LICENSE: {sha256: 41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0, size_bytes: 19347}
+  entrypoint: act
+
+build_profiles:
+  # Both profiles compile the policy for the authors' simulator environment env_airsim_18 (its motion prior and the
+  # normalization of positions and actions) and for whole 1080 x 1920 camera frames, the size that environment's
+  # camera sends. scripts/config.py sets each graph's precision: INT8 weights with BF16 activations, and the motion
+  # prior in BF16. No dataset is needed: without one the compile records no requests into the package.
+  #
+  # Measured by SiMa.ai on a Modalix DevKit, against the authors' FP32 policy on the same requests (whole frame, RGB):
+  # the action chunks agreed with a mean cosine of 0.9990 over 40 requests (38 within 0.995 and 0.03 of mean absolute
+  # error in normalized units, 479 of 480 stop decisions equal), and one request took 108.7 ms at the median. In the
+  # authors' simulator, over the 100 episodes of env_airsim_18 in their fixed test set, the DevKit flew 55 %
+  # of them to success (SPL 54.3), as the FP32 policy on a GPU did (55 %, SPL 54.2).
+  w8a16:
+    components:
+      model:
+        parameters: {precision: a16w8, embodiment: env_airsim_18, camera_size: 1080x1920}
+
+  # Reserves 64 prefix rows for the instruction and the fixed text around it, about 56 tokens of instruction instead
+  # of 349; a longer instruction is refused, never cut. Measured as above on 20 requests whose instructions fit: a
+  # mean cosine of 0.9988 (19 within the bar, 239 of 240 stop decisions equal), 62.4 ms per request at the median.
+  w8a16_it64:
+    components:
+      model:
+        parameters: {precision: a16w8, embodiment: env_airsim_18, camera_size: 1080x1920, max_instruction_tokens: 64}
+
+# No accuracy stage: the authors' simulator scenes are gated and for non-commercial use, so no CI run scores the
+# model. SiMa.ai's own results stay in the comments on each build profile above.
+#
+# scripts/performance.py generates its requests from a fixed seed, so the measurement needs no dataset.
+performance: {}
