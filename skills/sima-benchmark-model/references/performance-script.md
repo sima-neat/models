@@ -152,6 +152,16 @@ Other inputs:
 - A model without an accuracy dataset builds a fixed, realistic input in its
   own script and takes no `--dataset`. An image model passes one 1280x720 RGB
   frame on the image route.
+- A robot policy whose package holds no recorded requests generates its
+  requests from a fixed seed, with the sizes and ranges its
+  `devkit/policy_contract.json` declares: a camera frame of the compiled size,
+  a state, one instruction that fits the compiled instruction rows, and, for a
+  policy with a memory of the episode, the waypoints executed since the
+  previous request, with the memory cleared before each flight outside the
+  timed request. Every request runs the whole compiled prefix, so the time
+  follows the build profile, not the content: on a Modalix DevKit, OpenFlyV2's
+  median moved by under 2 ms of 62 ms between random and grey frames, random
+  and straight executed waypoints, and generated and recorded requests.
 
 The `workload` line names the dataset, the image or sample, the frame, and the
 decoder settings. Preprocessing is part of the measurement and can bound

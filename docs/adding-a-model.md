@@ -731,7 +731,10 @@ Hugging Face cache. Pin a LeRobot dataset as the profile's `calibration_dataset`
 policy it is not quantization input: the compiler replays `num_fixtures` of its frames
 through the float policy, ships them in the package as recorded requests with the float
 policy's actions, and takes the robot's joint and action names, frame rate and rest pose
-from it. The runner passes the unpacked dataset as `--data`.
+from it. The runner passes the unpacked dataset as `--data`. A policy that no dataset
+serves, such as OpenFlyV2, compiles without one, ships no recorded requests, and its
+`performance.py` generates its requests from a fixed seed with the sizes in the package's
+`devkit/policy_contract.json`.
 
 Whisper sets `entrypoint: transcribe` and uses a model-specific recipe calling
 `WhisperModel` directly instead of `llima-compile`. Its profile selects A16W8

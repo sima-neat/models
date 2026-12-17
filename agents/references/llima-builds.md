@@ -204,7 +204,8 @@ compiler besides the checkpoint:
   it through the float policy and ships them in the package as recorded requests with the
   float policy's actions, and reads the robot's joint and action names, frame rate and rest
   pose from it. `parameters.num_fixtures` sets how many requests; `llima-compile` refuses
-  it without `--data`.
+  it without `--data`. A policy without a pinned dataset, such as `openfly_v2`, ships no
+  recorded requests, and its `performance.py` generates requests from a fixed seed.
 
 ## Speculative pairs
 
