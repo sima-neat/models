@@ -818,8 +818,9 @@ jobs:
             sleep $(( attempt * 15 ))
           done
           # A build's own jobs end in / Compile or / Publish; its nested benchmark jobs report their own failures.
+          # A batch that fails before its builds start is listed as one job, Compile <k>/<n> (<first> … <last>).
           jq '[.[].jobs[] | select(
-                (.name | test(" / (Compile|Publish)$")) and
+                (.name | test(" / (Compile|Publish)$") or test("^Compile [0-9]+/[0-9]+ \\([^/]*\\)$")) and
                 .conclusion != "success" and .conclusion != "skipped"
               ) | {name, conclusion, html_url}]' "$jobs" > "$failed"
           count="$(jq 'length' "$failed")"

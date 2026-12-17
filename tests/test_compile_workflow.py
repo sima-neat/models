@@ -1168,6 +1168,9 @@ def test_failed_builds_are_reported_after_the_snapshot() -> None:
         job("Compile 2/2 (n … z) / x/y (p) / Publish", "cancelled"),
         job("Compile 2/2 (n … z) / w/v (p) / Publish", "success"),
         *(job(f"Compile 2/2 (n … z) / w/v (p) / Benchmark / {name}", "failure") for name in benchmark_names),
+        # A batch that fails before its builds start is listed under its own name.
+        job("Compile 3/3 (s … u)", "failure"),
+        job("Compile 1/3 (a … f)", "skipped"),
     ]}, {"jobs": [
         # A published build's failed benchmark reports itself; the build's catalog entry is not pending.
         *(job(f"a/b (p) / Benchmark / {name}", "failure") for name in benchmark_names),
@@ -1177,7 +1180,7 @@ def test_failed_builds_are_reported_after_the_snapshot() -> None:
     failed = run_jq(program, pages)
     assert [item["name"] for item in failed] == [
         "a/b (p) / Compile", "e/f (p) / Publish", "i/j (p) / Publish",
-        "Compile 1/2 (a … m) / k/l (p) / Compile", "Compile 2/2 (n … z) / x/y (p) / Publish",
+        "Compile 1/2 (a … m) / k/l (p) / Compile", "Compile 2/2 (n … z) / x/y (p) / Publish", "Compile 3/3 (s … u)",
     ]
 
 
