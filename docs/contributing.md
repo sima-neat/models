@@ -220,10 +220,11 @@ and starts again, keeping the builds and results the stopped run published.
 
 Follow the run in the repository's Actions tab. Each build has its own compile
 job and benchmark jobs, grouped under the build's name inside its batch,
-`Compile <k>/<n> (<first model> … <last model>)`. Open the batch whose model
-range holds your model. A successful compile
-does not by itself mean the benchmark succeeded, so check each build's
-benchmark jobs, then the model's page in the model browser.
+`Compile <k>/<n> (<first model> … <last model>)`, or
+`Benchmark <k>/<n> (<first model> … <last model>)` for a build the run reuses.
+Open the batch whose model range holds your model. A successful compile does
+not by itself mean the benchmark succeeded, so check each build's benchmark
+jobs, then the model's page in the model browser.
 
 When a stage fails:
 

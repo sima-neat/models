@@ -159,20 +159,21 @@ output and downloads nothing.
 The benchmark matrix keeps only `modalix` targets. Each build's jobs are grouped under the
 name `<model>/<compile invocation> (<build profile>)`, after the name of its batch:
 `Compile 1/2 (<first model> … <last model>) / <model>/<compile invocation> (<build profile>) / Compile`.
-The run graph shows each outer job as one box, and a build is found by its batch's range or
+The run graph shows each outer job as one box. Find a build by its batch's model range, or
 through the links of `report-partial-publication`. A build's Compile and Publish jobs
 can succeed while its benchmark jobs fail, so read each build's benchmark jobs too.
 
 ### Matrix batches
 
 GitHub expands one strategy into at most 256 jobs ([Limits](../rules.md#limits)), so every
-matrix whose entries a run decides expands batches:
+matrix that a run decides and that can pass that size expands batches:
 
 1. The job that decides the entries writes them to a file, runs
    `model-registry split-matrix --matrix <file>`, and outputs the batches as `<name>_batches`.
    Each batch holds `batch`, `of`, the `first` and `last` model ID, and its entries as `builds`.
 2. The outer job keeps its ID, so every `needs`, `if`, and result downstream is unchanged. It
    expands the batches and calls a wrapper workflow with `builds: ${{ toJSON(matrix.builds) }}`.
+   Guard it on the entry count, because a strategy that expands an empty matrix fails the run.
    Each target has its own wrapper, because `uses:` takes no expression: `compile` calls
    `vulcan-model-compile-batch.yml`, and both benchmark jobs call `vulcan-model-benchmark-batch.yml`.
 3. The wrapper's one job expands `fromJSON(inputs.builds)` with `fail-fast: false` and calls the
@@ -181,10 +182,12 @@ matrix whose entries a run decides expands batches:
    it. It declares no concurrency group, which would cancel waiting batches, and no outputs,
    because each build publishes on its own.
 
-`tests/test_compile_workflow.py` enforces this. The wrapper contract test checks each entry of
-`BATCH_WRAPPERS`, and `test_every_matrix_a_run_decides_expands_batches` fails on any other
-`fromJSON` matrix that `BOUNDED_MATRICES` does not list with its reason. A new matrix job that
-calls a workflow gets a wrapper and an entry in `BATCH_WRAPPERS`.
+`tests/test_compile_workflow.py` enforces this. `test_every_matrix_a_run_decides_expands_batches`
+fails on any other `fromJSON` matrix that `BOUNDED_MATRICES` does not list with its reason, and
+on a batched job or wrapper missing from `BATCH_WRAPPERS`, whose contract test then checks it. A
+new matrix job that calls a workflow gets a wrapper and an entry in `BATCH_WRAPPERS`. A job that
+runs steps first moves them into a workflow it calls, because only a call can be fanned out a
+second time.
 
 **Re-run failed jobs** reruns only the failed builds, in their batches, because the batches
 come from a job output the rerun keeps. A cancel made while the matrices are still expanding
