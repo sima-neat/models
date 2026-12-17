@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import io
 import random
 import sys
-import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -16,31 +14,12 @@ from model_registry.errors import ValidationError
 from onnx import helper, numpy_helper
 
 
-def _image(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
-    import cv2
-
-    image = np.zeros((height, width, 3), np.uint8)
-    image[:] = colour[::-1]  # OpenCV writes BGR.
-    ok, encoded = cv2.imencode(".png", image)
-    assert ok
-    return encoded.tobytes()
-
-
-def _write_archive(path: Path, files: dict[str, bytes]) -> Path:
-    with tarfile.open(path, "w:gz") as archive:
-        for name, content in files.items():
-            member = tarfile.TarInfo(name)
-            member.size = len(content)
-            archive.addfile(member, io.BytesIO(content))
-    return path
-
-
 def test_preprocessing_resizes_to_392x518_and_normalizes_with_imagenet_statistics(
-    load_script: Callable[[str], ModuleType],
+    load_script: Callable[[str], ModuleType], encode_image: Callable[..., bytes]
 ) -> None:
     calibration = load_script("calibration")
 
-    result = calibration.preprocess_image(_image(640, 480))
+    result = calibration.preprocess_image(encode_image(640, 480))
 
     assert (calibration.HEIGHT, calibration.WIDTH) == (392, 518)
     assert calibration.HEIGHT % 14 == 0 and calibration.WIDTH % 14 == 0
@@ -50,14 +29,17 @@ def test_preprocessing_resizes_to_392x518_and_normalizes_with_imagenet_statistic
 
 
 def test_calibration_takes_the_first_cal_images_from_the_archive(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
+    encode_image: Callable[..., bytes],
+    write_tar_gz: Callable[[Path, dict[str, bytes]], Path],
 ) -> None:
     calibration = load_script("calibration")
-    archive = _write_archive(
+    archive = write_tar_gz(
         tmp_path / "cal.tgz",
         {
-            "nyu_depth_v2/cal/rgb_00009.jpg": _image(64, 48),
-            "nyu_depth_v2/cal/rgb_00002.jpg": _image(64, 48),
+            "nyu_depth_v2/cal/rgb_00009.jpg": encode_image(64, 48),
+            "nyu_depth_v2/cal/rgb_00002.jpg": encode_image(64, 48),
             "nyu_depth_v2/annotations/depth_cal/sync_depth_00002.png": b"depth",
             "nyu_depth_v2/cal.txt": b"00009\n00002\n",
         },

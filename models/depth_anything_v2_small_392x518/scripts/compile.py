@@ -4,11 +4,9 @@ numerical fidelity."""
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import os
-import tarfile
 import tempfile
 from pathlib import Path
 
@@ -28,7 +26,7 @@ from afe.core.utils import convert_data_generator_to_iterable
 from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from calibration import HEIGHT, WIDTH, calibration_samples, fidelity_names, preprocess_image, read_images
-from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import compare_with_onnx, write_fidelity_report
 from model_registry.model import load_model as load_metadata
 from precision import annotate_bf16_regions
@@ -61,12 +59,7 @@ def quantization(precision: str) -> QuantizationParams:
 
 def audit_mpk(archive: Path) -> None:
     """Require one MLA segment, I/O transforms, and the full-resolution float32 depth output."""
-    with tarfile.open(archive, "r:gz") as stream:
-        names = stream.getnames()
-        manifests = [name for name in names if name.endswith("_mpk.json")]
-        if len(manifests) != 1:
-            raise RuntimeError("expected one MPK manifest")
-        manifest = json.load(stream.extractfile(manifests[0]))
+    names, manifest = read_mpk_manifest(archive)
     plugins = sorted(manifest["plugins"], key=lambda plugin: plugin["sequence"])
     processors = [str(plugin.get("processor", "")).upper() for plugin in plugins]
     if processors.count("MLA") != 1 or set(processors) - {"MLA", "EV74"}:

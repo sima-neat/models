@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import random
-import tarfile
-from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 import numpy as np
+from model_inputs.images import image_names, read_images
 
 # The authors' inference transform for a 640x480 frame with 392 instead of 518 on the short side: keep the aspect
 # ratio, round both sides to multiples of 14 (392x518), resize bicubically, and normalize with ImageNet statistics.
@@ -18,6 +17,7 @@ STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 CALIBRATION_SPLIT = "cal"
 VALIDATION_SPLIT = "test"
 IMAGE_PREFIX = "rgb_"
+IMAGE_SUFFIXES = (".jpg",)
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
@@ -31,39 +31,15 @@ def preprocess_image(content: bytes) -> np.ndarray:
     return (cv2.resize(rgb, (WIDTH, HEIGHT), interpolation=cv2.INTER_CUBIC) - MEAN) / STD
 
 
-def _image_names(dataset: Path) -> list[str]:
-    """Image paths below the archive's top directory, from an archive or an extracted directory."""
-    if dataset.is_dir():
-        names = [path.relative_to(dataset).as_posix() for path in dataset.rglob(f"{IMAGE_PREFIX}*.jpg")]
-    else:
-        with tarfile.open(dataset, "r:gz") as archive:
-            names = [member.name for member in archive.getmembers() if member.isfile()]
-    return sorted(name for name in names if PurePosixPath(name).name.startswith(IMAGE_PREFIX) and name.endswith(".jpg"))
-
-
 def split_names(dataset: Path, split: str) -> list[str]:
-    names = [name for name in _image_names(dataset) if PurePosixPath(name).parent.name == split]
+    names = [
+        name
+        for name in image_names(dataset, IMAGE_SUFFIXES)
+        if PurePosixPath(name).name.startswith(IMAGE_PREFIX) and PurePosixPath(name).parent.name == split
+    ]
     if not names:
         raise ValueError(f"{dataset} has no images under {split}/")
     return names
-
-
-def read_images(dataset: Path, names: Iterable[str]) -> dict[str, bytes]:
-    """Read the requested images; an archive is scanned once rather than seeked per image."""
-    wanted = set(names)
-    if dataset.is_dir():
-        return {name: (dataset / name).read_bytes() for name in wanted}
-    found: dict[str, bytes] = {}
-    with tarfile.open(dataset, "r|gz") as archive:
-        for member in archive:
-            if member.name in wanted and member.isfile():
-                stream = archive.extractfile(member)
-                if stream is not None:
-                    found[member.name] = stream.read()
-    missing = wanted - set(found)
-    if missing:
-        raise ValueError(f"{dataset} is missing {len(missing)} requested images, such as {sorted(missing)[0]}")
-    return found
 
 
 def calibration_samples(dataset: Path, count: int) -> np.ndarray:
