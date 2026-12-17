@@ -64,6 +64,7 @@ def test_benchmark_job_scopes_baseline_and_timeout(model, profile, stages, backe
         "download-build",
         "plan-promoted-benchmarks",
         "check-main-merge",
+        "split-matrix",
     ],
 )
 def test_author_cli_rejects_ci_only_commands(command: str, capsys: pytest.CaptureFixture[str]) -> None:
@@ -225,6 +226,44 @@ def test_validate_models_rejects_more_automatic_invocations_than_one_matrix_runs
 
     assert main(["validate-models", "--repository", str(repository)]) == 2
     assert "3 compile invocations build automatically" in capsys.readouterr().err
+
+
+def test_validate_models_rejects_conversion_selections_larger_than_one_environment_variable(
+    monkeypatch, capsys
+) -> None:
+    # 116 conversion-backed models on develop in December 2026; 1,200 bytes each would pass 131,072.
+    monkeypatch.setattr("model_registry.cli.CONVERSION_SELECTION_BYTES", 1_200)
+
+    assert main(["validate-models", "--repository", str(ROOT)]) == 2
+    error = capsys.readouterr().err
+    assert "conversion-backed models put about" in error
+    assert "more than 131,072 bytes" in error
+
+
+def plan_with_conversions(size: int) -> dict:
+    """A plan whose conversion_sources, as MODEL_REGISTRY_CONVERSIONS=<value> and a NUL, take ``size`` bytes."""
+    conversions = {"model_a": {"s3_key": ""}}
+    overhead = len('MODEL_REGISTRY_CONVERSIONS={"model_a":{"s3_key":""}}') + 1
+    conversions["model_a"]["s3_key"] = "k" * (size - overhead)
+    return {"compile": {"include": []}, "benchmark": {"include": []}, "catalog_found": False,
+            "conversion_sources": conversions}
+
+
+@pytest.mark.parametrize(("size", "expected"), [(cli.ENVIRONMENT_VARIABLE_LIMIT, 0),
+                                                 (cli.ENVIRONMENT_VARIABLE_LIMIT + 1, 2)])
+def test_plan_fails_before_any_compile_when_conversions_outgrow_one_environment_variable(
+    size, expected, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr("model_registry.cli.plan_stages", lambda *args, **kwargs: plan_with_conversions(size))
+
+    result = main(["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop",
+                   "--offline"])
+
+    assert result == expected
+    if expected:
+        assert "1 conversion-backed models put exactly 131,073 bytes in MODEL_REGISTRY_CONVERSIONS" in (
+            capsys.readouterr().err
+        )
 
 
 @pytest.mark.parametrize("command", ("validate", "validate-models"))

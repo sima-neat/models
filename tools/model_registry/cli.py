@@ -205,6 +205,16 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     authorize.add_argument("--vulcan-spec", type=Path, required=True)
     authorize.add_argument("--repository-name", required=True)
 
+    split = subcommands.add_parser(
+        "split-matrix",
+        help="split a matrix into batches one GitHub Actions strategy can expand, within one job's outputs (CI only)",
+    )
+    split.add_argument("--matrix", type=Path, required=True, help='a JSON file holding {"include": [...]}')
+    split.add_argument(
+        "--other-output", type=Path, action="append", default=[],
+        help="a file holding another output of the same job, which shares its budget; repeat for each",
+    )
+
     base = subcommands.add_parser("resolve-base", help="list the base branches whose catalogs builds may come from")
     base.add_argument("--repository", type=Path, default=Path.cwd())
     base.add_argument("--current-branch", required=True)
@@ -538,6 +548,27 @@ def _validate(args: argparse.Namespace) -> int:
 
 # GitHub Actions expands one matrix into at most this many jobs, and the compile matrix holds one job per invocation.
 MATRIX_JOB_LIMIT = 256
+# Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
+# this many bytes (MAX_ARG_STRLEN). Every compile and publish job gets the plan's conversion_sources in this one.
+ENVIRONMENT_VARIABLE_LIMIT = 131_072
+CONVERSIONS_VARIABLE = "MODEL_REGISTRY_CONVERSIONS"
+# One conversion-backed model's selection there takes 585 to 588 bytes plus its model ID twice (a staging run,
+# December 2026). The allowance leaves room for longer bucket and URL names in another environment.
+CONVERSION_SELECTION_BYTES = 640
+
+
+def _conversions_variable_bytes(value: str) -> int:
+    return len(f"{CONVERSIONS_VARIABLE}={value}".encode()) + 1
+
+
+def _require_conversions_fit_one_variable(size: int, conversion_models: int, measure: str) -> None:
+    if size > ENVIRONMENT_VARIABLE_LIMIT:
+        raise ModelRegistryError(
+            f"{conversion_models} conversion-backed models put {measure} {size:,} bytes in {CONVERSIONS_VARIABLE}, "
+            f"which every compile and publish job receives, and Linux refuses to start a step when one environment "
+            f"variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} bytes. Pass conversion_sources to those jobs "
+            "as a file before adding conversion-backed models"
+        )
 
 
 def _validate_models(args: argparse.Namespace) -> int:
@@ -565,6 +596,16 @@ def _validate_models(args: argparse.Namespace) -> int:
             f"{automatic_invocations} compile invocations build automatically, and one workflow matrix runs at "
             f"most {MATRIX_JOB_LIMIT} jobs: a run that builds every model would exceed it"
         )
+    # A push plans the conversion of every conversion-backed model, whichever models it compiles.
+    conversion_models = sorted(
+        model_id for model_id, model in models.items() if model["components"][0]["source"]["type"] == "conversion"
+    )
+    _require_conversions_fit_one_variable(
+        _conversions_variable_bytes("{}")
+        + sum(CONVERSION_SELECTION_BYTES + 2 * len(model_id) for model_id in conversion_models),
+        len(conversion_models),
+        "about",
+    )
     result = {"model_count": len(models), "model_ids": sorted(models), "valid": True}
     print(json.dumps(result, sort_keys=True) if args.json_output else f"Valid models: {len(models)}")
     return 0
@@ -780,6 +821,10 @@ def _plan_stages(args: argparse.Namespace) -> int:
         include_on_demand=args.include_on_demand,
         conversion_client=SigV4RegistryClient(args.api_url, args.aws_region) if args.api_url else None,
     )
+    conversions = json.dumps(result["conversion_sources"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    _require_conversions_fit_one_variable(
+        _conversions_variable_bytes(conversions), len(result["conversion_sources"]), "exactly"
+    )
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -798,6 +843,19 @@ def _check_main_merge(args: argparse.Namespace) -> int:
         print("blocked: this merge would change what customers see on main")
         return 1
     print("main takes every build and result from develop")
+    return 0
+
+
+def _split_matrix(args: argparse.Namespace) -> int:
+    from .matrix_batches import compact_json, split_matrix
+
+    try:
+        matrix = json.loads(args.matrix.read_text(encoding="utf-8"))
+        # A step writes each output with $(cat <file>), which drops the final newline.
+        other_outputs = [path.read_text(encoding="utf-8").rstrip("\n") for path in args.other_output]
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ModelRegistryError(f"could not read the matrix to split: {exc}") from exc
+    print(compact_json(split_matrix(matrix, other_outputs=other_outputs)))
     return 0
 
 
@@ -1248,6 +1306,8 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return _check_main_merge(args)
         if args.command == "authorize-runner-matrix":
             return _authorize_runner_matrix(args)
+        if args.command == "split-matrix":
+            return _split_matrix(args)
         if args.command == "resolve-base":
             return _resolve_base(args)
         if args.command == "resolve-compiler":
