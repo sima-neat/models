@@ -290,6 +290,20 @@ with the official model.
   WER on all 647 FLEURS en-US test recordings was 0.0826 at both 320 and 560 ms,
   so the FP32 model alone does not show what a chunk costs: measure the compiled
   build on a DevKit at each chunk you consider.
+- When a decoder runs one token at a time on the CPU, profile its attention
+  products on the DevKit. For Cohere Transcribe 2.0 Nano, the ONNX Runtime
+  step uses plain `MatMul` with keys shaped `(layer, head, head size, slot)`
+  and values shaped `(layer, head, slot, head size)`. Each layer indexes its
+  slice of the stacked tensors. Score the current token separately with
+  `Mul` and `ReduceSum` so the step need not concatenate the entire cache.
+  Folding the attention scale into the query norm's weight avoids a slower
+  fused kernel. On a Modalix DevKit with ONNX Runtime 1.32, a
+  `(8, 1, 128) × (8, 128, 438)` product took 0.47 ms alone and 1.81 ms with
+  the scaling fused into it.
+- When rebuilding an encoder and decoder in PyTorch, check both graphs against
+  the official model during conversion. Compare the encoder's keys and values
+  on full and padded inputs, then feed them to the decoder and compare logits
+  token by token. This exercises the cache after the first token fills it.
 
 This skill's repair and optimization steps decide which rewrites `surgery.py`
 makes.
