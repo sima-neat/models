@@ -37,13 +37,28 @@ def parse_mpks(values: list[str]) -> dict[str, Path]:
     return {name: Path(path) for name, path in mpks.items()}
 
 
+def require_assets(root: Path, names: tuple[str, ...]) -> None:
+    for name in names:
+        if not (root / name).is_file():
+            raise SystemExit(
+                f"Missing {root / name}. Please extract the full BlueV3 package ZIP "
+                "and pass its root directory as --resources."
+            )
+
+
 def runtime_path(mpks: dict[str, Path], resources: Path | None) -> Path:
-    """The package has one directory for both CPU graphs, the voice and the vector estimator's host inputs."""
+    """Find the extracted package or the staged files beside the component directories."""
     if resources is not None and (resources / "blue_v3").is_dir():
-        return resources / "blue_v3"
-    # Compile staging nests each MPK under its component ID. Installed packages have both at the root.
-    parent = mpks["vector_estimator"].parent
-    return (parent.parent if parent.name == "vector_estimator" else parent) / "blue_v3"
+        root = resources / "blue_v3"
+    else:
+        # The performance runner passes a separate directory containing only the pinned licenses.
+        parent = mpks["vector_estimator"].parent
+        root = (parent.parent if parent.name == "vector_estimator" else parent) / "blue_v3"
+    require_assets(root, (
+        "duration_predictor_style.onnx", "text_encoder.onnx", "noa.json", "blue_v3_runtime_data.npz",
+        "vocab.json", "polyg2p_data/en.lex", "polyg2p_data/en.g2p", "polyg2p_data/en-large.g2p",
+    ))
+    return root
 
 
 def cpu_session(path: Path):
@@ -209,6 +224,31 @@ SEED = 11
 GAP = np.zeros(SAMPLE_RATE // 10, np.float32)
 
 
+def verify_guidance(pipeline: Pipeline, assets: Path) -> None:
+    """Check both batch slots against the unbatched float graph before scoring speech."""
+    require_assets(assets, ("guidance.npz",))
+    with np.load(assets / "guidance.npz") as reference:
+        sentence = pipeline.prepare(reference["ids"].tolist(), int(reference["seed"]))
+        velocities = reference["velocities"]
+    expected_shape = (STEPS, 2, sentence.frames, CHANNELS)
+    if velocities.shape != expected_shape:
+        raise ValueError(f"Expected guidance reference shape {expected_shape}, got {velocities.shape}")
+
+    for step, expected in enumerate(velocities, 1):
+        result = pipeline.vector.run(pipeline.inputs(sentence), timeout_ms=TIMEOUT_MS)
+        actual = output_array(result).reshape(2, *sentence.latent.shape)[:, 0, :sentence.frames]
+        errors = np.linalg.norm(actual - expected, axis=(1, 2))
+        swapped = np.linalg.norm(actual - expected[::-1], axis=(1, 2))
+        # Each prediction must be nearer its own slot than the other one and beat a zero prediction.
+        if not np.all(errors < np.minimum(swapped, np.linalg.norm(expected, axis=(1, 2)))):
+            raise ValueError(f"Guidance mismatch at step {step}: errors {errors}, swapped {swapped}")
+        # Advance with the reference so errors from earlier steps cannot change the comparison.
+        padded = np.zeros((2, *sentence.latent.shape), np.float32)
+        padded[:, 0, :sentence.frames] = expected
+        sentence.update(padded)
+    model_report.log(f"Verified both guidance slots against FP32 at all {STEPS} steps")
+
+
 def english_chunks(text: str, assets: Path) -> list[list[int]]:
     """Prepare English input before timing. Each chunk includes the release's language tags."""
     import blue_onnx
@@ -241,6 +281,7 @@ class Recognizer:
     """The quantized English Wav2Vec2 Base 960h scorer runs separately from the timed TTS pipeline."""
 
     def __init__(self, assets: Path) -> None:
+        require_assets(assets, ("scorer.onnx", "scorer_vocab.json"))
         self.model = cpu_session(assets / "scorer.onnx")
         vocab = json.loads((assets / "scorer_vocab.json").read_text(encoding="utf-8"))
         self.vocabulary = {index: token for token, index in vocab.items()}
@@ -288,7 +329,10 @@ def score(raw: Callable[[list[int], int], np.ndarray], assets: Path, dataset: Pa
         started = time.perf_counter()
         audio = synthesize(raw, chunks)
         inference_seconds += time.perf_counter() - started
-        transcripts.append(recognizer.transcribe(audio))
+        transcript = recognizer.transcribe(audio)
+        if not transcript.strip():
+            model_report.log(f"Empty transcript for prompt {index} of {len(references)}. Counting all word deletions.")
+        transcripts.append(transcript)
         if index % 10 == 0:
             model_report.log(f"Scored {index} of {len(references)} prompts")
 
@@ -313,7 +357,9 @@ def main(argv: list[str] | None = None) -> int:
     mpks = parse_mpks(args.mpk)
     pipeline = Pipeline(mpks, args.resources)
     try:
-        entry = score(pipeline.raw, runtime_path(mpks, args.resources), args.dataset, args.limit)
+        assets = runtime_path(mpks, args.resources)
+        verify_guidance(pipeline, assets)
+        entry = score(pipeline.raw, assets, args.dataset, args.limit)
     finally:
         pipeline.close()
     model_report.from_accuracy({DATASET: entry}).save(args.output)

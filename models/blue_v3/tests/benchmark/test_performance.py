@@ -49,16 +49,54 @@ def test_performance_reports_valid_audio_per_second(performance):
     assert "FLEURS English" in performance["workload"]
 
 
-def test_runtime_assets_follow_the_package_or_staged_component(load_script, tmp_path):
-    performance = load_script("performance")
+def _runtime_assets(directory):
+    for name in (
+        "duration_predictor_style.onnx", "text_encoder.onnx", "noa.json", "blue_v3_runtime_data.npz",
+        "vocab.json", "polyg2p_data/en.lex", "polyg2p_data/en.g2p", "polyg2p_data/en-large.g2p",
+    ):
+        path = directory / "blue_v3" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+
+@pytest.mark.parametrize("script", ["performance", "accuracy"])
+def test_runtime_assets_follow_the_package_or_staged_component(load_script, tmp_path, script):
+    runtime_path = load_script(script).runtime_path
     package = tmp_path / "package"
-    (package / "blue_v3").mkdir(parents=True)
+    _runtime_assets(package)
+    _runtime_assets(tmp_path)
     staged = {"vector_estimator": tmp_path / "vector_estimator" / "model.tar.gz"}
     installed = {"vector_estimator": package / "model.tar.gz"}
 
-    assert performance.runtime_path(staged, package) == package / "blue_v3"
-    assert performance.runtime_path(staged, tmp_path / "licenses") == tmp_path / "blue_v3"
-    assert performance.runtime_path(installed, None) == package / "blue_v3"
+    assert runtime_path(staged, package) == package / "blue_v3"
+    assert runtime_path(staged, tmp_path / "licenses") == tmp_path / "blue_v3"
+    assert runtime_path(installed, None) == package / "blue_v3"
+
+
+@pytest.mark.parametrize("missing", [None, "blue_v3_runtime_data.npz", "polyg2p_data/en.g2p", "noa.json"])
+def test_incomplete_runtime_names_the_missing_file_and_recovery(load_script, tmp_path, missing):
+    performance = load_script("performance")
+    if missing:
+        _runtime_assets(tmp_path)
+        (tmp_path / "blue_v3" / missing).unlink()
+
+    with pytest.raises(SystemExit, match="extract.*ZIP") as exc:
+        performance.runtime_path({"vector_estimator": tmp_path / "model.tar.gz"}, tmp_path / "licenses")
+    assert (missing or "blue_v3") in str(exc.value)
+
+
+@pytest.mark.parametrize("missing", ["scorer.onnx", "scorer_vocab.json"])
+def test_only_scoring_needs_the_recognizer(load_script, tmp_path, missing):
+    _runtime_assets(tmp_path)
+    for name in ("scorer.onnx", "scorer_vocab.json"):
+        if name != missing:
+            (tmp_path / "blue_v3" / name).touch()
+
+    assets = load_script("performance").runtime_path({"vector_estimator": tmp_path / "model.tar.gz"}, None)
+
+    with pytest.raises(SystemExit, match="extract.*ZIP") as exc:
+        load_script("accuracy").Recognizer(assets)
+    assert missing in str(exc.value)
 
 
 def test_live_duration_and_text_control_the_guidance_inputs(load_script, monkeypatch):

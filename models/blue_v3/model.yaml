@@ -117,4 +117,6 @@ reference_metrics:
     BlueV3 v3.0.1 ONNX FP32 on 100 seeded unique English FLEURS prompts, Noa at speed 1,
     eight steps with guidance scale 4 and seed 11 plus the chunk index. Wav2Vec2 Base 960h
     with quantized ONNX weights, greedy CTC decoding and Whisper English normalization.
+    The host recognizer returned two empty transcripts for non-silent FP32 audio.
+    These count as 53 word deletions out of 2,185 reference words.
   metrics: {wer: 0.1304}

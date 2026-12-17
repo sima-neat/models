@@ -81,3 +81,11 @@ first velocity minus three times the second. Apply the Euler step and clear
 padded frames before the next call. Compare this update with the original
 guided graph at early, middle and final steps. Include text longer than the
 audio frame count to catch swapped positional tables.
+
+If compilation introduces the batch, checking the two branches separately
+cannot detect a slot swap. Save each branch's float prediction for a short
+prompt at every step. On the DevKit, run both slots together and check that
+each valid output is closer to its own prediction than to the other one.
+Advance with the float predictions so both runs see the same next input.
+On a Modalix DevKit, both BlueV3 slots matched their own branch at all eight
+steps. The accuracy script repeats this check before scoring.

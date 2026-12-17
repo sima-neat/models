@@ -4,11 +4,9 @@ A performance script measures a build's whole model on the DevKit: every
 compiled MPK and the CPU work between them. It loads each MPK with
 `pyneat.Model`, and a single-component script measures with shared code, most
 often Neat Core's benchmark API. That code owns warm-up, timing, board
-telemetry, and runner lifetime. A model whose result needs CPU steps that its
-Model does not run, such as a keypoint matcher's keypoint encoding or match
-extraction, still measures the Model alone with one `Model.benchmark()` call,
-and its `workload` names those steps as not timed. The script hands the results
-to `model_report`, which writes the report.
+telemetry, and runner lifetime. When a script measures one MPK with
+`Model.benchmark()`, its `workload` names the CPU steps it leaves out.
+The script hands the results to `model_report`, which writes the report.
 
 The script needs PyNeat, and `tools/model_report` and `tools/model_inputs` on
 `PYTHONPATH`. It needs no registry installation or YAML configuration.
@@ -25,7 +23,7 @@ holds the full rules.
 | --- | --- |
 | `--mpk` | the MPK, or `<component>=<path>` once per component for a multi-component model, in `model.yaml` order |
 | `--dataset <source id>=<directory>` | the model's accuracy dataset, extracted, as `accuracy.py` takes it. A model without an accuracy dataset takes none. |
-| `--resources <directory>` | the files a model declares as `resources`, in the layout its package installs. A model whose only resource is its license takes the argument and reads nothing from it. |
+| `--resources <directory>` | the root of the extracted package when the model needs supporting files. Keep the CPU files in their original folders beside the MPKs. |
 | `--output <directory>` | where the report goes |
 
 ## Single-component shape
@@ -138,9 +136,9 @@ Other inputs:
 - A stereo model passes one pair from the dataset's test list, picked with
   `random.Random(0)`, as one side-by-side frame with the left view beside the
   right one. It skips the letterbox, stretches, and sets the ImageNet preset.
-- A model whose inputs are not images, such as a keypoint matcher, measures one
-  sample of its accuracy dataset, picked with `random.Random(0)`. It prepares the
-  arrays once, passes them as `pyneat.Tensor` inputs on the tensor route
+- A single-component keypoint matcher measures one sample of its accuracy
+  dataset, picked with `random.Random(0)`. It prepares the arrays once,
+  passes them as `pyneat.Tensor` inputs on the tensor route
   (`preprocess.kind = InputKind.Tensor`, with resizing, color conversion, and
   normalization off), and measures them with one `Model.benchmark()` call. The
   result covers the Model only: `workload` names each CPU step the application
@@ -153,9 +151,9 @@ Other inputs:
   own script and takes no `--dataset`. An image model passes one 1280x720 RGB
   frame on the image route.
 
-The `workload` line names the dataset, the image or sample, the frame, and the
-decoder settings. Preprocessing is part of the measurement and can bound
-throughput.
+The `workload` line names the input selection, the settings and which steps
+the script times. For images, include the frame size and decoder settings.
+For [text to speech](#text-to-speech), specify where timing starts and ends.
 
 ## What `from_performance()` takes and writes
 
@@ -247,8 +245,8 @@ or used to change the whole model's. They keep each component's route, Neat
 preprocessing included, and leave out the CPU work between components. Throughput cannot exceed `1 / Σ (n_i / fps_i)`, where
 `fps_i` is component i's throughput alone on the same board and `n_i` the inferences
 of it one output needs, counting each item of a batch, because the MLA runs one MPK
-at a time. RF-DETR needs one backbone and one decoder inference per frame; Supertonic 3
-needs 16 vector-estimator inferences, eight batch-2 steps, and one vocoder inference
+at a time. RF-DETR needs one backbone and one decoder inference per frame.
+BlueV3 and Supertonic 3 need 16 vector-estimator inferences, eight batch-2 steps, and one vocoder inference
 per sentence. A result near that rate is limited by the MLA, and one well below it
 by the CPU work or the pipeline.
 
@@ -258,9 +256,15 @@ ahead, while one thread runs the stateful stages in order.
 
 ### Text to speech
 
-Sentences vary in length, so BlueV3 runs complete cycles of the same prompts
-in both passes. Its throughput pass counts completed sentences and the audio
-samples they produce after the script removes padding and limits the peak.
+For BlueV3, extract the full package ZIP and pass the folder containing both
+MPKs and `blue_v3/` as `--resources`. The two MPKs alone lack the CPU graphs,
+voice and generated tables.
+
+Use the same 12 English FLEURS prompts in both passes. Time from phoneme
+IDs to peak-limited audio, including CPU duration prediction, text encoding
+and guidance. Keep normalization, phonemization and scoring outside that
+interval. Run complete cycles of the prompts because sentence lengths vary.
+Count completed sentences and their valid audio samples after peak limiting.
 For example, the vocoder always decodes 192 frames, but a sentence with 100
 valid frames contributes only `100 × 3072` samples.
 

@@ -212,7 +212,9 @@ def _denoise(
              style_input(data["unconditional_style_value"]), style_input(data["unconditional_style_key"])),
         ]
     noise = np.zeros(COMPILED_INPUT_SHAPES["noisy_latent"], np.float32)
-    noise[..., :frames] = np.random.RandomState(11).randn(1, LATENT_CHANNELS, 1, frames)
+    # Match the first chunk of the accuracy protocol.
+    seed = 11
+    noise[..., :frames] = np.random.RandomState(seed).randn(1, LATENT_CHANNELS, 1, frames)
 
     def integrate(run: Callable[[dict[str, np.ndarray]], np.ndarray]) -> np.ndarray:
         latent = noise.copy()
@@ -225,7 +227,19 @@ def _denoise(
             latent += (4 * velocities[0] - 3 * velocities[1]) / DENOISING_STEPS * latent_mask
         return latent
 
-    expected = integrate(lambda inputs: reference.run(None, inputs)[0])
+    # The compiler introduces batching after this check. Keep one float trajectory so the DevKit can
+    # compare the two deployed slots at identical inputs, without shipping the float estimator.
+    predictions = []
+
+    def predict(inputs: dict[str, np.ndarray]) -> np.ndarray:
+        velocity = reference.run(None, inputs)[0]
+        predictions.append(velocity[0, :, 0, :frames].T)
+        return velocity
+
+    expected = integrate(predict)
+    if prompt == PROMPTS[0]:
+        velocities = np.stack(predictions).reshape(DENOISING_STEPS, 2, frames, LATENT_CHANNELS)
+        np.savez(assets / "guidance.npz", ids=ids, seed=seed, velocities=velocities)
     actual = integrate(lambda inputs: _execute(quantized, "vector_estimator", inputs))
     return expected, actual, frames
 
@@ -344,6 +358,24 @@ def _run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None
     logging.info("Completed %s", name)
 
 
+def _ship_supporting_files(assets: Path, output_dir: Path, vocoder: Path) -> list[dict[str, str]]:
+    # Keep the conversion's CPU graphs, tables and offline scorer together for both DevKit stages.
+    runtime = shutil.copytree(assets, output_dir / "blue_v3")
+    # The package ZIP omits the model page's attribution. OpenRAIL-M §4(c) requires a change notice.
+    notice = output_dir / "licenses" / "NOTICE"
+    notice.parent.mkdir()
+    notice.write_text(
+        f"BlueV3 vocoder changes ({vocoder.name})\n\n"
+        "SiMa.ai rewrote, quantized and compiled the vocoder for Modalix.\n"
+        "The vocoder is derived from Supertonic 3. See LICENSE.OpenRAIL-M.\n",
+        encoding="utf-8",
+    )
+    return [
+        {"path": path.relative_to(output_dir).as_posix(), "sha256": sha256(path)}
+        for path in [*sorted(runtime.rglob("*")), notice] if path.is_file()
+    ]
+
+
 def _write_outputs(
     temporary_dir: Path, graphs: dict[str, Path], assets: Path, profile_id: str, output_dir: Path
 ) -> dict[str, Path]:
@@ -360,8 +392,6 @@ def _write_outputs(
         shutil.copyfile(work_dir / "compiled" / reports[component_id]["mpk"], archives[component_id])
     estimator_name, vocoder_name, *_ = conversion_outputs(MODEL_DIR)
     graph_names = {"vector_estimator": estimator_name, "vocoder": vocoder_name}
-    # The engine reads these tables at run time; they come from the same conversion as the compiled graphs.
-    shutil.copytree(assets, output_dir / "blue_v3")
     outputs = {
         "model_id": MODEL_ID,
         "build_profile_id": profile_id,
@@ -378,11 +408,7 @@ def _write_outputs(
             {"component_id": component_id, "sha256": reports[component_id]["derived_graph_sha256"]}
             for component_id in COMPONENT_IDS
         ],
-        # The package carries the runtime tables beside the MPKs they were derived with.
-        "runtime_files": [
-            {"path": str(path.relative_to(output_dir)), "sha256": sha256(path)}
-            for path in sorted((output_dir / "blue_v3").rglob("*")) if path.is_file()
-        ],
+        "runtime_files": _ship_supporting_files(assets, output_dir, archives["vocoder"]),
     }
     (output_dir / "compile-outputs.json").write_text(json.dumps(outputs, indent=2, sort_keys=True) + "\n", "utf-8")
     report = {

@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import tarfile
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -12,8 +13,10 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
-from model_registry.conversion import conversion_outputs
+from model_registry.conversion import conversion_fingerprint, conversion_outputs
+from model_registry.fetch import Fetcher
 from model_registry.model import load_model, mpk_filename
+from model_registry.package import assemble_package
 
 PROFILE_ID = "w8a16_w16a16"
 COMPONENT_IDS = ("vector_estimator", "vocoder")
@@ -165,7 +168,61 @@ def test_build_outputs(compiled: Path, model_dir: Path, build_profile: str, load
     actual = {item["path"]: item["sha256"] for item in outputs["runtime_files"]}
     expected = {f"blue_v3/{name}" for name in conversion_outputs(model_dir)[2:] if name != "english.npz"}
     expected.update(f"blue_v3/polyg2p_data/{name}" for name in ("en.lex", "en.g2p", "en-large.g2p"))
+    expected.update({"licenses/NOTICE", "blue_v3/guidance.npz"})
+    with np.load(compiled / "blue_v3/guidance.npz") as reference:
+        assert reference["ids"].size == len(recipe.PROMPTS[0])
+        assert reference["seed"].item() == 11
+        velocities = reference["velocities"]
+        assert velocities.shape == (8, 2, velocities.shape[2], 144)
+        assert np.isfinite(velocities).all()
+        assert not np.array_equal(velocities[:, 0], velocities[:, 1])
     assert actual == {name: recipe.sha256(compiled / name) for name in expected}
+
+
+def test_package_ships_the_vocoder_modification_notice(tmp_path, model_dir, load_script, monkeypatch):
+    recipe = load_script("compile")
+    model = load_model(model_dir)
+    repository = model_dir.parents[1]
+    profile = tmp_path / "compiled" / model_dir.name / PROFILE_ID
+    selection = {"sha256": "a" * 64, "conversion_fingerprint": conversion_fingerprint(repository, model)}
+    monkeypatch.setenv("MODEL_REGISTRY_CONVERSIONS", json.dumps({model_dir.name: selection}))
+    for component in COMPONENT_IDS:
+        directory = profile / component
+        directory.mkdir(parents=True)
+        archive = _fixture_mpk(directory, mpk_filename(model, PROFILE_ID, component), {})
+        result = {
+            "archive": archive.name, "sha256": recipe.sha256(archive), "size_bytes": archive.stat().st_size,
+            "provenance": {
+                "model_id": model_dir.name, "build_profile_id": PROFILE_ID, "component_id": component,
+                "target": "modalix", "source_sha256": selection["sha256"],
+            },
+        }
+        (directory / "compile-result.json").write_text(json.dumps(result))
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    tables = assets / "blue_v3_runtime_data.npz"
+    tables.write_bytes(b"runtime tables")
+    vocoder = profile / "vocoder" / mpk_filename(model, PROFILE_ID, "vocoder")
+    outputs = {"runtime_files": recipe._ship_supporting_files(assets, profile, vocoder)}
+    (profile / "compile-outputs.json").write_text(json.dumps(outputs))
+    # Keep upstream licenses offline while exercising their actual install paths.
+    license_file = tmp_path / "LICENSE"
+    license_file.write_text("upstream license")
+    monkeypatch.setattr(Fetcher, "fetch", lambda self, source: (license_file, True))
+
+    package = assemble_package(
+        repository=repository, model_id=model_dir.name, build_profile_id=PROFILE_ID, package_id="default",
+        compiled_dir=tmp_path / "compiled", output_dir=tmp_path,
+    )
+
+    package_dir = tmp_path / model_dir.name / PROFILE_ID / "packages" / "default"
+    with zipfile.ZipFile(package_dir / package["archive"]) as bundle:
+        assert bundle.read("blue_v3/blue_v3_runtime_data.npz") == tables.read_bytes()
+        assert "licenses/LICENSE.OpenRAIL-M" in bundle.namelist()
+        notice = bundle.read("licenses/NOTICE").decode()
+        assert vocoder.name in notice
+        assert "SiMa.ai rewrote, quantized and compiled the vocoder" in notice
 
 
 def test_signal_check_rejects_bad_audio(load_script):

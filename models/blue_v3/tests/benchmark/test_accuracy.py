@@ -73,12 +73,13 @@ def test_synthesis_rejects_a_broken_chunk_inside_an_audible_prompt(load_script, 
         accuracy.synthesize(lambda ids, seed: np.array(ids), [[1.0], [bad]])
 
 
+@pytest.mark.parametrize("first", ["bat", ""])
 def test_repeated_recordings_count_once_and_wer_uses_the_corpus_word_count(
-    load_script, monkeypatch, tmp_path, write_marked_fleurs
+    load_script, monkeypatch, tmp_path, write_marked_fleurs, first
 ):
     accuracy = load_script("accuracy")
     write_marked_fleurs(tmp_path, {"a.wav": "cat", "b.wav": "walk to school", "c.wav": "cat"})
-    hypotheses = iter(["bat", "walk to school"])
+    hypotheses = iter([first, "walk to school"])
 
     class Recognizer:
         def transcribe(self, audio):
@@ -127,3 +128,42 @@ def test_fp32_uses_the_shipped_guided_step_eight_times(load_script):
     latent = pipeline.vocoder.run.call_args.args[1]["latent"]
     expected = np.random.RandomState(11).randn(1, 144, 2).astype(np.float32) + 8
     np.testing.assert_allclose(latent, expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("swapped_step", [None, 0, 7])
+def test_guidance_checks_both_slots_at_every_step(load_script, tmp_path, monkeypatch, swapped_step):
+    from unittest.mock import Mock
+
+    accuracy = load_script("accuracy")
+    # Two valid frames and a padded one. The slots are deliberately distinguishable.
+    reference = np.empty((8, 2, 2, 144), np.float32)
+    reference[:, 0] = 2
+    reference[:, 1] = 1
+    np.savez(tmp_path / "guidance.npz", ids=[1, 2], seed=13, velocities=reference)
+    sentence = accuracy.Sentence(2, np.zeros((1, 3, 144), np.float32), np.array([[[1], [1], [0]]]),
+                                 None, None, None)
+    pipeline = Mock()
+    pipeline.prepare.return_value = sentence
+
+    def run(inputs, timeout_ms):
+        values = reference[sentence.step]
+        if sentence.step == swapped_step:
+            values = values[::-1]
+        return np.pad(values, ((0, 0), (0, 1), (0, 0)), constant_values=99)
+
+    pipeline.vector.run.side_effect = run
+    monkeypatch.setattr(accuracy, "output_array", lambda result: result)
+    if swapped_step is None:
+        accuracy.verify_guidance(pipeline, tmp_path)
+        pipeline.prepare.assert_called_once_with([1, 2], 13)
+        assert sentence.step == 8
+        np.testing.assert_array_equal(sentence.latent[0, :2], 5)
+        assert not sentence.latent[0, 2].any()
+    else:
+        with pytest.raises(ValueError, match=f"step {swapped_step + 1}"):
+            accuracy.verify_guidance(pipeline, tmp_path)
+
+
+def test_guidance_requires_the_compiled_package_reference(load_script, tmp_path):
+    with pytest.raises(SystemExit, match="guidance.npz.*ZIP"):
+        load_script("accuracy").verify_guidance(None, tmp_path)

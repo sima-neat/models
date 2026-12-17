@@ -40,13 +40,28 @@ def parse_mpks(values: list[str]) -> dict[str, Path]:
     return {name: Path(path) for name, path in mpks.items()}
 
 
+def require_assets(root: Path, names: tuple[str, ...]) -> None:
+    for name in names:
+        if not (root / name).is_file():
+            raise SystemExit(
+                f"Missing {root / name}. Please extract the full BlueV3 package ZIP "
+                "and pass its root directory as --resources."
+            )
+
+
 def runtime_path(mpks: dict[str, Path], resources: Path | None) -> Path:
-    """The package has one directory for both CPU graphs, the voice and the vector estimator's host inputs."""
+    """Find the extracted package or the staged files beside the component directories."""
     if resources is not None and (resources / "blue_v3").is_dir():
-        return resources / "blue_v3"
-    # Compile staging nests each MPK under its component ID. Installed packages have both at the root.
-    parent = mpks["vector_estimator"].parent
-    return (parent.parent if parent.name == "vector_estimator" else parent) / "blue_v3"
+        root = resources / "blue_v3"
+    else:
+        # The performance runner passes a separate directory containing only the pinned licenses.
+        parent = mpks["vector_estimator"].parent
+        root = (parent.parent if parent.name == "vector_estimator" else parent) / "blue_v3"
+    require_assets(root, (
+        "duration_predictor_style.onnx", "text_encoder.onnx", "noa.json", "blue_v3_runtime_data.npz",
+        "vocab.json", "polyg2p_data/en.lex", "polyg2p_data/en.g2p", "polyg2p_data/en-large.g2p",
+    ))
+    return root
 
 
 def cpu_session(path: Path):

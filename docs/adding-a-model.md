@@ -291,8 +291,8 @@ CI verifies these files and ships them in the package beside the MPKs.
 the verified profile root through `--resources` and reads the declared paths
 relative to it. Keep file loading in the model script independent of registry
 imports and credentials. CLIP and SigLIP use this for their tokenizer and CPU
-lookup weights. Pinned upstream files that a recipe does not derive use the
-model's `resources` declaration instead.
+lookup weights. Declare unchanged upstream files in `resources` unless they
+belong to [BlueV3's runtime files](metadata-schema.md#packages-and-pipeline).
 
 ## 7. Know what the package holds
 

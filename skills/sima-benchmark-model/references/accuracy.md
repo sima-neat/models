@@ -248,3 +248,10 @@ the same prompts, voice, noise seeds, recognizer, resampling and normalization
 for the float and compiled runs. Compare their word error rates in percentage
 points. Recognition errors affect both scores, and neither score measures
 naturalness. Listen to paired clips as a separate check.
+
+When the compiled model scores better than the float model, transcribe both
+sets of waveforms with the same recognizer on one host. Compare edits per
+prompt and check for empty transcripts on non-silent audio. Count every
+deletion in the reported score. In a BlueV3 comparison, three such prompts
+accounted for 24 of the 25 edits separating the two runs. Keep the scoring
+protocol fixed and report any trials with other seeds separately.
