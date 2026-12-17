@@ -1257,12 +1257,11 @@ def stage_catalog_build(
     output = Path(output_dir).expanduser().resolve()
     read = read_request or _public_registry_json
     base_url = api_url.rstrip("/")
-    # Reject the signed-read API here, before a board is claimed: build-files.json gives the DevKit this URL, and the
-    # DevKit reads it without credentials.
+    # Keep staged metadata portable. Only the trusted workflow configures the IAM fallback.
     if base_url and base_url == iam_read_api_url():
         raise ValidationError(
             f"cannot stage from {base_url}: it is the registry API this job reads with credentials "
-            "(MODEL_REGISTRY_IAM_READ_API_URL), and the DevKit reads build-files.json's registry without them; "
+            "(MODEL_REGISTRY_IAM_READ_API_URL), and build-files.json requires a public base URL; "
             "stage from the public read URL (VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL)"
         )
     catalog_branch = deployment_branch or branch

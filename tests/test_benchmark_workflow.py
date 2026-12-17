@@ -109,7 +109,7 @@ def test_benchmark_inputs_outlive_long_speculative_runs():
     assert jobs["benchmark"]["env"]["BENCHMARK_RUNNER"] == "${{ needs.stage.outputs.benchmark_runner }}"
     assert stage["outputs"]["benchmark_runner"] == "${{ steps.settings.outputs.runner }}"
     settings = step(stage["steps"], "Resolve benchmark job settings")
-    reader = step(stage["steps"], "Configure authenticated production registry reads")
+    reader = step(stage["steps"], "Configure read-only benchmark registry access")
     assert stage["steps"].index(settings) < stage["steps"].index(reader)
 
 
@@ -238,7 +238,7 @@ def test_benchmark_stages_only_the_build_metadata() -> None:
         'test -f "_compiled/$MODEL_ID/$BUILD_PROFILE_ID/packages/default/registry-publication.json"'
     )
     assert all("model-registry publish" not in item.get("run", "") for item in stage["steps"])
-    credentials = step(stage["steps"], "Configure authenticated production registry reads")
+    credentials = step(stage["steps"], "Configure read-only benchmark registry access")
     assert credentials["with"]["output-env-credentials"] == "false"
     assert credentials["with"]["output-credentials"] == "true"
     assert stage["steps"].index(credentials) < stage["steps"].index(restore)
@@ -984,7 +984,7 @@ def test_the_job_unpacks_from_the_share_or_else_the_dataset_registry(tmp_path: P
     assert not calls.exists()
 
 
-def test_the_devkit_downloads_the_build_files_without_credentials() -> None:
+def test_only_the_devkit_download_step_gets_registry_read_credentials() -> None:
     steps = load_workflow()["jobs"]["benchmark"]["steps"]
     names = [item.get("name") for item in steps]
     download = step(steps, "Download the build files from the registry")
@@ -997,8 +997,14 @@ def test_the_devkit_downloads_the_build_files_without_credentials() -> None:
     assert download["if"] == (
         "steps.stages.outputs.performance == 'true' || steps.stages.outputs.accuracy == 'true'"
     )
-    # The public registry serves the files, so the step takes no credentials.
-    assert "env" not in download
+    reader = step(steps, "Configure read-only benchmark registry access")
+    assert reader["with"]["output-env-credentials"] == "false"
+    assert reader["if"] == download["if"]
+    policy = json.loads(reader["with"]["inline-session-policy"])["Statement"]
+    assert len(policy) == 1 and policy[0]["Action"] == "execute-api:Invoke"
+    assert policy[0]["Resource"].endswith("/GET/v1/runs/*/artifacts/*")
+    assert [item for item in steps if "steps.board-reader." in yaml.safe_dump(item)] == [download]
+    assert download["env"]["AWS_SESSION_TOKEN"] == "${{ steps.board-reader.outputs.aws-session-token }}"
     order = [names.index(name) for name in (
         "Download the staged build metadata",
         "Install registry tooling in an isolated environment",
@@ -1278,16 +1284,15 @@ def test_registry_selection_is_independent_of_devkit_placement(override, default
     board = jobs['benchmark']
     dataset = step(board['steps'], 'Install trusted dataset tooling')['env']['DATASET_REGISTRY_ENVIRONMENT']
     assert dataset == ENVIRONMENT
-    reader = step(jobs['stage']['steps'], 'Configure authenticated production registry reads')
-    # Every benchmark stages its build from the registry, so every production benchmark signs its reads.
-    assert evaluate(reader['if'], resolved) == (expected == 'production')
+    reader = step(jobs['stage']['steps'], 'Configure read-only benchmark registry access')
+    assert 'if' not in reader
     restore = step(jobs['stage']['steps'],
                    'Stage the current immutable compilation from the registry')
     urls = {**resolved, 'vars.VULCAN_ARTIFACT_REGISTRY_API_URL': 'https://iam.example',
             'vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL': 'https://public.example'}
     assert evaluate(restore['env']['REGISTRY_API_URL'][3:-3], urls) == 'https://public.example'
     assert evaluate(restore['env']['MODEL_REGISTRY_IAM_READ_API_URL'][3:-3], urls) == (
-        'https://iam.example' if expected == 'production' else ''
+        'https://iam.example'
     )
 
 
