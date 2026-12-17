@@ -71,3 +71,11 @@ reference_metrics:
   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 1,999 recordings of a seeded sample of 2,000 of the librispeech-val dataset's 2,939 that fit the window, leaving out the 1 longer one; wer and cer after Whisper's English text normalization
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
   metrics: {wer: 0.0387, wer_as_written: 0.0446, cer: 0.0160}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  # Disabled: FP32 uses OpenAI beam decoding with fallback while Modalix uses greedy decoding.
+  accuracy_gate: false
+  dataset: {id: fleurs-ja-jp, split: test}
+  conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 650 recordings of the fleurs-ja-jp-test dataset; cer after NFKC normalization with punctuation and whitespace removed, the character error rate alone since Japanese is written without spaces
+  note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
+  metrics: {cer: 0.0507}
