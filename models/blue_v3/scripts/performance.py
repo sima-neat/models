@@ -64,12 +64,14 @@ def runtime_path(mpks: dict[str, Path], resources: Path | None) -> Path:
     return root
 
 
-def cpu_session(path: Path):
+def cpu_session(path: Path, *, spin: bool = True):
     import onnxruntime as ort
 
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
     options.inter_op_num_threads = 1
+    if not spin:
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
 
 
@@ -130,7 +132,9 @@ class Pipeline:
         import pyneat
 
         root = runtime_path(mpks, resources)
-        self.duration = cpu_session(root / "duration_predictor_style.onnx")
+        # Let idle duration threads sleep so they do not compete with the text encoder.
+        # With three workers on nine logical CPUs, throughput rose from 8.7 to 10.0 sentences/s.
+        self.duration = cpu_session(root / "duration_predictor_style.onnx", spin=False)
         self.encoder = cpu_session(root / "text_encoder.onnx")
         voice = json.loads((root / "noa.json").read_text(encoding="utf-8"))
         self.speed = voice["speed_scale"]["en"]

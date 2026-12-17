@@ -20,7 +20,7 @@ class FloatPipeline:
 
     def __init__(self, checkpoint: Path):
         graphs = checkpoint / "onnx_plain"
-        self.duration = accuracy.cpu_session(graphs / "duration_predictor_style.onnx")
+        self.duration = accuracy.cpu_session(graphs / "duration_predictor_style.onnx", spin=False)
         self.encoder = accuracy.cpu_session(graphs / "text_encoder.onnx")
         self.vector = accuracy.cpu_session(graphs / "vector_estimator.onnx")
         self.vocoder = accuracy.cpu_session(graphs / "vocoder.onnx")
