@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "vulcan-model-orchestrator.yml"
 BUILD_WORKFLOW = WORKFLOWS / "vulcan-model-compile.yml"
+COMPILE_BATCH_WORKFLOW = WORKFLOWS / "vulcan-model-compile-batch.yml"
 BENCHMARK_WORKFLOW = WORKFLOWS / "vulcan-model-benchmarking.yml"
 
 
@@ -46,6 +47,8 @@ def evaluate(condition: str, values: dict[str, object]) -> object:
 LOCAL_BENCHMARK_WORKFLOW = "./.github/workflows/vulcan-model-benchmarking.yml"
 PERMISSION_LEVELS = {"none": 0, "read": 1, "write": 2}
 BUILD_NAME = "${{ matrix.model_id }}/${{ matrix.compile_invocation_id }} (${{ matrix.build_profile_id }})"
+# The name of each outer job that expands batches: its position, and the first and last model it holds.
+BATCH_RANGE = "${{ matrix.batch }}/${{ matrix.of }} (${{ matrix.first }} … ${{ matrix.last }})"
 # What a job that needs both resolvers passes the benchmark workflow.
 RESOLVED_JSON = {
     "vulcan_config": "${{ toJSON(needs.resolve-vulcan-config.outputs) }}",
@@ -78,6 +81,28 @@ def excess_permissions(caller: dict, called: Path) -> list[str]:
             if PERMISSION_LEVELS[level] > PERMISSION_LEVELS[granted.get(scope, "none")]:
                 excess.append(f"{name}: {scope}: {level}")
     return excess
+
+
+# Each orchestrator job that expands batches: the wrapper it calls per batch, the workflow the wrapper calls per
+# build, and the inputs the wrapper takes from the build's matrix entry.
+BATCH_WRAPPERS = {
+    "compile": (COMPILE_BATCH_WORKFLOW, BUILD_WORKFLOW, {"entry": "${{ toJSON(matrix) }}"}),
+}
+
+
+def local_workflow(path: Path) -> str:
+    return f"./.github/workflows/{path.name}"
+
+
+def requested_permissions(called: Path) -> dict[str, str]:
+    """Return the highest level of each permission any job of a called workflow requests."""
+    workflow = load(called)
+    requested: dict[str, str] = {}
+    for job in workflow["jobs"].values():
+        for scope, level in job.get("permissions", workflow.get("permissions", {})).items():
+            if PERMISSION_LEVELS[level] > PERMISSION_LEVELS[requested.get(scope, "none")]:
+                requested[scope] = level
+    return requested
 
 
 def jq_program(script: str, prefix: str) -> str:
@@ -234,9 +259,10 @@ def test_workflow_never_schedules_pull_requests_on_vulcan() -> None:
             assert job["runs-on"] == "ubuntu-latest", name
 
     # The self-hosted compiler is reachable only through the build job, and only as a workflow call.
-    build_workflow = load(BUILD_WORKFLOW)
-    assert list(build_workflow["on"]) == ["workflow_call"]
-    assert jobs["compile"]["uses"] == "./.github/workflows/vulcan-model-compile.yml"
+    build_workflow, batch_workflow = load(BUILD_WORKFLOW), load(COMPILE_BATCH_WORKFLOW)
+    assert list(build_workflow["on"]) == list(batch_workflow["on"]) == ["workflow_call"]
+    assert jobs["compile"]["uses"] == "./.github/workflows/vulcan-model-compile-batch.yml"
+    assert [job["uses"] for job in batch_workflow["jobs"].values()] == ["./.github/workflows/vulcan-model-compile.yml"]
     self_hosted = [
         name for name, job in build_workflow["jobs"].items()
         if isinstance(job.get("runs-on"), list) and "self-hosted" in job["runs-on"]
@@ -450,14 +476,17 @@ def test_runner_classes_are_authorized_before_builds_are_queued() -> None:
         "select", "plan", "resolve-vulcan-config", "resolve-benchmark-runner", "authorize-runner-classes",
         "initialize-catalog",
     ]
-    assert build["strategy"]["matrix"] == "${{ fromJSON(needs.authorize-runner-classes.outputs.matrix) }}"
+    assert build["strategy"]["matrix"] == "${{ fromJSON(needs.authorize-runner-classes.outputs.compile_batches) }}"
     assert build["strategy"]["fail-fast"] == "false"
-    assert build["with"]["entry"] == "${{ toJSON(matrix) }}"
+    assert build["uses"] == "./.github/workflows/vulcan-model-compile-batch.yml"
+    assert build["with"]["builds"] == "${{ toJSON(matrix.builds) }}"
     assert build["with"]["vulcan_environment"] == "${{ needs.select.outputs.vulcan_environment }}"
     assert build["with"]["publishable"] == "${{ needs.select.outputs.publishable == 'true' }}"
     assert build["secrets"] == "inherit"
-    assert set(build["with"]) == set(load(BUILD_WORKFLOW)["on"]["workflow_call"]["inputs"])
+    assert set(build["with"]) == set(load(COMPILE_BATCH_WORKFLOW)["on"]["workflow_call"]["inputs"])
     assert {name: build["with"][name] for name in RESOLVED_JSON} == RESOLVED_JSON
+    # The wrapper hands each build its authorized entry, which names the runner class and market.
+    assert load(COMPILE_BATCH_WORKFLOW)["jobs"]["compile"]["with"]["entry"] == "${{ toJSON(matrix) }}"
 
 
 def test_catalog_marks_authorized_builds_pending_before_they_run() -> None:
@@ -615,10 +644,15 @@ def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path:
     result = run_step(step(job, "Authorize the selected runner requests"), tmp_path, env, commands)
 
     assert result.returncode == 0, result.stderr
-    [line] = outputs.read_text(encoding="utf-8").splitlines()
-    authorized = json.loads(line.removeprefix("matrix="))["include"]
+    lines = dict(line.split("=", 1) for line in outputs.read_text(encoding="utf-8").splitlines())
+    assert set(lines) == {"compile_batches", "has_on_demand"}
+    batches = json.loads(lines["compile_batches"])["include"]
+    assert [len(batch["builds"]["include"]) for batch in batches] == [200, 56]
+    authorized = [entry for batch in batches for entry in batch["builds"]["include"]]
     assert [{key: entry[key] for key in matrix["include"][0]} for entry in authorized] == matrix["include"]
     assert {entry["runner_class"] for entry in authorized} == {"default"}
+    assert lines["has_on_demand"] == "false"
+    assert "Authorized 256 compile invocation(s) in 2 batch(es)" in (tmp_path / "summary").read_text()
 
 
 def test_catalog_initialization_passes_the_downloaded_compile_matrix_file(tmp_path: Path) -> None:
@@ -665,7 +699,7 @@ def test_targeted_candidates_publish_feature_requirements_before_compiling(branc
         "needs.select.outputs.publishable": publishable,
         "needs.resolve-vulcan-config.result": "success",
         "needs.authorize-runner-classes.result": "success",
-        "contains(fromJSON(needs.authorize-runner-classes.outputs.matrix).include.*.build_on_demand, true)": on_demand,
+        "needs.authorize-runner-classes.outputs.has_on_demand": "true" if on_demand else "false",
     }) is expected
 
 
@@ -950,7 +984,42 @@ def test_benchmark_callers_grant_every_permission_the_benchmark_jobs_request(cal
 
 def test_orchestrator_compile_grants_every_permission_its_build_jobs_request() -> None:
     # The build workflow's benchmark job passes its own grant on to the benchmark workflow.
-    assert excess_permissions(load(WORKFLOW)["jobs"]["compile"], BUILD_WORKFLOW) == []
+    assert excess_permissions(load(WORKFLOW)["jobs"]["compile"], COMPILE_BATCH_WORKFLOW) == []
+    assert excess_permissions(load(COMPILE_BATCH_WORKFLOW)["jobs"]["compile"], BUILD_WORKFLOW) == []
+
+
+@pytest.mark.parametrize("caller", BATCH_WRAPPERS)
+def test_each_batch_wrapper_calls_its_workflow_once_per_build_as_the_orchestrator_did(caller) -> None:
+    wrapper_path, target_path, per_build = BATCH_WRAPPERS[caller]
+    outer, wrapper, target = load(WORKFLOW)["jobs"][caller], load(wrapper_path), load(target_path)
+    [job] = wrapper["jobs"].values()
+    wrapper_inputs = wrapper["on"]["workflow_call"]["inputs"]
+    target_inputs = target["on"]["workflow_call"]["inputs"]
+    passed = set(target_inputs) - set(per_build)
+
+    assert list(wrapper["on"]) == ["workflow_call"]
+    assert outer["uses"] == local_workflow(wrapper_path)
+    assert job["uses"] == local_workflow(target_path)
+    assert outer["name"].endswith(BATCH_RANGE)
+    assert job["name"] == BUILD_NAME
+    assert outer["with"]["builds"] == "${{ toJSON(matrix.builds) }}"
+    assert job["strategy"]["matrix"] == "${{ fromJSON(inputs.builds) }}"
+    # One failed build stops neither its own batch nor the others.
+    assert outer["strategy"]["fail-fast"] == job["strategy"]["fail-fast"] == "false"
+    # Every input of the called workflow reaches it: declared as it declares it, and passed through unchanged.
+    assert set(job["with"]) == set(target_inputs)
+    assert {name: job["with"][name] for name in per_build} == per_build
+    assert set(wrapper_inputs) == passed | {"builds"}
+    assert {name: wrapper_inputs[name] for name in passed} == {name: target_inputs[name] for name in passed}
+    assert {name: job["with"][name] for name in passed} == {name: f"${{{{ inputs.{name} }}}}" for name in passed}
+    assert set(outer["with"]) == set(wrapper_inputs)
+    # A called job gets at most what its caller grants, and a missing grant fails the whole run at startup.
+    assert outer["permissions"] == job["permissions"] == requested_permissions(target_path)
+    needs_secrets = any(item.get("secrets") == "inherit" for item in target["jobs"].values())
+    assert (outer.get("secrets") == "inherit") == (job.get("secrets") == "inherit") == needs_secrets
+    # A concurrency group would cancel waiting batches. Each build publishes on its own, so nothing is output.
+    assert "concurrency" not in wrapper and "concurrency" not in job
+    assert "outputs" not in wrapper["on"]["workflow_call"] and "outputs" not in job
 
 
 def test_failed_builds_are_reported_after_the_snapshot() -> None:
@@ -966,8 +1035,9 @@ def test_failed_builds_are_reported_after_the_snapshot() -> None:
     assert "for attempt in 1 2 3" in script
     assert report["if"].startswith("always() &&")
     assert report["permissions"] == {"actions": "read", "contents": "read"}
-    # GitHub names a called job "<caller job name> / <called job name>", and the build calls are named by build.
-    assert jobs["compile"]["name"] == BUILD_NAME
+    # GitHub names a called job "<caller job name> / <called job name>": the batch, then the build.
+    assert jobs["compile"]["name"] == f"Compile {BATCH_RANGE}"
+    assert load(COMPILE_BATCH_WORKFLOW)["jobs"]["compile"]["name"] == BUILD_NAME
     # A build's own jobs are the build workflow's Compile and Publish; its benchmark is a nested call.
     assert [job["name"] for job in load(BUILD_WORKFLOW)["jobs"].values()] == ["Compile", "Publish", "Benchmark"]
     benchmark_names = [job["name"] for job in load(BENCHMARK_WORKFLOW)["jobs"].values()]
@@ -987,6 +1057,12 @@ def test_failed_builds_are_reported_after_the_snapshot() -> None:
         job("g/h (p) / Publish", "success"),
         job("i/j (p) / Publish", "failure"),
         job("Publish the catalog at this revision", "failure"),
+        # Failed builds in two batches of one run.
+        job("Compile 1/2 (a … m) / k/l (p) / Compile", "failure"),
+        job("Compile 1/2 (a … m) / k/l (p) / Publish", "skipped"),
+        job("Compile 2/2 (n … z) / x/y (p) / Publish", "cancelled"),
+        job("Compile 2/2 (n … z) / w/v (p) / Publish", "success"),
+        job("Compile 2/2 (n … z) / w/v (p) / Benchmark / Benchmark on DevKit", "failure"),
     ]}, {"jobs": [
         # A published build's failed benchmark reports itself; the build's catalog entry is not pending.
         *(job(f"a/b (p) / Benchmark / {name}", "failure") for name in benchmark_names),
@@ -996,6 +1072,7 @@ def test_failed_builds_are_reported_after_the_snapshot() -> None:
     failed = run_jq(program, pages)
     assert [item["name"] for item in failed] == [
         "a/b (p) / Compile", "e/f (p) / Publish", "i/j (p) / Publish",
+        "Compile 1/2 (a … m) / k/l (p) / Compile", "Compile 2/2 (n … z) / x/y (p) / Publish",
     ]
 
 
