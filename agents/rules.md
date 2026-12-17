@@ -369,7 +369,9 @@ The code holds each limit, and this table names where. A change to a limit updat
 | Clock cycles and seconds the MLA stage simulation runs before it stops | `CYCLE_LIMIT` and `TIMEOUT_S` in `tools/model_registry/mla_stage_simulation.py` | 2,000,000,000 cycles, 600 s |
 | Roles and required names in one Vulcan candidate | the check in `tools/model_registry/candidates.py` | 32 roles, 4096 names |
 | Lines in `AGENTS.md`, which every agent session loads | `AGENTS_LINE_BUDGET` in `tests/test_docs.py` | 150 |
-| Compile invocations that build automatically, because GitHub Actions expands one matrix into at most this many jobs. `model-registry validate-models` fails above it | `MATRIX_JOB_LIMIT` in `tools/model_registry/cli.py` | 256 |
+| Entries in one batch of a matrix a run decides. GitHub Actions expands one strategy into at most 256 jobs, so the orchestrator's compile and benchmark jobs expand batches ([matrix batches](references/ci-flow.md#matrix-batches)) | `MATRIX_BATCH_SIZE` in `tools/model_registry/matrix_batches.py` | 200 |
+| Bytes, counted as UTF-16, that the batches and the other large outputs of one job may take. GitHub fails a job whose outputs exceed 1,048,576 bytes. `split-matrix` fails above it, and `model-registry validate-models` fails when the authorized matrix of a run that compiles every automatic build would, about 880 builds | `JOB_OUTPUTS_BUDGET` in `matrix_batches.py` | 1,000,000 |
+| Bytes of one environment variable. Every compile and publish job receives `conversion_sources` as `MODEL_REGISTRY_CONVERSIONS`, which reaches it at about 200 conversion-backed models. `model-registry validate-models` fails on an estimate of `CONVERSION_SELECTION_BYTES` per model, and `plan-stages` on the real size | `ENVIRONMENT_VARIABLE_LIMIT` in `tools/model_registry/cli.py` (Linux's `MAX_ARG_STRLEN`) | 131,072 |
 
 ## Where a lesson goes
 

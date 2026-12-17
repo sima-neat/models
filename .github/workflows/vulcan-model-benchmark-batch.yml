@@ -1,0 +1,69 @@
+name: Vulcan Model Benchmark Batch
+
+# Calls vulcan-model-benchmarking.yml once per reused build of one batch. GitHub expands one strategy into at most
+# 256 jobs, so the orchestrator's benchmark jobs expand the batches of `split-matrix` and call this workflow per
+# batch. Every batch starts at once. Each input except builds passes through unchanged. No concurrency group, which
+# would cancel waiting batches, and no outputs: each benchmark publishes on its own.
+
+on:
+  workflow_call:
+    inputs:
+      builds:
+        description: One batch of the plan's benchmark matrix as JSON, {"include":[<entry>, ...]}
+        required: true
+        type: string
+      environment:
+        description: Registry and dataset environment, staging or production (DevKits remain on staging)
+        required: true
+        type: string
+      source_sha:
+        description: Source revision containing the benchmark and model definitions
+        required: true
+        type: string
+      source_branch:
+        description: Branch containing the source revision and benchmark workflow
+        required: true
+        type: string
+      deployment_branch:
+        description: Registry catalog supplying compiled deployments; empty uses source_branch
+        required: false
+        default: ""
+        type: string
+      vulcan_config:
+        description: JSON outputs of vulcan-resolve-config.yml for the environment
+        required: false
+        default: ""
+        type: string
+      devkit_runner:
+        description: JSON outputs of vulcan-resolve-modalix-runner.yml
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: ${{ matrix.model_id }}/${{ matrix.compile_invocation_id }} (${{ matrix.build_profile_id }})
+    # The called workflow's jobs get at most what this job grants.
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.builds) }}
+    uses: ./.github/workflows/vulcan-model-benchmarking.yml
+    with:
+      environment: ${{ inputs.environment }}
+      source_sha: ${{ inputs.source_sha }}
+      source_branch: ${{ inputs.source_branch }}
+      deployment_branch: ${{ inputs.deployment_branch }}
+      model_id: ${{ matrix.model_id }}
+      build_profile_id: ${{ matrix.build_profile_id }}
+      compile_invocation_id: ${{ matrix.compile_invocation_id }}
+      stages: ${{ join(matrix.stages, ',') }}
+      vulcan_config: ${{ inputs.vulcan_config }}
+      devkit_runner: ${{ inputs.devkit_runner }}
+    secrets: inherit

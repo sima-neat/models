@@ -12,13 +12,14 @@ from pathlib import Path
 
 import pytest
 import yaml
-from model_registry.cli import MATRIX_JOB_LIMIT
+from model_registry.matrix_batches import MATRIX_BATCH_SIZE
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "vulcan-model-orchestrator.yml"
 BUILD_WORKFLOW = WORKFLOWS / "vulcan-model-compile.yml"
 COMPILE_BATCH_WORKFLOW = WORKFLOWS / "vulcan-model-compile-batch.yml"
+BENCHMARK_BATCH_WORKFLOW = WORKFLOWS / "vulcan-model-benchmark-batch.yml"
 BENCHMARK_WORKFLOW = WORKFLOWS / "vulcan-model-benchmarking.yml"
 
 
@@ -59,8 +60,12 @@ RESOLVED_JSON = {
 # Every job that calls the benchmark workflow, keyed by workflow and job ID.
 BENCHMARK_CALLERS = {
     "compile.benchmark": (BUILD_WORKFLOW, "benchmark"),
-    "orchestrator.benchmark": (WORKFLOW, "benchmark"),
-    "orchestrator.benchmark-without-compiles": (WORKFLOW, "benchmark-without-compiles"),
+    "benchmark-batch.benchmark": (BENCHMARK_BATCH_WORKFLOW, "benchmark"),
+}
+# The orchestrator jobs whose inputs each workflow that calls the benchmark workflow forwards.
+FORWARDED_FROM = {
+    BUILD_WORKFLOW: ["compile"],
+    BENCHMARK_BATCH_WORKFLOW: ["benchmark", "benchmark-without-compiles"],
 }
 
 
@@ -85,8 +90,16 @@ def excess_permissions(caller: dict, called: Path) -> list[str]:
 
 # Each orchestrator job that expands batches: the wrapper it calls per batch, the workflow the wrapper calls per
 # build, and the inputs the wrapper takes from the build's matrix entry.
+BENCHMARK_PER_BUILD = {
+    "model_id": "${{ matrix.model_id }}",
+    "build_profile_id": "${{ matrix.build_profile_id }}",
+    "compile_invocation_id": "${{ matrix.compile_invocation_id }}",
+    "stages": "${{ join(matrix.stages, ',') }}",
+}
 BATCH_WRAPPERS = {
     "compile": (COMPILE_BATCH_WORKFLOW, BUILD_WORKFLOW, {"entry": "${{ toJSON(matrix) }}"}),
+    "benchmark": (BENCHMARK_BATCH_WORKFLOW, BENCHMARK_WORKFLOW, BENCHMARK_PER_BUILD),
+    "benchmark-without-compiles": (BENCHMARK_BATCH_WORKFLOW, BENCHMARK_WORKFLOW, BENCHMARK_PER_BUILD),
 }
 
 
@@ -103,6 +116,11 @@ def requested_permissions(called: Path) -> dict[str, str]:
             if PERMISSION_LEVELS[level] > PERMISSION_LEVELS[requested.get(scope, "none")]:
                 requested[scope] = level
     return requested
+
+
+def jq_program_writing(script: str, file: str) -> str:
+    """Return the single-quoted jq program on the line of a shell script that writes to ``file``."""
+    return re.search(r"jq -c '([^'\n]*)'[^'\n]* > \"" + re.escape(file) + '"', script).group(1)
 
 
 def jq_program(script: str, prefix: str) -> str:
@@ -269,9 +287,11 @@ def test_workflow_never_schedules_pull_requests_on_vulcan() -> None:
     ]
     assert self_hosted == ["compile"]
     # The DevKits are reachable only through the benchmark workflow, which a pull request never starts.
-    assert [name for name, job in jobs.items() if job.get("uses") == LOCAL_BENCHMARK_WORKFLOW] == [
+    assert [name for name, job in jobs.items() if job.get("uses") == LOCAL_BENCHMARK_WORKFLOW] == []
+    assert [name for name, job in jobs.items() if job.get("uses") == local_workflow(BENCHMARK_BATCH_WORKFLOW)] == [
         "benchmark", "benchmark-without-compiles",
     ]
+    assert [job["uses"] for job in load(BENCHMARK_BATCH_WORKFLOW)["jobs"].values()] == [LOCAL_BENCHMARK_WORKFLOW]
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
@@ -439,21 +459,26 @@ def test_plan_compares_fingerprints_with_the_environment_registry() -> None:
         "compile_count": "${{ steps.plan.outputs.compile_count }}",
         "compile_matrix_artifact": "${{ steps.plan.outputs.compile_matrix_artifact }}",
         "benchmark_count": "${{ steps.plan.outputs.benchmark_count }}",
-        "benchmark_matrix": "${{ steps.plan.outputs.benchmark_matrix }}",
+        "benchmark_batches": "${{ steps.plan.outputs.benchmark_batches }}",
         "candidate_count": "${{ steps.plan.outputs.candidate_count }}",
         "candidate_matrix": "${{ steps.plan.outputs.candidate_matrix }}",
     }
 
 
-def test_reused_builds_are_benchmarked_on_modalix_only() -> None:
+def test_reused_builds_are_benchmarked_on_modalix_only_with_the_fields_a_benchmark_call_reads() -> None:
     plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")
-    program = jq_program(plan["run"], 'benchmark_matrix="$(jq -c')
+    program = jq_program_writing(plan["run"], "$benchmark_matrix_file")
+    build = {"model_id": "a", "build_profile_id": "w8a8", "compile_invocation_id": "w8a8", "stages": ["accuracy"]}
     document = {
         "compile": {"include": []},
-        "benchmark": {"include": [{"model_id": "a", "target": "modalix"}, {"model_id": "b", "target": "davinci"}]},
+        "benchmark": {"include": [
+            {**build, "target": "modalix", "compile_fingerprint": "f" * 64, "model_dir": "models/a"},
+            {**build, "model_id": "b", "target": "davinci"},
+        ]},
     }
 
-    assert run_jq(program, document) == {"include": [{"model_id": "a", "target": "modalix"}]}
+    assert run_jq(program, document) == {"include": [build]}
+    assert set(build) == set(BENCHMARK_PER_BUILD)
 
 
 # Runner authorization and catalog initialization
@@ -508,8 +533,9 @@ def test_catalog_marks_authorized_builds_pending_before_they_run() -> None:
 
 # Linux refuses to start a process when one environment variable holds more than this many bytes (MAX_ARG_STRLEN).
 ENVIRONMENT_VARIABLE_LIMIT = 131_072
-# A job output whose name ends in "matrix", as every output that holds a whole matrix is named.
-WHOLE_MATRIX = re.compile(r"outputs\.\w*matrix\b")
+# A job output that holds a whole matrix, which is named for it: "matrix", or "batches" when split into batches, and
+# the batch a wrapper workflow receives.
+WHOLE_MATRIX = re.compile(r"outputs\.\w*(?:matrix|batches)\b|inputs\.builds\b")
 MATRIX_DOWNLOAD = "Download the compile matrix"
 # Each job that reads the compile matrix, and the step that reads it.
 MATRIX_READERS = {
@@ -523,10 +549,13 @@ APPROVALS_WITHOUT_GRANTS = {
 }
 
 
+OVERSIZED_INVOCATIONS = 256
+
+
 def oversized_compile_matrix() -> dict:
-    """The most invocations one run builds, each with four components, so its JSON outgrows one variable."""
+    """GitHub's limit of jobs in one strategy, each with four components, so its JSON outgrows one variable."""
     include = []
-    for index in range(MATRIX_JOB_LIMIT):
+    for index in range(OVERSIZED_INVOCATIONS):
         invocation_id = f"w8a8_part_{index:03d}"
         component_ids = [f"part_{index:03d}_{name}" for name in ("backbone", "encoder", "decoder", "head")]
         include.append({
@@ -576,6 +605,86 @@ def test_no_step_receives_a_whole_matrix_through_env_or_inputs() -> None:
     assert [value for value in values if WHOLE_MATRIX.search(value[3])] == []
 
 
+# GitHub expands one strategy into at most 256 jobs, so a matrix a run decides expands batches that split-matrix
+# made, and a wrapper workflow expands one batch. A matrix listed here holds too few entries to need that.
+BOUNDED_MATRICES = {
+    # One entry per on-demand build that LLiMa does not compile: only LLiMa models build on demand, only a dispatch
+    # naming models and profiles selects one, and #1572 deletes the job with the rest of the candidate code.
+    ("vulcan-model-orchestrator.yml", "publish-candidates"),
+}
+BATCHES_OUTPUT = re.compile(r"\$\{\{ fromJSON\(needs\.([\w-]+)\.outputs\.(\w+_batches)\) \}\}")
+ONE_BATCH = "${{ fromJSON(inputs.builds) }}"
+STEP_OUTPUT = re.compile(r"\$\{\{ steps\.([\w-]+)\.outputs\.(\w+) \}\}")
+
+
+def strings(value: object) -> list[str]:
+    """Return every string inside a parsed YAML value."""
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in strings(item)]
+    return [value]
+
+
+def dynamic_matrices() -> dict[tuple[str, str], str]:
+    """Return each job whose matrix a run decides, by workflow file and job ID, with the matrix expression."""
+    found = {}
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_id, job in load(path)["jobs"].items():
+            dynamic = [text for text in strings(job.get("strategy", {}).get("matrix", {})) if "fromJSON(" in text]
+            if dynamic:
+                # A fromJSON nested under one matrix key is expanded the same way, so it counts too.
+                assert dynamic == [job["strategy"]["matrix"]], (path.name, job_id)
+                found[(path.name, job_id)] = dynamic[0]
+    return found
+
+
+def assert_split_by_split_matrix(workflow: dict, job_id: str, output: str) -> None:
+    """Assert that a job output comes from a step that runs `model-registry split-matrix`."""
+    step_id, name = STEP_OUTPUT.fullmatch(workflow["jobs"][job_id]["outputs"][output]).groups()
+    script = next(item for item in workflow["jobs"][job_id]["steps"] if item.get("id") == step_id)["run"]
+    variable = re.search(r'(\w+)="\$\(model-registry split-matrix\b', script).group(1)
+    assert f'echo "{name}=${variable}"' in script
+
+
+def test_every_strategy_lets_the_other_jobs_finish() -> None:
+    strategies = [
+        (path.name, job_id, job["strategy"])
+        for path in sorted(WORKFLOWS.glob("*.yml")) for job_id, job in load(path)["jobs"].items() if "strategy" in job
+    ]
+
+    assert strategies
+    assert [item for item in strategies if item[2].get("fail-fast") != "false"] == []
+
+
+def test_every_matrix_a_run_decides_expands_batches_split_matrix_made() -> None:
+    matrices = dynamic_matrices()
+    callers = {
+        (path.name, job_id): job
+        for path in sorted(WORKFLOWS.glob("*.yml")) for job_id, job in load(path)["jobs"].items() if "uses" in job
+    }
+
+    assert BOUNDED_MATRICES <= set(matrices)
+    for (name, job_id), expression in matrices.items():
+        if (name, job_id) in BOUNDED_MATRICES:
+            continue
+        workflow = load(WORKFLOWS / name)
+        job = workflow["jobs"][job_id]
+        if expression == ONE_BATCH:
+            # A wrapper: every job that calls it passes one batch from a matrix of batches.
+            calls = [caller for caller in callers.values() if caller["uses"] == f"./.github/workflows/{name}"]
+            assert calls, name
+            for caller in calls:
+                assert BATCHES_OUTPUT.fullmatch(caller["strategy"]["matrix"]), (name, caller["name"])
+                assert caller["with"]["builds"] == "${{ toJSON(matrix.builds) }}"
+            continue
+        producer, output = BATCHES_OUTPUT.fullmatch(expression).groups()
+        assert producer in job["needs"], (name, job_id)
+        assert_split_by_split_matrix(workflow, producer, output)
+        wrapper = load(WORKFLOWS / Path(job["uses"]).name)
+        assert [called["strategy"]["matrix"] for called in wrapper["jobs"].values()] == [ONE_BATCH], (name, job_id)
+
+
 def test_jobs_that_read_the_compile_matrix_download_the_artifact_the_plan_named() -> None:
     jobs = load(WORKFLOW)["jobs"]
 
@@ -587,15 +696,19 @@ def test_jobs_that_read_the_compile_matrix_download_the_artifact_the_plan_named(
         assert step_index(jobs[job_id], MATRIX_DOWNLOAD) < step_index(jobs[job_id], reader)
 
 
-def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path: Path) -> None:
+# Plans with the document in $PLAN, and splits matrices as the real command does.
+PLANNING_CLI = f"""#!/usr/bin/env bash
+if [[ "$1" == split-matrix ]]; then exec "{sys.executable}" -m model_registry "$@"; fi
+cat "$PLAN"
+"""
+
+
+def run_plan(tmp_path: Path, document: dict) -> tuple[subprocess.CompletedProcess, Path, dict[str, str]]:
+    """Run the plan step on ``document`` as plan-stages' output; return the result, RUNNER_TEMP, and the outputs."""
     if shutil.which("jq") is None:
         pytest.skip("jq is not installed")
-    job = load(WORKFLOW)["jobs"]["plan"]
-    plan = step(job, "Compare fingerprints with published runs")
-    matrix = oversized_compile_matrix()
-    plan_file = write_compact(tmp_path / "plan.json", {
-        "conversion_sources": {}, "compile": matrix, "benchmark": {"include": []},
-    })
+    plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")
+    plan_file = write_compact(tmp_path / "plan.json", document)
     runner_temp = tmp_path / "runner"
     runner_temp.mkdir()
     outputs = tmp_path / "outputs"
@@ -605,18 +718,70 @@ def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path:
         "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(outputs), "GITHUB_RUN_ATTEMPT": "2",
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), "GITHUB_REF_NAME": "develop",
     }
+    result = run_step(plan, tmp_path, env, {"model-registry": PLANNING_CLI})
+    lines = outputs.read_text(encoding="utf-8").splitlines() if outputs.exists() else []
+    return result, runner_temp, dict(line.split("=", 1) for line in lines)
 
-    result = run_step(plan, tmp_path, env, {"model-registry": '#!/usr/bin/env bash\ncat "$PLAN"\n'})
+
+def benchmark_entries(count: int) -> list[dict]:
+    return [{
+        "model_dir": f"models/model_{index:03d}", "model_id": f"model_{index:03d}", "build_profile_id": "w8a8",
+        "compile_invocation_id": "w8a8", "target": "modalix", "stages": ["performance", "accuracy"],
+        "compile_fingerprint": f"{index:064x}",
+    } for index in range(count)]
+
+
+def test_plan_writes_the_compile_matrix_to_the_artifact_of_its_attempt(tmp_path: Path) -> None:
+    job = load(WORKFLOW)["jobs"]["plan"]
+    matrix = oversized_compile_matrix()
+
+    result, runner_temp, outputs = run_plan(tmp_path, {
+        "conversion_sources": {}, "compile": matrix, "benchmark": {"include": []},
+    })
 
     assert result.returncode == 0, result.stderr
     uploaded = runner_path(step(job, "Retain the compile matrix for authorization and the catalog")["with"]["path"],
                            runner_temp)
     assert uploaded.stat().st_size > ENVIRONMENT_VARIABLE_LIMIT
     assert json.loads(uploaded.read_text(encoding="utf-8")) == matrix
-    lines = outputs.read_text(encoding="utf-8").splitlines()
-    assert "compile_matrix_artifact=compile-matrix-2" in lines
-    assert f"compile_count={MATRIX_JOB_LIMIT}" in lines
-    assert not [line for line in lines if line.startswith("compile_matrix=")]
+    assert outputs["compile_matrix_artifact"] == "compile-matrix-2"
+    assert outputs["compile_count"] == str(OVERSIZED_INVOCATIONS)
+    assert "compile_matrix" not in outputs
+    assert outputs["benchmark_batches"] == '{"include":[]}'
+    assert outputs["benchmark_count"] == "0"
+
+
+def test_plan_outputs_the_reused_builds_benchmarks_in_batches(tmp_path: Path) -> None:
+    entries = benchmark_entries(2 * MATRIX_BATCH_SIZE + 1)
+    conversions = {"model_000": {"sha256": "a" * 64}}
+
+    result, _, outputs = run_plan(tmp_path, {
+        "conversion_sources": conversions, "compile": {"include": []}, "benchmark": {"include": entries},
+    })
+
+    assert result.returncode == 0, result.stderr
+    batches = json.loads(outputs["benchmark_batches"])["include"]
+    assert [len(batch["builds"]["include"]) for batch in batches] == [MATRIX_BATCH_SIZE, MATRIX_BATCH_SIZE, 1]
+    assert [entry for batch in batches for entry in batch["builds"]["include"]] == [
+        {name: entry[name] for name in BENCHMARK_PER_BUILD} for entry in entries
+    ]
+    assert outputs["benchmark_count"] == str(len(entries))
+    assert json.loads(outputs["conversion_sources"]) == conversions
+    assert outputs["candidate_matrix"] == '{"include":[]}'
+
+
+def test_plan_counts_the_conversion_sources_against_its_job_output_budget(tmp_path: Path) -> None:
+    # conversion_sources fills most of the plan job's outputs, so the benchmark batches no longer fit beside it.
+    conversions = {"model_000": {"s3_key": "k" * 480_000}}
+
+    result, _, outputs = run_plan(tmp_path, {
+        "conversion_sources": conversions, "compile": {"include": []},
+        "benchmark": {"include": benchmark_entries(300)},
+    })
+
+    assert result.returncode != 0
+    assert "300 matrix entries in 2 batches, with the job's other outputs" in result.stderr
+    assert "benchmark_batches" not in outputs
 
 
 def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path: Path) -> None:
@@ -647,7 +812,9 @@ def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path:
     lines = dict(line.split("=", 1) for line in outputs.read_text(encoding="utf-8").splitlines())
     assert set(lines) == {"compile_batches", "has_on_demand"}
     batches = json.loads(lines["compile_batches"])["include"]
-    assert [len(batch["builds"]["include"]) for batch in batches] == [200, 56]
+    assert [len(batch["builds"]["include"]) for batch in batches] == [
+        MATRIX_BATCH_SIZE, OVERSIZED_INVOCATIONS - MATRIX_BATCH_SIZE,
+    ]
     authorized = [entry for batch in batches for entry in batch["builds"]["include"]]
     assert [{key: entry[key] for key in matrix["include"][0]} for entry in authorized] == matrix["include"]
     assert {entry["runner_class"] for entry in authorized} == {"default"}
@@ -705,7 +872,7 @@ def test_targeted_candidates_publish_feature_requirements_before_compiling(branc
 
 def test_native_candidates_are_not_published_again_by_the_multi_invocation_job():
     plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")
-    program = jq_program(plan["run"], 'candidate_matrix="$(jq -c')
+    program = jq_program_writing(plan["run"], "$candidate_matrix_file")
     native = {"model_id": "qwen", "build_profile_id": "w4a16", "build_on_demand": True,
               "runner_script": "scripts/run_llima_compilation.sh"}
     generic = {"model_id": "vision", "build_profile_id": "w8a8", "build_on_demand": True,
@@ -918,24 +1085,23 @@ def test_reused_builds_start_benchmarks_after_the_snapshot_when_nothing_compiles
 @pytest.mark.parametrize("job_id", ["benchmark", "benchmark-without-compiles"])
 def test_reused_builds_are_benchmarked_one_call_per_build(job_id) -> None:
     job = load(WORKFLOW)["jobs"][job_id]
+    [build] = load(BENCHMARK_BATCH_WORKFLOW)["jobs"].values()
 
-    # GitHub prefixes each benchmark job with this name, so the build's name alone tells the builds apart.
-    assert job["name"] == BUILD_NAME
-    assert job["uses"] == LOCAL_BENCHMARK_WORKFLOW
+    # GitHub prefixes each benchmark job with these names, so the batch and the build tell the builds apart.
+    assert job["name"] == f"Benchmark {BATCH_RANGE}"
+    assert build["name"] == BUILD_NAME
+    assert job["uses"] == local_workflow(BENCHMARK_BATCH_WORKFLOW)
     assert "runs-on" not in job
     assert job["permissions"] == {"actions": "write", "contents": "read", "id-token": "write"}
     # One build's failed benchmark does not cancel the others.
-    assert job["strategy"] == {"fail-fast": "false", "matrix": "${{ fromJSON(needs.plan.outputs.benchmark_matrix) }}"}
+    assert job["strategy"] == {"fail-fast": "false", "matrix": "${{ fromJSON(needs.plan.outputs.benchmark_batches) }}"}
     assert job["secrets"] == "inherit"
     assert job["with"] == {
+        "builds": "${{ toJSON(matrix.builds) }}",
         "environment": "${{ needs.select.outputs.vulcan_environment }}",
         # Each benchmark stages its build from the registry at this catalog revision.
         "source_sha": "${{ github.sha }}",
         "source_branch": "${{ github.ref_name }}",
-        "model_id": "${{ matrix.model_id }}",
-        "build_profile_id": "${{ matrix.build_profile_id }}",
-        "compile_invocation_id": "${{ matrix.compile_invocation_id }}",
-        "stages": "${{ join(matrix.stages, ',') }}",
         **RESOLVED_JSON,
     }
 
@@ -955,16 +1121,16 @@ def test_the_run_resolves_one_devkit_runner_for_every_benchmark() -> None:
 def test_every_benchmark_caller_passes_the_json_of_its_resolvers_outputs(caller) -> None:
     workflow, _ = BENCHMARK_CALLERS[caller]
     job = benchmark_caller(caller)
-    if workflow == BUILD_WORKFLOW:
-        # The build workflow forwards what the orchestrator's compile job passed it.
-        assert {name: job["with"][name] for name in RESOLVED_JSON} == {
-            name: f"${{{{ inputs.{name} }}}}" for name in RESOLVED_JSON
-        }
-        workflow, job = WORKFLOW, load(WORKFLOW)["jobs"]["compile"]
+    # Each caller forwards what the orchestrator passed it; the batch wrappers check their pass-through themselves.
+    assert {name: job["with"][name] for name in RESOLVED_JSON} == {
+        name: f"${{{{ inputs.{name} }}}}" for name in RESOLVED_JSON
+    }
 
-    assert {"resolve-vulcan-config", "resolve-benchmark-runner"} <= set(job["needs"])
-    assert {"resolve-vulcan-config", "resolve-benchmark-runner"} <= set(load(workflow)["jobs"])
-    assert {name: job["with"][name] for name in RESOLVED_JSON} == RESOLVED_JSON
+    for job_id in FORWARDED_FROM[workflow]:
+        orchestrator_job = load(WORKFLOW)["jobs"][job_id]
+        assert {"resolve-vulcan-config", "resolve-benchmark-runner"} <= set(orchestrator_job["needs"])
+        assert {"resolve-vulcan-config", "resolve-benchmark-runner"} <= set(load(WORKFLOW)["jobs"])
+        assert {name: orchestrator_job["with"][name] for name in RESOLVED_JSON} == RESOLVED_JSON
 
 
 @pytest.mark.parametrize("caller", BENCHMARK_CALLERS)
@@ -1012,7 +1178,8 @@ def test_each_batch_wrapper_calls_its_workflow_once_per_build_as_the_orchestrato
     assert set(wrapper_inputs) == passed | {"builds"}
     assert {name: wrapper_inputs[name] for name in passed} == {name: target_inputs[name] for name in passed}
     assert {name: job["with"][name] for name in passed} == {name: f"${{{{ inputs.{name} }}}}" for name in passed}
-    assert set(outer["with"]) == set(wrapper_inputs)
+    assert set(outer["with"]) <= set(wrapper_inputs)
+    assert {name for name, value in wrapper_inputs.items() if value["required"] == "true"} <= set(outer["with"])
     # A called job gets at most what its caller grants, and a missing grant fails the whole run at startup.
     assert outer["permissions"] == job["permissions"] == requested_permissions(target_path)
     needs_secrets = any(item.get("secrets") == "inherit" for item in target["jobs"].values())

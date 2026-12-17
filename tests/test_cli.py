@@ -218,14 +218,31 @@ def test_validate_models_checks_every_manifest(capsys) -> None:
     assert '"valid": true' in output
 
 
-def test_validate_models_rejects_more_automatic_invocations_than_one_matrix_runs(
+def test_validate_models_accepts_more_automatic_invocations_than_one_matrix_expands(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    # CI runs the builds in batches, so only the size of the authorized matrix limits them.
+    repository = repository_without_w16a16_accuracy(tmp_path)
+    build_matrix = cli.build_matrix
+    monkeypatch.setattr(
+        "model_registry.cli.build_matrix",
+        lambda *args, **kwargs: {"include": build_matrix(*args, **kwargs)["include"] * 171},
+    )
+
+    assert main(["validate-models", "--repository", str(repository)]) == 0, capsys.readouterr().err
+
+
+def test_validate_models_rejects_automatic_builds_whose_authorized_matrix_outgrows_one_jobs_outputs(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     repository = repository_without_w16a16_accuracy(tmp_path)
-    monkeypatch.setattr("model_registry.cli.MATRIX_JOB_LIMIT", 2)
+    # resnet_50's 3 authorized entries take about 3,000 bytes as UTF-16.
+    monkeypatch.setattr("model_registry.matrix_batches.JOB_OUTPUTS_BUDGET", 2_000)
 
     assert main(["validate-models", "--repository", str(repository)]) == 2
-    assert "3 compile invocations build automatically" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "3 compile invocations build automatically, and a run that compiles them all would fail" in error
+    assert "3 matrix entries in 1 batches" in error
 
 
 def test_validate_models_rejects_conversion_selections_larger_than_one_environment_variable(

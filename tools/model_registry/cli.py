@@ -19,12 +19,11 @@ from .benchmark_declarations import (
 from .compile_matrix import build_matrix
 from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
 from .documentation import example_apps, load_model_documentation
-from .errors import ModelRegistryError
+from .errors import ModelRegistryError, ValidationError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
 from .mla_stage_simulation import write_mla_stage_simulation
 from .model import (
     build_profile_for,
-    compile_invocations_for,
     component_for,
     component_pipelines,
     load_and_validate_model,
@@ -546,8 +545,8 @@ def _validate(args: argparse.Namespace) -> int:
     return 0
 
 
-# GitHub Actions expands one matrix into at most this many jobs, and the compile matrix holds one job per invocation.
-MATRIX_JOB_LIMIT = 256
+# Approval IDs name the repository, so the size check of a full run's authorized matrix assumes this one.
+REPOSITORY_NAME = "sima-neat/models"
 # Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
 # this many bytes (MAX_ARG_STRLEN). Every compile and publish job gets the plan's conversion_sources in this one.
 ENVIRONMENT_VARIABLE_LIMIT = 131_072
@@ -571,6 +570,40 @@ def _require_conversions_fit_one_variable(size: int, conversion_models: int, mea
         )
 
 
+def _require_full_run_fits_authorization_outputs(models: dict[str, dict]) -> None:
+    """Fail when a run that compiles every automatic build would outgrow authorize-runner-classes' job outputs.
+
+    The job outputs the authorized matrix in batches, and GitHub caps one job's outputs in bytes. Entries differ
+    by a quarter in size, so the check measures the matrix that run would authorize rather than count builds.
+    """
+    from .matrix_batches import split_matrix
+
+    automatic = sorted(model_id for model_id, model in models.items() if not model.get("build-on-demand", False))
+    planned = build_matrix(models, automatic, conversion_sources={})["include"]
+    # A planned entry carries its compile fingerprint, and authorization adds the runner fields. This spec approves
+    # every request, as Vulcan must for the run to start.
+    approvals = {
+        "model_runner_approvals_schema_version": 3,
+        "model_runner_approvals_revision": "0" * 64,
+        "model_runner_approvals": [
+            {"repository": REPOSITORY_NAME, "model_id": model_id, "maximum_runner_class": "most-expensive",
+             "approved_by": "size check", "reason": "size check", "evidence": "size check", "allow_on_demand": True}
+            for model_id in automatic
+        ],
+    }
+    authorized = authorize_runner_matrix(
+        {"include": [{**entry, "compile_fingerprint": "0" * 64} for entry in planned]}, approvals,
+        repository=REPOSITORY_NAME,
+    )
+    try:
+        split_matrix(authorized)
+    except ValidationError as exc:
+        raise ModelRegistryError(
+            f"{len(planned)} compile invocations build automatically, and a run that compiles them all would fail "
+            f"to authorize them: {exc}"
+        ) from exc
+
+
 def _validate_models(args: argparse.Namespace) -> int:
     from .package import validate_package_resources
 
@@ -586,16 +619,7 @@ def _validate_models(args: argparse.Namespace) -> int:
             is_genai=any(c["interface"]["format"] == "huggingface" for c in model["components"]),
         )
     load_representative_models(repository, models)
-    automatic_invocations = sum(
-        len(compile_invocations_for(profile))
-        for model in models.values() if not model.get("build-on-demand", False)
-        for profile in model["build_profiles"]
-    )
-    if automatic_invocations > MATRIX_JOB_LIMIT:
-        raise ModelRegistryError(
-            f"{automatic_invocations} compile invocations build automatically, and one workflow matrix runs at "
-            f"most {MATRIX_JOB_LIMIT} jobs: a run that builds every model would exceed it"
-        )
+    _require_full_run_fits_authorization_outputs(models)
     # A push plans the conversion of every conversion-backed model, whichever models it compiles.
     conversion_models = sorted(
         model_id for model_id, model in models.items() if model["components"][0]["source"]["type"] == "conversion"
