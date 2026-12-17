@@ -3,11 +3,17 @@ name: Vulcan Model Orchestrator
 run-name: Vulcan Model Orchestrator (${{ vars.VULCAN_ENV }}) — ${{ github.ref_name }}
 
 on:
-  # Every push publishes its revision's catalog. It plans the models representative-models.yaml selects, and
-  # unchanged fingerprints compile and benchmark nothing.
-  push:
+  # For a one-off try only, not to be merged: no push trigger, so that a push of this branch runs nothing.
   workflow_dispatch:
     inputs:
+      path:
+        description: >-
+          compile-only compiles, tests and lists the sha256 of every compiled file, and keeps nothing;
+          full also stores, publishes and benchmarks the builds
+        required: true
+        default: compile-only
+        type: choice
+        options: [compile-only, full]
       models:
         description: Comma-separated model IDs; leave empty to plan the models a push plans
         required: false
@@ -35,6 +41,8 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  # For a one-off try only, not to be merged: the full path stays refused until this is "true".
+  FULL_PATH_OPEN: "false"
 
 # A push to develop or main waits for the running push run of that ref, so a merge never cancels compiles in
 # flight. GitHub keeps one waiting run per group: a newer push replaces the waiting one, whose changes the newer
@@ -61,6 +69,12 @@ jobs:
       base_branches: ${{ steps.base.outputs.base_branches }}
       publishable: ${{ steps.scope.outputs.publishable }}
     steps:
+      - name: Refuse the full path while it is closed
+        if: inputs.path == 'full' && env.FULL_PATH_OPEN != 'true'
+        run: |
+          echo "::error::The full path is closed on this branch: it stores and publishes compiled models. Run the compile-only path, or set FULL_PATH_OPEN to true in this workflow to open it."
+          exit 1
+
       - name: Check out the repository
         uses: actions/checkout@v6
         with:
@@ -148,6 +162,7 @@ jobs:
   # Portal checks run independently of model processing and gate browser publication.
   portal:
     name: Check the model browser portal
+    if: inputs.path == 'full'
     uses: ./.github/workflows/developer-docs.yml
     with:
       environment: staging
@@ -358,6 +373,7 @@ jobs:
     needs: [select, plan, resolve-vulcan-config, authorize-runner-classes]
     if: >-
       !cancelled() &&
+      inputs.path == 'full' &&
       needs.resolve-vulcan-config.result == 'success' &&
       needs.authorize-runner-classes.result == 'success' &&
       (needs.select.outputs.publishable == 'true' ||
@@ -420,7 +436,8 @@ jobs:
       needs.resolve-benchmark-runner.result == 'success' &&
       needs.authorize-runner-classes.result == 'success' &&
       (needs.initialize-catalog.result == 'success' ||
-       (needs.select.outputs.publishable != 'true' && needs.initialize-catalog.result == 'skipped'))
+       ((inputs.path != 'full' || needs.select.outputs.publishable != 'true') &&
+        needs.initialize-catalog.result == 'skipped'))
     permissions:
       actions: write
       contents: read
@@ -445,13 +462,15 @@ jobs:
       artifact_kms_key_id: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
       vulcan_config: ${{ toJSON(needs.resolve-vulcan-config.outputs) }}
       devkit_runner: ${{ toJSON(needs.resolve-benchmark-runner.outputs) }}
+      compile_only: ${{ inputs.path != 'full' }}
     secrets: inherit
 
   publish-candidates:
     name: Finalize candidate ${{ matrix.model_id }}/${{ matrix.build_profile_id }}
     needs: [select, plan, compile, resolve-vulcan-config]
     if: >-
-      !cancelled() && needs.plan.outputs.candidate_count != '0' &&
+      !cancelled() &&
+      inputs.path == 'full' && needs.plan.outputs.candidate_count != '0' &&
       (needs.compile.result == 'success' || needs.compile.result == 'failure')
     runs-on: ubuntu-latest
     environment: ${{ needs.select.outputs.vulcan_environment }}
@@ -538,6 +557,7 @@ jobs:
     needs: [select, resolve-vulcan-config, plan, initialize-catalog, compile]
     if: >-
       !cancelled() &&
+      inputs.path == 'full' &&
       needs.select.outputs.publishable == 'true' &&
       needs.resolve-vulcan-config.result == 'success' &&
       needs.plan.result == 'success' &&
@@ -604,6 +624,7 @@ jobs:
     needs: [select, plan, resolve-vulcan-config, resolve-benchmark-runner, initialize-catalog]
     if: >-
       !cancelled() &&
+      inputs.path == 'full' &&
       needs.initialize-catalog.result == 'success' &&
       needs.resolve-benchmark-runner.result == 'success' &&
       needs.select.outputs.publishable == 'true' &&
@@ -634,6 +655,7 @@ jobs:
     needs: [select, plan, resolve-vulcan-config, resolve-benchmark-runner, publish-catalog]
     if: >-
       !cancelled() &&
+      inputs.path == 'full' &&
       needs.plan.outputs.compile_count == '0' &&
       needs.publish-catalog.result == 'success' &&
       needs.resolve-benchmark-runner.result == 'success' &&
@@ -665,6 +687,7 @@ jobs:
     needs: [select, resolve-vulcan-config, publish-catalog, benchmark, benchmark-without-compiles]
     if: >-
       !cancelled() &&
+      inputs.path == 'full' &&
       github.ref_name == 'main' &&
       needs.publish-catalog.result == 'success'
     runs-on: ubuntu-latest
@@ -719,6 +742,7 @@ jobs:
     name: Build the production customer model browser
     needs: select
     if: >-
+      inputs.path == 'full' &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
       needs.select.outputs.vulcan_environment == 'production'
@@ -737,6 +761,7 @@ jobs:
     # so recovery goes through the manual deploy.
     if: >-
       !cancelled() &&
+      inputs.path == 'full' &&
       github.run_attempt == 1 &&
       needs.production-portal.result == 'success' &&
       needs.publish-selection.result == 'success'
@@ -766,6 +791,7 @@ jobs:
     needs: [plan, compile, publish-catalog]
     if: >-
       always() &&
+      inputs.path == 'full' &&
       needs.plan.result == 'success' &&
       needs.plan.outputs.compile_count != '0'
     runs-on: ubuntu-latest

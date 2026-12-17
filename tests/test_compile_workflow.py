@@ -33,6 +33,8 @@ def step_index(job: dict, name: str) -> int:
 
 def evaluate(condition: str, values: dict[str, object]) -> object:
     """Evaluate a GitHub Actions expression after substituting every context reference it uses."""
+    # For a one-off try only: a test that names no path checks the full path.
+    values = {"inputs.path": "full", "inputs.compile_only": False, **values}
     expression = " ".join(condition.splitlines())
     for name in sorted(values, key=len, reverse=True):
         expression = expression.replace(name, repr(values[name]))
@@ -99,13 +101,13 @@ def run_jq(program: str, document: object) -> object:
 def test_every_push_runs_so_every_branch_revision_gets_a_catalog() -> None:
     on = load(WORKFLOW)["on"]
 
-    # A push that changes no compile input still publishes its catalog; its fingerprints select no work.
-    assert "push" in on and not on["push"]
+    # For a one-off try only: a push of this branch runs nothing.
+    assert "push" not in on
 
 
 def test_build_environment_is_owned_by_vulcan_env() -> None:
     inputs = load(WORKFLOW)["on"]["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"models", "profiles", "components", "base_branch", "force_rebuild_all"}
+    assert set(inputs) == {"path", "models", "profiles", "components", "base_branch", "force_rebuild_all"}
     assert inputs["force_rebuild_all"]["type"] == "boolean"
 
 
@@ -226,7 +228,8 @@ def test_workflow_never_schedules_pull_requests_on_vulcan() -> None:
     jobs = workflow["jobs"]
 
     # Pull requests run Target Branch Checks; pull-request code never starts this workflow.
-    assert set(workflow["on"]) == {"push", "workflow_dispatch"}
+    # For a one-off try only: this branch has no push trigger.
+    assert set(workflow["on"]) == {"workflow_dispatch"}
     assert workflow["permissions"] == {"contents": "read"}
     for name, job in jobs.items():
         if "uses" not in job:
@@ -947,7 +950,7 @@ def test_compile_tests_check_the_build_before_its_publication() -> None:
     assert step_index(compile_job, "Test the build with its model's compile tests") < step_index(
         compile_job, "Retain the complete compiler output"
     )
-    assert "if" not in step(compile_job, "Retain the complete compiler output")
+    assert step(compile_job, "Retain the complete compiler output")["if"] == "${{ !inputs.compile_only }}"
     assert workflow["jobs"]["publish"]["needs"] == "compile"
     # pytest is installed before compiling, and only the test step puts it on PYTHONPATH.
     install = step(compile_job, "Install pytest for the model's compile tests")["run"]
@@ -1030,8 +1033,8 @@ def test_build_publication_runner_and_steps(runner_script: str, runner_environme
 
     assert publish["needs"] == "compile"
     assert publish["if"] == (
-        "${{ !fromJSON(inputs.entry).build_on_demand || "
-        "fromJSON(inputs.entry).runner_script == 'scripts/run_llima_compilation.sh' }}"
+        "${{ !inputs.compile_only && (!fromJSON(inputs.entry).build_on_demand || "
+        "fromJSON(inputs.entry).runner_script == 'scripts/run_llima_compilation.sh') }}"
     )
     runner = evaluate(publish["runs-on"].removeprefix("${{").removesuffix("}}"), {
         "fromJSON(inputs.entry).runner_script": runner_script,
@@ -1356,3 +1359,97 @@ def test_mpk_candidate_selects_its_branch_with_private_or_public_registry_reads(
     assert reads[0][1].startswith((public_url or private_url) + "/v1/")
     assert result["selection"]["deployment_id"] == json.loads(candidate.read_text())["deployment_id"]
     assert json.loads((tmp_path / "branch-publication.json").read_text()) == result
+
+
+# For a one-off try only: the compile-only path, the default, stores nothing, and the full path stays refused
+# until FULL_PATH_OPEN is "true".
+
+# Every orchestrator job that stores, publishes or benchmarks a build.
+FULL_PATH_JOBS = (
+    "portal", "initialize-catalog", "publish-candidates", "publish-catalog", "benchmark",
+    "benchmark-without-compiles", "publish-selection", "production-portal", "publish-production-model-browser",
+    "report-partial-publication",
+)
+
+
+def test_the_compile_only_path_is_the_default_and_the_full_path_is_closed() -> None:
+    workflow = load(WORKFLOW)
+    path = workflow["on"]["workflow_dispatch"]["inputs"]["path"]
+
+    assert path["type"] == "choice" and path["options"] == ["compile-only", "full"]
+    assert path["default"] == "compile-only"
+    assert workflow["env"]["FULL_PATH_OPEN"] == "false"
+    assert load(BUILD_WORKFLOW)["on"]["workflow_call"]["inputs"]["compile_only"]["default"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("path", "full_path_open", "refused"),
+    [("compile-only", "false", False), ("full", "false", True), ("full", "true", False)],
+)
+def test_the_full_path_is_refused_before_anything_else_runs(path, full_path_open, refused) -> None:
+    select = load(WORKFLOW)["jobs"]["select"]
+    refusal = select["steps"][0]
+
+    assert refusal["name"] == "Refuse the full path while it is closed"
+    assert "exit 1" in refusal["run"]
+    assert evaluate(refusal["if"], {"inputs.path": path, "env.FULL_PATH_OPEN": full_path_open}) is refused
+
+
+@pytest.mark.parametrize("job_id", FULL_PATH_JOBS)
+def test_every_job_that_stores_or_publishes_runs_only_on_the_full_path(job_id) -> None:
+    condition = load(WORKFLOW)["jobs"][job_id]["if"]
+
+    assert condition == "inputs.path == 'full'" or "inputs.path == 'full' &&" in condition
+
+
+def test_the_jobs_outside_the_full_path_store_nothing() -> None:
+    jobs = load(WORKFLOW)["jobs"]
+    others = {
+        job_id: job for job_id, job in jobs.items()
+        if job_id not in FULL_PATH_JOBS and "uses" not in job
+    }
+
+    assert set(others) == {"select", "plan", "authorize-runner-classes"}
+    for job in others.values():
+        for item in job["steps"]:
+            assert not item.get("uses", "").startswith(("actions/upload-artifact", "actions/cache"))
+            assert "model-registry publish" not in item.get("run", "")
+
+
+@pytest.mark.parametrize("publishable", ["true", "false"])
+def test_the_compile_only_path_compiles_without_the_pending_catalog(publishable) -> None:
+    workflow = load(WORKFLOW)
+    compile_call = workflow["jobs"]["compile"]
+    values = {
+        "!cancelled()": True,
+        "inputs.path": "compile-only",
+        "needs.select.outputs.publishable": publishable,
+        "needs.resolve-vulcan-config.result": "success",
+        "needs.resolve-benchmark-runner.result": "success",
+        "needs.authorize-runner-classes.result": "success",
+        "needs.initialize-catalog.result": "skipped",
+    }
+
+    assert evaluate(compile_call["if"], values) is True
+    assert compile_call["with"]["compile_only"] == "${{ inputs.path != 'full' }}"
+
+
+def test_a_compile_only_build_lists_its_files_stores_nothing_and_deletes_its_copy() -> None:
+    jobs = load(BUILD_WORKFLOW)["jobs"]
+    compile_job = jobs["compile"]
+    names = [item.get("name") for item in compile_job["steps"]]
+    listing = step(compile_job, "List the sha256 of every compiled file")
+    cleanup = compile_job["steps"][-1]
+
+    assert names.index("Test the build with its model's compile tests") < names.index(listing["name"])
+    assert listing["if"] == "inputs.compile_only"
+    assert "sha256sum" in listing["run"] and "GITHUB_STEP_SUMMARY" in listing["run"]
+    uploads = [item for item in compile_job["steps"] if item.get("uses", "").startswith("actions/upload-artifact")]
+    assert [item["if"] for item in uploads] == ["${{ !inputs.compile_only }}"]
+    assert not any(item.get("uses", "").startswith("actions/cache") for item in compile_job["steps"])
+    assert cleanup["if"] == "always()"
+    for location in ('"$ARTIFACT_ROOT"', '"$MODEL_REGISTRY_CACHE_DIR"', '"$RUNNER_TEMP/tmp"'):
+        assert location in cleanup["run"]
+    assert 'TMPDIR=$RUNNER_TEMP/tmp' in step(compile_job, "Prepare isolated output and cache locations")["run"]
+    assert jobs["publish"]["if"].startswith("${{ !inputs.compile_only && ")
+    assert jobs["benchmark"]["if"].startswith("!inputs.compile_only &&")

@@ -55,6 +55,13 @@ on:
         description: JSON outputs of vulcan-resolve-modalix-runner.yml, for the benchmarks
         required: true
         type: string
+      # For a one-off try only, not to be merged: by default a build keeps nothing. It compiles, runs its compile
+      # tests and lists the sha256 of every compiled file in the job summary; then the runner's copy is deleted.
+      compile_only:
+        description: Whether the build stops after its compile tests and the sha256 list, storing nothing
+        required: false
+        type: boolean
+        default: true
 
 env:
   MODEL_REGISTRY_CONVERSIONS: ${{ inputs.conversion_sources }}
@@ -112,10 +119,13 @@ jobs:
 
       - name: Prepare isolated output and cache locations
         run: |
+          # The compiler's temporary files stay inside RUNNER_TEMP too, so the last step deletes them.
+          mkdir -p "$RUNNER_TEMP/tmp"
           {
             echo "ARTIFACT_ROOT=$RUNNER_TEMP/model-registry-output"
             echo "PROFILE_OUTPUT_DIR=$RUNNER_TEMP/model-registry-output/$MODEL_ID/$BUILD_PROFILE_ID"
             echo "MODEL_REGISTRY_CACHE_DIR=$RUNNER_TEMP/datasets"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
           } >> "$GITHUB_ENV"
 
       - name: Verify and record EC2 runner identity
@@ -376,7 +386,22 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/model-test-tools${PYTHONPATH:+:$PYTHONPATH}" REGISTRY_PYTHON="$MODEL_COMPILER_PYTHON" \
             scripts/run_model_tests.sh compile "$MODEL_DIR" "$PROFILE_OUTPUT_DIR"
 
+      - name: List the sha256 of every compiled file
+        if: inputs.compile_only
+        run: |
+          set -euo pipefail
+          {
+            echo "## $MODEL_ID/$BUILD_PROFILE_ID: sha256 of every compiled file"
+            echo
+            echo "Compile-only path: nothing of this build is stored; the runner's copy is deleted after this step."
+            echo
+            echo '```text'
+            (cd "$PROFILE_OUTPUT_DIR" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Retain the complete compiler output
+        if: ${{ !inputs.compile_only }}
         uses: actions/upload-artifact@v7
         with:
           name: compiler-output-${{ fromJSON(inputs.entry).model_id }}-${{ fromJSON(inputs.entry).build_profile_id }}-${{ fromJSON(inputs.entry).compile_invocation_id }}
@@ -384,10 +409,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # Runs whatever happened before, so no compiled file, weight or temporary file stays on the runner.
+      - name: Delete the compiled files, the downloaded weights and the compiler's temporary files
+        if: always()
+        run: rm -rf "$ARTIFACT_ROOT" "$MODEL_REGISTRY_CACHE_DIR" "$RUNNER_TEMP/tmp"
+
   publish:
     name: Publish
     needs: compile
-    if: ${{ !fromJSON(inputs.entry).build_on_demand || fromJSON(inputs.entry).runner_script == 'scripts/run_llima_compilation.sh' }}
+    if: ${{ !inputs.compile_only && (!fromJSON(inputs.entry).build_on_demand || fromJSON(inputs.entry).runner_script == 'scripts/run_llima_compilation.sh') }}
     runs-on: >-
       ${{ fromJSON(inputs.entry).runner_script == 'scripts/run_llima_compilation.sh' &&
           fromJSON(format('["self-hosted","linux","arm64","{0}","ubuntu","default"]', inputs.runner_environment)) ||
@@ -579,6 +609,7 @@ jobs:
     name: Benchmark
     needs: publish
     if: >-
+      !inputs.compile_only &&
       inputs.publishable && !fromJSON(inputs.entry).build_on_demand &&
       needs.publish.outputs.package_count != '0' &&
       fromJSON(inputs.entry).target == 'modalix' &&
