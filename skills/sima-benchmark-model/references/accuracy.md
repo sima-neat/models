@@ -161,6 +161,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | FLEURS | automatic speech recognition | `wer` |
+| FLEURS Japanese | automatic speech recognition | `cer` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
 | LibriSpeech | automatic speech recognition | `wer` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
@@ -184,11 +185,22 @@ runs them and returns the transcripts with the seconds they took. `transcribe`
 is the model's own function: it takes one recording's samples, starts from fresh
 model state, and yields a `Step` after each step, with the text so far. The last
 step's text is the transcript. `model_report.speech_error_rates.error_rates(references,
-transcripts, language)` returns `wer`, `wer_as_written` and `cer` together.
-`wer` and `cer` normalize both texts for the spoken language first, and English
-uses Whisper's English normalizer. `wer_as_written` lowercases and strips
-punctuation only, so it also counts a number written as digits against one
-written as words.
+transcripts, language)` returns `wer`, `wer_as_written` and `cer` together,
+and for a language written without spaces, such as Japanese, `cer` alone: a
+word error rate over whitespace-separated runs would score whole sentences as
+single words. `wer` and `cer` normalize both texts for the spoken language
+first: English uses Whisper's English normalizer, and Japanese writes digits
+and the percent sign as spoken, so "15%" matches "十五パーセント". `wer_as_written`
+lowercases and strips punctuation only, so it also counts a number written as
+digits against one written as words. A model that scores several datasets
+passes each dataset's language, so FLEURS Japanese (`fleurs-ja-jp-test`, the
+FLEURS layout read by `model_inputs.fleurs`) is scored with `ja` beside the
+English datasets with `en`. A model that takes a language prompt runs each
+dataset with its own, such as Nemotron's `ja-JP` for FLEURS Japanese beside
+`en-US` for the English sets, and records it in the dataset's `details`. A
+model whose job cannot fit one dataset whole beside the others caps that
+dataset alone in its script, below `--limit`, and says so beside the dataset in
+`model.yaml`: Nemotron 320 ms scores a seeded 200 of FLEURS Japanese's 650.
 
 FLEURS and LibriSpeech references are word for word. A model mode that edits its text, for
 example one that rewrites numbers and units and drops asides, therefore scores

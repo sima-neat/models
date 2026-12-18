@@ -237,7 +237,8 @@ A speech recognition model measures recordings of its first accuracy dataset, an
 every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
 Nemotron 3.5 ASR Streaming 0.6B 320 ms, Fluid Speech Pro, and the Whisper models
 read FLEURS en-US test here, and their accuracy also scores LibriSpeech test-other;
-Nemotron 80 ms scores FLEURS alone.
+Nemotron 80 ms scores FLEURS alone. Nemotron 320 ms and the Whisper models also
+score FLEURS Japanese test, by character error rate alone.
 For Parakeet and Nemotron, `performance_recordings` in
 [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
 first recordings in filename order that together hold at least 30 s of audio,
