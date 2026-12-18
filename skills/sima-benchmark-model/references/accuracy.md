@@ -189,7 +189,8 @@ transcripts, language)` returns `wer`, `wer_as_written` and `cer` together,
 and for a language written without spaces, such as Japanese, `cer` alone: a
 word error rate over whitespace-separated runs would score whole sentences as
 single words. `wer` and `cer` normalize both texts for the spoken language
-first, and English uses Whisper's English normalizer. `wer_as_written`
+first: English uses Whisper's English normalizer, and Japanese writes digits
+and the percent sign as spoken, so "15%" matches "十五パーセント". `wer_as_written`
 lowercases and strips punctuation only, so it also counts a number written as
 digits against one written as words. A model that scores several datasets
 passes each dataset's language, so FLEURS Japanese (`fleurs-ja-jp-test`, the

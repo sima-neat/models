@@ -199,8 +199,13 @@ scored with: "15" matches "fifteen", "it's" matches "it is", and "travellers"
 matches "travelers". Unlike Whisper's, it keeps the words inside brackets, which
 FLEURS speakers read aloud. LibriSpeech's references are upper case without
 punctuation and with numbers written as words, so they match a model's text
-after the same normalization. Any other language uses a plain rule: Unicode NFKC,
-lowercase, punctuation and symbols replaced by spaces, and whitespace collapsed.
+after the same normalization. Japanese first writes digits as kanji numerals and
+"%" as パーセント, so "15%" matches "十五パーセント" and a model that writes
+numerals in kanji is not counted wrong against a reference that writes digits.
+Its other choices between kanji, kana and Latin letters count as written. Any
+other language uses a plain rule: Unicode NFKC, lowercase, punctuation and
+symbols replaced by spaces, and whitespace collapsed. Japanese applies it after
+its numbers.
 `wer_as_written` applies the plain rule in every language, so "15" and "fifteen"
 count as an error there. A published score is comparable only when its source
 used the same normalizer.
