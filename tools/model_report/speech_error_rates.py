@@ -30,7 +30,7 @@ from collections.abc import Callable, Sequence
 from .english_normalizer import EnglishTextNormalizer
 
 # Languages written without spaces between words, by base language code: scored by character error rate alone.
-UNSPACED_LANGUAGES = frozenset({"ja", "zh", "yue", "th", "lo", "my", "km"})
+UNSPACED_LANGUAGES = frozenset({"ja"})
 
 _KANJI_DIGITS = "零一二三四五六七八九"
 # A thousands separator, and a number of up to sixteen digits, the most the units up to 兆 can name, with its decimals.

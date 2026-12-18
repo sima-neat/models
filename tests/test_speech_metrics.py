@@ -109,7 +109,7 @@ def test_japanese_scores_numbers_by_value(language):
     assert char_error_rate(["約1万年前"], ["約一年万年前"], language) == pytest.approx(1 / 5)
 
 
-def test_other_unspaced_languages_compare_numbers_as_written():
+def test_only_japanese_spells_numbers_before_scoring_characters():
     assert char_error_rate(["15个"], ["十五个"], "zh") == pytest.approx(2 / 3)
 
 
@@ -154,7 +154,7 @@ def test_error_rates_give_every_speech_metric_of_a_dataset():
     assert rates["wer"] == 1 / 8 and rates["wer_as_written"] == 3 / 8
 
 
-@pytest.mark.parametrize("language", ["ja", "ja-JP", "zh", "th"])
+@pytest.mark.parametrize("language", ["ja", "ja-JP"])
 def test_error_rates_give_only_the_character_error_rate_for_an_unspaced_language(language):
     references, transcripts = ["今日は晴れです。", "明日は雨。"], ["今日は晴れです", "明日は雪"]
 
