@@ -147,12 +147,12 @@ it:
 
 | Script and argument | What it reads |
 | --- | --- |
-| `compile.py --dataset` | A directory or a `.tar.gz` archive. It takes the `.jpg`, `.jpeg`, and `.webp` images in a folder named `cal2017` and picks 20 of them with a fixed seed. |
+| `compile.py --dataset` | A directory or a `.tar.gz` archive. It takes the `.jpg`, `.jpeg`, and `.webp` images in a folder named `cal2017` and picks as many as the profile's `calibration_samples` in `model.yaml`, with a fixed seed. |
 | `performance.py --dataset coco-2017-val=<directory>` | The `.jpg` images in `<directory>/val2017/`. It picks one with a fixed seed. |
 | `accuracy.py --dataset coco-2017-val=<directory>` | `<directory>/val2017/` and `<directory>/annotations/instances_val2017.json`. It scores every image the annotation file lists. |
 
 The COCO 2017 validation download uses the `val2017` and `annotations` names. `cal2017`
-is not part of the COCO download. Create it and copy at least 20 COCO images into it,
+is not part of the COCO download. Create it and copy at least `calibration_samples` COCO images into it,
 taken from outside `val2017`, so that calibration and evaluation use different images.
 Point `calibration` at the directory that holds `cal2017`:
 
@@ -205,7 +205,7 @@ PYTHONPATH=tools python models/yolo26n/scripts/compile.py \
 
 `compile.py` works in two parts:
 
-1. It quantizes the graph that `convert.py` wrote. The `w8a8` build profile uses 20 calibration images to choose its INT8 ranges, except those of `class_logit_0` to `class_logit_2`, which it fixes with a QuantizeLinear and DequantizeLinear (QDQ) pair after each, on a copy of the graph.
+1. It quantizes the graph that `convert.py` wrote. The `w8a8` build profile uses `calibration_samples` calibration images to choose its INT8 ranges, except those of `class_logit_0` to `class_logit_2`, which it fixes with a QuantizeLinear and DequantizeLinear (QDQ) pair after each, on a copy of the graph.
 2. It writes one MPK per model component. An MPK is the archive a DevKit runs.
 
 `compile.py` takes one `--model` per file the conversion wrote. YOLO26n writes one file. A
@@ -407,7 +407,7 @@ describes that run.
 | `model.yaml declares numerical_fidelity; pass --fidelity-dataset` | The model measures numerical fidelity during the compile. | Pass `--fidelity-dataset` with the dataset that `numerical_fidelity.dataset` names. |
 | `No module named 'model_registry'` | `PYTHONPATH` lacks `tools`, or the command runs outside the repository root. | Run the command from the repository root with `PYTHONPATH=tools`. |
 | `the INT8 build requires --dataset from dataset-registry` | `compile.py` ran for `w8a8` without `--dataset`. | Pass the calibration archive or directory from step 3. |
-| `cannot select 20 calibration images from 0 cal2017 images` | The calibration input has no folder named `cal2017`, or the folder holds fewer than 20 images. | Put at least 20 images in a folder named `cal2017`. |
+| `cannot select <n> calibration images from 0 cal2017 images` | The calibration input has no folder named `cal2017`, or the folder holds fewer than the `calibration_samples` images that `w8a8` takes. | Put at least `calibration_samples` images in a folder named `cal2017`. |
 | `pass one --model per conversion output: model.onnx` | The `--model` files do not match the names in `conversion.outputs`. | Pass `build/yolo26n/onnx/model.onnx`. For a model with several conversion outputs, pass one `--model` for each name the message lists. |
 | `has no images under val2017/` | The dataset directory does not hold `val2017/` directly. | Pass the folder that contains `val2017/` and `annotations/`. |
 | `No module named 'model_report'` | `PYTHONPATH` lacks `tools`, or the command runs outside the folder that holds `tools/`. | Run from `/media/nvme/neat-tests/yolo26n` with `PYTHONPATH=tools`. |
