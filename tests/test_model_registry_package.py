@@ -98,7 +98,10 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
             "model_report/speech_error_rates.py", "model_report/speech_performance.py",
             "model_report/speech_transcript.py",
         } <= names
-        ci_modules = ("report_publication", "registry", "candidates", "promotions", "neat_core", "catalog_selection")
+        ci_modules = (
+            "report_publication", "registry", "candidates", "promotions", "neat_core", "catalog_selection",
+            "orchestrator_outputs",
+        )
         for ci_module in ci_modules:
             assert f"model_registry/{ci_module}.py" not in names
         assert "author_main" in wheel.read("model_registry/__main__.py").decode()
@@ -133,6 +136,9 @@ with tempfile.TemporaryDirectory() as tmp:
     path, hit, _, _ = conversion.fetch_conversion(source, root / 'cache')
     assert not hit and path.read_bytes() == content
     assert conversion.fetch_conversion(source, root / 'cache')[1]
+# The author CLI loads without the removed modules, because it imports them only in their CI commands.
+from model_registry import cli
+assert cli.AUTHOR_COMMANDS and 'model_registry.orchestrator_outputs' not in sys.modules
 """, str(tmp_path / "installed-wheel")], cwd=tmp_path, check=True)
 
     metadata = json.loads((output / "metadata.json").read_text(encoding="utf-8"))

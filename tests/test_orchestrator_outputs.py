@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from model_registry.cli import main
+from model_registry.matrix_batches import MATRIX_BATCH_SIZE
+from model_registry.orchestrator_outputs import authorization_outputs, plan_outputs
+
+
+def build(model_id: str, **fields) -> dict:
+    return {"model_id": model_id, "build_profile_id": "w8a8", "compile_invocation_id": "w8a8", **fields}
+
+
+def read_outputs(path: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+
+
+def test_plan_outputs_count_both_matrices_and_summarize_every_benchmark_of_a_reused_build() -> None:
+    plan = {
+        "conversion_sources": {"modèle": {"s3_key": "k"}},
+        "compile": {"include": [build("a"), build("b")]},
+        "benchmark": {"include": [
+            build("c", target="modalix", stages=["performance", "accuracy"]),
+            build("d", target="davinci", stages=["accuracy"]),
+        ]},
+    }
+
+    compile_matrix, outputs, summary = plan_outputs(plan)
+
+    assert json.loads(compile_matrix) == plan["compile"]
+    # As `jq -c` wrote it: compact, with non-ASCII characters kept.
+    assert outputs["conversion_sources"] == '{"modèle":{"s3_key":"k"}}'
+    assert outputs["compile_count"] == "2"
+    assert outputs["benchmark_count"] == "1"
+    assert outputs["candidate_count"] == "0"
+    assert summary == [
+        "Compile: 2 invocation(s).",
+        "Benchmarks for reused builds: 1 invocation(s).",
+        "- c/w8a8/w8a8: performance, accuracy",
+        "- d/w8a8/w8a8: accuracy",
+    ]
+
+
+def test_authorization_outputs_the_matrix_in_batches_and_counts_elevated_requests() -> None:
+    entries = [build(f"m{index:03d}", runner_class="default") for index in range(MATRIX_BATCH_SIZE)]
+    entries.append(build("z", runner_class="large", build_on_demand=True))
+
+    outputs, summary = authorization_outputs({"include": entries})
+
+    batches = json.loads(outputs["compile_batches"])["include"]
+    assert [entry for batch in batches for entry in batch["builds"]["include"]] == entries
+    assert [batch["batch"] for batch in batches] == [1, 2]
+    assert outputs["has_on_demand"] == "true"
+    assert summary == [
+        f"Authorized {MATRIX_BATCH_SIZE + 1} compile invocation(s) in 2 batch(es), including 1 elevated runner "
+        "request(s).",
+    ]
+
+
+def test_plan_outputs_command_writes_the_compile_matrix_and_appends_outputs_and_summary(tmp_path: Path) -> None:
+    plan = {"conversion_sources": {}, "compile": {"include": [build("a")]}, "benchmark": {"include": []}}
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    outputs = tmp_path / "outputs"
+    outputs.write_text("compile_matrix_artifact=compile-matrix-1\n", encoding="utf-8")
+    summary = tmp_path / "summary"
+    compile_matrix = tmp_path / "compile-matrix.json"
+
+    assert main(["plan-outputs", "--plan", str(plan_file), "--compile-matrix", str(compile_matrix),
+                 "--outputs", str(outputs), "--summary", str(summary)]) == 0
+
+    assert compile_matrix.read_text(encoding="utf-8") == '{"include":[{"model_id":"a","build_profile_id":"w8a8",' \
+        '"compile_invocation_id":"w8a8"}]}\n'
+    assert read_outputs(outputs) == {
+        "compile_matrix_artifact": "compile-matrix-1",
+        "conversion_sources": "{}",
+        "compile_count": "1",
+        "candidate_matrix": '{"include":[]}',
+        "candidate_count": "0",
+        "benchmark_batches": '{"include":[]}',
+        "benchmark_count": "0",
+    }
+    assert summary.read_text(encoding="utf-8") == "Compile: 1 invocation(s).\nBenchmarks for reused builds: 0 " \
+        "invocation(s).\n"
+
+
+def test_authorization_outputs_command_appends_outputs_and_summary(tmp_path: Path) -> None:
+    matrix = tmp_path / "authorized-matrix.json"
+    matrix.write_text(json.dumps({"include": [build("a", runner_class="default")]}), encoding="utf-8")
+    outputs, summary = tmp_path / "outputs", tmp_path / "summary"
+
+    assert main(["authorization-outputs", "--matrix", str(matrix), "--outputs", str(outputs),
+                 "--summary", str(summary)]) == 0
+
+    assert set(read_outputs(outputs)) == {"compile_batches", "has_on_demand"}
+    assert read_outputs(outputs)["has_on_demand"] == "false"
+    assert summary.read_text(encoding="utf-8") == (
+        "Authorized 1 compile invocation(s) in 1 batch(es), including 0 elevated runner request(s).\n"
+    )
+
+
+def test_output_commands_reject_an_unreadable_document(tmp_path: Path, capsys) -> None:
+    source = tmp_path / "document.json"
+    source.write_text("{", encoding="utf-8")
+    files = ["--outputs", str(tmp_path / "outputs"), "--summary", str(tmp_path / "summary")]
+
+    assert main(["plan-outputs", "--plan", str(source), "--compile-matrix", str(tmp_path / "m.json"), *files]) == 2
+    assert "could not read the plan" in capsys.readouterr().err
+    assert main(["authorization-outputs", "--matrix", str(source), *files]) == 2
+    assert "could not read the authorized matrix" in capsys.readouterr().err
+    assert not (tmp_path / "outputs").exists()

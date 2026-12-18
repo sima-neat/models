@@ -12,8 +12,11 @@ import pytest
 import yaml
 from model_registry import cli
 from model_registry.cli import main
+from model_registry.compile_matrix import build_matrix
 from model_registry.fetch import BuildFile, StagedBuildFiles
+from model_registry.matrix_batches import compact_json, split_matrix
 from model_registry.model import load_and_validate_model, load_models
+from model_registry.runner_approval import authorize_runner_matrix
 
 from tests.test_stage_plan import repository_without_w16a16_accuracy
 
@@ -64,6 +67,8 @@ def test_benchmark_job_scopes_baseline_and_timeout(model, profile, stages, backe
         "download-build",
         "plan-promoted-benchmarks",
         "check-main-merge",
+        "plan-outputs",
+        "authorization-outputs",
     ],
 )
 def test_author_cli_rejects_ci_only_commands(command: str, capsys: pytest.CaptureFixture[str]) -> None:
@@ -217,14 +222,61 @@ def test_validate_models_checks_every_manifest(capsys) -> None:
     assert '"valid": true' in output
 
 
-def test_validate_models_rejects_more_automatic_invocations_than_one_matrix_runs(
+def test_the_automatic_invocation_cap_is_above_256_and_fits_the_largest_authorized_entry() -> None:
+    # CI runs the builds in batches, so one job's outputs set the cap, not GitHub's 256 jobs per strategy.
+    models = load_models(ROOT)
+    planned = build_matrix(models, sorted(models))["include"]
+    approvals = {
+        "model_runner_approvals_schema_version": 3,
+        "model_runner_approvals_revision": "0" * 64,
+        "model_runner_approvals": [
+            {"repository": "sima-neat/models", "model_id": model_id, "maximum_runner_class": "most-expensive",
+             "approved_by": "test", "reason": "test", "evidence": "test", "allow_on_demand": True}
+            for model_id in models
+        ],
+    }
+    authorized = authorize_runner_matrix(
+        {"include": [{**entry, "compile_fingerprint": "0" * 64} for entry in planned]}, approvals,
+        repository="sima-neat/models",
+    )["include"]
+    largest = max(authorized, key=lambda entry: len(compact_json(entry)))
+
+    assert cli.MAX_AUTOMATIC_INVOCATIONS > 256
+    assert split_matrix({"include": [largest] * cli.MAX_AUTOMATIC_INVOCATIONS})
+
+
+def test_validate_models_rejects_more_automatic_invocations_than_one_jobs_outputs_carry(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     repository = repository_without_w16a16_accuracy(tmp_path)
-    monkeypatch.setattr("model_registry.cli.MATRIX_JOB_LIMIT", 2)
+    monkeypatch.setattr("model_registry.cli.MAX_AUTOMATIC_INVOCATIONS", 2)
 
     assert main(["validate-models", "--repository", str(repository)]) == 2
     assert "3 compile invocations build automatically" in capsys.readouterr().err
+
+
+def plan_with_conversions(size: int) -> dict:
+    """A plan whose conversion_sources, as MODEL_REGISTRY_CONVERSIONS=<value> and a NUL, take ``size`` bytes."""
+    overhead = len('MODEL_REGISTRY_CONVERSIONS={"model_a":{"s3_key":""}}') + 1
+    return {"compile": {"include": []}, "benchmark": {"include": []}, "catalog_found": False,
+            "conversion_sources": {"model_a": {"s3_key": "k" * (size - overhead)}}}
+
+
+def run_plan_stages(plan: dict, monkeypatch) -> int:
+    monkeypatch.setattr("model_registry.cli.plan_stages", lambda *args, **kwargs: plan)
+    return main(["plan-stages", "--repository", str(ROOT), "--compiler-version", "test", "--branch", "develop",
+                 "--offline"])
+
+
+def test_plan_passes_conversions_that_fill_one_environment_variable_exactly(monkeypatch) -> None:
+    assert run_plan_stages(plan_with_conversions(cli.ENVIRONMENT_VARIABLE_LIMIT), monkeypatch) == 0
+
+
+def test_plan_fails_before_any_compile_when_conversions_outgrow_one_environment_variable(monkeypatch, capsys) -> None:
+    result = run_plan_stages(plan_with_conversions(cli.ENVIRONMENT_VARIABLE_LIMIT + 1), monkeypatch)
+
+    assert result == 2
+    assert "1 conversion-backed models put 131,073 bytes in MODEL_REGISTRY_CONVERSIONS" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ("validate", "validate-models"))

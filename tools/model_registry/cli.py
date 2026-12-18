@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 from .artifact import record_compile_outputs, validate_compile_outputs, verify_artifact, verify_mpk
 from .benchmark_declarations import (
@@ -21,6 +22,7 @@ from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
 from .documentation import example_apps, load_model_documentation
 from .errors import ModelRegistryError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
+from .matrix_batches import JOB_OUTPUTS_BUDGET
 from .mla_stage_simulation import write_mla_stage_simulation
 from .model import (
     build_profile_for,
@@ -204,6 +206,31 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     authorize.add_argument("--matrix", type=Path, required=True)
     authorize.add_argument("--vulcan-spec", type=Path, required=True)
     authorize.add_argument("--repository-name", required=True)
+
+    plan_job = subcommands.add_parser(
+        "plan-outputs",
+        help="write the orchestrator plan job's outputs, summary, and compile matrix from a plan-stages document "
+        "(CI only)",
+    )
+    plan_job.add_argument("--plan", type=Path, required=True, help="the JSON plan-stages printed")
+    plan_job.add_argument("--compile-matrix", type=Path, required=True, help="the file to write the compile matrix to")
+    plan_job.add_argument("--outputs", type=Path, required=True, help="the file to append name=value outputs to")
+    plan_job.add_argument("--summary", type=Path, required=True, help="the file to append the Markdown summary to")
+
+    authorization_job = subcommands.add_parser(
+        "authorization-outputs",
+        help="write the orchestrator authorize-runner-classes job's outputs and summary from the authorized matrix "
+        "(CI only)",
+    )
+    authorization_job.add_argument(
+        "--matrix", type=Path, required=True, help="the JSON authorize-runner-matrix printed"
+    )
+    authorization_job.add_argument(
+        "--outputs", type=Path, required=True, help="the file to append name=value outputs to"
+    )
+    authorization_job.add_argument(
+        "--summary", type=Path, required=True, help="the file to append the Markdown summary to"
+    )
 
     base = subcommands.add_parser("resolve-base", help="list the base branches whose catalogs builds may come from")
     base.add_argument("--repository", type=Path, default=Path.cwd())
@@ -536,8 +563,14 @@ def _validate(args: argparse.Namespace) -> int:
     return 0
 
 
-# GitHub Actions expands one matrix into at most this many jobs, and the compile matrix holds one job per invocation.
-MATRIX_JOB_LIMIT = 256
+# The largest authorized entry, LLiMa's of 735 characters, with its comma and its share of the batch headers, as UTF-16.
+LARGEST_AUTHORIZED_ENTRY_BYTES = 1_475
+# validate-models fails above this many automatic invocations, so a run that builds them all fits one job's outputs.
+MAX_AUTOMATIC_INVOCATIONS = JOB_OUTPUTS_BUDGET // LARGEST_AUTHORIZED_ENTRY_BYTES
+# Linux refuses to start a process when one environment variable, NAME=value with its final NUL, holds more than
+# this many bytes (MAX_ARG_STRLEN). Every job that compiles or writes the catalog gets conversion_sources in one.
+ENVIRONMENT_VARIABLE_LIMIT = 131_072
+CONVERSIONS_VARIABLE = "MODEL_REGISTRY_CONVERSIONS"
 
 
 def _validate_models(args: argparse.Namespace) -> int:
@@ -560,10 +593,11 @@ def _validate_models(args: argparse.Namespace) -> int:
         for model in models.values() if not model.get("build-on-demand", False)
         for profile in model["build_profiles"]
     )
-    if automatic_invocations > MATRIX_JOB_LIMIT:
+    if automatic_invocations > MAX_AUTOMATIC_INVOCATIONS:
         raise ModelRegistryError(
-            f"{automatic_invocations} compile invocations build automatically, and one workflow matrix runs at "
-            f"most {MATRIX_JOB_LIMIT} jobs: a run that builds every model would exceed it"
+            f"{automatic_invocations} compile invocations build automatically, and one job's outputs carry at most "
+            f"{MAX_AUTOMATIC_INVOCATIONS} authorized entries: a run that builds every model would exceed them "
+            "(agents/rules.md#limits)"
         )
     result = {"model_count": len(models), "model_ids": sorted(models), "valid": True}
     print(json.dumps(result, sort_keys=True) if args.json_output else f"Valid models: {len(models)}")
@@ -780,6 +814,15 @@ def _plan_stages(args: argparse.Namespace) -> int:
         include_on_demand=args.include_on_demand,
         conversion_client=SigV4RegistryClient(args.api_url, args.aws_region) if args.api_url else None,
     )
+    conversions = json.dumps(result["conversion_sources"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    variable_bytes = len(f"{CONVERSIONS_VARIABLE}={conversions}".encode()) + 1
+    if variable_bytes > ENVIRONMENT_VARIABLE_LIMIT:
+        raise ModelRegistryError(
+            f"{len(result['conversion_sources'])} conversion-backed models put {variable_bytes:,} bytes in "
+            f"{CONVERSIONS_VARIABLE}, which every job that compiles or writes the catalog receives, and Linux "
+            f"refuses to start a step when one environment variable holds more than {ENVIRONMENT_VARIABLE_LIMIT:,} "
+            "bytes. Pass conversion_sources to those jobs as a file"
+        )
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -798,6 +841,40 @@ def _check_main_merge(args: argparse.Namespace) -> int:
         print("blocked: this merge would change what customers see on main")
         return 1
     print("main takes every build and result from develop")
+    return 0
+
+
+def _read_json_object(path: Path, what: str) -> dict[str, Any]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ModelRegistryError(f"could not read {what}: {exc}") from exc
+    if not isinstance(document, dict):
+        raise ModelRegistryError(f"{what} in {path} must be a JSON object")
+    return document
+
+
+def _append_job_outputs(outputs: dict[str, str], outputs_path: Path, summary: list[str], summary_path: Path) -> None:
+    with outputs_path.open("a", encoding="utf-8") as stream:
+        stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
+    with summary_path.open("a", encoding="utf-8") as stream:
+        stream.writelines(f"{line}\n" for line in summary)
+
+
+def _plan_outputs(args: argparse.Namespace) -> int:
+    from .orchestrator_outputs import plan_outputs
+
+    compile_matrix, outputs, summary = plan_outputs(_read_json_object(args.plan, "the plan"))
+    args.compile_matrix.write_text(f"{compile_matrix}\n", encoding="utf-8")
+    _append_job_outputs(outputs, args.outputs, summary, args.summary)
+    return 0
+
+
+def _authorization_outputs(args: argparse.Namespace) -> int:
+    from .orchestrator_outputs import authorization_outputs
+
+    outputs, summary = authorization_outputs(_read_json_object(args.matrix, "the authorized matrix"))
+    _append_job_outputs(outputs, args.outputs, summary, args.summary)
     return 0
 
 
@@ -1248,6 +1325,10 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return _check_main_merge(args)
         if args.command == "authorize-runner-matrix":
             return _authorize_runner_matrix(args)
+        if args.command == "plan-outputs":
+            return _plan_outputs(args)
+        if args.command == "authorization-outputs":
+            return _authorization_outputs(args)
         if args.command == "resolve-base":
             return _resolve_base(args)
         if args.command == "resolve-compiler":
