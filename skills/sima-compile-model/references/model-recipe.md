@@ -309,8 +309,8 @@ is one example.
 - Calibration feeds quantization: the compiler runs sample images to choose the
   INT8 value ranges. It is not accuracy evidence.
 - Only a profile with a `calibration_dataset` needs it. In YOLO26n, `w8a8`
-  calibrates on 20 images from a folder named `cal2017`, and `w16a16` and
-  `w8a16` take no calibration dataset.
+  calibrates on as many images as its `calibration_samples` sets, from a folder
+  named `cal2017`, and `w16a16` and `w8a16` take no calibration dataset.
 - Each sample adds compile time. The Models repository keeps a component's
   `calibration_samples` at 20 or fewer. `model-registry validate` rejects a
   `numerical_fidelity` selection of more than 5 samples.
@@ -377,7 +377,11 @@ its components in one invocation named after it. The recipe does this:
   Compiler 3.0.0.2, `Model.compile` takes extra keyword arguments through
   `**kwargs` and raises no error for one it never reads, so a leftover argument
   looks like a setting and changes nothing.
-- It quantizes each published graph as it is. It then writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
+- It quantizes each published graph as it is, or, for a profile with
+  precision marks or fixed output ranges, a copy that carries them (see
+  [`surgery.py`](#surgerypy) and [fix an output's INT8
+  range](quantize_compile.md#fix-an-outputs-int8-range-with-a-qdq-pair)).
+  It then writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
   several components adds `_<component-id>` to both.
@@ -491,9 +495,9 @@ calibration images.
 
 1. Pick a build profile declared in `models/yolo26n/model.yaml`.
 2. Get the calibration images. Without SiMa access, create a folder named
-   `cal2017` with at least 20 COCO images from outside `val2017`, and set
-   `calibration` to the directory that holds it. On SiMa's private network or
-   VPN, with Dataset Registry access as
+   `cal2017` with at least `calibration_samples` COCO images from outside
+   `val2017`, and set `calibration` to the directory that holds it. On SiMa's
+   private network or VPN, with Dataset Registry access as
    [Datasets](https://github.com/sima-neat/models/blob/main/docs/datasets.md#set-up-artifactory-access-first)
    describes, resolve the registered archive instead:
 
@@ -565,7 +569,7 @@ credentials. Call `compile.py` with your own conversion outputs instead.
 | `unknown build profile` or `model.yaml declares no build profile` | Pass a name from `build_profiles`. |
 | `the INT8 build requires --dataset from dataset-registry` | Pass the calibration archive or directory. |
 | `dataset does not exist: <path>` | Pass `--dataset` an existing calibration archive or directory. |
-| `cannot select 20 calibration images from 0 cal2017 images` | Put at least 20 images in a folder named `cal2017`. |
+| `cannot select <n> calibration images from <k> cal2017 images` | Put at least `calibration_samples` images in a folder named `cal2017`. |
 | `model.yaml declares numerical_fidelity; pass --fidelity-dataset` | Pass the dataset that `numerical_fidelity.dataset` names. |
 | `yolo26n: resolve conversion with plan-stages before compilation` | Pass your own conversion outputs to `compile.py` with `--model`. |
 

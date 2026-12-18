@@ -48,7 +48,7 @@ skill's folder when you run the command from there.
 | `--real_data` | off | Calibrates on images. Without it, the script calibrates on random placeholders. |
 | `--dataset_images` | `./calib_images` | Folder of `.jpg`, `.jpeg`, `.png`, and `.bmp` calibration images. Every input receives the same images, resized to its own shape as `--resize` sets, with bilinear resampling. |
 | `--resize` | `stretch` | How a calibration image reaches the input shape. `stretch` resizes it to the shape and ignores the aspect ratio. `letterbox` scales it to fit, centers it, and pads the rest with 114, Neat's default letterbox fill. Use the mode the deployed model's preprocessing uses: a YOLO detector letterboxes. |
-| `--num_calib_samples` | `50` | The most images calibration reads, taken in sorted file-name order. |
+| `--num_calib_samples` | `50` | The most images calibration reads, taken in sorted file-name order. Which images calibrate can move the result as much as a calibration change: on a DevKit, YOLO26n `w8a8` scored from 0.3797 to 0.3838 COCO mAP over four random sets of 20 COCO images. Compare a calibration change with several random sets of the same size. |
 | `--calib_method` | `mse` | Calibration method, such as `mse` or `entropy`. |
 | `--mean`, `--std` | `0 0 0`, `1 1 1` | RGB normalization applied after pixels are scaled to [0, 1]. |
 | `--requant_mode` | `sima` | INT8 requantization mode, `sima` or `tflite`. |
@@ -84,6 +84,51 @@ hints need representative calibration data. Accuracy checks need real data.
 
 The [Model Compiler quantization guide](https://github.com/sima-neat/model-compiler/blob/661044476aafd629f3aa7cacb53ba2d4031e29b1/docs/guides/quantization.md)
 describes QAT ONNX import and compilation in its QAT exports section.
+
+## Fix an output's INT8 range with a QDQ pair
+
+Read each output's INT8 range in the compiled `*_mpk.json`: each plugin whose
+`kernel` is `dequantization_transform` lists `[m, zp]` in
+`params.channel_params`, and the range is `(-128 - zp) / m` to
+`(127 - zp) / m`. Compare it with the floating-point model's values on
+representative images.
+
+Histogram MSE picks the range with the smallest average error over all of a
+tensor's values, so it can cut off rare values that matter, such as the few
+positive logits of a YOLO class-logit output. On Model Compiler 3.0.1.0,
+YOLO26n's `w8a8` 80x80 class-logit range ended at 0.00, so no score from that
+grid passed sigmoid(0) = 0.5. Its 40x40 and 20x20 ranges reached down to
+-129.55 and -99.32, a step of 0.52 and 0.40 per code, so many scores near 0.5
+tied. Calibrating on 100 images instead of 20 still ended the 80x80 range at
+0.00, so check the range before relying on more images.
+
+When a range ends at 0, cuts off values that change the result, or has a step
+much coarser than the decoder needs, put a `QuantizeLinear` and
+`DequantizeLinear` pair after that output, only in the graph that the INT8
+build quantizes. As [QAT QDQ exports](#qat-qdq-exports) says, the compiler
+keeps a QDQ pair's scale and zero point instead of calibrating that tensor. For
+an asymmetric range `[low, high]` that contains 0, the scale is
+`(high - low) / 255` and the zero point is `round(-128 - low / scale)`. On
+Model Compiler 3.0.1.0, pairs on YOLO26n's three class-logit outputs kept the
+MPK on one MLA segment and left the other outputs' ranges as calibration chose
+them. On a DevKit, over 300 COCO val2017 images, that build returned 39 to 44
+detections above 0.5 from the 80x80 grid, where the calibrated build returned
+none. How far COCO mAP moves depends on how many of the detections it scores
+had tied: YOLO26n's moved by about 0.001.
+
+Choose the range from the floating-point values and from what reads the output.
+A wider range stores every value more coarsely, and a narrower one cuts values
+off again. A class logit below about -7 scores under 0.001, so a decoder that
+keeps scores above 0.001, as COCO evaluation does, discards it, and the range
+can end well above the most negative logit. YOLO26n's class logits took
+`[-12, 4]`, a step of 0.063, above the largest floating-point logit on 1,000
+COCO val2017 images (3.65). A host estimate on those images rounds only the
+floating-point graph's outputs to the ranges under test and scores them as the
+model's accuracy script does. In it, a pair on the 80x80 output alone left 495
+of 686 detections above 0.25 tied at 0.5, and pairs on all three left 78.
+`[-8, 4]` and `[-16, 4]` scored within 0.0002 mAP of `[-12, 4]`, and box ranges
+that ended 19% to 25% below the floating-point maximum did not move mAP, so
+YOLO26n's box ranges stayed as calibration chose them.
 
 ## Memory errors
 

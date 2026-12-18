@@ -52,7 +52,18 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+        parameters:
+          precision: w8a8
+          calibration_bins: 2048
+          # 100 is the only count above 20 measured on two draws: 0.3858 and 0.3905 COCO mAP on a DevKit, against 0.3797
+          # to 0.3838 for four sets of 20. 50 scored 0.3861 on one draw. 100 adds about 50 s to quantization.
+          calibration_samples: 100
+          # Fixes the class-logit INT8 ranges: calibration ends the 80x80 one at 0, so no score passes 0.5, and gives
+          # the others a step of 0.40 to 0.52. Below -7 a logit scores under 0.001, and 4 tops the FP32 maximum, 3.65.
+          output_ranges:
+            class_logit_0: [-12.0, 4.0]
+            class_logit_1: [-12.0, 4.0]
+            class_logit_2: [-12.0, 4.0]
 
   w8a16:
     components:
