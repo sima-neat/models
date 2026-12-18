@@ -45,23 +45,6 @@
   dynamic ranks, ambiguous axes, unsupported mappings, or unauthorized public
   layout changes.
 
-## `pointwise-linear-max-to-conv-pool`
-
-- **Match:** A constant-weight `MatMul + optional bias`, often followed by
-  normalization and an activation, applied to every item of a static
-  `[N,G,K,C]` group tensor, such as `K` points in each of `G` point-cloud
-  pillars, and then reduced by `ReduceMax` over `K`.
-- **Rewrite:** Feed the groups as NCHW `[N,C,G,K]`, run the layer as a 1x1 Conv
-  with `BatchNormalization` folded into it, and replace `ReduceMax` with
-  `MaxPool` of kernel `(1,K)`, which returns `[N,C_out,G,1]`. With Model
-  Compiler 3.0.1 at w8a8, the MatMul form of a 10-to-64 layer over 12000 × 32
-  points did not finish: compilation stayed over 15 minutes in "Allocating
-  memory for IFM/OFM tensors" at 9.3 GB of memory and was stopped. The Conv form
-  compiled in 31 seconds at w8a8 and at w16a16.
-- **Guards:** Keep the item axis `K` static and the padding items that the
-  reduction must ignore set as the source model sets them. Change the public
-  input layout only when the application writes the new layout.
-
 ## `parallel-projection-fusion`
 
 - **Match:** At least two constant-weight `MatMul/Gemm + optional bias` or 1x1

@@ -35,8 +35,8 @@
     "downloadable": true
   },
   "LicenseRef-KITTI-Noncommercial": {
-    "name": "KITTI dataset license (CC BY-NC-SA 3.0) on trained weights",
-    "summary": "The weights were trained on the KITTI dataset, whose license allows non-commercial use only, so SiMa.ai does not offer this model for download.",
+    "name": "Weights treated as bound by the KITTI dataset's CC BY-NC-SA 3.0 terms",
+    "summary": "Trained on the KITTI dataset, whose CC BY-NC-SA 3.0 terms allow non-commercial use only, with credit to KITTI and adaptations shared under the same terms. SiMa.ai does not offer this model for download.",
     "downloadable": false
   },
   "LicenseRef-LFM-Open-1.0": {

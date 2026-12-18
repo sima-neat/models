@@ -18,6 +18,8 @@ modalities:
     display_name: Text
   audio:
     display_name: Audio
+  point_cloud:
+    display_name: Point Cloud
   class_scores:
     display_name: Class Scores
   bounding_boxes:
@@ -34,8 +36,6 @@ modalities:
     display_name: Keypoints
   keypoint_matches:
     display_name: Keypoint Matches
-  point_cloud:
-    display_name: Point Cloud
   bounding_boxes_3d:
     display_name: 3D Bounding Boxes
 
@@ -400,11 +400,11 @@ tasks:
   object_detection:
     display_name: Object Detection
     allowed_model_types: [vision, vlm]
-  oriented_object_detection:
-    display_name: Oriented Object Detection
-    allowed_model_types: [vision]
   object_detection_3d:
     display_name: 3D Object Detection
+    allowed_model_types: [vision]
+  oriented_object_detection:
+    display_name: Oriented Object Detection
     allowed_model_types: [vision]
   pose_estimation:
     display_name: Pose Estimation
