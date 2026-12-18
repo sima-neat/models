@@ -249,7 +249,8 @@ Runs on a GitHub-hosted runner.
 4. `scripts/require_source_board_tooling.sh` fails when the workflow revision and the
    source revision differ in a file the benchmark fingerprints hash. The newer push then
    benchmarks the build.
-5. In production the job assumes the publisher role for signed registry reads.
+5. The job assumes the publisher role with a session policy that allows only `GET` on run
+   artifacts, for the reads that the public endpoint denies.
    `scripts/stage_benchmark_inputs.sh` stages the build's receipts and file list from the
    catalog, and the baseline's for a performance stage. It downloads no MPK or deployment
    file ([staging a published build](publication.md#staging-a-published-build)).
@@ -269,10 +270,13 @@ with `-datasets` appended, `DATASET_DIR` ([benchmark input](../../docs/benchmark
 3. `resolve-benchmark-runtime` reads the pins, and the job fails when `DISTRO_VERSION` in
    `/etc/buildinfo` differs from `platform-version`.
 4. `model-registry download-build _compiled` downloads every file in the staged
-   `build-files.json`, and in the baseline's, from the registry the stage read, without
-   credentials. It verifies each file against the staged SHA-256 and size, retries a failed
-   or cut-off transfer through a fresh link, and restores runtime files from the package
-   archive ([staging a published build](publication.md#staging-a-published-build)).
+   `build-files.json`, and in the baseline's, from the registry the stage read. When the
+   public endpoint answers 403 for a restricted build's file, the command asks the IAM API
+   for the link with a signed request. Only this step gets the credentials: a separate
+   publisher role session limited to `GET` on run artifacts. The command
+   verifies each file against the staged SHA-256 and size, retries a failed or cut-off
+   transfer through a fresh link, and restores runtime files from the package archive
+   ([staging a published build](publication.md#staging-a-published-build)).
 5. For the `pyneat` runner it installs the Dataset Registry wheel, assumes the dataset
    reader role, and runs `scripts/cache_accuracy_dataset.sh`, which refuses to run when the
    NVMe is not mounted. The script unpacks every dataset into `DATASET_DIR` through
@@ -530,13 +534,15 @@ storage. How `dataset-registry` uses it, and what fills that storage, is defined
 Dataset Registry repository.
 
 Registry reads use `VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL` and fall back to
-`VULCAN_ARTIFACT_REGISTRY_API_URL`. In production the jobs also set
-`MODEL_REGISTRY_IAM_READ_API_URL` to the API URL. `read_registry_json_authenticated` in
-`registry_http.py` then signs only requests under that URL's `/v1/` path. Other hosts and
-artifact downloads stay unsigned. Production can therefore plan against a private registry
-with no public read URL. A benchmark cannot: the DevKit downloads the build from the URL
-the stage read, without credentials, so that URL must serve unsigned reads, and
-`stage-registry-build` fails before any read when it equals
+`VULCAN_ARTIFACT_REGISTRY_API_URL`. The benchmark workflow's `stage` job and DevKit
+download also set `MODEL_REGISTRY_IAM_READ_API_URL` to the API URL in both environments, and
+the other jobs set it in production. `read_registry_json_authenticated` in
+`registry_http.py` then signs requests under that URL's `/v1/` path. It also repeats a
+public build-file read that gets a 403, for a restricted build, as a signed request to the
+same route of that API. Every other read and all artifact downloads stay unsigned.
+Production can therefore plan against a private registry with no public read URL. A
+benchmark cannot: `build-files.json` records the URL the stage read, which must be the
+public one, so `stage-registry-build` fails before any read when it equals
 `MODEL_REGISTRY_IAM_READ_API_URL`.
 
 ## Concurrency and cancellation
@@ -576,8 +582,9 @@ from a push to this repository or a manual dispatch.
 | `authorize-runner-classes` | GitHub-hosted | none | the config reader role |
 | Compile | self-hosted Model Compiler runner | `compile.py` or `compile.sh`, and the compile tests | no publication step. In a production run with conversions, a session limited to `GET` on ONNX artifact metadata. No step configures dataset credentials. |
 | Publish (compile workflow) | GitHub-hosted, or self-hosted for LLiMa | none | the publisher role |
-| `stage` and `promoted` | GitHub-hosted | none | the publisher role, for production registry reads only |
-| Benchmark on DevKit | DevKit | `performance.py`, `accuracy.py`, and the benchmark tests | the dataset reader role, passed only to the caching step, which runs no model code |
+| `stage` | GitHub-hosted | none | in both environments, a publisher role session limited to `GET` on run artifacts, passed only to the staging step |
+| `promoted` | GitHub-hosted | none | the publisher role, for production registry reads only |
+| Benchmark on DevKit | DevKit | `performance.py`, `accuracy.py`, and the benchmark tests | the dataset reader role, passed only to the caching step, and in both environments a publisher role session limited to `GET` on run artifacts, passed only to the build download step. Neither step runs model code. |
 | `publish` (benchmark workflow) | GitHub-hosted | none | the publisher role |
 | `convert` | self-hosted | `convert.py` and the conversion tests | the publisher role, assumed after conversion and its tests |
 | Publish jobs of the release state, branch lifecycle, and Main metadata workflows | GitHub-hosted | none | the publisher role of their target |
