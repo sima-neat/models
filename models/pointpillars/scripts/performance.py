@@ -4,8 +4,8 @@ PointPillars has no benchmark dataset: the Dataset Registry holds no LiDAR point
 input instead, 8,000 decorated pillars of seeded points, about as many pillars as a KITTI scan cropped to the front
 camera fills. Given --mpk pfn=<path> --mpk backbone=<path>, it measures the whole model on that input: the pillar
 feature network, the scatter of its features onto the bird's-eye-view grid on the CPU, and the backbone, each stage
-working on a different frame at the same time. Then it measures each component alone with Core's benchmark on the same
-input, for its own latency, throughput, power and MLA stats beside the whole model's, and records each MPK's
+working on a different frame at the same time. Then it measures each component alone with Core's benchmark on Core's
+synthetic inputs, for its own latency, throughput, power and MLA stats beside the whole model's, and records each MPK's
 execution plan.
 """
 
@@ -103,29 +103,29 @@ def percentile_ms(seconds: list[float], percentile: float) -> float:
     return float(np.percentile(seconds, percentile) * 1000)
 
 
-def measure_component(name: str, model: pyneat.Model, inputs: list[pyneat.Tensor]) -> model_report.Report:
-    """One component on its own, after the whole model: Core's benchmark on the input the whole model gave it. These
-    numbers never enter the whole model's."""
+def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
+    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
+    options and Core's synthetic inputs. These numbers never enter the whole model's."""
     options = pyneat.BenchmarkOptions()
     options.num_samples = COMPONENT_SAMPLES
     options.min_duration_ms = MIN_DURATION_S * 1000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    options.inputs = inputs
     model_report.log(f"measuring {name} alone")
     benchmark = model.benchmark(options)
     model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
-    workloads = {
-        "pfn": f"pfn alone: {BENCHMARK_PILLARS} seeded decorated pillars in its [12000, 32, 10] float32 input",
-        "backbone": f"backbone alone: the grid that pfn and the scatter made from {BENCHMARK_PILLARS} seeded pillars",
-    }
-    return model_report.from_performance(benchmark, {name: model}, workload=workloads[name])
+    return model_report.from_performance(
+        benchmark,
+        {name: model},
+        workload=f"{name} alone: Core's synthetic inputs through the options the whole model loads it with, without "
+        "the CPU work between components",
+    )
 
 
 def build_runners(
     models: dict[str, pyneat.Model], pillars: pyneat.Tensor, scatter: Scatter
-) -> tuple[pyneat.ModelRunner, pyneat.ModelRunner, pyneat.Tensor]:
-    """A runner for each model, and the grid of one real pfn output, which builds the backbone's runner."""
+) -> tuple[pyneat.ModelRunner, pyneat.ModelRunner]:
+    """A runner for each model. The backbone's runner is built on the grid of one real pfn output."""
     run_options = pyneat.RunOptions()
     run_options.queue_depth = QUEUE_DEPTH
     run_options.overflow_policy = pyneat.OverflowPolicy.Block
@@ -133,7 +133,7 @@ def build_runners(
     (features,) = pfn.run([pillars], timeout_ms=TIMEOUT_MS)
     grid = scatter(features)
     backbone = models["backbone"].build([grid], run_options=run_options)
-    return pfn, backbone, grid
+    return pfn, backbone
 
 
 def infer_one(pfn: pyneat.ModelRunner, backbone: pyneat.ModelRunner, pillars: pyneat.Tensor, scatter: Scatter) -> None:
@@ -309,12 +309,11 @@ def benchmark_pipeline(mpks: dict[str, Path], output: Path) -> None:
         values, copy=True, layout=pyneat.TensorLayout.HWC, memory=pyneat.TensorMemory.EV74
     )
     scatter = Scatter(rows, cols)
-    pfn, backbone, grid = build_runners(models, pillars, scatter)
+    pfn, backbone = build_runners(models, pillars, scatter)
     latencies = measure_latency(pfn, backbone, pillars, scatter)
     throughput = measure_throughput(pfn, backbone, pillars, scatter)
     # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
-    inputs = {"pfn": [pillars], "backbone": [grid]}
-    components = {name: measure_component(name, model, inputs[name]) for name, model in models.items()}
+    components = {name: measure_component(name, model) for name, model in models.items()}
     write_report(output, latencies, throughput, models, components)
 
 

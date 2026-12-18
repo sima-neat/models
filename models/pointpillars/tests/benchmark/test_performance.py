@@ -57,31 +57,6 @@ def test_the_scatter_puts_each_pillars_features_in_its_cell(
     assert np.count_nonzero(grid.any(axis=-1)) == len(rows)
 
 
-def test_each_component_alone_runs_on_the_whole_models_input(
-    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    script = load_script("performance")
-    monkeypatch.setattr(script.pyneat, "BenchmarkOptions", SimpleNamespace, raising=False)
-    monkeypatch.setattr(script.model_report, "log", lambda message: None)
-    monkeypatch.setattr(
-        script.model_report, "from_performance", lambda benchmark, models, **kw: (benchmark, models, kw)
-    )
-    measured = []
-
-    class Model:
-        def benchmark(self, options):
-            measured.append(options)
-            return SimpleNamespace(fps=100.0, latency_ms=10.0)
-
-    benchmark, models, options = script.measure_component("backbone", Model(), ["grid"])
-
-    assert measured[0].inputs == ["grid"]
-    assert measured[0].include_mla_layer_stats and measured[0].include_mla_stage_stats
-    assert measured[0].num_samples == script.COMPONENT_SAMPLES
-    assert list(models) == ["backbone"]
-    assert "grid" in options["workload"]
-
-
 def test_performance_meets_its_expected_values(
     performance: dict[str, Any], model_dir: Path, build_profile: str
 ) -> None:
