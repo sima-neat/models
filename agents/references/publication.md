@@ -305,10 +305,10 @@ These are Vulcan behaviors that this repository relies on and cannot check:
 - After the plan window, an unpublished build has no guarantee. Start a new workflow run
   when its conversion is gone.
 
-### Private production reads
+### Authenticated conversion reads
 
-When a selection's read URL is the production IAM API, `fetch_conversion` signs its
-artifact metadata request, also on a cache hit.
+In staging and production, when a selection's read URL is the environment's IAM API,
+`fetch_conversion` signs its artifact metadata request, also on a cache hit.
 The compile job assumes the registry role with an inline session policy that allows only
 `GET /v1/runs/*/artifacts/onnx`. It passes those credentials to the compile step as
 `MODEL_REGISTRY_READ_AWS_*`, so the runner's own dataset credentials stay in place. A

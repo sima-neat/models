@@ -195,14 +195,18 @@ label, the runner class, the runner market, and `model-id-…`, `build-profile-i
    `compile-result.json` with provenance: sources, calibration, compiler, fingerprint,
    commit, and runner.
 6. `scripts/run_model_tests.sh compile` runs the model's compile tests.
-7. The job uploads the output as `compiler-output-<model>-<profile>-<invocation>`.
+7. The job uploads each invocation to private encrypted storage scoped to this workflow run.
+   Only the registry can issue public model downloads, using the current develop catalog.
+   GitHub artifacts cannot enforce a later license correction. `compiler_transfer.py`
+   sends hardlinks, and symlinks to files inside the output, as plain files. It fails the
+   job before uploading on any other symlink.
 
 A failing test stops the job before the upload, so the build stays unpublished.
 
-In production, when the run's plan selected any conversion, every compile job of the run
+In both environments, when the run's plan selected any conversion, every compile job of the run
 gets a restricted registry session before step 4 and a fresh one before step 5. The
 condition is the run's `conversion_sources`, not the build's own source
-([private production reads](publication.md#private-production-reads)).
+([authenticated conversion reads](publication.md#authenticated-conversion-reads)).
 
 ### `publish` (Publish)
 
@@ -210,8 +214,8 @@ Runs on a GitHub-hosted runner for an ONNX build. An LLiMa build uses a self-hos
 Ubuntu runner of the default class. The job is skipped for an on-demand build that is not
 LLiMa, because `publish-candidates` publishes those.
 
-1. `validate-compile-outputs` checks the complete component set.
-2. The job assumes the publisher role.
+1. The job assumes the publisher role and downloads the private compiler output.
+2. `validate-compile-outputs` checks the complete component set.
 3. `model-registry publish` records one compile run per component.
 4. `assemble-package --all` and `publish-package` assemble and record the package.
 5. `publish-catalog --compiled-dir --package-dir` records the build in the branch catalog.
@@ -530,8 +534,9 @@ storage. How `dataset-registry` uses it, and what fills that storage, is defined
 Dataset Registry repository.
 
 Registry reads use `VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL` and fall back to
-`VULCAN_ARTIFACT_REGISTRY_API_URL`. In production the jobs also set
-`MODEL_REGISTRY_IAM_READ_API_URL` to the API URL. `read_registry_json_authenticated` in
+`VULCAN_ARTIFACT_REGISTRY_API_URL`. The orchestrator and compile jobs that read the registry
+also set `MODEL_REGISTRY_IAM_READ_API_URL` to the API URL, in both environments. The
+benchmark workflow sets it only in production. `read_registry_json_authenticated` in
 `registry_http.py` then signs only requests under that URL's `/v1/` path. Other hosts and
 artifact downloads stay unsigned. Production can therefore plan against a private registry
 with no public read URL. A benchmark cannot: the DevKit downloads the build from the URL
@@ -574,7 +579,7 @@ from a push to this repository or a manual dispatch.
 | `select` | GitHub-hosted | none | none |
 | `plan`, `initialize-catalog`, `publish-candidates`, `publish-catalog` | GitHub-hosted | none | the publisher role |
 | `authorize-runner-classes` | GitHub-hosted | none | the config reader role |
-| Compile | self-hosted Model Compiler runner | `compile.py` or `compile.sh`, and the compile tests | no publication step. In a production run with conversions, a session limited to `GET` on ONNX artifact metadata. No step configures dataset credentials. |
+| Compile | self-hosted Model Compiler runner | `compile.py` or `compile.sh`, and the compile tests | no publication step. Both sessions below assume the publisher role, narrowed by an inline session policy, and reach only the steps that use them. In either environment, a run with conversions gets a session limited to `GET` on ONNX artifact metadata, for the compile and verify steps. After the compile tests, every job gets an upload session limited to `s3:PutObject` and `s3:AbortMultipartUpload` under `models/ci-compiler/<run id>/` in the artifact bucket, plus `kms:GenerateDataKey` and `kms:Decrypt` on the keys the role can use. It cannot read stored objects or call the registry. No step configures dataset credentials. |
 | Publish (compile workflow) | GitHub-hosted, or self-hosted for LLiMa | none | the publisher role |
 | `stage` and `promoted` | GitHub-hosted | none | the publisher role, for production registry reads only |
 | Benchmark on DevKit | DevKit | `performance.py`, `accuracy.py`, and the benchmark tests | the dataset reader role, passed only to the caching step, which runs no model code |

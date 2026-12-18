@@ -98,7 +98,10 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
             "model_report/speech_error_rates.py", "model_report/speech_performance.py",
             "model_report/speech_transcript.py",
         } <= names
-        ci_modules = ("report_publication", "registry", "candidates", "promotions", "neat_core", "catalog_selection")
+        ci_modules = (
+            "report_publication", "registry", "candidates", "promotions", "neat_core", "catalog_selection",
+            "compiler_transfer",
+        )
         for ci_module in ci_modules:
             assert f"model_registry/{ci_module}.py" not in names
         assert "author_main" in wheel.read("model_registry/__main__.py").decode()

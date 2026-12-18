@@ -84,7 +84,7 @@ use the LLiMa runner. `publish-candidates` starts after every compile job ends, 
 it passed or failed, and its matrix sets `fail-fast: false`. One candidate therefore
 publishes even when another model or profile failed.
 
-The `Compile` job uploads `compiler-output-<model>-<profile>-<invocation>` only after the
+The `Compile` job uploads each invocation to private run-scoped storage only after the
 model's compile tests pass, and a build profile has one compile invocation. A failed
 `Compile` job therefore leaves no output for its profile. For a LLiMa build, `Publish`
 needs `compile` and is skipped. For any other build, `publish_candidate` requires the
@@ -148,7 +148,8 @@ new workflow run creates a new one.
 
 Both publishing jobs upload `candidate-<model>-<profile>-<attempt>` with
 `candidate.json`, `publication.json`, `branch-publication.json`, and `uploads/*.json`,
-even when publication fails. GitHub keeps it and the compiler output for 14 days. A rerun
+even when publication fails. GitHub keeps these receipts for 14 days. The compiler output
+is in private S3 storage, where a Vulcan lifecycle rule sets how long it stays. A rerun
 downloads the receipts of earlier attempts first. `S3ArtifactStore` then reuses each
 saved upload and fails with `start a new candidate` when the saved object changed.
 
