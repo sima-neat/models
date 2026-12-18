@@ -183,7 +183,7 @@ def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str]
     if profile_id == "w8a8":
         expected |= {
             "calibration_bins": 2048,
-            "calibration_samples": 20,
+            "calibration_samples": 100,
             "output_ranges": {f"class_logit_{index}": [-12.0, 4.0] for index in range(3)},
         }
 

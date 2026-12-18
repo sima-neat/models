@@ -55,7 +55,9 @@ build_profiles:
         parameters:
           precision: w8a8
           calibration_bins: 2048
-          calibration_samples: 20
+          # DevKit COCO mAP: sets of 20 0.3797 to 0.3838; 50, 100, 200 (CI's 20 extended) 0.3861, 0.3858, 0.3852;
+          # a disjoint 100 0.3905. 100 is the smallest count with an independent repeat; +50 s, +0.4 GiB to quantize.
+          calibration_samples: 100
           # A class logit below -7 scores under 0.001, and lows of -8 and -16 scored within 0.0002 mAP of -12 in a
           # host estimate; 4 is above the largest FP32 logit on 1,000 COCO val2017 images (3.65).
           output_ranges:
