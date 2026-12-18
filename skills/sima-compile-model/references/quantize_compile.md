@@ -48,7 +48,7 @@ skill's folder when you run the command from there.
 | `--real_data` | off | Calibrates on images. Without it, the script calibrates on random placeholders. |
 | `--dataset_images` | `./calib_images` | Folder of `.jpg`, `.jpeg`, `.png`, and `.bmp` calibration images. Every input receives the same images, resized to its own shape as `--resize` sets, with bilinear resampling. |
 | `--resize` | `stretch` | How a calibration image reaches the input shape. `stretch` resizes it to the shape and ignores the aspect ratio. `letterbox` scales it to fit, centers it, and pads the rest with 114, Neat's default letterbox fill. Use the mode the deployed model's preprocessing uses: a YOLO detector letterboxes. |
-| `--num_calib_samples` | `50` | The most images calibration reads, taken in sorted file-name order. Which images calibrate moves the result: on a DevKit, YOLO26n `w8a8` with fixed class-logit ranges scored 0.3797 to 0.3838 COCO mAP over four random sets of 20 COCO images, and 0.3858 and 0.3905 over two disjoint sets of 100. Before you credit a calibration change, compare it with several random sets of the same size. |
+| `--num_calib_samples` | `50` | The most images calibration reads, taken in sorted file-name order. Which images calibrate can move the result as much as a calibration change: on a DevKit, YOLO26n `w8a8` scored from 0.3797 to 0.3838 COCO mAP over four random sets of 20 COCO images. Compare a calibration change with several random sets of the same size. |
 | `--calib_method` | `mse` | Calibration method, such as `mse` or `entropy`. |
 | `--mean`, `--std` | `0 0 0`, `1 1 1` | RGB normalization applied after pixels are scaled to [0, 1]. |
 | `--requant_mode` | `sima` | INT8 requantization mode, `sima` or `tflite`. |
@@ -87,66 +87,48 @@ describes QAT ONNX import and compilation in its QAT exports section.
 
 ## Fix an output's INT8 range with a QDQ pair
 
-Read each output's INT8 range in the compiled `*_mpk.json`: a
-`dequantization_transform` stores a multiplier `m` and zero point `zp`, and the
-range is `(-128 - zp) / m` to `(127 - zp) / m`. Compare each range with the
-floating-point model's values on representative images.
+Read each output's INT8 range in the compiled `*_mpk.json`: each plugin whose
+`kernel` is `dequantization_transform` lists `[m, zp]` in
+`params.channel_params`, and the range is `(-128 - zp) / m` to
+`(127 - zp) / m`. Compare it with the floating-point model's values on
+representative images.
 
-Histogram MSE chooses the range with the smallest average error over all of a
-tensor's values, so it can cut off the rare values that matter most. A YOLO
-class-logit output holds hundreds of thousands of logits per image, almost all
-strongly negative, and the few positive ones are the confident detections. On
-Model Compiler 3.0.1.0, YOLO26n's `w8a8` 80x80 class-logit range ended at 0.00
-(zero point 127), so no score from that grid exceeded sigmoid(0) = 0.5. Its
-40x40 and 20x20 ranges reached down to -129.55 and -99.32, a step of 0.52 and
-0.40 per code, so many logits near 0 also scored exactly 0.5. Calibrating it on
-100 images instead of 20 still ended the 80x80 range at 0.00, so more images do
-not replace a fixed range.
-
-The host estimates below run the floating-point graph with ONNX Runtime on
-1,000 COCO val2017 images, round only its outputs to the INT8 ranges under
-test, and decode and score them as the model's accuracy script does. They leave
-out the INT8 error inside the network.
+Histogram MSE picks the range with the smallest average error over all of a
+tensor's values, so it can cut off rare values that matter, such as the few
+positive logits of a YOLO class-logit output. On Model Compiler 3.0.1.0,
+YOLO26n's `w8a8` 80x80 class-logit range ended at 0.00, so no score from that
+grid passed sigmoid(0) = 0.5. Its 40x40 and 20x20 ranges reached down to
+-129.55 and -99.32, a step of 0.52 and 0.40 per code, so many scores near 0.5
+tied. Calibrating on 100 images instead of 20 still ended the 80x80 range at
+0.00, so check the range before relying on more images.
 
 When a range ends at 0, cuts off values that change the result, or has a step
-much coarser than the values the decoder needs, put a QuantizeLinear and
-DequantizeLinear (QDQ) pair after that output, with the scale and zero point of
-the range you choose. The compiler [takes a QDQ pair's scale and zero point in
-place of calibrating that
-tensor](https://github.com/sima-neat/model-compiler/blob/661044476aafd629f3aa7cacb53ba2d4031e29b1/docs/guides/quantization.md).
-For an asymmetric INT8 range `[low, high]` that contains 0, the ONNX scale is
-`(high - low) / 255` and the zero point is `round(-128 - low / scale)`. With
-Model Compiler 3.0.1.0, pairs on YOLO26n's three class-logit outputs of an
-otherwise floating-point graph kept the MPK on one MLA segment, gave each
-output the pair's range, and left the other outputs' ranges as calibration
-chose them. Put the pair only in the graph that a build quantizes to INT8.
+much coarser than the decoder needs, put a `QuantizeLinear` and
+`DequantizeLinear` pair after that output, only in the graph that the INT8
+build quantizes. As [QAT QDQ exports](#qat-qdq-exports) says, the compiler
+keeps a QDQ pair's scale and zero point instead of calibrating that tensor. For
+an asymmetric range `[low, high]` that contains 0, the scale is
+`(high - low) / 255` and the zero point is `round(-128 - low / scale)`. On
+Model Compiler 3.0.1.0, pairs on YOLO26n's three class-logit outputs kept the
+MPK on one MLA segment and left the other outputs' ranges as calibration chose
+them. On a DevKit, over 300 COCO val2017 images, that build returned 39 to 44
+detections above 0.5 from the 80x80 grid, where the calibrated build returned
+none. How far COCO mAP moves depends on how many of the detections it scores
+had tied: YOLO26n's moved by about 0.001.
 
-A fixed range mainly restores the scores above 0.5 and the ranking of the
-detections that tied, not the COCO mAP, which keeps scores down to 0.001. In
-the host estimate with the published YOLO26n `w8a8` ranges, 686 detections above
-0.25 scored exactly 0.5. A pair on the 80x80 output alone left 495 of them, and
-pairs on all three class-logit outputs left 78. With the ranges of two local
-builds calibrated on the same images, one without and one with the pairs,
-scoring only detections above 0.5 raised mAP from 0.2435 to 0.2686 and AP_small
-from 0.0213 to 0.0483, against 0.2707 and 0.0494 for the floating-point
-outputs, while COCO mAP moved only from 0.4065 to 0.4072.
-
-Choose the range from the floating-point model's values on representative
-images and from what reads the output. The step is `(high - low) / 255`, so a
-wider range stores every value more coarsely, and a narrower one cuts values off
-again. A class logit below about -7 scores under 0.001, so a decoder that keeps
-scores above 0.001, as COCO evaluation does, keeps none of them, and the range
+Choose the range from the floating-point values and from what reads the output.
+A wider range stores every value more coarsely, and a narrower one cuts values
+off again. A class logit below about -7 scores under 0.001, so a decoder that
+keeps scores above 0.001, as COCO evaluation does, discards it, and the range
 can end well above the most negative logit. YOLO26n's class logits took
 `[-12, 4]`, a step of 0.063, above the largest floating-point logit on 1,000
-COCO val2017 images (3.65). In the host estimate, `[-8, 4]`, `[-16, 4]`,
-`[-12, 3]`, and `[-12, 5]` scored within 0.0002 mAP of it.
-
-Before widening a range that ends below the floating-point maximum, test
-whether the cut changes the result. YOLO26n's 40x40 and 20x20 box ranges ended
-at 12.30 and 15.97 against floating-point maxima of 16.30 and 19.66, but in the
-host estimate clipping alone did not change its mAP, and wider box ranges moved
-it by only -0.0005 to +0.0005, so those ranges stayed as calibration chose
-them.
+COCO val2017 images (3.65). A host estimate on those images rounds only the
+floating-point graph's outputs to the ranges under test and scores them as the
+model's accuracy script does. In it, a pair on the 80x80 output alone left 495
+of 686 detections above 0.25 tied at 0.5, and pairs on all three left 78.
+`[-8, 4]` and `[-16, 4]` scored within 0.0002 mAP of `[-12, 4]`, and box ranges
+that ended 19% to 25% below the floating-point maximum did not move mAP, so
+YOLO26n's box ranges stayed as calibration chose them.
 
 ## Memory errors
 

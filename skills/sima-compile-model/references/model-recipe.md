@@ -378,7 +378,9 @@ its components in one invocation named after it. The recipe does this:
   `**kwargs` and raises no error for one it never reads, so a leftover argument
   looks like a setting and changes nothing.
 - It quantizes each published graph as it is, or, for a profile with
-  precision marks, the copy that carries them (see [`surgery.py`](#surgerypy)).
+  precision marks or fixed output ranges, a copy that carries them (see
+  [`surgery.py`](#surgerypy) and [fix an output's INT8
+  range](quantize_compile.md#fix-an-outputs-int8-range-with-a-qdq-pair)).
   It then writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
@@ -567,7 +569,7 @@ credentials. Call `compile.py` with your own conversion outputs instead.
 | `unknown build profile` or `model.yaml declares no build profile` | Pass a name from `build_profiles`. |
 | `the INT8 build requires --dataset from dataset-registry` | Pass the calibration archive or directory. |
 | `dataset does not exist: <path>` | Pass `--dataset` an existing calibration archive or directory. |
-| `cannot select <n> calibration images from 0 cal2017 images` | Put at least `calibration_samples` images in a folder named `cal2017`. |
+| `cannot select <n> calibration images from <k> cal2017 images` | Put at least `calibration_samples` images in a folder named `cal2017`. |
 | `model.yaml declares numerical_fidelity; pass --fidelity-dataset` | Pass the dataset that `numerical_fidelity.dataset` names. |
 | `yolo26n: resolve conversion with plan-stages before compilation` | Pass your own conversion outputs to `compile.py` with `--model`. |
 
