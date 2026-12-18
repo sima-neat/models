@@ -350,7 +350,15 @@ its components in one invocation named after it. The recipe does this:
   and writes `fidelity.json` (`write_fidelity_report`). Give
   `compare_with_onnx` float32 samples, channels last and without the batch
   axis, for a model with one input, and give `write_fidelity_report` an output
-  directory that exists. The recipe does not copy any of them. The recipe
+  directory that exists. The quantized model's `execute` returns each 4-D
+  output channels last, `[N, H, W, C]`. `compare_with_onnx` takes the output
+  of the ONNX's shape, else the one of its size, and reshapes it, so it pairs
+  the wrong values, without an error, for an output with more than one channel
+  and more than one spatial position. With Model Compiler 3.0.1.0, a BF16
+  output of ONNX shape `[1, 64, 12000, 1]` kept a cosine of 0.16 through it and
+  0.999996 after a transpose to NCHW. A recipe with such an output transposes
+  the quantized outputs itself and builds the pairs, as a multi-component
+  recipe does. The recipe does not copy any of them. The recipe
   itself stays in the model's scripts:
   quantization, the compile call, preprocessing, which samples calibrate the
   model and which measure fidelity, and the MPK audit. A recipe whose step
