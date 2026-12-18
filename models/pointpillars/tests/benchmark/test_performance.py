@@ -5,6 +5,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
@@ -19,51 +20,66 @@ def test_mpk_arguments_name_exactly_both_components(load_script: Callable[[str],
         script.parse_mpks(["pfn=/data/pfn_mpk.tar.gz"])
 
 
-def test_each_component_has_its_own_core_benchmark(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+def test_the_benchmark_input_is_the_conversion_checks_synthetic_pillars(
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    script, surgery = load_script("performance"), load_script("surgery")
+
+    pillars, rows, cols = script.benchmark_pillars()
+
+    expected_points, _, expected_rows, expected_cols = surgery.synthetic_voxels(script.BENCHMARK_SEED)
+    assert script.BENCHMARK_PILLARS == surgery.SYNTHETIC_PILLARS
+    assert (rows == expected_rows).all() and (cols == expected_cols).all()
+    expected = surgery.synthetic_pillars(script.BENCHMARK_SEED)[0].transpose(1, 2, 0)
+    np.testing.assert_allclose(pillars, expected, atol=1e-6)
+    assert not pillars[script.BENCHMARK_PILLARS :].any()
+    assert len(expected_points) == script.BENCHMARK_PILLARS
+
+
+def test_the_scatter_puts_each_pillars_features_in_its_cell(
+    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = load_script("performance")
-    monkeypatch.setattr(script.pyneat, "BenchmarkOptions", SimpleNamespace)
     monkeypatch.setattr(
-        script.pyneat,
-        "ModelOptions",
-        lambda: SimpleNamespace(
-            preprocess=SimpleNamespace(
-                resize=SimpleNamespace(), normalize=SimpleNamespace(), color_convert=SimpleNamespace()
-            )
-        ),
+        script.pyneat, "Tensor", SimpleNamespace(from_numpy=lambda grid, **options: grid.copy()), raising=False
     )
-    measured, combined, saved = [], [], []
+    monkeypatch.setattr(script.pyneat, "TensorLayout", SimpleNamespace(HWC="HWC"), raising=False)
+    monkeypatch.setattr(script.pyneat, "TensorMemory", SimpleNamespace(EV74="EV74"), raising=False)
+    features = np.arange(script.MAX_PILLARS * script.PILLAR_FEATURES, dtype=np.float32)
+    features = features.reshape(1, script.MAX_PILLARS, 1, script.PILLAR_FEATURES)
+    rows, cols = np.array([0, 495, 7]), np.array([0, 431, 300])
 
-    class Model:
-        def __init__(self, mpk, options):
-            self.mpk, self.options = mpk, options
+    grid = script.Scatter(rows, cols)(SimpleNamespace(to_numpy=lambda copy: features))
 
-        def benchmark(self, options):
-            measured.append((self.mpk, self.options, options))
-            return SimpleNamespace(fps=100.0 * len(measured), latency_ms=10.0 / len(measured))
+    assert grid.shape == (script.GRID_ROWS, script.GRID_COLS, script.PILLAR_FEATURES)
+    for pillar, (row, col) in enumerate(zip(rows, cols, strict=True)):
+        np.testing.assert_array_equal(grid[row, col], features[0, pillar, 0])
+    assert np.count_nonzero(grid.any(axis=-1)) == len(rows)
 
-    monkeypatch.setattr(script.pyneat, "Model", Model)
+
+def test_each_component_alone_runs_on_the_whole_models_input(
+    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = load_script("performance")
+    monkeypatch.setattr(script.pyneat, "BenchmarkOptions", SimpleNamespace, raising=False)
+    monkeypatch.setattr(script.model_report, "log", lambda message: None)
     monkeypatch.setattr(
         script.model_report, "from_performance", lambda benchmark, models, **kw: (benchmark, models, kw)
     )
-    monkeypatch.setattr(
-        script.model_report,
-        "from_component_performance",
-        lambda reports: combined.append(reports) or SimpleNamespace(save=saved.append),
-    )
+    measured = []
 
-    script.benchmark_components(
-        {"pfn": Path("pfn.tar.gz"), "backbone": Path("backbone.tar.gz")}, tmp_path / "out"
-    )
+    class Model:
+        def benchmark(self, options):
+            measured.append(options)
+            return SimpleNamespace(fps=100.0, latency_ms=10.0)
 
-    assert [item[0] for item in measured] == ["pfn.tar.gz", "backbone.tar.gz"]
-    assert all(item[1].preprocess.kind == script.pyneat.InputKind.Tensor for item in measured)
-    assert all(not hasattr(options, "inputs") for _, _, options in measured)
-    assert all(options.include_mla_layer_stats and options.include_mla_stage_stats for _, _, options in measured)
-    assert list(combined[0]) == ["pfn", "backbone"]
-    assert "Not timed" in combined[0]["backbone"][2]["workload"]
-    assert saved == [tmp_path / "out"]
+    benchmark, models, options = script.measure_component("backbone", Model(), ["grid"])
+
+    assert measured[0].inputs == ["grid"]
+    assert measured[0].include_mla_layer_stats and measured[0].include_mla_stage_stats
+    assert measured[0].num_samples == script.COMPONENT_SAMPLES
+    assert list(models) == ["backbone"]
+    assert "grid" in options["workload"]
 
 
 def test_performance_meets_its_expected_values(
@@ -72,7 +88,9 @@ def test_performance_meets_its_expected_values(
     assert measured_shortfalls(model_dir, "performance", build_profile, performance) == []
 
 
-def test_performance_records_each_components_execution_plan(performance: dict[str, Any]) -> None:
+def test_performance_measures_the_whole_model_and_each_component(performance: dict[str, Any]) -> None:
+    assert performance["metrics"]["throughput_fps"] > 0
+    assert "Not timed:" in performance["workload"]
     assert list(performance["components"]) == ["pfn", "backbone"]
     for item in performance["components"].values():
         plan = item["execution_plan"]

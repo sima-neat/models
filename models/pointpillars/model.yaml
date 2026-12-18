@@ -1,6 +1,5 @@
 display_name: PointPillars
 description: Finds cars, pedestrians, and cyclists as 3D boxes in a LiDAR point cloud.
-example_app: https://developer.sima.ai/examples/app/3d-object-detection%2Fpointpillars-lidar-detector
 model_type: vision
 tasks: [object_detection_3d]
 
@@ -10,13 +9,12 @@ modalities:
 
 architecture: pointpillars
 
-# The weights were trained on the KITTI dataset, whose license (CC BY-NC-SA 3.0) allows non-commercial use only;
-# OpenPCDet's code is Apache-2.0. No package is offered for download. SiMa.ai has not yet approved this entry: it
-# needs a licensing decision before it merges.
+# OpenPCDet publishes no license for the weights, which it trained on the KITTI dataset. They are treated as bound by
+# KITTI's CC BY-NC-SA 3.0 terms, which allow non-commercial use only. OpenPCDet's code is Apache-2.0.
 license:
   spdx: LicenseRef-KITTI-Noncommercial
   redistribution: restricted
-  attribution: PointPillars weights from OpenPCDet (Apache-2.0 code), trained on the KITTI dataset under CC BY-NC-SA 3.0, which allows non-commercial use only.
+  attribution: Weights trained by OpenPCDet (code under Apache-2.0) on the KITTI Vision Benchmark Suite of the Karlsruhe Institute of Technology and the Toyota Technological Institute at Chicago, whose CC BY-NC-SA 3.0 terms allow non-commercial use only.
 
 upstream:
   repository: https://huggingface.co/torch-pointcloud/pointpillars.kitti.openpcdet
@@ -78,9 +76,8 @@ pipeline:
 - {component: backbone}
 - {cpu: Anchor decode and rotated bird's-eye-view NMS}
 
-# Each component is measured alone: the voxelize, scatter, decode and NMS steps between them run in the application.
-performance:
-  scope: components
+# The benchmark times pfn, the scatter and backbone as one pipeline on a fixed input that performance.py builds.
+performance: {}
 
 # No accuracy and no reference_metrics: the Dataset Registry holds no KITTI point clouds, and no accuracy metric
 # describes 3D detection. OpenPCDet's README publishes 77.28 / 52.29 / 62.68 3D AP (KITTI val, R11, moderate, Car /
