@@ -34,7 +34,6 @@ from .model import (
     profile_component_for,
 )
 from .model_tests import TEST_OUTCOMES, require_reference_accuracy
-from .orchestrator_outputs import authorization_outputs, plan_outputs
 from .runner_approval import authorize_runner_matrix
 from .stage_plan import (
     find_main_merge_blockers,
@@ -863,6 +862,8 @@ def _append_job_outputs(outputs: dict[str, str], outputs_path: Path, summary: li
 
 
 def _plan_outputs(args: argparse.Namespace) -> int:
+    from .orchestrator_outputs import plan_outputs
+
     compile_matrix, outputs, summary = plan_outputs(_read_json_object(args.plan, "the plan"))
     args.compile_matrix.write_text(f"{compile_matrix}\n", encoding="utf-8")
     _append_job_outputs(outputs, args.outputs, summary, args.summary)
@@ -870,6 +871,8 @@ def _plan_outputs(args: argparse.Namespace) -> int:
 
 
 def _authorization_outputs(args: argparse.Namespace) -> int:
+    from .orchestrator_outputs import authorization_outputs
+
     outputs, summary = authorization_outputs(_read_json_object(args.matrix, "the authorized matrix"))
     _append_job_outputs(outputs, args.outputs, summary, args.summary)
     return 0
