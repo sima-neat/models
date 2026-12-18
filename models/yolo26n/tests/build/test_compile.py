@@ -271,14 +271,51 @@ def test_fixed_output_ranges_quantize_only_the_named_outputs(load_script: Callab
 
     fixed = precision.fix_output_ranges(model, {"class_logit_0": [-12.0, 4.0]})
 
-    assert [node.op_type for node in fixed.graph.node] == ["Relu"] * 6 + ["QuantizeLinear", "DequantizeLinear"]
+    producers = {value: node for node in fixed.graph.node for value in node.output}
+    initializers = {tensor.name: onnx.numpy_helper.to_array(tensor) for tensor in fixed.graph.initializer}
+    dequantize = producers["class_logit_0"]
+    quantize = producers[dequantize.input[0]]
+    assert (quantize.op_type, dequantize.op_type) == ("QuantizeLinear", "DequantizeLinear")
+    assert list(quantize.input) == ["class_logit_0/float", "class_logit_0/scale", "class_logit_0/zero_point"]
+    assert list(dequantize.input[1:]) == ["class_logit_0/scale", "class_logit_0/zero_point"]
+    assert producers["class_logit_0/float"].op_type == "Relu"
+    assert producers["bbox_0"].op_type == producers["class_logit_1"].op_type == "Relu"
+    assert initializers["class_logit_0/scale"].dtype == np.float32
+    assert initializers["class_logit_0/scale"] == np.float32(16 / 255)
+    assert initializers["class_logit_0/zero_point"].dtype == np.int8
+    assert initializers["class_logit_0/zero_point"] == 63
     assert [value.name for value in fixed.graph.output] == [value.name for value in model.graph.output]
     assert [node.op_type for node in model.graph.node] == ["Relu"] * 6
-    assert precision.quantization_parameters(-12.0, 4.0) == (16 / 255, 63)
-    with pytest.raises(ValueError, match="must contain 0"):
-        precision.quantization_parameters(-28.38, 0.0)
-    with pytest.raises(ValueError, match="no graph output named"):
-        precision.fix_output_ranges(model, {"class_logit_3": [-12.0, 4.0]})
+
+
+def test_quantization_parameters_map_the_range_onto_int8(load_script: Callable[[str], ModuleType]) -> None:
+    precision = load_script("precision")
+
+    scale, zero_point = precision.quantization_parameters(-12.0, 4.0)
+
+    assert (scale, zero_point) == (16 / 255, 63)
+    assert ((-128 - zero_point) * scale, (127 - zero_point) * scale) == pytest.approx((-11.984, 4.016), abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("ranges", "message"),
+    [
+        ({"class_logit_0": [-12.0, 4.0]}, None),
+        ({"class_logit_0": [-28.38, 0.0]}, "must contain 0"),
+        ({"class_logit_3": [-12.0, 4.0]}, "no graph output named"),
+    ],
+)
+def test_fixed_output_ranges_reject_a_range_without_0_and_an_unknown_output(
+    load_script: Callable[[str], ModuleType], ranges: dict[str, list[float]], message: str | None
+) -> None:
+    precision = load_script("precision")
+    model = _heads_graph()
+
+    if message is None:
+        precision.fix_output_ranges(model, ranges)
+    else:
+        with pytest.raises(ValueError, match=message):
+            precision.fix_output_ranges(model, ranges)
 
 
 @pytest.mark.parametrize("precision", ["w16a16", "w8a16", "w8a8"])

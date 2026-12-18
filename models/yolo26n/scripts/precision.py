@@ -1,4 +1,4 @@
-"""Fix the INT8 ranges of named YOLO26n outputs with a QuantizeLinear/DequantizeLinear pair after each."""
+"""Fix the INT8 ranges of named YOLO26n outputs with a QuantizeLinear and DequantizeLinear (QDQ) pair after each."""
 
 from __future__ import annotations
 
@@ -16,14 +16,14 @@ def quantization_parameters(low: float, high: float) -> tuple[float, int]:
 
 
 def fix_output_ranges(model: onnx.ModelProto, ranges: dict[str, list[float]]) -> onnx.ModelProto:
-    """Return a copy of the graph whose named outputs pass through a Q/DQ pair with each output's range.
+    """Return a copy of the graph whose named outputs pass through a QDQ pair with each output's range.
 
-    The compiler takes a Q/DQ pair's scale and zero point as that tensor's INT8 range in place of calibrating it.
+    The compiler takes a QDQ pair's scale and zero point as that tensor's INT8 range in place of calibrating it.
     """
     model = onnx.ModelProto.FromString(model.SerializeToString())
     outputs = {value.name for value in model.graph.output}
     if not set(ranges) <= outputs:
-        raise ValueError(f"no graph output named {sorted(set(ranges) - outputs)}")
+        raise ValueError(f"no graph output named {sorted(set(ranges) - outputs)}, the outputs are {sorted(outputs)}")
     producers = {value: node for node in model.graph.node for value in node.output}
     nodes = []
     for name, (low, high) in ranges.items():
