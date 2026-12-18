@@ -25,6 +25,12 @@ function orderedAccuracyMetrics(metrics) {
 // page and the catalog.
 export function accuracyHeadline(variant) {
   const result = readAccuracy(variant.accuracy);
+  if (result.kind === "missing" && variant.trial?.measurement) {
+    // A lab measurement has no registry dataset hash. Never plot it against another build or quote a delta.
+    const { metrics, dataset } = variant.trial.measurement;
+    const [name, value] = orderedAccuracyMetrics(metrics)[0];
+    return { label: `${accuracyMetricLabel(name)} (lab)`, value: formatAccuracy(name, value), dataset, comparisonKey: null };
+  }
   if (result.kind !== "supported" || !result.value.datasets.length) return null;
   const { metrics, dataset } = result.value.datasets[0];
   const [name, value] = orderedAccuracyMetrics(metrics)[0] || [];
@@ -43,7 +49,7 @@ export function accuracyHeadline(variant) {
 
 // The build profile's accuracy run, with the published and FP32 baseline scores on the same dataset.
 export function accuracyPanel(variant, modelId) {
-  const reference = variant.reference || [];
+  const reference = variant.reference?.length ? variant.reference : variant.trial?.reference || [];
   const referenceMarkup = shows.referenceTables ? referenceDisclosures(reference) : "";
   const result = readAccuracy(variant.accuracy);
   if (result.kind === "missing") return referenceAccuracySection(reference, variant);
@@ -234,21 +240,35 @@ function referenceTables(reference) {
   }).join("");
 }
 
-// A build without an accuracy result still shows its reference scores, each origin under its own explanation.
+// Render the same score table as a registry result, but cite the lab report rather than a CI workflow.
+// The source model's published scores may cover different splits, so keep them separate from the measurement.
+function trialMeasurement({ dataset, metrics, conditions, note, source }) {
+  const url = trustedHttpsUrl(source);
+  const link = url ? ` <a class="measurement-link" href="${escapeHtml(url.href)}" target="_blank" rel="noreferrer">Lab report${icons.external}</a>` : "";
+  const row = { name: dataset.id, label: datasetName(dataset), dataset, metrics, ...datasetReferences([], dataset.id) };
+  return `<p class="accuracy-scope"><strong>Lab measurement.</strong> ${escapeHtml(conditions)}${link}</p>
+    ${accuracyTable([row], orderedMetricNames(Object.keys(metrics)))}
+    ${note ? `<p class="accuracy-scope">${escapeHtml(note)}</p>` : ""}`;
+}
+
+// A build without a registry accuracy result still shows each reference origin under its own explanation.
 const REFERENCE_SCOPES = {
   published: "The model's authors published these scores for the source model.",
   fp32_baseline: "The FP32 source model scores these on the package's own inputs.",
 };
 
 function referenceAccuracySection(reference, variant) {
-  if (!reference.length) return "";
+  const { measurement, reason } = variant.trial || {};
+  if (!reference.length && !measurement) return "";
+  const result = measurement ? trialMeasurement(measurement)
+    : `<p class="accuracy-scope">No accuracy result for this build yet.${reason ? " " + escapeHtml(reason) : ""}</p>`;
   const groups = Object.keys(REFERENCE_ORIGINS).map((origin) => {
     const entries = reference.filter((entry) => referenceOrigin(entry) === origin);
     return entries.length ? `<p class="accuracy-scope">${escapeHtml(REFERENCE_SCOPES[origin])}</p>${referenceTables(entries)}` : "";
   }).join("");
   return `<section id="accuracy-section" class="accuracy-section" tabindex="-1">
     ${variantSectionTitle("Accuracy", variant)}
-    <p class="accuracy-scope">No accuracy result for this build yet.</p>
+    ${result}
     ${groups}
   </section>`;
 }

@@ -396,6 +396,11 @@ in this order:
    origin's entries with their dataset, conditions, and source or script. A
    build with no accuracy result yet shows only the reference scores, each
    origin under its own explanation.
+
+   On staging, **Lab measurement** marks a DevKit result measured outside CI
+   for a specific trial build. The link opens the test protocol. The catalog and
+   **Compare** label this score **(lab)**. The browser does not plot it or
+   calculate a difference from a published score on another split.
 4. **Details (developer UI only).** The package with its size, checksum, and download buttons.
    A package downloads as a ZIP of its MPKs. A single-component build published before
    packages became ZIPs downloads as its MPK.

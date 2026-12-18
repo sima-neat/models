@@ -258,6 +258,15 @@ model page, `reference-metrics.<revision>.json` from each
 `reference_metrics`, `dataset-names.<revision>.json` from the `name`
 of each `datasets/<id>.yaml`, and `example-apps.<revision>.json` from each
 `example_app`; `preview.py` serves the same data from the checkout.
+
+For a branch-only model evaluated outside CI, the staging portal can include a
+reviewed entry from `trial-accuracy.json` in its config. Pin each profile to the
+branch deployment's manifest digest and link the measurement to a report at a
+fixed revision. Record the authors' results as `reference_metrics` from the
+trial's `model.yaml`. A profile without a measurement can give a reason instead.
+The browser never substitutes these results for a declared accuracy stage.
+Remove the entry when retiring the trial. Production builds omit this file.
+
 It copies `licenses.json` to `licenses.<revision>.json`. That file names each
 license and decides whether a model page offers downloads, and it sits in this
 directory so that a static file server serves it with the page.
