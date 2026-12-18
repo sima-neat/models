@@ -358,27 +358,46 @@ export function loadPackageRun(runId) {
   ]);
 }
 
+// A trial can have a reviewed DevKit measurement outside CI. Match the selected deployment, never just its
+// profile name. A declared accuracy stage owns the result even while the registry has no completed run.
+function trialAccuracy(model, profile) {
+  if (!config.trialAccuracy || config.environment !== "Staging" || state.selection || state.catalogMode !== "models") return null;
+  const digest = model?.branch_deployments?.[profile]?.manifest_digest;
+  if (!digest || model.benchmark_fingerprints?.[profile]?.accuracy) return null;
+  const trial = config.trialAccuracy.find((entry) => entry.branch === state.preferredBranch
+    && entry.model_id === model.model_id && entry.profiles[profile]?.manifest_digest === digest);
+  return trial ? { ...trial.profiles[profile], reference: trial.reference_metrics } : null;
+}
+
+function trialForRun(anchor) {
+  if (!config.trialAccuracy) return null;
+  const model = state.models.find((item) => item.model_id === anchor.metadata?.model_id);
+  return model?.builds.some((build) => build.run_id === anchor.id) ? trialAccuracy(model, runProfile(anchor)) : null;
+}
+
 // A variant's performance and accuracy each measure the whole model, once per build profile.
 // What Compare reads of a build profile: its two benchmark results and the model's published scores. It skips
 // the compile and package runs a model page loads, which Compare never shows.
 export async function loadBenchmarkResults(model, profile) {
+  const trial = trialAccuracy(model, profile);
   const fingerprints = model.benchmark_fingerprints?.[profile] || {};
   const [performance, accuracy, reference] = await Promise.all([
     loadBenchmarkRun("performance", fingerprints.performance),
     loadBenchmarkRun("accuracy", fingerprints.accuracy),
     loadReferenceMetrics(model.model_id),
   ]);
-  return { performance, accuracy, reference };
+  return { performance, accuracy, reference, trial };
 }
 
 // One build shows different benchmark results under different selections, so the cache keeps them apart.
 export function variantCacheKey(anchor) {
-  return `${state.selection?.selection_id ?? "branch"}:${variantBuildKey(anchor)}`;
+  return `${state.selection?.selection_id ?? trialForRun(anchor)?.manifest_digest ?? "branch"}:${variantBuildKey(anchor)}`;
 }
 
 export async function loadVariant(anchor) {
   const key = variantCacheKey(anchor);
   if (state.variantCache.has(key)) return state.variantCache.get(key);
+  const trial = trialForRun(anchor);
   const componentRuns = await variantRuns(anchor);
   const details = await mapWithConcurrency(componentRuns, 6, (run) => loadRunDetail(run.id));
   const runs = details.map((detail) => detail.summary.run);
@@ -397,7 +416,7 @@ export async function loadVariant(anchor) {
   // readAccuracy names each dataset of the report from this list.
   const variant = {
     key, modelId: anchor.metadata?.model_id, profile: runProfile(anchor), anchor, runs, details, performance,
-    accuracy: accuracy && { ...accuracy, datasetNames: names },
+    accuracy: accuracy && { ...accuracy, datasetNames: names }, trial,
     packageSummary, packageTests, requestedPackageId: packageRun?.run_id || null, pipeline, reference, licenses, exampleApp,
   };
   // A load that outlived its selection keeps its result out of the cache.

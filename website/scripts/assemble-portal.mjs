@@ -37,6 +37,10 @@ const config = {
     modified: Boolean(gitMetadata(['status', '--porcelain'])),
   },
 };
+// Trial results belong to staging only. Keep them out of production, even when both sites use the same revision.
+if (config.deploymentEnvironment === 'staging') {
+  config.trialAccuracy = JSON.parse(readFileSync(join(browser, 'trial-accuracy.json'), 'utf8'));
+}
 const configSource = `window.MODEL_REGISTRY_CONFIG = Object.freeze(${JSON.stringify(config, null, 2)});\n`;
 // Audience and backend can change without a source commit. Preserve each configuration
 // so an earlier entry point still loads its original settings after rollback.

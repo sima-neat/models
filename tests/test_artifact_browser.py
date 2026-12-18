@@ -19,6 +19,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from model_registry.fingerprints import BENCHMARK_RUN_TYPES
 from model_registry.model import load_models
+from model_report import accuracy_value_error
 
 ROOT = Path(__file__).resolve().parents[1]
 BROWSER = ROOT / "artifact-browser"
@@ -520,6 +521,9 @@ def test_only_staging_html_holds_the_environment_notice(tmp_path: Path, monkeypa
         assert result.returncode == 0, result.stderr
         html[environment] = (root / "website" / "portal-build" / "index.html").read_text(encoding="utf-8")
 
+        config = next((root / "website" / "portal-build").glob("config.*.js")).read_text(encoding="utf-8")
+        assert ('"trialAccuracy"' in config) == (environment == "staging")
+
     notice = re.search(r'\s*<aside id="release-notice".*?</aside>', html["staging"], re.S)
     assert notice is not None
     assert "Staging environment" in notice.group()
@@ -555,6 +559,28 @@ def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> No
 def _report_metrics(stage: str) -> dict[str, dict]:
     metrics = json.loads((ROOT / "tools" / "model_report" / "metrics.json").read_text(encoding="utf-8"))
     return {name: metric for name, metric in metrics.items() if metric["stage"] == stage}
+
+
+def test_trial_accuracy_pins_deployments_and_uses_published_references() -> None:
+    schema = json.loads((ROOT / "schemas" / "model.schema.json").read_text(encoding="utf-8"))
+    references = Draft202012Validator({"$defs": schema["$defs"], **schema["properties"]["reference_metrics"]})
+    metrics = _report_metrics("accuracy")
+    for trial in json.loads((BROWSER / "trial-accuracy.json").read_text(encoding="utf-8")):
+        references.validate(trial["reference_metrics"])
+        for entry in trial["reference_metrics"]:
+            assert entry["origin"] == "published"
+            assert entry["metrics"].keys() <= metrics.keys()
+            assert all(not accuracy_value_error(key, value) for key, value in entry["metrics"].items())
+        for profile in trial["profiles"].values():
+            assert re.fullmatch(r"[a-f0-9]{64}", profile["manifest_digest"])
+            if "measurement" not in profile:
+                assert profile["reason"]
+                continue
+            result = profile["measurement"]
+            assert re.fullmatch(r"https://github.com/sima-neat/models/blob/[a-f0-9]{40}/docs/.+\.md", result["source"])
+            assert 0 < result["dataset"]["evaluated_samples"] <= result["dataset"]["available_samples"]
+            assert result["metrics"] and result["metrics"].keys() <= metrics.keys()
+            assert all(not accuracy_value_error(key, value) for key, value in result["metrics"].items())
 
 
 def test_browser_accuracy_labels_match_the_model_report_metrics() -> None:

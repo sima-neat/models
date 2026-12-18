@@ -510,7 +510,7 @@ main { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 4vw, 48p
 .accuracy-difference { position: relative; margin-left: 4px; color: var(--ink-soft); font-size: 13px; font-weight: 400; cursor: help; }
 .accuracy-difference:focus-visible { border-radius: 3px; outline: 2px solid var(--blue); outline-offset: 2px; }
 .accuracy-caption { margin: 10px 0 0; color: var(--ink-soft); font-size: 13px; }
-.accuracy-table + .disclosure { margin-top: 20px; }
+.accuracy-table + .disclosure, .accuracy-table + .accuracy-scope { margin-top: 20px; }
 .published-scores:first-child, .accuracy-scope + .published-scores { margin-top: 0; }
 
 /* One expand control everywhere: a card whose row holds a chevron that turns down when open, its name,

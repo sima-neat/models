@@ -1,0 +1,38 @@
+[
+  {
+    "branch": "try/vla-openfly",
+    "model_id": "openfly_v2",
+    "profiles": {
+      "w8a16": {
+        "manifest_digest": "70de6d5fe96be078b4b8d1044d8ad0fa2cb4143dafe43d50f289d2e2fdc9c8a2",
+        "measurement": {
+          "source": "https://github.com/sima-neat/models/blob/6e42e43bd5158449c12d89308c48c7a8bbc1365b/docs/openfly-v2-accuracy.md",
+          "dataset": {"id": "openfly-v2-airsim18", "name": "AirSim 18", "evaluated_samples": 100, "available_samples": 100},
+          "metrics": {"navigation_success_rate": 0.59},
+          "conditions": "In closed-loop simulation, the Modalix DevKit succeeded on 59/100 flights. The FP32 model on a GPU succeeded on 55/100 (55%) with the same instructions, starts and goals. Both used RGB frames.",
+          "note": "With separate configurations for AirSim 16 and UE Big City, Modalix succeeded on 132/200 unseen flights (66%). That subset is not a result for this build or the full 300-flight split."
+        }
+      },
+      "w8a16_it64": {
+        "manifest_digest": "cf1cc60ed127fba418ab1273f29ea3c4fbee957d452463fd74074503c29d1b9f",
+        "reason": "None of the 100 AirSim 18 prompts fit the 64-token limit."
+      }
+    },
+    "reference_metrics": [
+      {
+        "origin": "published",
+        "dataset": {"id": "openfly-v2-seen", "split": "test"},
+        "conditions": "Seen environments: 506/800 successful flights across eight scenes. The paper does not give a separate AirSim 18 score.",
+        "source": "https://arxiv.org/html/2610.39287v3#S2.SS4",
+        "metrics": {"navigation_success_rate": 0.6325}
+      },
+      {
+        "origin": "published",
+        "dataset": {"id": "openfly-v2-unseen", "split": "test"},
+        "conditions": "Unseen environments: 154/300 successful flights across three scenes.",
+        "source": "https://arxiv.org/html/2610.39287v3#S2.SS4",
+        "metrics": {"navigation_success_rate": 0.5133}
+      }
+    ]
+  }
+]

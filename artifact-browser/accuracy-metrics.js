@@ -53,6 +53,7 @@ export const ACCURACY_METRIC_LABELS = {
   pose_auc_20: "Pose AUC@20°",
   match_precision: "Match precision",
   matching_score: "Matching score",
+  navigation_success_rate: "Navigation success",
   recall_at_1: "Recall@1",
   recall_at_5: "Recall@5",
   recall_at_10: "Recall@10",
