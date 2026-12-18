@@ -148,7 +148,8 @@ new workflow run creates a new one.
 
 Both publishing jobs upload `candidate-<model>-<profile>-<attempt>` with
 `candidate.json`, `publication.json`, `branch-publication.json`, and `uploads/*.json`,
-even when publication fails. GitHub keeps it and the compiler output for 14 days. A rerun
+even when publication fails. GitHub keeps these receipts for 14 days. The compiler output
+is in private S3 storage, where a Vulcan lifecycle rule sets how long it stays. A rerun
 downloads the receipts of earlier attempts first. `S3ArtifactStore` then reuses each
 saved upload and fails with `start a new candidate` when the saved object changed.
 
