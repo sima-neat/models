@@ -14,7 +14,7 @@ accuracy:
         wer_as_written: 0.0473
         cer: 0.0170
       fleurs-ja-jp-test:
-        cer: 0.0616
+        cer: 0.0596
 performance:
   run_tests: true
   expected:
