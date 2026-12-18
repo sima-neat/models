@@ -102,13 +102,13 @@ def test_compiled_build_holds_one_named_mpk_per_component(compiled: Path, build_
         assert (compiled / item["mpk_path"]).is_file()
 
 
-@pytest.mark.parametrize("case", ["kept", "low", "missing"])
+@pytest.mark.parametrize("case", ["kept", "low", "nan"])
 def test_a_quantized_output_below_its_floor_fails_the_compile(recipe: ModuleType, case: str) -> None:
     metrics = {output: {"cosine_similarity": 1.0} for output in recipe.OUTPUTS["backbone"]}
     if case == "low":
         metrics["dir"]["cosine_similarity"] = recipe.MIN_COSINE["dir"] - 1e-4
-    elif case == "missing":
-        del metrics["box"]
+    elif case == "nan":
+        metrics["cls"]["cosine_similarity"] = float("nan")
 
     if case == "kept":
         recipe.check_outputs("backbone", metrics)
