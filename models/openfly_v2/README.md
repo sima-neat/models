@@ -4,9 +4,9 @@
 
 ## Overview
 
-OpenFlyV2 predicts 12 waypoints and a stop signal from a drone's camera, position, heading and navigation instruction. Each build targets one environment and camera size. The weights are for non-commercial use only (CC BY-NC 4.0). Compile locally from the authors' weights. No compiled package is offered for download.
+OpenFlyV2 uses a drone's front camera, position, heading and a navigation instruction to predict 12 waypoints and a stop signal. Each package supports one simulated environment and camera size. See [navigation accuracy](../../docs/openfly-v2-accuracy.md) for the published results, a comparison with the source model on 100 flights and Modalix results in two unseen environments.
 
-**Navigation accuracy in simulation.** [Modalix lab results](../../docs/openfly-v2-accuracy.md): **59%** (59/100) on AirSim 18 with `w8a16`, versus **55%** for FP32 on the same flights. Scene-specific configurations scored **66%** (132/200) across two unseen scenes: AirSim 16 **63%** and UE Big City **69%**. [Published results](https://arxiv.org/html/2610.39287v3#S2.SS4): **63.25%** seen (506/800) and **51.33%** unseen (154/300). The paper covers more scenes, so the rates aren't directly comparable. No score for `w8a16_it64`.
+The weights are for non-commercial use only under CC BY-NC 4.0. SiMa.ai offers no package for download. Compile one from the authors' weights using the recipe in this folder.
 
 ## Inputs
 

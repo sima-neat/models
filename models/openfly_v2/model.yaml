@@ -63,8 +63,8 @@ build_profiles:
   # Measured by SiMa.ai on a Modalix DevKit, against the authors' FP32 policy on the same requests (whole frame, RGB):
   # the action chunks agreed with a mean cosine of 0.9990 over 40 requests (38 within 0.995 and 0.03 of mean absolute
   # error in normalized units, 479 of 480 stop decisions equal), and one request took 108.7 ms at the median. In the
-  # authors' simulator, over the 100 episodes of env_airsim_18 in their fixed test set, the DevKit flew 55 %
-  # of them to success (SPL 54.3), as the FP32 policy on a GPU did (55 %, SPL 54.2).
+  # authors' simulator, two Modalix runs succeeded on 55 and 59 of the 100 AirSim 18 episodes. The GPU FP32
+  # policy succeeded on 55. See docs/openfly-v2-accuracy.md for the protocol and the scope of each result.
   w8a16:
     components:
       model:
@@ -78,8 +78,20 @@ build_profiles:
       model:
         parameters: {precision: a16w8, embodiment: env_airsim_18, camera_size: 1080x1920, max_instruction_tokens: 64}
 
-# No accuracy stage: the authors' simulator scenes are gated and for non-commercial use, so no CI run scores the
-# model. SiMa.ai's own results stay in the comments on each build profile above.
-#
+# The simulator scenes are gated, so CI measures performance only. The paper reports whole splits, not the
+# AirSim 18 subset. Use distinct dataset IDs so neither reference becomes a baseline for that subset.
+reference_metrics:
+  - origin: published
+    dataset: {id: openfly-v2-seen, split: test}
+    conditions: >-
+      Seen environments: 506/800 successful flights across eight scenes. The paper does not give a separate AirSim 18 score.
+    source: https://arxiv.org/html/2610.39287v3#S2.SS4
+    metrics: {navigation_success_rate: 0.6325}
+  - origin: published
+    dataset: {id: openfly-v2-unseen, split: test}
+    conditions: "Unseen environments: 154/300 successful flights across three scenes."
+    source: https://arxiv.org/html/2610.39287v3#S2.SS4
+    metrics: {navigation_success_rate: 0.5133}
+
 # scripts/performance.py generates its requests from a fixed seed, so the measurement needs no dataset.
 performance: {}
