@@ -99,7 +99,9 @@ strongly negative, and the few positive ones are the confident detections. On
 Model Compiler 3.0.1.0, YOLO26n's `w8a8` 80x80 class-logit range ended at 0.00
 (zero point 127), so no score from that grid exceeded sigmoid(0) = 0.5. Its
 40x40 and 20x20 ranges reached down to -129.55 and -99.32, a step of 0.52 and
-0.40 per code, so many logits near 0 also scored exactly 0.5.
+0.40 per code, so many logits near 0 also scored exactly 0.5. Calibrating it on
+100 images instead of 20 still ended the 80x80 range at 0.00, so more images do
+not replace a fixed range.
 
 The host estimates below run the floating-point graph with ONNX Runtime on
 1,000 COCO val2017 images, round only its outputs to the INT8 ranges under
