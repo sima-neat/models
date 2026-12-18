@@ -85,6 +85,50 @@ hints need representative calibration data. Accuracy checks need real data.
 The [Model Compiler quantization guide](https://github.com/sima-neat/model-compiler/blob/661044476aafd629f3aa7cacb53ba2d4031e29b1/docs/guides/quantization.md)
 describes QAT ONNX import and compilation in its QAT exports section.
 
+## Fix an output's INT8 range with a QDQ pair
+
+Read each output's INT8 range in the compiled `*_mpk.json`: a
+`dequantization_transform` stores a multiplier `m` and zero point `zp`, and the
+range is `(-128 - zp) / m` to `(127 - zp) / m`. Compare each range with the
+floating-point model's values on representative images.
+
+Histogram MSE chooses the range with the smallest average error over all of a
+tensor's values, so it can cut off the rare values that matter most. A YOLO
+class-logit output holds hundreds of thousands of logits per image, almost all
+strongly negative, and the few positive ones are the confident detections. On
+Model Compiler 3.0.1.0, YOLO26n's `w8a8` 80x80 class-logit range ended at 0.00
+(zero point 127), so no score from that grid exceeded sigmoid(0) = 0.5. Its
+40x40 and 20x20 ranges reached down to -129.55 and -99.32, a step of 0.52 and
+0.40 per code, so many logits near 0 also scored exactly 0.5.
+
+When a range ends at 0, cuts off values that change the result, or has a step
+much coarser than the values a reader keeps need, put a `QuantizeLinear` and
+`DequantizeLinear` pair after that output, with the scale and zero point of the
+range you choose. For an asymmetric INT8 range `[low, high]` that contains 0,
+the ONNX scale is `(high - low) / 255` and the zero point is
+`round(-128 - low / scale)`. With Model Compiler 3.0.1.0, pairs on YOLO26n's
+three class-logit outputs of an otherwise floating-point graph kept the MPK on
+one MLA segment, gave each output the pair's range, and left the other
+outputs' ranges as calibration chose them. Put the pair only in the graph that
+a build quantizes to INT8.
+
+Choose the range from the floating-point model's values on representative
+images and from what reads the output. The step is `(high - low) / 255`, so a
+wider range stores every value more coarsely, and a narrower one cuts values off
+again. A class logit below about -7 scores under 0.001, so a detector's decoder
+keeps none of them, and the range can end well above the most negative logit.
+YOLO26n's class logits took `[-12, 4]`, a step of 0.063, above the largest
+floating-point logit on 1,000 COCO val2017 images (3.65). On the host,
+`[-8, 4]`, `[-16, 4]`, `[-12, 3]`, and `[-12, 5]` scored within 0.0002 mAP of
+it.
+
+Before widening a range that ends below the floating-point maximum, test
+whether the cut changes the result. YOLO26n's 40x40 and 20x20 box ranges ended
+at 12.30 and 15.97 against floating-point maxima of 16.30 and 19.66, but
+clipping alone did not change its mAP on the host, and wider box ranges moved
+it by only -0.0005 to +0.0005, so those ranges stayed as calibration chose
+them.
+
 ## Memory errors
 
 If compilation is killed or runs out of host memory, lower MLA simulator
