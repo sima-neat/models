@@ -465,6 +465,16 @@ output channel, and activations never take one per channel.
   ([quantize_compile.md](quantize_compile.md)). Large error in the layers after a
   LayerNorm points to a few loud activation channels setting their tensor's one scale;
   w8a16 removes that limit.
+- When the input channels of a first layer span very different ranges, such as point
+  coordinates up to 69 m beside offsets of ±0.1 m, INT8 loses the small channels twice.
+  The input's one scale rounds them to zero, and each output channel's one weight scale
+  cannot hold the small weights on the large channels beside the large weights on the
+  small ones, so w8a16 fails too. Divide each input channel by its largest magnitude
+  where the application writes the input, and multiply that channel's weights in the
+  first layer by the same factor, which is exact in FP32. With Model Compiler 3.0.1, a
+  10-channel point-feature layer kept a cosine of 0.83 to 0.89 with FP32 at w8a8 and
+  0.79 to 0.86 at w8a16, and 0.9989 to 0.9995 at w8a8 after this rescaling. w16a16 needs
+  no rescaling.
 
 ## Reproduce a published model
 

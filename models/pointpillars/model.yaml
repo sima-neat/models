@@ -1,0 +1,87 @@
+display_name: PointPillars
+description: Finds cars, pedestrians, and cyclists as 3D boxes in a LiDAR point cloud.
+example_app: https://developer.sima.ai/examples/app/3d-object-detection%2Fpointpillars-lidar-detector
+model_type: vision
+tasks: [object_detection_3d]
+
+modalities:
+  inputs: [point_cloud]
+  outputs: [bounding_boxes_3d, class_scores]
+
+architecture: pointpillars
+
+# The weights were trained on the KITTI dataset, whose license (CC BY-NC-SA 3.0) allows non-commercial use only;
+# OpenPCDet's code is Apache-2.0. No package is offered for download. SiMa.ai has not yet approved this entry: it
+# needs a licensing decision before it merges.
+license:
+  spdx: LicenseRef-KITTI-Noncommercial
+  redistribution: restricted
+  attribution: PointPillars weights from OpenPCDet (Apache-2.0 code), trained on the KITTI dataset under CC BY-NC-SA 3.0, which allows non-commercial use only.
+
+upstream:
+  repository: https://huggingface.co/torch-pointcloud/pointpillars.kitti.openpcdet
+  revision: 749c705d349afa50037f1baa86a42236a437142d
+  model_card: https://github.com/open-mmlab/OpenPCDet/blob/233f849829b6ac19afb8af8837a0246890908755/README.md
+  derived_from: https://github.com/open-mmlab/OpenPCDet/tree/233f849829b6ac19afb8af8837a0246890908755
+
+# OpenPCDet publishes pointpillar_7728.pth (SHA-256 4c83fc0fa02575b9b3e9dec676f698e7a70bb5a795e89f91df8a96b916fa19e2)
+# only on Google Drive, which is not an approved host. This Hugging Face mirror holds the same weights as safetensors:
+# each of its 126 tensors equals, value for value, the tensor of the same parameter in pointpillar_7728.pth; only the
+# checkpoint's training-step counter is left out. surgery.py maps its parameter names to OpenPCDet's. OpenPCDet's own
+# layer code, pinned at the commit of the model card, is the conversion check's reference.
+conversion:
+  source:
+    main_file: model.safetensors
+    files:
+      model.safetensors:
+        uri: hf://models/torch-pointcloud/pointpillars.kitti.openpcdet@749c705d349afa50037f1baa86a42236a437142d/model.safetensors
+        sha256: 053113b0c99a36191f9eccc8ceade76856ec7b39d4e374bc3737d501c67debb6
+        size_bytes: 19376400
+      pillar_vfe.py:
+        uri: https://raw.githubusercontent.com/open-mmlab/OpenPCDet/233f849829b6ac19afb8af8837a0246890908755/pcdet/models/backbones_3d/vfe/pillar_vfe.py
+        sha256: fef4dc69d9522712d0380667b7d64b525e46be171e78d1531dd3077ded1c841a
+        size_bytes: 5099
+      vfe_template.py:
+        uri: https://raw.githubusercontent.com/open-mmlab/OpenPCDet/233f849829b6ac19afb8af8837a0246890908755/pcdet/models/backbones_3d/vfe/vfe_template.py
+        sha256: 8296bc3970fc12c5cbb7a5e18d1c92ffef254e47f621fa572f4c61b941ad3ab3
+        size_bytes: 470
+      base_bev_backbone.py:
+        uri: https://raw.githubusercontent.com/open-mmlab/OpenPCDet/233f849829b6ac19afb8af8837a0246890908755/pcdet/models/backbones_2d/base_bev_backbone.py
+        sha256: 1add2a8efbdc5d7021db185a28f14055c70ab2658227d7d74410a452f71492ed
+        size_bytes: 13110
+  # The pillar feature network and the backbone with the anchor head, which surgery.py rebuilds for the MLA.
+  outputs: [pfn.onnx, backbone.onnx]
+
+compilation:
+  format: onnx
+  source: conversion
+  components: [pfn, backbone]
+
+# BF16 activations take no ranges from calibration data, so w16a16 needs no calibration dataset.
+build_profiles:
+  # No w8a8: the Dataset Registry holds no LiDAR point clouds to calibrate INT8 activations. A plain INT8 pillar
+  # feature network kept a cosine of 0.83 to 0.89 with FP32 on KITTI pillars: one INT8 scale per tensor rounds the
+  # 0.1 m offsets to zero, beside coordinates up to 69 m.
+  # No w8a16: the backbone failed to compile ("Check FAILED", no package), and the pillar feature network kept a
+  # cosine of 0.79 to 0.86 with FP32, because INT8 weights alone lose the offsets too.
+  w16a16:
+    components:
+      pfn:
+        parameters: {precision: w16a16}
+      backbone:
+        parameters: {precision: w16a16}
+
+pipeline:
+- {cpu: 'Voxelize into at most 12,000 pillars of 32 decorated points'}
+- {component: pfn}
+- {cpu: Scatter the pillar features onto the 496x432 grid}
+- {component: backbone}
+- {cpu: Anchor decode and rotated bird's-eye-view NMS}
+
+# Each component is measured alone: the voxelize, scatter, decode and NMS steps between them run in the application.
+performance:
+  scope: components
+
+# No accuracy and no reference_metrics: the Dataset Registry holds no KITTI point clouds, and no accuracy metric
+# describes 3D detection. OpenPCDet's README publishes 77.28 / 52.29 / 62.68 3D AP (KITTI val, R11, moderate, Car /
+# Pedestrian / Cyclist) for this checkpoint.
