@@ -57,11 +57,8 @@ compilation:
 
 # BF16 activations take no ranges from calibration data, so w16a16 needs no calibration dataset.
 build_profiles:
-  # No w8a8: the Dataset Registry holds no LiDAR point clouds to calibrate INT8 activations. A plain INT8 pillar
-  # feature network kept a cosine of 0.83 to 0.89 with FP32 on KITTI pillars: one INT8 scale per tensor rounds the
-  # 0.1 m offsets to zero, beside coordinates up to 69 m.
-  # No w8a16: the backbone failed to compile ("Check FAILED", no package), and the pillar feature network kept a
-  # cosine of 0.79 to 0.86 with FP32, because INT8 weights alone lose the offsets too.
+  # No w8a8: the Dataset Registry holds no LiDAR point clouds to calibrate INT8 activations.
+  # No w8a16: the backbone failed to compile ("Check FAILED", no package).
   w16a16:
     components:
       pfn:

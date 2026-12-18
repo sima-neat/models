@@ -4,11 +4,11 @@
 
 ## Overview
 
-PointPillars finds cars, pedestrians, and cyclists in a LiDAR point cloud and
-returns a 3D box, a class, and a score for each. Use it to find road users
-around vehicles. It is trained on KITTI scans cropped to the front camera's
-view. Your application builds pillars, carries features between the two
-parts, and decodes boxes.
+PointPillars finds cars, pedestrians, and cyclists in a LiDAR point cloud,
+each with a 3D box and a score. Use it to study driver assistance, robot
+navigation, or traffic counting. It is trained on KITTI scans cropped to the
+front camera's view. Your application builds pillars, carries features between
+the parts, and decodes boxes.
 
 ## Inputs
 
@@ -16,11 +16,11 @@ parts, and decodes boxes.
 
 Preprocessing:
 
-1. Read float32 x, y, z, intensity per point (x forward, y left, z up).
-2. Keep points inside the front camera's image, with x in [0, 69.12), y in [-39.68, 39.68), and z in [-3, 1).
+1. Read each point's float32 x (forward), y (left), z (up), and intensity.
+2. Keep points with x in [0, 69.12), y in [-39.68, 39.68), and z in [-3, 1) that the scan's LiDAR-to-camera calibration projects inside the front camera's image.
 3. Group them into 0.16×0.16 m pillars on a 432 (x) by 496 (y) grid.
-4. Keep the first 12,000 pillars and the first 32 points of each, in arrival order.
-5. Give each point 10 values: x, y, z, intensity, and its offsets from its pillar's point mean and from its centre, whose z is -1.
+4. Keep the first 12,000 pillars and 32 points per pillar, in arrival order.
+5. Give each point 10 values: x, y, z, intensity, offsets from its pillar's point mean and from its centre at z = -1.
 6. Zero unused point slots and pillars.
 
 ## Between the components
@@ -28,7 +28,7 @@ Preprocessing:
 `pfn` returns `pillar_features`, 12000×1×64.
 
 1. Make a zeroed 496×432×64 grid, `bev`.
-2. Copy each pillar's 64 features to its (y, x) cell.
+2. Copy each pillar's features to its (y, x) cell.
 
 ## Outputs
 
@@ -41,9 +41,9 @@ Preprocessing:
 Postprocessing:
 
 1. Anchor centres: x = column·69.12/215, y = -39.68 + row·79.36/247.
-2. A cell's anchor a, from 0 to 5, has class a ÷ 2 (0 Car, 1 Pedestrian, 2 Cyclist), yaw 1.57·(a mod 2), and (length, width, height, bottom z) Car (3.9, 1.6, 1.56, -1.78), Pedestrian (0.8, 0.6, 1.73, -0.6), Cyclist (1.76, 0.6, 1.73, -0.6).
-3. Score each anchor by the sigmoid of its best class logit. Keep the best 4,096 scoring at least 0.1.
-4. With d = √(length² + width²): x += dx·d, y += dy·d, z = bottom + height/2 + dz·height, length·e^dl, width·e^dw, height·e^dh, yaw += dyaw.
+2. Each cell's anchor a (0 to 5) has class a ÷ 2 (0 Car, 1 Pedestrian, 2 Cyclist), yaw 1.57·(a mod 2), and (length, width, height, bottom z) Car (3.9, 1.6, 1.56, -1.78), Pedestrian (0.8, 0.6, 1.73, -0.6), Cyclist (1.76, 0.6, 1.73, -0.6).
+3. Score each anchor by its best class logit's sigmoid. Keep the best 4,096 scoring at least 0.1.
+4. With d = √(length² + width²), set x += dx·d, y += dy·d, z = bottom + height/2 + dz·height, length ×= e^dl, width ×= e^dw, height ×= e^dh, and yaw += dyaw.
 5. Fold yaw - 0.78539 into [0, π), add 0.78539, and add π when direction bin 1 wins.
 6. Drop boxes overlapping a better box at rotated bird's-eye-view IoU above 0.01. Keep at most 500.
 
