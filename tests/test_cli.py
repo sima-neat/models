@@ -67,7 +67,8 @@ def test_benchmark_job_scopes_baseline_and_timeout(model, profile, stages, backe
         "download-build",
         "plan-promoted-benchmarks",
         "check-main-merge",
-        "split-matrix",
+        "plan-outputs",
+        "authorization-outputs",
     ],
 )
 def test_author_cli_rejects_ci_only_commands(command: str, capsys: pytest.CaptureFixture[str]) -> None:

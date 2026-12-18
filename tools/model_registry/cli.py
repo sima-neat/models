@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 from .artifact import record_compile_outputs, validate_compile_outputs, verify_artifact, verify_mpk
 from .benchmark_declarations import (
@@ -21,7 +22,7 @@ from .dependencies import resolve_benchmark_runtime, resolve_model_compiler
 from .documentation import example_apps, load_model_documentation
 from .errors import ModelRegistryError
 from .fetch import Fetcher, download_build, resolve_dataset, unpack_shared_dataset
-from .matrix_batches import JOB_OUTPUTS_BUDGET, compact_json, split_matrix
+from .matrix_batches import JOB_OUTPUTS_BUDGET
 from .mla_stage_simulation import write_mla_stage_simulation
 from .model import (
     build_profile_for,
@@ -33,6 +34,7 @@ from .model import (
     profile_component_for,
 )
 from .model_tests import TEST_OUTCOMES, require_reference_accuracy
+from .orchestrator_outputs import authorization_outputs, plan_outputs
 from .runner_approval import authorize_runner_matrix
 from .stage_plan import (
     find_main_merge_blockers,
@@ -206,11 +208,30 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     authorize.add_argument("--vulcan-spec", type=Path, required=True)
     authorize.add_argument("--repository-name", required=True)
 
-    split = subcommands.add_parser(
-        "split-matrix",
-        help="split a matrix into batches one GitHub Actions strategy can expand, within one job's outputs (CI only)",
+    plan_job = subcommands.add_parser(
+        "plan-outputs",
+        help="write the orchestrator plan job's outputs, summary, and compile matrix from a plan-stages document "
+        "(CI only)",
     )
-    split.add_argument("--matrix", type=Path, required=True, help='a JSON file holding {"include": [...]}')
+    plan_job.add_argument("--plan", type=Path, required=True, help="the JSON plan-stages printed")
+    plan_job.add_argument("--compile-matrix", type=Path, required=True, help="the file to write the compile matrix to")
+    plan_job.add_argument("--outputs", type=Path, required=True, help="the file to append name=value outputs to")
+    plan_job.add_argument("--summary", type=Path, required=True, help="the file to append the Markdown summary to")
+
+    authorization_job = subcommands.add_parser(
+        "authorization-outputs",
+        help="write the orchestrator authorize-runner-classes job's outputs and summary from the authorized matrix "
+        "(CI only)",
+    )
+    authorization_job.add_argument(
+        "--matrix", type=Path, required=True, help="the JSON authorize-runner-matrix printed"
+    )
+    authorization_job.add_argument(
+        "--outputs", type=Path, required=True, help="the file to append name=value outputs to"
+    )
+    authorization_job.add_argument(
+        "--summary", type=Path, required=True, help="the file to append the Markdown summary to"
+    )
 
     base = subcommands.add_parser("resolve-base", help="list the base branches whose catalogs builds may come from")
     base.add_argument("--repository", type=Path, default=Path.cwd())
@@ -824,12 +845,33 @@ def _check_main_merge(args: argparse.Namespace) -> int:
     return 0
 
 
-def _split_matrix(args: argparse.Namespace) -> int:
+def _read_json_object(path: Path, what: str) -> dict[str, Any]:
     try:
-        matrix = json.loads(args.matrix.read_text(encoding="utf-8"))
+        document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ModelRegistryError(f"could not read the matrix to split: {exc}") from exc
-    print(compact_json(split_matrix(matrix)))
+        raise ModelRegistryError(f"could not read {what}: {exc}") from exc
+    if not isinstance(document, dict):
+        raise ModelRegistryError(f"{what} in {path} must be a JSON object")
+    return document
+
+
+def _append_job_outputs(outputs: dict[str, str], outputs_path: Path, summary: list[str], summary_path: Path) -> None:
+    with outputs_path.open("a", encoding="utf-8") as stream:
+        stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
+    with summary_path.open("a", encoding="utf-8") as stream:
+        stream.writelines(f"{line}\n" for line in summary)
+
+
+def _plan_outputs(args: argparse.Namespace) -> int:
+    compile_matrix, outputs, summary = plan_outputs(_read_json_object(args.plan, "the plan"))
+    args.compile_matrix.write_text(f"{compile_matrix}\n", encoding="utf-8")
+    _append_job_outputs(outputs, args.outputs, summary, args.summary)
+    return 0
+
+
+def _authorization_outputs(args: argparse.Namespace) -> int:
+    outputs, summary = authorization_outputs(_read_json_object(args.matrix, "the authorized matrix"))
+    _append_job_outputs(outputs, args.outputs, summary, args.summary)
     return 0
 
 
@@ -1280,8 +1322,10 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             return _check_main_merge(args)
         if args.command == "authorize-runner-matrix":
             return _authorize_runner_matrix(args)
-        if args.command == "split-matrix":
-            return _split_matrix(args)
+        if args.command == "plan-outputs":
+            return _plan_outputs(args)
+        if args.command == "authorization-outputs":
+            return _authorization_outputs(args)
         if args.command == "resolve-base":
             return _resolve_base(args)
         if args.command == "resolve-compiler":

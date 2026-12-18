@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-from model_registry.cli import main
 from model_registry.errors import ValidationError
 from model_registry.matrix_batches import MATRIX_BATCH_SIZE, compact_json, job_output_bytes, split_matrix
 
@@ -63,11 +60,3 @@ def test_batches_pass_at_the_budget_and_fail_one_byte_above_it(monkeypatch) -> N
     with pytest.raises(ValidationError, match=f"{N + 1} matrix entries in 2 batches take {used:,} bytes"):
         split_matrix(document)
 
-
-def test_split_matrix_command_rejects_an_unreadable_matrix(tmp_path: Path, capsys) -> None:
-    source = tmp_path / "matrix.json"
-    source.write_text("{", encoding="utf-8")
-
-    assert main(["split-matrix", "--matrix", str(source)]) == 2
-
-    assert "could not read the matrix to split" in capsys.readouterr().err

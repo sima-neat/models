@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import pytest
 import yaml
 from model_registry.cli import ENVIRONMENT_VARIABLE_LIMIT
 from model_registry.matrix_batches import MATRIX_BATCH_SIZE
+from model_registry.orchestrator_outputs import authorization_outputs, plan_outputs
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -22,6 +24,10 @@ BUILD_WORKFLOW = WORKFLOWS / "vulcan-model-compile.yml"
 COMPILE_BATCH_WORKFLOW = WORKFLOWS / "vulcan-model-compile-batch.yml"
 BENCHMARK_BATCH_WORKFLOW = WORKFLOWS / "vulcan-model-benchmark-batch.yml"
 BENCHMARK_WORKFLOW = WORKFLOWS / "vulcan-model-benchmarking.yml"
+# The scripts the orchestrator's plan, authorize-runner-classes, and report-partial-publication jobs run.
+PLAN_SCRIPT = ROOT / "scripts" / "plan_stages.sh"
+AUTHORIZE_SCRIPT = ROOT / "scripts" / "authorize_compile_runners.sh"
+REPORT_SCRIPT = ROOT / "scripts" / "report_unpublished_builds.sh"
 
 
 def load(path: Path) -> dict:
@@ -112,26 +118,6 @@ def requested_permissions(called: Path) -> dict[str, str]:
             if PERMISSION_LEVELS[level] > PERMISSION_LEVELS[requested.get(scope, "none")]:
                 requested[scope] = level
     return requested
-
-
-def jq_program_writing(script: str, file: str) -> str:
-    """Return the single-quoted jq program on the line of a shell script that writes to ``file``."""
-    return re.search(r"jq -c '([^'\n]*)'[^'\n]* > \"" + re.escape(file) + '"', script).group(1)
-
-
-def jq_program(script: str, prefix: str) -> str:
-    """Return the single-quoted jq program that follows ``prefix`` in a shell script."""
-    return re.search(re.escape(prefix) + r"\s*'(.*?)'", script, re.DOTALL).group(1)
-
-
-def run_jq(program: str, document: object) -> object:
-    jq = shutil.which("jq")
-    if jq is None:
-        pytest.skip("jq is not installed")
-    output = subprocess.run(
-        [jq, "-c", program], input=json.dumps(document), capture_output=True, text=True, check=True
-    ).stdout
-    return json.loads(output)
 
 
 # Triggers, inputs and concurrency
@@ -375,20 +361,28 @@ def test_targeted_profile_or_component_dispatch_skips_catalog_updates() -> None:
      (True, "resnet_50", "", True), (True, "resnet_50", "modalix_bf16", True)],
 )
 def test_only_explicit_manual_model_selection_enables_on_demand_builds(
-    manual: bool, models: str, profiles: str, expected: bool,
+    manual: bool, models: str, profiles: str, expected: bool, tmp_path: Path,
 ) -> None:
-    plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")
-    selection = plan["run"].split('plan="$(model-registry plan-stages', 1)[0]
-    result = subprocess.run(
-        ["bash", "-c", selection + '\nprintf "%s\\n" "${scope_args[@]}"'],
-        env={**os.environ, "REGISTRY_READ_API_URL": "https://registry.invalid", "MANUAL_BUILD": str(manual).lower(),
-             "REQUESTED_MODELS": models, "REQUESTED_PROFILES": profiles, "REQUESTED_COMPONENTS": "",
-             "FORCE_REBUILD_ALL": "true"},
-        capture_output=True, text=True, check=True,
-    )
+    arguments = tmp_path / "plan-stages-arguments"
+    # Records the arguments of plan-stages and plans nothing.
+    recording_cli = f"""#!/usr/bin/env bash
+if [[ "$1" == plan-stages ]]; then printf "%s\\n" "$@" > "{arguments}"; echo '{{}}'; fi
+"""
+    env = {
+        "REGISTRY_READ_API_URL": "https://registry.invalid", "MANUAL_BUILD": str(manual).lower(),
+        "REQUESTED_MODELS": models, "REQUESTED_PROFILES": profiles, "REQUESTED_COMPONENTS": "",
+        "FORCE_REBUILD_ALL": "true", "COMPILER_IDENTITY": "compiler", "BASE_BRANCHES": "develop",
+        "RUNNER_TEMP": str(tmp_path), "GITHUB_REF_NAME": "feature", "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_OUTPUT": str(tmp_path / "outputs"), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
 
-    assert ("--include-on-demand" in result.stdout.splitlines()) is expected
-    assert "--force-rebuild-all" in result.stdout.splitlines()
+    result = run_script(PLAN_SCRIPT, [str(tmp_path / "compile-matrix.json")], tmp_path, env,
+                        {"model-registry": recording_cli})
+
+    assert result.returncode == 0, result.stderr
+    recorded = arguments.read_text(encoding="utf-8").splitlines()
+    assert ("--include-on-demand" in recorded) is expected
+    assert "--force-rebuild-all" in recorded
 
 
 def test_branches_reuse_builds_from_the_resolved_base_branch_catalogs() -> None:
@@ -400,7 +394,7 @@ def test_branches_reuse_builds_from_the_resolved_base_branch_catalogs() -> None:
     assert base["env"]["PREFERRED_BRANCH"] == "${{ inputs.base_branch }}"
     plan = step(jobs["plan"], "Compare fingerprints with published runs")
     assert plan["env"]["BASE_BRANCHES"] == "${{ needs.select.outputs.base_branches }}"
-    assert '--base-branches "$BASE_BRANCHES"' in plan["run"]
+    assert '--base-branches "$BASE_BRANCHES"' in PLAN_SCRIPT.read_text(encoding="utf-8")
     assert jobs["compile"]["with"]["base_branches"] == "${{ needs.select.outputs.base_branches }}"
 
 
@@ -442,12 +436,14 @@ def test_plan_compares_fingerprints_with_the_environment_registry() -> None:
     assert plan["env"]["REGISTRY_READ_API_URL"] == (
         "${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL || vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}"
     )
-    assert "model-registry plan-stages" in plan["run"]
-    assert '--read-api-url "$REGISTRY_READ_API_URL"' in plan["run"]
-    assert "--offline" not in plan["run"]
+    assert plan["run"] == 'scripts/plan_stages.sh "$RUNNER_TEMP/compile-matrix.json"'
+    script = PLAN_SCRIPT.read_text(encoding="utf-8")
+    assert "model-registry plan-stages" in script
+    assert '--read-api-url "$REGISTRY_READ_API_URL"' in script
+    assert "--offline" not in script
     for name in ("REQUESTED_MODELS", "REQUESTED_PROFILES", "REQUESTED_COMPONENTS", "FORCE_REBUILD_ALL"):
         assert name in plan["env"]
-    assert "--force-rebuild-all" in plan["run"]
+    assert "--force-rebuild-all" in script
     assert plan_job["outputs"] == {
         "conversion_sources": "${{ steps.plan.outputs.conversion_sources }}",
         "compile_count": "${{ steps.plan.outputs.compile_count }}",
@@ -460,8 +456,6 @@ def test_plan_compares_fingerprints_with_the_environment_registry() -> None:
 
 
 def test_reused_builds_are_benchmarked_on_modalix_only_with_the_fields_a_benchmark_call_reads() -> None:
-    plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")
-    program = jq_program_writing(plan["run"], "$benchmark_matrix_file")
     build = {"model_id": "a", "build_profile_id": "w8a8", "compile_invocation_id": "w8a8", "stages": ["accuracy"]}
     document = {
         "compile": {"include": []},
@@ -471,7 +465,10 @@ def test_reused_builds_are_benchmarked_on_modalix_only_with_the_fields_a_benchma
         ]},
     }
 
-    assert run_jq(program, document) == {"include": [build]}
+    _, outputs, _ = plan_outputs({**document, "conversion_sources": {}})
+
+    [batch] = json.loads(outputs["benchmark_batches"])["include"]
+    assert batch["builds"] == {"include": [build]}
     assert set(build) == set(BENCHMARK_PER_BUILD)
 
 
@@ -487,8 +484,10 @@ def test_runner_classes_are_authorized_before_builds_are_queued() -> None:
     assert "needs.plan.outputs.compile_count != '0'" in admission["if"]
     assert admission["permissions"]["id-token"] == "write"
     authorization = next(item for item in admission["steps"] if item.get("id") == "authorization")
-    assert "authorize-runner-matrix" in authorization["run"]
-    assert '--matrix "$matrix_file"' in authorization["run"]
+    assert authorization["run"] == 'scripts/authorize_compile_runners.sh "$RUNNER_TEMP/compile-matrix.json"'
+    script = AUTHORIZE_SCRIPT.read_text(encoding="utf-8")
+    assert "model-registry authorize-runner-matrix" in script
+    assert '--matrix "$matrix_file"' in script
     assert authorization["env"]["VULCAN_CONFIG_S3_URI"] == "${{ needs.resolve-vulcan-config.outputs.config_s3_uri }}"
 
     assert build["needs"] == [
@@ -577,8 +576,15 @@ def run_step(item: dict, tmp_path: Path, env: dict[str, str], commands: dict[str
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", item["run"]],
         env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", **env},
-        capture_output=True, text=True,
+        capture_output=True, text=True, cwd=ROOT,
     )
+
+
+def run_script(script: Path, arguments: list[str], tmp_path: Path, env: dict[str, str],
+               commands: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run a script from the repository root, with each of ``commands`` as an executable on PATH."""
+    return run_step({"run": " ".join([str(script.relative_to(ROOT)), *map(shlex.quote, arguments)])},
+                    tmp_path, env, commands)
 
 
 def test_no_step_receives_a_whole_matrix_through_env_or_inputs() -> None:
@@ -592,7 +598,7 @@ def test_no_step_receives_a_whole_matrix_through_env_or_inputs() -> None:
     assert [value for value in values if WHOLE_MATRIX.search(value[3])] == []
 
 
-# GitHub expands one strategy into at most 256 jobs, so a matrix a run decides expands the batches of split-matrix,
+# GitHub expands one strategy into at most 256 jobs, so a matrix a run decides expands the batches of split_matrix,
 # and a wrapper workflow expands one batch. A matrix listed here holds too few entries to need that.
 BOUNDED_MATRICES = {
     # One entry per on-demand build that LLiMa does not compile: only LLiMa models build on demand, only a dispatch
@@ -635,17 +641,15 @@ def test_jobs_that_read_the_compile_matrix_download_the_artifact_the_plan_named(
         assert step_index(jobs[job_id], MATRIX_DOWNLOAD) < step_index(jobs[job_id], reader)
 
 
-# Plans with the document in $PLAN, and splits matrices as the real command does.
+# Plans with the document in $PLAN, and writes the plan job's outputs as the real command does.
 PLANNING_CLI = f"""#!/usr/bin/env bash
-if [[ "$1" == split-matrix ]]; then exec "{sys.executable}" -m model_registry "$@"; fi
+if [[ "$1" == plan-outputs ]]; then exec "{sys.executable}" -m model_registry "$@"; fi
 cat "$PLAN"
 """
 
 
 def run_plan(tmp_path: Path, document: dict) -> tuple[subprocess.CompletedProcess, Path, dict[str, str]]:
     """Run the plan step on ``document`` as plan-stages' output; return the result, RUNNER_TEMP, and the outputs."""
-    if shutil.which("jq") is None:
-        pytest.skip("jq is not installed")
     plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")
     plan_file = write_compact(tmp_path / "plan.json", document)
     runner_temp = tmp_path / "runner"
@@ -710,8 +714,6 @@ def test_plan_outputs_the_reused_builds_benchmarks_in_batches(tmp_path: Path) ->
 
 
 def test_authorization_reads_an_oversized_compile_matrix_from_its_file(tmp_path: Path) -> None:
-    if shutil.which("jq") is None:
-        pytest.skip("jq is not installed")
     job = load(WORKFLOW)["jobs"]["authorize-runner-classes"]
     runner_temp = tmp_path / "runner"
     matrix = oversized_compile_matrix()
@@ -780,10 +782,9 @@ done
     ([{}, {"build_on_demand": True}], "true"),
 ])
 def test_authorization_says_whether_the_run_builds_an_on_demand_model(entries, expected) -> None:
-    script = step(load(WORKFLOW)["jobs"]["authorize-runner-classes"], "Authorize the selected runner requests")["run"]
-    program = re.search(r"has_on_demand=\"\$\(jq -r '([^']*)'", script).group(1)
+    outputs, _ = authorization_outputs({"include": [{"model_id": "a", **entry} for entry in entries]})
 
-    assert run_jq(program, {"include": entries}) == (expected == "true")
+    assert outputs["has_on_demand"] == expected
 
 
 @pytest.mark.parametrize(("branch", "on_demand", "publishable", "expected"), [
@@ -807,15 +808,15 @@ def test_targeted_candidates_publish_feature_requirements_before_compiling(branc
 
 
 def test_native_candidates_are_not_published_again_by_the_multi_invocation_job():
-    plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")
-    program = jq_program(plan["run"], 'candidate_matrix="$(jq -c')
     native = {"model_id": "qwen", "build_profile_id": "w4a16", "build_on_demand": True,
               "runner_script": "scripts/run_llima_compilation.sh"}
     generic = {"model_id": "vision", "build_profile_id": "w8a8", "build_on_demand": True,
                "runner_script": "scripts/run_model_compilation.sh"}
-    assert run_jq(program, {"include": [native, generic, generic, {**generic, "build_on_demand": False}]}) == {
-        "include": [{"model_id": "vision", "build_profile_id": "w8a8"}],
-    }
+    compile_matrix = {"include": [native, generic, generic, {**generic, "build_on_demand": False}]}
+    _, outputs, _ = plan_outputs({"conversion_sources": {}, "compile": compile_matrix, "benchmark": {"include": []}})
+
+    assert json.loads(outputs["candidate_matrix"]) == {"include": [{"model_id": "vision", "build_profile_id": "w8a8"}]}
+    assert outputs["candidate_count"] == "1"
 
 
 @pytest.mark.parametrize(
@@ -1113,14 +1114,19 @@ def test_each_batch_wrapper_passes_every_input_permission_and_secret_to_one_call
     assert "outputs" not in wrapper["on"]["workflow_call"] and "outputs" not in job
 
 
-def test_failed_builds_are_reported_after_the_snapshot() -> None:
+def test_failed_builds_are_reported_after_the_snapshot(tmp_path: Path) -> None:
     workflow = load(WORKFLOW)
     jobs = workflow["jobs"]
     report = jobs["report-partial-publication"]
-    script = step(report, "List the builds that did not publish")["run"]
-    program = jq_program(script, "jq")
+    script = REPORT_SCRIPT.read_text(encoding="utf-8")
 
     assert report["needs"] == ["plan", "compile", "publish-catalog"]
+    assert step(report, "List the builds that did not publish")["run"] == (
+        'scripts/report_unpublished_builds.sh "$BUILD_COUNT"'
+    )
+    assert step_index(report, "Check out the trusted revision") < step_index(
+        report, "List the builds that did not publish"
+    )
     # 100 jobs per page answers HTTP 502 on a full catalog rebuild.
     assert "jobs?per_page=50" in script
     assert "for attempt in 1 2 3" in script
@@ -1159,35 +1165,44 @@ def test_failed_builds_are_reported_after_the_snapshot() -> None:
         # A reused build's benchmark runs in a batch of the orchestrator's benchmark job.
         *(job(f"Benchmark 1/1 (c … d) / c/d (p) / {name}", "failure") for name in benchmark_names),
     ]}]
-    failed = run_jq(program, pages)
-    assert [item["name"] for item in failed] == [
+    # The listing holds two Compile jobs, so a run that selected two builds started them all.
+    result, summary = run_report(tmp_path, pages, selected=2)
+
+    assert result.returncode == 1
+    listed = [line.split("](")[0].removeprefix("- [") for line in summary.read_text(encoding="utf-8").splitlines()
+              if line.startswith("- [")]
+    assert listed == [
         "a/b (p) / Compile", "e/f (p) / Publish", "i/j (p) / Publish",
         "Compile 1/2 (a … m) / k/l (p) / Compile", "Compile 2/2 (n … z) / x/y (p) / Publish",
     ]
+    assert "::error::5 model build job(s) did not publish." in result.stdout
+    assert "never started" not in result.stdout
 
 
-
-def run_report(tmp_path: Path, started: int, selected: int) -> tuple[subprocess.CompletedProcess, Path]:
-    """Run the report step on a run whose first ``started`` of ``selected`` builds started and published."""
+def run_report(tmp_path: Path, pages: list[dict], selected: int) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run the report step on a run whose job listing is ``pages`` and whose compile job starts ``selected`` builds."""
     if shutil.which("jq") is None:
         pytest.skip("jq is not installed")
     report = step(load(WORKFLOW)["jobs"]["report-partial-publication"], "List the builds that did not publish")
-    names = [f"Compile 1/1 (m0 … m9) / m{index}/w8a8 (w8a8) / {name}" for index in range(started)
-             for name in ("Compile", "Publish")]
-    pages = tmp_path / "pages.json"
-    pages.write_text(json.dumps([{"jobs": [
-        {"name": name, "conclusion": "success", "html_url": "https://example.test"} for name in names
-    ]}]), encoding="utf-8")
+    pages_file = tmp_path / "pages.json"
+    pages_file.write_text(json.dumps(pages), encoding="utf-8")
     summary = tmp_path / "summary"
     env = {
         "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_REPOSITORY": "o/r",
-        "GITHUB_RUN_ID": "1", "PAGES": str(pages), "BUILD_COUNT": str(selected),
+        "GITHUB_RUN_ID": "1", "PAGES": str(pages_file), "BUILD_COUNT": str(selected),
     }
     return run_step(report, tmp_path, env, {"gh": '#!/usr/bin/env bash\ncat "$PAGES"\n'}), summary
 
 
+def published(started: int) -> list[dict]:
+    """The job listing of a run whose first ``started`` builds started and published."""
+    names = [f"Compile 1/1 (m0 … m9) / m{index}/w8a8 (w8a8) / {name}" for index in range(started)
+             for name in ("Compile", "Publish")]
+    return [{"jobs": [{"name": name, "conclusion": "success", "html_url": "https://example.test"} for name in names]}]
+
+
 def test_the_report_passes_when_every_selected_build_published(tmp_path: Path) -> None:
-    result, summary = run_report(tmp_path, started=3, selected=3)
+    result, summary = run_report(tmp_path, published(3), selected=3)
 
     assert result.returncode == 0, result.stderr
     assert summary.read_text(encoding="utf-8") == "All selected model builds published.\n"
@@ -1195,7 +1210,7 @@ def test_the_report_passes_when_every_selected_build_published(tmp_path: Path) -
 
 def test_the_report_fails_when_a_selected_build_never_started(tmp_path: Path) -> None:
     # A compile batch that fails before its builds start lists no job, so only the count of builds shows it.
-    result, _ = run_report(tmp_path, started=2, selected=3)
+    result, _ = run_report(tmp_path, published(2), selected=3)
 
     assert result.returncode == 1
     assert "::error::1 build(s) never started; see the run's annotations." in result.stdout
@@ -1715,7 +1730,7 @@ def test_compile_dataset_mirror_uses_the_selected_environment_config() -> None:
 
 
 def test_on_demand_planner_does_not_restrict_the_selected_environment() -> None:
-    plan = step(load(WORKFLOW)["jobs"]["plan"], "Compare fingerprints with published runs")["run"]
+    plan = PLAN_SCRIPT.read_text(encoding="utf-8")
     assert '"$VULCAN_ENVIRONMENT" != "staging"' not in plan
     assert 'enabled only in staging' not in plan
     assert '--include-on-demand' in plan
