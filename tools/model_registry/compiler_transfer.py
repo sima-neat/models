@@ -75,7 +75,8 @@ class _Upstream:
 
     def read(self, size: int = -1) -> bytes:
         data = self._raw.read(size)
-        if not data and self._failure:
+        # The buffered pipe returns fewer bytes than asked only at its end.
+        if (size < 0 or len(data) < size) and self._failure:
             raise RuntimeError("Compiler output archive failed") from self._failure[0]
         return data
 
@@ -89,9 +90,14 @@ def upload(client, bucket: str, key: str, directory: Path) -> None:
     def writer() -> None:
         try:
             with os.fdopen(write_fd, "wb") as stream:
-                write_archive(stream, entries)
+                try:
+                    write_archive(stream, entries)
+                except BaseException as exc:
+                    failure.append(exc)  # recorded before the pipe closes, so the upload never sees a clean end
+                    raise
         except BaseException as exc:  # handed to the upload, which aborts on it
-            failure.append(exc)
+            if not failure:
+                failure.append(exc)
 
     thread = threading.Thread(target=writer, daemon=True)
     thread.start()

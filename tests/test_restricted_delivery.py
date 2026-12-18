@@ -83,9 +83,10 @@ def test_a_failed_archive_aborts_the_upload(tmp_path, monkeypatch):
 
     monkeypatch.setattr(compiler_transfer, "write_archive", broken)
     storage = Storage()
-    with pytest.raises(RuntimeError, match="archive failed"):
-        compiler_transfer.upload(storage, "bucket", "archive", source)
-    assert storage.objects == {}
+    for _ in range(100):  # the writer and the upload race at the end of the pipe
+        with pytest.raises(RuntimeError, match="archive failed"):
+            compiler_transfer.upload(storage, "bucket", "archive", source)
+        assert storage.objects == {}
 
 
 def test_the_upload_failing_does_not_hang_the_archive_writer(tmp_path):
