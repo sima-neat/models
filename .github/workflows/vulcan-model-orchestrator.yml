@@ -13,7 +13,7 @@ on:
         required: true
         default: compile-only
         type: choice
-        options: [compile-only, full]
+        options: [compile-only, full, refresh-page]
       models:
         description: Comma-separated model IDs; leave empty to plan the models a push plans
         required: false
@@ -180,6 +180,7 @@ jobs:
 
   # The run's benchmarks share one resolution: every resolver call uploads the same artifact name.
   resolve-benchmark-runner:
+    if: inputs.path != 'refresh-page'
     name: Resolve the benchmark DevKit runner
     uses: sima-neat/.github/.github/workflows/vulcan-resolve-modalix-runner.yml@main
     with:
@@ -225,7 +226,107 @@ jobs:
       s3_prefix: models
       cloudfront_paths: "/models /models/*"
 
+  refresh-page:
+    name: Refresh the trial model overview only
+    if: inputs.path == 'refresh-page' && github.ref == 'refs/heads/try/vla-openfly' && needs.select.outputs.vulcan_environment == 'staging'
+    needs: [select, resolve-vulcan-config]
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Check for unchanged model inputs
+        run: |
+          git diff --exit-code 04db72e8d15a8fe6067b54ddcbfd22ad69af605d HEAD -- models deps datasets taxonomies ':(exclude)models/openfly_v2/README.md'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install .
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
+          role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
+          role-session-name: models-catalog-docs-${{ github.run_id }}
+      - name: Publish the README without scheduling any builds or measurements
+        env:
+          REGISTRY_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}
+          REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL }}
+          AWS_REGION: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
+          ARTIFACT_BUCKET: ${{ needs.resolve-vulcan-config.outputs.artifact_bucket }}
+          KMS_KEY_ID: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
+          VULCAN_ENVIRONMENT: ${{ needs.select.outputs.vulcan_environment }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'PY'
+          from copy import deepcopy
+          from hashlib import sha256
+          import os
+          from pathlib import Path
+          from shutil import copytree
+          from tempfile import TemporaryDirectory
+
+          from model_registry.registry import (
+              SigV4RegistryClient, _public_registry_json, canonical_sha256, publish_model_documentation,
+          )
+          from model_registry.stage_plan import read_current_catalog
+
+          branch = os.environ["GITHUB_REF_NAME"]
+          revision = os.environ["GITHUB_SHA"]
+          read_url = os.environ["REGISTRY_READ_API_URL"]
+          api = os.environ["REGISTRY_API_URL"]
+          region = os.environ["AWS_REGION"]
+          if branch != "try/vla-openfly" or os.environ["VULCAN_ENVIRONMENT"] != "staging":
+              raise SystemExit("Only the staging trial branch can publish this documentation")
+          record, source = read_current_catalog(_public_registry_json, read_url, branch)
+          if source["git_ref"] != f"refs/heads/{branch}" or source["catalog_revision"] != "04db72e8d15a8fe6067b54ddcbfd22ad69af605d":
+              raise SystemExit("The source catalog moved")
+          document = deepcopy(source)
+          document["catalog_revision"] = revision
+          prior = {m["id"]: m["documentation"] for m in source["models"]}
+          for entry in document["models"]:
+              if entry["id"] == "openfly_v2":
+                  continue
+              doc = entry["documentation"]
+              for artifact in (doc, doc["hero"]):
+                  if sha256(Path(artifact["source_path"]).read_bytes()).hexdigest() != artifact["artifact_sha256"]:
+                      raise SystemExit("An unrelated model page has changed")
+              doc.setdefault("publication_commit", doc["source_commit"])
+              doc["source_commit"] = revision
+
+          selected = next(m for m in document["models"] if m["id"] == "openfly_v2")
+          if set(selected["branch_deployments"]) != {"w8a16", "w8a16_it64"}:
+              raise SystemExit("Unexpected profiles")
+          for profile in selected["branch_deployments"]:
+              if not selected["benchmark_fingerprints"][profile]["performance"]:
+                  raise SystemExit("Expected a performance report")
+          if "preview only" in Path("docs/openfly-v2-accuracy.md").read_text():
+              raise SystemExit("Unfinished evaluation")
+          with TemporaryDirectory() as work:
+              # Publish one README and its hero using the standard documentation validator and publisher.
+              for folder in ("models/openfly_v2", "schemas", "taxonomies", "deps", "datasets"):
+                  copytree(folder, Path(work) / folder)
+              receipts = publish_model_documentation(
+                  repository=work, api_url=api, read_api_url=read_url, aws_region=region,
+                  bucket=os.environ["ARTIFACT_BUCKET"], kms_key_id=os.environ["KMS_KEY_ID"],
+                  environment="staging", branch=branch, git_sha=revision,
+                  github_run_url=os.environ["RUN_URL"], previous_receipts=prior,
+              )
+          selected["documentation"] = receipts["openfly_v2"]
+          if "../../docs/openfly-v2-accuracy.md" not in selected["documentation"]["overview_markdown"]:
+              raise SystemExit("Missing evaluation link")
+          body = {"initialize": True, "previous_snapshot": record["canonical_sha256"], "catalog": document}
+          client = SigV4RegistryClient(api, region)
+          client.request("POST", f"/v1/repositories/sima-neat/models/catalogs/{revision}/snapshots",
+                         body, "docs-" + canonical_sha256(body))
+          print("Published the OpenFlyV2 overview. No build, selection or benchmark was changed.")
+          PY
+
   plan:
+    if: inputs.path != 'refresh-page'
     name: Plan compilations and benchmarks against the registry
     needs: [select, resolve-vulcan-config]
     permissions:
@@ -433,6 +534,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.resolve-vulcan-config.result == 'success' &&
+      inputs.path != 'refresh-page' &&
       needs.resolve-benchmark-runner.result == 'success' &&
       needs.authorize-runner-classes.result == 'success' &&
       (needs.initialize-catalog.result == 'success' ||
