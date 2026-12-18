@@ -1,5 +1,5 @@
-"""Score the FP32 Whisper Small checkpoint on FLEURS English test and LibriSpeech test-other with
-OpenAI's standard Whisper decoding.
+"""Score the FP32 Whisper Small checkpoint on FLEURS English test, LibriSpeech test-other and FLEURS Japanese
+test with OpenAI's standard Whisper decoding.
 
 Run it from the repository root, on a host with PyTorch and transformers installed, with the checkpoint files that
 compilation.source in model.yaml pins downloaded into one folder, and one --dataset per set to score:

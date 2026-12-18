@@ -228,6 +228,31 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(
     assert reported["fleurs-en-us-test"]["evaluated_samples"] == 1
 
 
+def test_accuracy_scores_the_japanese_set_by_character_error_rate_alone(
+    model, served, deployment, write_silent_fleurs, monkeypatch, tmp_path, capsys
+):
+    accuracy = load_script(model, "accuracy")
+    write_silent_fleurs(tmp_path / "dataset", {"b.wav": 1, "a.wav": 1})
+    reported = {}
+
+    def from_accuracy(datasets):
+        reported.update(datasets)
+        return types.SimpleNamespace(save=lambda _: None, document={"datasets": datasets})
+
+    monkeypatch.setattr(accuracy.model_report, "from_accuracy", from_accuracy)
+    # Every reference is "Sentence.", 8 characters. The model hears a.wav right and gives no text for b.wav.
+    served.transcripts = ["sentence", ""]
+    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-ja-jp-test={tmp_path / 'dataset'}"]
+
+    status = accuracy.main([*arguments, "--output", str(tmp_path)])
+
+    result = reported["fleurs-ja-jp-test"]
+    assert result["metrics"] == {"cer": pytest.approx(0.5)}
+    assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
+    assert status == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["fleurs-ja-jp-test"] == {"cer": 0.5}
+
+
 def test_accuracy_scores_each_dataset_and_leaves_out_recordings_longer_than_the_window(
     model, served, deployment, write_silent_fleurs, write_librispeech, monkeypatch, tmp_path, capsys
 ):

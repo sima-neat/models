@@ -80,7 +80,9 @@ which needs the merged definition first.
 
 To merge `develop` into `main`:
 
-1. Merge every change into `develop` first, and do not skip CI on a commit you will merge.
+1. Merge every change into `develop` first, and do not skip CI on a commit you will merge. A squash merge
+   whose message keeps a `[skip ci]` from one of its commit subjects skips the `develop` run too, so remove
+   the marker from the merge message.
 2. Merge a pull request into `develop` that sets `scope: all` in
    `representative-models.yaml`. Wait until the `develop` run of that commit has built and
    measured every model, because `develop` otherwise builds only the models

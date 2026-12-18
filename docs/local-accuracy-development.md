@@ -208,7 +208,12 @@ used the same normalizer.
 A rate is a corpus total, the edits of every recording over the reference words
 of every recording, and can exceed 1 when a model inserts many words.
 `char_error_rate` scores characters with whitespace removed, for languages
-written without spaces. Strip the model's own special tokens, such as a language
+written without spaces. For such a language `error_rates` returns `cer` alone,
+because its text marks no word boundaries, and the dataset's
+`datasets/<id>.yaml` requires `cer` alone, as `datasets/fleurs-ja-jp.yaml` does
+for FLEURS Japanese. A script that scores more than one language passes each
+dataset's language to `error_rates`, and a model that takes a language prompt
+runs each dataset with its own. Strip the model's own special tokens, such as a language
 tag, before scoring. A model whose accuracy datasets require `wer`,
 `wer_as_written` or `cer` hashes these shared modules (`SPEECH_ACCURACY_TOOLING`)
 into its accuracy fingerprint, so a change to one of them reruns only those
