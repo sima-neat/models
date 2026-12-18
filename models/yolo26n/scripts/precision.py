@@ -25,6 +25,10 @@ def fix_output_ranges(model: onnx.ModelProto, ranges: dict[str, list[float]]) ->
     if not set(ranges) <= outputs:
         raise ValueError(f"no graph output named {sorted(set(ranges) - outputs)}, the outputs are {sorted(outputs)}")
     producers = {value: node for node in model.graph.node for value in node.output}
+    consumed = {value for node in model.graph.node for value in node.input}
+    unfixable = sorted(name for name in ranges if name not in producers or name in consumed)
+    if unfixable:
+        raise ValueError(f"{unfixable} must each be produced by a node and read by none, to take a QDQ pair after it")
     nodes = []
     for name, (low, high) in ranges.items():
         scale, zero_point = quantization_parameters(low, high)

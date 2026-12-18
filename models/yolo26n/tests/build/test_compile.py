@@ -318,6 +318,21 @@ def test_fixed_output_ranges_reject_a_range_without_0_and_an_unknown_output(
             precision.fix_output_ranges(model, ranges)
 
 
+@pytest.mark.parametrize("output", ["x", "class_logit_0"])
+def test_fixed_output_ranges_reject_an_output_without_its_own_producer(
+    load_script: Callable[[str], ModuleType], output: str
+) -> None:
+    precision = load_script("precision")
+    model = _heads_graph()
+    model.graph.node.append(onnx.helper.make_node("Relu", ["class_logit_0"], ["extra"]))
+    model.graph.output.extend(
+        [onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1, 4]) for name in ("x", "extra")]
+    )
+
+    with pytest.raises(ValueError, match="must each be produced by a node and read by none"):
+        precision.fix_output_ranges(model, {output: [-12.0, 4.0]})
+
+
 @pytest.mark.parametrize("precision", ["w16a16", "w8a16", "w8a8"])
 def test_only_the_int8_build_compiles_a_copy_with_fixed_output_ranges(
     tmp_path: Path,

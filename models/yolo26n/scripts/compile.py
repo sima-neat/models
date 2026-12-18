@@ -115,8 +115,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         build_dir = Path(temporary)
-        # The INT8 build fixes the class-logit ranges: Histogram MSE ends the 80x80 one at 0 (score 0.5) and
-        # stretches the 40x40 and 20x20 ones below -99, a step of 0.40 to 0.52 per code.
+        # Fixed ranges replace calibration for the named outputs, on a copy, because the published graph serves every
+        # profile.
         if "output_ranges" in parameters:
             source = fixed_range_graph(source, build_dir, parameters["output_ranges"])
         importer = onnx_source(
