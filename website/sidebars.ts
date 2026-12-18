@@ -31,6 +31,7 @@ const sidebars: SidebarsConfig = {
         {type: 'doc', id: 'datasets', label: 'Dataset access and registration'},
         {type: 'doc', id: 'local-accuracy-development', label: 'Accuracy evaluation'},
         {type: 'doc', id: 'closed-loop-accuracy', label: 'Closed-loop accuracy'},
+        {type: 'doc', id: 'openfly-v2-accuracy', label: 'OpenFlyV2 navigation accuracy'},
         {type: 'doc', id: 'benchmarking', label: 'DevKit benchmarking'},
       ],
     },

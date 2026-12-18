@@ -4,9 +4,9 @@
 
 ## Overview
 
-OpenFlyV2 flies a drone by instruction: from the drone's front camera, its position and heading, and an instruction such as "fly to the red building and land on its roof", it plans the drone's next waypoints. Use it to navigate a drone to a described place, or to study language-guided flight in a simulator. Each request returns 12 waypoints and a stop signal that ends the flight. It is trained in simulated cities, and a package serves one of those environments and one camera size.
+OpenFlyV2 uses a drone's front camera, position, heading and a navigation instruction to predict 12 waypoints and a stop signal. Each package supports one simulated environment and camera size. See [navigation accuracy](../../docs/openfly-v2-accuracy.md) for the published results, a comparison with the source model on 100 flights and Modalix results in two unseen environments.
 
-The weights are licensed for non-commercial use only, under CC BY-NC 4.0, so SiMa.ai offers no package: compile one from the authors' weights with this folder's recipe.
+The weights are for non-commercial use only under CC BY-NC 4.0. SiMa.ai offers no package for download. Compile one from the authors' weights using the recipe in this folder.
 
 ## Inputs
 

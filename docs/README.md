@@ -83,6 +83,8 @@ Use these references when the model needs them:
 - [Closed-loop accuracy of robot policies](closed-loop-accuracy.md): a
   simulator on a GPU machine with the policy on a DevKit, to reproduce a robot
   policy's task success.
+- [OpenFlyV2 navigation accuracy](openfly-v2-accuracy.md): published results and
+  Modalix measurements in one seen and two unseen environments.
 - [DevKit performance](benchmarking.md): the performance script, its
   workload, and how results are published.
 - [`model.yaml` reference](metadata-schema.md): the meaning of each field.
