@@ -14,9 +14,6 @@ import pytest
 from model_registry.model import load_model, mpk_filename
 
 PROFILE_ID = "w16a16"
-# The lowest cosine each quantized output keeps with its ONNX on the recipe's synthetic input. Model Compiler
-# 3.0.1.0's w16a16 build kept 0.999996 for pillar_features and cls, 0.99994 for box and 0.9998 for dir.
-MIN_COSINE = {"pillar_features": 0.9999, "cls": 0.9999, "box": 0.999, "dir": 0.999}
 
 
 @pytest.fixture
@@ -85,10 +82,10 @@ def test_audit_requires_one_mla_segment_and_the_float32_interface(
         recipe.audit_mpk(archive, component_id)
 
 
-def test_interface_sizes_match_the_application_tensors(recipe: ModuleType) -> None:
+def test_interface_sizes_are_the_float32_graph_interface(recipe: ModuleType) -> None:
     interfaces = recipe.COMPONENT_INTERFACES
 
-    # 12,000 pillars of 32 points with 10 values, then 64 features per pillar, as float32.
+    # 12,000 pillars of 32 points with 10 values, then 64 features per pillar, as float32 in the MPK manifest.
     assert interfaces["pfn"] == {"inputs": {"pillars": 15_360_000}, "outputs": [3_072_000]}
     # The 496x432 canvas of 64 features, then the class, box and direction heads on the 248x216 grid.
     assert interfaces["backbone"] == {"inputs": {"bev": 54_853_632}, "outputs": [3_856_896, 8_999_424, 2_571_264]}
@@ -105,14 +102,26 @@ def test_compiled_build_holds_one_named_mpk_per_component(compiled: Path, build_
         assert (compiled / item["mpk_path"]).is_file()
 
 
-def test_compiled_graphs_keep_their_onnx_outputs(compiled: Path) -> None:
-    report = json.loads((compiled / "compile-report.json").read_text(encoding="utf-8"))
+@pytest.mark.parametrize("case", ["kept", "low", "missing"])
+def test_a_quantized_output_below_its_floor_fails_the_compile(recipe: ModuleType, case: str) -> None:
+    metrics = {output: {"cosine_similarity": 1.0} for output in recipe.OUTPUTS["backbone"]}
+    if case == "low":
+        metrics["dir"]["cosine_similarity"] = recipe.MIN_COSINE["dir"] - 1e-4
+    elif case == "missing":
+        del metrics["box"]
 
-    cosines = {
-        output: metrics["cosine_similarity"]
-        for component in report["components"].values()
-        for output, metrics in component["quantized_verification"].items()
+    if case == "kept":
+        recipe.check_outputs("backbone", metrics)
+        return
+    with pytest.raises(RuntimeError, match="below their MIN_COSINE"):
+        recipe.check_outputs("backbone", metrics)
+
+
+def test_compiled_build_holds_only_the_declared_outputs(compiled: Path) -> None:
+    files = {path.relative_to(compiled).as_posix() for path in compiled.rglob("*") if path.is_file()}
+
+    assert files == {
+        "compile-outputs.json",
+        *(f"{item['component_id']}/{Path(item['mpk_path']).name}" for item in
+          json.loads((compiled / "compile-outputs.json").read_text(encoding="utf-8"))["outputs"]),
     }
-    assert set(cosines) == set(MIN_COSINE)
-    for output, cosine in cosines.items():
-        assert cosine >= MIN_COSINE[output], output

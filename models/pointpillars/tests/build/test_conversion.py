@@ -42,14 +42,19 @@ def _member(path: str) -> dict[str, str]:
     return {"path": path, "uri": f"https://raw.githubusercontent.com/open-mmlab/OpenPCDet/rev/{path}"}
 
 
-def test_source_must_be_the_checkpoint_and_openpcdet_code(converter: ModuleType, model_dir: Path) -> None:
-    converter.validate_source(load_and_validate_model(model_dir)["conversion"]["default"]["source"])
-    files = [_member(converter.CHECKPOINT)]
+@pytest.mark.parametrize("case", ["declared", "without_code", "single_file"])
+def test_source_must_be_the_checkpoint_and_openpcdet_code(converter: ModuleType, model_dir: Path, case: str) -> None:
+    source = load_and_validate_model(model_dir)["conversion"]["default"]["source"]
+    if case == "without_code":
+        source = {"type": "file_set", "entrypoint": converter.CHECKPOINT, "files": [_member(converter.CHECKPOINT)]}
+    elif case == "single_file":
+        source = {"type": "file", "uri": "https://drive.google.com/pointpillar_7728.pth"}
 
+    if case == "declared":
+        converter.validate_source(source)
+        return
     with pytest.raises(ValueError, match="Expected the file set"):
-        converter.validate_source({"type": "file_set", "entrypoint": converter.CHECKPOINT, "files": files})
-    with pytest.raises(ValueError, match="Expected the file set"):
-        converter.validate_source({"type": "file", "uri": "https://drive.google.com/pointpillar_7728.pth"})
+        converter.validate_source(source)
 
 
 # OpenPCDet's three pinned files, reduced to the layers and forward passes the conversion runs, so the tests download
@@ -201,14 +206,11 @@ def test_the_pillar_feature_network_on_decorated_points_computes_pillar_vfe(tmp_
     torch = pytest.importorskip("torch")
     pointpillars = _stand_in(tmp_path, surgery)
     points, counts, rows, cols = surgery.synthetic_voxels(1)
-    coords = np.stack([np.zeros_like(rows), np.zeros_like(rows), rows, cols], axis=-1)
-    voxels = {"voxels": torch.from_numpy(points), "voxel_num_points": torch.from_numpy(counts),
-              "voxel_coords": torch.from_numpy(coords)}
 
     with torch.inference_mode():
         pillars = torch.from_numpy(surgery.decorate(points, counts, rows, cols))
         rewritten = surgery.mla_graphs(pointpillars)["pfn"](pillars).numpy()
-        expected = pointpillars.vfe(voxels)["pillar_features"].numpy()
+        expected = pointpillars.vfe(surgery.openpcdet_voxels(points, counts, rows, cols))["pillar_features"].numpy()
 
     assert list(rewritten.shape) == surgery.OUTPUTS["pfn"]["pillar_features"]
     np.testing.assert_allclose(rewritten[0, :, : surgery.SYNTHETIC_PILLARS, 0].T, expected, rtol=1e-4, atol=1e-4)
@@ -223,11 +225,45 @@ def test_the_backbone_graph_returns_the_heads_channels_first(tmp_path: Path, sur
     with torch.inference_mode():
         heads = surgery.mla_graphs(pointpillars)["backbone"](canvas)
         features = pointpillars.backbone_2d({"spatial_features": canvas})["spatial_features_2d"]
-        expected = pointpillars.dense_head.conv_dir_cls(features)
+        head = pointpillars.dense_head
+        expected = [conv(features) for conv in (head.conv_cls, head.conv_box, head.conv_dir_cls)]
 
     assert [head.shape[1] for head in heads] == [shape[1] for shape in surgery.OUTPUTS["backbone"].values()]
     assert [list(head.shape[2:]) for head in heads] == [[32, 32]] * 3
-    np.testing.assert_allclose(heads[2].numpy(), expected.numpy())
+    for actual, wanted in zip(heads, expected, strict=True):
+        np.testing.assert_allclose(actual.numpy(), wanted.numpy())
+
+
+def test_upstream_parity_catches_a_changed_weight(
+    tmp_path: Path, surgery: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("onnxsim")
+    pytest.importorskip("onnxruntime")
+    (tmp_path / "upstream").mkdir()
+    pointpillars = _stand_in(tmp_path / "upstream", surgery)
+    # A smaller backbone canvas keeps the test fast; the comparison does not depend on the grid size.
+    monkeypatch.setitem(surgery.INPUTS["backbone"], "bev", [1, surgery.PILLAR_FEATURES, 64, 64])
+    for name in surgery.OUTPUTS["backbone"]:
+        monkeypatch.setitem(surgery.OUTPUTS["backbone"], name, [*surgery.OUTPUTS["backbone"][name][:2], 32, 32])
+    monkeypatch.setattr(surgery, "GRID_ROWS", 64)
+    monkeypatch.setattr(surgery, "GRID_COLS", 64)
+    monkeypatch.setattr(surgery, "SYNTHETIC_PILLARS", 500)
+    graphs = surgery.mla_graphs(pointpillars)
+    paths = []
+    for component_id in surgery.COMPONENT_IDS:
+        paths.append(tmp_path / surgery.GRAPHS[component_id])
+        surgery._export(graphs[component_id], component_id, paths[-1])
+
+    errors = surgery.upstream_parity_errors(pointpillars, paths)
+
+    assert max(errors.values()) < surgery.PFN_TOLERANCE
+    model = onnx.load(paths[0])
+    weight = model.graph.initializer[0]
+    values = onnx.numpy_helper.to_array(weight) * 1.1
+    weight.CopyFrom(onnx.numpy_helper.from_array(values, weight.name))
+    onnx.save(model, paths[0])
+    with pytest.raises(AssertionError):
+        surgery.upstream_parity_errors(pointpillars, paths)
 
 
 def test_synthetic_pillars_are_decorated_like_the_voxelizer(surgery: ModuleType) -> None:
@@ -261,7 +297,7 @@ def _graph(interface: dict[str, list[int]], inputs: int, opset: int, elem_type: 
     return helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
 
 
-@pytest.mark.parametrize("case", ["valid", "order", "shape", "dtype", "opset"])
+@pytest.mark.parametrize("case", ["valid", "order", "shape", "dtype", "opset", "external"])
 def test_validate_export_requires_the_component_interface(tmp_path: Path, surgery: ModuleType, case: str) -> None:
     interface = {**surgery.INPUTS["backbone"], **surgery.OUTPUTS["backbone"]}
     opset, elem_type = onnx_opset_version(), onnx.TensorProto.FLOAT
@@ -274,12 +310,18 @@ def test_validate_export_requires_the_component_interface(tmp_path: Path, surger
     elif case == "opset":
         opset -= 1
     path = tmp_path / "backbone.onnx"
-    onnx.save(_graph(interface, 1, opset, elem_type), path)
+    model = _graph(interface, 1, opset, elem_type)
+    if case == "external":
+        weight = onnx.numpy_helper.from_array(np.zeros(1024, dtype=np.float32), "weight")
+        model.graph.initializer.append(weight)
+        onnx.save(model, path, save_as_external_data=True, location="weights.bin", size_threshold=0)
+    else:
+        onnx.save(model, path)
 
     if case == "valid":
         surgery.validate_export(path, "backbone")
         return
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="every weight must be inside the file" if case == "external" else None):
         surgery.validate_export(path, "backbone")
 
 

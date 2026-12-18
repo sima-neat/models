@@ -30,12 +30,14 @@ def validate_source(source):
 
 
 def convert(checkpoint, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
     output_graphs = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
     pointpillars = load_pointpillars(checkpoint)
     with tempfile.TemporaryDirectory(prefix="pointpillars-") as temporary:
         split_graphs = prepare_model(checkpoint, Path(temporary))
         parity_errors = upstream_parity_errors(pointpillars, split_graphs)
+        output_dir.mkdir(parents=True)
         for graph, output_graph in zip(split_graphs, output_graphs, strict=True):
             shutil.move(graph, output_graph)
     print(

@@ -37,8 +37,7 @@ POINT_CLOUD_RANGE = (0.0, -39.68, -3.0, 69.12, 39.68, 1.0)  # x, y, z minimum, t
 VOXEL_SIZE = (0.16, 0.16, 4.0)
 GRID_ROWS, GRID_COLS = 496, 432  # y cells, x cells
 POINTS_PER_PILLAR = 32
-# The pillar feature network takes this many pillars a frame, and the application drops any beyond it. KITTI scans
-# cropped to the front camera's view hold 3,000 to 9,000 pillars; OpenPCDet's own test-time cap is 40,000.
+# Pillars a frame; the application drops any beyond. Cropped KITTI scans fill 3,000 to 9,000 (OpenPCDet caps at 40,000).
 MAX_PILLARS = 12000
 # x, y, z and intensity, then the offsets from the mean of the pillar's points and from the pillar's centre.
 POINT_FEATURES = 10
@@ -85,9 +84,8 @@ BACKBONE_CONFIG = {
     "NUM_UPSAMPLE_FILTERS": list(UPSAMPLE_FILTERS),
 }
 
-# The checkpoint names OpenPCDet's parameters its own way. Each pattern maps one of its names to OpenPCDet's.
-# A backbone block's layer j holds OpenPCDet's convolution at index 3j - 2 and its batch norm at 3j - 1, after the
-# zero padding at index 0.
+# Each pattern maps a checkpoint name to OpenPCDet's. A backbone block's layer j holds OpenPCDet's convolution at
+# index 3j - 2 and its batch norm at 3j - 1, after the zero padding at index 0.
 CHECKPOINT_NAMES = (
     (r"vfe\.pfn_layers\.0\.mlp\.lins\.0\.(.+)", lambda m: f"vfe.pfn_layers.0.linear.{m[1]}"),
     (r"vfe\.pfn_layers\.0\.mlp\.norms\.0\.module\.(.+)", lambda m: f"vfe.pfn_layers.0.norm.{m[1]}"),
@@ -101,10 +99,7 @@ CHECKPOINT_NAMES = (
 SEEDS = range(485, 488)
 # Pillars in a synthetic input, about as many as a cropped KITTI scan holds.
 SYNTHETIC_PILLARS = 8000
-# The largest difference from OpenPCDet's layers the export may show. OpenPCDet decorates the points in float32,
-# whose offsets differ from decorate's by up to 8e-6 m, and the layer scales an offset by up to 28 after its batch
-# norm, so pfn differs by up to 3e-4. A float32 graph differs otherwise only in the order of its sums, and the
-# backbone sums over 2,304 values per output.
+# Largest difference from OpenPCDet's layers: its float32 decoration and the order of float32 sums stay below 3e-4.
 PFN_TOLERANCE = 1e-3
 BACKBONE_TOLERANCE = 1e-3
 
@@ -115,7 +110,6 @@ def _require(condition: bool, message: str) -> None:
 
 
 def openpcdet_name(name: str) -> str:
-    """OpenPCDet's name of a checkpoint parameter."""
     for pattern, replacement in CHECKPOINT_NAMES:
         match = re.fullmatch(pattern, name)
         if match:
@@ -188,7 +182,6 @@ def load_pointpillars(checkpoint: Path):
 
 
 def mla_graphs(pointpillars):
-    """The two graphs the MLA runs, built from OpenPCDet's layers."""
     import torch
     from torch import nn
 
@@ -197,8 +190,8 @@ def mla_graphs(pointpillars):
 
         def __init__(self, layer):
             super().__init__()
-            # The linear layer as a 1x1 convolution: as a MatMul, the compiler stayed over 15 minutes in "Allocating
-            # memory for IFM/OFM tensors" and was stopped.
+            # The linear layer as a 1x1 convolution. A MatMul form stayed over 15 minutes in the compiler's "Allocating
+            # memory for IFM/OFM tensors" at w8a8 and was stopped, so every precision keeps the convolution.
             self.conv = nn.Conv2d(POINT_FEATURES, PILLAR_FEATURES, 1, bias=False)
             self.conv.weight.data = layer.linear.weight.data[:, :, None, None].clone()
             self.norm = nn.BatchNorm2d(PILLAR_FEATURES, eps=BATCH_NORM_EPS)
@@ -234,15 +227,29 @@ def synthetic_voxels(seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.
     rng = np.random.default_rng(seed)
     cells = rng.choice(GRID_ROWS * GRID_COLS, size=SYNTHETIC_PILLARS, replace=False)
     rows, cols = np.divmod(cells, GRID_COLS)
+    # 2.5 points a pillar on average; a cropped KITTI scan's 20,000 points fill 3,000 to 9,000 pillars.
     counts = np.minimum(rng.geometric(0.4, SYNTHETIC_PILLARS), POINTS_PER_PILLAR)
     x_min, y_min, z_min, _, _, z_max = POINT_CLOUD_RANGE
     corner = np.stack([x_min + cols * VOXEL_SIZE[0], y_min + rows * VOXEL_SIZE[1]], axis=-1)
     xy = corner[:, None, :] + rng.random((SYNTHETIC_PILLARS, POINTS_PER_PILLAR, 2)) * VOXEL_SIZE[:2]
+    # Heights around the KITTI LiDAR's ground at -1.7 m and the objects on it.
     z = np.clip(rng.normal(-1.2, 0.7, (SYNTHETIC_PILLARS, POINTS_PER_PILLAR, 1)), z_min, z_max - 0.01)
     intensity = rng.random((SYNTHETIC_PILLARS, POINTS_PER_PILLAR, 1))
     used = (np.arange(POINTS_PER_PILLAR)[None, :] < counts[:, None])[..., None]
     points = np.concatenate([xy, z, intensity], axis=-1) * used
     return points.astype(np.float32), counts, rows, cols
+
+
+def openpcdet_voxels(points: np.ndarray, counts: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> dict:
+    """The raw pillars as OpenPCDet's PillarVFE reads them; its voxel coordinates are (batch, z, y, x) cells."""
+    import torch
+
+    coords = np.stack([np.zeros_like(rows), np.zeros_like(rows), rows, cols], axis=-1)
+    return {
+        "voxels": torch.from_numpy(points),
+        "voxel_num_points": torch.from_numpy(counts),
+        "voxel_coords": torch.from_numpy(coords),
+    }
 
 
 def decorate(points: np.ndarray, counts: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
@@ -274,6 +281,7 @@ def synthetic_canvas(seed: int) -> np.ndarray:
     rng = np.random.default_rng(seed)
     canvas = np.zeros((PILLAR_FEATURES, GRID_ROWS * GRID_COLS), dtype=np.float32)
     cells = rng.choice(GRID_ROWS * GRID_COLS, size=SYNTHETIC_PILLARS, replace=False)
+    # Non-negative with about 40% zeros, as a ReLU's outputs are; the scale keeps the backbone's sums moderate.
     features = rng.exponential(0.3, (PILLAR_FEATURES, SYNTHETIC_PILLARS))
     canvas[:, cells] = features * (rng.random(features.shape) < 0.6)
     return canvas.reshape(INPUTS["backbone"]["bev"])
@@ -284,6 +292,10 @@ SYNTHETIC_INPUTS = {"pfn": synthetic_pillars, "backbone": synthetic_canvas}
 
 def validate_export(path: Path, component_id: str) -> None:
     model = onnx.load(path, load_external_data=False)
+    _require(
+        not any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer),
+        "every weight must be inside the file",
+    )
     onnx.checker.check_model(model)
     require_onnx_opset_version(model)
     interface = {**INPUTS[component_id], **OUTPUTS[component_id]}
@@ -296,10 +308,6 @@ def validate_export(path: Path, component_id: str) -> None:
             tensor.elem_type == onnx.TensorProto.FLOAT and shape == interface[value.name],
             f"{value.name} must be float32 {interface[value.name]}, found type {tensor.elem_type} {shape}",
         )
-    _require(
-        not any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer),
-        "every weight must be inside the file",
-    )
 
 
 def _export(module, component_id: str, path: Path) -> None:
@@ -308,7 +316,7 @@ def _export(module, component_id: str, path: Path) -> None:
     import torch
     from onnxsim import simplify
 
-    sample = tuple(torch.from_numpy(SYNTHETIC_INPUTS[component_id](SEEDS.start)) for _ in INPUTS[component_id])
+    sample = (torch.from_numpy(SYNTHETIC_INPUTS[component_id](SEEDS.start)),)
     with torch.inference_mode():
         torch.onnx.export(
             module, sample, str(path), input_names=list(INPUTS[component_id]),
@@ -323,9 +331,6 @@ def _export(module, component_id: str, path: Path) -> None:
 
 def prepare_model(checkpoint: Path, output_dir: Path) -> list[Path]:
     """Export pfn.onnx and backbone.onnx from the checkpoint into output_dir; return their paths in that order."""
-    import torch
-
-    torch.set_num_threads(4)
     graphs = mla_graphs(load_pointpillars(checkpoint))
     paths = []
     for component_id in COMPONENT_IDS:
@@ -350,15 +355,8 @@ def upstream_parity_errors(pointpillars, graphs: list[Path]) -> dict[str, float]
     errors = {"pfn": 0.0, "backbone": 0.0}
     for seed in SEEDS:
         points, counts, rows, cols = synthetic_voxels(seed)
-        # OpenPCDet's voxel coordinates are (batch, z, y, x) cells; every pillar spans the one z cell.
-        coords = np.stack([np.zeros_like(rows), np.zeros_like(rows), rows, cols], axis=-1)
-        voxels = {
-            "voxels": torch.from_numpy(points),
-            "voxel_num_points": torch.from_numpy(counts),
-            "voxel_coords": torch.from_numpy(coords),
-        }
         with torch.inference_mode():
-            expected = pointpillars.vfe(voxels)["pillar_features"].numpy()  # [pillars, 64]
+            expected = pointpillars.vfe(openpcdet_voxels(points, counts, rows, cols))["pillar_features"].numpy()
         (actual,) = sessions["pfn"].run(None, {"pillars": decorate(points, counts, rows, cols)})
         actual = actual[0, :, :SYNTHETIC_PILLARS, 0].T
         np.testing.assert_allclose(actual, expected, rtol=PFN_TOLERANCE, atol=PFN_TOLERANCE)

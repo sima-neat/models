@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Compile PointPillars' converted pillar feature network and backbone into one MPK each, and compare each quantized
-graph with its ONNX on a seeded synthetic input."""
+"""Compile PointPillars' converted pillar feature network and backbone into one MPK each, and require each quantized
+graph to keep its ONNX outputs on a seeded synthetic input."""
 
 from __future__ import annotations
 
@@ -24,9 +24,13 @@ from surgery import COMPONENT_IDS, INPUTS, OUTPUTS, SYNTHETIC_INPUTS
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "pointpillars"
-# The synthetic input each quantized graph is compared on; the export check uses the same generator.
+# The synthetic input each quantized graph is compared on: the export check's generator with a seed outside its SEEDS.
 VERIFICATION_SEED = 1
-COMPILE_REPORT = "compile-report.json"
+# The lowest cosine each quantized output keeps with its ONNX. Model Compiler 3.0.1.0's w16a16 build kept 0.999996
+# for pillar_features, 0.999998 for cls, 0.99994 for box and 0.9998 for dir.
+MIN_COSINE = {"pillar_features": 0.9999, "cls": 0.9999, "box": 0.999, "dir": 0.999}
+# Where each component's phase leaves its MPK name and derived graph hash for _write_outputs; not an output.
+PHASE_RESULT = "phase-result.json"
 
 
 def _float32_bytes(shape: list[int]) -> int:
@@ -44,7 +48,6 @@ COMPONENT_INTERFACES = {
 
 
 def _component_parameters(metadata: dict[str, Any], profile_id: str) -> dict[str, dict[str, Any]]:
-    """Return each component's build parameters in the build profile."""
     profiles = [profile for profile in metadata["build_profiles"] if profile["id"] == profile_id]
     if len(profiles) != 1:
         raise ValueError(f"model.yaml declares no build profile {profile_id!r}")
@@ -65,20 +68,6 @@ def _quantization(parameters: dict[str, Any]) -> Any:
     raise ValueError(f"unsupported precision: {precision}")
 
 
-def _to_afe_layout(value: np.ndarray) -> np.ndarray:
-    return np.ascontiguousarray(value.transpose(0, 2, 3, 1))
-
-
-def _to_nchw(value: np.ndarray, shape: list[int]) -> np.ndarray:
-    """Return a quantized output in the graph's NCHW layout, whichever layout AFE returns."""
-    batch, channels, height, width = shape
-    if value.shape == (batch, height, width, channels):
-        return value.transpose(0, 3, 1, 2)
-    if list(value.shape) != shape:
-        raise RuntimeError(f"unexpected quantized output shape {value.shape} for {shape}")
-    return value
-
-
 def _metrics(reference: np.ndarray, candidate: np.ndarray) -> dict[str, float]:
     if not np.isfinite(candidate).all():
         raise RuntimeError("the quantized graph returned a non-finite value")
@@ -87,8 +76,28 @@ def _metrics(reference: np.ndarray, candidate: np.ndarray) -> dict[str, float]:
     return {"cosine_similarity": float(cosine), "max_absolute_error": float(np.abs(reference - candidate).max())}
 
 
+def check_outputs(component_id: str, metrics: dict[str, dict[str, float]]) -> None:
+    """Fail the compile when a quantized output falls below its MIN_COSINE."""
+    low = {
+        output: values["cosine_similarity"]
+        for output, values in metrics.items()
+        if values["cosine_similarity"] < MIN_COSINE[output]
+    }
+    if set(metrics) != set(OUTPUTS[component_id]) or low:
+        raise RuntimeError(f"{component_id} quantized outputs below their MIN_COSINE: {low or metrics}")
+
+
+def _to_nchw(value: Any, shape: list[int]) -> np.ndarray:
+    """A quantized output in the graph's NCHW layout. AFE returns each output channels-last, [N, H, W, C], which
+    fidelity.compare_with_onnx would reshape, not transpose, because its size matches."""
+    batch, channels, height, width = shape
+    value = np.array(value)
+    if value.shape != (batch, height, width, channels):
+        raise RuntimeError(f"unexpected quantized output shape {value.shape} for NCHW {shape}")
+    return value.transpose(0, 3, 1, 2)
+
+
 def _verify(graph: Path, component_id: str, quantized: Any) -> dict[str, dict[str, float]]:
-    """Compare the quantized graph with the float graph in ONNX Runtime on the seeded synthetic input."""
     import onnxruntime as ort
     from afe.apis.defines import InputName
 
@@ -96,13 +105,13 @@ def _verify(graph: Path, component_id: str, quantized: Any) -> dict[str, dict[st
     sample = SYNTHETIC_INPUTS[component_id](VERIFICATION_SEED)
     session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
     reference = session.run(None, {name: sample})
-    candidate = quantized.execute(inputs={InputName(name): _to_afe_layout(sample)}, use_jax=True)
-    return {
-        output: _metrics(expected, _to_nchw(np.asarray(actual), shape))
-        for (output, shape), expected, actual in zip(
-            OUTPUTS[component_id].items(), reference, candidate, strict=True
-        )
+    candidate = quantized.execute(inputs={InputName(name): sample.transpose(0, 2, 3, 1)}, use_jax=True)
+    metrics = {
+        output: _metrics(expected, _to_nchw(actual, shape))
+        for (output, shape), expected, actual in zip(OUTPUTS[component_id].items(), reference, candidate, strict=True)
     }
+    check_outputs(component_id, metrics)
+    return metrics
 
 
 def audit_mpk(archive: Path, component_id: str) -> dict[str, Any]:
@@ -151,7 +160,8 @@ def _component_phase(
         log_level=compiler_log_level(),
     )
     verification = _verify(graph, component_id, quantized)
-    logging.info("%s quantized against ONNX: %s", component_id, verification)
+    # Printed, because logging.info from this phase did not reach the compile log with Model Compiler 3.0.1.
+    print(f"{component_id} quantized against ONNX: {verification}", flush=True)
     quantized.compile(
         output_path=str(build_dir),
         batch_size=1,
@@ -163,13 +173,9 @@ def _component_phase(
     archives = sorted(build_dir.glob("*_mpk.tar.gz"))
     if len(archives) != 1:
         raise RuntimeError(f"expected one {component_id} MPK, found {len(archives)}")
-    report = {
-        "derived_graph_sha256": sha256_file(graph)[0],
-        "mpk": archives[0].name,
-        "quantized_verification": verification,
-        "mpk_audit": audit_mpk(archives[0], component_id),
-    }
-    (work_dir / COMPILE_REPORT).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"{component_id} MPK audit: {audit_mpk(archives[0], component_id)}", flush=True)
+    result = {"derived_graph_sha256": sha256_file(graph)[0], "mpk": archives[0].name}
+    (work_dir / PHASE_RESULT).write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _execute_phase(target: Callable[..., None], arguments: dict[str, Any]) -> None:
@@ -193,9 +199,9 @@ def _run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None
 
 
 def _write_outputs(temporary_dir: Path, profile_id: str, output_dir: Path) -> dict[str, Path]:
-    """Copy each MPK to <output_dir>/<component>/, and write compile-outputs.json and the compile report."""
+    """Copy each MPK to <output_dir>/<component>/ and write compile-outputs.json."""
     reports = {
-        component_id: json.loads((temporary_dir / component_id / COMPILE_REPORT).read_text(encoding="utf-8"))
+        component_id: json.loads((temporary_dir / component_id / PHASE_RESULT).read_text(encoding="utf-8"))
         for component_id in COMPONENT_IDS
     }
     output_dir.mkdir(parents=True)
@@ -222,8 +228,6 @@ def _write_outputs(temporary_dir: Path, profile_id: str, output_dir: Path) -> di
         ],
     }
     (output_dir / "compile-outputs.json").write_text(json.dumps(outputs, indent=2, sort_keys=True) + "\n", "utf-8")
-    report = {"model_id": MODEL_ID, "build_profile_id": profile_id, "components": reports}
-    (output_dir / COMPILE_REPORT).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return archives
 
 
