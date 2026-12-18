@@ -1128,7 +1128,7 @@ def test_failed_builds_are_reported_after_the_snapshot(tmp_path: Path) -> None:
         report, "List the builds that did not publish"
     )
     # 100 jobs per page answers HTTP 502 on a full catalog rebuild.
-    assert "jobs?per_page=50" in script
+    assert "jobs?per_page=50&filter=latest" in script
     assert "for attempt in 1 2 3" in script
     assert report["if"].startswith("always() &&")
     assert report["permissions"] == {"actions": "read", "contents": "read"}
@@ -1191,7 +1191,16 @@ def run_report(tmp_path: Path, pages: list[dict], selected: int) -> tuple[subpro
         "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_REPOSITORY": "o/r",
         "GITHUB_RUN_ID": "1", "PAGES": str(pages_file), "BUILD_COUNT": str(selected),
     }
-    return run_step(report, tmp_path, env, {"gh": '#!/usr/bin/env bash\ncat "$PAGES"\n'}), summary
+    return run_step(report, tmp_path, env, {"gh": LATEST_ATTEMPT_GH}), summary
+
+
+# Answers only a request for the jobs of the run's latest attempt.
+LATEST_ATTEMPT_GH = """#!/usr/bin/env bash
+case "$*" in
+  *"/jobs?per_page=50&filter=latest"*) cat "$PAGES" ;;
+  *) echo "unexpected request: $*" >&2; exit 1 ;;
+esac
+"""
 
 
 def published(started: int) -> list[dict]:
@@ -1203,6 +1212,21 @@ def published(started: int) -> list[dict]:
 
 def test_the_report_passes_when_every_selected_build_published(tmp_path: Path) -> None:
     result, summary = run_report(tmp_path, published(3), selected=3)
+
+    assert result.returncode == 0, result.stderr
+    assert summary.read_text(encoding="utf-8") == "All selected model builds published.\n"
+
+
+def test_the_report_passes_after_a_rerun_of_failed_jobs_publishes_the_failed_build(tmp_path: Path) -> None:
+    # Re-run failed jobs copies each job it does not rerun into the new attempt, so the latest attempt lists every
+    # build once: m1 rebuilt, and m0 and m2 kept from attempt 1. The attempt-1 failure of m1 is not listed.
+    pages = [{"jobs": [
+        {"name": f"Compile 1/1 (m0 … m2) / m{index}/w8a8 (w8a8) / {name}", "conclusion": "success",
+         "run_attempt": 2, "html_url": "https://example.test"}
+        for index in range(3) for name in ("Compile", "Publish")
+    ]}]
+
+    result, summary = run_report(tmp_path, pages, selected=3)
 
     assert result.returncode == 0, result.stderr
     assert summary.read_text(encoding="utf-8") == "All selected model builds published.\n"

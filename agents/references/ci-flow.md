@@ -133,7 +133,7 @@ publishes the catalog.
 | `publish-selection` | on `main`, after `publish-catalog` and the benchmarks | Publishes the catalog as the selection for its platform and Core release and makes it the platform's default. It fails when the catalog has pending builds or the registry finds a benchmark without a completed run. |
 | `production-portal` | a push to `main`, when `VULCAN_ENV` is `production`, after `select` | Calls `developer-docs.yml` with the production configuration and the customer view, and uploads the checked site. |
 | `publish-production-model-browser` | on the first attempt, after `production-portal` and `publish-selection` both succeed | Publishes the checked site to production with the production settings `resolve-vulcan-config` resolved, so customers get the browser of the release whose selection they now read. |
-| `report-partial-publication` | the plan compiles something | Runs `scripts/report_unpublished_builds.sh`, which lists each `Compile` or `Publish` job that did not succeed, and counts the selected builds that never started, because a compile batch that fails before its builds start lists no job. Then it fails the run. |
+| `report-partial-publication` | the plan compiles something | Runs `scripts/report_unpublished_builds.sh`, which lists each `Compile` or `Publish` job that did not succeed, and counts the selected builds that never started, because a compile batch that fails before its builds start lists no job. Then it fails the run. It reads the jobs of the run's latest attempt, into which **Re-run failed jobs** copies every job it does not rerun, so a build that failed and then published on a rerun passes. |
 
 Three orderings matter:
 

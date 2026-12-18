@@ -18,9 +18,11 @@ build_count="$1"
 jobs="$RUNNER_TEMP/run-jobs.json"
 failed="$RUNNER_TEMP/failed-model-jobs.json"
 # GitHub answers HTTP 502 for 100 jobs per page on a run with about 100 jobs; 50 succeeds.
+# filter=latest lists this attempt's jobs. Re-run failed jobs copies each job it does not rerun into the new
+# attempt with its conclusion, so every build appears once, and an earlier attempt's failure is not listed.
 for attempt in 1 2 3; do
   if gh api --paginate --slurp \
-    "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=50" > "$jobs"; then
+    "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=50&filter=latest" > "$jobs"; then
     break
   fi
   if (( attempt == 3 )); then
