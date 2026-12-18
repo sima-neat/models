@@ -42,7 +42,7 @@ You can still rebuild every model from its scripts.
    cannot read that graph as it is, `convert.py` rewrites it with the model's `surgery.py`.
    The [conversion checks](conversion-artifacts.md#what-a-conversion-check-proves) vary
    by model. For YOLO26n, the converter compares the ONNX outputs with PyTorch.
-3. `compile.py` quantizes that ONNX as it is and compiles it into an MPK, the archive a
+3. `compile.py` quantizes that ONNX and compiles it into an MPK, the archive a
    DevKit runs. An 8-bit variant also needs calibration images.
 4. `performance.py` measures speed on the DevKit, and `accuracy.py` scores the model on
    its dataset.
@@ -205,7 +205,7 @@ PYTHONPATH=tools python models/yolo26n/scripts/compile.py \
 
 `compile.py` works in two parts:
 
-1. It quantizes the graph that `convert.py` wrote, without changing it. The `w8a8` build profile uses 20 calibration images to choose its INT8 ranges.
+1. It quantizes the graph that `convert.py` wrote. The `w8a8` build profile uses 20 calibration images to choose its INT8 ranges, except those of the class-logit outputs, which it fixes with a QuantizeLinear/DequantizeLinear pair on a copy of the graph.
 2. It writes one MPK per model component. An MPK is the archive a DevKit runs.
 
 `compile.py` takes one `--model` per file the conversion wrote. YOLO26n writes one file. A

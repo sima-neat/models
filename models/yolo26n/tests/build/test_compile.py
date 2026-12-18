@@ -181,7 +181,11 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
 def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
     expected = {"precision": profile_id}
     if profile_id == "w8a8":
-        expected |= {"calibration_bins": 2048, "calibration_samples": 20}
+        expected |= {
+            "calibration_bins": 2048,
+            "calibration_samples": 20,
+            "output_ranges": {f"class_logit_{index}": [-12.0, 4.0] for index in range(3)},
+        }
 
     recipe = load_script("compile")
 
@@ -246,3 +250,79 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
         assert data is recipe.convert_data_generator_to_iterable.return_value
     else:
         assert data is None
+
+
+def _heads_graph() -> onnx.ModelProto:
+    """Outputs named like the six raw heads, each a Relu of the input."""
+    value = onnx.helper.make_tensor_value_info
+    outputs = [f"bbox_{i}" for i in range(3)] + [f"class_logit_{i}" for i in range(3)]
+    graph = onnx.helper.make_graph(
+        [onnx.helper.make_node("Relu", ["x"], [name]) for name in outputs],
+        "heads",
+        [value("x", onnx.TensorProto.FLOAT, [1, 4])],
+        [value(name, onnx.TensorProto.FLOAT, [1, 4]) for name in outputs],
+    )
+    return onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid("", OPSET)])
+
+
+def test_fixed_output_ranges_quantize_only_the_named_outputs(load_script: Callable[[str], ModuleType]) -> None:
+    precision = load_script("precision")
+    model = _heads_graph()
+
+    fixed = precision.fix_output_ranges(model, {"class_logit_0": [-12.0, 4.0]})
+
+    assert [node.op_type for node in fixed.graph.node] == ["Relu"] * 6 + ["QuantizeLinear", "DequantizeLinear"]
+    assert [value.name for value in fixed.graph.output] == [value.name for value in model.graph.output]
+    assert [node.op_type for node in model.graph.node] == ["Relu"] * 6
+    assert precision.quantization_parameters(-12.0, 4.0) == (16 / 255, 63)
+    with pytest.raises(ValueError, match="must contain 0"):
+        precision.quantization_parameters(-28.38, 0.0)
+    with pytest.raises(ValueError, match="no graph output named"):
+        precision.fix_output_ranges(model, {"class_logit_3": [-12.0, 4.0]})
+
+
+@pytest.mark.parametrize("precision", ["w16a16", "w8a16", "w8a8"])
+def test_only_the_int8_build_compiles_a_copy_with_fixed_output_ranges(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    precision: str,
+) -> None:
+    recipe = load_script("compile")
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, precision, recipe.COMPONENT_ID)
+    if precision == "w8a8":
+        parameters = {**parameters, "calibration_samples": 2}
+    source = tmp_path / "model.onnx"
+    onnx.save(_heads_graph(), source)
+    compiled = []
+
+    def record(path: str, **_: object) -> None:
+        compiled.append((path, [node.op_type for node in onnx.load(path).graph.node]))
+
+    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
+    monkeypatch.setattr(recipe, "calibration_images", lambda dataset, count: np.zeros((count, 640, 640, 3), np.float32))
+    monkeypatch.setattr(recipe, "onnx_source", record)
+
+    with pytest.raises(RuntimeError, match="expected one MPK"):
+        recipe.compile_model(source, tmp_path / "out", precision, tmp_path / "coco.tgz")
+
+    ((path, operators),) = compiled
+    if precision == "w8a8":
+        assert path != str(source)
+        assert operators[6:] == ["QuantizeLinear", "DequantizeLinear"] * len(parameters["output_ranges"])
+    else:
+        assert path == str(source)
+        assert operators == ["Relu"] * 6
+    assert [node.op_type for node in onnx.load(source).graph.node] == ["Relu"] * 6
+
+
+@pytest.mark.parametrize("precision", ["w16a16", "w8a16"])
+def test_compile_rejects_fixed_output_ranges_without_int8_activations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], precision: str
+) -> None:
+    recipe = load_script("compile")
+    parameters = {"precision": precision, "output_ranges": {"class_logit_0": [-12.0, 4.0]}}
+    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
+
+    with pytest.raises(ValueError, match="needs a w8a8 build"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", precision, None)

@@ -10,6 +10,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import onnx
 from afe.apis.defines import (
     BiasCorrectionType,
     HistogramMSEMethod,
@@ -26,6 +27,7 @@ from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import calibration_images
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
+from precision import fix_output_ranges
 from sima_utils.data.data_generator import DataGenerator
 from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
 
@@ -87,9 +89,18 @@ def audit_mpk(archive: Path) -> None:
         raise RuntimeError(f"MPK output interface mismatch: {outputs}")
 
 
+def fixed_range_graph(source: Path, directory: Path, ranges: dict[str, list[float]]) -> Path:
+    """Write a copy of the converted graph whose named outputs keep the profile's fixed INT8 ranges."""
+    path = directory / source.name
+    onnx.save(fix_output_ranges(onnx.load(source), ranges), path)
+    return path
+
+
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     precision = str(parameters["precision"])
+    if "output_ranges" in parameters and precision != "w8a8":
+        raise ValueError(f"output_ranges fixes INT8 activation ranges, so it needs a w8a8 build, not {precision}")
     calibration_bins = int(parameters["calibration_bins"]) if precision == "w8a8" else None
     quantization = _quantization(precision, calibration_bins)
     calibration_data = None
@@ -104,6 +115,10 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         build_dir = Path(temporary)
+        # The INT8 build fixes the class-logit ranges: Histogram MSE ends the 80x80 one at 0 (score 0.5) and
+        # stretches the 40x40 and 20x20 ones below -99, a step of 0.4 to 0.5 per code.
+        if "output_ranges" in parameters:
+            source = fixed_range_graph(source, build_dir, parameters["output_ranges"])
         importer = onnx_source(
             str(source), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW", flexible_batch_size=True
         )

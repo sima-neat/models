@@ -52,7 +52,16 @@ build_profiles:
     calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+        parameters:
+          precision: w8a8
+          calibration_bins: 2048
+          calibration_samples: 20
+          # A class logit below -7 scores under 0.001, and lows of -8 to -16 scored the same on the host; 4 is
+          # above the largest FP32 logit on 1,000 COCO val2017 images (3.65).
+          output_ranges:
+            class_logit_0: [-12.0, 4.0]
+            class_logit_1: [-12.0, 4.0]
+            class_logit_2: [-12.0, 4.0]
 
   w8a16:
     components:
