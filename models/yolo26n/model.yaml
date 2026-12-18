@@ -55,8 +55,8 @@ build_profiles:
         parameters:
           precision: w8a8
           calibration_bins: 2048
-          # DevKit COCO mAP: sets of 20 0.3797 to 0.3838; 50, 100, 200 (CI's 20 extended) 0.3861, 0.3858, 0.3852;
-          # a disjoint 100 0.3905. 100 is the smallest count with an independent repeat; +50 s, +0.4 GiB to quantize.
+          # 100 is the only count above 20 measured on two draws: 0.3858 and 0.3905 COCO mAP on a DevKit, against 0.3797
+          # to 0.3838 for four sets of 20. 50 scored 0.3861 on one draw. 100 adds about 50 s to quantization.
           calibration_samples: 100
           # Fixes the class-logit INT8 ranges: calibration ends the 80x80 one at 0, so no score passes 0.5, and gives
           # the others a step of 0.40 to 0.52. Below -7 a logit scores under 0.001, and 4 tops the FP32 maximum, 3.65.
