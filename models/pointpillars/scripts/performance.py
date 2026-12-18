@@ -31,6 +31,7 @@ MAX_PILLARS, POINTS_PER_PILLAR, POINT_FEATURES = 12000, 32, 10
 PILLAR_FEATURES = 64
 # KITTI scans cropped to the front camera's view fill 3,000 to 9,000 pillars.
 BENCHMARK_PILLARS = 8000
+# The first of surgery.SEEDS, so the benchmark input is the export check's first synthetic input.
 BENCHMARK_SEED = 485
 WARMUP_FRAMES = 100
 MEASURED_FRAMES = 1000
@@ -289,8 +290,8 @@ def write_report(
         benchmark,
         models,
         workload=(
-            f"{BENCHMARK_PILLARS} seeded decorated pillars, pfn, the scatter onto the {GRID_ROWS}x{GRID_COLS} grid "
-            f"on the CPU, and backbone, pipelined {QUEUE_DEPTH} frames deep; {NOT_TIMED}"
+            f"{BENCHMARK_PILLARS} seeded decorated pillars, pfn, the scatter onto the {GRID_ROWS}x{GRID_COLS} float32 "
+            f"grid in Python on the CPU, and backbone, pipelined {QUEUE_DEPTH} frames deep; {NOT_TIMED}"
         ),
         telemetry=throughput.telemetry,
         components=components,
