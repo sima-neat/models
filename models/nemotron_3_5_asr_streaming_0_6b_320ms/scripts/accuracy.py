@@ -10,7 +10,8 @@ encoder states, and scores the transcripts against the dataset's own transcripti
 model_inputs.fleurs and model_inputs.librispeech read the recordings, model_report.speech_accuracy runs them, and
 model_report.speech_error_rates gives the word and character error rates with the shared English normalization
 and the word error rate as written, and for Japanese, which is written without spaces, the character error rate
-alone. --limit caps each dataset at a seeded sample, and a dataset with fewer recordings is scored whole.
+alone. --limit caps each dataset at a seeded sample, and a dataset with fewer recordings is scored whole. FLEURS
+Japanese is capped at DATASET_SAMPLES's seeded sample of its own, which keeps the job within its time limit.
 
 Transcriber runs the model: log-mel features, the cached BF16 encoder and the INT8 CPU decoder. The encoder runs
 through a hand-built Graph with BF16 tensor input and accelerator-only inference, because its state tensors then
@@ -45,6 +46,9 @@ DATASETS: dict[str, ModuleType] = {
 # prompt_dictionary; score() switches it to each dataset's.
 PROMPT_LANGUAGE = "en-US"
 PROMPT_LANGUAGES = {"fleurs-en-us-test": "en-US", "librispeech-val": "en-US", "fleurs-ja-jp-test": "ja-JP"}
+# A dataset's own cap, below --limit. FLEURS Japanese whole is 2.4 hours of audio, about 19 minutes on a DevKit,
+# which would take the benchmark job past its 45: a seeded 200 of its 650 recordings take about 6.
+DATASET_SAMPLES = {"fleurs-ja-jp-test": 200}
 # The language of each dataset's references, which the shared normalization and the choice of metrics need.
 TRANSCRIPT_LANGUAGES = {"fleurs-en-us-test": "en", "librispeech-val": "en", "fleurs-ja-jp-test": "ja"}
 
@@ -373,8 +377,9 @@ def score(
     transcriber.language_prompt = transcriber.prompt_index(prompt)
     available = reader.recordings(dataset)
     # --limit caps each dataset, and one with fewer recordings is scored whole, so FLEURS stays whole beside a
-    # capped LibriSpeech.
-    recordings = subset.sample(available, None if limit is None else min(limit, len(available)))
+    # capped LibriSpeech. A dataset with a cap of its own takes the smaller of the two.
+    caps = [cap for cap in (limit, DATASET_SAMPLES.get(name)) if cap is not None]
+    recordings = subset.sample(available, min(*caps, len(available)) if caps else None)
     audio = (reader.read_audio(dataset, recording) for recording in recordings)
     transcripts, inference_seconds = speech_accuracy.transcribe_recordings(
         transcriber.transcribe, audio, total=len(recordings)
