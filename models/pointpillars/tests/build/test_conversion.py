@@ -234,8 +234,9 @@ def test_the_backbone_graph_returns_the_heads_channels_first(tmp_path: Path, sur
         np.testing.assert_allclose(actual.numpy(), wanted.numpy())
 
 
-def test_upstream_parity_catches_a_changed_weight(
-    tmp_path: Path, surgery: ModuleType, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("case", ["valid", "changed_weight"])
+def test_upstream_parity_compares_the_export_with_openpcdet(
+    tmp_path: Path, surgery: ModuleType, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     pytest.importorskip("onnxsim")
     pytest.importorskip("onnxruntime")
@@ -254,9 +255,10 @@ def test_upstream_parity_catches_a_changed_weight(
         paths.append(tmp_path / surgery.GRAPHS[component_id])
         surgery._export(graphs[component_id], component_id, paths[-1])
 
-    errors = surgery.upstream_parity_errors(pointpillars, paths)
 
-    assert max(errors.values()) < surgery.PFN_TOLERANCE
+    if case == "valid":
+        assert max(surgery.upstream_parity_errors(pointpillars, paths).values()) < surgery.PFN_TOLERANCE
+        return
     model = onnx.load(paths[0])
     weight = model.graph.initializer[0]
     values = onnx.numpy_helper.to_array(weight) * 1.1
@@ -297,8 +299,20 @@ def _graph(interface: dict[str, list[int]], inputs: int, opset: int, elem_type: 
     return helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
 
 
-@pytest.mark.parametrize("case", ["valid", "order", "shape", "dtype", "opset", "external"])
-def test_validate_export_requires_the_component_interface(tmp_path: Path, surgery: ModuleType, case: str) -> None:
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("valid", None),
+        ("order", "expected inputs and outputs"),
+        ("shape", "bev must be float32"),
+        ("dtype", "bev must be float32"),
+        ("opset", "The export requires opset"),
+        ("external", "every weight must be inside the file"),
+    ],
+)
+def test_validate_export_requires_the_component_interface(
+    tmp_path: Path, surgery: ModuleType, case: str, message: str | None
+) -> None:
     interface = {**surgery.INPUTS["backbone"], **surgery.OUTPUTS["backbone"]}
     opset, elem_type = onnx_opset_version(), onnx.TensorProto.FLOAT
     if case == "order":
@@ -321,7 +335,7 @@ def test_validate_export_requires_the_component_interface(tmp_path: Path, surger
     if case == "valid":
         surgery.validate_export(path, "backbone")
         return
-    with pytest.raises(ValueError, match="every weight must be inside the file" if case == "external" else None):
+    with pytest.raises(ValueError, match=message):
         surgery.validate_export(path, "backbone")
 
 

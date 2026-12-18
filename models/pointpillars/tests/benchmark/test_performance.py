@@ -23,6 +23,7 @@ def test_mpk_arguments_name_exactly_both_components(load_script: Callable[[str],
 def test_the_benchmark_input_is_the_conversion_checks_synthetic_pillars(
     load_script: Callable[[str], ModuleType],
 ) -> None:
+    pytest.importorskip("onnx")
     script, surgery = load_script("performance"), load_script("surgery")
 
     pillars, rows, cols = script.benchmark_pillars()
