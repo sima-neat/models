@@ -377,7 +377,9 @@ its components in one invocation named after it. The recipe does this:
   Compiler 3.0.0.2, `Model.compile` takes extra keyword arguments through
   `**kwargs` and raises no error for one it never reads, so a leftover argument
   looks like a setting and changes nothing.
-- It quantizes each published graph as it is. It then writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
+- It quantizes each published graph as it is, or, for a profile with
+  precision marks, the copy that carries them (see [`surgery.py`](#surgerypy)).
+  It then writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
   `<output-dir>/<component-id>/` for each component, by passing
   `<model-id>_<profile-id>` to the compiler as the model name. A profile with
   several components adds `_<component-id>` to both.

@@ -205,7 +205,7 @@ PYTHONPATH=tools python models/yolo26n/scripts/compile.py \
 
 `compile.py` works in two parts:
 
-1. It quantizes the graph that `convert.py` wrote. The `w8a8` build profile uses 20 calibration images to choose its INT8 ranges, except those of the class-logit outputs, which it fixes with a QuantizeLinear/DequantizeLinear pair on a copy of the graph.
+1. It quantizes the graph that `convert.py` wrote. The `w8a8` build profile uses 20 calibration images to choose its INT8 ranges, except those of `class_logit_0` to `class_logit_2`, which it fixes with a QuantizeLinear and DequantizeLinear (QDQ) pair after each, on a copy of the graph.
 2. It writes one MPK per model component. An MPK is the archive a DevKit runs.
 
 `compile.py` takes one `--model` per file the conversion wrote. YOLO26n writes one file. A
