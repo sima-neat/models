@@ -168,6 +168,52 @@ def test_mixed_precision_requires_a_matching_profile(load_script, monkeypatch, t
         recipe.compile_model(tmp_path / "source.onnx", tmp_path / "model", profile, None)
 
 
+@pytest.mark.parametrize("profile_id", ["w16a16", "w8a8_mixed", "w8a16"])
+def test_quantize_gets_the_ten_calibration_images_only_for_int8_activations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    encode_image: Callable[..., bytes],
+    write_tar_gz: Callable[[Path, dict[str, bytes]], Path],
+    profile_id: str,
+) -> None:
+    recipe = load_script("compile")
+    # Twelve cal images, each one colour that names it, so the samples show which images were taken and in what order.
+    archive = write_tar_gz(
+        tmp_path / "cal.tgz",
+        {f"nyu_depth_v2/cal/rgb_{index:05d}.jpg": encode_image(64, 48, (index * 20, 0, 0)) for index in range(12)},
+    )
+    source = tmp_path / "source.onnx"
+    onnx.save(helper.make_model(helper.make_graph([], "empty", [], [])), source)
+    quantized = []
+
+    class Loaded:
+        def quantize(self, calibration_data, **kwargs):
+            quantized.append(calibration_data)
+            return SimpleNamespace(
+                compile=lambda output_path, **kwargs: (Path(output_path) / "model_mpk.tar.gz").touch()
+            )
+
+    monkeypatch.setattr(recipe, "onnx_source", lambda *args: "importer")
+    monkeypatch.setattr(recipe, "load_model", lambda importer, target: Loaded())
+    monkeypatch.setattr(recipe, "DataGenerator", lambda inputs: inputs)
+    monkeypatch.setattr(recipe, "convert_data_generator_to_iterable", lambda generator: generator)
+    monkeypatch.setattr(recipe, "annotate_bf16_regions", lambda model, regions: None)
+    monkeypatch.setattr(recipe, "audit_mpk", lambda archive: None)
+
+    recipe.compile_model(source, tmp_path / "model", profile_id, archive)
+
+    (data,) = quantized
+    if profile_id != "w8a8_mixed":
+        assert data is None
+        return
+    (samples,) = data.values()
+    assert list(data) == ["pixel_values"] and samples.shape == (10, 392, 518, 3)
+    calibration = load_script("calibration")
+    red = (np.arange(10, dtype=np.float32) * 20 / 255 - calibration.MEAN[0]) / calibration.STD[0]
+    np.testing.assert_allclose(samples[:, 196, 259, 0], red, atol=1e-5)
+
+
 def test_fidelity_samples_are_the_declared_selection_preprocessed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

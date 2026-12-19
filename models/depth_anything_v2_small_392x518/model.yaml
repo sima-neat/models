@@ -13,12 +13,13 @@ architecture: depth_anything_2
 license:
   spdx: Apache-2.0
   redistribution: allowed
-  attribution: Derived from depth-anything/Depth-Anything-V2-Small-hf and distributed under Apache-2.0.
+  attribution: Derived from depth-anything/Depth-Anything-V2-Small and distributed under Apache-2.0.
 
 upstream:
   repository: https://huggingface.co/onnx-community/depth-anything-v2-small
   revision: 4472b7362082ad9968fee890ca0f1e5aca36b93d
-  derived_from: https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf/tree/5426e4f0f36572d16453bbda7a8389317b1bef99
+  # The ONNX card names this repository as its base; the pin is its last revision before the ONNX upload (2024-06-14).
+  derived_from: https://huggingface.co/depth-anything/Depth-Anything-V2-Small/tree/d567415e3e53063b040588dbd33830c3b5fbe7c3
 
 resources:
   license:

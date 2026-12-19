@@ -44,6 +44,17 @@ def test_score_caps_predictions_at_ten_metres_and_counts_delta1_per_pixel(
     assert delta1 == 0.0
 
 
+def test_score_caps_a_far_prediction_at_ten_metres(load_script: Callable[[str], ModuleType]) -> None:
+    accuracy = load_script("accuracy")
+    # Inverse depth 1/10, 1/10, 1/2 at disparity 0, 1, 2 fits s = 1/5, t = 1/30: inverse depths 1/30, 7/30, 13/30.
+    # The first pixel predicts 30 m before the cap and 10 m after it.
+    abs_rel, delta1 = accuracy.score(np.array([[0.0, 1.0, 2.0]]), np.array([[10.0, 10.0, 2.0]], np.float32))
+
+    assert abs_rel == pytest.approx((0 + (10 - 30 / 7) / 10 + (30 / 13 - 2) / 2) / 3)
+    # 10 m against 10 m and 30/13 m against 2 m are within 1.25x; 30/7 m against 10 m is not.
+    assert delta1 == pytest.approx(2 / 3)
+
+
 def test_resize_align_corners_keeps_the_corners(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
     image = np.arange(12, dtype=np.float64).reshape(3, 4)
