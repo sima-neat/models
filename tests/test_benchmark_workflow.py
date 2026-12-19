@@ -529,8 +529,10 @@ def test_benchmarks_run_only_when_requested() -> None:
     assert performance_evidence["with"]["if-no-files-found"] == "error"
 
     accuracy = step(steps, "Measure accuracy on DevKit")
+    assert "github.ref_name == 'test/1591-stop-parity'" in step(steps, "Compare text stopping rules")["if"]
     assert accuracy["if"] == (
-        "${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' && "
+        "${{ !cancelled() && github.ref_name != 'test/1591-stop-parity' && "
+        "steps.build.outcome == 'success' && steps.core.outcome == 'success' && "
         "steps.dataset-cache.outcome == 'success' && "
         "(env.BENCHMARK_RUNNER != 'mole' || steps.mole.outcome == 'success') && "
         "steps.stages.outputs.accuracy == 'true' }}"
@@ -539,7 +541,9 @@ def test_benchmarks_run_only_when_requested() -> None:
         'scripts/run_model_accuracy.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _accuracy'
     )
     accuracy_evidence = step(steps, "Retain accuracy evidence")
-    assert accuracy_evidence["if"] == "always() && steps.stages.outputs.accuracy == 'true'"
+    assert accuracy_evidence["if"] == (
+        "always() && github.ref_name != 'test/1591-stop-parity' && steps.stages.outputs.accuracy == 'true'"
+    )
     assert accuracy_evidence["with"]["name"] == f"accuracy-{artifact_suffix}"
     assert accuracy_evidence["with"]["if-no-files-found"] == "error"
     for name in ("Install trusted dataset tooling", "Configure dataset reader credentials",
