@@ -216,6 +216,37 @@ class _Clock:
 
 
 @pytest.fixture
+def encode_image() -> Callable[..., bytes]:
+    """Encodes a width x height image of one RGB colour as PNG bytes."""
+    import cv2
+    import numpy as np
+
+    def encode(width: int, height: int, colour: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+        image = np.zeros((height, width, 3), np.uint8)
+        image[:] = colour[::-1]  # OpenCV writes BGR.
+        ok, encoded = cv2.imencode(".png", image)
+        assert ok
+        return encoded.tobytes()
+
+    return encode
+
+
+@pytest.fixture
+def write_tar_gz() -> Callable[[Path, dict[str, bytes]], Path]:
+    """Writes a gzip tar archive at the path that holds each named file with its content."""
+
+    def write(path: Path, files: dict[str, bytes]) -> Path:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, content in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+        return path
+
+    return write
+
+
+@pytest.fixture
 def speech_measurement_clock(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> _Clock:
     """Lets a speech model's performance.py run without a DevKit.
 

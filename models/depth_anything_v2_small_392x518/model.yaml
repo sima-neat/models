@@ -1,0 +1,111 @@
+display_name: Depth Anything V2 Small 518×392
+description: Estimates relative depth for every pixel of a 392×518 (4:3) image with a ViT-S encoder and DPT head.
+example_app: https://developer.sima.ai/examples/app/depth-estimation%2Fdepth-estimator
+model_type: vision
+tasks: [depth_estimation]
+
+modalities:
+  inputs: [image]
+  outputs: [depth_map]
+
+architecture: depth_anything_2
+
+license:
+  spdx: Apache-2.0
+  redistribution: allowed
+  attribution: Derived from depth-anything/Depth-Anything-V2-Small and distributed under Apache-2.0.
+
+upstream:
+  repository: https://huggingface.co/onnx-community/depth-anything-v2-small
+  revision: 4472b7362082ad9968fee890ca0f1e5aca36b93d
+  # The ONNX card names this repository as its base; the pin is its last revision before the ONNX upload (2024-06-14).
+  derived_from: https://huggingface.co/depth-anything/Depth-Anything-V2-Small/tree/d567415e3e53063b040588dbd33830c3b5fbe7c3
+
+resources:
+  license:
+    # The checkpoint repository omits LICENSE. The Depth Anything V2 repository carries the Apache-2.0 text.
+    source:
+      uri: https://raw.githubusercontent.com/DepthAnything/Depth-Anything-V2/a561b849ebae10a6f5ef49e26c83cbbcd36c71bf/LICENSE
+      sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+      size_bytes: 11357
+    install_path: licenses/LICENSE
+
+# The ONNX export has dynamic shapes; the conversion folds it (surgery.py) to 1x3x392x518: a 640x480 frame with 392
+# on the short side, both sides multiples of 14. That is 1037 tokens instead of the 518x686 build's 1814.
+conversion:
+  source:
+    uri: hf://models/onnx-community/depth-anything-v2-small@4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx
+    sha256: afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c
+    size_bytes: 99060839
+  # w16a16 and w8a16 compile the folded graph; w8a8_mixed, which has bf16_regions, the one with batched projections.
+  outputs: [model.onnx, model_batched.onnx]
+
+compilation:
+  format: onnx
+  source: conversion
+
+calibrations:
+- id: nyu-depth-v2-cal
+  dataset: {id: nyu-depth-v2, variant: cal, sha256: 2fdf34652b47f3b2c4b28917f2c06bc25347e4a3ac480a5bfc040c91497ebb0b, size_bytes: 48030102}
+
+build_profiles:
+  w16a16:
+    components:
+      model:
+        parameters:
+          precision: w16a16
+          input_name: pixel_values
+          input_shape: [1, 3, 392, 518]
+
+  # BF16 normalization, residual adds and attention retain INT8 learned projections and depth head.
+  w8a8_mixed:
+    calibration_dataset: nyu-depth-v2-cal
+    components:
+      model:
+        parameters:
+          precision: w8a8
+          input_name: pixel_values
+          input_shape: [1, 3, 392, 518]
+          calibration_samples: 10
+          bf16_regions: [normalization_residual, attention]
+
+  # BF16 activations preserve relative-depth accuracy; INT8 weights use per-token dynamic quantization.
+  w8a16:
+    components:
+      model:
+        parameters:
+          precision: w8a16
+          input_name: pixel_values
+          input_shape: [1, 3, 392, 518]
+
+numerical_fidelity:
+  status: diagnostic
+  dataset: {id: nyu-depth-v2, variant: val, sha256: 6e94b032248af78cc091b6a295808fc95ed4830d32e5084f1e7ec3797eec679e, size_bytes: 156136510}
+  selection: {method: seeded_random_without_replacement, seed: 42, offset: 0, samples: 5}
+  outputs: [predicted_depth]
+
+accuracy:
+  # NYU's official 654-image test split, scored with the MiDaS protocol Depth Anything reports (see accuracy.py).
+  datasets:
+  - {id: nyu-depth-v2, variant: val, sha256: 6e94b032248af78cc091b6a295808fc95ed4830d32e5084f1e7ec3797eec679e, size_bytes: 156136510}
+
+performance: {}
+
+# The paper scores 518 pixels on the short side, not this package's 392x518 input.
+# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
+reference_metrics:
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: nyu-depth-v2, split: test}
+  conditions: >-
+    FP32 ONNX on ONNX Runtime CPU; the 654 official NYU test images, bicubic resize to 392x518, ImageNet-normalized;
+    per-image scale-and-shift alignment in inverse depth, as accuracy.py scores
+  metrics: {abs_rel: 0.05519324210215504, delta1: 0.9688673300754627}
+
+# The published table, kept for reference and not shown:
+# reference_metrics:
+# - source: https://arxiv.org/abs/2406.09414v2
+#   dataset: {id: nyu-depth-v2, split: test}
+#   conditions: Zero-shot relative depth, affine-invariant inverse depth, FP32
+#   note: Table 2 of the Depth Anything V2 paper, ViT-S row.
+#   metrics: {abs_rel: 0.053, delta1: 0.973}

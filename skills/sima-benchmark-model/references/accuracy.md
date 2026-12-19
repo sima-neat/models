@@ -200,10 +200,11 @@ mode.
 
 ## FP32 baseline
 
-When no published score matches the package's setup, a model can report an FP32
-baseline: what the unquantized source model scores on the same inputs and
-protocol. The baseline is also what the DevKit accuracy test judges the package
-against. Without one, the published score on the evaluated split is, so declare
+When no published score matches the package's setup, such as a score measured
+at another input size, a model can report an FP32 baseline: what the unquantized
+source model scores on the same inputs and protocol. The baseline is also what
+the DevKit accuracy test judges the package against. Without one, the published
+score on the evaluated split is, so declare
 the baseline before the first run on a dataset whose published score comes from
 a protocol the package cannot match, such as offline decoding of whole
 recordings against a streaming package. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
