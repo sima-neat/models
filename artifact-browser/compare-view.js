@@ -123,7 +123,7 @@ function comparisonTable(columns) {
       ${performance}
       ${group("Accuracy")}
       ${row("Headline metric", columns.map(({ accuracy }) => text(accuracy && `${accuracy.label} ${accuracy.value}`)))}
-      ${row("Published", columns.map(({ accuracy }) => text(accuracy?.reference)))}
+      ${row("Baseline", columns.map(({ accuracy }) => text(accuracy?.reference)))}
     </tbody>
   </table></div>`;
 }

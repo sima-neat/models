@@ -126,21 +126,28 @@ export function orderedMetricNames(names) {
   return [...names].sort((left, right) => rank(left) - rank(right));
 }
 
-// Who measured a reference score: the source model's authors, or the model's baseline script on the
-// package's own inputs. Each is labelled apart, so a baseline never reads as the authors' claim.
+// The only reference the browser shows: the source model scored by the model's baseline script on the
+// package's own inputs, at the precision its conditions name. Scores the source model's authors published stay
+// in model.yaml for engineers and are never shown or compared.
 export const REFERENCE_ORIGINS = {
-  published: { label: "Published", phrase: "published score", title: "Published scores", id: "published-scores" },
   baseline: { label: "Baseline", phrase: "baseline", title: "Baseline", id: "baseline-scores" },
-  fp32_baseline: { label: "FP32 baseline", phrase: "FP32 baseline", title: "FP32 baseline", id: "fp32-baseline-scores" },
 };
 
+// An entry without an origin is a published score. fp32_baseline is the earlier name of a baseline, which
+// catalogs published before the rename still carry.
 export function referenceOrigin(entry) {
-  return entry.origin || "published";
+  const origin = entry.origin || "published";
+  return origin === "fp32_baseline" ? "baseline" : origin;
+}
+
+// The reference entries the browser shows: measured baselines only.
+export function shownReferences(reference) {
+  return (reference || []).filter((entry) => Object.hasOwn(REFERENCE_ORIGINS, referenceOrigin(entry)));
 }
 
 // The reference score of one origin for each metric on a dataset. A result measured on a different dataset has
 // no comparable reference score, even when the metric names match.
-export function referenceScores(reference, datasetId, origin = "published") {
+export function referenceScores(reference, datasetId, origin = "baseline") {
   const scores = {};
   for (const entry of reference || []) {
     if (entry.dataset?.id !== datasetId || referenceOrigin(entry) !== origin) continue;
@@ -151,10 +158,10 @@ export function referenceScores(reference, datasetId, origin = "published") {
   return scores;
 }
 
-// The reference a dataset's scores are compared with: its measured baseline when the model has one, because the
-// baseline ran on the package's own inputs, otherwise its published scores. Null when it has neither.
+// The reference a dataset's scores are compared with: its measured baseline. Null without one, so a model with
+// only published scores shows its DevKit measurements without a difference.
 export function comparisonOrigin(scoresByOrigin) {
-  return ["baseline", "fp32_baseline", "published"].find((origin) => Object.keys(scoresByOrigin[origin] || {}).length) || null;
+  return Object.keys(scoresByOrigin.baseline || {}).length ? "baseline" : null;
 }
 
 // A dataset as readers know it: the name datasets/<id>.yaml gives it, such as "COCO 2017". A dataset without

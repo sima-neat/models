@@ -28,7 +28,8 @@ const speech = {
   'fleurs-en-us-test': {...fleurs, metrics: {cer: 0.02, wer: 0.047}},
   'librispeech-val': {...librispeech, metrics: {wer: 0.0391, cer: 0.0166}},
 };
-const baseline = (dataset, metrics) => ({origin: 'fp32_baseline', dataset, metrics});
+const baseline = (dataset, metrics) => ({origin: 'baseline', dataset, metrics});
+const published = (dataset, metrics, extra = {}) => ({dataset, metrics, source: 'https://example.com/paper', ...extra});
 
 test('every dataset is a row and every metric a column marked with its better direction', () => {
   const html = section(speech, [
@@ -43,38 +44,60 @@ test('every dataset is a row and every metric a column marked with its better di
     'FLEURS 647 4.70% (+0.08) 2.00% (+0.04)',
     'LibriSpeech 2,000 of 2,939 3.91% (−0.10) 1.66% (−0.09)',
   ]);
-  assert.match(html, /aria-label="\+0\.08 from FP32 baseline 4\.62%" data-tooltip="FP32 baseline 4\.62%"/);
-  assert.equal(caption(html), '(±) Difference from the FP32 baseline, in percentage points.');
+  assert.match(html, /aria-label="\+0\.08 from Baseline 4\.62%" data-tooltip="Baseline 4\.62%"/);
+  assert.equal(caption(html), '(±) Difference from the baseline, in percentage points.');
   assert.match(html, /evaluated on FLEURS using 647 samples and on LibriSpeech using 2,000 of 2,939 samples\./);
 });
 
-test('a baseline is the reference under its own label', () => {
+test('a legacy FP32 baseline from an older catalog shows under the neutral Baseline label', () => {
   const html = section({'fleurs-en-us-test': speech['fleurs-en-us-test']}, [
-    {origin: 'baseline', dataset: {id: 'fleurs', split: 'test'}, metrics: {wer: 0.0462}},
+    {origin: 'fp32_baseline', dataset: {id: 'fleurs', split: 'test'}, metrics: {wer: 0.0462}, conditions: 'FP32'},
   ]);
+  assert.doesNotMatch(html, /FP32 baseline/);
+  assert.match(html, /<p class="disclosure-text">FP32\.<\/p>/);
   assert.match(html, /aria-label="\+0\.08 from Baseline 4\.62%"/);
   assert.equal(caption(html), '(±) Difference from the baseline, in percentage points.');
 });
 
-test('the FP32 baseline is the reference when a dataset also has published scores', () => {
+test('published scores never show, even where they score a metric the baseline does not', () => {
   const html = section({'fleurs-en-us-test': speech['fleurs-en-us-test']}, [
-    {dataset: {id: 'fleurs', split: 'test'}, metrics: {wer: 0.0451, cer: 0.01}, source: 'https://example.com/paper'},
+    published({id: 'fleurs', split: 'test'}, {wer: 0.0451, cer: 0.01}, {note: 'Paper note'}),
     baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462}),
   ]);
-  // The baseline scores no CER, so CER has no difference: one row compares with one reference.
+  // The baseline scores no CER, so CER has no difference.
   assert.deepEqual(rows(html), ['FLEURS 647 4.70% (+0.08) 2.00%']);
-  assert.equal(caption(html), '(±) Difference from the FP32 baseline, in percentage points.');
-  assert.doesNotMatch(table(html), /Published/);
+  assert.equal(caption(html), '(±) Difference from the baseline, in percentage points.');
+  assert.doesNotMatch(html, /Published|published score|example\.com\/paper|Paper note|4\.51%/);
 });
 
-test('a dataset without a baseline compares with its published score, and the caption names each reference', () => {
+test('a dataset without a baseline shows its DevKit scores without a difference', () => {
   const html = section(speech, [
     baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462}),
-    {dataset: {id: 'librispeech', split: 'test-other'}, metrics: {wer: 0.0381}, source: 'https://example.com/paper'},
+    published({id: 'librispeech', split: 'test-other'}, {wer: 0.0381}),
   ]);
-  assert.match(html, /data-tooltip="Published 3\.81%"/);
-  assert.equal(caption(html), '(±) Difference in percentage points: FLEURS from the FP32 baseline, LibriSpeech from the '
-    + '<a class="measurement-link" href="https://example.com/paper" target="_blank" rel="noreferrer">published score</a>.');
+  assert.deepEqual(rows(html), ['FLEURS 647 4.70% (+0.08) 2.00%', 'LibriSpeech 2,000 of 2,939 3.91% 1.66%']);
+  assert.equal(caption(html), '(±) Difference from the baseline, in percentage points.');
+  assert.doesNotMatch(html, /Published|3\.81%/);
+});
+
+test('a model with only published scores shows DevKit scores alone, and no section without a result', () => {
+  const reference = [published({id: 'fleurs', split: 'test'}, {wer: 0.0451})];
+  const html = section(speech, reference);
+  assert.deepEqual(rows(html), ['FLEURS 647 4.70% 2.00%', 'LibriSpeech 2,000 of 2,939 3.91% 1.66%']);
+  assert.equal(caption(html), undefined);
+  assert.doesNotMatch(html, /Published|published-scores|4\.51%/);
+  assert.equal(accuracyPanel({profile: 'w8a16', reference}, 'speech'), '');
+});
+
+test('a build without a result lists its baseline with the precision its conditions name', () => {
+  const html = accuracyPanel({profile: 'w8a16', reference: [
+    published({id: 'fleurs', split: 'test'}, {wer: 0.0451}),
+    {...baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462}), conditions: 'BF16, 16 kHz', script: 'scripts/baseline_accuracy.py'},
+  ]}, 'speech');
+  assert.match(html, /No accuracy result for this build yet\./);
+  assert.match(html, /<th scope="col">Baseline<\/th>/);
+  assert.match(html, /BF16, 16 kHz\. Measured by scripts\/baseline_accuracy\.py\./);
+  assert.doesNotMatch(html, /Published|4\.51%/);
 });
 
 test('a result with no reference score shows its scores alone', () => {
@@ -104,18 +127,18 @@ test('the table shows four metrics, and a dataset without one of them shows a da
 
 test('only metrics with differences contribute units to the caption', () => {
   const html = section({'scene-flow-val': {id: 'scene-flow', evaluated_samples: 10, available_samples: 10, metrics: {epe: 0.75, d1_all: 0.96}}},
-    [{dataset: {id: 'scene-flow', split: 'test'}, metrics: {epe: 0.73}}]);
+    [baseline({id: 'scene-flow', split: 'test'}, {epe: 0.73})]);
   assert.deepEqual(rows(html), ['scene-flow 10 0.750 px (+0.020) 0.96%']);
-  assert.equal(caption(html), '(±) Difference from the published score, in pixels.');
+  assert.equal(caption(html), '(±) Difference from the baseline, in pixels.');
 });
 
 test('a reference entry\'s note follows the caption, so a gap that is not only quantization says so', () => {
   const note = 'The deployment decodes greedily, so the gap includes decoding differences';
   const html = section({'fleurs-en-us-test': speech['fleurs-en-us-test']}, [
     {...baseline({id: 'fleurs', split: 'test'}, {wer: 0.0462}), note},
-    {dataset: {id: 'fleurs', split: 'test'}, metrics: {wer: 0.0451}, note: 'A note of a reference the table does not use'},
+    published({id: 'fleurs', split: 'test'}, {wer: 0.0451}, {note: 'A note of a reference the table does not use'}),
   ]);
-  assert.equal(caption(html), `(±) Difference from the FP32 baseline, in percentage points. ${note}.`);
+  assert.equal(caption(html), `(±) Difference from the baseline, in percentage points. ${note}.`);
   assert.match(html, /<table aria-describedby="accuracy-caption">/);
 });
 
@@ -150,13 +173,13 @@ test('mixed differences name the unit of each metric', () => {
   assert.match(caption(html), /EPE in pixels and D1-all in percentage points/);
 });
 
-test('each compared metric names its own published source and note', () => {
+test('each compared metric names its own baseline source and note', () => {
   const dataset = {id: 'fleurs', split: 'test'};
-  const published = (metrics, path, note) => ({dataset, metrics, source: 'https://example.com/' + path, note});
+  const sourced = (metrics, path, note) => ({...baseline(dataset, metrics), source: 'https://example.com/' + path, note});
   const html = section(speech, [
-    published({wer_as_written: 0.05}, 'unused', 'Unused note'),
-    published({wer: 0.04}, 'words', 'Word note'),
-    published({cer: 0.01}, 'characters', 'Character note'),
+    sourced({wer_as_written: 0.05}, 'unused', 'Unused note'),
+    sourced({wer: 0.04}, 'words', 'Word note'),
+    sourced({cer: 0.01}, 'characters', 'Character note'),
     baseline({id: 'librispeech'}, {wer: 0.04}),
   ]);
   assert.match(caption(html), /FLEURS WER from the <a [^>]*href="https:\/\/example\.com\/words"/);
