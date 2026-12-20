@@ -1,5 +1,5 @@
 """A model's benchmark declarations: what scripts/performance.py and scripts/accuracy.py must report, and for
-which build profiles, plus the reference scores its authors published.
+which build profiles, plus reference scores for the source model.
 
 datasets/<id>.yaml says which accuracy metrics every model must report on that dataset, by the model's task, so
 model.yaml names only the datasets accuracy evaluates.
@@ -19,8 +19,12 @@ from .errors import ValidationError
 
 BENCHMARK_STAGES = ("performance", "accuracy")
 SCRIPTS = {"performance": "scripts/performance.py", "accuracy": "scripts/accuracy.py"}
-# An optional host script that measures a reference_metrics entry with origin fp32_baseline; no stage runs it.
-FP32_BASELINE_SCRIPT = "scripts/fp32_baseline_accuracy.py"
+# The host script that measures a reference_metrics entry of each baseline origin. No stage runs them.
+# fp32_baseline is the earlier origin; models that still declare it keep their published scores.
+BASELINE_SCRIPTS = {
+    "baseline": "scripts/baseline_accuracy.py",
+    "fp32_baseline": "scripts/fp32_baseline_accuracy.py",
+}
 ACCURACY_REQUIREMENTS = "scripts/requirements-accuracy.txt"
 PERFORMANCE_REQUIREMENTS = "scripts/requirements-performance.txt"
 DATASET_REQUIREMENTS_DIR = "datasets"
@@ -122,15 +126,20 @@ def validate_benchmark_declarations(model: dict[str, Any], directory: Path) -> N
 def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str], directory: Path) -> None:
     """Each reference score names an accuracy metric, in the metric's unit, at most once per origin and dataset.
 
-    An FP32 baseline is measured on one of the model's accuracy datasets by the model's baseline script.
+    A baseline is measured on one of the model's accuracy datasets by the model's baseline script, and only one
+    baseline can decide the reference check for a dataset.
     """
+    baseline_datasets: set[str] = set()
     seen: set[tuple[str, str, str]] = set()
     for index, entry in enumerate(entries):
         label = f"{directory}: reference_metrics[{index}]"
         origin, dataset = entry.get("origin", "published"), entry["dataset"]["id"]
-        if origin == "fp32_baseline":
+        if origin in BASELINE_SCRIPTS:
             if dataset not in datasets:
-                raise ValidationError(f"{label}: the FP32 baseline's dataset {dataset} is not an accuracy dataset")
+                raise ValidationError(f"{label}: the baseline's dataset {dataset} is not an accuracy dataset")
+            if dataset in baseline_datasets:
+                raise ValidationError(f"{label}: {dataset} already has a baseline")
+            baseline_datasets.add(dataset)
             if not (directory / entry["script"]).is_file():
                 raise ValidationError(f"{label}: needs {entry['script']}")
         for name, value in entry["metrics"].items():

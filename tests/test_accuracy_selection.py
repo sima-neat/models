@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCURACY_SCRIPTS = sorted(ROOT.glob("models/*/scripts/accuracy.py"))
-SELECTING_SCRIPTS = sorted([*ACCURACY_SCRIPTS, *ROOT.glob("models/*/scripts/fp32_baseline_accuracy.py")])
+SELECTING_SCRIPTS = sorted([*ACCURACY_SCRIPTS, *ROOT.glob("models/*/scripts/*baseline_accuracy.py")])
 # The shared draws. Every script draws with subset.sample, or with fleurs.sample, which wraps it (Nemotron 80 ms).
 SHARED_DRAWS = {"subset.sample", "fleurs.sample"}
 SEEDED_DRAWS = {"random.Random", "Random"}

@@ -48,6 +48,14 @@ test('every dataset is a row and every metric a column marked with its better di
   assert.match(html, /evaluated on FLEURS using 647 samples and on LibriSpeech using 2,000 of 2,939 samples\./);
 });
 
+test('a baseline is the reference under its own label', () => {
+  const html = section({'fleurs-en-us-test': speech['fleurs-en-us-test']}, [
+    {origin: 'baseline', dataset: {id: 'fleurs', split: 'test'}, metrics: {wer: 0.0462}},
+  ]);
+  assert.match(html, /aria-label="\+0\.08 from Baseline 4\.62%"/);
+  assert.equal(caption(html), '(±) Difference from the baseline, in percentage points.');
+});
+
 test('the FP32 baseline is the reference when a dataset also has published scores', () => {
   const html = section({'fleurs-en-us-test': speech['fleurs-en-us-test']}, [
     {dataset: {id: 'fleurs', split: 'test'}, metrics: {wer: 0.0451, cer: 0.01}, source: 'https://example.com/paper'},

@@ -62,6 +62,7 @@ test('a dataset compares with its FP32 baseline, and with its published scores o
   assert.equal(comparisonOrigin({published, fp32_baseline: {matching_score: 0.2783}}), 'fp32_baseline');
   assert.equal(comparisonOrigin({published, fp32_baseline: {}}), 'published');
   assert.equal(comparisonOrigin({published: {}, fp32_baseline: {}}), null);
+  assert.equal(comparisonOrigin({published, baseline: {matching_score: 0.28}}), 'baseline');
 });
 
 test('a difference is signed and in the score\'s display unit', () => {

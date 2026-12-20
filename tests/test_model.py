@@ -460,32 +460,48 @@ def _fp32_baseline(**settings) -> dict:
     }
 
 
-def test_an_fp32_baseline_sits_beside_a_published_score_of_its_dataset(tmp_path: Path) -> None:
+def _baseline(**settings) -> dict:
+    return _fp32_baseline(origin="baseline", script="scripts/baseline_accuracy.py", **settings)
+
+
+@pytest.mark.parametrize("baseline", [_fp32_baseline(), _baseline()])
+def test_a_baseline_sits_beside_a_published_score_of_its_dataset(tmp_path: Path, baseline: dict) -> None:
     directory, authored = _benchmarked_model(tmp_path, "accuracy")
-    (directory / "scripts" / "fp32_baseline_accuracy.py").write_text("", encoding="utf-8")
+    (directory / baseline["script"]).write_text("", encoding="utf-8")
     published = _reference_metrics(dataset={"id": "imagenet-2012", "split": "mini"}, metrics={"top1_accuracy": 0.6})
-    authored["reference_metrics"] = [published, _fp32_baseline()]
+    authored["reference_metrics"] = [published, baseline]
 
     model = validate_model(directory, authored, SCHEMA)
 
-    assert model["reference_metrics"] == [published, _fp32_baseline()]
+    assert model["reference_metrics"] == [published, baseline]
 
 
 @pytest.mark.parametrize(
     ("baseline", "script", "expected"),
     [
+        (_baseline(), False, "needs scripts/baseline_accuracy.py"),
+        (_baseline(dataset={"id": "coco-2017", "split": "val"}), True, "coco-2017 is not an accuracy dataset"),
         (_fp32_baseline(), False, "needs scripts/fp32_baseline_accuracy.py"),
         (_fp32_baseline(dataset={"id": "coco-2017", "split": "val"}), True, "coco-2017 is not an accuracy dataset"),
     ],
 )
-def test_an_fp32_baseline_needs_its_script_and_an_accuracy_dataset(
+def test_a_baseline_needs_its_script_and_an_accuracy_dataset(
     tmp_path: Path, baseline: dict, script: bool, expected: str
 ) -> None:
     directory, authored = _benchmarked_model(tmp_path, "accuracy")
     if script:
-        (directory / "scripts" / "fp32_baseline_accuracy.py").write_text("", encoding="utf-8")
+        (directory / baseline["script"]).write_text("", encoding="utf-8")
     authored["reference_metrics"] = [baseline]
     with pytest.raises(ValidationError, match=expected):
+        validate_model(directory, authored, SCHEMA)
+
+
+def test_only_one_baseline_can_decide_the_reference_for_a_dataset(tmp_path: Path) -> None:
+    directory, authored = _benchmarked_model(tmp_path, "accuracy")
+    authored["reference_metrics"] = [_fp32_baseline(), _baseline()]
+    for entry in authored["reference_metrics"]:
+        (directory / entry["script"]).write_text("", encoding="utf-8")
+    with pytest.raises(ValidationError, match="imagenet-2012 already has a baseline"):
         validate_model(directory, authored, SCHEMA)
 
 
@@ -520,6 +536,10 @@ def test_reference_metrics_accept_scores_of_known_metrics() -> None:
         ([{key: value for key, value in _reference_metrics().items() if key != "conditions"}], "'conditions'"),
         ([_reference_metrics(script="scripts/fp32_baseline_accuracy.py")], "should not be valid"),
         ([_fp32_baseline(source="https://example.com/card")], "should not be valid"),
+        ([_baseline(source="https://example.com/card")], "should not be valid"),
+        # Each baseline origin names its own script.
+        ([_fp32_baseline(origin="baseline")], "scripts/baseline_accuracy.py"),
+        ([_fp32_baseline(script="scripts/baseline_accuracy.py")], "scripts/fp32_baseline_accuracy.py"),
         ([_fp32_baseline(origin="measured")], "'measured' is not one of"),
         ([_reference_metrics(accuracy_gate=False)], "'note' is a required property"),
         ([_reference_metrics(accuracy_gate="no", note="Different decoder.")], "is not of type 'boolean'"),

@@ -16,7 +16,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from model_report import METRICS
 
-from .benchmark_declarations import benchmarked_profiles, recognizes_speech
+from .benchmark_declarations import BASELINE_SCRIPTS, benchmarked_profiles, recognizes_speech
 from .errors import ValidationError
 
 # How far a measured value may fall below the value tests.yaml expects and still pass, relative to that value.
@@ -190,7 +190,7 @@ def _reference_shortfall(
 
 def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[str, float]) -> tuple[str, float] | None:
     """The metric and reference score a build profile's accuracy on one dataset is compared with, or None. The
-    reference is the model's FP32 baseline on the dataset, else the score published for the split the model
+    reference is the model's baseline on the dataset, else the score published for the split the model
     evaluates, and the metric is the first of that reference that tests.yaml expects. Entries with
     accuracy_gate: false are skipped."""
     dataset = model["accuracy"]["datasets"][dataset_name]
@@ -199,7 +199,7 @@ def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[st
         for entry in model.get("reference_metrics", [])
         if entry["dataset"]["id"] == dataset["id"] and entry.get("accuracy_gate", True)
     ]
-    baselines = [entry for entry in on_dataset if entry.get("origin") == "fp32_baseline"]
+    baselines = [entry for entry in on_dataset if entry.get("origin") in BASELINE_SCRIPTS]
     published = [
         entry
         for entry in on_dataset

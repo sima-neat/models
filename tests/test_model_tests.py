@@ -505,6 +505,12 @@ def _reference(origin: str, split: str, *, accuracy_gate: bool | None = None, **
             {"coco_map": 0.45},
             "coco_map 0.45 is below the reference 0.5 by more than 8%",
         ),
+        # A baseline decides the same way.
+        (
+            [_reference("published", "val", coco_map=0.45), _reference("baseline", "val", coco_map=0.5)],
+            {"coco_map": 0.45},
+            "coco_map 0.45 is below the reference 0.5 by more than 8%",
+        ),
         # The first reference metric tests.yaml expects decides.
         ([_reference("published", "val", coco_map=0.5, coco_ap50=0.9)], {"coco_map": 0.47, "coco_ap50": 0.6}, None),
         # A lower-is-better metric misses its reference by rising.

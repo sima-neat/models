@@ -13,7 +13,7 @@ from typing import Any
 
 from .benchmark_declarations import (
     ACCURACY_REQUIREMENTS,
-    FP32_BASELINE_SCRIPT,
+    BASELINE_SCRIPTS,
     PERFORMANCE_REQUIREMENTS,
     SCRIPTS,
     benchmark_runner,
@@ -46,13 +46,11 @@ INFERENCE_SCRIPT = "scripts/inference.py"
 # another module of that name.
 BENCHMARK_SIBLINGS = ("inference", "calibration")
 PACKAGE_INPUT_TOOLING = "tools/model_inputs/package.py"
-# A host script that compares the ONNX source with the published baseline; no stage runs it.
-BASELINE_SCRIPT = "scripts/baseline_accuracy.py"
 # Conversion produces the pinned source, the benchmarks and inference script consume the MPK, the baseline scripts
 # run the source on a host, the conversion, accuracy and performance helpers serve only their stages, and
 # utils/__init__.py holds only its docstring; none changes compilation. utils/compile_helpers.py stays a compile input.
 NON_COMPILE_SCRIPTS = {
-    *SCRIPTS.values(), FP32_BASELINE_SCRIPT, BASELINE_SCRIPT, INFERENCE_SCRIPT, *CONVERSION_FILES,
+    *SCRIPTS.values(), *BASELINE_SCRIPTS.values(), INFERENCE_SCRIPT, *CONVERSION_FILES,
     *(f"{SCRIPTS_DIR}/{helper}" for helper in {*STAGE_HELPERS, HELPER_PACKAGE} - {"utils/compile_helpers.py"}),
 }
 
