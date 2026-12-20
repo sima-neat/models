@@ -209,10 +209,10 @@ in this order:
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    The tiles of a model that Core measures are:
-   - **Pipeline throughput**: the mean inferences per second through the whole pipeline.
-     The pipeline readings cover preprocessing, model inference, and postprocessing, the
-     steps the Execution Graph shows. Postprocessing that a model's README leaves to the
-     application, such as a softmax, is not included.
+   - **Pipeline throughput** measures mean inferences per second. Read the workload to
+     see where timing starts and ends. A benchmark that starts with a prepared tensor
+     excludes the time to prepare it. A native decoder inside the timed pipeline counts
+     towards the result.
    - **Accelerator-only latency**: the mean time the MLA spends executing the compiled
      model, the sum of the stages' `latency_us` values
      ([MLA profiling](benchmarking.md#mla-profiling)). A model measured as a whole across
