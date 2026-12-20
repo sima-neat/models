@@ -515,6 +515,36 @@ def _reference(origin: str, split: str, *, accuracy_gate: bool | None = None, **
 def test_reference_rule_rejects_expected_accuracy_far_below_a_comparable_reference(
     model_dir: Path, reference_metrics: list[dict], expected: dict, error: str | None
 ) -> None:
+    _check_reference_rule(model_dir, "huggingface", reference_metrics, expected, error)
+
+
+@pytest.mark.parametrize(
+    ("reference_metrics", "error"),
+    [
+        # An ONNX model ignores published scores, even without an FP32 baseline to compare with.
+        ([_reference("published", "val", coco_map=0.5)], None),
+        (
+            [
+                _reference("published", "val", coco_map=0.5),
+                _reference("baseline", "val", accuracy_gate=False, coco_map=0.5),
+            ],
+            None,
+        ),
+        (
+            [_reference("published", "val", coco_map=0.45), _reference("baseline", "val", coco_map=0.5)],
+            "coco_map 0.45 is below the reference 0.5 by more than 8%",
+        ),
+    ],
+)
+def test_reference_rule_compares_an_onnx_model_only_with_its_baseline(
+    model_dir: Path, reference_metrics: list[dict], error: str | None
+) -> None:
+    _check_reference_rule(model_dir, "onnx", reference_metrics, {"coco_map": 0.45}, error)
+
+
+def _check_reference_rule(
+    model_dir: Path, model_format: str, reference_metrics: list[dict], expected: dict, error: str | None
+) -> None:
     tests = model_dir / "tests"
     (tests / "build").mkdir()
     (tests / "build" / "test_compile.py").write_text("", encoding="utf-8")
@@ -525,6 +555,7 @@ def test_reference_rule_rejects_expected_accuracy_far_below_a_comparable_referen
         encoding="utf-8",
     )
     model = {
+        "components": [{"interface": {"format": model_format}}],
         "build_profiles": [{"id": "w8a8"}, {"id": "w16a16"}],
         "accuracy": {"datasets": {"coco-val": {"id": "coco", "variant": "val", "required_metrics": []}}},
         "reference_metrics": reference_metrics,
@@ -543,14 +574,14 @@ def test_reference_rule_rejects_expected_accuracy_far_below_a_comparable_referen
 @pytest.mark.parametrize(
     ("reference", "measured", "shortfalls"),
     [
-        # 0.455 is within 5% of the expected 0.47 but 9% below the published 0.5.
+        # 0.455 is within 5% of the expected 0.47 but 9% below the FP32 baseline 0.5.
         (
-            _reference("published", "val", coco_map=0.5),
+            _reference("baseline", "val", coco_map=0.5),
             0.455,
             ["coco-val: coco_map 0.455 is below the reference 0.5 by more than 8%"],
         ),
-        # A score published for another split is not comparable, so it decides nothing.
-        (_reference("published", "test", coco_map=0.5), 0.455, []),
+        # The ONNX model compares accuracy only with its FP32 baseline, never a published score.
+        (_reference("published", "val", coco_map=0.5), 0.455, []),
         # accuracy_gate: false skips the 8% reference gate while keeping the 5% expected check active.
         (_reference("baseline", "val", accuracy_gate=False, coco_map=0.5), 0.455, []),
         (
