@@ -22,6 +22,20 @@ on:
         description: Use a 48 GB GPU for checkpoints with 8 billion parameters or more
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      model:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: string
+      large_gpu:
+        type: boolean
+        default: false
 
 permissions:
   contents: read

@@ -20,7 +20,22 @@ on:
 permissions:
   contents: read
 jobs:
+  reference:
+    if: >-
+      github.repository == 'sima-neat/models' &&
+      github.ref == 'refs/heads/refactor/onnx-model-scripts' &&
+      inputs.conversion == 'gpu-reference' &&
+      contains(fromJSON('["yolo26s","yolo26m","yolo26l","yolo26x"]'), inputs.model)
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/vulcan-model-reference-accuracy.yml
+    with:
+      environment: ${{ inputs.environment }}
+      model: ${{ inputs.model }}
+      mode: score
   config:
+    if: inputs.conversion != 'gpu-reference'
     permissions:
       contents: read
       id-token: write
