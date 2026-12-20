@@ -1,5 +1,15 @@
-from pathlib import Path
+from __future__ import annotations
 
+import importlib.util
+import io
+import json
+import sys
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
@@ -18,53 +28,112 @@ def test_performance_keeps_encoder_and_detector_separate(performance, model_dir:
         assert component["mla_stage_stats"]["status"] == "ok"
 
 
-@pytest.mark.parametrize("script_name", ["performance", "accuracy"])
-def test_component_arguments_are_complete_and_unique(load_script, script_name):
-    script = load_script(script_name)
-    assert set(script.parse_mpks(["text_encoder=text.tgz", "detector=image.tgz"])) == {"text_encoder", "detector"}
-    for values in (["detector=image.tgz"], ["detector=a", "detector=b", "text_encoder=c"]):
-        with pytest.raises(ValueError):
-            script.parse_mpks(values)
+@pytest.fixture
+def opencv(monkeypatch) -> None:
+    """A stand-in only where OpenCV is missing, as on the DevKit, so the shared frame reader never caches a mock."""
+    if importlib.util.find_spec("cv2") is None:
+        monkeypatch.setitem(sys.modules, "cv2", MagicMock())
 
 
-@pytest.mark.parametrize("script_name", ["performance", "accuracy"])
-@pytest.mark.parametrize("layout", ["compiled", "installed", "explicit", "license_only"])
-def test_prompt_assets_load_from_files_beside_unchanged_components(
-    tmp_path, load_script, monkeypatch, layout, script_name
+class _Tokenizer:
+    """CLIP-like IDs: start, one ID per word, end-of-text, padded with end-of-text to 77."""
+
+    def no_truncation(self) -> None:
+        pass
+
+    def enable_padding(self, **kwargs) -> None:
+        pass
+
+    def encode(self, name: str) -> SimpleNamespace:
+        ids = [49406, *(1000 + len(word) for word in name.split()), 49407]
+        return SimpleNamespace(ids=ids + [49407] * (77 - len(ids)))
+
+
+def _archive(path: Path, inputs: list[str]) -> Path:
+    manifest = json.dumps({"input_nodes": [{"name": name} for name in inputs]}).encode()
+    path.parent.mkdir(parents=True)
+    with tarfile.open(path, "w:gz") as archive:
+        info = tarfile.TarInfo("component/model_mpk.json")
+        info.size = len(manifest)
+        archive.addfile(info, io.BytesIO(manifest))
+    return path
+
+
+@pytest.mark.parametrize("precheck", ["passes", "times_out"])
+def test_real_precheck_runs_infer_and_releases_its_runner_before_timing(
+    tmp_path, load_script, monkeypatch, opencv, precheck
 ):
-    import json
-    import sys
-    from types import SimpleNamespace
+    """The precheck runs the inference class itself; a failed one stops the stage before any timing."""
+    cv2 = pytest.importorskip("cv2")
+    if isinstance(cv2, MagicMock):
+        pytest.skip("needs OpenCV")
+    monkeypatch.setitem(
+        sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda path: _Tokenizer()))
+    )
+    events = []
+    pyneat = MagicMock()
+    pyneat.BenchmarkOptions.side_effect = SimpleNamespace
+    pyneat.Tensor.from_numpy.side_effect = lambda value, **kwargs: value
+    shapes = {"token_embeddings": (1, 77, 512), "eos_selector": (1, 96, 1)}
+    shapes |= {"images": (640, 640, 3), "text_embeddings": (80, 512), "prompt_mask": (80,)}
 
-    import numpy as np
+    def model(path, options):
+        component = MagicMock(name=Path(path).name)
+        names = ["token_embeddings", "eos_selector"] if "text_encoder" in path else list(shapes)[2:]
+        component.input_specs.return_value = [SimpleNamespace(shape=shapes[name]) for name in names]
+        runner = component.build.return_value
+        runner.close.side_effect = lambda: events.append(("close", "text" if "text" in path else "detector"))
+        if "text_encoder" in path:
+            runner.run.side_effect = lambda tensors, timeout_ms: [SimpleNamespace(to_numpy=lambda copy: np.eye(512)[0])]
+        elif precheck == "passes":
+            runner.run.side_effect = lambda tensors, timeout_ms: events.append(("infer", tensors)) or tensors
+        else:
+            runner.run.side_effect = TimeoutError("detector timed out")
+        component.benchmark.side_effect = lambda options: events.append(("benchmark", options.inputs))
+        return component
 
-    script = load_script(script_name)
-    assets = tmp_path / "package/prompt_assets"
-    assets.mkdir(parents=True)
-    # Sparse on disk: exercise the real NPY loader without generating 96 MiB of fixture values.
-    table = np.lib.format.open_memmap(assets / "token_embedding_table.npy", mode="w+", dtype=np.float32,
-                                    shape=(49408, 512))
-    table[49407, 0] = 3.5
-    del table
-    (assets / "tokenizer.json").write_text('{"fixture": true}')
-    tokenizer = SimpleNamespace(no_truncation=lambda: None, enable_padding=lambda **kwargs: None)
+    pyneat.Model.side_effect = model
+    pyneat.decode_bbox.side_effect = lambda outputs, strict: [
+        SimpleNamespace(to_numpy=lambda copy: np.array([[1, 2, 3, 4, 0.5, 0]], np.float32))
+    ]
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    performance = load_script("performance")
+    monkeypatch.setattr(performance.model_report, "from_performance", lambda result, models, workload: workload)
+    monkeypatch.setattr(performance.model_report, "from_component_performance", lambda value: MagicMock())
 
-    def from_file(path):
-        assert Path(path) == assets / "tokenizer.json"
-        assert json.loads(Path(path).read_text()) == {"fixture": True}
-        return tokenizer
+    dataset = tmp_path / "coco"
+    (dataset / "annotations").mkdir(parents=True)
+    categories = [{"id": index, "name": f"class {index}"} for index in range(1, 81)]
+    images = [{"id": 1, "file_name": "1.png"}]
+    (dataset / "annotations/instances_val2017.json").write_text(
+        json.dumps({"categories": categories, "images": images})
+    )
+    (dataset / "val2017").mkdir()
+    rng = np.random.default_rng(0)
+    assert cv2.imwrite(str(dataset / "val2017/1.png"), rng.integers(0, 256, (333, 500, 3), np.uint8))
+    compiled = tmp_path / "compiled"
+    mpks = {
+        role: _archive(compiled / role / f"yolo_world_m_w16a16_w8a8_mixed_{role}_mpk.tar.gz", names)
+        for role, names in (("text_encoder", list(shapes)[:2]), ("detector", list(shapes)[2:]))
+    }
+    assets = compiled / "prompt_assets"
+    assets.mkdir()
+    (assets / "tokenizer.json").write_text("{}")
+    np.lib.format.open_memmap(assets / "token_embedding_table.npy", mode="w+", dtype=np.float32, shape=(49408, 512))
+    args = ["--mpk", f"text_encoder={mpks['text_encoder']}", "--mpk", f"detector={mpks['detector']}"]
+    args += ["--dataset", f"coco-2017-val={dataset}", "--output", str(tmp_path / "report")]
 
-    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace(from_file=from_file)))
-    archive = (tmp_path / "package/text_encoder/encoder_mpk.tar.gz" if layout in ("compiled", "license_only") else
-               tmp_path / "package/encoder_mpk.tar.gz" if layout == "installed" else tmp_path / "elsewhere/encoder.tgz")
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    archive.write_bytes(b"not opened: compiler archive is independent of CPU resources")
-    # The benchmark runner's resources hold only the pinned licenses; the prompt assets stay beside the MPKs.
-    (tmp_path / "fetched/licenses").mkdir(parents=True)
-    resources = {"explicit": tmp_path / "package", "license_only": tmp_path / "fetched"}.get(layout)
-    actual_tokenizer, actual_table = script.prompt_assets(archive, resources)
-    assert actual_tokenizer is tokenizer
-    assert actual_table[49407, 0] == 3.5
-    (assets / "tokenizer.json").unlink()
-    with pytest.raises(FileNotFoundError):
-        script.prompt_assets(archive, resources)
+    if precheck == "times_out":
+        with pytest.raises(TimeoutError):
+            performance.main(args)
+        assert ("close", "detector") in events
+        assert not any(event[0] == "benchmark" for event in events)
+        return
+
+    performance.main(args)
+
+    kinds = [event[0] if event[0] != "close" else event for event in events]
+    assert kinds == [("close", "text"), "infer", ("close", "detector"), "benchmark", "benchmark"]
+    (_, checked), (_, timed) = events[1], events[4]
+    for checked_tensor, timed_tensor in zip(checked, timed, strict=True):
+        np.testing.assert_array_equal(checked_tensor, timed_tensor, strict=True)

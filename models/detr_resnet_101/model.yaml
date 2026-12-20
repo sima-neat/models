@@ -52,7 +52,7 @@ build_profiles:
         parameters: {precision: w16a16}
 
   # INT8 backbone; the transformer (attention, LayerNorms and residual sums, feed-forward networks) and the class and
-  # box heads run BF16. surgery.BF16_REGIONS lists each region's operations. BF16 heads alone lost 3 to 4 COCO mAP
+  # box heads run BF16. quantize.BF16_REGIONS lists each region's operations. BF16 heads alone lost 3 to 4 COCO mAP
   # points to w16a16; keeping the transformer BF16 too recovers most of them, while the saturating backbone
   # convolutions stay INT8.
   w8a8_mixed:

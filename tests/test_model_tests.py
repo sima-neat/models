@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import json
 import os
 import re
@@ -13,13 +12,9 @@ import pytest
 import yaml
 from model_registry.errors import ValidationError
 from model_registry.model_tests import (
-    TEST_GROUPS,
     accuracy_sample_shortfalls,
-    load_model_tests,
     measured_shortfalls,
     require_reference_accuracy,
-    skip_reason,
-    stage_test_file,
     validate_model_tests,
 )
 
@@ -122,14 +117,15 @@ def test_stage_runner_skips_a_stage_tests_yaml_skips(model_dir: Path, tmp_path: 
     assert "skipped in tests.yaml: no published result" in plain.stdout
 
 
-def test_stage_runner_passes_a_stage_whose_tests_take_no_output(model_dir: Path, tmp_path: Path) -> None:
+def test_stage_runner_fails_an_enabled_stage_whose_tests_take_no_output(model_dir: Path, tmp_path: Path) -> None:
     (model_dir / "tests" / "benchmark" / "test_performance.py").write_text(
         "def test_needs_no_output() -> None:\n    assert True\n", encoding="utf-8"
     )
 
     result = run_model_tests("performance", model_dir, performance_report(tmp_path, 50), "w8a8")
 
-    assert result.stdout == "passed\n"
+    assert result.returncode == 1
+    assert result.stdout == "failed\n"
     assert "no performance test of demo takes the performance output" in result.stderr
 
 
@@ -165,24 +161,6 @@ def test_stage_output_tests_stop_on_an_invalid_tests_file(model_dir: Path, tmp_p
     assert "could not load the model's tests" in result.stderr
 
 
-@pytest.mark.parametrize("model", sorted(path.name for path in (ROOT / "models").iterdir() if path.is_dir()))
-def test_each_running_benchmark_file_checks_its_stage_result(model: str) -> None:
-    model_dir = ROOT / "models" / model
-    tests = load_model_tests(model_dir)
-    for stage in TEST_GROUPS["benchmark"]:
-        if stage not in tests or skip_reason(tests, stage):
-            continue
-        path = model_dir / "tests" / stage_test_file(stage)
-        tests = [
-            node
-            for node in ast.parse(path.read_text(encoding="utf-8")).body
-            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
-        ]
-        assert any(stage in {argument.arg for argument in test.args.args} for test in tests), (
-            f"{path.relative_to(ROOT)} has no test that takes the {stage} result"
-        )
-
-
 def test_a_test_with_its_own_fixture_of_a_stage_output_name_still_runs(model_dir: Path) -> None:
     (model_dir / "tests" / "benchmark" / "test_performance.py").write_text(
         "import pytest\n\n\n@pytest.fixture\ndef accuracy():\n    return 1\n\n\n"
@@ -199,13 +177,20 @@ def test_a_test_with_its_own_fixture_of_a_stage_output_name_still_runs(model_dir
     assert "deselected" not in result.stdout
 
 
+# The sample counts of a report that scored every sample, as the live ONNX accuracy check accepts.
+EVERY_SAMPLE = {"evaluated_samples": 1, "available_samples": 1}
+
+
 def accuracy_model_dir(directory: Path, expected: dict, reference_metrics: list[dict] | None = None) -> Path:
     """A model folder whose model.yaml evaluates ImageNet and COCO val, named imagenet-val and coco-val, and whose
     tests.yaml expects `expected` of w8a8."""
     model = {
         "architecture": "demo",
+        "tasks": ["image_classification"],
         "compilation": {"format": "onnx", "source": "conversion"},
-        "build_profiles": {"w8a8": {"components": {"model": {"parameters": {"precision": "w8a8"}}}}},
+        "build_profiles": {
+            "w8a8": {"components": {"model": {"parameters": {"precision": "w8a8", "calibration_samples": 20}}}}
+        },
         "accuracy": {"datasets": [{"id": "imagenet", "variant": "val"}, {"id": "coco", "variant": "val"}]},
         "reference_metrics": reference_metrics or [],
     }
@@ -241,9 +226,23 @@ def test_measured_shortfalls_compare_each_expected_value_on_each_dataset(
 ) -> None:
     expected = {"imagenet-val": {"top1_accuracy": 0.80, "top5_accuracy": 0.95}, "coco-val": {"coco_map": 0.4}}
     model_dir = accuracy_model_dir(tmp_path, expected)
-    report = {"datasets": {name: {"metrics": metrics} for name, metrics in datasets.items()}}
+    report = {"datasets": {name: {"metrics": metrics, **EVERY_SAMPLE} for name, metrics in datasets.items()}}
 
     assert measured_shortfalls(model_dir, "accuracy", "w8a8", report) == shortfalls
+
+
+def test_measured_shortfalls_replay_the_live_onnx_sample_check(tmp_path: Path) -> None:
+    model_dir = accuracy_model_dir(tmp_path, {"imagenet-val": {"top1_accuracy": 0.8}})
+    metrics = {"metrics": {"top1_accuracy": 0.8}}
+    report = {"datasets": {
+        "imagenet-val": {**metrics, "evaluated_samples": 4999, "available_samples": 5000},
+        "coco-val": {**metrics, "evaluated_samples": 5001, "available_samples": 5000},
+    }}
+
+    assert measured_shortfalls(model_dir, "accuracy", "w8a8", report) == [
+        f"{name}: evaluated {count} of 5000 samples; accuracy.samples in model.yaml must declare a subset"
+        for name, count in (("imagenet-val", 4999), ("coco-val", 5001))
+    ]
 
 
 def test_measured_shortfalls_need_values_expected_of_the_build_profile(tmp_path: Path) -> None:
@@ -280,8 +279,33 @@ def test_measured_shortfalls_allow_performance_its_own_drop_and_rise(tmp_path: P
             ["imagenet-val: evaluated 5000 of 50000 samples; accuracy.samples in model.yaml must declare a subset"],
         ),
         (5000, {"imagenet-val": (5000, 50000), "coco-val": (5000, 5000)}, []),
+        (
+            5000,
+            {"imagenet-val": (5000, 50000), "coco-val": (1, 1)},
+            ["coco-val: evaluated 1 of 1 samples; accuracy.samples in model.yaml declares 5000"],
+        ),
+        (
+            5000,
+            {"imagenet-val": (5000, 50000), "coco-val": (5000, 1)},
+            ["coco-val: evaluated 5000 of 1 samples; accuracy.samples in model.yaml declares 5000"],
+        ),
+        (
+            5000,
+            {"imagenet-val": (50000, 50000), "coco-val": (4999, 5000)},
+            [
+                "imagenet-val: evaluated 50000 of 50000 samples; accuracy.samples in model.yaml declares 5000",
+                "coco-val: evaluated 4999 of 5000 samples; accuracy.samples in model.yaml declares 5000",
+            ],
+        ),
     ],
-    ids=["every sample", "undeclared subset of one dataset", "declared subset"],
+    ids=[
+        "every sample",
+        "undeclared subset of one dataset",
+        "declared subset",
+        "declared subset larger than a dataset",
+        "declared subset more than a dataset holds",
+        "declared subset not scored",
+    ],
 )
 def test_accuracy_sample_shortfalls_need_a_declared_subset(
     tmp_path: Path, samples: int | None, counts: dict[str, tuple[int, int]], shortfalls: list[str]
@@ -299,6 +323,22 @@ def test_accuracy_sample_shortfalls_need_a_declared_subset(
     }
 
     assert accuracy_sample_shortfalls(model_dir, report) == shortfalls
+
+
+def test_speech_sample_check_keeps_a_smaller_dataset_whole() -> None:
+    report = {"datasets": {
+        "fleurs-en-us-test": {"evaluated_samples": 647, "available_samples": 647},
+        "librispeech-val": {"evaluated_samples": 2000, "available_samples": 2939},
+    }}
+
+    assert accuracy_sample_shortfalls(ROOT / "models/parakeet_tdt_0_6b_v3", report) == []
+
+
+def test_sample_check_leaves_window_exclusions_to_the_deployment() -> None:
+    result = {"evaluated_samples": 1999, "available_samples": 2939, "details": {"longer_than_window": 1}}
+    report = {"datasets": {"librispeech-val": result}}
+
+    assert accuracy_sample_shortfalls(ROOT / "models/whisper_small", report) == []
 
 
 ACCURACY_MODEL = {
@@ -524,7 +564,7 @@ def test_measured_shortfalls_hold_measured_accuracy_to_a_comparable_reference(
     tmp_path: Path, reference: dict, measured: float, shortfalls: list[str]
 ) -> None:
     model_dir = accuracy_model_dir(tmp_path, {"coco-val": {"coco_map": 0.47}}, [reference])
-    report = {"datasets": {"coco-val": {"metrics": {"coco_map": measured}}}}
+    report = {"datasets": {"coco-val": {"metrics": {"coco_map": measured}, **EVERY_SAMPLE}}}
 
     assert measured_shortfalls(model_dir, "accuracy", "w8a8", report) == shortfalls
 

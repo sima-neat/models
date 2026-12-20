@@ -1,10 +1,29 @@
-"""Score surgery.py's FP32 ONNX with accuracy.py's NYU preprocessing and alignment.
+r"""Score Depth Anything 3 Small's FP32 ONNX (378x504) on a host with accuracy.py's NYU Depth V2 scoring.
 
-Use --dataset nyu-depth-v2-default=<directory> for the registered JPEG/mm-PNG archive.
-The measured reference uses --original-nyu-test <directory>: the official 654-image
-test split extracted as test/rgb_NNNN.png and test/depth_NNNN.npy (float32 meters),
-with test_indices_one_based in provenance.json. These are the original lossless
-RGB and depth values from NYU's labeled MAT and official splits.mat.
+The fp32_baseline entry in model.yaml scores NYU's official 654-image test split in its original lossless form: RGB
+PNGs and float32 depth in meters from NYU's labeled MAT file and official splits.mat. Pass that split with
+--original-nyu-test. Its directory holds test/rgb_NNNN.png, test/depth_NNNN.npy and a provenance.json that lists
+test_indices_one_based. --dataset "nyu-depth-v2-default=$dataset" scores the registered JPEG and millimeter-PNG
+archive instead, the one the accuracy stage reads.
+
+Set nyu_test to that test split's directory, and dataset to the extracted nyu-depth-v2-default archive for the quick
+check. From the repository root, with convert.py's output in build/depth_anything_3_small_1view_378x504/onnx/:
+
+    python -m pip install --no-deps -e .
+    python -m pip install \
+        -r models/depth_anything_3_small_1view_378x504/scripts/requirements-accuracy.txt onnxruntime
+    python models/depth_anything_3_small_1view_378x504/scripts/fp32_baseline_accuracy.py \
+        --onnx build/depth_anything_3_small_1view_378x504/onnx/model.onnx --original-nyu-test "$nyu_test" \
+        --output build/depth_anything_3_small_1view_378x504/fp32-baseline.json
+
+It writes build/depth_anything_3_small_1view_378x504/fp32-baseline.json.
+
+For a quick check on the registered archive:
+
+    python models/depth_anything_3_small_1view_378x504/scripts/fp32_baseline_accuracy.py \
+        --onnx build/depth_anything_3_small_1view_378x504/onnx/model.onnx \
+        --dataset "nyu-depth-v2-default=$dataset" --limit 100 \
+        --output build/depth_anything_3_small_1view_378x504/fp32-baseline.json
 """
 
 import argparse
@@ -41,7 +60,7 @@ def evaluate_original(images, infer):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--onnx", type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--dataset", help=f"{accuracy.DATASET}=<directory>")

@@ -1,28 +1,75 @@
-"""Score all 654 NYU test images, with per-image inverse-depth scale/shift alignment.
+r"""Score DA3-Small 280x504's relative depth on the 654 NYU Depth V2 test images with its MPK, aligned per image.
 
-The registered archive stores the official test set across val, cal and test;
-train is excluded. Ground truth is millimeter PNG. Only valid Eigen-crop pixels
-retained by the cover resize and center crop are scored, using the containing
-network pixel. This crop-specific relative-depth protocol is not a metric-depth
-score or directly comparable to full-image published results.
+Run from /media/nvme/neat-tests/depth_anything_3_small_1view_280x504 on a DevKit set up as in step 8 of
+docs/getting-started.md.
+
+    build=build/depth_anything_3_small_1view_280x504/w8a16
+    ~/pyneat/bin/python models/depth_anything_3_small_1view_280x504/scripts/accuracy.py \
+        --mpk model=$build/model/depth_anything_3_small_1view_280x504_w8a16_mpk.tar.gz \
+        --dataset nyu-depth-v2-default=/media/nvme/datasets/nyu-depth-v2-default \
+        --output results/accuracy
+
+It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
+
+The registered archive stores the official test set across val, cal and test; train is excluded. Ground truth is
+millimeter PNG. Each image is cover-resized and center-cropped as preprocess.py does, and scored on the depth map
+infer() returns. Only valid Eigen-crop pixels kept by the cover resize and center crop are scored, using the containing
+network pixel, after a least-squares scale and shift in inverse depth per image. This crop-specific relative-depth
+protocol is not a metric-depth score and not directly comparable to full-image published results.
+
+Sources: the Eigen crop and AbsRel and delta1 follow Eigen et al. 2014 (https://arxiv.org/abs/1406.2283), and the
+least-squares scale and shift in inverse depth follows MiDaS (https://arxiv.org/abs/1907.01341).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import time
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
+import cv2
+import model_report
 import numpy as np
 from model_inputs import subset
-from preprocess import HEIGHT, WIDTH, cover_geometry, preprocess_image
+from model_inputs.package import model_package
+from model_report import log
+from preprocess import HEIGHT, WIDTH, cover_geometry, decode_image
+
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import DepthAnything3Small1view280x504
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
 
 DATASET = "nyu-depth-v2-default"
 SPLITS = ("val", "cal", "test")
 FRAMES = 654
 MIN_DEPTH, MAX_DEPTH = 1e-3, 10.0
+# Images decode and resize on worker threads while the model runs.
+WORKERS = 4
+PREFETCH = 8
+# Overlap transfers with execution while retaining at most four submitted inputs.
+QUEUE_DEPTH = 4
+PULL_TIMEOUT_MS = 120_000
+
+
+def prefetched(load: Callable, items: Sequence) -> Iterator:
+    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
+    with ThreadPoolExecutor(WORKERS) as pool:
+        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
+        for item in items[PREFETCH:]:
+            yield pending.popleft().result()
+            pending.append(pool.submit(load, item))
+        while pending:
+            yield pending.popleft().result()
 
 
 def frames(dataset: Path) -> list[Path]:
@@ -36,8 +83,6 @@ def frames(dataset: Path) -> list[Path]:
 
 
 def read_ground_truth(frame: Path) -> np.ndarray:
-    import cv2
-
     path = frame.with_name(frame.stem.replace("rgb_", "sync_depth_", 1) + ".png")
     raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if raw is None or raw.dtype != np.uint16 or raw.shape != (480, 640):
@@ -79,54 +124,109 @@ def depth_output(outputs: list[np.ndarray]) -> np.ndarray:
     return outputs[0].reshape(HEIGHT, WIDTH)
 
 
-def evaluate(images: list[Path], infer: Callable[[np.ndarray], np.ndarray]) -> dict[str, float]:
+def read_sample(frame: Path) -> tuple[np.ndarray, np.ndarray]:
+    """One test image as HWC uint8 RGB and its ground truth in meters."""
+    return decode_image(frame.read_bytes()), read_ground_truth(frame)
+
+
+def mean_scores(predictions: Iterable[tuple[np.ndarray, np.ndarray]], total: int) -> dict[str, float]:
+    """Score each (depth, ground truth) pair in order: mean AbsRel and delta1."""
     rows = []
     started = time.monotonic()
-    for count, frame in enumerate(images, start=1):
-        rows.append(score(infer(preprocess_image(frame.read_bytes())), read_ground_truth(frame)))
-        if count == 1 or count % 100 == 0 or count == len(images):
-            print(f"{count}/{len(images)} images; {(time.monotonic() - started) / count:.2f} s/image", flush=True)
+    for count, (depth, truth) in enumerate(predictions, start=1):
+        rows.append(score(depth, truth))
+        if count == 1 or count % 100 == 0 or count == total:
+            log(f"{count}/{total} images; {(time.monotonic() - started) / count:.2f} s/image")
     return {name: float(np.mean([row[name] for row in rows])) for name in ("abs_rel", "delta1")}
 
 
-def main() -> None:
-    import model_report
-    import pyneat
+def evaluate(images: list[Path], depth_of: Callable[[np.ndarray], np.ndarray]) -> dict[str, float]:
+    """Score depth_of, which maps one RGB image to its 280x504 relative depth, on the images: mean AbsRel and
+    delta1."""
+    with contextlib.closing(prefetched(read_sample, images)) as samples:
+        return mean_scores(((depth_of(image), truth) for image, truth in samples), len(images))
 
-    parser = argparse.ArgumentParser(description=__doc__)
+
+def predict(model: DepthAnything3Small1view280x504, images: list[Path]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    """Queue images on the model's configured runner and yield each depth map with its ground truth in image order.
+
+    The runner returns results in push order, so each result belongs to the oldest image in flight. Close the
+    generator to release the runner when scoring stops early.
+    """
+    def load_sample(frame: Path) -> tuple[Any, np.ndarray]:
+        image, truth = read_sample(frame)
+        return model.image_tensor(image), truth
+
+    def collect() -> tuple[np.ndarray, np.ndarray]:
+        frame, _, truth = in_flight[0]
+        sample = runner.pull(PULL_TIMEOUT_MS)
+        if sample is None or not sample.tensors:
+            raise RuntimeError(f"no result for {frame.name} within {PULL_TIMEOUT_MS} ms")
+
+        # The runner has finished reading the image tensor once its result arrives.
+        in_flight.popleft()
+        return model.prediction(sample.tensors).depth, truth
+
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    in_flight = deque()
+    runner = None
+    try:
+        with contextlib.closing(prefetched(load_sample, images)) as samples:
+            for frame, (tensor, truth) in zip(images, samples, strict=True):
+                if runner is None:
+                    runner = model.model.build([tensor], run_options=options)
+
+                if len(in_flight) == QUEUE_DEPTH:
+                    yield collect()
+
+                if not runner.push([tensor]):
+                    raise RuntimeError(f"the runner rejected {frame.name}")
+                in_flight.append((frame, tensor, truth))
+
+        if runner is not None:
+            runner.close_input()
+            while in_flight:
+                yield collect()
+    finally:
+        if runner is not None:
+            runner.close()
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mpk", action="append", required=True, help="model=<archive>")
     parser.add_argument("--dataset", required=True, help=f"{DATASET}=<directory>")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     mpks = [value.split("=", 1) for value in args.mpk]
     if len(mpks) != 1 or len(mpks[0]) != 2 or mpks[0][0] != "model":
         parser.error("--mpk must name exactly model=<archive>")
-    dataset_id, directory = args.dataset.split("=", 1)
-    if dataset_id != DATASET:
+    args.mpk = Path(mpks[0][1])
+    args.dataset_id, _, directory = args.dataset.partition("=")
+    if args.dataset_id != DATASET:
         parser.error(f"--dataset must name {DATASET}")
-    available = frames(Path(directory))
+    args.dataset_dir = Path(directory)
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    available = frames(args.dataset_dir)
     images = subset.sample(available, args.limit)
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    model = pyneat.Model(mpks[0][1], options)
-    runner = None
 
-    def infer(image):
-        nonlocal runner
-        tensor = pyneat.Tensor.from_numpy(image, copy=False, layout=pyneat.TensorLayout.HWC)
-        if runner is None:
-            runner = model.build([tensor])
-        outputs = [value.to_numpy(copy=False) for value in runner.run([tensor], timeout_ms=120000)]
-        return depth_output(outputs)
+    with (
+        model_package("depth_anything_3_small_1view_280x504", {"model": args.mpk}) as model_package_dir,
+        DepthAnything3Small1view280x504(model_package_dir) as model,
+        contextlib.closing(predict(model, images)) as predictions,
+    ):
+        metrics = mean_scores(predictions, len(images))
 
-    metrics = evaluate(images, infer)
     model_report.from_accuracy(
         {
-            dataset_id: {
+            args.dataset_id: {
                 "metrics": metrics,
                 "split": "+".join(SPLITS),
                 "evaluated_samples": len(images),
@@ -139,7 +239,8 @@ def main() -> None:
         }
     ).save(args.output)
     print(json.dumps(metrics))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

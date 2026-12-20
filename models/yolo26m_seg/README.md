@@ -31,12 +31,10 @@ Preprocessing:
 
 Postprocessing:
 
-[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV26Seg` runs these steps for you and returns each mask at 160×160:
-
 1. The cell in column c and row r has its center at (c + 0.5, r + 0.5).
 2. The box corners are the center minus the left and top distances, and the center plus the right and bottom distances, times the stride.
 3. Apply a sigmoid to the class logits to get class scores.
-4. Keep the 300 cells with the highest class score, then the 300 best cell-class pairs among them.
+4. Keep the 300 cells with the highest class score, then the 300 best cell-class pairs among them that score above 0.001.
 5. For each detection, add up the 32 mask patterns, each multiplied by its mask coefficient.
 6. Resize the result bilinearly to 640×640. Positive pixels inside the box are the mask.
 7. Remove the padding, divide by the resize scale, and clip to the image. Map the masks the same way.

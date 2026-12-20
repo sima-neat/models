@@ -1,78 +1,99 @@
-"""Benchmark one compiled SuperPoint MPK with Neat's SuperPoint decoder on an HPatches image and save its report."""
+r"""Benchmark SuperPoint Open with native decoding on a grayscale tensor prepared from an HPatches frame.
+
+Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/superpoint_open.
+
+    ~/pyneat/bin/python models/superpoint_open/scripts/performance.py \
+        --mpk build/superpoint_open/w8a8/model/superpoint_open_w8a8_mpk.tar.gz \
+        --dataset hpatches-val=/media/nvme/datasets/hpatches-val \
+        --output results/performance
+
+It writes results/performance/model-report.json, with Core's benchmark-report.json beside it. For another build
+profile, replace w8a8 in the paths.
+"""
+
+# Copied from models/yolo26n/scripts/performance.py
+
+from __future__ import annotations
 
 import argparse
 import random
 from pathlib import Path
 
 import model_report
+import numpy as np
 import pyneat
+from inference import SuperpointOpen
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.package import model_package
 
 SPLIT = "val"
-TOP_K = 1000
 
 
-def sample_image(dataset: Path) -> Path:
-    """One hpatches-val image, chosen with a fixed seed so every run measures the same input."""
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mpk", type=Path, required=True, help="compiled model archive")
+    parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
+    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
+    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
+    args = parser.parse_args(argv)
+
+    if "=" not in args.dataset:
+        parser.error("--dataset must be <id>=<extracted directory>")
+
+    args.dataset_id, dataset_dir = args.dataset.split("=", 1)
+    args.dataset_dir = Path(dataset_dir)
+
+    return args
+
+
+def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
+    """Choose a reproducible image and letterbox it into a 720p frame."""
     images = sorted((dataset / SPLIT).glob("*/*.ppm"))
     if not images:
         raise SystemExit(f"{dataset} has no images under {SPLIT}/")
-    return random.Random(0).choice(images)
+
+    image = random.Random(0).choice(images)
+    frame = letterbox_to_720p(read_rgb(image))
+
+    return image, frame
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--mpk", required=True, help="compiled model archive")
-parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
-parser.add_argument("--output", required=True, help="directory for model-report.json")
-parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-args = parser.parse_args()
-dataset_id, dataset_dir = args.dataset.split("=", 1)
-image = sample_image(Path(dataset_dir))
+def benchmark(extractor: SuperpointOpen, frame: np.ndarray, image_name: str) -> model_report.Report:
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [extractor.frame_tensor(frame)]
 
-options = pyneat.ModelOptions()
-# Neat stretches the frame to the 640x480 input, takes its red channel as the grayscale image and scales it to
-# [0, 1], then quantizes and tessellates it, inside the measured pipeline. Neat's RGB to GRAY8 conversion keeps the
-# red channel rather than mixing the three as SuperPoint's training did, so the keypoints differ from accuracy.py's.
-options.preprocess.kind = pyneat.InputKind.Image
-# Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
-options.preprocess.input_max_width = FRAME_WIDTH
-options.preprocess.input_max_height = FRAME_HEIGHT
-options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-options.preprocess.resize.enable = pyneat.AutoFlag.On
-options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
-options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.GRAY8
-# The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
-options.preprocess.normalize.has_explicit_stats = True
-options.decode_type = pyneat.BoxDecodeType.SuperPoint
-# Magic Leap's demo decode, as accuracy.py measures it: threshold 0.015, NMS radius 4, a 4-pixel border and the best
-# 1000 keypoints.
-options.superpoint.profile = pyneat.SuperPointProfile.MagicLeapDemoV1
-options.top_k = TOP_K
-model = pyneat.Model(args.mpk, options)
-# Request 1000 samples and a 60 s minimum measurement duration.
-benchmark_options = pyneat.BenchmarkOptions()
-benchmark_options.num_samples = 1000
-benchmark_options.min_duration_ms = 60000
-benchmark_options.include_mla_layer_stats = True
-benchmark_options.include_mla_stage_stats = True
-frame = letterbox_to_720p(read_rgb(image))
-benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
-postprocess = model.info().selection.selected_post_kind
-report = model_report.from_performance(
-    model.benchmark(benchmark_options),
-    {"model": model},
-    workload=(
-        f"{dataset_id} {image.parent.name}/{image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, "
-        f"Neat preprocessing stretched to 640x480 and kept the red channel as grayscale, "
-        f"SuperPoint decoder (MagicLeapDemoV1, top {TOP_K}), {postprocess} post-processing"
-    ),
-)
-report.save(args.output)
-# The MLA's own time per frame against the whole pipeline's, so the log shows which one limits the throughput.
-stats = report.document["components"]["model"]
-mla_ms = sum(stage["latency_us"] for stage in stats["mla_stage_stats"]["stages"]) / 1000
-fps = report.document["metrics"]["throughput_fps"]
-print(f"MLA {mla_ms:.2f} ms per frame over {len(stats['mla_stage_stats']['stages'])} stages; "
-      f"pipeline {1000 / fps:.2f} ms per frame ({fps:.1f} FPS)")
-for layer in sorted(stats["mla_layer_stats"]["layers"], key=lambda layer: -layer["latency_us"])[:8]:
-    print(f"MLA layer {layer['name']}: {layer['latency_us'] / 1000:.3f} ms")
+    postprocess = extractor.model.info().selection.selected_post_kind
+
+    return model_report.from_performance(
+        extractor.model.benchmark(options),
+        {"model": extractor.model},
+        workload=(
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, 640x480 grayscale tensor, "
+            f"SuperPoint decoder ({extractor.profile}, top {extractor.top_k}), {postprocess} post-processing. "
+            "Not timed: loading and letterboxing the frame, resizing it on the CPU, weighted RGB to grayscale "
+            "conversion, normalization, tensor creation, unpacking features, copying them to NumPy and validation."
+        ),
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    image, frame = load_inputs(args.dataset_dir)
+
+    with model_package("superpoint_open", {"model": args.mpk}) as model_package_dir:
+        with SuperpointOpen(model_package_dir) as extractor:
+            # The class's output checks stop the stage before timing if the runner fails.
+            extractor.infer(frame)
+
+        # The runners are closed. Core can benchmark the model while its package is still available.
+        report = benchmark(extractor, frame, f"{args.dataset_id} {image.parent.name}/{image.name}")
+
+    report.save(args.output)
+
+
+if __name__ == "__main__":
+    main()

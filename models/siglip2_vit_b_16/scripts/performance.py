@@ -1,160 +1,154 @@
-"""Benchmark SigLIP 2's independent image and text encoders with Neat's benchmark API.
+r"""Measure SigLIP 2 ViT-B/16's image and text encoders separately with Neat's benchmark API.
 
-The image benchmark includes Neat preprocessing of one dataset image in a 720p
-RGB frame, then stretches the full padded frame to 224x224. Accuracy uses
-its own resize/crop route; it is not measured with this timed image route.
-The text benchmark starts from one prompt's prepared 64x768 token
-embeddings. Tokenization, CPU lookup and cosine scoring are outside timing.
-Each encoder reports its own latency, throughput, telemetry and MLA statistics.
+Core times each encoder on its own input: one seeded ImageNet validation image prepared on the CPU with the accuracy
+transform, and one prompt's token embeddings. The CPU transform is not timed, and the script prints its mean time
+separately.
+
+Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
+Run from /media/nvme/neat-tests/siglip2_vit_b_16.
+
+    build=build/siglip2_vit_b_16/w8a16
+    ~/pyneat/bin/python models/siglip2_vit_b_16/scripts/performance.py \
+        --mpk image_encoder=$build/image_encoder/siglip2_vit_b_16_w8a16_image_encoder_mpk.tar.gz \
+        --mpk text_encoder=$build/text_encoder/siglip2_vit_b_16_w8a16_text_encoder_mpk.tar.gz \
+        --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
+        --output results/performance
+
+It writes results/performance/model-report.json, with each encoder's Core report, image_encoder-benchmark-report.json
+and text_encoder-benchmark-report.json, beside it. For another build profile, replace w8a16 in the paths.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
-import io
 import random
-from dataclasses import dataclass
+import time
 from pathlib import Path
 
 import model_report
 import numpy as np
 import pyneat
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from inference import Siglip2VitB16
+from model_inputs.frame import read_rgb
+from model_inputs.package import model_package, runtime_directory
 
-TEXT_CHECK = Path(__file__).with_name("text_encoder_check.npz")
-TEXT_CHECK_SHA256 = "273bfe20216fb3c1ef681f453335b37b066f687744dec2893154384e3c1305e5"
-MEAN = [0.5, 0.5, 0.5]
-STD = [0.5, 0.5, 0.5]
-NUM_SAMPLES = 1000
-MIN_DURATION_MS = 60000
+COMPONENTS = ("image_encoder", "text_encoder")
 VALIDATION_SPLIT = "val2012"
+# The first prompt of the accuracy stage's text check.
+TEXT_PROMPT = "itap of a goldfish."
+# Enough calls for a stable mean of a step that takes milliseconds.
+TRANSFORM_RUNS = 100
 
 
-def image_options() -> pyneat.ModelOptions:
-    """The image encoder's: Neat stretches, normalizes, quantizes and tessellates the frame inside the pipeline."""
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Image
-    # Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
-    options.preprocess.input_max_width = FRAME_WIDTH
-    options.preprocess.input_max_height = FRAME_HEIGHT
-    options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
-    # The model expects SigLIP 2's mean and std, which explicit statistics set and turn on.
-    options.preprocess.normalize.mean = MEAN
-    options.preprocess.normalize.stddev = STD
-    options.preprocess.normalize.has_explicit_stats = True
-    return options
-
-
-def tensor_options() -> pyneat.ModelOptions:
-    """The text encoder's: its input is the prompt's token embeddings."""
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    return options
-
-
-def sample_image(dataset: Path) -> Path:
-    """One val2012 image, chosen with a fixed seed so every run measures the same input."""
-    images = sorted((dataset / VALIDATION_SPLIT).glob("*.JPEG"))
-    if not images:
-        raise SystemExit(f"{dataset} has no images under {VALIDATION_SPLIT}/")
-    return random.Random(0).choice(images)
-
-
-def frame_tensor(path: Path) -> pyneat.Tensor:
-    """The image's 720p frame, placed once in the memory the image encoder reads, reused for every frame."""
-    frame = letterbox_to_720p(read_rgb(path))
-    return pyneat.Tensor.from_numpy(
-        frame, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mpk", action="append", required=True, help="component=<path>, for each component")
+    parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
+    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
+    parser.add_argument(
+        "--resources", type=Path, help="package root; text_encoder/tokenizer.json defaults to the MPK location"
     )
+    args = parser.parse_args(argv)
 
+    if "=" not in args.dataset:
+        parser.error("--dataset must be imagenet-2012-val=<extracted directory>")
 
-@dataclass(frozen=True)
-class Prompt:
-    """A tokenized prompt and the embedding rows its tokens use."""
+    dataset_id, dataset_dir = args.dataset.split("=", 1)
+    args.dataset_id = dataset_id
+    args.dataset_dir = Path(dataset_dir)
 
-    token_ids: list[int]
-    rows: dict[int, np.ndarray]
-
-
-def load_prompt(path: Path = TEXT_CHECK) -> Prompt:
-    """The first prompt of the text probe, from a file with the checksum the script pins."""
-    content = path.read_bytes()
-    if hashlib.sha256(content).hexdigest() != TEXT_CHECK_SHA256:
-        raise SystemExit(f"{path} does not match TEXT_CHECK_SHA256")
-    with np.load(io.BytesIO(content), allow_pickle=False) as probe:
-        token_ids = probe["token_ids"][0]
-        rows = dict(zip(probe["row_ids"].tolist(), probe["rows"]))
-    return Prompt(token_ids.tolist(), rows)
-
-
-def token_embeddings(prompt: Prompt) -> np.ndarray:
-    """The CPU step before the text encoder: each of the prompt's token IDs replaced by its embedding row."""
-    return np.stack([prompt.rows[token] for token in prompt.token_ids])[None]
-
-
-def look_up(prompt: Prompt) -> pyneat.Tensor:
-    """Prepare the prompt's token embeddings before timing, in the memory the text encoder reads.
-
-    Neat sizes the text input as height 1, width 64 and depth 768, so the tensor declares HWC axes; untagged, a 3-D
-    tensor counts as CHW, and its width, 768, exceeds the input's 64.
-    """
-    return pyneat.Tensor.from_numpy(
-        token_embeddings(prompt), copy=True, memory=pyneat.TensorMemory.EV74, layout=pyneat.TensorLayout.HWC
-    )
+    return args
 
 
 def parse_mpks(values: list[str]) -> dict[str, Path]:
     mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(mpks) != len(values) or set(mpks) != {"image_encoder", "text_encoder"}:
+    if len(values) != len(COMPONENTS) or set(mpks) != set(COMPONENTS) or not all(mpks.values()):
         raise SystemExit("--mpk must name exactly image_encoder=<path> and text_encoder=<path>")
+
     return {name: Path(path) for name, path in mpks.items()}
 
 
-def benchmark_encoders(mpks: dict[str, Path], dataset_id: str, dataset: Path, output: Path) -> None:
-    path = sample_image(dataset)
-    image, prompt = frame_tensor(path), load_prompt()
+def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
+    """One val2012 image, chosen with a fixed seed so every run measures the same input, as HWC uint8 RGB."""
+    images = sorted((dataset / VALIDATION_SPLIT).glob("*.JPEG"))
+    if not images:
+        raise SystemExit(f"{dataset} has no images under {VALIDATION_SPLIT}/")
+
+    path = random.Random(0).choice(images)
+
+    return path, read_rgb(path)
+
+
+def transform_ms(image: np.ndarray) -> float:
+    """Mean CPU time of the accuracy transform on one image, which the image encoder's measurement excludes."""
+    started = time.perf_counter()
+    for _ in range(TRANSFORM_RUNS):
+        Siglip2VitB16.prepare_image(image)
+
+    return (time.perf_counter() - started) * 1000 / TRANSFORM_RUNS
+
+
+def benchmark_options(inputs: list) -> pyneat.BenchmarkOptions:
+    options = pyneat.BenchmarkOptions()
+    options.inputs = inputs
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+
+    return options
+
+
+def benchmark(model: Siglip2VitB16, image: np.ndarray, image_name: str) -> model_report.Report:
+    """Measure each encoder alone after the prediction's runners close."""
+    height, width = image.shape[:2]
+    inputs = {"image_encoder": model.image_inputs(image), "text_encoder": model.text_inputs(TEXT_PROMPT)}
+
+    workloads = {
+        "image_encoder": (
+            f"{image_name}, {width}x{height} RGB prepared on the CPU as float32 224x224x3: half-pixel bilinear "
+            "resize to 256x256 without antialiasing, center crop and values from -1 to 1; input quantization, image "
+            "encoder returning its 768-value embedding and tensor conversions. "
+            "Not timed: image decoding, the CPU resize, crop and normalization, embedding normalization and cosine "
+            "scoring."
+        ),
+        "text_encoder": (
+            f"One prompt ({TEXT_PROMPT!r}) padded to {Siglip2VitB16.CONTEXT_TOKENS} tokens; prepared FP32 token "
+            "embeddings, text encoder with a pooled 768-value output and tensor conversions. "
+            "Not timed: CPU lowercasing, tokenization and token lookup, and normalization."
+        ),
+    }
+
     reports = {}
-    for component in ("image_encoder", "text_encoder"):
-        is_image = component == "image_encoder"
-        model = pyneat.Model(str(mpks[component]), image_options() if is_image else tensor_options())
-        options = pyneat.BenchmarkOptions()
-        options.inputs = [image if is_image else look_up(prompt)]
-        options.num_samples = NUM_SAMPLES
-        options.min_duration_ms = MIN_DURATION_MS
-        options.include_mla_layer_stats = True
-        options.include_mla_stage_stats = True
-        workload = (
-            f"{dataset_id} {path.name} letterboxed into 1280x720 RGB; "
-            "Neat stretches the full padded frame to 224x224, "
-            "SigLIP 2 normalization, "
-            "image encoder returning its embedding and tensor conversions; accuracy uses a separate resize/crop route"
-            if is_image
-            else "One prompt padded to 64 tokens; prepared FP32 token embeddings, "
-            "text encoder with a pooled 768-value output and tensor conversions; "
-            "tokenization and CPU embedding lookup excluded"
-        )
-        benchmark = model.benchmark(options)
-        reports[component] = model_report.from_performance(benchmark, {component: model}, workload=workload)
-        print(f"{component}: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms", flush=True)
-        del model
-    model_report.from_component_performance(reports).save(output)
+    for name in COMPONENTS:
+        component = getattr(model, name)
+        result = component.benchmark(benchmark_options(inputs[name]))
+        reports[name] = model_report.from_performance(result, {name: component}, workload=workloads[name])
+        print(f"{name}: {result.fps:.1f} inferences/s, mean latency {result.latency_ms:.2f} ms", flush=True)
+
+    return model_report.from_component_performance(reports)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
-    parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    # The benchmark runner passes the package's resources, here only the license. The benchmark reads none of them.
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args()
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    benchmark_encoders(parse_mpks(args.mpk), dataset_id, Path(dataset_dir), args.output)
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    mpks = parse_mpks(args.mpk)
+    image_path, image = load_inputs(args.dataset_dir)
+
+    text_assets = runtime_directory(
+        mpks["text_encoder"], args.resources, component="text_encoder", folder="text_encoder", marker="tokenizer.json"
+    )
+
+    # Keep the package available until the last timed component has run.
+    with model_package("siglip2_vit_b_16", mpks, {"text_encoder": text_assets}) as model_package_dir:
+        with Siglip2VitB16(model_package_dir) as model:
+            text_embeddings = model.encode_text([TEXT_PROMPT])
+            model.infer(image, text_embeddings)
+
+        # The runners are closed. Core can benchmark each encoder while the package is still available.
+        report = benchmark(model, image, f"{args.dataset_id} {image_path.name}")
+
+    print(f"CPU transform: {transform_ms(image):.2f} ms per image, mean of {TRANSFORM_RUNS} runs", flush=True)
+    report.save(args.output)
 
 
 if __name__ == "__main__":

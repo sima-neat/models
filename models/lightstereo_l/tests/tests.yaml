@@ -4,7 +4,7 @@ compile:
   run_tests: true
 accuracy:
   run_tests: false
-  skip_reason: "no develop report is published yet to set expected from"
+  skip_reason: The published error of 0.672 px exceeds the 0.59 px reference by 13.9%. Verify the reference padding before accepting this result.
 performance:
   run_tests: false
-  skip_reason: "no develop report is published yet to set expected from"
+  skip_reason: The published run includes normalization. This benchmark normalizes on the CPU before timing.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -8,6 +9,8 @@ from typing import Any
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
+
+GRID = (518, 686)
 
 
 def _depth(rng: np.random.Generator) -> np.ndarray:
@@ -55,23 +58,54 @@ def test_resize_align_corners_keeps_the_corners(load_script: Callable[[str], Mod
     assert resized[2, 3] == pytest.approx(5.5)
 
 
-def test_score_rejects_ground_truth_without_depth(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+def _nyu_images(root: Path, *sizes: tuple[int, int]) -> list[Path]:
+    """One textured RGB test image per (height, width), each with a 480x640 ground truth between 1 and 5 m."""
+    cv2 = pytest.importorskip("cv2")
+    (root / "test").mkdir(parents=True, exist_ok=True)
+    (root / "annotations/depth_test").mkdir(parents=True, exist_ok=True)
+    rows, columns = np.indices((480, 640))
+    truth = (1000 + rows * 4 + columns * 3).astype(np.uint16)
+    images = []
+    for index, (height, width) in enumerate(sizes):
+        y, x = np.indices((height, width))
+        rgb = np.stack([y * 255 // height, x * 255 // width, (y * 7 + x * 13 + index * 40) % 256], axis=-1)
+        image = root / f"test/rgb_{index:05}.jpg"
+        assert cv2.imwrite(str(image), rgb.astype(np.uint8)[:, :, ::-1])
+        assert cv2.imwrite(str(root / f"annotations/depth_test/sync_depth_{index:05}.png"), truth)
+        images.append(image)
+    return images
 
-    with pytest.raises(ValueError, match="no valid depth"):
-        accuracy.score(np.ones((4, 4)), np.zeros((4, 4), np.float32))
-    with pytest.raises(ValueError, match="finite"):
-        accuracy.score(np.full((4, 4), np.nan), np.ones((4, 4)))
+
+def _inverse_depth(tensor: np.ndarray) -> list[np.ndarray]:
+    """What the device returns for a prepared image, NCHW: a positive inverse depth that follows every input pixel."""
+    return [(1 + np.abs(tensor).sum(axis=-1)).astype(np.float32).reshape(1, 1, *GRID)]
 
 
-def test_mpk_argument_names_exactly_the_model_component(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+def test_queued_inverse_depth_matches_synchronous_infer(
+    tmp_path: Path, pyneat_runners: Callable, load_script: Callable[[str], ModuleType]
+) -> None:
+    pyneat_runners(_inverse_depth)
+    accuracy, inference = load_script("accuracy"), load_script("inference")
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "depth_anything_v2_small_w8a16_mpk.tar.gz").touch()
+    # Mixed geometry, shrinking and enlarging, and two images past the queue depth.
+    images = _nyu_images(tmp_path, (480, 640), (120, 900), (700, 300), (518, 686), (50, 60), (481, 641))
 
-    assert accuracy.parse_mpks(["model=/data/depth_mpk.tar.gz"]) == Path("/data/depth_mpk.tar.gz")
-    with pytest.raises(SystemExit, match="exactly model=<path>"):
-        accuracy.parse_mpks(["backbone=/data/depth_mpk.tar.gz"])
-    with pytest.raises(SystemExit, match="exactly model=<path>"):
-        accuracy.parse_mpks(["model=first.tar.gz", "model=second.tar.gz"])
+    with inference.DepthAnythingV2Small(package) as model:
+        with contextlib.closing(accuracy.predict(model, tmp_path, images)) as predictions:
+            queued = list(predictions)
+        expected = []
+        for image in images:
+            rgb, depth = accuracy.read_sample(tmp_path, image)
+            expected.append((model.infer(rgb), depth))
+
+    assert len(queued) == len(expected)
+    for (inverse_depth, depth), (expected_inverse_depth, expected_depth) in zip(queued, expected):
+        np.testing.assert_array_equal(inverse_depth, expected_inverse_depth, strict=True)
+        np.testing.assert_array_equal(depth, expected_depth, strict=True)
+    assert len({inverse_depth.tobytes() for inverse_depth, _ in queued}) == len(images)
+    assert accuracy.mean_scores(images, iter(queued)) == accuracy.mean_scores(images, iter(expected))
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

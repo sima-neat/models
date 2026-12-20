@@ -8,9 +8,7 @@ VGG-19-BN sorts an image into one of the 1,000 ImageNet classes, such as
 animals, vehicles, and household objects. Use it to tag or sort photos, or to
 check what a camera is looking at. It returns one score for each class, and your
 application reports the most likely ones. It names the main subject of the image
-and does not locate it. It is the 19-layer depth of the VGG family, in the
-variant with batch normalization. The package uses torchvision's ImageNet
-weights (IMAGENET1K_V1).
+and does not locate it.
 
 ## Inputs
 

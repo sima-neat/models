@@ -1,75 +1,98 @@
-"""Benchmark one compiled MPK with Neat's YOLOX box decoder on a COCO image and save its report."""
+r"""Benchmark YOLOX-m's compiled MPK with Neat's YOLOX box decoder on a COCO image and save its report.
+
+Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolox_m.
+
+    ~/pyneat/bin/python models/yolox_m/scripts/performance.py \
+        --mpk build/yolox_m/w8a8/model/yolox_m_w8a8_mpk.tar.gz \
+        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
+        --output results/performance
+
+It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+"""
+
+# Copied from models/yolo26n/scripts/performance.py
+
+from __future__ import annotations
 
 import argparse
 import random
 from pathlib import Path
 
 import model_report
+import numpy as np
 import pyneat
-from model_inputs.frame import FILL, FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from inference import YoloxM
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.package import model_package
 
 IMAGES = "val2017"
 
 
-def sample_image(dataset: Path) -> Path:
-    """One val2017 image, chosen with a fixed seed so every run measures the same input."""
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mpk", type=Path, required=True, help="compiled model archive")
+    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
+    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
+    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
+    args = parser.parse_args(argv)
+
+    if "=" not in args.dataset:
+        parser.error("--dataset must be <id>=<extracted directory>")
+
+    args.dataset_id, dataset_dir = args.dataset.split("=", 1)
+    args.dataset_dir = Path(dataset_dir)
+
+    return args
+
+
+def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
+    """Choose a reproducible image and letterbox it into a 720p frame."""
     images = sorted((dataset / IMAGES).glob("*.jpg"))
     if not images:
         raise SystemExit(f"{dataset} has no images under {IMAGES}/")
-    return random.Random(0).choice(images)
 
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args(argv)
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    image = sample_image(Path(dataset_dir))
-
-    options = pyneat.ModelOptions()
-    # Neat letterboxes, normalizes, quantizes and tessellates the frame inside the measured pipeline.
-    options.preprocess.kind = pyneat.InputKind.Image
-    options.preprocess.input_max_width = FRAME_WIDTH
-    options.preprocess.input_max_height = FRAME_HEIGHT
-    options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-    options.preprocess.resize.pad_value = FILL
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
-    options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
-    options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.BGR
-    # GenericPreproc normalizes (pixel / 255 - mean) / std; preserve YOLOX's raw pixel domain.
-    options.preprocess.normalize.mean = [0.0, 0.0, 0.0]
-    options.preprocess.normalize.stddev = [1.0 / 255] * 3
-    options.preprocess.normalize.has_explicit_stats = True
-    options.num_classes = 80
-    options.decode_type_option = pyneat.BoxDecodeTypeOption.Split3Interleaved
-    options.decode_type = pyneat.BoxDecodeType.YoloX
-    # An application's decoder keeps a few confident detections, not every candidate.
-    options.top_k = 10
-    options.score_threshold = 0.25
-    options.nms_iou_threshold = 0.65
-    model = pyneat.Model(args.mpk, options)
-    # Request 1000 samples and a 60 s minimum measurement duration.
-    benchmark_options = pyneat.BenchmarkOptions()
-    benchmark_options.num_samples = 1000
-    benchmark_options.min_duration_ms = 60000
-    benchmark_options.include_mla_layer_stats = True
-    benchmark_options.include_mla_stage_stats = True
+    image = random.Random(0).choice(images)
     frame = letterbox_to_720p(read_rgb(image))
-    benchmark_options.inputs = [pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)]
-    postprocess = model.info().selection.selected_post_kind
-    report = model_report.from_performance(
-        model.benchmark(benchmark_options),
-        {"model": model},
+
+    return image, frame
+
+
+def benchmark(yolox: YoloxM, frame: np.ndarray, image_name: str) -> model_report.Report:
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [yolox.frame_tensor(frame)]
+
+    postprocess = yolox.model.info().selection.selected_post_kind
+
+    return model_report.from_performance(
+        yolox.model.benchmark(options),
+        {"model": yolox.model},
         workload=(
-            f"{dataset_id} {image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, "
-            f"YoloX box decoder, top 10 above 0.25, NMS IoU 0.65, {postprocess} post-processing"
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, "
+            f"YoloX box decoder, top {yolox.top_k} above {yolox.score_threshold}, "
+            f"NMS IoU {yolox.NMS_IOU_THRESHOLD}, {postprocess} post-processing. "
+            "Not timed: CPU image decoding and 720p letterboxing, unpacking detections, copying them to NumPy and "
+            "validating them."
         ),
     )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    image, frame = load_inputs(args.dataset_dir)
+
+    with model_package("yolox_m", {"model": args.mpk}) as model_package_dir:
+        with YoloxM(model_package_dir) as yolox:
+            # The class's output checks stop the stage before timing if the runner fails.
+            yolox.infer(frame)
+
+        # The runners are closed. Core can benchmark the model while its package is still available.
+        report = benchmark(yolox, frame, f"{args.dataset_id} {image.name}")
+
     report.save(args.output)
-    return 0
 
 
 if __name__ == "__main__":

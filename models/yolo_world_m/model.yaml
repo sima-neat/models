@@ -101,7 +101,7 @@ pipeline:
 - component: text_encoder
 - cpu: Normalize prompts; resize RGB
 - component: detector
-- cpu: DFL decode and NMS
+- cpu: Restore original image coordinates
 accuracy:
   datasets:
   - id: coco-2017

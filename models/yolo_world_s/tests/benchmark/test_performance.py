@@ -1,5 +1,14 @@
-from pathlib import Path
+from __future__ import annotations
 
+import importlib.util
+import json
+import random
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
@@ -18,53 +27,123 @@ def test_performance_keeps_encoder_and_detector_separate(performance, model_dir:
         assert component["mla_stage_stats"]["status"] == "ok"
 
 
-@pytest.mark.parametrize("script_name", ["performance", "accuracy"])
-def test_component_arguments_are_complete_and_unique(load_script, script_name):
-    script = load_script(script_name)
-    assert set(script.parse_mpks(["text_encoder=text.tgz", "detector=image.tgz"])) == {"text_encoder", "detector"}
-    for values in (["detector=image.tgz"], ["detector=a", "detector=b", "text_encoder=c"]):
-        with pytest.raises(ValueError):
-            script.parse_mpks(values)
+@pytest.fixture
+def opencv(monkeypatch) -> None:
+    """A stand-in only where OpenCV is missing, as on the DevKit, so the shared frame reader never caches a mock."""
+    if importlib.util.find_spec("cv2") is None:
+        monkeypatch.setitem(sys.modules, "cv2", MagicMock())
 
 
-@pytest.mark.parametrize("script_name", ["performance", "accuracy"])
-@pytest.mark.parametrize("layout", ["compiled", "installed", "explicit", "license_only"])
-def test_prompt_assets_load_from_files_beside_unchanged_components(
-    tmp_path, load_script, monkeypatch, layout, script_name
-):
-    import json
-    import sys
-    from types import SimpleNamespace
+def test_performance_predicts_once_then_times_each_component(tmp_path, load_script, monkeypatch, opencv):
+    pyneat = MagicMock()
+    pyneat.BenchmarkOptions.side_effect = SimpleNamespace
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    performance = load_script("performance")
+    dataset = tmp_path / "coco"
+    (dataset / "annotations").mkdir(parents=True)
+    categories = [{"id": index, "name": f"class {index}"} for index in range(80, 0, -1)]
+    images = [{"id": index, "file_name": f"{index:012}.jpg"} for index in (3, 1, 2)]
+    (dataset / "annotations/instances_val2017.json").write_text(
+        json.dumps({"categories": categories, "images": images})
+    )
+    # Compile output: each component in its own folder, prompt_assets beside them, and license-only resources.
+    compiled = tmp_path / "compiled"
+    mpks = {}
+    for role in ("text_encoder", "detector"):
+        mpks[role] = compiled / role / f"yolo_world_s_w16a16_w8a8_mixed_{role}_mpk.tar.gz"
+        mpks[role].parent.mkdir(parents=True)
+        mpks[role].write_bytes(role.encode())
+    (compiled / "prompt_assets").mkdir()
+    (compiled / "prompt_assets" / "tokenizer.json").touch()
+    resources = tmp_path / "resources"
+    (resources / "licenses").mkdir(parents=True)
+    events = []
+    staged_dirs = []
 
-    import numpy as np
+    class Model:
+        PROMPT_SLOTS, IMAGE_SIZE, CONTEXT_TOKENS = 80, 640, 77
+        top_k, score_threshold, iou_threshold = 300, 0.001, 0.7
+        prepare_image = staticmethod(lambda image: (image + 1, None))
 
-    script = load_script(script_name)
-    assets = tmp_path / "package/prompt_assets"
-    assets.mkdir(parents=True)
-    # Sparse on disk: exercise the real NPY loader without generating 96 MiB of fixture values.
-    table = np.lib.format.open_memmap(assets / "token_embedding_table.npy", mode="w+", dtype=np.float32,
-                                    shape=(49408, 512))
-    table[49407, 0] = 3.5
-    del table
-    (assets / "tokenizer.json").write_text('{"fixture": true}')
-    tokenizer = SimpleNamespace(no_truncation=lambda: None, enable_padding=lambda **kwargs: None)
+        def __init__(self, model_package_dir):
+            package_path = Path(model_package_dir)
+            staged_dirs.append(package_path)
+            linked = {path.name: path.resolve() for path in package_path.iterdir()}
+            assert linked == {
+                "yolo_world_s_staged_text_encoder_mpk.tar.gz": mpks["text_encoder"].resolve(),
+                "yolo_world_s_staged_detector_mpk.tar.gz": mpks["detector"].resolve(),
+                "prompt_assets": (compiled / "prompt_assets").resolve(),
+            }
+            self.text_encoder, self.detector = MagicMock(name="text_encoder"), MagicMock(name="detector")
+            for component in (self.text_encoder, self.detector):
+                # Core reads the archive while it measures, so the staged package must still exist.
+                component.benchmark.side_effect = lambda options, component=component: events.append(
+                    ("benchmark", component._mock_name, options, package_path.is_dir())
+                )
 
-    def from_file(path):
-        assert Path(path) == assets / "tokenizer.json"
-        assert json.loads(Path(path).read_text()) == {"fixture": True}
-        return tokenizer
+        def __enter__(self):
+            return self
 
-    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace(from_file=from_file)))
-    archive = (tmp_path / "package/text_encoder/encoder_mpk.tar.gz" if layout in ("compiled", "license_only") else
-               tmp_path / "package/encoder_mpk.tar.gz" if layout == "installed" else tmp_path / "elsewhere/encoder.tgz")
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    archive.write_bytes(b"not opened: compiler archive is independent of CPU resources")
-    # The benchmark runner's resources hold only the pinned licenses; the prompt assets stay beside the MPKs.
-    (tmp_path / "fetched/licenses").mkdir(parents=True)
-    resources = {"explicit": tmp_path / "package", "license_only": tmp_path / "fetched"}.get(layout)
-    actual_tokenizer, actual_table = script.prompt_assets(archive, resources)
-    assert actual_tokenizer is tokenizer
-    assert actual_table[49407, 0] == 3.5
-    (assets / "tokenizer.json").unlink()
-    with pytest.raises(FileNotFoundError):
-        script.prompt_assets(archive, resources)
+        def __exit__(self, *_):
+            events.append("close")
+
+        def encode_prompts(self, names):
+            events.append(("encode", tuple(names)))
+            return "prepared"
+
+        def infer(self, image, prompt_embeddings):
+            events.append(("infer", int(image[0, 0, 0]), prompt_embeddings))
+
+        def text_inputs(self, name):
+            return [f"text:{name}"]
+
+        def detector_inputs(self, image, prompt_embeddings):
+            return [image, prompt_embeddings]
+
+    monkeypatch.setattr(performance, "YoloWorldS", Model)
+    monkeypatch.setattr(performance, "read_rgb", lambda path: np.full((2, 2, 3), int(path.stem), np.uint8))
+    reports = {}
+    saved_report = MagicMock()
+    monkeypatch.setattr(
+        performance.model_report, "from_performance", lambda result, models, workload: SimpleNamespace(w=workload)
+    )
+    monkeypatch.setattr(
+        performance.model_report, "from_component_performance", lambda value: reports.update(value) or saved_report
+    )
+
+    output = tmp_path / "report"
+    performance.main(
+        [
+            "--mpk",
+            f"text_encoder={mpks['text_encoder']}",
+            "--mpk",
+            f"detector={mpks['detector']}",
+            "--dataset",
+            f"coco-2017-val={dataset}",
+            "--output",
+            str(output),
+            "--resources",
+            str(resources),
+        ]
+    )
+
+    seeded = random.Random(0).choice(sorted(images, key=lambda image: image["id"]))
+    # One prediction on the measured image, with the names prepared once, and closed runners before timing.
+    assert events[:3] == [
+        ("encode", tuple(f"class {index}" for index in range(1, 81))),
+        ("infer", seeded["id"], "prepared"),
+        "close",
+    ]
+    (_, text_name, text_options, text_live), (_, detector_name, detector_options, detector_live) = events[3:]
+    assert text_live and detector_live
+    assert not staged_dirs[0].exists()
+    assert (text_name, detector_name) == ("text_encoder", "detector")
+    assert text_options.inputs == ["text:person"]
+    assert detector_options.inputs[1] == "prepared"
+    assert set(reports) == {"text_encoder", "detector"}
+    assert "top 300 above 0.001, NMS 0.7" in reports["detector"].w
+    assert reports["detector"].w.startswith(f"coco-2017-val {seeded['file_name']}, prepared 640x640")
+    for report in reports.values():
+        assert report.w.count("Not timed:") == 1
+        assert report.w.rstrip(".").split("Not timed:")[1]
+    saved_report.save.assert_called_once_with(output)

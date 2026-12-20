@@ -1,193 +1,164 @@
-"""Measure the BF16 text encoder and mixed detector independently with Neat.
+r"""Measure YOLO-World M's BF16 text encoder and mixed-precision detector independently with Neat.
 
-One text sample is one prepared 77-token prompt. One detector sample is one
-640x640 normalized RGB image plus 80 cached prompt vectors and a mask, with
-input quantization and YOLOv8 BoxDecode/NMS. CPU JPEG loading/letterboxing and prompt
-updates are outside these independent model timings.
+One text sample is one prepared 77-token prompt. One detector sample is the seeded COCO image prepared as 640x640 RGB,
+with the prompt vectors and mask of the 80 COCO names prepared once. It includes input quantization and YOLOv8
+BoxDecode/NMS at the inference defaults.
+
+Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
+Run from /media/nvme/neat-tests/yolo_world_m.
+
+    build=build/yolo_world_m/w16a16_w8a8_mixed
+    ~/pyneat/bin/python models/yolo_world_m/scripts/performance.py \
+        --mpk text_encoder=$build/text_encoder/yolo_world_m_w16a16_w8a8_mixed_text_encoder_mpk.tar.gz \
+        --mpk detector=$build/detector/yolo_world_m_w16a16_w8a8_mixed_detector_mpk.tar.gz \
+        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
+        --output results/performance
+
+It writes results/performance/model-report.json, with each component's Core report, text_encoder-benchmark-report.json
+and detector-benchmark-report.json beside it.
 """
+
+# Copied from models/yolo_world_s/scripts/performance.py
+
 from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import random
-import tarfile
+from pathlib import Path
 
 import model_report
 import numpy as np
+import pyneat
+from inference import PromptEmbeddings, YoloWorldM
+from model_inputs.frame import read_rgb
+from model_inputs.package import model_package, runtime_directory
 
+ANNOTATIONS = "annotations/instances_val2017.json"
+IMAGES = "val2017"
 COMPONENTS = ("text_encoder", "detector")
+TEXT_PROMPT = "person"
 
 
-def parse_mpks(values):
-    pairs = [value.split("=", 1) for value in values]
-    if any(len(pair) != 2 for pair in pairs):
-        raise ValueError("use --mpk text_encoder=<path> --mpk detector=<path>")
-    result = dict(pairs)
-    if len(pairs) != len(result) or set(result) != set(COMPONENTS):
-        raise ValueError("expected exactly text_encoder and detector")
-    return {name: Path(path) for name, path in result.items()}
-
-
-def options(decode=False):
-    import pyneat
-
-    value = pyneat.ModelOptions()
-    value.preprocess.kind = pyneat.InputKind.Tensor
-    if decode:
-        value.decode_type = pyneat.BoxDecodeType.YoloV8
-        value.decode_type_option = pyneat.BoxDecodeTypeOption.GroupedByRoleProbability
-        value.num_classes = 80
-        value.score_threshold = .25
-        value.nms_iou_threshold = .7
-        value.top_k = 10
-        value.boxdecode_original_width = value.boxdecode_original_height = 640
-        value.boxdecode_resize_mode = pyneat.ResizeMode.Letterbox
-    return value
-
-
-class Component:
-    def __init__(self, archive, decode=False):
-        import pyneat
-
-        with tarfile.open(archive, "r:gz") as source:
-            (name,) = [n for n in source.getnames() if n.endswith("_mpk.json")]
-            self.names = [item["name"] for item in json.load(source.extractfile(name))["input_nodes"]]
-        self.model = pyneat.Model(str(archive), options(decode))
-        self.specs = self.model.input_specs()
-        self.runner = None
-
-    def tensors(self, inputs):
-        import pyneat
-
-        if set(inputs) != set(self.names):
-            raise ValueError(f"expected inputs {self.names}, got {list(inputs)}")
-        result = []
-        for name, spec in zip(self.names, self.specs, strict=True):
-            value = np.asarray(inputs[name], np.float32)
-            shape = tuple(spec.shape)
-            if value.shape != shape:
-                if value.shape[0] != 1 or value.shape[1:] != shape:
-                    raise ValueError(f"{name}: expected {shape}, got {value.shape}")
-                value = value[0]
-            result.append(pyneat.Tensor.from_numpy(np.ascontiguousarray(value), copy=True,
-                          layout=pyneat.TensorLayout.HWC if value.ndim in (3, 4) else pyneat.TensorLayout.Unknown))
-        return result
-
-    def run(self, tensors):
-        if self.runner is None:
-            self.runner = self.model.build(tensors)
-        output = self.runner.run(tensors, timeout_ms=120000)
-        if not output:
-            raise RuntimeError("model produced no output")
-        return [value.to_numpy(copy=True) for value in output]
-
-    def close(self):
-        if self.runner is not None:
-            self.runner.close()
-            self.runner = None
-
-
-def prompt_assets(archive, resources=None):
-    from tokenizers import Tokenizer
-
-    # Compile staging nests each component; the installed package puts MPKs at its root.
-    archive = Path(archive)
-    beside_mpks = archive.parent.parent if archive.parent.name == "text_encoder" else archive.parent
-    # The benchmark runner passes the pinned resources, which hold only the licenses; the assets are then beside the MPKs.
-    root = Path(resources) if resources is not None and (Path(resources) / "prompt_assets").is_dir() else beside_mpks
-    assets = root / "prompt_assets"
-    table = np.load(assets / "token_embedding_table.npy", allow_pickle=False)
-    tokenizer = Tokenizer.from_file(str(assets / "tokenizer.json"))
-    if table.shape != (49408, 512) or table.dtype != np.float32:
-        raise ValueError("unexpected CLIP lookup table")
-    tokenizer.no_truncation()
-    tokenizer.enable_padding(length=77, direction="right", pad_id=49407, pad_token="<|endoftext|>")
-    return tokenizer, table
-
-
-def prompt_input(prompt, tokenizer, table):
-    (encoded,) = tokenizer.encode_batch([prompt])
-    if len(encoded.ids) != 77:
-        raise ValueError("prompt exceeds CLIP's 77-token context")
-    ids = np.asarray(encoded.ids, np.int64)
-    end = int(ids.argmax())
-    if ids[end] != 49407:
-        raise ValueError("unexpected CLIP end-of-text token")
-    selector = np.zeros((1, 1, 96, 1), np.float32)
-    selector[0, 0, end, 0] = 1
-    return {"token_embeddings": table[ids][None, None], "eos_selector": selector}
-
-
-def encode_classes(archive, prompts, resources=None):
-    if not 1 <= len(prompts) <= 80 or any(not prompt.strip() for prompt in prompts):
-        raise ValueError("provide 1..80 nonempty prompts")
-    tokenizer, table = prompt_assets(archive, resources)
-    encoder = Component(archive)
-    embeddings, mask = np.zeros((1, 80, 512), np.float32), np.zeros((1, 80), np.float32)
-    try:
-        for i, prompt in enumerate(prompts):
-            (result,) = encoder.run(encoder.tensors(prompt_input(prompt, tokenizer, table)))
-            vector = np.asarray(result, np.float32).reshape(512)
-            norm = np.linalg.norm(vector)
-            if not np.isfinite(vector).all() or abs(norm - 1) > .02:
-                raise ValueError(f"invalid CLIP result for {prompt!r}")
-            embeddings[0, i], mask[0, i] = vector / norm, 1
-    finally:
-        encoder.close()
-    return embeddings, mask
-
-
-def benchmark(mpks, dataset, output, resources=None):
-    import pyneat
-
-    from calibration import preprocess_image
-
-    annotations = json.loads((dataset / "annotations/instances_val2017.json").read_text())
-    categories = sorted(annotations["categories"], key=lambda item: item["id"])
-    if len(categories) != 80:
-        raise ValueError("expected COCO's 80 classes")
-    record = random.Random(0).choice(sorted(annotations["images"], key=lambda item: item["id"]))
-    image = preprocess_image((dataset / "val2017" / record["file_name"]).read_bytes())
-    embeddings, mask = encode_classes(mpks["text_encoder"], [item["name"] for item in categories], resources)
-    tokenizer, table = prompt_assets(mpks["text_encoder"], resources)
-    reports = {}
-    for name in COMPONENTS:
-        component = Component(mpks[name], decode=name == "detector")
-        try:
-            inputs = (prompt_input("person", tokenizer, table) if name == "text_encoder" else
-                      {"images": image[None], "text_embeddings": embeddings, "prompt_mask": mask})
-            settings = pyneat.BenchmarkOptions()
-            settings.inputs = component.tensors(inputs)
-            settings.num_samples = 1000
-            settings.min_duration_ms = 60000
-            settings.include_mla_layer_stats = True
-            settings.include_mla_stage_stats = True
-            settings.original_width = settings.original_height = 640
-            settings.resize_mode = pyneat.ResizeMode.Letterbox
-            workload = ("One prepared prompt, 77-token context; BF16 transformer, EOS pooling, projection and L2 normalization; "
-                        "FP32-to-BF16 input cast included; CPU tokenization and lookup excluded" if name == "text_encoder" else
-                        f"COCO val2017 {record['file_name']}, prepared 640x640 RGB /255, 80 cached BF16 CLIP vectors, all slots active; "
-                        "input quantization, detector, YOLOv8 GroupedByRoleProbability BoxDecode, top 10 above .25, NMS .7; "
-                        "CPU image preparation and prompt encoding excluded")
-            reports[name] = model_report.from_performance(component.model.benchmark(settings), {name: component.model},
-                                                          workload=workload)
-        finally:
-            component.close()
-        model_report.from_component_performance(reports).save(output)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True)
-    parser.add_argument("--dataset", required=True)
-    parser.add_argument("--output", type=Path, required=True)
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mpk", action="append", required=True, help="component=<path>; text_encoder and detector")
+    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
+    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
     parser.add_argument("--resources", type=Path, help="package root; prompt_assets default to the MPK location")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    if "=" not in args.dataset:
+        parser.error("--dataset must be coco-2017-val=<extracted directory>")
+
     dataset_id, directory = args.dataset.split("=", 1)
     if dataset_id != "coco-2017-val":
         parser.error("expected coco-2017-val")
-    benchmark(parse_mpks(args.mpk), Path(directory), args.output, args.resources)
+
+    args.dataset_id = dataset_id
+    args.dataset_dir = Path(directory)
+
+    return args
+
+
+def parse_mpks(values: list[str]) -> dict[str, Path]:
+    mpks = dict(value.split("=", 1) for value in values if "=" in value)
+    if len(values) != len(COMPONENTS) or set(mpks) != set(COMPONENTS) or not all(mpks.values()):
+        raise SystemExit("--mpk must name exactly text_encoder=<path> and detector=<path>")
+
+    return {name: Path(path) for name, path in mpks.items()}
+
+
+def load_inputs(dataset: Path) -> tuple[list[str], Path, np.ndarray]:
+    """The 80 COCO names in category-ID order, and one val2017 RGB image chosen with a fixed seed."""
+    annotations = json.loads((dataset / ANNOTATIONS).read_text())
+    categories = sorted(annotations["categories"], key=lambda item: item["id"])
+    if len(categories) != YoloWorldM.PROMPT_SLOTS:
+        raise SystemExit(f"expected {YoloWorldM.PROMPT_SLOTS} COCO categories, found {len(categories)}")
+
+    record = random.Random(0).choice(sorted(annotations["images"], key=lambda item: item["id"]))
+    image_path = dataset / IMAGES / record["file_name"]
+    names = [item["name"] for item in categories]
+
+    return names, image_path, read_rgb(image_path)
+
+
+def benchmark_options(inputs: list) -> pyneat.BenchmarkOptions:
+    options = pyneat.BenchmarkOptions()
+    options.inputs = inputs
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+
+    options.original_width = YoloWorldM.IMAGE_SIZE
+    options.original_height = YoloWorldM.IMAGE_SIZE
+    options.resize_mode = pyneat.ResizeMode.Letterbox
+
+    return options
+
+
+def benchmark(
+    model: YoloWorldM, image_rgb: np.ndarray, image_name: str, prompt_embeddings: PromptEmbeddings
+) -> model_report.Report:
+    """Measure each component separately after the prediction's runners close."""
+    image, _ = model.prepare_image(image_rgb)
+    inputs = {
+        "text_encoder": model.text_inputs(TEXT_PROMPT),
+        "detector": model.detector_inputs(image, prompt_embeddings),
+    }
+
+    workloads = {
+        "text_encoder": (
+            f"One prepared prompt ({TEXT_PROMPT!r}), {YoloWorldM.CONTEXT_TOKENS}-token context; BF16 transformer, "
+            "EOS pooling, projection and L2 normalization; FP32-to-BF16 input cast included. "
+            "Not timed: CPU tokenization and token lookup."
+        ),
+        "detector": (
+            f"{image_name}, prepared 640x640 RGB /255, {YoloWorldM.PROMPT_SLOTS} prepared BF16 CLIP vectors "
+            f"for the COCO names, all slots active; input quantization, detector, YOLOv8 GroupedByRoleProbability "
+            f"BoxDecode, top {model.top_k} above {model.score_threshold}, NMS {model.iou_threshold}. "
+            "Not timed: CPU image letterbox and /255, prompt encoding, unpacking detections and mapping them to the "
+            "source image."
+        ),
+    }
+
+    reports = {}
+    for name in COMPONENTS:
+        component = getattr(model, name)
+        options = benchmark_options(inputs[name])
+        result = component.benchmark(options)
+        reports[name] = model_report.from_performance(result, {name: component}, workload=workloads[name])
+
+    return model_report.from_component_performance(reports)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    mpks = parse_mpks(args.mpk)
+
+    names, image_path, image_rgb = load_inputs(args.dataset_dir)
+
+    runtime_dirs = {
+        "prompt_assets": runtime_directory(
+            mpks["text_encoder"],
+            args.resources,
+            component="text_encoder",
+            folder="prompt_assets",
+            marker="tokenizer.json",
+        )
+    }
+
+    # Keep the package available until the last timed component has run.
+    with model_package("yolo_world_m", mpks, runtime_dirs) as model_package_dir:
+        with YoloWorldM(model_package_dir) as model:
+            prompt_embeddings = model.encode_prompts(names)
+            model.infer(image_rgb, prompt_embeddings)
+
+        image_name = f"{args.dataset_id} {image_path.name}"
+        report = benchmark(model, image_rgb, image_name, prompt_embeddings)
+
+    report.save(args.output)
 
 
 if __name__ == "__main__":

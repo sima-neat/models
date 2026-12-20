@@ -47,7 +47,7 @@ build_profiles:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 16, bf16_regions: [readout]}
 
   # No w16a16 yet: its compile lost the default 32 GiB runner on both CI attempts, after 59 and 40 minutes, and
-  # left no log. Uncomment it once the build has a runner class that completes it. compile.py keeps its recipe.
+  # left no log. Uncomment it once the build has a runner class that completes it. quantize.py retains the settings.
   # w16a16:
   #   calibration_dataset: scene-flow-cal
   #   components:

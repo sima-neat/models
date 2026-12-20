@@ -60,7 +60,7 @@ build_profiles:
   # No w8a16 yet: with Model Compiler 3.0.0.dev0+develop.2291 the compile fails in its MLA simulation step. Quantized
   # by 3.0.0.dev0+master.402, its graph keeps cosine similarity 0.9982 (class) and 0.9923 (patches) with
   # reference.onnx on 16 of the imagenet-2012 cal images at positions 51 to 100 of the seed-42 shuffled order.
-  # compile.py keeps its recipe.
+  # quantize.py retains the settings.
   # w8a16:
   #   components:
   #     model:

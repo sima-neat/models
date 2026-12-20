@@ -77,7 +77,8 @@ def skip_reason(tests: dict[str, Any], stage: str) -> str | None:
 def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, report: dict[str, Any]) -> list[str]:
     """Each value tests.yaml expects of a build profile's report that it misses by more than the stage's allowed
     drop. Accuracy expects values per dataset, named as in model.yaml, and a dataset's measured score also misses
-    when it falls below the model's reference score by more than ACCURACY_ALLOWED_REFERENCE_DROP."""
+    when it falls below the model's reference score by more than ACCURACY_ALLOWED_REFERENCE_DROP. An ONNX model's
+    report also misses when it scored another sample than the live run accepts (accuracy_sample_shortfalls)."""
     expected = load_model_tests(model_dir)[stage]["expected"].get(profile_id, {})
     if not expected:
         return [f"{TESTS_FILE} expects no {stage} values of {profile_id}"]
@@ -114,23 +115,42 @@ def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, repo
         shortfalls += _shortfalls(f"{dataset}: ", values, metrics, ACCURACY_ALLOWED_DROP)
         if reference := _reference_shortfall(model, dataset, values, metrics):
             shortfalls.append(f"{dataset}: {reference}")
+    if model["components"][0]["interface"]["format"] == "onnx":
+        shortfalls += _sample_shortfalls(model, report)
     return shortfalls
 
 
 def accuracy_sample_shortfalls(model_dir: str | Path, report: dict[str, Any]) -> list[str]:
-    """Each dataset of an accuracy report that scored fewer samples than it holds while model.yaml declares no
-    accuracy.samples, so the published score covers a subset model.yaml does not show."""
-    # model.py imports this module.
+    """Check that the run used the full split or the declared ONNX sample. Only a speech recognition model with
+    several datasets caps the sample at each split's size, as docs/metadata-schema.md describes."""
     from .model import load_model
 
-    if "samples" in load_model(model_dir)["accuracy"]:
+    return _sample_shortfalls(load_model(model_dir), report)
+
+
+def _sample_shortfalls(model: dict[str, Any], report: dict[str, Any]) -> list[str]:
+    declared = model["accuracy"].get("samples")
+    if declared is not None and model["components"][0]["interface"]["format"] != "onnx":
+        # A deployment may exclude recordings outside its input window. Its own tests check those counts.
         return []
-    return [
-        f"{name}: evaluated {result['evaluated_samples']} of {result['available_samples']} samples; "
-        "accuracy.samples in model.yaml must declare a subset"
-        for name, result in report["datasets"].items()
-        if result["evaluated_samples"] != result["available_samples"]
-    ]
+
+    # Speech models that score LibriSpeech beside FLEURS cap the sample so FLEURS stays whole; any other script
+    # stops when a dataset holds fewer than the sample.
+    capped = recognizes_speech(model) and len(model["accuracy"]["datasets"]) > 1
+    shortfalls = []
+    for name, result in report["datasets"].items():
+        evaluated, available = result["evaluated_samples"], result["available_samples"]
+        if declared is None:
+            expected = available
+        else:
+            expected = min(declared, available) if capped else declared
+        if evaluated != expected or evaluated > available:
+            reason = (
+                "accuracy.samples in model.yaml must declare a subset"
+                if declared is None else f"accuracy.samples in model.yaml declares {declared}"
+            )
+            shortfalls.append(f"{name}: evaluated {evaluated} of {available} samples; {reason}")
+    return shortfalls
 
 
 def _shortfalls(label: str, expected: dict[str, float], metrics: dict[str, float], drop: float) -> list[str]:

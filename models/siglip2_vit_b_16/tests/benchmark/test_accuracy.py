@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-import io
+import json
+import sys
+import weakref
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -11,97 +14,232 @@ import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
+BUILD = "siglip2_vit_b_16_w16a16"
+END, PAD = 1, 0
+
+
+def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
+    assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+    assert accuracy["datasets"]["imagenet-2012-val"]["evaluated_samples"] == 50000
+
+
+def _word_id(word: str) -> int:
+    return 1000 + sum(map(ord, word))
+
+
+def _ids(text: str) -> list[int]:
+    """Case-sensitive IDs like SigLIP 2's: one per word, then end-of-sequence, padded with <pad> to 64."""
+    ids = [*(_word_id(word) for word in text.split())][:63] + [END]
+    return ids + [PAD] * (64 - len(ids))
+
+
+class _Tokenizer:
+    def __init__(self) -> None:
+        self.length = None
+
+    def enable_truncation(self, *, max_length: int) -> None:
+        self.length = max_length
+
+    def enable_padding(self, **kwargs: Any) -> None:
+        assert kwargs == {"length": 64, "pad_id": PAD, "pad_token": "<pad>"}
+
+    def encode(self, text: str) -> SimpleNamespace:
+        assert self.length == 64
+        return SimpleNamespace(ids=_ids(text))
+
 
 class _Tensor:
-    def __init__(self, array: np.ndarray, **options: Any) -> None:
-        self.array, self.options = array, options
-
-    def to_numpy(self, copy: bool = True) -> np.ndarray:
-        return self.array.copy() if copy else self.array
-
-    @classmethod
-    def from_numpy(cls, array, copy=True, **options):
-        return cls(array.copy() if copy else array, **options)
+    def __init__(self, array: np.ndarray, options: dict[str, Any]) -> None:
+        self.array = array
+        self.options = options
 
 
-class _TextEncoder:
-    """Stands in for pyneat.Model and its runner: returns the next of the given embeddings for each prompt it runs,
-    and keeps the MPKs it loaded, the tensors it ran and whether it was closed."""
+class _Output:
+    def __init__(self, value: np.ndarray) -> None:
+        self.value = value
 
-    def __init__(self, embeddings: np.ndarray) -> None:
-        self.embeddings, self.mpks, self.inputs, self.closed = embeddings, [], [], False
-
-    def __call__(self, mpk: str, options: object) -> _TextEncoder:
-        self.mpks.append(mpk)
-        return self
-
-    def build(self, inputs: list[_Tensor]) -> _TextEncoder:
-        return self
-
-    def run(self, inputs: list[_Tensor], timeout_ms: int) -> list[_Tensor]:
-        self.inputs.append(inputs[0])
-        return [_Tensor(self.embeddings[len(self.inputs) - 1][None])]
-
-    def close(self) -> None:
-        self.closed = True
+    def to_numpy(self, *, copy: bool) -> np.ndarray:
+        assert copy
+        return self.value.copy()
 
 
-def _text_encoder(script: ModuleType, monkeypatch: pytest.MonkeyPatch, embeddings: np.ndarray) -> _TextEncoder:
-    encoder = _TextEncoder(embeddings)
-    pyneat = MagicMock()
-    pyneat.Model = encoder
-    pyneat.Tensor.from_numpy = lambda array, copy=True, **options: _Tensor(array.copy(), **options)
-    monkeypatch.setattr(script, "pyneat", pyneat)
-    return encoder
+def _pooled_sum(token_embeddings: np.ndarray) -> np.ndarray:
+    """A pooling text encoder in miniature: one 768-value output, the sum of every token row."""
+    return token_embeddings.sum(axis=1)
 
 
-def test_mpk_arguments_name_exactly_both_encoders(load_script: Callable[[str], ModuleType]) -> None:
-    script = load_script("accuracy")
-
-    mpks = script.parse_mpks(["image_encoder=/data/image_mpk.tar.gz", "text_encoder=/data/text_mpk.tar.gz"])
-    assert mpks == {"image_encoder": Path("/data/image_mpk.tar.gz"), "text_encoder": Path("/data/text_mpk.tar.gz")}
-    with pytest.raises(SystemExit, match="exactly image_encoder=<path> and text_encoder=<path>"):
-        script.parse_mpks(["model=/data/siglip2_mpk.tar.gz"])
+def _image_embedding(image: np.ndarray) -> np.ndarray:
+    """A stand-in image encoder whose embedding depends on every channel of the first pixels."""
+    return image.reshape(-1)[:768][None] + 3
 
 
-def test_class_scores_compare_the_image_embedding_against_every_class(load_script):
-    script = load_script("accuracy")
-    rng = np.random.default_rng(0)
-    image = rng.normal(size=script.EMBED_DIM).astype(np.float32)
-    classes = script.normalize(rng.normal(size=(1000, script.EMBED_DIM)).astype(np.float32))
-    scores = script.class_scores([_Tensor(image[None] * 3)], classes)
-    assert scores.shape == (1000,)
-    np.testing.assert_allclose(scores, classes @ (image / np.linalg.norm(image)), rtol=1e-4, atol=1e-6)
-    with pytest.raises(ValueError, match="one image embedding"):
-        script.class_scores([_Tensor(image), _Tensor(np.zeros(1000))], classes)
-    with pytest.raises(ValueError, match="expected an image embedding"):
-        script.class_scores([_Tensor(np.zeros(1000))], classes)
+@pytest.fixture
+def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """An extracted download: both MPK archives at the root, with text_encoder/ holding the tokenizer and table."""
+    root = tmp_path / "package"
+    assets = root / "text_encoder"
+    assets.mkdir(parents=True)
+    # Sparse on disk: the real loader reads a full-size table without 750 MiB of fixture values.
+    table = np.lib.format.open_memmap(
+        assets / "token_embeddings.npy", mode="w+", dtype=np.float32, shape=(256_000, 768)
+    )
+    rows = np.random.default_rng(0).normal(size=(2002, 768)).astype(np.float32)
+    table[1000:3000], table[PAD], table[END] = rows[:2000], rows[2000], rows[2001]
+    del table
+    (assets / "tokenizer.json").write_text("{}")
+    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace(from_file=_from_file)))
+    archives = {}
+    for role in ("image_encoder", "text_encoder"):
+        archives[role] = root / f"{BUILD}_{role}_mpk.tar.gz"
+        archives[role].write_bytes(role.encode())
+    return SimpleNamespace(root=root, **archives)
 
 
-@pytest.mark.parametrize("values", [[0, 0], [float("nan"), 1], [float("inf"), 1]])
-def test_normalization_rejects_invalid_embeddings(values, load_script):
-    with pytest.raises(ValueError, match="invalid embedding"):
-        load_script("accuracy").normalize(np.array(values, np.float32))
+def _from_file(path: str) -> _Tokenizer:
+    assert Path(path).name == "tokenizer.json"
+    return _Tokenizer()
 
 
-def test_prefetched_images_keep_their_order(load_script: Callable[[str], ModuleType]) -> None:
-    script = load_script("accuracy")
-    items = list(range(script.PREFETCH * 3 + 1))
+@pytest.fixture
+def pyneat(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """PyNeat stand-in: the text encoder returns _pooled_sum of its token rows, the image encoder _image_embedding."""
+    module = MagicMock()
+    module.components = []
+    # The report header records the runtime.
+    module.__version__ = "test"
+    module.build_info.return_value = {}
+    # A test can advance a clock as each queued output arrives.
+    module.on_pull = lambda: None
+    module.on_close = lambda: None
 
-    assert list(script.prefetched(lambda item: item * 2, items)) == [item * 2 for item in items]
+    def from_numpy(value: np.ndarray, **kwargs: Any) -> _Tensor:
+        assert value.flags.c_contiguous and value.flags.writeable
+        assert all(stride > 0 for stride in value.strides)
+        return _Tensor(np.array(value), kwargs)
+
+    module.Tensor.from_numpy.side_effect = from_numpy
+
+    def model(path: str, options: Any) -> MagicMock:
+        component = MagicMock(path=path, options=options)
+        encode = _pooled_sum if "text_encoder" in path else _image_embedding
+        runner = component.build.return_value
+        runner.close.side_effect = module.on_close
+        runner.run.side_effect = lambda tensors, timeout_ms: [_Output(encode(tensors[0].array))]
+        # Queued runs return outputs in push order, each computed from its input when it is pulled. Plain functions,
+        # unlike a mock's call history, keep no reference to the inputs.
+        queued = deque()
+
+        def push(tensors: list[_Tensor]) -> bool:
+            queued.append(weakref.ref(tensors[0]))
+            return True
+
+        def pull(timeout_ms: int) -> SimpleNamespace | None:
+            if not queued:
+                return None
+
+            tensor = queued.popleft()()
+            assert tensor is not None, "an input was released before its output was pulled"
+            module.on_pull()
+            return SimpleNamespace(tensors=[_Output(encode(tensor.array))])
+
+        runner.push = push
+        runner.pull = pull
+        module.components.append(component)
+        return component
+
+    module.Model.side_effect = model
+    monkeypatch.setitem(sys.modules, "pyneat", module)
+    return module
 
 
-def test_the_text_check_holds_each_prompts_tokens_rows_and_embedding(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
-) -> None:
+@pytest.fixture
+def inference(load_script: Callable[[str], ModuleType], pyneat: MagicMock, package: SimpleNamespace) -> ModuleType:
+    return load_script("inference")
+
+
+def _image(value: int, height: int = 300, width: int = 400) -> np.ndarray:
+    return np.random.default_rng(value).integers(0, 256, (height, width, 3), dtype=np.uint8)
+
+
+def test_encode_text_returns_read_only_unit_lowercase_embeddings(inference, package, pyneat) -> None:
+    table = np.load(package.root / "text_encoder/token_embeddings.npy", mmap_mode="r")
+    prompts = ["a photo of a cat", "dog"]
+
+    with inference.Siglip2VitB16(package.root) as model:
+        embeddings = model.encode_text(prompts)
+        again = model.encode_text(("DOG",))
+
+    assert embeddings.shape == (2, 768) and embeddings.dtype == np.float32 and not embeddings.flags.writeable
+    for prompt, row in zip(prompts, embeddings):
+        expected = table[_ids(prompt)].sum(axis=0)
+        np.testing.assert_allclose(row, expected / np.linalg.norm(expected), rtol=1e-5, atol=1e-6)
+    np.testing.assert_array_equal(again[0], embeddings[1])
+
+
+def test_infer_scores_one_image_against_each_prompt(inference, package, pyneat) -> None:
+    with inference.Siglip2VitB16(package.root) as model:
+        text_embeddings = model.encode_text(["cat", "dog", "a red car"])
+        first = model.infer(_image(1), text_embeddings)
+        second = model.infer(_image(2, 500, 300), text_embeddings)
+        image_embedding = model.encode_image(_image(1))
+
+    assert first.shape == (3,) and first.dtype == np.float32
+    np.testing.assert_array_equal(first, model.similarity(image_embedding, text_embeddings))
+    np.testing.assert_allclose(first, text_embeddings @ image_embedding, rtol=1e-6)
+    assert not np.array_equal(first, second)
+
+
+def test_image_input_is_big_visions_resize_and_center_crop(inference, pyneat) -> None:
+    # At 256x256 the resize is identity. Cropping removes the border, rather than squeezing it into the image.
+    pixels = np.zeros((256, 256, 3), np.uint8)
+    pixels[16:240, 16:240] = (128, 192, 255)
+
+    prepared = inference.Siglip2VitB16.prepare_image(pixels)
+
+    assert prepared.shape == (224, 224, 3) and prepared.dtype == np.float32
+    expected = np.broadcast_to((np.array([128, 192, 255], np.float32) / 255 - 0.5) / 0.5, prepared.shape)
+    np.testing.assert_allclose(prepared, expected, atol=1e-6)
+    (tensor,) = inference.Siglip2VitB16.image_inputs(pixels)
+    np.testing.assert_array_equal(tensor.array, prepared)
+
+
+def test_image_resize_does_not_antialias_before_sampling(inference) -> None:
+    # At 768 -> 256, half-pixel bilinear centers land exactly on source pixels 1, 4, 7, ... .
+    # An antialiasing filter would average these with their neighbors.
+    pixels = np.zeros((768, 768, 3), np.uint8)
+    pixels[1::3, 1::3] = 255
+    np.testing.assert_array_equal(inference.Siglip2VitB16.prepare_image(pixels), np.ones((224, 224, 3)))
+
+
+def test_cli_prints_every_prompt_best_match_first(inference, package, pyneat, tmp_path, capsys) -> None:
+    pil_image = pytest.importorskip("PIL.Image")
+    image = tmp_path / "frame.png"
+    pil_image.fromarray(_image(7)).save(image)
+    prompts = ["a photo of a cat", "dog", "a red car"]
+    arguments = ["--model-package-dir", str(package.root), "--input", str(image), "--prompts", json.dumps(prompts)]
+
+    assert inference.main(arguments) == 0
+
+    with inference.Siglip2VitB16(package.root) as model:
+        expected = dict(zip(prompts, model.infer(_image(7), model.encode_text(prompts)).tolist()))
+    printed = [line.removeprefix("score=").split(" prompt=") for line in capsys.readouterr().out.splitlines()]
+    # Scores at least 1e-3 apart, so printing a prompt beside another prompt's score fails.
+    assert np.diff(sorted(expected.values())).min() > 1e-3
+    assert [prompt for _, prompt in printed] == sorted(prompts, key=expected.get, reverse=True)
+    assert {prompt: float(score) for score, prompt in printed} == pytest.approx(expected, abs=1e-4)
+
+
+def test_the_text_check_holds_each_prompts_tokens_rows_and_embedding(tmp_path, load_script) -> None:
     script = load_script("accuracy")
     check = script.load_text_check()
     count = len(check["prompts"])
     assert check["token_ids"].shape == (count, 64)
-    assert check["rows"].shape == (len(check["row_ids"]), script.EMBED_DIM)
-    assert check["text_embeds"].shape == (count, script.EMBED_DIM)
+    assert check["rows"].shape == (len(check["row_ids"]), 768)
+    assert check["text_embeds"].shape == (count, 768)
     assert set(check["token_ids"].ravel().tolist()) == set(check["row_ids"].tolist()), "every token ID has its row"
     assert np.isfinite(check["rows"]).all() and np.isfinite(check["text_embeds"]).all()
+    # encode_text() lowercases every prompt, so the stored prompts must already be lowercase.
+    assert all(prompt == prompt.lower() for prompt in check["prompts"].tolist())
     for ids in check["token_ids"]:
         # The prompt's tokens, then <eos> (1), then <pad> (0) up to 64 tokens: SigLIP 2's tokenizer adds no <bos>, and
         # a prompt's own tokens are never <pad>, <eos>, <bos> or <unk> (0 to 3).
@@ -115,182 +253,186 @@ def test_the_text_check_holds_each_prompts_tokens_rows_and_embedding(
         script.load_text_check(tmp_path / script.TEXT_CHECK.name)
 
 
-def test_the_text_check_passes_the_onnxs_embeddings_and_fails_others(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
+def test_the_text_encoder_check_compares_public_embeddings_with_the_onnx(load_script) -> None:
     script = load_script("accuracy")
-    check = script.load_text_check()
-    expected = check["text_embeds"]
-    # A longer embedding in the same direction passes. Each prompt reaches the encoder as its token rows, in a tensor
-    # declared HWC as Neat sizes the input, and the check closes the runner.
-    encoder = _text_encoder(script, monkeypatch, expected * 3)
-    assert script.check_text_encoder(Path("text_mpk.tar.gz")) == pytest.approx([1.0] * len(expected), abs=1e-5)
-    assert encoder.mpks == ["text_mpk.tar.gz"]
-    assert encoder.closed, "the check closes the text encoder's runner"
-    rows = dict(zip(check["row_ids"].tolist(), check["rows"]))
-    for given, ids in zip(encoder.inputs, check["token_ids"], strict=True):
-        assert given.array.shape == (1, 64, script.EMBED_DIM)
-        assert given.options["layout"] == script.pyneat.TensorLayout.HWC
-        np.testing.assert_array_equal(given.array[0], [rows[token] for token in ids.tolist()])
-    # One prompt embedded as another prompt, or as NaN, fails.
-    for stray in (expected[1], np.nan):
-        embeddings = expected.copy()
-        embeddings[0] = stray
-        _text_encoder(script, monkeypatch, embeddings)
-        with pytest.raises(ValueError, match="strays from the FP32 ONNX"):
-            script.check_text_encoder(Path("text_mpk.tar.gz"))
+    rng = np.random.default_rng(0)
+    text_embeds = rng.normal(size=(2, 768)).astype(np.float32)
+    check = {"prompts": np.asarray(["itap of a goldfish.", "a origami lion."]), "text_embeds": text_embeds * 5}
+    model = MagicMock()
+    model.encode_text.return_value = script.normalize(text_embeds)
 
+    assert script.check_text_encoder(model, check) == pytest.approx([1.0, 1.0])
+    model.encode_text.assert_called_once_with(["itap of a goldfish.", "a origami lion."])
 
-def test_a_stray_text_encoder_stops_the_stage_before_any_image(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    script = load_script("accuracy")
-    encoder = _text_encoder(script, monkeypatch, -script.load_text_check()["text_embeds"])
-    arguments = [
-        "--mpk",
-        "image_encoder=image.tar.gz",
-        "--mpk",
-        "text_encoder=text.tar.gz",
-        "--dataset",
-        f"imagenet-2012-val={tmp_path}",
-        "--resources",
-        str(tmp_path / "package"),
-        "--output",
-        str(tmp_path / "report"),
-    ]
-    # The dataset folder is empty, so reading it would fail otherwise: the check ran first.
+    model.encode_text.return_value = script.normalize(text_embeds * [[1], [-1]])
+    with pytest.raises(ValueError, match="cosine similarities 1.00000, -1.00000, each must be at least 0.99"):
+        script.check_text_encoder(model, check)
+    model.encode_text.return_value = np.full((2, 768), np.nan, np.float32)
     with pytest.raises(ValueError, match="strays from the FP32 ONNX"):
-        script.main(arguments)
-    assert encoder.mpks == ["text.tar.gz"]
-    assert not (tmp_path / "report").exists()
+        script.check_text_encoder(model, check)
 
 
-def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
-    assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
-
-
-def test_class_vectors_are_generated_with_the_compiled_encoder_and_normalized_per_prompt(monkeypatch, load_script):
-    from types import SimpleNamespace
-
+def test_class_embeddings_average_normalized_prompt_embeddings(load_script, monkeypatch) -> None:
     script = load_script("accuracy")
-    monkeypatch.setattr(script, "EMBED_DIM", 3)
-    monkeypatch.setattr(script, "TEXT_LENGTH", 4)
     monkeypatch.setattr(script, "TEMPLATES", ("photo {}", "drawing {}"))
-    table = np.zeros((100, 3), np.float32)
-    table[:4, 0] = np.arange(4)
-    features = np.array([[4, 0, 0], [0, 1, 0], [-3, 0, 0], [0, 0, 9]], np.float32)
-    given = []
+    embeddings = {
+        "photo cat": [1, 0, 0],
+        "drawing cat": [0, 1, 0],
+        "photo dog": [-1, 0, 0],
+        "drawing dog": [0, 0, 1],
+    }
+    model = MagicMock()
+    model.encode_text.side_effect = lambda prompts: np.array([embeddings[prompt] for prompt in prompts], np.float32)
 
-    class Tokenizer:
-        def encode_batch(self, texts):
-            given.extend(texts)
-            offset = 0 if texts[0].endswith("cat") else 2
-            return [SimpleNamespace(ids=[offset + i, 99, 99, 99]) for i in range(2)]
+    actual = script.encode_classes(model, ("cat", "dog"))
 
-    class Runner:
-        closed = False
-
-        def run(self, inputs, timeout_ms):
-            (tensor,) = inputs
-            assert tensor.options["layout"] == script.pyneat.TensorLayout.HWC
-            feature = features[int(tensor.array[0, 0, 0])]
-            return [_Tensor(feature[None])]
-
-        def close(self):
-            self.closed = True
-
-    runner = Runner()
-    monkeypatch.setattr(script.pyneat, "Tensor", _Tensor)
-    monkeypatch.setattr(script.pyneat, "Model", lambda *args: SimpleNamespace(build=lambda inputs: runner))
-    monkeypatch.setattr(script, "tensor_options", lambda: None)
-    actual = script.build_class_embeddings(Path("text.tar.gz"), Tokenizer(), table, ("cat", "dog"))
     np.testing.assert_allclose(actual, np.array([[1, 1, 0], [-1, 0, 1]]) / np.sqrt(2), atol=1e-6)
-    assert given == ["photo cat", "drawing cat", "photo dog", "drawing dog"]
-    assert runner.closed
+    assert actual.dtype == np.float32
 
 
-def test_accuracy_uses_all_imagenet_classes(load_script):
+def test_class_prompts_are_big_visions_canonicalized_first_synonym(load_script) -> None:
     script = load_script("accuracy")
-    assert len(script.CLASS_NAMES) == 1000
-    assert script.CLASS_NAMES[0] == "tench" and script.CLASS_NAMES[-1] == "toilet paper"
-
-
-def test_accuracy_uses_big_visions_81_canonicalized_imagenet_templates(load_script):
-    script = load_script("accuracy")
-    assert len(script.TEMPLATES) == 81
     texts = script.class_prompts("American robin, Turdus migratorius")
     assert "a photo of a american robin" in texts
     assert texts[-1] == "american robin"
     assert not any("." in text or "," in text for text in texts)
 
 
-def _png(pixels: np.ndarray) -> bytes:
-    # Imported here because the DevKit's test environment has no Pillow, and the stage test below needs none.
+def _write_dataset(directory: Path, labels: list[int]) -> None:
     from PIL import Image
 
-    stream = io.BytesIO()
-    Image.fromarray(pixels).save(stream, format="PNG")
-    return stream.getvalue()
+    (directory / "val2012").mkdir(parents=True)
+    (directory / "annotations").mkdir()
+    names = [f"ILSVRC2012_val_{index:08}.JPEG" for index in range(1, len(labels) + 1)]
+    for index, name in enumerate(names):
+        Image.fromarray(_image(index, 240 + 30 * index, 320)).save(directory / "val2012" / name, "JPEG")
+    document = {
+        "categories": [{"id": index} for index in range(1000)],
+        "images": [{"id": index, "file_name": name} for index, name in enumerate(names)],
+        "annotations": [{"id": index, "image_id": index, "category_id": label} for index, label in enumerate(labels)],
+    }
+    (directory / "annotations/labels_val2012.json").write_text(json.dumps(document), encoding="utf-8")
 
 
-def test_accuracy_preprocessing_uses_the_big_vision_resize_and_center_crop(load_script):
-    accuracy = load_script("accuracy")
-    # At 256x256 the resize is identity. Cropping removes the border, rather than squeezing it into the image.
-    pixels = np.zeros((256, 256, 3), np.uint8)
-    pixels[16:240, 16:240] = (128, 192, 255)
-    result = accuracy.preprocess_image(_png(pixels))
-    assert result.shape == (224, 224, 3) and result.dtype == np.float32
-    expected = np.broadcast_to((np.array([128, 192, 255], np.float32) / 255 - 0.5) / 0.5, result.shape)
-    np.testing.assert_allclose(result, expected, atol=1e-6)
-
-
-def test_accuracy_resize_does_not_antialias_before_sampling(load_script):
-    accuracy = load_script("accuracy")
-    # At 768 -> 256, half-pixel bilinear centers land exactly on source pixels 1, 4, 7, ... .
-    # An antialiasing filter would average these with their neighbors.
-    pixels = np.zeros((768, 768, 3), np.uint8)
-    pixels[1::3, 1::3] = 255
-    np.testing.assert_array_equal(accuracy.preprocess_image(_png(pixels)), np.ones((224, 224, 3)))
-
-
-def test_text_inputs_use_packaged_weights_without_a_checkpoint(tmp_path, monkeypatch, load_script):
-    import sys
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-
+def test_accuracy_times_only_image_predictions_of_a_staged_compile_output(
+    load_script, package, pyneat, tmp_path, monkeypatch
+) -> None:
+    pytest.importorskip("PIL")
     script = load_script("accuracy")
-    monkeypatch.setattr(script, "EMBED_DIM", 2)
-    directory = tmp_path / "text_encoder"
-    directory.mkdir()
-    (directory / "tokenizer.json").write_text("{}")
-    vocab = 256000
-    weights = np.arange(vocab * 2, dtype=np.float32).reshape(vocab, 2)
-    np.save(directory / "token_embeddings.npy", weights, allow_pickle=False)
-    tokenizer = MagicMock()
-    check = script.load_text_check()
-    tokenizer.encode_batch.return_value = [SimpleNamespace(ids=ids.tolist()) for ids in check["token_ids"]]
+    _write_dataset(tmp_path / "imagenet", [0, 1, 2, 1])
+    # Compile output: each MPK in its component folder, with the text assets beside the text encoder MPK.
+    compiled = tmp_path / "compiled"
+    mpks = {}
+    for role in ("image_encoder", "text_encoder"):
+        (compiled / role).mkdir(parents=True)
+        mpks[role] = getattr(package, role).rename(compiled / role / getattr(package, role).name)
+    for asset in (package.root / "text_encoder").iterdir():
+        asset.rename(compiled / "text_encoder" / asset.name)
+    resources = tmp_path / "resources"
+    (resources / "licenses").mkdir(parents=True)
+    classes = ("tench", "goldfish", "great white shark")
+    monkeypatch.setattr(script, "MIN_TEXT_COSINE", -2.0)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(script, "time", SimpleNamespace(monotonic=lambda: clock.now))
 
-    def from_file(path):
-        assert Path(path).read_text() == "{}"
-        return tokenizer
+    def encode_classes(model, real=script.encode_classes):
+        clock.now += 100
+        return real(model, classes)
 
-    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace(from_file=from_file)))
-    for name in ("torch", "safetensors", "huggingface_hub"):
-        monkeypatch.setitem(sys.modules, name, None)
-    actual_tokenizer, table = script.load_text_inputs(tmp_path)
-    assert actual_tokenizer is tokenizer
-    assert isinstance(table, np.memmap)
-    np.testing.assert_array_equal(table, weights)
-    tokenizer.enable_truncation.assert_called_once_with(max_length=script.TEXT_LENGTH)
-    assert tokenizer.enable_padding.call_args.kwargs["length"] == script.TEXT_LENGTH
-    tokenizer.encode_batch.assert_called_once_with(check["prompts"].tolist())
-    tokenizer.encode_batch.return_value[0].ids[0] += 1
-    with pytest.raises(ValueError, match="tokenizer does not reproduce"):
-        script.load_text_inputs(tmp_path)
-    # A mismatched table must fail before an input can reach the compiled encoder.
-    np.save(directory / "token_embeddings.npy", weights[:2], allow_pickle=False)
-    with pytest.raises(ValueError, match="unexpected token embedding table"):
-        script.load_text_inputs(tmp_path)
-    np.save(directory / "token_embeddings.npy", np.zeros(weights.shape, np.float16), allow_pickle=False)
-    with pytest.raises(ValueError, match="unexpected token embedding table"):
-        script.load_text_inputs(tmp_path)
+    monkeypatch.setattr(script, "encode_classes", encode_classes)
+    pyneat.on_pull = lambda: setattr(clock, "now", clock.now + 1)
+    pyneat.on_close = lambda: setattr(clock, "now", clock.now + 50)
+
+    arguments = [
+        f"--mpk=image_encoder={mpks['image_encoder']}",
+        f"--mpk=text_encoder={mpks['text_encoder']}",
+        f"--dataset=imagenet-2012-val={tmp_path / 'imagenet'}",
+        f"--resources={resources}",
+        f"--output={tmp_path / 'report'}",
+    ]
+    assert script.main(arguments) == 0
+
+    report = json.loads((tmp_path / "report/model-report.json").read_text())
+    result = report["datasets"]["imagenet-2012-val"]
+    assert (result["evaluated_samples"], result["available_samples"]) == (4, 4)
+    # One second per image output. The 100 s of text encoding and the 50 s runner close stay out of the prediction time.
+    assert result["details"]["inference_seconds"] == 4.0
+
+
+PROMPTS = ["cat", "dog", "a red car", "tench", "goldfish", "a great white shark"]
+
+
+def _write_images(directory: Path, count: int) -> list[str]:
+    """PNG images of mixed sizes, in landscape and portrait, named in dataset order."""
+    from PIL import Image
+
+    names = [f"image_{index}.png" for index in range(count)]
+    for index, name in enumerate(names):
+        height, width = (180 + 20 * index, 240) if index % 2 else (240, 150 + 25 * index)
+        Image.fromarray(_image(index, height, width)).save(directory / name)
+    return names
+
+
+def test_queued_predictions_match_infer(load_script, inference, package, pyneat, tmp_path) -> None:
+    pytest.importorskip("PIL")
+    script = load_script("accuracy")
+    # More images than the queue depth, with a partial last queue.
+    names = _write_images(tmp_path, 9)
+    labels = {name: index % len(PROMPTS) for index, name in enumerate(names)}
+
+    with inference.Siglip2VitB16(package.root) as model:
+        class_embeddings = script.encode_classes(model, PROMPTS)
+        top1, top5, _ = script.predict(model, class_embeddings, tmp_path, names, labels)
+
+        rankings = []
+        for name in names:
+            image = script.decode_rgb((tmp_path / name).read_bytes())
+            scores = model.infer(image, class_embeddings)
+            np.testing.assert_array_equal(scores, class_embeddings @ model.encode_image(image))
+            rankings.append(np.argsort(-scores, kind="stable")[:5].tolist())
+
+    assert top1 == sum(ranked[0] == labels[name] for name, ranked in zip(names, rankings))
+    assert top5 == sum(labels[name] in ranked for name, ranked in zip(names, rankings))
+    assert len({tuple(ranked) for ranked in rankings}) > 1
+
+
+def test_hits_count_the_label_among_the_top_ranked_classes(load_script, inference, package, pyneat, tmp_path):
+    pytest.importorskip("PIL")
+    script = load_script("accuracy")
+    names = _write_images(tmp_path, 6)
+
+    with inference.Siglip2VitB16(package.root) as model:
+        class_embeddings = script.encode_classes(model, PROMPTS)
+        rankings = []
+        for name in names:
+            scores = model.infer(script.decode_rgb((tmp_path / name).read_bytes()), class_embeddings)
+            rankings.append(np.argsort(-scores, kind="stable").tolist())
+        # Image i's label is its class at rank i: ranks 0 to 4 are top-5 hits and only rank 0 a top-1 hit.
+        labels = {name: ranked[index] for index, (name, ranked) in enumerate(zip(names, rankings))}
+
+        assert script.predict(model, class_embeddings, tmp_path, names, labels)[:2] == (1, 5)
+
+
+def test_a_stray_text_encoder_stops_the_stage_before_any_image(load_script, inference, package, pyneat, tmp_path):
+    script = load_script("accuracy")
+    # The labels name one image that does not exist, so reading it would fail: the check must stop the stage first.
+    labels = {
+        "categories": [{"id": index} for index in range(1000)],
+        "images": [{"id": 1, "file_name": "ILSVRC2012_val_00000001.JPEG"}],
+        "annotations": [{"id": 1, "image_id": 1, "category_id": 0}],
+    }
+    (tmp_path / "annotations").mkdir()
+    (tmp_path / "annotations" / "labels_val2012.json").write_text(json.dumps(labels), encoding="utf-8")
+    arguments = [
+        f"--mpk=image_encoder={package.image_encoder}",
+        f"--mpk=text_encoder={package.text_encoder}",
+        f"--dataset=imagenet-2012-val={tmp_path}",
+        f"--resources={package.root}",
+        f"--output={tmp_path / 'report'}",
+    ]
+
+    # _pooled_sum's embeddings are far from the stored FP32 ones.
+    with pytest.raises(ValueError, match="the text encoder strays from the FP32 ONNX"):
+        script.main(arguments)
+    pyneat.components[0].build.assert_not_called()
+    assert not (tmp_path / "report").exists()

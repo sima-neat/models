@@ -1,4 +1,28 @@
-"""Measure YOLO26n-pose COCO keypoint and person-box AP and AR with its MPK on a Modalix board."""
+r"""Measure YOLO26n-pose COCO keypoint and person-box AP and AR with its MPK on a Modalix board.
+
+Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/yolo26n_pose:
+
+    ~/pyneat/bin/python models/yolo26n_pose/scripts/accuracy.py \
+        --mpk model=build/yolo26n_pose/w16a16/model/yolo26n_pose_w16a16_mpk.tar.gz \
+        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
+        --output results/accuracy
+
+It writes results/accuracy/model-report.json.
+
+Evaluation protocol, after Ultralytics pose validation (https://docs.ultralytics.com/tasks/pose/) and the COCO
+keypoint evaluation (https://cocodataset.org/#keypoints-eval):
+
+- Split: COCO 2017 val images with at least one person whose keypoints are labelled, one image per sample, drawn by
+  `subset.sample` when `--limit` is set.
+- Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. inference.py letterboxes each image to
+  the 640x640 input with fill 114 and scales pixels to [0, 1].
+- Decoding: inference.py keeps the best 300 people scoring above 0.001, Ultralytics' validation limits, with boxes
+  and keypoints in original image pixels.
+- Metrics: COCOeval keypoint AP and AR by OKS with 20 people per image, and person-box AP, over every sampled image,
+  including images without a detection.
+- Deviation: Ultralytics validates rectangular batches padded to a stride multiple. Here every image fills the
+  square 640x640 input that `infer()` uses.
+"""
 
 from __future__ import annotations
 
@@ -14,22 +38,24 @@ from pathlib import Path
 
 import model_report
 import numpy as np
-import pyneat
-from calibration import IMAGE_SIZE, letterbox_geometry, preprocess_image
+from calibration import decode_image
 from faster_coco_eval import COCO, COCOeval_faster
 from model_inputs import subset
+from model_inputs.package import model_package
 from model_report import log
+
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import PosePredictions, Yolo26nPose
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
 
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
 IMAGES = "val2017"
-KEYPOINTS = 17
-STRIDES = (8, 16, 32)
 # Ultralytics' COCO-pose validation set: the val2017 images with at least one person whose keypoints are labelled.
 SCORED_IMAGES = 2346
-# Ultralytics' end-to-end selection and validation settings: the best 300 anchors scoring above 0.001. With one
-# class, its second top-k over anchor/class pairs keeps the same anchors.
-TOP_K = 300
-SCORE_THRESHOLD = 0.001
 # Metric name in model.yaml -> (COCOeval_faster iouType, stats_as_dict label). Keypoint scoring keeps the 20
 # highest-scoring people per image and has no small-object range.
 METRICS = {
@@ -47,17 +73,12 @@ METRICS = {
     "coco_person_box_ap50": ("bbox", "AP_50"),
 }
 MAX_DETECTIONS = {"keypoints": [20], "bbox": [1, 10, 100]}
-# Images decode on worker threads while the MPK runs; OpenCV releases the GIL while it decodes and resizes.
+# Images decode on worker threads while the MPK runs; OpenCV releases the GIL while it decodes.
 WORKERS = 4
 PREFETCH = 8
-# The MPK returns bbox_0..2, class_logit_0..2 then keypoint_0..2 in NHWC. Anchors are the grid-cell centres of
-# each level, row-major from stride 8 to stride 32, as Ultralytics' make_anchors lays them out.
-GRIDS = [IMAGE_SIZE // stride for stride in STRIDES]
-OUTPUT_SHAPES = [(1, size, size, channels) for channels in (4, 1, KEYPOINTS * 3) for size in GRIDS]
-ANCHORS = np.concatenate(
-    [np.stack(np.meshgrid(np.arange(size) + 0.5, np.arange(size) + 0.5), axis=-1).reshape(-1, 2) for size in GRIDS]
-)
-ANCHOR_STRIDES = np.repeat(STRIDES, [size * size for size in GRIDS])[:, None]
+# Overlap transfers with execution while retaining at most four submitted inputs.
+QUEUE_DEPTH = 4
+PULL_TIMEOUT_MS = 120_000
 
 
 def prefetched(load: Callable, items: Sequence) -> Iterator:
@@ -80,68 +101,90 @@ def scored_image_ids(ground_truth: COCO) -> list[int]:
     return sorted(labelled)
 
 
-def image_points(points: np.ndarray, width: int, height: int) -> np.ndarray:
-    """Map x, y points from the letterboxed input onto the original image and clip them to it, as Ultralytics does."""
-    gain, _, (left, top, _, _) = letterbox_geometry(width, height)
-    return ((np.asarray(points, dtype=np.float64) - [left, top]) / gain).clip(0, [width, height])
-
-
-def image_boxes(boxes: np.ndarray, width: int, height: int) -> np.ndarray:
-    """Map x1, y1, x2, y2 boxes from the letterboxed input onto the original image and clip them to it."""
-    return image_points(boxes.reshape(-1, 2), width, height).reshape(-1, 4)
-
-
-def sigmoid(logits: np.ndarray) -> np.ndarray:
-    return 1.0 / (1.0 + np.exp(-np.clip(logits, -80, 80)))
-
-
-def top(values: np.ndarray, count: int) -> np.ndarray:
-    """Indices of the count largest values, largest first, ties in index order, like a stable descending sort."""
-    chosen = np.arange(len(values))
-    if len(values) > count:
-        cutoff = np.partition(values, len(values) - count)[len(values) - count]
-        above = np.flatnonzero(values > cutoff)
-        chosen = np.sort(np.concatenate([above, np.flatnonzero(values == cutoff)[: count - len(above)]]))
-    return chosen[np.argsort(-values[chosen], kind="stable")]
-
-
-def decode(outputs: Sequence[np.ndarray], image_id: int, width: int, height: int, category: int) -> list[dict]:
-    """Return COCO results with a box, 17 keypoints and a score for each selected person in one image.
-
-    Selects people as the exported Ultralytics head does: the TOP_K anchors by person score that score above
-    SCORE_THRESHOLD.
-    """
-    shapes = [output.shape for output in outputs]
-    if shapes != OUTPUT_SHAPES:
-        raise ValueError(f"unexpected MPK outputs: {shapes}")
-    distances = np.concatenate([output.reshape(-1, 4) for output in outputs[:3]])
-    logits = np.concatenate([output.reshape(-1) for output in outputs[3:6]])
-    keypoints = np.concatenate([output.reshape(-1, KEYPOINTS, 3) for output in outputs[6:]])
-    if not (np.isfinite(distances).all() and np.isfinite(logits).all() and np.isfinite(keypoints).all()):
-        raise ValueError("MPK output contains non-finite values")
-    scores = sigmoid(logits)
-    anchor = top(scores, TOP_K)
-    anchor = anchor[scores[anchor] > SCORE_THRESHOLD]
-    scores = scores[anchor]
-    centres, strides = ANCHORS[anchor], ANCHOR_STRIDES[anchor]
-    # Box side distances are in grid cells: left and top from the anchor, then right and bottom.
-    corners = np.hstack([centres - distances[anchor, :2], centres + distances[anchor, 2:]])
-    x1, y1, x2, y2 = image_boxes(corners * strides, width, height).T
-    # Keypoint channels interleave x, y and a visibility logit; x and y are grid-cell offsets from the anchor.
-    people = keypoints[anchor]
-    xy = image_points(((people[..., :2] + centres[:, None]) * strides[:, None]).reshape(-1, 2), width, height)
-    points = np.concatenate([xy.reshape(-1, KEYPOINTS, 2), sigmoid(people[..., 2:])], axis=2)
-    points = points.reshape(len(anchor), KEYPOINTS * 3)
+def coco_results(people: PosePredictions, image_id: int, category: int) -> list[dict]:
+    """Return one COCO result per person: its box as x, y, width, height, its 17 keypoints and its score."""
     return [
         {
             "image_id": image_id,
             "category_id": category,
-            "bbox": [float(x1[i]), float(y1[i]), float(x2[i] - x1[i]), float(y2[i] - y1[i])],
-            "keypoints": points[i].tolist(),
-            "score": float(scores[i]),
+            "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
+            "keypoints": points.reshape(-1).tolist(),
+            "score": float(score),
         }
-        for i in range(len(anchor))
+        for (x1, y1, x2, y2), points, score in zip(people.boxes, people.keypoints, people.scores, strict=True)
     ]
+
+
+def predict(model: Yolo26nPose, image_dir: Path, records: list[dict], category: int) -> tuple[list[dict], float]:
+    """Queue images on the model's configured runner, collect every person in dataset order and time the loop.
+
+    The runner returns results in push order, so each result belongs to the oldest image in flight. The timed loop
+    includes image loading, runner startup, inference and decoding.
+    """
+    def load_image(record: dict) -> np.ndarray:
+        image = decode_image((image_dir / record["file_name"]).read_bytes())
+
+        # The model maps people onto the decoded image, and COCO scores them against the annotated size.
+        annotated = (record["height"], record["width"])
+        if image.shape[:2] != annotated:
+            raise ValueError(f"{record['file_name']} decodes to {image.shape[:2]}, annotated as {annotated}")
+
+        return image
+
+    def collect() -> None:
+        # Keep the input tensor until its result arrives: the runner may still read it.
+        record, _ = in_flight.popleft()
+        sample = runner.pull(PULL_TIMEOUT_MS)
+        if sample is None or not sample.tensors:
+            raise RuntimeError(f"no result for image {record['id']} within {PULL_TIMEOUT_MS} ms")
+
+        outputs = [output.to_numpy(copy=False) for output in sample.tensors]
+        people = model.decode(outputs, record["width"], record["height"])
+        image_results.append(coco_results(people, record["id"], category))
+
+        count = len(image_results)
+        if count == 1 or count % 250 == 0 or count == total:
+            ms_per_image = (time.monotonic() - started) * 1000 / count
+            log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
+
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    image_results: list[list[dict]] = []
+    in_flight = deque()
+    total = len(records)
+    runner = None
+
+    started = time.monotonic()
+    try:
+        with contextlib.closing(prefetched(load_image, records)) as images:
+            for record, image in zip(records, images, strict=True):
+                tensor = model.input_tensor(image)
+                if runner is None:
+                    runner = model.model.build([tensor], run_options=options)
+
+                if len(in_flight) == QUEUE_DEPTH:
+                    collect()
+
+                if not runner.push([tensor]):
+                    raise RuntimeError(f"the runner rejected image {record['id']}")
+                in_flight.append((record, tensor))
+
+        if runner is not None:
+            runner.close_input()
+            while in_flight:
+                collect()
+
+        elapsed = time.monotonic() - started
+    finally:
+        if runner is not None:
+            runner.close()
+
+    detections = [result for results in image_results for result in results]
+    if not detections:
+        raise SystemExit("the model produced no detections")
+
+    return detections, elapsed
 
 
 def score(ground_truth: COCO, results: COCO, iou_type: str, image_ids: list[int]) -> dict[str, float]:
@@ -169,7 +212,7 @@ def parse_mpks(values: list[str]) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
     parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
     parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
@@ -177,8 +220,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     dataset_id, dataset_dir = args.dataset.split("=", 1)
     dataset = Path(dataset_dir)
+    mpk = parse_mpks(args.mpk)
 
-    model = pyneat.Model(str(parse_mpks(args.mpk)))
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset / ANNOTATIONS))
     available = scored_image_ids(ground_truth)
@@ -188,23 +231,9 @@ def main(argv: list[str] | None = None) -> int:
     if len(categories) != 1:
         raise SystemExit(f"expected the single COCO person category, found {categories}")
 
-    runner = None
-    detections: list[dict] = []
-    started = time.monotonic()
-    image_dir = dataset / IMAGES
-    images = prefetched(lambda record: preprocess_image((image_dir / record["file_name"]).read_bytes()), records)
-    for count, (record, image) in enumerate(zip(records, images), start=1):
-        tensor = pyneat.Tensor.from_numpy(image, copy=False)
-        if runner is None:
-            runner = model.build([tensor])
-        outputs = [output.to_numpy(copy=False) for output in runner.run([tensor], timeout_ms=120000)]
-        detections += decode(outputs, record["id"], record["width"], record["height"], categories[0])
-        if count == 1 or count % 250 == 0 or count == len(records):
-            log(f"{count}/{len(records)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
-    inference_seconds = time.monotonic() - started
+    with model_package("yolo26n_pose", {"model": mpk}) as model_package_dir, Yolo26nPose(model_package_dir) as model:
+        detections, inference_seconds = predict(model, dataset / IMAGES, records, categories[0])
 
-    if not detections:
-        raise SystemExit("the model produced no detections")
     started = time.monotonic()
     with contextlib.redirect_stdout(io.StringIO()):
         results = ground_truth.loadRes(detections)

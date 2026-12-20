@@ -55,8 +55,8 @@ calibrations:
 
 build_profiles:
   # No w16a16: on yfcc100m-superpoint-open val its pose AUC at 5, 10 and 20 degrees, 0.1494 / 0.2841 / 0.4311, is no
-  # better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304, and it runs 90.7 pairs/s against 134.0. compile.py keeps its
-  # recipe.
+  # better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304, and it runs 90.7 pairs/s against 134.0.
+  # quantize.py retains the settings.
   # w16a16:
   #   components:
   #     model:
@@ -68,7 +68,7 @@ build_profiles:
       model:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
-  # W8A8 whose attention and residual sums run BF16; surgery.BF16_REGIONS lists each region's operations. It keeps
+  # W8A8 whose attention and residual sums run BF16; quantize.BF16_REGIONS lists each region's operations. It keeps
   # w16a16's accuracy, where plain w8a8 is faster and loses 1.5% of the pose AUC at 5 degrees on
   # yfcc100m-superpoint-open val (6% in lightglue_superpoint, with the same recipe).
   w8a8_mixed:
@@ -79,7 +79,8 @@ build_profiles:
 
   # Inherited from lightglue_superpoint, not measured on this checkpoint: there W8A16 keeps 95.7% of the ONNX's matches,
   # but Model Compiler 3.0.0's simulator check rejects it ("Check FAILED", no MPK) with per-token quantization on.
-  # compile.py keeps its recipe; uncomment the profile once the check passes.
+  # quantize.py retains the settings.
+  # Uncomment the profile once the check passes.
   # w8a16:
   #   components:
   #     model:

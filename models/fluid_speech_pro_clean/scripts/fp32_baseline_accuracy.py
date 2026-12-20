@@ -1,18 +1,28 @@
-"""Score the FP32 Fluid Speech Pro Clean graphs on FLEURS English test and LibriSpeech test-other as accuracy.py
-scores the package, on a host CPU.
+r"""Score the FP32 graphs of Fluid Speech Pro Clean on FLEURS English test and LibriSpeech test-other on a host CPU, the
+way accuracy.py scores the package.
 
-Run it from the repository root, on a host with the accuracy requirements installed:
+The script reads the FP32 encoder, predictor and joiner graphs and the runtime files the conversion writes beside
+--model. inference.py's FluidSpeechProClean then runs unchanged except where the tensors go: ONNX Runtime runs the
+FP32 encoder in place of the compiled package, and the predictor and joiner run unquantized. The windows, log-mel
+frontend, greedy decoding, recording order, clock and scorer are the ones accuracy.py uses, so the scores differ
+from the DevKit's only by the BF16 encoder and the INT8 CPU graphs.
 
-    PYTHONPATH=tools python models/fluid_speech_pro_clean/scripts/fp32_baseline_accuracy.py \\
-        --model <model.onnx from convert.py> \\
-        --dataset fleurs-en-us-test=<extracted dataset> --dataset librispeech-val=<extracted dataset> \\
-        --output fp32-baseline.json
+--limit scores a seeded sample of that many recordings of each dataset, and a dataset with fewer recordings is
+scored whole. The fp32_baseline entries in model.yaml score the sample that --limit 2000 selects, the number
+accuracy.samples sets: all 647 FLEURS recordings and 2,000 of the 2,939 LibriSpeech recordings. Without --limit, the
+script scores every recording.
 
-It reads the ONNX graphs and runtime files the conversion publishes, which sit beside --model. accuracy.py's
-Transcriber then runs unchanged except for where the tensors go: the encoder runs as FP32 ONNX on ONNX Runtime in
-place of the compiled package, and the predictor and joiner run unquantized. The windows, the log-mel frontend, the
-greedy decoding, the recording order and the scorer are the ones accuracy.py uses, so the scores differ from the
-DevKit's only by the BF16 encoder and the INT8 CPU graphs.
+Set fleurs and librispeech to the extracted fleurs-en-us-test and librispeech-val directories. From the repository
+root, with convert.py's output in build/fluid_speech_pro_clean/onnx/:
+
+    python -m pip install --no-deps -e .
+    python -m pip install -r models/fluid_speech_pro_clean/scripts/requirements-accuracy.txt
+    python models/fluid_speech_pro_clean/scripts/fp32_baseline_accuracy.py \
+        --model build/fluid_speech_pro_clean/onnx/model.onnx \
+        --dataset "fleurs-en-us-test=$fleurs" --dataset "librispeech-val=$librispeech" \
+        --limit 2000 --output build/fluid_speech_pro_clean/fp32-baseline.json
+
+It writes build/fluid_speech_pro_clean/fp32-baseline.json.
 """
 
 from __future__ import annotations
@@ -22,40 +32,41 @@ import json
 from pathlib import Path
 
 import accuracy
+import numpy as np
 import onnxruntime as ort
 import surgery
-from tokenizers import Tokenizer
+from inference import FluidSpeechProClean
 
 
 def session(path: Path, threads: int) -> ort.InferenceSession:
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
+
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
-class FP32Transcriber(accuracy.Transcriber):
-    """accuracy.py's Transcriber with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
+class FP32Transcriber(FluidSpeechProClean):
+    """inference.py's FluidSpeechProClean with the FP32 ONNX encoder, predictor and joiner on the host CPU."""
 
-    def __init__(self, graphs: dict[str, Path], threads: int):
-        package = graphs["model"].parent
-        self.config = json.loads((package / "runtime_config.json").read_text(encoding="utf-8"))
-        self.frontend = accuracy.load_frontend(package)
-        self.tokenizer = Tokenizer.from_file(str(package / "tokenizer.json"))
+    def __init__(self, graphs: dict[str, Path], threads: int) -> None:
+        self.config, self.frontend, self.tokenizer = self._load_assets(graphs["model"].parent)
+
         self.encoder = session(graphs["model"], threads)
-        self.predictor, self.joiner = (session(graphs[name], 1) for name in ("predictor", "joiner"))
+        self.predictor, self.joiner = (session(graphs[name], 1) for name in self.CPU_GRAPHS)
         self.runner = None
 
-    def encode(self, inputs):
+    def encode(self, inputs: dict[str, np.ndarray]) -> np.ndarray:
         # The Model API takes a 4D tensor channels last and the ONNX graph channels first. Every encoder input
         # has one channel, so the reshape keeps the element order.
         feeds = {port.name: inputs[port.name].reshape(port.shape) for port in self.encoder.get_inputs()}
         (encoded,) = self.encoder.run(None, feeds)
-        return accuracy.encoded_rows(self.config, encoded)
+
+        return self._encoded_rows(encoded)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", type=Path, required=True, help="the converted model.onnx, with the rest beside it")
     parser.add_argument(
         "--dataset",
@@ -67,33 +78,43 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics and transcripts")
     parser.add_argument("--threads", type=int, default=8, help="encoder ONNX Runtime threads")
     parser.add_argument("--limit", type=int, help="score a seeded sample of this many recordings of each dataset")
-    args = parser.parse_args()
-    datasets = accuracy.parse_datasets(args.dataset, parser)
+    args = parser.parse_args(argv)
+
+    args.datasets = accuracy.parse_datasets(args.dataset, parser)
+
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     converted_dir = args.model.resolve(strict=True).parent
     graphs = {name: converted_dir / filename for name, filename in surgery.GRAPHS.items()}
 
-    with FP32Transcriber(graphs, args.threads) as transcriber:
-        scored = {name: accuracy.score(transcriber, name, dataset, args.limit) for name, dataset in datasets.items()}
-    result = {
-        name: {
-            **entry,
-            "precision": "fp32",
-            "transcripts": [
-                {"file": recording.filename, "reference": recording.transcription, "transcript": text}
-                for recording, text in pairs
-            ],
-        }
-        for name, (entry, pairs) in scored.items()
+    samples = {
+        name: accuracy.load_dataset(name, dataset_dir, args.limit) for name, dataset_dir in args.datasets.items()
     }
-    args.output.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
-    print(
-        json.dumps(
-            {
-                name: {metric: round(value, 4) for metric, value in entry["metrics"].items()}
-                for name, (entry, _) in scored.items()
+
+    results = {}
+    with FP32Transcriber(graphs, args.threads) as transcriber:
+        for name, (recordings, available) in samples.items():
+            transcripts, inference_seconds = accuracy.predict(transcriber, name, args.datasets[name], recordings)
+            results[name] = {
+                **accuracy.evaluate(name, recordings, available, transcripts, inference_seconds),
+                "precision": "fp32",
+                "transcripts": [
+                    {"file": recording.filename, "reference": recording.transcription, "transcript": text}
+                    for recording, text in zip(recordings, transcripts, strict=True)
+                ],
             }
-        )
-    )
+
+    args.output.write_text(json.dumps(results, indent=1) + "\n", encoding="utf-8")
+
+    measured = {
+        name: {metric: round(value, 4) for metric, value in result["metrics"].items()}
+        for name, result in results.items()
+    }
+    print(json.dumps(measured))
+
     return 0
 
 

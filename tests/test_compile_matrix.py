@@ -20,6 +20,7 @@ from model_registry.fingerprints import (
     SPEECH_ACCURACY_TOOLING,
     SPEECH_METRICS,
     SPEECH_PERFORMANCE_TOOLING,
+    SPEECH_TIMING_TOOLING,
     benchmark_fingerprint,
     compile_fingerprint,
 )
@@ -479,6 +480,29 @@ def test_only_speech_deployments_rerun_when_the_genai_server_client_changes(tmp_
     assert after[1] == before[1]
 
 
+@pytest.mark.parametrize("stage", ["performance", "accuracy"])
+def test_only_standalone_speech_models_rerun_when_the_timing_adapter_changes(tmp_path: Path, stage: str) -> None:
+    """A change to the timing adapter reruns both stages of a speech model whose scripts time its standalone
+    inference through it, and no stage of a speech model packaged as a deployment folder."""
+    _copy_repository(tmp_path, "whisper_small")
+    shutil.copytree(ROOT / "models/parakeet_tdt_0_6b_v3", tmp_path / "models/parakeet_tdt_0_6b_v3")
+    schema = tmp_path / "schemas" / "model.schema.json"
+    models = [load_and_validate_model(tmp_path / "models" / model_id, schema)
+              for model_id in ("whisper_small", "parakeet_tdt_0_6b_v3")]
+    builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
+
+    def fingerprints() -> list[str]:
+        return [benchmark_fingerprint(tmp_path, model, "w8a16", builds, stage) for model in models]
+
+    before = fingerprints()
+    path = tmp_path / SPEECH_TIMING_TOOLING
+    path.write_text(path.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    after = fingerprints()
+
+    assert after[0] == before[0]
+    assert after[1] != before[1]
+
+
 @pytest.mark.parametrize("metric", sorted(SPEECH_METRICS))
 @pytest.mark.parametrize("scorer", SPEECH_ACCURACY_TOOLING)
 def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
@@ -535,6 +559,29 @@ def test_only_models_that_evaluate_a_dataset_rerun_when_its_reader_changes(
 
     # Only the accuracy of the model that evaluates the dataset moves.
     assert [current == previous for current, previous in zip(after, before, strict=True)] == [True, True, True, False]
+
+
+def test_performance_tracks_only_the_dataset_it_uses(tmp_path: Path) -> None:
+    model_dir = _copy_repository(tmp_path, "rf_detr_small")
+    model = load_and_validate_model(model_dir, tmp_path / "schemas" / "model.schema.json")
+
+    def fingerprint() -> str:
+        return benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, "performance")
+
+    before = fingerprint()
+    datasets = model["accuracy"]["datasets"]
+    first = next(iter(datasets.values()))
+    datasets["other-val"] = {**first, "sha256": "d" * 64}
+    first["required_metrics"] = ["another_score"]
+    assert fingerprint() == before
+    first["sha256"] = "e" * 64
+    assert fingerprint() != before
+
+    model["accuracy"]["build_profiles"] = []
+    without_dataset = fingerprint()
+    assert without_dataset != before
+    first["sha256"] = "f" * 64
+    assert fingerprint() == without_dataset
 
 
 def test_accuracy_fingerprint_covers_the_model_datasets_and_their_requirements(tmp_path: Path) -> None:
@@ -670,6 +717,136 @@ def test_benchmark_requirements_rerun_only_their_stage(tmp_path: Path, stage: st
     assert fingerprints() == before
 
 
+RESNET = "models/resnet_18/scripts"
+YOLO = "models/yolo26n/scripts"
+
+
+def _helper(scripts: str, stage: str, importer: str, extra: str = "") -> list[tuple[str, str]]:
+    """Files that make ``importer`` use utils/<stage>_helpers.py, which runs ``extra``."""
+    return [
+        (f"{scripts}/utils/__init__.py", '"""Stage helpers."""\n'),
+        (f"{scripts}/utils/{stage}_helpers.py", "VALUE = 1\n" + extra),
+        (f"{scripts}/{importer}", f"\nfrom utils.{stage}_helpers import VALUE\n"),
+    ]
+
+
+def _resnet(*stages: str) -> set[tuple[str, str]]:
+    return {("resnet_18", stage) for stage in stages}
+
+
+# (files appended before the first fingerprint, the file edited after it, the fingerprints the edit changes)
+RERUN_CASES = {
+    "accuracy helper": (_helper(RESNET, "accuracy", "accuracy.py"), f"{RESNET}/utils/accuracy_helpers.py",
+                        _resnet("accuracy")),
+    "performance helper": (_helper(RESNET, "performance", "performance.py"), f"{RESNET}/utils/performance_helpers.py",
+                           _resnet("performance")),
+    "compile helper": (_helper(RESNET, "compile", "compile.py"), f"{RESNET}/utils/compile_helpers.py",
+                       _resnet("compile")),
+    # accuracy.py imports calibration.py, so a compile helper calibration.py imports is an accuracy input too.
+    "compile helper through calibration": (_helper(RESNET, "compile", "calibration.py"),
+                                           f"{RESNET}/utils/compile_helpers.py", _resnet("compile", "accuracy")),
+    "convert helper": (_helper(RESNET, "convert", "convert.py"), f"{RESNET}/utils/convert_helpers.py",
+                       _resnet("conversion")),
+    "unimported accuracy helper": ([(f"{RESNET}/utils/accuracy_helpers.py", "VALUE = 1\n")],
+                                   f"{RESNET}/utils/accuracy_helpers.py", set()),
+    "calibration imported by accuracy": ([], f"{RESNET}/calibration.py", _resnet("compile", "accuracy")),
+    "calibration through a performance helper": (
+        _helper(RESNET, "performance", "performance.py", "from calibration import VALIDATION_SPLIT\n"),
+        f"{RESNET}/calibration.py", _resnet("compile", "performance", "accuracy")),
+    "inference imported by both benchmarks": ([], f"{RESNET}/inference.py", _resnet("performance", "accuracy")),
+    "fp32 baseline": ([(f"{RESNET}/fp32_baseline_accuracy.py", "from calibration import VALIDATION_SPLIT\n")],
+                      f"{RESNET}/fp32_baseline_accuracy.py", set()),
+    "baseline accuracy": ([(f"{RESNET}/baseline_accuracy.py", "from calibration import VALIDATION_SPLIT\n")],
+                          f"{RESNET}/baseline_accuracy.py", set()),
+    "model README": ([], "models/resnet_18/README.md", set()),
+    "another model's accuracy helper": (_helper(YOLO, "accuracy", "accuracy.py"), f"{YOLO}/utils/accuracy_helpers.py",
+                                        {("yolo26n", "accuracy")}),
+    "shared compile mechanics": ([], "tools/model_utils/compile.py",
+                                 {("resnet_18", "compile"), ("yolo26n", "compile")}),
+    "shared fidelity": ([], "tools/model_utils/fidelity.py", _resnet("compile")),
+    # Both pilots' convert.py import model_utils.convert; the import through a helper is in test_conversion.py.
+    "shared convert mechanics": ([], "tools/model_utils/convert.py",
+                                 {("resnet_18", "conversion"), ("yolo26n", "conversion")}),
+}
+
+
+def _stage_fingerprints(repository: Path) -> dict[tuple[str, str], str]:
+    """Every stage fingerprint of resnet_18 and yolo26n w8a8, with the conversion receipt, builds and MPKs fixed."""
+    builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
+    result = {}
+    for model_id in ("resnet_18", "yolo26n"):
+        model = load_and_validate_model(repository / "models" / model_id)
+        converted = conversion_fingerprint(repository, model)
+        result[model_id, "conversion"] = converted
+        result[model_id, "compile"] = compile_fingerprint(
+            repository, model_id, "w8a8", "w8a8", COMPILER_VERSION,
+            conversion_sources={model_id: {"sha256": "a" * 64, "conversion_fingerprint": converted}},
+        )
+        for stage in ("performance", "accuracy"):
+            result[model_id, stage] = benchmark_fingerprint(repository, model, "w8a8", builds, stage)
+    return result
+
+
+def _append(repository: Path, files: list[tuple[str, str]]) -> None:
+    for relative, text in files:
+        path = repository / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(text)
+
+
+def _stage_repository(repository: Path) -> None:
+    _copy_repository(repository, "resnet_18")
+    shutil.copytree(ROOT / "models/yolo26n", repository / "models/yolo26n")
+
+
+@pytest.mark.parametrize(("setup", "edited", "expected"), RERUN_CASES.values(), ids=RERUN_CASES)
+def test_an_edit_reruns_only_the_stages_that_read_it(
+    tmp_path: Path, setup: list[tuple[str, str]], edited: str, expected: set[tuple[str, str]]
+) -> None:
+    """An edit changes exactly the fingerprints of the stages whose scripts read the file, directly or through
+    another local module."""
+    _stage_repository(tmp_path)
+    _append(tmp_path, setup)
+    before = _stage_fingerprints(tmp_path)
+    path = tmp_path / edited
+    path.write_text(path.read_text(encoding="utf-8") + "\n# revised\n", encoding="utf-8")
+    after = _stage_fingerprints(tmp_path)
+
+    assert {key for key in before if before[key] != after[key]} == expected
+
+
+@pytest.mark.parametrize("stage", ["performance", "accuracy"])
+def test_adding_a_benchmark_helper_and_its_package_reruns_only_that_benchmark(tmp_path: Path, stage: str) -> None:
+    _stage_repository(tmp_path)
+    before = _stage_fingerprints(tmp_path)
+    _append(tmp_path, _helper(RESNET, stage, f"{stage}.py"))
+    after = _stage_fingerprints(tmp_path)
+
+    assert {key for key in before if before[key] != after[key]} == _resnet(stage)
+
+
+def test_a_stage_import_of_a_missing_helper_names_it(tmp_path: Path) -> None:
+    _stage_repository(tmp_path)
+    _append(tmp_path, [(f"{RESNET}/accuracy.py", "\nfrom utils.accuracy_helpers import VALUE\n")])
+    model = load_and_validate_model(tmp_path / "models/resnet_18")
+    builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
+
+    with pytest.raises(ValidationError, match="accuracy.py: imports utils/accuracy_helpers.py, which is not under"):
+        benchmark_fingerprint(tmp_path, model, "w8a8", builds, "accuracy")
+
+
+def test_a_missing_stage_script_is_named(tmp_path: Path) -> None:
+    """Validation names a missing stage script; a fingerprint computed after it is deleted names it too."""
+    _stage_repository(tmp_path)
+    model = load_and_validate_model(tmp_path / "models/resnet_18")
+    (tmp_path / RESNET / "performance.py").unlink()
+    builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
+
+    with pytest.raises(ValidationError, match="performance.py: stage script not found"):
+        benchmark_fingerprint(tmp_path, model, "w8a8", builds, "performance")
+
+
 def test_matrix_records_fingerprints_without_catalog_carry_forward(model_repository: Path) -> None:
     models = load_models(model_repository)
     matrix = build_matrix(
@@ -765,6 +942,11 @@ def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_reposito
         "scripts/requirements-performance.txt",
         "scripts/accuracy.py",
         "scripts/fp32_baseline_accuracy.py",
+        "scripts/baseline_accuracy.py",
+        "scripts/inference.py",
+        "scripts/utils/convert_helpers.py",
+        "scripts/utils/accuracy_helpers.py",
+        "scripts/utils/performance_helpers.py",
         "scripts/requirements-accuracy.txt",
         "scripts/requirements-performance.txt",
         "scripts/convert.py",
@@ -773,6 +955,7 @@ def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_reposito
 )
 def test_compile_fingerprint_ignores_board_stage_and_conversion_files(model_repository: Path, relative: str) -> None:
     path = model_repository / "models" / "alpha" / relative
+    path.parent.mkdir(exist_ok=True)
     path.write_text("# initial\n", encoding="utf-8")
     first = _fingerprint(model_repository, "alpha", "2.1.3")
 
@@ -1011,3 +1194,56 @@ def test_new_runner_classes_do_not_change_compile_fingerprint(model_repository, 
     path.write_text(yaml.safe_dump(authored, sort_keys=False))
     load_and_validate_model(path.parent, model_repository / "schemas/model.schema.json")
     assert _fingerprint(model_repository, "alpha", COMPILER_VERSION) == before
+
+
+# (files appended, the sibling then removed, the resnet_18 benchmarks that must fail)
+MISSING_SIBLING_CASES = {
+    "inference": ([], "inference.py", {"performance", "accuracy"}),
+    "calibration": ([], "calibration.py", {"accuracy"}),
+    "calibration through a performance helper": (
+        _helper(RESNET, "performance", "performance.py", "from calibration import VALIDATION_SPLIT\n"),
+        "calibration.py", {"performance", "accuracy"}),
+}
+
+
+@pytest.mark.parametrize(("setup", "removed", "failing"), MISSING_SIBLING_CASES.values(), ids=MISSING_SIBLING_CASES)
+def test_a_benchmark_that_imports_a_missing_sibling_fails_and_no_other_stage_does(
+    tmp_path: Path, setup: list[tuple[str, str]], removed: str, failing: set[str]
+) -> None:
+    """A benchmark that reaches inference.py or calibration.py, directly or through a helper, needs it; conversion,
+    compile, the other benchmark and a model that keeps its file are unaffected."""
+    _stage_repository(tmp_path)
+    _append(tmp_path, setup)
+    before = _stage_fingerprints(tmp_path)
+    (tmp_path / RESNET / removed).unlink()
+    model = load_and_validate_model(tmp_path / "models/resnet_18")
+    builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
+
+    for stage in failing:
+        with pytest.raises(ValidationError, match=f"stage input not found: {RESNET}/{removed}"):
+            benchmark_fingerprint(tmp_path, model, "w8a8", builds, stage)
+    for stage in {"performance", "accuracy"} - failing:
+        assert benchmark_fingerprint(tmp_path, model, "w8a8", builds, stage) == before["resnet_18", stage]
+    converted = conversion_fingerprint(tmp_path, model)
+    assert converted == before["resnet_18", "conversion"]
+    compiled = compile_fingerprint(tmp_path, "resnet_18", "w8a8", "w8a8", COMPILER_VERSION, conversion_sources={
+        "resnet_18": {"sha256": "a" * 64, "conversion_fingerprint": converted}})
+    # calibration.py is a compile input, so removing it changes the compile; inference.py is not.
+    assert (compiled == before["resnet_18", "compile"]) == (removed == "inference.py")
+    yolo = load_and_validate_model(tmp_path / "models/yolo26n")
+    for stage in ("performance", "accuracy"):
+        assert benchmark_fingerprint(tmp_path, yolo, "w8a8", builds, stage) == before["yolo26n", stage]
+
+
+def test_a_benchmark_that_imports_no_inference_needs_none(tmp_path: Path) -> None:
+    _stage_repository(tmp_path)
+    accuracy = tmp_path / RESNET / "accuracy.py"
+    accuracy.write_text(accuracy.read_text(encoding="utf-8").replace("    from inference import Resnet18\n", ""))
+    performance = tmp_path / RESNET / "performance.py"
+    performance.write_text(performance.read_text(encoding="utf-8").replace("from inference import Resnet18\n", ""))
+    (tmp_path / RESNET / "inference.py").unlink()
+    model = load_and_validate_model(tmp_path / "models/resnet_18")
+    builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
+
+    for stage in ("performance", "accuracy"):
+        benchmark_fingerprint(tmp_path, model, "w8a8", builds, stage)

@@ -30,9 +30,7 @@ Preprocessing:
 | `class_logit_0` to `class_logit_2` | same | 15 class logits |
 | `angle_0` to `angle_2` | same | one angle logit |
 
-Postprocessing:
-
-[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV8Obb`, which YOLO11 shares with YOLOv8, runs steps 1 to 10 for one window:
+Postprocessing, steps 1 to 11 for each window and step 12 for the whole image:
 
 1. Each edge's distance in cells is the softmax of its 16 logits, weighted by bin index 0 to 15 and summed.
 2. The angle is (sigmoid(logit) − 0.25) × π radians.
@@ -41,7 +39,7 @@ Postprocessing:
 5. Its center is the cell center plus half of (right − left, bottom − top), rotated by the angle.
 6. Multiply center, width, and height by the stride.
 7. Apply a sigmoid to the class logits to get class scores.
-8. Keep cell-class pairs scoring above your threshold.
+8. Keep cell-class pairs scoring above 0.01, at most the 30,000 best.
 9. Per class, drop every box whose probabilistic IoU with a higher-scoring box is at least 0.7.
 10. Keep the 300 best.
 11. Remove the padding, divide by the resize scale, and add the window's offset.

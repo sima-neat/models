@@ -1,13 +1,21 @@
-"""Measure RAFT-Stereo realtime's disparity error on the Scene Flow finalpass test pairs with its MPK on a Modalix
+r"""Measure RAFT-Stereo realtime's disparity error on the Scene Flow finalpass test pairs with its MPK on a Modalix
 board.
 
-Each pair the test list names runs through the MPK as one side-by-side frame, prepared as calibration prepares it: both
-views ImageNet-normalized by scene_flow.preprocess_image, the left view beside the right one. The left view's
-disparity is scored against the pair's true disparity with OpenStereo's per-image metrics:
+Run from /media/nvme/neat-tests/raft_stereo_realtime on a DevKit set up as in step 8 of docs/getting-started.md.
 
-- a pixel counts when its true disparity is above 0 and under 192 (scene_flow.MAX_DISPARITY), the bound of
-  RAFT-Stereo's own Scene Flow evaluation;
-- EPE is the mean absolute disparity error over a pair's counted pixels, in pixels (scene_flow.end_point_error);
+    ~/pyneat/bin/python models/raft_stereo_realtime/scripts/accuracy.py \
+        --mpk model=build/raft_stereo_realtime/w16a16/model/raft_stereo_realtime_w16a16_mpk.tar.gz \
+        --dataset scene-flow-val=/media/nvme/datasets/scene-flow-val \
+        --output results/accuracy
+
+It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
+
+Each listed pair gets the input infer() gives the model: both 960x540 views, read as RGB and joined side by side, then
+stretched and ImageNet-normalized by Neat, as performance.py measures them. The left view's disparity infer() returns is
+scored against the pair's true disparity with OpenStereo's per-image metrics (https://github.com/XiandaGuo/OpenStereo):
+
+- a pixel counts when its true disparity is above 0 and under 192, the bound of RAFT-Stereo's own Scene Flow evaluation;
+- EPE is the mean absolute disparity error over a pair's counted pixels, in pixels;
 - D1-all is the percentage of a pair's counted pixels whose error exceeds both 3 px and 5% of the true disparity;
 - each metric is the mean of its per-pair values, and a pair without a counted pixel scores 0 for both.
 """
@@ -15,18 +23,30 @@ disparity is scored against the pair's true disparity with OpenStereo's per-imag
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import model_report
 import numpy as np
 from model_inputs import subset
+from model_inputs.package import model_package
 from model_report import log
-from scene_flow import HEIGHT, MAX_DISPARITY, WIDTH, Pair, end_point_error, preprocess_image, read_pfm
+from PIL import Image
+from scene_flow import HEIGHT, MAX_DISPARITY, WIDTH, Pair, end_point_error, read_pfm
+
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import RaftStereoRealtime
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
 
 DATASET = "scene-flow-val"
 # Each line names a pair's left view, right view and left-view disparity, relative to the dataset directory.
@@ -34,9 +54,12 @@ TEST_LIST = "sceneflow_finalpass_test.txt"
 SPLIT = "test"
 # D1 counts a pixel whose error exceeds both D1_PIXELS and D1_FRACTION of its true disparity.
 D1_PIXELS, D1_FRACTION = 3.0, 0.05
-# Pairs decode and normalize on worker threads while the model runs; Pillow and NumPy release the GIL for most of it.
+# Pairs decode on worker threads while the model runs; Pillow releases the GIL for most of it.
 WORKERS = 4
 PREFETCH = 8
+# Overlap transfers with execution while retaining at most four submitted inputs.
+QUEUE_DEPTH = 4
+PULL_TIMEOUT_MS = 120_000
 
 
 def prefetched(load: Callable, items: Sequence) -> Iterator:
@@ -59,11 +82,19 @@ def listed_pairs(dataset: Path) -> list[Pair]:
     return pairs
 
 
-def read_pair(dataset: Path, pair: Pair) -> tuple[np.ndarray, np.ndarray]:
-    """One pair's model input, the [left | right] side-by-side HWC frame, and its left view's true disparity."""
+def read_view(path: Path) -> np.ndarray:
+    """One 960x540 view as HWC uint8 RGB."""
+    with Image.open(path) as source:
+        view = np.asarray(source.convert("RGB"))
+    if view.shape[:2] != (HEIGHT, WIDTH):
+        raise ValueError(f"expected a {WIDTH}x{HEIGHT} view, found {view.shape[1]}x{view.shape[0]}: {path}")
+    return view
+
+
+def read_pair(dataset: Path, pair: Pair) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One pair's left and right RGB views and its left view's true disparity."""
     left, right, disparity = (dataset / name for name in pair)
-    frame = np.concatenate([preprocess_image(left.read_bytes()), preprocess_image(right.read_bytes())], axis=1)
-    return frame, read_pfm(disparity.read_bytes())
+    return read_view(left), read_view(right), read_pfm(disparity.read_bytes())
 
 
 def d1_all(disparity: np.ndarray, truth: np.ndarray) -> float:
@@ -76,13 +107,11 @@ def d1_all(disparity: np.ndarray, truth: np.ndarray) -> float:
     return float(100 * np.mean((error > D1_PIXELS) & (error / truth[counted] > D1_FRACTION)))
 
 
-def evaluate(dataset: Path, pairs: list[Pair], disparity_of: Callable[[np.ndarray], np.ndarray]) -> dict[str, float]:
-    """Score disparity_of, which maps one HWC frame to its 540x960 disparity, on the pairs: mean EPE and D1-all."""
+def mean_errors(pairs: list[Pair], predictions: Iterable[tuple[np.ndarray, np.ndarray]]) -> dict[str, float]:
+    """Score each pair's (disparity, true disparity) in list order: mean EPE and D1-all."""
     epe, d1 = [], []
     started = time.monotonic()
-    frames = prefetched(lambda pair: read_pair(dataset, pair), pairs)
-    for count, (pair, (frame, truth)) in enumerate(zip(pairs, frames), start=1):
-        disparity = disparity_of(frame)
+    for count, (pair, (disparity, truth)) in enumerate(zip(pairs, predictions, strict=True), start=1):
         if disparity.size != HEIGHT * WIDTH or not np.isfinite(disparity).all():
             raise ValueError(f"unexpected disparity for {pair[0]}: shape {disparity.shape}")
         epe.append(end_point_error(disparity, truth))
@@ -90,6 +119,62 @@ def evaluate(dataset: Path, pairs: list[Pair], disparity_of: Callable[[np.ndarra
         if count == 1 or count % 250 == 0 or count == len(pairs):
             log(f"{count}/{len(pairs)} pairs, {(time.monotonic() - started) / count * 1000:.0f} ms/pair")
     return {"epe": float(np.mean(epe)), "d1_all": float(np.mean(d1))}
+
+
+def evaluate(
+    dataset: Path, pairs: list[Pair], disparity_of: Callable[[np.ndarray, np.ndarray], np.ndarray]
+) -> dict[str, float]:
+    """Score disparity_of, which maps a pair's left and right RGB views to the left view's 540x960 disparity, on the
+    pairs: mean EPE and D1-all."""
+    with contextlib.closing(prefetched(lambda pair: read_pair(dataset, pair), pairs)) as samples:
+        return mean_errors(pairs, ((disparity_of(left, right), truth) for left, right, truth in samples))
+
+
+def predict(model: RaftStereoRealtime, dataset: Path, pairs: list[Pair]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    """Queue pairs on the model's configured runner and yield each disparity with its true disparity in list order.
+
+    The runner returns results in push order, so each result belongs to the oldest pair in flight. Close the
+    generator to release the runner when scoring stops early.
+    """
+    def load_pair(pair: Pair) -> tuple[Any, np.ndarray]:
+        left, right, truth = read_pair(dataset, pair)
+        return model.stereo_tensor(left, right), truth
+
+    def collect() -> tuple[np.ndarray, np.ndarray]:
+        pair, _, truth = in_flight[0]
+        sample = runner.pull(PULL_TIMEOUT_MS)
+        if sample is None or not sample.tensors:
+            raise RuntimeError(f"no result for {pair[0]} within {PULL_TIMEOUT_MS} ms")
+
+        # The runner has finished reading the stereo frame once its result arrives.
+        in_flight.popleft()
+        return model.disparity_map(sample.tensors), truth
+
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    in_flight = deque()
+    runner = None
+    try:
+        with contextlib.closing(prefetched(load_pair, pairs)) as samples:
+            for pair, (tensor, truth) in zip(pairs, samples, strict=True):
+                if runner is None:
+                    runner = model.model.build([tensor], run_options=options)
+
+                if len(in_flight) == QUEUE_DEPTH:
+                    yield collect()
+
+                if not runner.push([tensor]):
+                    raise RuntimeError(f"the runner rejected {pair[0]}")
+                in_flight.append((pair, tensor, truth))
+
+        if runner is not None:
+            runner.close_input()
+            while in_flight:
+                yield collect()
+    finally:
+        if runner is not None:
+            runner.close()
 
 
 def parse_mpks(values: list[str]) -> Path:
@@ -113,26 +198,13 @@ def main(argv: list[str] | None = None) -> int:
     available = listed_pairs(dataset)
     pairs = subset.sample(available, args.limit)
 
-    import pyneat
-
-    options = pyneat.ModelOptions()
-    # The frames arrive normalized, as model input: Neat only quantizes and tessellates them.
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    model = pyneat.Model(str(parse_mpks(args.mpk)), options)
-    runner = None
-
-    def disparity_of(frame: np.ndarray) -> np.ndarray:
-        nonlocal runner
-        tensor = pyneat.Tensor.from_numpy(frame, copy=False)
-        if runner is None:
-            runner = model.build([tensor])
-        return runner.run([tensor], timeout_ms=120000)[0].to_numpy(copy=False)
-
     started = time.monotonic()
-    metrics = evaluate(dataset, pairs, disparity_of)
+    with (
+        model_package("raft_stereo_realtime", {"model": parse_mpks(args.mpk)}) as model_package_dir,
+        RaftStereoRealtime(model_package_dir) as model,
+        contextlib.closing(predict(model, dataset, pairs)) as predictions,
+    ):
+        metrics = mean_errors(pairs, predictions)
     report = model_report.from_accuracy(
         {
             dataset_id: {

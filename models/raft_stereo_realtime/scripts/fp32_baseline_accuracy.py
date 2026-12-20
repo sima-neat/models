@@ -1,12 +1,21 @@
-"""Measure the FP32 baseline: RAFT-Stereo realtime's ONNX on a host, scored exactly as accuracy.py scores the MPK.
+r"""Score RAFT-Stereo realtime's converted FP32 ONNX on a host, the way accuracy.py scores the compiled package.
 
-The baseline is the accuracy the package would reach without quantization, on the same frames and Scene Flow test
-pairs, and stands in for a published score, since princeton-vl publishes none for the realtime model on Scene Flow.
-Take the model.onnx the conversion publishes, and run it on a host with numpy, pillow and onnxruntime, and
-tools/model_report on PYTHONPATH:
+Both paths score the same Scene Flow test pairs. The baseline normalizes images on the host with calibration's
+ImageNet statistics, where the compiled model uses Neat's ImageNet preset, so the gap between them is not only
+quantization loss. The upstream project publishes no Scene Flow score for the realtime model. model.yaml publishes
+this baseline as the reference_metrics entry with origin fp32_baseline, scored on all 4,370 test pairs, which is
+what the script scores without --limit.
 
-    PYTHONPATH=tools python models/raft_stereo_realtime/scripts/fp32_baseline_accuracy.py \\
-        --onnx model.onnx --dataset scene-flow-val=<directory> --output fp32-baseline.json
+Set dataset to the extracted scene-flow-val directory. From the repository root, with convert.py's output in
+build/raft_stereo_realtime/onnx/:
+
+    python -m pip install --no-deps -e .
+    python -m pip install -r models/raft_stereo_realtime/scripts/requirements-accuracy.txt onnxruntime
+    python models/raft_stereo_realtime/scripts/fp32_baseline_accuracy.py \
+        --onnx build/raft_stereo_realtime/onnx/model.onnx --dataset "scene-flow-val=$dataset" \
+        --output build/raft_stereo_realtime/fp32-baseline.json
+
+It writes build/raft_stereo_realtime/fp32-baseline.json.
 """
 
 from __future__ import annotations
@@ -18,7 +27,7 @@ from pathlib import Path
 import accuracy
 import numpy as np
 from model_inputs import subset
-from scene_flow import INPUT
+from scene_flow import INPUT, MEAN, STD
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,8 +47,9 @@ def main(argv: list[str] | None = None) -> int:
 
     session = onnxruntime.InferenceSession(str(args.onnx), providers=["CPUExecutionProvider"])
 
-    def disparity_of(frame: np.ndarray) -> np.ndarray:
-        # accuracy.py passes the MPK a channels-last frame; the ONNX takes it channels-first.
+    def disparity_of(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+        # The ONNX takes the ImageNet-normalized [left | right] frame channels-first: [1, 3, 540, 1920].
+        frame = (np.concatenate([left, right], axis=1).astype(np.float32) / np.float32(255) - MEAN) / STD
         (output,) = session.run(None, {INPUT: np.ascontiguousarray(frame.transpose(2, 0, 1)[None])})
         return output
 

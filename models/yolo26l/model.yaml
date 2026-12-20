@@ -50,7 +50,7 @@ build_profiles:
         parameters: {precision: w16a16}
 
   # No w8a8: its COCO val2017 mAP of 0.4877, measured with 50 calibration samples, is 10.3% below the
-  # published 0.544, more than the 8% that model-registry validate allows. compile.py keeps its recipe.
+  # published 0.544, more than the 8% that model-registry validate allows. quantize.py retains the settings.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:

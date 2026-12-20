@@ -8,9 +8,12 @@ import types
 from pathlib import Path
 
 import model_report
+import numpy as np
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
+
+from tests.test_inference_scripts import class_name_for
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 CORE_REPORT = json.loads((REPOSITORY / "tests/fixtures/core-benchmark-report.json").read_text(encoding="utf-8"))
@@ -326,7 +329,7 @@ def test_the_package_needs_only_the_standard_library():
     probe = (
         "import sys, model_report, model_report.generation_benchmark, model_report.board_telemetry, "
         "model_report.speech_accuracy, model_report.speech_error_rates, model_report.speech_performance, "
-        "model_report.speech_transcript; "
+        "model_report.speech_timing, model_report.speech_transcript; "
         "third_party = {name.partition('.')[0] for name in sys.modules} - set(sys.stdlib_module_names); "
         "print(sorted(third_party - {'model_report', '__main__'}))"
     )
@@ -404,6 +407,9 @@ class Tensor:
     def from_numpy(cls, array, copy=False, **options):
         return cls(array.copy() if copy else array, **options)
 
+    def to_numpy(self, *, copy):
+        return self.array.copy() if copy else self.array
+
 
 # The PyNeat names the performance scripts read, each standing for itself.
 PYNEAT_ENUMS = {
@@ -413,6 +419,7 @@ PYNEAT_ENUMS = {
     "NormalizePreset": ("ImageNet",),
     "PixelFormat": ("RGB",),
     "TensorMemory": ("EV74",),
+    "TensorLayout": ("HWC", "Unknown"),
     "BoxDecodeType": (
         "YoloV8", "YoloV8Seg", "YoloV26", "YoloV26Pose", "YoloV26Seg", "YoloV8Obb", "YoloV26Obb", "SuperPoint", "YoloX",
         "Detr",
@@ -427,6 +434,10 @@ SCRIPT_PYNEAT = {
 SCRIPT_PYNEAT["PreprocessColorFormat"] = types.SimpleNamespace(
     **{value: f"PreprocessColorFormat.{value}" for value in ("RGB", "BGR", "GRAY8")}
 )
+SCRIPT_PYNEAT["decode_superpoint"] = lambda outputs: outputs
+SCRIPT_PYNEAT["decode_bbox"] = lambda outputs, *, strict, top_k=None: outputs
+
+
 # A 4:3 COCO image letterboxes to 960x720 in the 1280x720 frame, with 160 grey columns on each side.
 SOURCE_SIZE, IMAGE_COLUMNS, FILL = (480, 640), slice(160, 1120), 114
 # The ImageNet image a classifier benchmarks, by the variant of its accuracy dataset, as its workload names it.
@@ -468,6 +479,7 @@ def benchmark_dataset(root):
     write_image(root / "val2017/000000000002.jpg", 200)
     write_image(root / "val2012/ILSVRC2012_val_00000001.JPEG", 200)
     write_image(root / "val/n01440764/ILSVRC2012_val_00000001.webp", 200)
+    write_image(root / "val/images/P0001.jpg", 90)
     write_image(root / "val/images/P0003.jpg", 200)
     write_image(root / "val/v_scene/1.ppm", 200)
     write_image(root / "val/rgb_0001.jpg", 200)
@@ -506,6 +518,12 @@ def first_accuracy_dataset(script: Path) -> str | None:
     return datasets[0]["id"] if datasets else None
 
 
+def embedding_outputs(model_id):
+    model = getattr(sys.modules["inference"], class_name_for(model_id))
+    shapes = [(model.EMBEDDING_DIM,), (model.PATCH_COUNT, model.EMBEDDING_DIM)]
+    return [Tensor(np.ones(shape, dtype=np.float32)) for shape in shapes]
+
+
 def performance_scripts(*, components: bool, accuracy: bool | None = None) -> list[Path]:
     """Benchmarked models' scripts: single-component ones run Model.benchmark, multi-component ones time their
     pipeline and take each component's MLA stats from its own Model.benchmark. accuracy selects the models that
@@ -530,19 +548,80 @@ def takes_images(script: Path) -> bool:
 
 # A model whose inputs are not images, such as a keypoint matcher, benchmarks tensors its own tests cover.
 @pytest.mark.parametrize(
-    "script",
-    [path for path in performance_scripts(components=False) if takes_images(path) and first_accuracy_dataset(path)],
-    ids=lambda path: path.parents[1].name,
+    ("script", "fail_prediction"),
+    [
+        pytest.param(path, fail, id=path.parents[1].name + ("-failed-prediction" if fail else ""))
+        for path in performance_scripts(components=False)
+        if takes_images(path) and first_accuracy_dataset(path)
+        for fail in (False, True)
+    ],
 )
-def test_every_single_component_script_benchmarks_a_dataset_image(script, monkeypatch, tmp_path):
+def test_every_single_component_script_benchmarks_a_dataset_image(
+    script, fail_prediction, monkeypatch, tmp_path, isolated_script_dir
+):
     loaded, requests = [], []
+    events, prechecked = [], []
+    metadata = yaml.safe_load((script.parents[1] / "model.yaml").read_text())
+    classifier = "image_classification" in metadata["tasks"]
+    segmentation = first_accuracy_dataset(script) == "ade20k"
+    superpoint = first_accuracy_dataset(script) == "hpatches"
+    model_id = script.parents[1].name
+    embedding = model_id.startswith("dino")
+    raw_heads = model_id.startswith("yolo") and model_id.endswith(("_pose", "_obb", "_seg"))
+    depth_grid = {
+        "depth_anything_v2_small": (518, 686),
+        "depth_anything_3_small_1view_280x504": (280, 504),
+        "depth_anything_3_small_1view_378x504": (378, 504),
+    }.get(model_id)
+    stereo = model_id.startswith("lightstereo_")
+
+    class ScriptRunner:
+        def run(self, tensors, timeout_ms=0):
+            events.append("infer")
+            prechecked.append([tensor.array.copy() for tensor in tensors])
+            if fail_prediction:
+                raise RuntimeError("prediction failed")
+            if superpoint:
+                return [types.SimpleNamespace(
+                    keypoints=Tensor(np.zeros((1, 2), dtype=np.float32)),
+                    scores=Tensor(np.ones(1, dtype=np.float32)),
+                    descriptors=Tensor(np.eye(1, 256, dtype=np.float32)),
+                )]
+            if segmentation:
+                return [types.SimpleNamespace(to_numpy=lambda copy: np.zeros((1, 720, 1280), dtype=np.uint8))]
+            if classifier:
+                return [Tensor(np.ones(1000, dtype=np.float32))]
+            if model_id == "netvlad":
+                return [Tensor(np.ones(4096, dtype=np.float32))]
+            if embedding:
+                return embedding_outputs(model_id)
+            if stereo or model_id == "raft_stereo_realtime":
+                return [Tensor(np.ones(STEREO_VIEW, dtype=np.float32))]
+            if depth_grid:
+                maps = 1 if model_id == "depth_anything_v2_small" else 2
+                return [Tensor(np.ones(depth_grid, dtype=np.float32)) for _ in range(maps)]
+            if raw_heads:
+                # Raw heads, with every candidate below the score threshold.
+                shapes = sys.modules["inference"].OUTPUT_SHAPES
+                return [Tensor(np.full(shape, -20.0, dtype=np.float32)) for shape in shapes]
+            return [types.SimpleNamespace(to_numpy=lambda copy: np.empty((0, 6), dtype=np.float32))]
+
+        def close(self):
+            events.append("close")
 
     class ScriptModel(Model):
         def __init__(self, *args):
             super().__init__("model")
             loaded.append(args)
 
+        def build(self, tensors):
+            return ScriptRunner()
+
         def benchmark(self, options):
+            assert Path(loaded[0][0]).samefile(archive)
+            # A 1280x720 aerial frame spans two overlapping 1024-pixel windows.
+            runs = 2 if model_id.endswith("_obb") else 1
+            assert events == ["infer"] * runs + ["close"]
             requests.append(options)
             return Saved(CORE_REPORT)
 
@@ -555,96 +634,135 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
     ))
     dataset = benchmark_dataset(tmp_path / "dataset")
     output = tmp_path / "output"
-    declaration = yaml.safe_load((script.parents[1] / "model.yaml").read_text())["accuracy"]["datasets"][0]
+    declaration = metadata["accuracy"]["datasets"][0]
     source_id = f"{declaration['id']}-{declaration['variant']}"
+    archive = tmp_path / f"{model_id}_w16a16_mpk.tar.gz"
+    # Force the benchmark to stage a single build even when the folder holds several.
+    (tmp_path / "other_mpk.tar.gz").touch()
+    archive.touch()
     monkeypatch.setattr(sys, "argv", [
-        str(script), "--mpk", "model.tar.gz", "--dataset", f"{source_id}={dataset}", "--output", str(output),
+        str(script), "--mpk", str(archive), "--dataset", f"{source_id}={dataset}", "--output", str(output),
     ])
 
-    runpy.run_path(str(script), run_name="__main__")
+    with isolated_script_dir(script.parent):
+        if fail_prediction:
+            with pytest.raises(RuntimeError, match="prediction failed"):
+                runpy.run_path(str(script), run_name="__main__")
+            assert events == ["infer", "close"]
+            assert not requests and not (output / "model-report.json").exists()
+            return
+        runpy.run_path(str(script), run_name="__main__")
 
-    assert [args[0] for args in loaded] == ["model.tar.gz"]
+    assert len(loaded) == 1
+    assert not Path(loaded[0][0]).exists()
     assert [(r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats)
             for r in requests] == [(1000, 60000, True, True)]
-    # Neat preprocesses the frame inside the measured pipeline.
-    options = loaded[0][1]
-    assert options.preprocess.kind == "Image"
-    assert_turns_each_step_on(options)
+    options = loaded[0][1] if len(loaded[0]) > 1 else None
     (frame,) = requests[0].inputs
-    # Neat sizes its input buffers, which the execution plan shows as its input, for the benchmark frame.
     height, width = frame.array.shape[:2]
-    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (width, height)
     report = saved_report(output)
-    if first_accuracy_dataset(script) == "scene-flow":
+    if classifier or embedding or depth_grid:
+        np.testing.assert_array_equal(frame.array, prechecked[0][0])
+
+    if raw_heads:
+        assert options is None
+    elif not (superpoint or classifier or embedding or depth_grid or stereo):
+        assert options.preprocess.kind == "Image"
+        assert_turns_each_step_on(options)
+        assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (width, height)
+
+    if raw_heads:
+        # The host now prepares the same square, normalized input as accuracy.
+        aerial = model_id.endswith("_obb")
+        size = 1024 if aerial else 640
+        assert frame.array.shape == (size, size, 3)
+        assert frame.array.dtype == np.float32
+        assert frame.array.max() == pytest.approx(200 / 255)
+        assert ("P0003.jpg" if aerial else "000000000002.jpg") in report["workload"]
+        if aerial:
+            # Only the first window has padding along its left edge.
+            np.testing.assert_array_equal(frame.array, prechecked[0][0])
+    elif classifier or embedding:
+        assert options.preprocess.kind == "Tensor"
+        size = 299 if model_id == "inception_v3" else 224
+        assert frame.array.dtype == np.float32
+        if classifier:
+            # The precheck and the timed run take the same image, prepared with calibration's statistics. Any
+            # resize or crop of the uniform 200 image keeps every pixel at its normalized value.
+            calibration = runpy.run_path(str(script.parent / "calibration.py"))
+            pixel = (np.float32(200 / 255) - calibration["MEAN"]) / calibration["STD"]
+            (precheck,) = prechecked[0]
+            np.testing.assert_allclose(precheck, np.broadcast_to(pixel, (size, size, 3)), rtol=0, atol=1e-6)
+        else:
+            assert frame.array.shape == (size, size, 3)
+        assert IMAGENET_SAMPLES[declaration["variant"]] in report["workload"]
+    elif depth_grid:
+        assert options.preprocess.kind == "Tensor"
+        assert frame.array.shape == (*depth_grid, 3)
+        assert frame.options["layout"] == "HWC"
+        assert frame.array.dtype == np.float32
+        assert "rgb_0001.jpg" in report["workload"]
+    elif superpoint:
+        # The host prepares weighted grayscale before timing. The native decoder runs on the board.
+        assert options.preprocess.kind == "Tensor"
+        assert frame.array.shape == (480, 640, 1)
+        assert frame.array.dtype == np.float32
+        assert options.decode_type == "SuperPoint"
+        assert (options.superpoint.profile, options.top_k) == ("MagicLeapDemoV1", 1000)
+        assert "v_scene/1.ppm" in report["workload"]
+    elif stereo:
+        assert options.preprocess.kind == "Tensor"
+        assert frame.array.shape == (540, 1920, 3)
+        assert frame.array.dtype == np.float32
+        for view, pixel in zip(np.split(frame.array, 2, axis=1), (STEREO_LEFT, STEREO_RIGHT), strict=True):
+            expected = (pixel / 255 - np.array([0.485, 0.456, 0.406])) / [0.229, 0.224, 0.225]
+            assert np.allclose(view, expected)
+        assert STEREO_PAIR.format(view="left") in report["workload"]
+    elif first_accuracy_dataset(script) == "scene-flow":
         # A stereo model benchmarks a Scene Flow test pair as its side-by-side frame, stretched to the model input.
         assert_side_by_side_frame(frame)
         assert (options.preprocess.resize.mode, options.preprocess.preset) == ("Stretch", "ImageNet")
         assert STEREO_PAIR.format(view="left") in report["workload"]
-    elif first_accuracy_dataset(script) == "nyu-depth-v2":
-        assert_letterboxed_frame(frame)
-        test_split = declaration["variant"] == "val"
-        assert (options.preprocess.resize.mode, options.preprocess.preset) == (
-            "Stretch" if test_split else "Letterbox", "ImageNet"
-        )
-        assert "rgb_0001.jpg" in report["workload"]
     elif getattr(options, "decode_type", "").startswith(("YoloV26", "YoloV8", "YoloX")):
         # Box decoders take a probability threshold, in [0, 1).
         assert_letterboxed_frame(frame)
-        assert (options.preprocess.resize.mode, options.top_k, options.score_threshold) == ("Letterbox", 10, 0.25)
-        if options.decode_type in {"YoloV8", "YoloV8Obb", "YoloV8Seg"}:
+        assert options.preprocess.resize.mode == "Letterbox"
+        limit = 1000 if options.decode_type == "YoloX" else 300
+        assert (options.top_k, options.score_threshold) == (limit, 0.001)
+        if options.decode_type == "YoloV8":
             assert options.nms_iou_threshold == 0.7
-            assert "NMS IoU 0.7" in report["workload"]
         elif options.decode_type == "YoloX":
             color, normalize = options.preprocess.color_convert, options.preprocess.normalize
             assert (color.input_format, color.output_format) == (
                 "PreprocessColorFormat.RGB", "PreprocessColorFormat.BGR"
             )
             assert options.decode_type_option == "Split3Interleaved"
-            assert options.preprocess.resize.pad_value == 114
-            assert normalize.mean == [0.0] * 3 and normalize.stddev == [1.0 / 255] * 3
+            assert normalize.stddev == [1.0 / 255] * 3
             assert normalize.has_explicit_stats
             assert options.nms_iou_threshold == 0.65
-            assert "NMS IoU 0.65" in report["workload"]
         if options.decode_type != "YoloX":
             # Pixels / 255: the default mean 0 and stddev 1, marked explicit, and no preset.
             normalize = options.preprocess.normalize
-            assert not hasattr(normalize, "mean") and not hasattr(normalize, "stddev")
+            assert normalize.has_explicit_stats
+            assert list(getattr(normalize, "mean", [0.0] * 3)) == [0.0] * 3
+            assert list(getattr(normalize, "stddev", [1.0] * 3)) == [1.0] * 3
             assert not hasattr(options.preprocess, "preset")
-        # Pose accuracy scores only images with a labelled person; oriented boxes measure DOTA's aerial images.
-        expected = {
-            "YoloV26Pose": "000000000002.jpg", "YoloV8Obb": "P0003.jpg", "YoloV26Obb": "P0003.jpg",
-        }.get(options.decode_type, ".jpg")
-        assert expected in report["workload"]
+        assert "000000000002.jpg" in report["workload"]
     elif getattr(options, "decode_type", "") == "Detr":
-        # DETR stretches the frame to its input with the ImageNet preset and decodes it with Neat's DETR decoder,
-        # which keeps the top 10 above 0.25 and runs no NMS.
+        # Standalone DETR models retain all queries for scoring.
         assert_letterboxed_frame(frame)
         assert (options.preprocess.resize.mode, options.preprocess.preset) == ("Stretch", "ImageNet")
-        assert (options.top_k, options.score_threshold) == (10, 0.25)
+        assert (options.top_k, options.score_threshold) == (100, 0.0)
         assert not hasattr(options, "nms_iou_threshold")
-        assert "DETR box decoder, top 10 above 0.25" in report["workload"]
-        assert any(f"{name} in a 1280x720" in report["workload"] for name in ("000000000001.jpg", "000000000002.jpg"))
-    elif getattr(options, "decode_type", "") == "SuperPoint":
-        # SuperPoint takes the frame stretched to its input, converted to GRAY8, scaled to [0, 1] without a preset,
-        # and decodes it with Magic Leap's demo settings, as the accuracy stage does.
-        assert_letterboxed_frame(frame)
-        color = options.preprocess.color_convert
-        assert (options.preprocess.resize.mode, color.input_format, color.output_format) == (
-            "Stretch", "PreprocessColorFormat.RGB", "PreprocessColorFormat.GRAY8"
-        )
-        assert not hasattr(options.preprocess, "preset")
-        assert not hasattr(options.preprocess.normalize, "mean") and not hasattr(options.preprocess.normalize, "stddev")
-        assert (options.superpoint.profile, options.top_k) == ("MagicLeapDemoV1", 1000)
-        assert "v_scene/1.ppm" in report["workload"]
-    elif first_accuracy_dataset(script) == "ade20k":
+        assert "000000000002.jpg" in report["workload"]
+    elif segmentation:
         # A semantic segmenter benchmarks an ADE20K validation image, stretched to its input with the ImageNet preset.
         assert_letterboxed_frame(frame)
         assert (options.preprocess.resize.mode, options.preprocess.preset) == ("Stretch", "ImageNet")
         assert "ADE_val_00000001.jpg" in report["workload"]
         # Neat decodes the class scores into a class map of the whole frame, one class index per pixel.
-        segmentation = options.semantic_segmentation
-        assert (segmentation.enable, segmentation.output_width, segmentation.output_height) == (True, width, height)
-        assert f"{width}x{height} class map" in report["workload"]
+        decoder = options.semantic_segmentation
+        assert (decoder.enable, decoder.output_width, decoder.output_height) == (True, width, height)
     elif first_accuracy_dataset(script) == "pitts30k":
         # A place-recognition model benchmarks a Pittsburgh 30k image, stretched to its input with the ImageNet preset.
         assert_letterboxed_frame(frame)
@@ -661,8 +779,7 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
             assert list(normalize.stddev) == pytest.approx(calibration["STD"].tolist())
         else:
             assert options.preprocess.preset == "ImageNet"
-        metadata = yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
-        assert IMAGENET_SAMPLES[metadata["accuracy"]["datasets"][0]["variant"]] in report["workload"]
+        assert IMAGENET_SAMPLES[declaration["variant"]] in report["workload"]
     assert list(report["components"]) == ["model"]
     assert report["components"]["model"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
     assert report["components"]["model"]["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
@@ -674,17 +791,32 @@ def test_every_single_component_script_benchmarks_a_dataset_image(script, monkey
     [path for path in performance_scripts(components=False) if takes_images(path) and not first_accuracy_dataset(path)],
     ids=lambda path: path.parents[1].name,
 )
-def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_frame(script, monkeypatch, tmp_path):
-    import numpy as np
+def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_frame(
+    script, monkeypatch, tmp_path, isolated_script_dir
+):
+    loaded, requests, events = [], [], []
+    archive = tmp_path / "model.tar.gz"
+    archive.touch()
 
-    loaded, requests = [], []
+    class ScriptRunner:
+        def run(self, tensors, timeout_ms=0):
+            events.append("infer")
+            return embedding_outputs(script.parents[1].name)
+
+        def close(self):
+            events.append("close")
 
     class ScriptModel(Model):
         def __init__(self, *args):
             super().__init__("model")
             loaded.append(args)
 
+        def build(self, tensors):
+            return ScriptRunner()
+
         def benchmark(self, options):
+            assert Path(loaded[-1][0]).samefile(archive)
+            assert events == ["infer", "close"] * len(loaded)
             requests.append(options)
             return Saved(CORE_REPORT)
 
@@ -693,24 +825,18 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
         ModelOptions=ModelOptions, BenchmarkOptions=BenchmarkOptions, Tensor=Tensor, **SCRIPT_PYNEAT,
     ))
     for run in ("first", "second"):
-        monkeypatch.setattr(sys, "argv", [str(script), "--mpk", "model.tar.gz", "--output", str(tmp_path / run)])
-        runpy.run_path(str(script), run_name="__main__")
+        monkeypatch.setattr(sys, "argv", [str(script), "--mpk", str(archive), "--output", str(tmp_path / run)])
+        with isolated_script_dir(script.parent):
+            runpy.run_path(str(script), run_name="__main__")
 
-    assert [args[0] for args in loaded] == ["model.tar.gz"] * 2
+    assert len(loaded) == 2 and all(not Path(args[0]).exists() for args in loaded)
     assert [(r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats)
             for r in requests] == [(1000, 60000, True, True)] * 2
-    # Neat preprocesses the frame inside the measured pipeline.
-    options = loaded[0][1]
-    assert options.preprocess.kind == "Image"
-    assert_turns_each_step_on(options)
-    # Every run measures the same 720p frame, and not a blank one.
+    assert all(args[1].preprocess.kind == "Tensor" for args in loaded)
     (first,), (second,) = (request.inputs for request in requests)
-    assert (first.array.shape, str(first.array.dtype), first.options["image_format"]) == (
-        (720, 1280, 3), "uint8", "RGB"
-    )
-    assert np.array_equal(first.array, second.array) and first.array.std() > 10
-    # Neat sizes its input buffers, which the execution plan shows as its input, for the benchmark frame.
-    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (1280, 720)
+    assert first.array.shape == (224, 224, 3)
+    assert first.array.dtype == np.float32
+    assert np.array_equal(first.array, second.array) and first.array.std() > 0
     report = saved_report(tmp_path / "first")
     assert report["workload"]
     assert list(report["components"]) == ["model"]
@@ -724,7 +850,7 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
                != "components"],
     ids=lambda path: path.parents[1].name,
 )
-def test_every_multi_component_script_measures_each_component_alone(script, monkeypatch):
+def test_every_multi_component_script_measures_each_component_alone(script, monkeypatch, isolated_script_dir):
     loaded, requests = [], []
 
     class ScriptModel(Model):
@@ -744,7 +870,8 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace())
 
     model = ScriptModel("backbone.tar.gz", "the whole model's options")
-    report = runpy.run_path(str(script))["measure_component"]("backbone", model)
+    with isolated_script_dir(script.parent):
+        report = runpy.run_path(str(script))["measure_component"]("backbone", model)
 
     # Core's synthetic inputs on the Model the whole model ran, with its options, for as long as a single-component
     # benchmark; the MPK is not loaded again.
@@ -765,29 +892,50 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
                != "components"],
     ids=lambda path: path.parents[1].name,
 )
-def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(script, monkeypatch, tmp_path):
+def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(
+    script, monkeypatch, tmp_path, isolated_script_dir
+):
     monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
         ModelOptions=ModelOptions, Tensor=Tensor, **SCRIPT_PYNEAT,
     ))
-    functions = runpy.run_path(str(script))
+    with isolated_script_dir(script.parent):
+        functions = runpy.run_path(str(script))
 
-    image = functions["sample_image"](benchmark_dataset(tmp_path))
-    frame = functions["frame_tensor"](image)
+    dataset = benchmark_dataset(tmp_path)
+    if (script.parent / "inference.py").is_file():
+        model_class = functions[class_name_for(script.parents[1].name)]
+        image, rgb = functions["load_inputs"](dataset)
+        frame = model_class.frame_tensor(rgb)
+        roles = yaml.safe_load((script.parents[1] / "model.yaml").read_text())["compilation"]["components"]
+        for role in roles:
+            (tmp_path / f"{script.parents[1].name}_test_{role}_mpk.tar.gz").touch()
+        monkeypatch.setattr(sys.modules["pyneat"], "Model", lambda path, options=None: options, raising=False)
+        with model_class(tmp_path) as model:
+            options = getattr(model, roles[0])
+    else:
+        image = functions["sample_image"](dataset)
+        frame = functions["frame_tensor"](image)
+        options = functions["image_options"]()
 
     metadata = yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
     splits = {"coco-2017": "val2017", "imagenet-2012": "val2012", "davis-2017": "bear"}
     assert image.parent.name == splits[metadata["accuracy"]["datasets"][0]["id"]]
+    if script.parents[1].name.startswith("rf_detr_seg_"):
+        assert options.preprocess.kind == "Tensor"
+        assert frame.array.shape == (model_class.IMAGE_SIZE, model_class.IMAGE_SIZE, 3)
+        assert frame.array.dtype == np.float32
+        return
+
     assert_letterboxed_frame(frame)
     assert frame.options["memory"] == "EV74"
-    options = functions["image_options"]()
     assert (options.preprocess.kind, options.preprocess.resize.mode) == ("Image", "Stretch")
     assert_turns_each_step_on(options)
     # The first component normalizes with the ImageNet preset, or with the mean and std of its own preprocessing.
     normalize = options.preprocess.normalize
     if getattr(normalize, "has_explicit_stats", False):
         calibration = runpy.run_path(str(script.parent / "calibration.py"))
-        assert list(normalize.mean) == pytest.approx(calibration["MEAN"].tolist())
-        assert list(normalize.stddev) == pytest.approx(calibration["STD"].tolist())
+        assert list(getattr(normalize, "mean", [0.0] * 3)) == pytest.approx(calibration["MEAN"].tolist())
+        assert list(getattr(normalize, "stddev", [1.0] * 3)) == pytest.approx(calibration["STD"].tolist())
     else:
         assert options.preprocess.preset == "ImageNet"
     height, width = frame.array.shape[:2]

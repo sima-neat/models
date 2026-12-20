@@ -1,12 +1,21 @@
-"""Measure the FP32 baseline: LightGlue's ONNX on a host, scored exactly as accuracy.py scores the MPK.
+r"""Score LightGlue's converted FP32 ONNX on a host, the way accuracy.py scores the compiled package.
 
-The baseline is the accuracy the package would reach without quantization, on the same 512-keypoint inputs and
-yfcc100m-superpoint-open val pairs. model.yaml publishes it as the reference_metrics entry with origin fp32_baseline.
-Run it on the converted model.onnx, on a host with numpy, opencv-python-headless and
-onnxruntime, and tools on PYTHONPATH:
+Around the ONNX Runtime session it uses calibration's input encoding and mutual matching, and it shares the prepared
+features and pose evaluation with accuracy.py. The baseline is what the package would score without quantization, on
+the same 512-keypoint inputs and yfcc100m-superpoint-open-val pairs. model.yaml publishes it as the
+reference_metrics entry with origin fp32_baseline, scored on every usable pair, which is what the script scores
+without --limit.
 
-    PYTHONPATH=tools python models/lightglue_sima/scripts/fp32_baseline_accuracy.py \\
-        --onnx model.onnx --dataset yfcc100m-superpoint-open-val=<directory> --output fp32-baseline.json
+Set dataset to the extracted yfcc100m-superpoint-open-val directory. From the repository root, with convert.py's
+output in build/lightglue_sima/onnx/:
+
+    python -m pip install --no-deps -e .
+    python -m pip install -r models/lightglue_sima/scripts/requirements-accuracy.txt onnxruntime
+    python models/lightglue_sima/scripts/fp32_baseline_accuracy.py \
+        --onnx build/lightglue_sima/onnx/model.onnx --dataset "yfcc100m-superpoint-open-val=$dataset" \
+        --output build/lightglue_sima/fp32-baseline.json
+
+It writes build/lightglue_sima/fp32-baseline.json.
 """
 
 from __future__ import annotations
@@ -17,11 +26,13 @@ from pathlib import Path
 
 import accuracy
 import numpy as np
-from calibration import INPUT_SHAPES, KEYPOINTS, dataset_root, usable_pairs
+from calibration import INPUT_SHAPES, KEYPOINTS, dataset_root, matcher_inputs, matches, usable_pairs
 from model_inputs import subset
 
 
 def main(argv: list[str] | None = None) -> int:
+    import onnxruntime
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
     parser.add_argument("--dataset", required=True, help="yfcc100m-superpoint-open-val=<extracted directory>")
@@ -32,21 +43,22 @@ def main(argv: list[str] | None = None) -> int:
     root = dataset_root(Path(directory))
     pairs = subset.sample(usable_pairs(root), args.limit)
 
-    import onnxruntime
-
     session = onnxruntime.InferenceSession(str(args.onnx), providers=["CPUExecutionProvider"])
     names = [value.name for value in session.get_inputs()]
     if names != list(INPUT_SHAPES):
         raise SystemExit(f"{args.onnx} takes {names}, expected {list(INPUT_SHAPES)}")
 
-    def assignment_of(inputs: dict[str, np.ndarray]) -> np.ndarray:
-        # accuracy.py builds channels-last inputs for the MPK; the ONNX takes them channels-first and returns the
-        # assignment as [1, j, 1, i].
-        (assignment,) = session.run(
-            None, {name: np.ascontiguousarray(value.transpose(0, 3, 1, 2)) for name, value in inputs.items()})
-        return assignment.reshape(KEYPOINTS, KEYPOINTS).T
+    def match_indices(image_a: accuracy.ImageFeatures, image_b: accuracy.ImageFeatures) -> np.ndarray:
+        inputs = matcher_inputs(image_a, image_b)
+        # The ONNX takes channels-first tensors and writes assignment[i, j] at [0, j, 0, i].
+        feed = {name: np.ascontiguousarray(value.transpose(0, 3, 1, 2)) for name, value in inputs.items()}
+        (assignment,) = session.run(None, feed)
+        if not np.isfinite(assignment).all():
+            raise RuntimeError("LightGlue ONNX returned a non-finite assignment")
 
-    metrics, mean_matches = accuracy.evaluate(root, pairs, assignment_of)
+        return matches(assignment.reshape(KEYPOINTS, KEYPOINTS).T)
+
+    metrics, mean_matches = accuracy.evaluate(root, pairs, match_indices)
     rounded = {name: round(value, 4) for name, value in metrics.items()}
     result = {"dataset": dataset_id, "pairs": len(pairs), "metrics": rounded, "mean_matches": round(mean_matches, 1)}
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

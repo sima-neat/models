@@ -8,8 +8,8 @@ D-FINE Nano finds everyday objects in an image, such as people, vehicles, and
 animals, and returns a box, a class, and a score for each one. Use it to count,
 track, or monitor objects in camera streams. It is trained on the 80 COCO
 classes. The model runs in two parts, and your application picks the 300 best
-candidates on the CPU between them. Each object is predicted once, so there are
-no overlapping boxes to remove.
+candidates on the CPU between them. You can use the results without removing
+overlapping boxes.
 
 ## Inputs
 
@@ -46,6 +46,7 @@ Postprocessing:
 2. Rank all 300×80 box-class pairs by score and keep the 300 best. One box can appear with several classes.
 3. The box corners are (cx - w/2, cy - h/2) and (cx + w/2, cy + h/2).
 4. Multiply x by the image width and y by the image height, clip to the image, and drop boxes left empty.
+5. Return the remaining detections in score order.
 
 Class index i is the i-th COCO category ID in ascending order.
 

@@ -39,7 +39,7 @@ calibrations:
 # INT8 lookup table even when activations are BF16.
 build_profiles:
   # No w8a8_mixed: it ran at 82.0 FPS on CI's DevKit against w16a16's 33.3, but scored 0.7128 px EPE against
-  # 0.6630; the catalog offers the more accurate w16a16 only. compile.py keeps its recipe.
+  # 0.6630; the catalog offers the more accurate w16a16 only. quantize.py retains the settings.
   # W8A8 whose read-out runs BF16: the two softmaxes, the disparity regression and the context upsampling. Their
   # INT8 rounding cost LightStereo-S most of the accuracy its plain W8A8 build lost, and every size shares them.
   # w8a8_mixed:

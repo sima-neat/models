@@ -1,11 +1,18 @@
-"""Measure the FP32 baseline: LightStereo-S's ONNX on a host, scored exactly as accuracy.py scores the MPK.
+r"""Score LightStereo-S's converted FP32 ONNX on a host, the way accuracy.py scores the compiled package.
 
-The baseline is the accuracy the package would reach without quantization, on the same frames and Scene Flow test
-pairs, and checks this package's protocol against OpenStereo's published EPE. Take the model.onnx the conversion
-publishes, and run it on a host with numpy, pillow and onnxruntime, and tools/model_report on PYTHONPATH:
+The baseline is what the package would score without quantization, on the same frames and Scene Flow test pairs. It
+also checks this package's protocol against the EPE that OpenStereo publishes.
 
-    PYTHONPATH=tools python models/lightstereo_s/scripts/fp32_baseline_accuracy.py \\
-        --onnx model.onnx --dataset scene-flow-val=<directory> --output fp32-baseline.json
+Set dataset to the extracted scene-flow-val directory. From the repository root, with convert.py's output in
+build/lightstereo_s/onnx/:
+
+    python -m pip install --no-deps -e .
+    python -m pip install -r models/lightstereo_s/scripts/requirements-accuracy.txt onnxruntime
+    python models/lightstereo_s/scripts/fp32_baseline_accuracy.py \
+        --onnx build/lightstereo_s/onnx/model.onnx --dataset "scene-flow-val=$dataset" \
+        --output build/lightstereo_s/fp32-baseline.json
+
+It writes build/lightstereo_s/fp32-baseline.json.
 """
 
 from __future__ import annotations

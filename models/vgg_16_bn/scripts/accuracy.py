@@ -1,4 +1,25 @@
-"""Measure VGG-16-BN ImageNet top-1 and top-5 accuracy with its MPK on a Modalix board."""
+r"""Measure VGG-16-BN ImageNet top-1 and top-5 accuracy with its MPK on a Modalix board.
+
+Run from /media/nvme/neat-tests/vgg_16_bn on a DevKit set up as in step 8 of docs/getting-started.md.
+
+    ~/pyneat/bin/python models/vgg_16_bn/scripts/accuracy.py \
+        --mpk model=build/vgg_16_bn/w8a8/model/vgg_16_bn_w8a8_mpk.tar.gz \
+        --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
+        --output results/accuracy
+
+It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
+
+Evaluation protocol, from the pretrained_cfg in timm/vgg16_bn.tv_in1k's config.json (input 224, crop_pct 0.875,
+bilinear, ImageNet mean and standard deviation), the conditions of timm's published reference score:
+
+- Population: every labelled image of ImageNet-2012 val2012, one sample per image.
+- Transform: decode to RGB with Pillow, resize the shorter side to 256 = 224 / 0.875 with Pillow's bilinear filter,
+  truncating the longer side, crop the center 224x224 with the offset rounded half to even, and normalize on the CPU, as
+  calibration.py does.
+- Metrics: top-1 and top-5 accuracy over the 1,000 raw logits infer() returns, ties broken by the lower class index.
+"""
+
+# Copied from models/vgg_11/scripts/accuracy.py
 
 from __future__ import annotations
 
@@ -8,83 +29,202 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import model_report
 import numpy as np
-import pyneat
-from calibration import VALIDATION_SPLIT, preprocess_image, validation_labels
+from calibration import VALIDATION_SPLIT, validation_labels
 from model_inputs import subset
+from model_inputs.package import model_package
 from model_report import log
+from PIL import Image
 
-# Images decode on worker threads while the MPK runs; Pillow releases the GIL while it decodes and resizes.
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import Vgg16Bn
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+
+# Images decode and preprocess on worker threads while the MPK runs.
 WORKERS = 4
 PREFETCH = 8
+# Images on the board at once. At the bound, the oldest result is pulled before the next push.
+QUEUE_DEPTH = 4
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
+    parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
+    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
+    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
+    args = parser.parse_args(argv)
+
+    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
+    if not args.dataset_id or not dataset_dir:
+        parser.error("--dataset must be <id>=<extracted directory>")
+
+    args.dataset_dir = Path(dataset_dir)
+
+    return args
+
+
+def parse_mpks(values: list[str]) -> Path:
+    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
+        raise SystemExit("--mpk must name exactly model=<path>")
+
+    return Path(values[0].removeprefix("model="))
+
+
+def load_dataset(dataset: Path, limit: int | None) -> tuple[dict[str, int], list[str], int]:
+    labels = validation_labels(dataset)
+    available = sorted(labels)
+    names = subset.sample(available, limit)
+
+    return labels, names, len(available)
 
 
 def prefetched(load: Callable, items: Sequence) -> Iterator:
     """Yield load(item) in order, keeping at most PREFETCH items in flight."""
     with ThreadPoolExecutor(WORKERS) as pool:
         pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
+
         for item in items[PREFETCH:]:
             yield pending.popleft().result()
             pending.append(pool.submit(load, item))
+
         while pending:
             yield pending.popleft().result()
 
 
-def parse_mpks(values: list[str]) -> Path:
-    mpks = dict(value.split("=", 1) for value in values)
-    if set(mpks) != {"model"}:
-        raise SystemExit("--mpk must name exactly model=<path>")
-    return Path(mpks["model"])
+def queued_logits(model: Vgg16Bn, names: Sequence[str], inputs: Iterator[list]) -> Iterator[tuple[str, np.ndarray]]:
+    """Yield each image's name and logits in push order, with up to QUEUE_DEPTH images on the board at once.
+
+    The class's configured model runs the tensors image_inputs() prepared, as infer() runs them. Each image's input
+    tensors stay queued until its result arrives. The runner closes when the generator ends or is closed.
+    """
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+    timeout_ms = model.INFERENCE_TIMEOUT_MS
+    queued: deque[tuple[str, list[pyneat.Tensor]]] = deque()
+    runner = None
+    pulled = 0
+
+    def pull_oldest() -> tuple[str, np.ndarray]:
+        nonlocal pulled
+        name = queued[0][0]
+        # Core's pull returns no tensors both on a timeout and at the end of the stream.
+        sample = runner.pull(timeout_ms)
+        if sample is None or not sample.tensors:
+            pushed = pulled + len(queued)
+            raise RuntimeError(f"no result for {name} within {timeout_ms} ms: {pulled} of {pushed} images returned")
+
+        queued.popleft()
+        pulled += 1
+
+        return name, model.logits(sample.tensors)
+
+    try:
+        for name, tensors in zip(names, inputs, strict=True):
+            if runner is None:
+                runner = model.model.build(tensors, run_options=options)
+            if not runner.push(tensors):
+                raise RuntimeError(f"the model rejected {name}")
+
+            queued.append((name, tensors))
+            if len(queued) == QUEUE_DEPTH:
+                yield pull_oldest()
+
+        if runner is not None:
+            runner.close_input()
+        while queued:
+            yield pull_oldest()
+    finally:
+        if runner is not None:
+            runner.close()
+
+
+def predict(
+    model: Vgg16Bn, dataset: Path, names: Sequence[str], labels: dict[str, int]
+) -> tuple[dict[str, float], float]:
+    """Classify images in dataset order and accumulate top-1 and top-5 accuracy."""
+
+    def load_inputs(name: str) -> list[pyneat.Tensor]:
+        with Image.open(dataset / name) as source:
+            return model.image_inputs(np.asarray(source.convert("RGB")))
+
+    top1 = 0
+    top5 = 0
+    count = 0
+    total = len(names)
+    if not total:
+        raise ValueError("no validation images to score")
+
+    started = time.monotonic()
+    with (
+        closing(prefetched(load_inputs, names)) as inputs,
+        closing(queued_logits(model, names, inputs)) as results,
+    ):
+        for count, (name, logits) in enumerate(results, start=1):
+            ranked = np.argsort(-logits, kind="stable")[:5]
+            label = labels[name]
+            top1 += int(ranked[0] == label)
+            top5 += int(label in ranked)
+
+            elapsed = time.monotonic() - started
+            if count == 1 or count % 500 == 0 or count == total:
+                ms_per_image = elapsed * 1000 / count
+                log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
+
+    if count != total:
+        raise RuntimeError(f"scored {count} of {total} images")
+
+    metrics = {
+        "top1_accuracy": top1 / total,
+        "top5_accuracy": top5 / total,
+    }
+
+    return metrics, elapsed
+
+
+def save_report(
+    args: argparse.Namespace, metrics: dict[str, float], evaluated: int, available: int, inference_seconds: float
+) -> None:
+    report = model_report.from_accuracy(
+        {
+            args.dataset_id: {
+                "metrics": metrics,
+                "split": VALIDATION_SPLIT,
+                "evaluated_samples": evaluated,
+                "available_samples": available,
+                "details": {"inference_seconds": round(inference_seconds, 1)},
+            },
+        }
+    )
+    report.save(args.output)
+
+    measured = report.document["datasets"][args.dataset_id]["metrics"]
+    rounded = {name: round(value, 4) for name, value in measured.items()}
+    print(json.dumps(rounded))
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args(argv)
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    dataset = Path(dataset_dir)
+    args = parse_args(argv)
+    mpk = parse_mpks(args.mpk)
 
-    labels = validation_labels(dataset)
-    available = sorted(labels)
-    names = subset.sample(available, args.limit)
+    labels, names, available = load_dataset(args.dataset_dir, args.limit)
 
-    model = pyneat.Model(str(parse_mpks(args.mpk)))
-    runner = None
-    top1 = top5 = 0
-    started = time.monotonic()
-    images = prefetched(lambda name: preprocess_image((dataset / name).read_bytes()), names)
-    for count, (name, image) in enumerate(zip(names, images), start=1):
-        tensor = pyneat.Tensor.from_numpy(image, copy=False)
-        if runner is None:
-            runner = model.build([tensor])
-        logits = runner.run([tensor], timeout_ms=120000)[0].to_numpy(copy=False).reshape(-1)
-        if logits.shape != (1000,) or not np.isfinite(logits).all():
-            raise ValueError(f"unexpected logits for {name}: shape {logits.shape}")
-        ranked = np.argsort(-logits, kind="stable")[:5]
-        top1 += int(ranked[0] == labels[name])
-        top5 += int(labels[name] in ranked)
-        if count == 1 or count % 500 == 0 or count == len(names):
-            log(f"{count}/{len(names)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
+    with (
+        model_package("vgg_16_bn", {"model": mpk}) as model_package_dir,
+        Vgg16Bn(model_package_dir) as model,
+    ):
+        metrics, inference_seconds = predict(model, args.dataset_dir, names, labels)
 
-    report = model_report.from_accuracy({
-        dataset_id: {
-            "metrics": {
-                "top1_accuracy": top1 / len(names),
-                "top5_accuracy": top5 / len(names),
-            },
-            "split": VALIDATION_SPLIT, "evaluated_samples": len(names), "available_samples": len(available),
-            "details": {"inference_seconds": round(time.monotonic() - started, 1)},
-        },
-    })
-    report.save(args.output)
-    measured = report.document["datasets"][dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
+    save_report(args, metrics, len(names), available, inference_seconds)
+
     return 0
 
 

@@ -5,13 +5,12 @@
 ## Overview
 
 DINO ResNet-50 turns an image into embeddings: lists of numbers that describe
-what the image shows, without a fixed set of classes. It is a ResNet-50 that
-Meta AI Research trained without labels with the DINO method. Use it to tell
-whether two crops show the same object, for example to keep following one
-person or vehicle across video frames, to find similar images, or as a frozen
-base under a small head that you train yourself. It returns one embedding for
-the whole image and one for each cell of a 7×7 grid. It names no objects on its
-own; your application compares the embeddings.
+what the image shows, without a fixed set of classes. Use it to tell whether two
+crops show the same object, for example to keep following one person or vehicle
+across video frames, to find similar images, or as a frozen base under a small
+head that you train yourself. It returns one embedding for the whole image and
+one for each cell of a 7×7 grid. It names no objects on its own; your
+application compares the embeddings.
 
 ## Inputs
 

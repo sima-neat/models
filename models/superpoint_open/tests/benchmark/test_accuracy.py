@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -87,32 +88,91 @@ def test_load_sequence_rescales_each_homography_to_the_model_input(
 
     reference, targets = accuracy.load_sequence(tmp_path / "v_dot")
 
-    def centre(values: np.ndarray) -> np.ndarray:
+    def centre(frame: np.ndarray) -> np.ndarray:
+        values = load_script("keypoints").preprocess(frame)
         ys, xs = np.nonzero(values > 0.5 * values.max())
         return np.array([[xs.mean(), ys.mean()]])
 
-    assert reference.shape == (accuracy.HEIGHT, accuracy.WIDTH) and len(targets) == 5
+    assert reference.shape == (300, 500, 3) and len(targets) == 5
     for target, matrix in targets:
         np.testing.assert_allclose(accuracy.project(centre(reference), matrix), centre(target), atol=1.5)
 
 
-def test_sequence_dirs_needs_every_val_sequence(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+def test_prefetched_sequences_stay_in_sample_order(load_script):
+    accuracy = load_script("accuracy")
+    sample = list(reversed(range(accuracy.PREFETCH + 3)))
+
+    assert list(accuracy.prefetched(str, sample)) == [str(index) for index in sample]
+
+
+def test_load_dataset_needs_every_val_sequence(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
     (tmp_path / "val" / "i_only").mkdir(parents=True)
 
     with pytest.raises(SystemExit, match="expected 106 val sequences"):
-        accuracy.sequence_dirs(tmp_path)
+        accuracy.load_dataset(tmp_path, None)
 
 
-def test_neat_decodes_with_the_magic_leap_demo_settings(load_script: Callable[[str], ModuleType]) -> None:
+@pytest.fixture
+def pyneat(load_script, monkeypatch):
+    pytest.importorskip("cv2")
+    module = MagicMock()
+    module.__version__ = "test"
+    monkeypatch.setitem(sys.modules, "pyneat", module)
+    return module
+
+
+@pytest.fixture
+def model_package_dir(tmp_path):
+    (tmp_path / "superpoint_open_w8a8_mpk.tar.gz").touch()
+    return tmp_path
+
+
+def _decoded(keypoints, scores, descriptors):
+    points = MagicMock()
+    for tensor, values in zip((points.keypoints, points.scores, points.descriptors), (keypoints, scores, descriptors)):
+        tensor.to_numpy.side_effect = lambda *, copy, data=values: np.array(data, copy=copy)
+    return points
+
+
+def test_accuracy_scores_the_native_demo_predictions_on_each_frame(model_package_dir, pyneat, load_script, monkeypatch):
     accuracy = load_script("accuracy")
-    pyneat = sys.modules["pyneat"]
+    directory = model_package_dir / "val" / "v_dot"
+    _write_sequence(directory, (32, 48), (22, 16), (0, 0))
+    monkeypatch.setattr(accuracy, "SEQUENCES", 1)
+    points, _ = _features(accuracy)
+    pyneat.decode_superpoint.return_value = [_decoded(*points)]
+    mpk = model_package_dir / "superpoint_open_w8a8_mpk.tar.gz"
+    output = model_package_dir / "report"
 
-    options = accuracy.tensor_options()
+    accuracy.main(["--mpk", f"model={mpk}", "--dataset", f"hpatches-val={model_package_dir}", "--output", str(output)])
 
+    options = pyneat.ModelOptions.return_value
     assert options.decode_type is pyneat.BoxDecodeType.SuperPoint
     assert options.superpoint.profile is pyneat.SuperPointProfile.MagicLeapDemoV1
-    assert options.top_k == 1000
+    assert options.top_k == 1_000
+    report = json.loads((output / "model-report.json").read_text())
+    dataset = report["datasets"]["hpatches-val"]
+    assert dataset["metrics"] == {"keypoint_repeatability": 1.0, "homography_accuracy": 1.0}
+    assert dataset["evaluated_samples"] == 5
+
+
+def test_cli_prints_the_count_for_one_image(model_package_dir, pyneat, load_script, capsys):
+    cv2 = pytest.importorskip("cv2")
+    points, _ = _features(load_script("accuracy"), count=7)
+    pyneat.decode_superpoint.return_value = [_decoded(*points)]
+    path = model_package_dir / "frame.png"
+    rgb = np.full((32, 48, 3), [5, 6, 90], np.uint8)
+    assert cv2.imwrite(str(path), rgb[:, :, ::-1])
+    inference = load_script("inference")
+    args = ["--model-package-dir", str(model_package_dir), "--input", str(path)]
+
+    assert inference.main(args) == 0
+
+    assert capsys.readouterr().out == "Keypoints: 7\n"
+    tensor = pyneat.Tensor.from_numpy.call_args.args[0]
+    np.testing.assert_array_equal(tensor[:, :, 0], load_script("keypoints").preprocess(rgb))
+    assert pyneat.ModelOptions.return_value.top_k == 1_000
 
 
 def test_evaluate_scores_each_target_against_image_1(load_script: Callable[[str], ModuleType]) -> None:
@@ -127,6 +187,35 @@ def test_evaluate_scores_each_target_against_image_1(load_script: Callable[[str]
 
     assert metrics == {"keypoint_repeatability": 0.5, "homography_accuracy": 0.5}
     assert keypoints == 225.0
+
+
+def _sequences(accuracy: ModuleType) -> tuple[list, dict]:
+    """Three sequences of two targets each, whose pairs score differently, and each image's features by name."""
+    outputs, sequences = {}, []
+    for sequence in range(3):
+        features0, (keypoints1, scores1, descriptors1) = _features(accuracy, seed=sequence)
+        outputs[f"reference{sequence}"] = features0
+        outputs[f"match{sequence}"] = (keypoints1, scores1, descriptors1)
+        # Moving every keypoint 5 pixels fails both metrics on the second target.
+        outputs[f"moved{sequence}"] = (keypoints1 + [5, 0], scores1, descriptors1)
+        sequences.append((f"reference{sequence}", [(f"match{sequence}", SHIFT), (f"moved{sequence}", SHIFT.copy())]))
+    return sequences, outputs
+
+
+def test_evaluate_scores_the_same_pairs_as_the_serial_loop(load_script):
+    pytest.importorskip("cv2")
+    accuracy = load_script("accuracy")
+    sequences, outputs = _sequences(accuracy)
+    serial = [
+        accuracy.score_pair(outputs[reference], outputs[target], matrix)
+        for reference, targets in sequences
+        for target, matrix in targets
+    ]
+    metrics, keypoints = accuracy.evaluate(iter(sequences), len(sequences), lambda name: outputs[name])
+
+    assert metrics == {name: float(np.mean([row[name] for row in serial])) for name in accuracy.METRICS}
+    assert metrics == {"keypoint_repeatability": 0.5, "homography_accuracy": 0.5}
+    assert keypoints == round(float(np.mean([row["keypoints"] for row in serial])), 1)
 
 
 def _heads(points: list[tuple[int, int, float]]) -> tuple[np.ndarray, np.ndarray]:
@@ -168,13 +257,14 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
             return [type("Input", (), {"name": "image"})]
 
         def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+            np.testing.assert_array_equal(inputs["image"], np.float32(0.587))
             feeds.append({name: value.shape for name, value in inputs.items()})
             return [heads[0][None], heads[1][None]]
 
-    reference = np.zeros((accuracy.HEIGHT, accuracy.WIDTH), np.float32)
+    reference = np.full((32, 64, 3), [0, 255, 0], dtype=np.uint8)
     identity = np.eye(3)
     monkeypatch.setitem(sys.modules, "onnxruntime", type("onnxruntime", (), {"InferenceSession": Session}))
-    monkeypatch.setattr(accuracy, "sequence_dirs", lambda directory: [Path("v_a")])
+    monkeypatch.setattr(accuracy, "load_dataset", lambda directory, limit: [Path("v_a")])
     monkeypatch.setattr(accuracy, "load_sequence", lambda path: (reference, [(reference, identity)] * 5))
     output = tmp_path / "fp32-baseline.json"
 
@@ -184,11 +274,16 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
         iter([(reference, [(reference, identity)] * 5)]), 1, lambda image: baseline.decode(*heads)
     )
     result = json.loads(output.read_text(encoding="utf-8"))
-    assert result == {"dataset": "hpatches-val", "pairs": 5, "keypoints_per_image": keypoints,
-                      "metrics": {name: round(value, 4) for name, value in expected.items()}}
+    assert result == {
+        "dataset": "hpatches-val",
+        "pairs": 5,
+        "keypoints_per_image": keypoints,
+        "metrics": {name: round(value, 4) for name, value in expected.items()},
+    }
     assert expected == {"keypoint_repeatability": 1.0, "homography_accuracy": 1.0}
     assert feeds == [{"image": (1, 1, accuracy.HEIGHT, accuracy.WIDTH)}] * 6
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
+    assert accuracy["datasets"]["hpatches-val"]["evaluated_samples"] == 530

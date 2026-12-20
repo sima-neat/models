@@ -1,13 +1,19 @@
-"""Measure the FP32 baseline: DINOv3 ConvNeXt Tiny's converted model.onnx on a host, scored exactly as accuracy.py
-scores the MPK.
+r"""Score DINOv3 ConvNeXt Tiny's converted FP32 ONNX on a host, the way accuracy.py scores the compiled package.
 
-The baseline is the accuracy the package would reach without compilation or quantization, on the same
-imagenet-2012 val images, preprocessing and k-NN scoring. model.yaml publishes the result as the reference_metrics
-entry with origin fp32_baseline, scored with --limit 5000 as its accuracy.samples sets. Run it on a host with the
-packages in requirements-accuracy.txt, onnxruntime, and tools on PYTHONPATH:
+The baseline is what the package would score without compilation or quantization, with the same imagenet-2012 val
+images, preprocessing and k-NN scoring. model.yaml publishes it as the reference_metrics entry with origin
+fp32_baseline, scored with --limit 5000, the sample accuracy.samples sets.
 
-    PYTHONPATH=tools python models/dinov3_convnext_tiny/scripts/fp32_baseline_accuracy.py \\
-        --onnx model.onnx --dataset imagenet-2012-val=<directory> --limit 5000 --output fp32-baseline.json
+Set dataset to the extracted imagenet-2012-val directory. From the repository root, with convert.py's output in
+build/dinov3_convnext_tiny/onnx/:
+
+    python -m pip install --no-deps -e .
+    python -m pip install -r models/dinov3_convnext_tiny/scripts/requirements-accuracy.txt onnxruntime
+    python models/dinov3_convnext_tiny/scripts/fp32_baseline_accuracy.py \
+        --onnx build/dinov3_convnext_tiny/onnx/model.onnx --dataset "imagenet-2012-val=$dataset" --limit 5000 \
+        --output build/dinov3_convnext_tiny/fp32-baseline.json
+
+It writes build/dinov3_convnext_tiny/fp32-baseline.json.
 """
 
 from __future__ import annotations

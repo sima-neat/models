@@ -1,10 +1,21 @@
-"""Benchmark D-FINE Nano with Neat Core and save its report.
+r"""Benchmark D-FINE Nano with Neat Core and save its report.
 
-Given --mpk backbone=<path> --mpk decoder=<path> and --dataset coco-2017-val=<extracted directory>, the script
-measures the whole model as it runs on one COCO image in a 720p frame: Neat's preprocessing and the backbone, the
-top 300 queries on the CPU, and the decoder, each stage working on a different frame at the same time. Then it
-measures each component alone with Core's benchmark and synthetic inputs, for its own latency, throughput, power and
-MLA stats beside the whole model's, and records each MPK's execution plan.
+The script times the whole model on one COCO image in a 720p frame: Neat's preprocessing and the backbone, the top 300
+queries on the CPU, and the decoder, each stage working on a different frame at the same time. Timing ends at the
+decoder outputs, before the final CPU box decoding. The script then measures each component alone on Core's synthetic
+inputs.
+
+Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/dfine_n.
+
+    ~/pyneat/bin/python models/dfine_n/scripts/performance.py \
+        --mpk backbone=build/dfine_n/w8a8_mixed_w16a16/backbone/dfine_n_w8a8_mixed_w16a16_backbone_mpk.tar.gz \
+        --mpk decoder=build/dfine_n/w8a8_mixed_w16a16/decoder/dfine_n_w8a8_mixed_w16a16_decoder_mpk.tar.gz \
+        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
+        --output results/performance
+
+It writes results/performance/model-report.json, with Core's benchmark-report.json for the whole model and
+backbone-benchmark-report.json and decoder-benchmark-report.json beside it. For another build profile, replace
+w8a8_mixed_w16a16 in the paths.
 """
 
 from __future__ import annotations
@@ -14,76 +25,28 @@ import random
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 import model_report
 import numpy as np
 import pyneat
+from inference import DfineN
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.package import model_package
 
 IMAGE_SIZE = 640
-QUERY_COUNT = 300
+QUERY_COUNT = DfineN.QUERY_COUNT
 WARMUP_FRAMES = 100
-MEASURED_FRAMES = 1000
+MEASURED_FRAMES = 1_000
 # Core's runs of each component alone, after the whole model, measure as many samples as a single-component benchmark.
-COMPONENT_SAMPLES = 1000
+COMPONENT_SAMPLES = 1_000
 MIN_DURATION_S = 60
-TIMEOUT_MS = 10000
+TIMEOUT_MS = 10_000
 # Frames each runner may queue; deeper queues add latency without adding throughput.
 QUEUE_DEPTH = 4
 IMAGES = "val2017"
-
-
-def image_options() -> pyneat.ModelOptions:
-    """The backbone's: Neat stretches, normalizes, quantizes and tessellates the frame inside the pipeline."""
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Image
-    # Size Neat's input buffers for the benchmark frame, not the 1920x1080 default.
-    options.preprocess.input_max_width = FRAME_WIDTH
-    options.preprocess.input_max_height = FRAME_HEIGHT
-    options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
-    # D-FINE expects RGB scaled to [0, 1], with no ImageNet mean or std.
-    options.preprocess.normalize.mean = [0.0, 0.0, 0.0]
-    options.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
-    options.preprocess.normalize.has_explicit_stats = True
-    # Keep the attention memory the decoder reads where its EV74 input stage can reach it.
-    options.advanced_execution.postprocess_target = "EV74"
-    return options
-
-
-def tensor_options() -> pyneat.ModelOptions:
-    """The decoder's: its inputs are the backbone's features and the selected queries, not an image."""
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    return options
-
-
-def select_queries(content: pyneat.Tensor, scores: pyneat.Tensor, references: pyneat.Tensor) -> list[pyneat.Tensor]:
-    """Own the two gathered arrays; attention memory is forwarded unchanged."""
-    preprocess_meta = content.semantic.preprocess
-    content, scores, references = (x.to_numpy(copy=False) for x in (content, scores, references))
-    if content.shape != (1, 2000, 128) or scores.shape != (1, 2000) or references.shape != (1, 2000, 4):
-        raise ValueError("Unexpected Nano query boundary")
-    if any(x.dtype != np.float32 or not np.isfinite(x).all() for x in (content, scores, references)):
-        raise ValueError("Expected finite float32 query boundary")
-    order = np.argsort(-scores, axis=1, kind="stable")[:, :QUERY_COUNT]
-    gathered = [
-        pyneat.Tensor.from_numpy(
-            x[0, order[0], :].reshape(1, QUERY_COUNT, x.shape[-1]),
-            copy=True,
-            layout=pyneat.TensorLayout.Unknown,
-            memory=pyneat.TensorMemory.EV74,
-        )
-        for x in (content, references)
-    ]
-    for tensor in gathered:
-        tensor.semantic.preprocess = preprocess_meta
-    return gathered
 
 
 def require_heads(outputs: list[pyneat.Tensor]) -> None:
@@ -105,9 +68,11 @@ def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
     options.min_duration_ms = MIN_DURATION_S * 1000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
+
     model_report.log(f"measuring {name} alone")
     benchmark = model.benchmark(options)
     model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
+
     return model_report.from_performance(
         benchmark,
         {name: model},
@@ -116,53 +81,41 @@ def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
     )
 
 
-def sample_image(dataset: Path) -> Path:
-    """One val2017 image, chosen with a fixed seed so every run measures the same input."""
-    images = sorted((dataset / IMAGES).glob("*.jpg"))
-    if not images:
-        raise SystemExit(f"{dataset} has no images under {IMAGES}/")
-    return random.Random(0).choice(images)
-
-
-def frame_tensor(path: Path) -> pyneat.Tensor:
-    """The image's 720p frame, placed once in the memory the backbone reads, reused for every frame."""
-    frame = letterbox_to_720p(read_rgb(path))
-    return pyneat.Tensor.from_numpy(
-        frame, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74
-    )
-
-
-def build_runners(models: dict[str, pyneat.Model], image: pyneat.Tensor) -> tuple[pyneat.ModelRunner, ...]:
+def build_runners(
+    models: dict[str, pyneat.Model], image: pyneat.Tensor, runners: ExitStack
+) -> tuple[pyneat.ModelRunner, pyneat.ModelRunner]:
     """A runner for each model. The decoder's is built from one real backbone output."""
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
     options.output_memory = pyneat.OutputMemory.ZeroCopy
-    options.overflow_policy = pyneat.OverflowPolicy.Block
+
     backbone = models["backbone"].build([image], run_options=options)
-    try:
-        memory, content, scores, references = backbone.run([image], timeout_ms=TIMEOUT_MS)
-        decoder = models["decoder"].build([memory, *select_queries(content, scores, references)], run_options=options)
-        return backbone, decoder
-    except BaseException:
-        backbone.close()
-        raise
+    runners.callback(backbone.close)
+
+    outputs = backbone.run([image], timeout_ms=TIMEOUT_MS)
+    decoder = models["decoder"].build(DfineN.decoder_inputs(outputs), run_options=options)
+    runners.callback(decoder.close)
+
+    return backbone, decoder
 
 
 def infer_one(backbone: pyneat.ModelRunner, decoder: pyneat.ModelRunner, image: pyneat.Tensor) -> None:
-    memory, content, scores, references = backbone.run([image], timeout_ms=TIMEOUT_MS)
-    require_heads(decoder.run([memory, *select_queries(content, scores, references)], timeout_ms=TIMEOUT_MS))
+    outputs = backbone.run([image], timeout_ms=TIMEOUT_MS)
+    require_heads(decoder.run(DfineN.decoder_inputs(outputs), timeout_ms=TIMEOUT_MS))
 
 
 def measure_latency(backbone: pyneat.ModelRunner, decoder: pyneat.ModelRunner, image: pyneat.Tensor) -> list[float]:
     """Seconds per frame through all three stages with nothing else in flight, after the warm-up."""
     for _ in range(WARMUP_FRAMES):
         infer_one(backbone, decoder, image)
+
     seconds: list[float] = []
     ends = time.perf_counter() + MIN_DURATION_S
     while len(seconds) < MEASURED_FRAMES or time.perf_counter() < ends:
         started = time.perf_counter()
         infer_one(backbone, decoder, image)
         seconds.append(time.perf_counter() - started)
+
     return seconds
 
 
@@ -245,12 +198,11 @@ def measure_throughput(backbone: pyneat.ModelRunner, decoder: pyneat.ModelRunner
 
     def forward_queries() -> None:
         try:
-            for memory, content, scores, references in drain(backbone, "backbone", pushed):
-                selected = select_queries(content, scores, references)
-                push(decoder, [memory, *selected], "decoder")
+            for outputs in drain(backbone, "backbone", pushed):
+                push(decoder, DfineN.decoder_inputs(outputs), "decoder")
                 pushed["decoder"] += 1
-                # The decoder holds its inputs now, so the backbone gets its output buffers back.
-                del memory, content, scores, references, selected
+                # The decoder holds its inputs now, so the backbone gets its other output buffers back.
+                del outputs
         finally:
             decoder.close_input()
 
@@ -281,7 +233,7 @@ def measure_throughput(backbone: pyneat.ModelRunner, decoder: pyneat.ModelRunner
     return throughput
 
 
-def write_report(
+def save_report(
     output: Path,
     image: str,
     latencies: list[float],
@@ -289,68 +241,103 @@ def write_report(
     models: dict[str, pyneat.Model],
     components: dict[str, model_report.Report],
 ) -> None:
-    benchmark = pyneat.BenchmarkReport()
-    benchmark.latency_ms = float(np.mean(latencies) * 1000)
-    benchmark.latency_p50_ms = percentile_ms(latencies, 50)
-    benchmark.latency_p95_ms = percentile_ms(latencies, 95)
-    benchmark.latency_p99_ms = percentile_ms(latencies, 99)
-    benchmark.fps = throughput.fps
-    benchmark.throughput_duration_ms = throughput.seconds * 1000
-    benchmark.throughput_samples = throughput.frames
+    benchmark_report = pyneat.BenchmarkReport()
+    benchmark_report.latency_ms = float(np.mean(latencies) * 1000)
+    benchmark_report.latency_p50_ms = percentile_ms(latencies, 50)
+    benchmark_report.latency_p95_ms = percentile_ms(latencies, 95)
+    benchmark_report.latency_p99_ms = percentile_ms(latencies, 99)
+
+    benchmark_report.fps = throughput.fps
+    benchmark_report.throughput_duration_ms = throughput.seconds * 1000
+    benchmark_report.throughput_samples = throughput.frames
+
     report = model_report.from_performance(
-        benchmark,
+        benchmark_report,
         models,
         workload=(
             f"{image} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing stretched to "
             f"{IMAGE_SIZE}x{IMAGE_SIZE}, backbone, top {QUERY_COUNT} queries on the CPU, and decoder, pipelined "
-            f"{QUEUE_DEPTH} frames deep"
+            f"{QUEUE_DEPTH} frames deep. Not timed: CPU image decoding and 720p letterboxing, and final CPU box "
+            "decoding."
         ),
         telemetry=throughput.telemetry,
         components=components,
     )
     report.save(output)
+
     print(
-        f"{benchmark.fps:.1f} FPS over {throughput.frames} frames in {throughput.seconds:.1f} s; "
-        f"latency {benchmark.latency_ms:.2f} ms over {len(latencies)} frames"
+        f"{benchmark_report.fps:.1f} FPS over {throughput.frames} frames in {throughput.seconds:.1f} s; "
+        f"latency {benchmark_report.latency_ms:.2f} ms over {len(latencies)} frames"
     )
 
 
-def benchmark_pipeline(mpks: dict[str, Path], dataset_id: str, dataset: Path, output: Path) -> None:
-    output.mkdir(parents=True, exist_ok=True)
-    models = {
-        "backbone": pyneat.Model(str(mpks["backbone"]), image_options()),
-        "decoder": pyneat.Model(str(mpks["decoder"]), tensor_options()),
-    }
-    path = sample_image(dataset)
-    image = frame_tensor(path)
-    backbone, decoder = build_runners(models, image)
-    try:
-        latencies = measure_latency(backbone, decoder, image)
-        throughput = measure_throughput(backbone, decoder, image)
-    finally:
-        decoder.close()
-        backbone.close()
-    # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
-    components = {name: measure_component(name, model) for name, model in models.items()}
-    write_report(output, f"{dataset_id} {path.name}", latencies, throughput, models, components)
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
+    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
+    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
+    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
+    args = parser.parse_args(argv)
+
+    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
+    if not args.dataset_id or not dataset_dir:
+        parser.error("--dataset must be <id>=<extracted directory>")
+    args.dataset_dir = Path(dataset_dir)
+
+    return args
 
 
 def parse_mpks(values: list[str]) -> dict[str, Path]:
     mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(mpks) != len(values) or set(mpks) != {"backbone", "decoder"}:
+    if len(values) != 2 or not mpks.get("backbone") or not mpks.get("decoder"):
         raise SystemExit("--mpk must name exactly backbone=<path> and decoder=<path>")
+
     return {name: Path(path) for name, path in mpks.items()}
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args()
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    benchmark_pipeline(parse_mpks(args.mpk), dataset_id, Path(dataset_dir), Path(args.output))
+def load_inputs(dataset_dir: Path) -> tuple[Path, np.ndarray]:
+    """Choose a reproducible val2017 image and letterbox it into a 720p frame."""
+    images = sorted((dataset_dir / IMAGES).glob("*.jpg"))
+    if not images:
+        raise SystemExit(f"{dataset_dir} has no images under {IMAGES}/")
+
+    image = random.Random(0).choice(images)
+    frame = letterbox_to_720p(read_rgb(image))
+
+    return image, frame
+
+
+def benchmark(models: dict[str, pyneat.Model], frame: np.ndarray) -> tuple[list[float], Throughput]:
+    """The whole model's latency and throughput on the frame, on runners closed before this returns."""
+    image = DfineN.frame_tensor(frame)
+
+    with ExitStack() as runners:
+        backbone, decoder = build_runners(models, image, runners)
+        latencies = measure_latency(backbone, decoder, image)
+        throughput = measure_throughput(backbone, decoder, image)
+
+    return latencies, throughput
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    mpks = parse_mpks(args.mpk)
+    args.output.mkdir(parents=True, exist_ok=True)
+    image, frame = load_inputs(args.dataset_dir)
+
+    # The package stays in place until every measurement that may read its MPKs has finished.
+    with model_package("dfine_n", mpks) as model_package_dir:
+        with DfineN(model_package_dir) as detector:
+            detector.infer(frame)
+
+        # Reuse the same models once the prediction has closed its runners.
+        models = {"backbone": detector.backbone, "decoder": detector.decoder}
+        latencies, throughput = benchmark(models, frame)
+
+        # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
+        components = {name: measure_component(name, model) for name, model in models.items()}
+
+        save_report(args.output, f"{args.dataset_id} {image.name}", latencies, throughput, models, components)
 
 
 if __name__ == "__main__":

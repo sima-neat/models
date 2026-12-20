@@ -53,7 +53,7 @@ build_profiles:
         parameters: {precision: w16a16}
 
   # INT8 backbone; the transformer (attention, LayerNorms and residual sums, feed-forward networks) and the class and
-  # box heads run BF16. surgery.BF16_REGIONS lists each region's operations. BF16 heads alone lost 3 to 4 COCO mAP
+  # box heads run BF16. quantize.BF16_REGIONS lists each region's operations. BF16 heads alone lost 3 to 4 COCO mAP
   # points to w16a16; keeping the transformer BF16 too recovers most of them, while the saturating backbone
   # convolutions stay INT8.
   w8a8_mixed:
@@ -63,7 +63,7 @@ build_profiles:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20, bf16_regions: [attention, residual, ffn, heads]}
 
 accuracy:
-  # The reference resizes the shortest side to 800, caps the longest at 1333 and masks the padding. accuracy.py
+  # The reference resizes the shortest side to 800, caps the longest at 1333 and masks the padding. Neat
   # stretches each image to the fixed 640x640 input, which distorts every image that is not square.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
