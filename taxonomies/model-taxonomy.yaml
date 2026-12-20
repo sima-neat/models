@@ -205,6 +205,11 @@ architectures:
     description: Answers questions and generates text from images and text prompts.
     paradigm: transformer
     allowed_model_types: [vlm]
+  patchcore:
+    display_name: PatchCore
+    description: Finds anomalies by comparing each image patch with features of known-good images.
+    paradigm: cnn
+    allowed_model_types: [vision]
   raft_stereo:
     display_name: RAFT-Stereo
     description: Estimates depth by refining disparities between stereo image pairs.

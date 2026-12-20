@@ -3,6 +3,7 @@ export const ACCURACY_METRIC_LABELS = {
   top1_accuracy: "Top-1",
   top5_accuracy: "Top-5",
   knn_top1_accuracy: "k-NN top-1",
+  image_auroc: "Image AUROC",
   coco_map: "mAP 50–95",
   coco_ap50: "AP50",
   coco_ap75: "AP75",

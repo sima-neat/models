@@ -163,6 +163,7 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | FLEURS | automatic speech recognition | `wer` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
 | LibriSpeech | automatic speech recognition | `wer` |
+| MVTec AD | anomaly detection | `image_auroc` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
 | Scene Flow | depth estimation | `epe` |

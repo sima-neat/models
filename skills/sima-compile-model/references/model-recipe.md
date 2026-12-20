@@ -350,7 +350,15 @@ its components in one invocation named after it. The recipe does this:
   and writes `fidelity.json` (`write_fidelity_report`). Give
   `compare_with_onnx` float32 samples, channels last and without the batch
   axis, for a model with one input, and give `write_fidelity_report` an output
-  directory that exists. The recipe does not copy any of them. The recipe
+  directory that exists. The quantized graph returns a 4D output channels last,
+  such as 1×28×28×1536 for an ONNX output of 1×1536×28×28, and
+  `compare_with_onnx` pairs an output whose shape differs from the ONNX's by its
+  size alone, with a reshape that scrambles it: a BF16 build of a feature
+  extractor with that output measured cosine 0.314 that way and 0.99992 with
+  the output transposed to channels first. A model with a 4D output of more
+  than one channel therefore pairs its outputs itself, transposed to the ONNX
+  order and copied, because the compiler may reuse an output's storage on the
+  next execute. The recipe does not copy any of them. The recipe
   itself stays in the model's scripts:
   quantization, the compile call, preprocessing, which samples calibrate the
   model and which measure fidelity, and the MPK audit. A recipe whose step

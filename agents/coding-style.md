@@ -373,8 +373,10 @@ changes only `model.yaml`. A test alone does not reach it.
   channels last, without the batch axis. `compile_model` returns the quantized model to
   `main`, which hands it with the samples to `compare_with_onnx` and the compared outputs to
   `write_fidelity_report`, both from `model_registry.fidelity`. A recipe that compares
-  outputs its own way, such as a multi-component model or one that also scores against
-  ground truth, builds the compared pairs itself and writes the report with
+  outputs its own way, such as a multi-component model, one that also scores against
+  ground truth, or one with a 4D output of more than one channel
+  ([why](../skills/sima-compile-model/references/model-recipe.md#compilepy)), builds the
+  compared pairs itself and writes the report with
   `write_fidelity_report`, or builds it with `fidelity_report` and writes `fidelity.json`
   itself. A recipe that keeps running sums of each output's error in its
   component processes, in place of the pairs, writes the same schema itself.
