@@ -350,6 +350,16 @@ def test_compile_fingerprint_ignores_model_documentation_and_board_stage_scripts
     assert _fingerprint(model_repository, "alpha", "2.1.3") == first
 
 
+def test_compile_fingerprint_ignores_the_paper_url(model_repository: Path) -> None:
+    manifest = model_repository / "models" / "alpha" / "model.yaml"
+    first = _fingerprint(model_repository, "alpha", "2.1.3")
+    model = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    for paper_url in ("https://arxiv.org/abs/2005.12872", "https://arxiv.org/abs/1512.03385"):
+        model["upstream"]["paper_url"] = paper_url
+        manifest.write_text(yaml.safe_dump(model), encoding="utf-8")
+        assert _fingerprint(model_repository, "alpha", "2.1.3") == first
+
+
 def test_compile_fingerprint_ignores_display_name_and_description(model_repository: Path) -> None:
     manifest = model_repository / "models" / "alpha" / "model.yaml"
     first = _fingerprint(model_repository, "alpha", "2.1.3")

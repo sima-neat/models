@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/dla34.in1k
   revision: f9ff14eefc43f8ddd8064d09648bfdee690b0690
+  paper_url: https://arxiv.org/abs/1707.06484
   derived_from: https://github.com/ucbdrive/dla/tree/d477ceb8036ae402f3c7b59ead54963cf864903b
 
 resources:

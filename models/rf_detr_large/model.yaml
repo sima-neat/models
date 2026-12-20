@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/Roboflow/rf-detr-large
   revision: f62f7dd5252b61097cbace33886045816dadbde9
+  paper_url: https://arxiv.org/abs/2511.09554
 
 resources:
   license:

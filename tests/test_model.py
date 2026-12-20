@@ -199,6 +199,21 @@ def test_model_card_must_be_https(model_card: str) -> None:
         validate_model(FIXTURE, authored, SCHEMA)
 
 
+def test_paper_url_is_optional_and_kept_as_declared() -> None:
+    authored = _authored()
+    assert "paper_url" not in validate_model(FIXTURE, authored, SCHEMA)["upstream"]
+    authored["upstream"]["paper_url"] = "https://arxiv.org/abs/2005.12872"
+    assert validate_model(FIXTURE, authored, SCHEMA)["upstream"]["paper_url"] == "https://arxiv.org/abs/2005.12872"
+
+
+@pytest.mark.parametrize("paper_url", ("http://arxiv.org/abs/2005.12872", "javascript:alert(1)", "2005.12872"))
+def test_paper_url_must_be_https(paper_url: str) -> None:
+    authored = _authored()
+    authored["upstream"]["paper_url"] = paper_url
+    with pytest.raises(ValidationError, match="upstream.paper_url"):
+        validate_model(FIXTURE, authored, SCHEMA)
+
+
 def test_example_app_accepts_an_apps_portal_page() -> None:
     authored = _authored()
     authored["example_app"] = "https://developer.sima.ai/examples/app/object-detection%2Fyolo26-object-detector"

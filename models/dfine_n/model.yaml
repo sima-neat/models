@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/ustc-community/dfine-nano-coco
   revision: 066438d3d8f0da137a37b38fdf3368fd4afceced
+  paper_url: https://arxiv.org/abs/2410.13842
 resources:
   license:
     # The checkpoint repository omits LICENSE. The D-FINE authors' repository carries the Apache-2.0 text.

@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/onnx-community/resnet-50-ONNX
   revision: b6ef686fe842388c9449c7acb7269d02c69bacfb
+  paper_url: https://arxiv.org/abs/1512.03385
   derived_from: https://huggingface.co/microsoft/resnet-50/tree/34c2154c194f829b11125337b98c8f5f9965ff19
 
 resources:

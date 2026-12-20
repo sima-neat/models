@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/Roboflow/rf-detr-seg-nano
   revision: 472badbc863609789ce1f69311244c670bdfd2b9
+  paper_url: https://arxiv.org/abs/2511.09554
 
 resources:
   license:

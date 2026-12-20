@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/hrnet_w32.ms_in1k
   revision: 9093cb96558ecab21907c780034b3ad0a8be72ea
+  paper_url: https://arxiv.org/abs/1908.07919
   derived_from: https://github.com/HRNet/HRNet-Image-Classification/tree/f760c988482cdb8a1f69b10b219d669721144582
 
 resources:

@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://github.com/princeton-vl/RAFT-Stereo
   revision: 6e93ed2169bd858dbb43033988563f3b0bb49506
+  paper_url: https://arxiv.org/abs/2109.07547
 
 resources:
   license:

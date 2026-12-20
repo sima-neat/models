@@ -15,6 +15,11 @@ license:
   redistribution: allowed
   attribution: Derived from openai/whisper-large-v3-turbo under MIT.
 
+upstream:
+  repository: https://huggingface.co/openai/whisper-large-v3-turbo
+  revision: 41f01f3fe87f28c78e2fbf8b568835947dd65ed9
+  paper_url: https://arxiv.org/abs/2212.04356
+
 compilation:
   format: huggingface
   source:

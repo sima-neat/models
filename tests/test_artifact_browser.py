@@ -546,7 +546,11 @@ def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> No
     assert names["imagenet-2012"] == "ImageNet 2012"
     apps = json.loads((portal / "example-apps.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
     assert apps["rf_detr_nano"] == "https://developer.sima.ai/examples/app/object-detection%2Frfdetr-detection-segmentation"
-    model_data = ("component-pipelines", "reference-metrics", "dataset-names", "example-apps", "licenses")
+    papers = json.loads((portal / "paper-links.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
+    assert papers["detr_resnet_50"] == "https://arxiv.org/abs/2005.12872"
+    model_data = (
+        "component-pipelines", "reference-metrics", "dataset-names", "example-apps", "paper-links", "licenses"
+    )
     for name in model_data:
         assert f'"./{name}.aaaaaaaaaaaa.json"' in api
         assert f'"./{name}.json"' not in api
@@ -1329,7 +1333,8 @@ def test_archive_validation_is_a_compact_accessible_status_mark() -> None:
     assert '<h3>Validation</h3>' not in browser
     assert ".detail-title-actions" in styles
     compact_controls = (
-        ".model-source-link, .original-model-link, .example-app-link, .mpk-validation-mark { width: 38px; height: 38px"
+        ".model-source-link, .original-model-link, .paper-link, .example-app-link, .mpk-validation-mark "
+        "{ width: 38px; height: 38px"
     )
     assert compact_controls in styles
     assert ".detail-links > [data-tooltip]:hover::after" in styles
@@ -1442,7 +1447,26 @@ def test_detail_links_to_the_original_model_whatever_was_compiled() -> None:
     assert 'fill="#FFD21E"' in script
     assert ".original-model-link:focus-visible" in styles
     assert ".original-model-link svg { width: 20px; height: 19px; }" in styles
-    assert ".external-model-link svg, .example-app-link svg { fill: none; stroke: currentColor;" in styles
+    assert (
+        ".external-model-link svg, .paper-link svg, .example-app-link svg { fill: none; stroke: currentColor;" in styles
+    )
+
+
+def test_model_page_links_the_research_paper_model_yaml_names() -> None:
+    api = _browser_source("api.js")
+    script = _browser_source("model-view.js")
+    paper_link = script.split("function paperLink(", 1)[1].split("\n}\n", 1)[0]
+
+    # The link reaches the browser as a file built from model.yaml, so a model without a paper shows no icon.
+    assert 'fetch(new URL("./paper-links.json", import.meta.url))' in api
+    assert "paperLinks.then((papers) => papers[modelId] || null)" in api
+    assert '${paperLink(variant.paperUrl)}${sourceUrl ? `<a class="model-source-link"' in script
+    assert "const url = trustedHttpsUrl(paperUrl);" in paper_link
+    assert 'if (!url) return "";' in paper_link
+    assert 'const label = "Open research paper";' in paper_link
+    assert 'target="_blank" rel="noreferrer"' in paper_link
+    assert 'data-tooltip="${label}"' in paper_link
+    assert "${icons.paper}" in paper_link
 
 
 def test_model_page_links_the_example_application_model_yaml_names() -> None:

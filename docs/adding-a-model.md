@@ -375,7 +375,7 @@ them for the models it builds, and for every other model when CI next builds it.
 
 | Change | Reruns |
 | --- | --- |
-| README, display metadata, `example_app`, `license`, `artifact-browser/licenses.json`, `pipeline`, `reference_metrics`, `runner_class`, `runner_market`, `tools/model_report/metrics.json`, registry tooling outside a stage's tooling | nothing |
+| README, display metadata, `example_app`, `upstream.paper_url`, `license`, `artifact-browser/licenses.json`, `pipeline`, `reference_metrics`, `runner_class`, `runner_market`, `tools/model_report/metrics.json`, registry tooling outside a stage's tooling | nothing |
 | `build-on-demand` | nothing; changes scheduling and catalog metadata only |
 | the pinned official model, `conversion.outputs`, `convert.py`, `requirements-convert.txt`, or a non-Python conversion file under `scripts/` | with `source: conversion`, planning fails until you run Vulcan Model Convert again. The model recompiles only if a file in `conversion.outputs` changes. |
 | `surgery.py` or another `.py` file under `scripts/` that `convert.py` imports | with `source: conversion`, planning fails until you run Vulcan Model Convert again. The model also always recompiles, then its benchmarks run again, because every `.py` file under `scripts/` outside `NON_COMPILE_SCRIPTS` is a compile input. |

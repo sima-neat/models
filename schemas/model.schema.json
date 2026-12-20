@@ -41,6 +41,10 @@
         "repository": {"type": "string", "format": "uri"},
         "revision": {"type": "string", "minLength": 1},
         "model_card": {"type": "string", "format": "uri", "pattern": "^https://"},
+        "paper_url": {
+          "description": "Official research paper of the model or its family. The model browser links it.",
+          "type": "string", "format": "uri", "pattern": "^https://"
+        },
         "derived_from": {"type": "string", "format": "uri"}
       }
     },

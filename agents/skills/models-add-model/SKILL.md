@@ -32,8 +32,12 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    and the [`model.yaml` reference](../../../docs/metadata-schema.md) describe, including the
    license resource, the `NOTICE` and `CREDITS.md` files of a [model SiMa.ai
    fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and the source
-   model's published scores in `reference_metrics`. The step is
-   done when `model-registry validate models/<model_id>` passes.
+   model's published scores in `reference_metrics`. Research the original paper in the
+   authors' repository, model card, and publications, open it, and declare it as
+   [`upstream.paper_url`](../../../docs/metadata-schema.md#product-identity-and-provenance).
+   When there is no official paper, leave the field out and say in the description where you
+   looked. The step is done when `model-registry validate models/<model_id>` passes and the
+   paper is declared or its absence explained.
 3. When upstream publishes a checkpoint, or an ONNX graph the compiler needs rewritten, write
    `convert.py`, `surgery.py`, and their requirements as [`coding-style.md`
    "convert.py"](../../coding-style.md#convertpy), its "surgery.py" section, and [what

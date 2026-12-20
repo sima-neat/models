@@ -456,6 +456,16 @@ def test_example_apps_writes_the_page_of_each_model_that_declares_one(tmp_path: 
     assert "vgg_11" not in apps
 
 
+def test_paper_links_writes_the_paper_of_each_model_that_declares_one(tmp_path: Path) -> None:
+    output = tmp_path / "paper-links.json"
+    assert main(["paper-links", "--repository", str(ROOT), "--output", str(output)]) == 0
+
+    papers = json.loads(output.read_text(encoding="utf-8"))
+    assert papers["detr_resnet_50"] == "https://arxiv.org/abs/2005.12872"
+    # Ultralytics published no paper for YOLO11.
+    assert "yolo11n" not in papers
+
+
 def test_dataset_names_writes_a_name_for_every_dataset_file(tmp_path: Path) -> None:
     output = tmp_path / "dataset-names.json"
     assert main(["dataset-names", "--repository", str(ROOT), "--output", str(output)]) == 0

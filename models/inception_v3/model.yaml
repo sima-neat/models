@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/inception_v3.tv_in1k
   revision: 393d84cc85c467d8fbc0dc81a65c04e87a32572c
+  paper_url: https://arxiv.org/abs/1512.00567
   derived_from: https://github.com/pytorch/vision/blob/134f6382956071833f05f072763c03f9858453f2/torchvision/models/inception.py
 
 resources:

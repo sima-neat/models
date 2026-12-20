@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/TobiasRobotics/Patch-NetVLAD
   revision: fdb01d151cb91509adcfc7020ab7fb2d492077b5
+  paper_url: https://arxiv.org/abs/1511.07247
   derived_from: https://github.com/QVPR/Patch-NetVLAD/tree/d7fc6e874e54f18a71e19eaa01f92313177060a3
 
 resources:

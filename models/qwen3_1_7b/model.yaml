@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/simaai/Qwen3-1.7B-GPTQ-Safetensors
   revision: 2e164603887964bd7b003abe8e5fc7a37e7059a9
+  paper_url: https://arxiv.org/abs/2505.09388
   derived_from: https://huggingface.co/Qwen/Qwen3-1.7B
 
 compilation:

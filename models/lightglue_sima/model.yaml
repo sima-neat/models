@@ -20,6 +20,7 @@ license:
 upstream:
   repository: https://huggingface.co/onat-inak/lightglue-sima
   revision: 2aa7e7601190cdd7c579e4bb9a119c90508c4bd9
+  paper_url: https://arxiv.org/abs/2306.13643
   derived_from: https://github.com/cvg/LightGlue/tree/5a650c444718caffc2669dc0094cde908f42dd73
 
 resources:

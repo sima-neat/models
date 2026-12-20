@@ -18,6 +18,7 @@ license:
 upstream:
   repository: https://huggingface.co/Roboflow/rf-detr-small
   revision: 3bdc465063270f99769da5a1b4c00c68bd2d439d
+  paper_url: https://arxiv.org/abs/2511.09554
 
 resources:
   license:

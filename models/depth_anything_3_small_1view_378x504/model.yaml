@@ -15,6 +15,7 @@ license:
 upstream:
   repository: https://huggingface.co/depth-anything/DA3-SMALL
   revision: e08cab65ca0ec38e7826075418411ab90cab4da3
+  paper_url: https://arxiv.org/abs/2511.10647
   derived_from: https://github.com/ByteDance-Seed/Depth-Anything-3/tree/41736238f5bced4debf3f2a12375d2466874866d
 
 resources:

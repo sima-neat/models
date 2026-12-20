@@ -52,6 +52,14 @@ function originalModelLink(input = {}) {
   };
 }
 
+// The paper is the publication `upstream.paper_url` names in model.yaml.
+function paperLink(paperUrl) {
+  const url = trustedHttpsUrl(paperUrl);
+  if (!url) return "";
+  const label = "Open research paper";
+  return `<a class="paper-link" href="${escapeHtml(url.href)}" target="_blank" rel="noreferrer" aria-label="${label}" data-tooltip="${label}">${icons.paper}</a>`;
+}
+
 // The example application is the Apps portal page `example_app` names in model.yaml.
 function exampleAppLink(exampleApp) {
   const url = trustedHttpsUrl(exampleApp);
@@ -403,7 +411,7 @@ export function renderDetail(variant) {
     ${detailBuildSwitcher(variant)}
     <div class="detail-title-actions">
           ${downloadAction}
-          <div class="detail-links">${validated ? artifactValidationMark(allTests) : ""}${originalModel ? `<a class="original-model-link${originalModel.huggingFace ? "" : " external-model-link"}" href="${escapeHtml(originalModel.href)}" target="_blank" rel="noreferrer" aria-label="${escapeHtml(originalModel.label)}" data-tooltip="${escapeHtml(originalModel.label)}">${originalModel.huggingFace ? icons.huggingFace : icons.external}</a>` : ""}${sourceUrl ? `<a class="model-source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noreferrer" aria-label="${escapeHtml(sourceLabel)}" data-tooltip="${escapeHtml(sourceLabel)}">${icons.github}</a>` : ""}${exampleAppLink(variant.exampleApp)}</div>
+          <div class="detail-links">${validated ? artifactValidationMark(allTests) : ""}${originalModel ? `<a class="original-model-link${originalModel.huggingFace ? "" : " external-model-link"}" href="${escapeHtml(originalModel.href)}" target="_blank" rel="noreferrer" aria-label="${escapeHtml(originalModel.label)}" data-tooltip="${escapeHtml(originalModel.label)}">${originalModel.huggingFace ? icons.huggingFace : icons.external}</a>` : ""}${paperLink(variant.paperUrl)}${sourceUrl ? `<a class="model-source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noreferrer" aria-label="${escapeHtml(sourceLabel)}" data-tooltip="${escapeHtml(sourceLabel)}">${icons.github}</a>` : ""}${exampleAppLink(variant.exampleApp)}</div>
     </div>
     ${compiledLimits ? `<dl class="key-grid">${compiledLimits}</dl>` : ""}
     ${sectionNavigation(sections)}

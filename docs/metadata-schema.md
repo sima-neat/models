@@ -83,6 +83,7 @@ upstream:
   repository: https://github.com/owner/repo
   revision: 0123456789abcdef0123456789abcdef01234567
   model_card: https://github.com/owner/repo/releases/tag/v1.0.0
+  paper_url: https://arxiv.org/abs/2005.12872
   derived_from: https://github.com/original-owner/original-repo
 ```
 
@@ -91,12 +92,21 @@ upstream:
 | `repository` | Required. URL of the repository that holds the source model. |
 | `revision` | Required. The revision of that repository, such as a commit. |
 | `model_card` | Optional HTTPS URL of the page the model browser links as the original model. Defaults to `repository`. |
+| `paper_url` | Optional HTTPS URL of the official research paper of the model or its family. The model browser shows a paper icon that opens it. |
 | `derived_from` | Optional URL of the original model or code that `repository` derives from, such as the base model of a requantized checkpoint. The model browser does not show it. |
+
+Take `paper_url` from the original authors' repository, model card, or publication,
+and check that the paper describes this model or its family. For an arXiv paper, use
+the `https://arxiv.org/abs/<id>` address without a version. Leave the field out when
+the authors published no paper, or when their page cites only papers of the
+techniques the model uses. A page under `reference_metrics` is the source of a
+score and can be a different publication. Changing `paper_url` reruns no stage.
 
 `upstream` has a default in one case only. When `compilation.source` is a file set
 that names a `repository` and `revision`, `upstream` defaults to that Hugging Face
 repository and revision. Keep an explicit `upstream` there when it identifies a
-different original model. Every other model declares `upstream` itself, including a
+different original model, or to add a `paper_url`, beside the same `repository` and
+`revision`. Every other model declares `upstream` itself, including a
 model whose source is one file or `conversion`. Without it, validation fails with
 `upstream is required when the source has no Hugging Face repository`.
 

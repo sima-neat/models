@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/facebook/detr-resnet-101
   revision: 7d14702e444d98d0b1764824567fc2b45e1eb218
+  paper_url: https://arxiv.org/abs/2005.12872
   derived_from: https://github.com/facebookresearch/detr/tree/29901c51d7fe8712168b8d0d64351170bc0f83e0
 
 resources:

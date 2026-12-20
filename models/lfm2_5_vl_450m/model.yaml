@@ -16,6 +16,11 @@ license:
   redistribution: restricted
   attribution: Derived from LiquidAI/LFM2.5-VL-450M under the LFM Open License v1.0; AutoRound checkpoint provided by SiMa.ai.
 
+upstream:
+  repository: https://huggingface.co/simaai/LFM2.5-VL-450M-Autoround-Safetensors
+  revision: 020a385d18b05f2f97e9d59d663dccc8b81597a5
+  paper_url: https://arxiv.org/abs/2511.23404
+
 compilation:
   format: huggingface
   source:

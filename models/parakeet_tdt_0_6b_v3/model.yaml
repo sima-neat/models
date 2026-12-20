@@ -16,6 +16,7 @@ license:
 upstream:
   repository: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
   revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b
+  paper_url: https://arxiv.org/abs/2509.14128
 conversion:
   # The encoder, predictor and joiner graphs surgery.py exports for its 14-second window, then the files the application
   # reads beside them. model.onnx keeps its weights in model.onnx.ext, which the conversion publishes with it.

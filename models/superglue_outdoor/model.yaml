@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/magic-leap-community/superglue_outdoor
   revision: f4041f88aa6789c46558efaafc98316c6b58a382
+  paper_url: https://arxiv.org/abs/1911.11763
   derived_from: https://github.com/magicleap/SuperGluePretrainedNetwork
 
 conversion:

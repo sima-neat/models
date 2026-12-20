@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/wondervictor/YOLO-World
   revision: 4340b03f4f59f46279a6581bbb818e0f77765d4d
+  paper_url: https://arxiv.org/abs/2401.17270
   derived_from: https://github.com/AILab-CVC/YOLO-World/tree/b1b09f2f0340ca7dede69e10b7e909c469677fd9
 resources:
   license:

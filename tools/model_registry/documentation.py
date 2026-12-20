@@ -77,6 +77,15 @@ def example_apps(models: dict[str, dict[str, Any]]) -> dict[str, str]:
     return {model_id: model["example_app"] for model_id, model in sorted(models.items()) if "example_app" in model}
 
 
+def paper_links(models: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Each model's official research paper, keyed by model ID, for the model browser."""
+    return {
+        model_id: model["upstream"]["paper_url"]
+        for model_id, model in sorted(models.items())
+        if "paper_url" in model["upstream"]
+    }
+
+
 def _png_pass_dimensions(width: int, height: int, interlace: int) -> list[tuple[int, int]]:
     if interlace == 0:
         return [(width, height)]

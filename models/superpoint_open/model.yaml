@@ -21,6 +21,7 @@ license:
 upstream:
   repository: https://github.com/rpautrat/SuperPoint
   revision: 1411bbd68c50163555d39c1b26e9e046ebd48f27
+  paper_url: https://arxiv.org/abs/1712.07629
 
 resources:
   license:

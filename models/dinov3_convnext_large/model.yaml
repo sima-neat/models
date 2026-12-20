@@ -17,6 +17,7 @@ license:
 upstream:
   repository: https://huggingface.co/timm/convnext_large.dinov3_lvd1689m
   revision: 0f8b496db5dea10c7533e85304400f0eddad55ac
+  paper_url: https://arxiv.org/abs/2508.10104
   derived_from: https://huggingface.co/facebook/dinov3-convnext-large-pretrain-lvd1689m/tree/e959efa74c867491dcfe3ec3e4f97382e39025b3
 
 # The pinned timm config.json defaults to a 224x224 bicubic resize with crop_pct 1.0. This package takes 224x224,

@@ -15,6 +15,11 @@ license:
   redistribution: allowed
   attribution: Derived from openai/whisper-medium under Apache-2.0.
 
+upstream:
+  repository: https://huggingface.co/openai/whisper-medium
+  revision: abdf7c39ab9d0397620ccaea8974cc764cd0953e
+  paper_url: https://arxiv.org/abs/2212.04356
+
 compilation:
   format: huggingface
   source:

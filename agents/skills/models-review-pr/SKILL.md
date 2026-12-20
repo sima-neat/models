@@ -95,6 +95,11 @@ introduction says, and check the change against each requirement they state.
   `reference_metrics` holds only numbers its pinned page prints for these weights, and an
   `fp32_baseline` entry holds what `scripts/fp32_baseline_accuracy.py` measured ([reference
   metrics](../../../docs/metadata-schema.md#reference-metrics)).
+- **Paper.** For a new model or a change to `upstream`, open `upstream.paper_url` and
+  confirm that it resolves and that the publication describes this model or its family, as
+  the original authors' repository or model card shows. When the field is absent, search those
+  pages for an official paper. Report a missing or incorrect paper link as a finding
+  ([product identity](../../../docs/metadata-schema.md#product-identity-and-provenance)).
 - **License.** For a new model or a change to the source, weights, license, or packaged
   resources, open the license file at the pinned upstream revision and the model card.
   Check the terms for each resource the package ships. `license.spdx` names the weights'

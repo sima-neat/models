@@ -19,6 +19,7 @@ license:
 upstream:
   repository: https://huggingface.co/XiandaGuo/OpenStereo
   revision: cac6f81baeb0099522adc72859b1bda46bfcf6e7
+  paper_url: https://arxiv.org/abs/2406.19833
   derived_from: https://github.com/XiandaGuo/OpenStereo/tree/23d71c92e33ad1f80dfc42bf29f5c6a914d38769/stereo/modeling/models/lightstereo
 
 conversion:
