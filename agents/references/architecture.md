@@ -62,7 +62,7 @@ model.yaml + verified upstream source
   → audited MPK per component → model package
   → inference.py class → standalone CLI, accuracy.py, performance.py
 
-host: baseline_accuracy.py, or the earlier fp32_baseline_accuracy.py → same shared defaults, preprocessing, decoding and scoring
+host: baseline_accuracy.py → same shared defaults, preprocessing, decoding and scoring
 ```
 
 A model with a pinned compiler-ready ONNX and no conversion starts at `compile.py`. CI checks
@@ -79,10 +79,10 @@ only the generic public names each file defines; review judges the engineering
 | `inference.py` | The standalone class and CLI ([one inference pipeline](#one-inference-pipeline)) | each benchmark that imports it |
 | `accuracy.py`, `utils/accuracy_helpers.py` | Sample selection, prediction, scoring, and the report | accuracy |
 | `performance.py`, `utils/performance_helpers.py` | The input check, timing, and the report | performance |
-| `baseline_accuracy.py`, or the earlier `fp32_baseline_accuracy.py` | The source-model reference run on a host; `baseline_accuracy.py` writes a candidate `reference_metrics` entry for review | nothing |
+| `baseline_accuracy.py` | The source-model reference run on a host; `baseline_accuracy.py` writes a candidate `reference_metrics` entry for review | nothing |
 
 Before moving code between these files, list every consumer of what moves: `calibration.py`
-can serve a conversion check, the compile, a benchmark and the FP32 baseline at once. The
+can serve a conversion check, the compile, a benchmark and the baseline at once. The
 [script guides](../skills/models-write-scripts/SKILL.md) give each file's shape, and
 [workflow.md](../skills/models-write-scripts/references/workflow.md) traces one model through
 all of them. A recompiled build changes benchmark identity, so its benchmarks also run again.
@@ -118,7 +118,7 @@ stay in the model's scripts.
 
 ### Imports across hosts
 
-Accuracy, the FP32 baseline, and host tests import constants, preprocessing, decoding and
+Accuracy, the baseline, and host tests import constants, preprocessing, decoding and
 scoring on a machine without PyNeat or the Model Compiler. A module host code imports loads
 without either ([host imports](../skills/models-write-scripts/references/workflow.md#host-imports-stay-compiler-free)).
 Keep `model_inputs` and `model_report` the only `tools/` packages a board script imports.
@@ -142,7 +142,7 @@ accuracy.py     → CPU prefetch → configured handles: bounded push/pull, or i
                 → ordered predictions → dataset format → scoring
 performance.py  → image or features: infer on selected sample → close runners → time components or pipeline
                 → speech: warm up → time recordings with fresh state
-baseline_accuracy.py       → conversion output → reference protocol → scoring → reference-metrics.yaml
+baseline_accuracy.py       → pinned or converted model → reference protocol → scoring → reference-metrics.yaml
 ```
 
 - Two independent packages can share a [CLI example](../skills/models-write-scripts/references/inference.md#composing-models).
@@ -272,6 +272,8 @@ stage of every model that hashes it.
 | --- | --- |
 | `__init__.py` | Building `model-report.json` from what Core returned: `from_performance`, which also takes each component measured alone, `from_component_performance`, `from_accuracy`, and `from_generation` for LLiMa. Also `log`, which a benchmark script prints its progress with. |
 | `board_telemetry.py` | Sentinel traces around measured inference, summarized like Core's telemetry, and stopping a recording a killed benchmark left active (`stop_active_recording`). |
+| `onnx_baseline.py` | Host inputs, ONNX Runtime provider, file hashes and candidate reference scores. |
+| Other `*_baseline.py` modules | Host scoring steps shared within a family, such as ranking ImageNet logits or decoding DOTA windows. Only the baseline scripts import them. |
 | `generation_benchmark.py` | MoLE timings, dataset comparisons, and telemetry for deployed LLiMa models. |
 | `speech_performance.py` | Timing a speech recognition model: warm-up and timed passes over the recordings with board telemetry (`measure_transcription`), and the performance report with `rtfx`, the latency of one step, and the feature, encoder, and decoder latency of that step when the model times them, without throughput (`report`). `ModelWithoutExecutionPlan` stands in for a component Core can export no plan for. Hashed only into the performance fingerprints of models with the task `automatic_speech_recognition`. |
 | `speech_accuracy.py` | The loop a speech model's `accuracy.py` runs over its recordings (`transcribe_recordings`). Hashed with the scorer. |

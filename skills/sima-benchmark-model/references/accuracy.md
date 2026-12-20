@@ -14,7 +14,7 @@ build on the DevKit with PyNeat. Two other measurements are not accuracy:
 holds the full rules.
 
 [Dataset](#get-the-dataset) · [Script](#the-accuracy-script) ·
-[Metrics](#required-metrics) · [FP32 baseline](#fp32-baseline)
+[Metrics](#required-metrics) · [Baseline](#baseline)
 
 Build each input tensor as
 [Copy arrays into Neat tensors](performance-script.md#copy-arrays-into-neat-tensors)
@@ -124,16 +124,16 @@ rows = np.column_stack((x1, y1, x2 - x1, y2 - y1, scores, categories[labels.asty
 
 - DETR ResNet-50 and D-FINE N return COCO category IDs and original pixel coordinates.
 - YOLO-World returns prompt indices. Encode all 80 names in ascending category
-  ID order, then look up each index in that ordered list of IDs. Preserve
-  `prompts_bf16.npz` for the FP32 detector comparison.
+  ID order, then look up each index in that ordered list of IDs. Run the
+  converted FP32 text encoder once to obtain the baseline prompts.
 
 For SegFormer B0, resize the predicted index map to the label dimensions with
-nearest-neighbor sampling before counting pixels. The FP32 script interpolates
-logits before choosing the class. Record this difference when comparing scores.
+nearest-neighbor sampling before counting pixels. In the baseline, interpolate
+logits to 1280×720 and select one class per pixel before this alignment.
 
 Keep dataset loading, scheduling, scoring, timing and reporting in
-`accuracy.py`. Put `tools` on `PYTHONPATH` so Python can import `model_inputs`
-and `model_report`.
+`accuracy.py`. Follow the [DevKit setup](../SKILL.md) so the benchmark can import
+`model_inputs` and `model_report` alongside PyNeat.
 
 When checking a center crop, include an image whose resized side leaves an odd
 margin. For a 343-pixel side and a 224-pixel crop, rounding the offset to the
@@ -351,22 +351,22 @@ FLEURS and LibriSpeech references are word for word. A model mode that edits its
 example one that rewrites numbers and units and drops asides, therefore scores
 worse on them than the same model's word-for-word mode. Score an
 editing mode against references edited the same way, or report it beside the
-word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
+word-for-word mode. Fluid Speech Pro's baselines, measured in FP32, on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
 
-## FP32 baseline
+## Baseline
 
-When no published score matches the package's setup, a model can report an FP32
-baseline measured with the unquantized source model on a host. Check the
-model's `scripts/baseline_accuracy.py`, or `scripts/fp32_baseline_accuracy.py`
-in earlier models, for the source and scoring protocol. For example, SuperGlue
+The model page compares DevKit accuracy only with a baseline measured with the
+unquantized source model on a host; it does not show scores the model's authors
+published. Check the
+model's `scripts/baseline_accuracy.py` for the source and scoring protocol. For example, SuperGlue
 Outdoor runs the FP32 graph with ONNX Runtime and reuses scoring from `accuracy.py`.
 
-`baseline_accuracy.py` runs the model's converted ONNX graph in FP32 with ONNX
+For ONNX models, `baseline_accuracy.py` runs the pinned or converted graph in FP32 with ONNX
 Runtime, on CUDA with TF32 disabled when `onnxruntime-gpu` is installed and
 otherwise on the CPU, without PyNeat. It takes `--model-dir`, `--dataset NAME=DIR`
-and `--output`, and `--validate-only` checks one image without writing scores. It
+and `--output`. Repeat `--dataset` for each dataset. Use `--validate-only` to check a small sample without writing scores. It
 writes `reference.json`, which records each graph's sha256 and the evaluated
 sample count, and `reference-metrics.yaml`, a candidate `reference_metrics` entry.
 Check both before trusting the score; the script does not edit `model.yaml`.
@@ -389,12 +389,15 @@ Whisper Small's FP32 word error rate on LibriSpeech test-other is 0.1148 for all
 score uses a different protocol, declare a matched baseline before the first run.
 
 A model packaged as a deployment folder has no ONNX to run on a host. Its
-`fp32_baseline_accuracy.py` runs the pinned checkpoint in FP32 with
-`transformers`. For free-running seq2seq speech models such as Whisper, bare
+`baseline_accuracy.py` takes no `--model-dir` and runs the pinned checkpoint in
+the precision the checkpoint declares, such as FP32 for Whisper or BF16 for a
+generative checkpoint published in BF16, and writes the same two files. Record
+that precision and the device type that ran it in `conditions`; a score from one
+device type does not establish the score on others. For free-running seq2seq speech models such as Whisper, bare
 greedy decoding can get trapped in a repetition loop on isolated recordings:
 in Whisper Medium on FLEURS, one of 647 recordings repeated until the decoder's
 last position, adding 216 errors and raising corpus WER from 0.048 to 0.062
-(above the quantized DevKit build's 0.048). Whisper's `fp32_baseline_accuracy.py`
+(above the quantized DevKit build's 0.048). Whisper's `baseline_accuracy.py`
 therefore uses OpenAI's standard decoding (beam size 5, timestamps, automatic
 language detection, and temperature fallback) over the same 30 s window and
 scorer, and sets `accuracy_gate: false` with a `note` because the deployment
@@ -403,7 +406,7 @@ uses greedy decoding.
 Run the baseline with the package versions `scripts/requirements-accuracy.txt`
 pins. A library that decodes or resizes images can change the pixels between
 releases. With Pillow 13.0.0 in place of 12.3.0 and every other package equal,
-the FP32 baseline of
+the baseline of
 [DINO ResNet-50](https://github.com/sima-neat/models/tree/develop/models/dino_resnet_50)
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.

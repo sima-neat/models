@@ -53,7 +53,7 @@ regression test where it catches a distinct model failure.
 1. Start the module docstring with the task and one command a customer can run on a DevKit.
    Include required inputs and the expected result. Preserve the command's line breaks in
    `--help` with `argparse.RawDescriptionHelpFormatter`.
-   Use `import pyneat` without an alias. If an FP32 baseline uses the class for
+   Use `import pyneat` without an alias. If a baseline uses the class for
    decoding or subclassing, keep it usable on a host without PyNeat.
    Never store a module on an instance.
 2. One public model class named by `class_name_for(model_id)` in

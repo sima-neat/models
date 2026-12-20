@@ -42,7 +42,7 @@ a build, and a new compile run changes its benchmarks' identity.
 |---|---|---|
 | `utils/convert_helpers.py` | `convert.py` | conversion |
 | `utils/compile_helpers.py` | `compile.py`, `quantize.py`, `calibration.py` | compile |
-| `utils/accuracy_helpers.py` | `accuracy.py`, the FP32 baseline | accuracy |
+| `utils/accuracy_helpers.py` | `accuracy.py`, `baseline_accuracy.py` | accuracy |
 | `utils/performance_helpers.py` | `performance.py` | performance |
 | none | `surgery.py`, because `compile.py` may import it; `inference.py` ([inference.md](inference.md)) | |
 

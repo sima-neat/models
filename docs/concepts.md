@@ -189,14 +189,16 @@ Example: `models/resnet_50/tests/tests.yaml` records 1508.0 as the expected
 A reference score is an accuracy of the source model before compilation, which
 `reference_metrics` in `model.yaml` records. The source model's authors published it, or
 the model's baseline script measured it on the package's own inputs:
-`scripts/baseline_accuracy.py`, or `scripts/fp32_baseline_accuracy.py` in earlier models.
+`scripts/baseline_accuracy.py`.
 Validation and the DevKit accuracy test compare each build profile with one gated
-reference score per dataset: the baseline, else the published score for the
-evaluated split, skipping entries that set `accuracy_gate: false`. They fail a
-profile more than 8% below it
+reference score per dataset: the matched baseline, skipping entries that set
+`accuracy_gate: false`. They fail a profile more than 8% below it
 ([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
+Until every model has a baseline, a dataset without one falls back to the published
+score for the evaluated split. That fallback is a CI check only: the model browser
+shows baselines and never shows or compares published scores.
 
-Example: `resnet_50` records a published top-1 accuracy of 0.80382 on the ImageNet
+Example of the fallback: `resnet_50` records a published top-1 accuracy of 0.80382 on the ImageNet
 validation split. Its `w8a8` build expects 0.7754, which is 3.5% below that reference
 score.
 

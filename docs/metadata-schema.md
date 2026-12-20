@@ -31,7 +31,7 @@ model
 ├── numerical_fidelity ───── optional: quantized outputs compared during compilation
 ├── accuracy ─────────────── optional: whole-model DevKit accuracy
 ├── performance ──────────── optional: whole-model or independent-component DevKit performance
-└── reference_metrics ────── optional: reference scores shown beside the measured accuracy
+└── reference_metrics ────── optional: baselines shown beside the measured accuracy, and published scores
 ```
 
 The tree lists every top-level field. A field without "optional" is required, except
@@ -558,33 +558,31 @@ feeds the fingerprints.
 `origin`:
 
 - `published` (the default): scores the source model's authors published,
-  copied by hand from a pinned page.
+  copied by hand from a pinned page. They are engineering diagnostics: the model
+  browser never shows them or compares them with DevKit scores.
 - `baseline`: what the source model scores on the package's own inputs,
   measured on a host by the model's `scripts/baseline_accuracy.py` from the
-  pinned conversion output ([baseline](local-accuracy-development.md#fp32-baseline)).
+  conversion output, the pinned source graph, or for a deployment folder the
+  pinned checkpoint ([baseline](local-accuracy-development.md#baseline)).
   Use it when no published score matches the package's setup. Record the
   precision and protocol in `conditions`.
-- `fp32_baseline`: the earlier form of `baseline`, measured by
-  `scripts/fp32_baseline_accuracy.py`. Models that declare it keep it; a new
-  baseline uses `baseline`.
 
 Match the deployment's protocol when possible. When a baseline uses a different
 protocol (such as OpenAI beam decoding beside a greedy deployment), set
 `accuracy_gate: false` with a `note` and code owner approval so it displays
-without gating the 8% reference check. No stage runs either script, and neither
-is a compile input.
+without gating the 8% reference check. No stage runs the script, and it is not
+a compile input.
 
-The model page shows each measured score with its difference from one reference on
-the same dataset: the baseline, or the published score when the dataset has no
-baseline. The developer UI also lists each origin under its own label,
-**Published**, **Baseline** or **FP32 baseline**. When no build has an accuracy report yet, the
-page shows the reference scores on their own. Each entry has:
+The model page shows each measured score with its difference from the baseline on
+the same dataset, and no difference when the dataset has no baseline. The developer
+UI also lists the baseline entries under **Baseline**. When no build has an accuracy
+report yet, the page shows the baseline scores on their own. Each entry has:
 
 | Field | Meaning |
 | --- | --- |
-| `origin` | `published`, `baseline` or `fp32_baseline`; `published` when left out. |
+| `origin` | `published` or `baseline`; `published` when left out. |
 | `source` | For a published entry: HTTPS URL of the page that prints the scores, pinned to a commit or revision. |
-| `script` | For a baseline, the script that measured it: `scripts/baseline_accuracy.py` for `baseline`, `scripts/fp32_baseline_accuracy.py` for `fp32_baseline`. |
+| `script` | For a baseline, the script that measured it: `scripts/baseline_accuracy.py`. |
 | `dataset` | `id` and `split` of the evaluation set, such as `{id: coco-2017, split: val}`. |
 | `conditions` | How the scores were measured, such as input size, preprocessing, and precision. |
 | `note` | Optional caveat a reader needs, such as a split the source does not name. Required when `accuracy_gate` is `false`. |
@@ -597,8 +595,8 @@ reference_metrics:
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS-free one-to-one head
   metrics: {coco_keypoint_map: 0.572, coco_keypoint_ap50: 0.833}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: yfcc100m-keypoints, split: val}
   conditions: FP32 ONNX on ONNX Runtime CPU, 512 keypoints from a 640x480 image
   metrics: {pose_auc_5: 0.2865}
@@ -609,26 +607,26 @@ names `accuracy.py` reports, and every value is in its metric's unit. Record
 only numbers the source or the script prints, not values derived from them. Two
 entries of one origin may not give the same metric for the same dataset. A
 baseline names one of the model's `accuracy` datasets, and a dataset has at most
-one baseline, of either origin. A reference score appears
-beside a measured one only when both name the same dataset `id`. The field
+one baseline. A baseline appears
+beside a measured score only when both name the same dataset `id`. The field
 feeds no fingerprint, so editing it reruns nothing. `model-registry validate` and
 the DevKit accuracy test compare each build profile's accuracy with it, as
 [comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
-describes, with the same thresholds for both baseline origins. The baseline on a
-dataset is that comparison's reference. When a
-dataset has none, the published score on the split the model evaluates is, so a
-published score measured under a protocol the package cannot match fails the
-test until the baseline exists. Measure the baseline before the first run on
-such a dataset.
+describes. The matched baseline on a dataset is that comparison's reference.
+Until every model's baseline is measured, CI keeps a fallback for a dataset without
+one: the published score on the split the model evaluates, with the same thresholds.
+The fallback gates only CI; the browser still shows no published score. A published
+score measured under a protocol the package cannot match fails the test until the
+baseline exists, so measure the baseline before the first run on such a dataset.
 
 When a published entry scores a metric the package measures on the same dataset `id` but
 comes from a different test, such as other preprocessing or another protocol, comment it
-out so that the model page does not show the two side by side. Put it after
+out so that the CI fallback does not compare the two. Put it after
 `reference_metrics`, under the line
 `# The published table, kept for reference and not shown:` and a commented
 `# reference_metrics:` line, and say why in the comment above `reference_metrics`. When no
-comparable published score remains for that dataset, keep its `fp32_baseline` entry or add a
-`baseline` entry ([baseline](local-accuracy-development.md#fp32-baseline)), so that the accuracy check
+comparable published score remains for that dataset, keep or add its
+`baseline` entry ([baseline](local-accuracy-development.md#baseline)), so that the accuracy check
 keeps a reference.
 
 ## Validation

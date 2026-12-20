@@ -32,12 +32,12 @@ pinned ONNX without conversion (ResNet-50) → compile.py, one profile
       ├─ accuracy.py scores predictions
       └─ performance.py times the workload
 
-host: baseline_accuracy.py (earlier: fp32_baseline_accuracy.py) scores the unquantized model with the
+host: baseline_accuracy.py scores the unquantized model with the
       evaluation steps it shares with accuracy.py
 ```
 
 Read it as one chain: verified source → convert (+ surgery) → compile (+ calibration and
-quantization) → standalone inference → accuracy and performance. The FP32 baseline sits beside
+quantization) → standalone inference → accuracy and performance. The baseline sits beside
 the chain on a host. Reuse the same defaults and scoring steps where possible. Before attributing
 a score gap to quantization, compare the sample IDs, preprocessing, decoding and scoring. Document
 any differences, such as a host resize that interpolates logits before choosing a class.
@@ -69,7 +69,7 @@ model needs.
 | `calibration.py` | at least one of `prepare_calibration_data`, `preprocess_image`, `fidelity_samples` |
 | `quantize.py` | at least one of `quantization_config`, `apply_mixed_precision` |
 | `compile.py` | `compile_model`, `main` |
-| any other executable script, such as `inference.py`, `accuracy.py`, `performance.py`, `baseline_accuracy.py` or `fp32_baseline_accuracy.py` | `main` |
+| any other executable script, such as `inference.py`, `accuracy.py`, `performance.py`, `baseline_accuracy.py` | `main` |
 
 Use the names in each guide for steps the model needs. For example, a recipe with only
 `quantization_config` already satisfies the quantization rule. Adding an empty
@@ -111,10 +111,10 @@ boundaries keep a change from rerunning stages it does not affect:
 
 ## Host imports stay compiler-free
 
-Accuracy, the FP32 baseline and host tests import constants and preprocessing from `surgery.py`
+Accuracy, the baseline and host tests import constants and preprocessing from `surgery.py`
 and `calibration.py`, as
-[`detr_resnet_50`'s baseline](../../../../models/detr_resnet_50/scripts/fp32_baseline_accuracy.py)
-imports `calibration.stretch`. Those modules, and `quantize.py`, load without AFE, PyNeat or the
+[`detr_resnet_50`'s baseline](../../../../models/detr_resnet_50/scripts/baseline_accuracy.py)
+imports `calibration` and `surgery`. Those modules, and `quantize.py`, load without AFE, PyNeat or the
 exporter:
 
 - Import `afe.*`, `sima_utils.*`, `torch` and exporter packages inside the function that needs

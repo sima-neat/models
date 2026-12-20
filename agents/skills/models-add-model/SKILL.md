@@ -84,11 +84,11 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    - Keep existing benchmark arguments and runtime file layouts working, and show how to
      prepare the same package directory from local compile outputs.
    - Before moving a helper, check what the
-     [FP32 baseline](../models-write-scripts/references/fp32-baseline-accuracy.md) imports,
+     [baseline](../models-write-scripts/references/baseline-accuracy.md) imports,
      and keep its reference processing and shared scoring.
    - Trace the CLI defaults through both benchmarks. Compare RGB and EXIF handling, crop,
      resize, normalization, component transfers, ranking, thresholds, coordinates and
-     category mapping with the FP32 baseline, and explain each difference.
+     category mapping with the baseline, and explain each difference.
    - Produce the [required outputs](../../rules.md#benchmark) as
      [the benchmark skill](../../../skills/sima-benchmark-model/SKILL.md) measures them.
      Compare old and new paths on the same inputs and MPKs for each build, on every
@@ -99,7 +99,7 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
      [comparison guidance](../../../skills/sima-benchmark-model/references/comparability.md)
      only when the lesson generalizes.
 
-   The step is done when each measured difference from the old path or the FP32 baseline
+   The step is done when each measured difference from the old path or the baseline
    is explained, and an inference migration changes the benchmark fingerprint while
    keeping the conversion and compile fingerprints.
 6. Follow the [model test guide](../models-write-tests/references/model-tests.md)
