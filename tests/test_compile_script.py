@@ -1,4 +1,4 @@
-"""The registry formats every ONNX compile.py shares: tools/model_registry/compile_script.py."""
+"""The helpers every ONNX compile.py shares: tools/model_utils/compile.py."""
 
 from __future__ import annotations
 
@@ -11,17 +11,29 @@ from typing import Any
 
 import pytest
 import yaml
-from model_registry.compile_script import (
+from model_registry.errors import ValidationError
+from model_utils.compile import (
     CompileArguments,
+    audit_single_mla_mpk,
     compiler_log_level,
     component_parameters,
+    find_one_mpk,
     parse_arguments,
     read_mpk_manifest,
+    temporary_build_dir,
 )
-from model_registry.errors import ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "fixture_model" / "model.yaml"
+# A docstring's example command, whose backslash continuations --help must print line for line.
+EXAMPLE = """Compile the fixture.
+
+    python -m pip install --no-deps -e .  # once per Model Compiler environment
+    python models/fixture/scripts/compile.py \\
+        --model build/fixture/onnx/model.onnx \\
+        --build-profile w8a8 \\
+        --output-dir build/fixture/w8a8
+"""
 FIDELITY = {
     "status": "diagnostic",
     "dataset": {"id": "imagenet-2012", "variant": "cal", "sha256": "e" * 64, "size_bytes": 1},
@@ -97,6 +109,7 @@ def test_parse_arguments_resolves_each_path_the_runner_passes(tmp_path: Path) ->
     [
         ("valid", None),
         ("other_invocation", "a build profile compiles in one invocation named after it"),
+        ("omitted_invocation", None),
         ("not_onnx", "pass one --model, the verified ONNX source, not "),
         ("two_models", "pass one --model, the verified ONNX source, not "),
         ("missing_model", "model does not exist: "),
@@ -124,6 +137,8 @@ def test_parse_arguments_rejects_an_invocation_the_runner_would_not_make(
     }
     if case in {"fidelity_not_passed", "fidelity_undeclared"}:
         del options["--fidelity-dataset"]
+    if case == "omitted_invocation":
+        del options["--compile-invocation"]
     argv = [str(item) for option in options.items() for item in option]
     if case == "two_models":
         argv += ["--model", str(tmp_path / "model.onnx")]
@@ -137,6 +152,96 @@ def test_parse_arguments_rejects_an_invocation_the_runner_would_not_make(
             parse_arguments("Compile the fixture.", model_dir, argv)
         assert stopped.value.code == 2
         assert message in capsys.readouterr().err
+
+
+def test_help_keeps_the_example_command_line_for_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        parse_arguments(EXAMPLE, _model_dir(tmp_path), ["--help"])
+
+    assert stopped.value.code == 0
+    assert EXAMPLE.strip() in capsys.readouterr().out
+
+
+def _two_profile_model_dir(tmp_path: Path) -> Path:
+    """The fixture model with a w8a8 profile that names a calibration dataset, a w16a16 one that names none, and a
+    commented-out w8a16 profile."""
+    model_dir = _model_dir(tmp_path, FIDELITY)
+    model = yaml.safe_load((model_dir / "model.yaml").read_text(encoding="utf-8"))
+    model["calibrations"] = [{"id": "imagenet-2012-cal", "dataset": FIDELITY["dataset"]}]
+    model["build_profiles"] = {
+        "w8a8": {
+            "calibration_dataset": "imagenet-2012-cal",
+            "components": {"model": {"parameters": {"precision": "w8a8", "calibration_samples": 20}}},
+        },
+        "w16a16": {"components": {"model": {"parameters": {"precision": "w16a16"}}}},
+    }
+    text = yaml.safe_dump(model, sort_keys=False)
+    commented = "  # w8a16:\n  #   components:\n  #     model:\n  #       parameters: {precision: w8a16}\n"
+    (model_dir / "model.yaml").write_text(text.replace("build_profiles:\n", "build_profiles:\n" + commented))
+    return model_dir
+
+
+def test_help_names_the_declared_profiles_and_their_datasets(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        parse_arguments("Compile the fixture.", _two_profile_model_dir(tmp_path), ["--help"])
+
+    assert stopped.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "w8a8" in text and "w16a16" in text
+    assert "imagenet-2012-cal" in text and "--fidelity-dataset" in text
+    assert "w8a16" not in text
+    assert "--compile-invocation" not in text
+
+
+def test_help_says_when_no_profile_names_a_dataset(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        parse_arguments("Compile the fixture.", _model_dir(tmp_path), ["--help"])
+
+    text = " ".join(capsys.readouterr().out.split())
+    assert "--dataset" not in text and "--fidelity-dataset" not in text
+
+
+def test_parse_arguments_rejects_an_undeclared_profile_naming_the_declared_ones(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "model.onnx").touch()
+    argv = ["--model", str(tmp_path / "model.onnx"), "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16"]
+
+    with pytest.raises(SystemExit) as stopped:
+        parse_arguments("Compile the fixture.", _two_profile_model_dir(tmp_path), argv)
+
+    assert stopped.value.code == 2
+    assert "invalid choice: 'w8a16' (choose from w8a8, w16a16)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("option", ["--model", "--output-dir", "--dataset", "--fidelity-dataset"])
+def test_parse_arguments_refuses_an_empty_path_as_the_current_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], option: str
+) -> None:
+    model_dir = _model_dir(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "model.onnx").touch()
+    options = {"--model": "model.onnx", "--output-dir": "out", "--build-profile": "fixture", option: ""}
+    argv = [item for pair in options.items() for item in pair]
+
+    with pytest.raises(SystemExit) as stopped:
+        parse_arguments("Compile the fixture.", model_dir, argv)
+
+    assert stopped.value.code == 2
+    assert f"argument {option}: needs a nonempty path; pass . for the current directory" in capsys.readouterr().err
+
+
+def test_parse_arguments_accepts_dot_for_the_current_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    model_dir = _model_dir(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "model.onnx").touch()
+    argv = ["--model", "model.onnx", "--output-dir", ".", "--build-profile", "fixture", "--dataset", "."]
+
+    arguments = parse_arguments("Compile the fixture.", model_dir, argv)
+
+    assert arguments.output_dir == arguments.dataset == tmp_path.resolve()
 
 
 def test_parse_arguments_accepts_a_model_onnx_link_to_a_file_without_the_suffix(tmp_path: Path) -> None:
@@ -292,3 +397,132 @@ def test_the_compiler_logs_at_debug_only_in_a_github_actions_job(
         monkeypatch.setenv("GITHUB_ACTIONS", github_actions)
 
     assert compiler_log_level() == level
+
+
+def test_temporary_build_dir_lives_under_runner_temp_and_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+
+    with temporary_build_dir() as build_dir:
+        assert isinstance(build_dir, Path)
+        assert build_dir.is_dir() and build_dir.parent == tmp_path
+        (build_dir / "mpk").mkdir()
+
+    assert not build_dir.exists()
+
+
+@pytest.mark.parametrize("code", [None, 0])
+def test_early_compiler_exit_cannot_report_success(code: int | None) -> None:
+    with pytest.raises(RuntimeError, match="exited before") as stopped:
+        with temporary_build_dir() as build_dir:
+            raise SystemExit(code)
+
+    assert isinstance(stopped.value.__cause__, SystemExit)
+    assert not build_dir.exists()
+
+
+
+@pytest.mark.parametrize(
+    ("archives", "message"),
+    [
+        (["model_mpk.tar.gz"], None),
+        ([], "expected one MPK in {directory}, found []"),
+        (["a_mpk.tar.gz", "b_mpk.tar.gz"], "expected one MPK in {directory}, found ['a_mpk.tar.gz', 'b_mpk.tar.gz']"),
+    ],
+)
+def test_find_one_mpk_returns_the_one_compiled_archive(
+    tmp_path: Path, archives: list[str], message: str | None
+) -> None:
+    (tmp_path / "model.elf").touch()
+    for name in archives:
+        (tmp_path / name).touch()
+
+    if message is None:
+        assert find_one_mpk(tmp_path) == tmp_path / "model_mpk.tar.gz"
+    else:
+        with pytest.raises(RuntimeError) as raised:
+            find_one_mpk(tmp_path)
+        assert str(raised.value) == message.format(directory=tmp_path)
+
+
+INPUT_BYTES = {"images": 1 * 3 * 4 * 4 * 4}
+OUTPUT_BYTES = [8 * 4, 2 * 4]
+
+
+def _single_mla_manifest(kernel: str) -> dict[str, Any]:
+    """A one-segment manifest whose plugins the compiler listed out of sequence order."""
+    return {
+        "input_nodes": [{"name": "images", "size": INPUT_BYTES["images"]}],
+        "plugins": [
+            {
+                "sequence": 2,
+                "processor": "EV74",
+                "config_params": {"kernel": kernel},
+                "output_nodes": [{"size": size} for size in OUTPUT_BYTES],
+            },
+            {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantization_transform"}},
+            {"sequence": 1, "processor": "MLA", "config_params": {}},
+        ],
+    }
+
+
+@pytest.mark.parametrize("kernel", ["pass_through", "cast_transform", "dequantization_transform"])
+def test_audit_single_mla_mpk_accepts_the_declared_interface_and_output_kernel(tmp_path: Path, kernel: str) -> None:
+    files = {"model.elf": b"elf", "model_mpk.json": json.dumps(_single_mla_manifest(kernel)).encode()}
+    archive = _write_mpk(tmp_path / "model_mpk.tar.gz", [], files)
+
+    audit_single_mla_mpk(archive, input_bytes=INPUT_BYTES, output_bytes=OUTPUT_BYTES, output_kernel=kernel)
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("unsafe", "unsafe MPK member: ../model.elf"),
+        ("two_mla", "invalid MPK: MLA=2, ELF=1, host=0, shared_objects=[]"),
+        ("a65", "invalid MPK: MLA=1, ELF=1, host=1, shared_objects=[]"),
+        ("apu", "invalid MPK: MLA=1, ELF=1, host=1, shared_objects=[]"),
+        ("cpu", "invalid MPK: MLA=1, ELF=1, host=1, shared_objects=[]"),
+        ("no_elf", "invalid MPK: MLA=1, ELF=0, host=0, shared_objects=[]"),
+        ("two_elfs", "invalid MPK: MLA=1, ELF=2, host=0, shared_objects=[]"),
+        ("shared_object", "invalid MPK: MLA=1, ELF=1, host=0, shared_objects=['libpost.so.1']"),
+        ("input_size", "MPK input interface mismatch: {'images': 1}"),
+        ("extra_input", "MPK input interface mismatch: {'images': 192, 'mask': 192}"),
+        ("repeated_input", "MPK input interface repeats an input: ['images', 'images']"),
+        ("kernel", "MPK output kernel mismatch: 'cast_transform', expected 'pass_through'"),
+        ("reordered_outputs", "MPK output interface mismatch: [8, 32]"),
+        ("missing_output", "MPK output interface mismatch: [32]"),
+    ],
+)
+def test_audit_single_mla_mpk_rejects_another_layout_or_interface(tmp_path: Path, case: str, message: str) -> None:
+    manifest = _single_mla_manifest("cast_transform" if case == "kernel" else "pass_through")
+    plugins, inputs = manifest["plugins"], manifest["input_nodes"]
+    outputs = plugins[0]["output_nodes"]
+    files = {"model.elf": b"elf"}
+    if case == "unsafe":
+        files["../model.elf"] = b"elf"
+    elif case in {"two_mla", "a65", "apu", "cpu"}:
+        processor = "MLA" if case == "two_mla" else case
+        plugins.append({"sequence": 1, "processor": processor, "config_params": {}})
+    elif case == "no_elf":
+        del files["model.elf"]
+    elif case == "two_elfs":
+        files["second.elf"] = b"elf"
+    elif case == "shared_object":
+        files["libpost.so.1"] = b"so"
+    elif case == "input_size":
+        inputs[0]["size"] = 1
+    elif case == "extra_input":
+        inputs.append({"name": "mask", "size": INPUT_BYTES["images"]})
+    elif case == "repeated_input":
+        inputs.append(dict(inputs[0]))
+    elif case == "reordered_outputs":
+        outputs.reverse()
+    elif case == "missing_output":
+        outputs.pop()
+    files["model_mpk.json"] = json.dumps(manifest).encode()
+    archive = _write_mpk(tmp_path / "model_mpk.tar.gz", [], files)
+
+    with pytest.raises(RuntimeError) as raised:
+        audit_single_mla_mpk(archive, input_bytes=INPUT_BYTES, output_bytes=OUTPUT_BYTES, output_kernel="pass_through")
+    assert str(raised.value) == message

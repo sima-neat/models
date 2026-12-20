@@ -157,6 +157,15 @@ def test_pipeline_is_read_as_declared() -> None:
     assert component_pipelines({"fixture_model": validate_model(FIXTURE, _two_component_model(), SCHEMA)}) == {}
 
 
+@pytest.mark.parametrize("samples", [None, 0, "20", True, 1.5])
+def test_declared_calibration_samples_must_be_a_positive_integer(samples: object) -> None:
+    authored = _two_component_model()
+    components = authored["build_profiles"]["fixture"]["components"]
+    components["decoder"] = {"parameters": {"calibration_samples": samples}}
+    with pytest.raises(ValidationError, match="fixture/decoder: calibration_samples must be a positive integer"):
+        validate_model(FIXTURE, authored, SCHEMA)
+
+
 @pytest.mark.parametrize(
     "pipeline",
     [

@@ -117,7 +117,7 @@ def load_model(model_dir: str | Path) -> dict[str, Any]:
 
 def conversion_outputs(model_dir: str | Path) -> list[str]:
     """Return the files a model's conversion publishes, in order. compile.py receives each as a --model."""
-    # Here rather than in conversion.py: compile_script.py reads it, and model.py is a compile input.
+    # Here rather than in conversion.py: model_utils.compile reads it, and model.py is a compile input.
     return _read_model(model_dir)["conversion"].get("outputs", DEFAULT_CONVERSION_OUTPUTS)
 
 
@@ -159,7 +159,12 @@ def normalize_model(value: dict[str, Any], directory: Path) -> dict[str, Any]:
         for profile_id, profile in authored["build_profiles"].items():
             calibration = profile.get("calibration_dataset")
             bindings = [{"id": component_id, **binding} for component_id, binding in profile["components"].items()]
-            # The compile recipe calibrates its first component; later components calibrate on its outputs.
+            if compilation["format"] == "onnx":
+                for binding in bindings:
+                    _check_calibration_samples(binding["parameters"], f"{directory}: {profile_id}/{binding['id']}")
+            # calibration_dataset belongs to the profile's one compile invocation, whichever components its recipe
+            # calibrates. The first binding records it once: fetch-calibration finds it there for --dataset, and the
+            # compile fingerprint counts it there.
             if calibration is not None and bindings:
                 bindings[0]["calibration"] = calibration
             model["build_profiles"].append({
@@ -194,6 +199,15 @@ def normalize_model(value: dict[str, Any], directory: Path) -> dict[str, Any]:
         return model
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValidationError(f"{directory}: invalid model declaration: {exc}") from exc
+
+
+def _check_calibration_samples(parameters: dict[str, Any], build: str) -> None:
+    """The recipe chooses which components need data. Check only a declared sample count."""
+    if "calibration_samples" not in parameters:
+        return
+    samples = parameters.get("calibration_samples")
+    if type(samples) is not int or samples < 1:
+        raise ValidationError(f"{build}: calibration_samples must be a positive integer, not {samples!r}")
 
 
 def dataset_name(pin: dict[str, Any]) -> str:

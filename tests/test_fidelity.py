@@ -1,4 +1,4 @@
-"""Numerical fidelity of an ONNX build: tools/model_registry/fidelity.py."""
+"""Numerical fidelity of an ONNX build: tools/model_utils/fidelity.py."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pytest
 from jsonschema import Draft202012Validator
-from model_registry.fidelity import compare_with_onnx, fidelity_report, write_fidelity_report
+from model_utils.fidelity import compare_with_onnx, fidelity_report, write_fidelity_report
 
 ROOT = Path(__file__).resolve().parents[1]
 FIDELITY_SCHEMA = ROOT / "schemas" / "numerical-fidelity.schema.json"
