@@ -23,6 +23,10 @@ def main(script: str, description: str, argv: list[str] | None, accuracy: Module
     args = onnx_baseline.parse_args(script, description, argv)
 
     root, pairs, available = accuracy.load_dataset(args.dataset_dir, args.limit)
+    split = calibration.split_of(root)
+    if split != args.pin["variant"]:
+        raise ValueError(f"expected {args.pin['variant']} pairs in {root}, found {split}")
+
     if args.validate_only:
         pairs = pairs[:1]
 
