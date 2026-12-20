@@ -4,7 +4,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -227,8 +227,8 @@ def _heads(points: list[tuple[int, int, float]]) -> tuple[np.ndarray, np.ndarray
     return logits, np.random.default_rng(0).normal(size=(256, 60, 80)).astype(np.float32)
 
 
-def test_fp32_baseline_decodes_like_the_magic_leap_demo(load_script: Callable[[str], ModuleType]) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+def test_baseline_decodes_like_the_magic_leap_demo(load_script: Callable[[str], ModuleType]) -> None:
+    baseline = load_script("baseline_accuracy")
     # Two strong points 4 pixels apart in neighbouring cells, a weak one below the threshold, and one inside the
     # 4-pixel border.
     logits, descriptors = _heads([(100, 100, 0.9), (104, 100, 0.6), (300, 200, 0.01), (2, 50, 0.9)])
@@ -240,48 +240,27 @@ def test_fp32_baseline_decodes_like_the_magic_leap_demo(load_script: Callable[[s
     np.testing.assert_allclose(np.linalg.norm(unit, axis=1), 1, rtol=1e-5)
 
 
-def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
+def test_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(load_script: Callable[[str], ModuleType]) -> None:
     pytest.importorskip("cv2")
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     accuracy = baseline.accuracy
     heads = _heads([(100 + 40 * column, 80 + 40 * row, 0.9) for row in range(8) for column in range(10)])
     feeds = []
 
-    class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            pass
-
-        def get_inputs(self) -> list[Any]:
-            return [type("Input", (), {"name": "image"})]
-
-        def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
-            np.testing.assert_array_equal(inputs["image"], np.float32(0.587))
-            feeds.append({name: value.shape for name, value in inputs.items()})
-            return [heads[0][None], heads[1][None]]
+    def run(outputs: list[str], inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+        np.testing.assert_array_equal(inputs["image"], np.float32(0.587))
+        feeds.append((outputs, {name: value.shape for name, value in inputs.items()}))
+        return [heads[0][None], heads[1][None]]
 
     reference = np.full((32, 64, 3), [0, 255, 0], dtype=np.uint8)
-    identity = np.eye(3)
-    monkeypatch.setitem(sys.modules, "onnxruntime", type("onnxruntime", (), {"InferenceSession": Session}))
-    monkeypatch.setattr(accuracy, "load_dataset", lambda directory, limit: [Path("v_a")])
-    monkeypatch.setattr(accuracy, "load_sequence", lambda path: (reference, [(reference, identity)] * 5))
-    output = tmp_path / "fp32-baseline.json"
+    sequence = (reference, [(reference, np.eye(3))] * 5)
 
-    baseline.main(["--onnx", "model.onnx", "--dataset", f"hpatches-val={tmp_path}", "--output", str(output)])
+    metrics, keypoints = accuracy.evaluate(iter([sequence]), 1, baseline.features(SimpleNamespace(run=run)))
 
-    expected, keypoints = accuracy.evaluate(
-        iter([(reference, [(reference, identity)] * 5)]), 1, lambda image: baseline.decode(*heads)
-    )
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert result == {
-        "dataset": "hpatches-val",
-        "pairs": 5,
-        "keypoints_per_image": keypoints,
-        "metrics": {name: round(value, 4) for name, value in expected.items()},
-    }
-    assert expected == {"keypoint_repeatability": 1.0, "homography_accuracy": 1.0}
-    assert feeds == [{"image": (1, 1, accuracy.HEIGHT, accuracy.WIDTH)}] * 6
+    expected = accuracy.evaluate(iter([sequence]), 1, lambda image: baseline.decode(*heads))
+    assert (metrics, keypoints) == expected
+    assert metrics == {"keypoint_repeatability": 1.0, "homography_accuracy": 1.0}
+    assert feeds == [(["logits", "descriptors"], {"image": (1, 1, accuracy.HEIGHT, accuracy.WIDTH)})] * 6
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

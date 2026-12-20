@@ -167,6 +167,15 @@ def score(
     return metrics, {CLASSES[label]: round(float(table[label, 0]), 4) for label in scored}
 
 
+def select_images(dataset: Path, limit: int | None) -> tuple[list[str], int]:
+    """Return the val image names to score, in sample order, and the number available."""
+    available = sorted(path.name for path in (dataset / IMAGES).glob("*.jpg"))
+    if len(available) != VAL_IMAGES:
+        raise SystemExit(f"expected {VAL_IMAGES} DOTA-v1.0 val images, found {len(available)}")
+
+    return subset.sample(available, limit), len(available)
+
+
 def parse_mpks(values: list[str]) -> Path:
     mpks = dict(value.split("=", 1) for value in values)
     if set(mpks) != {"model"}:
@@ -221,10 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     mpk = parse_mpks(args.mpk)
 
     image_dir = dataset / IMAGES
-    available = sorted(path.name for path in image_dir.glob("*.jpg"))
-    if len(available) != VAL_IMAGES:
-        raise SystemExit(f"expected {VAL_IMAGES} DOTA-v1.0 val images, found {len(available)}")
-    names = subset.sample(available, args.limit)
+    names, available = select_images(dataset, args.limit)
 
     with model_package("yolo11n_obb", {"model": mpk}) as model_package_dir, Yolo11nObb(model_package_dir) as model:
         detections, tiles, inference_seconds = predict(model, image_dir, names)
@@ -236,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     report = model_report.from_accuracy({
         dataset_id: {
             "metrics": {name: metrics[name] for name in METRICS},
-            "split": "val", "evaluated_samples": len(names), "available_samples": len(available),
+            "split": "val", "evaluated_samples": len(names), "available_samples": available,
             "details": {
                 "tiles": tiles,
                 "detections": sum(len(predicted.scores) for predicted in detections.values()),

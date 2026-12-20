@@ -284,8 +284,8 @@ def _onnx_layout(couplings: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(couplings.T).reshape(1, couplings.shape[1], 1, couplings.shape[0])
 
 
-def test_fp32_baseline_reads_the_onnx_couplings_transposed(load_script: Callable[[str], ModuleType]) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+def test_baseline_reads_the_onnx_couplings_transposed(load_script: Callable[[str], ModuleType]) -> None:
+    baseline = load_script("baseline_accuracy")
     size = baseline.COUPLINGS
     couplings = np.arange(size * size, dtype=np.float32).reshape(size, size)
 
@@ -323,40 +323,25 @@ def test_accuracy_scores_a_seeded_sample_of_the_usable_pairs(tmp_path, monkeypat
     assert report["metrics"]["match_precision"] == 1.0
 
 
-def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+def test_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     pytest.importorskip("cv2")
     monkeypatch.setitem(sys.modules, "pyneat", None)
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     accuracy = baseline.accuracy
     dataset, truth = _scene(accuracy)
     couplings = _couplings(accuracy, truth)
     feeds = []
 
-    class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            pass
+    def run(outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+        feeds.append({name: value.shape for name, value in inputs.items()})
+        return [_onnx_layout(couplings)]
 
-        def get_inputs(self) -> list[Any]:
-            return [type("Input", (), {"name": name}) for name in accuracy.SuperglueOutdoor.INPUTS]
+    metrics, _ = accuracy.evaluate(dataset, [3458], baseline.matcher(SimpleNamespace(run=run)))
 
-        def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
-            feeds.append({name: value.shape for name, value in inputs.items()})
-            return [_onnx_layout(couplings)]
-
-    monkeypatch.setitem(sys.modules, "onnxruntime", type("onnxruntime", (), {"InferenceSession": Session}))
-    monkeypatch.setattr(accuracy, "load_dataset", lambda directory: dataset)
-    output = tmp_path / "fp32-baseline.json"
-
-    baseline.main(
-        ["--onnx", "model.onnx", "--dataset", f"{accuracy.DATASET}=data", "--output", str(output), "--limit", "1"]
-    )
-
-    # A --limit 1 run scores the seeded draw from the usable pairs, as accuracy.py does.
     expected, _ = accuracy.evaluate(dataset, [3458], lambda a, b: accuracy.SuperglueOutdoor.sinkhorn_matches(couplings))
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert result == {"pairs": 1, "metrics": {name: round(value, 4) for name, value in expected.items()}}
+    assert metrics == expected
     assert feeds == [
         {
             "keypoints0": (1, 2, 1, 512),

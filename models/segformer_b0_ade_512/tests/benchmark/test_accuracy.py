@@ -34,19 +34,19 @@ def package_dir(tmp_path: Path) -> Path:
     return package
 
 
-def _ramp_logits(fp32: ModuleType) -> np.ndarray:
+def _ramp_logits(baseline: ModuleType) -> np.ndarray:
     """Class 1 wins on the left half of the logits and class 0 on the right."""
-    logits = np.full((fp32.CLASS_COUNT, fp32.LOGITS_SIZE, fp32.LOGITS_SIZE), -1e3, np.float32)
-    column = np.arange(fp32.LOGITS_SIZE, dtype=np.float32)
+    logits = np.full((baseline.CLASS_COUNT, baseline.LOGITS_SIZE, baseline.LOGITS_SIZE), -1e3, np.float32)
+    column = np.arange(baseline.LOGITS_SIZE, dtype=np.float32)
     logits[0] = column
-    logits[1] = fp32.LOGITS_SIZE - 1 - column
+    logits[1] = baseline.LOGITS_SIZE - 1 - column
     return logits
 
 
-def _every_class_argmax(fp32: ModuleType, logits: np.ndarray, height: int, width: int) -> np.ndarray:
+def _every_class_argmax(baseline: ModuleType, logits: np.ndarray, height: int, width: int) -> np.ndarray:
     """The argmax of all 150 classes interpolated to height x width, without pruning any class."""
-    left, right, across = fp32._interpolation(fp32.LOGITS_SIZE, width)
-    top, bottom, down = fp32._interpolation(fp32.LOGITS_SIZE, height)
+    left, right, across = baseline._interpolation(baseline.LOGITS_SIZE, width)
+    top, bottom, down = baseline._interpolation(baseline.LOGITS_SIZE, height)
     columns = logits[:, :, left] * (1 - across) + logits[:, :, right] * across
     down = down[None, :, None]
     return (columns[:, top] * (1 - down) + columns[:, bottom] * down).argmax(axis=0)
@@ -352,10 +352,10 @@ def test_load_dataset_pairs_each_image_with_its_label_map(
         accuracy.load_dataset(tmp_path, limit=None)
 
 
-def test_fp32_segment_interpolates_the_logits_before_the_argmax(load_script: Callable[[str], ModuleType]) -> None:
-    fp32 = load_script("fp32_baseline_accuracy")
+def test_baseline_segment_interpolates_the_logits_before_the_argmax(load_script: Callable[[str], ModuleType]) -> None:
+    baseline = load_script("baseline_accuracy")
 
-    classes = fp32.segment(_ramp_logits(fp32), 40, 256)
+    classes = baseline.segment(_ramp_logits(baseline), 40, 256)
 
     # At twice the width, output column i samples logit column (i + 0.5) / 2 - 0.5.
     # The classes tie at logit column 63.5, halfway between output columns 127 and 128.
@@ -363,100 +363,71 @@ def test_fp32_segment_interpolates_the_logits_before_the_argmax(load_script: Cal
     assert (classes[:, :128] == 1).all() and (classes[:, 128:] == 0).all()
 
 
-def test_fp32_segment_interpolates_only_classes_that_can_win_and_gets_the_same_argmax(
+def test_baseline_segment_interpolates_only_classes_that_can_win_and_gets_the_same_argmax(
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    fp32 = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     rng = np.random.default_rng(0)
-    size = (fp32.CLASS_COUNT, fp32.LOGITS_SIZE, fp32.LOGITS_SIZE)
+    size = (baseline.CLASS_COUNT, baseline.LOGITS_SIZE, baseline.LOGITS_SIZE)
     noisy = rng.standard_normal(size).astype(np.float32)
     # Like a trained model's: four classes own regions, and the classes absent from the image sit far below them.
     peaked = rng.standard_normal(size).astype(np.float32) - 20
-    regions = rng.integers(0, 4, (fp32.LOGITS_SIZE // 16, fp32.LOGITS_SIZE // 16)).repeat(16, 0).repeat(16, 1)
+    regions = rng.integers(0, 4, (baseline.LOGITS_SIZE // 16, baseline.LOGITS_SIZE // 16)).repeat(16, 0).repeat(16, 1)
     owners = [3, 40, 77, 149]
     for index, owner in enumerate(owners):
         peaked[owner] = rng.standard_normal(size[1:]) + 10 * (regions == index)
 
-    assert len(fp32.candidate_classes(noisy)) == fp32.CLASS_COUNT
-    assert list(fp32.candidate_classes(peaked)) == owners
+    assert len(baseline.candidate_classes(noisy)) == baseline.CLASS_COUNT
+    assert list(baseline.candidate_classes(peaked)) == owners
     for logits in (noisy, peaked):
         for height, width in ((70, 90), (300, 201)):
             np.testing.assert_array_equal(
-                fp32.segment(logits, height, width), _every_class_argmax(fp32, logits, height, width)
+                baseline.segment(logits, height, width), _every_class_argmax(baseline, logits, height, width)
             )
 
 
-def test_fp32_segment_keeps_the_lowest_class_id_on_ties(load_script: Callable[[str], ModuleType]) -> None:
-    fp32 = load_script("fp32_baseline_accuracy")
-    logits = _ramp_logits(fp32)
+def test_baseline_segment_keeps_the_lowest_class_id_on_ties(load_script: Callable[[str], ModuleType]) -> None:
+    baseline = load_script("baseline_accuracy")
+    logits = _ramp_logits(baseline)
     logits[7] = logits[0]
     logits[149] = logits[1]
 
-    classes = fp32.segment(logits, 3, 5)
+    classes = baseline.segment(logits, 3, 5)
 
     expected = np.tile(np.array([1, 1, 0, 0, 0], np.uint8), (3, 1))
     np.testing.assert_array_equal(classes, expected, strict=True)
 
 
-def test_fp32_logits_come_back_channels_first_from_either_layout(load_script: Callable[[str], ModuleType]) -> None:
-    fp32 = load_script("fp32_baseline_accuracy")
-    logits = _ramp_logits(fp32)
-
-    np.testing.assert_array_equal(fp32.channels_first(logits[None]), logits)
-    np.testing.assert_array_equal(fp32.channels_first(logits.transpose(1, 2, 0)[None]), logits)
-
-
-def test_fp32_baseline_cli_scores_onnx_logits_and_writes_json(
-    load_script: Callable[[str], ModuleType],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+def test_baseline_predict_scores_onnx_logits_as_accuracy_scores_the_class_map(
+    load_script: Callable[[str], ModuleType], tmp_path: Path
 ) -> None:
     image_mod = pytest.importorskip("PIL.Image")
-    accuracy = load_script("accuracy")
     calibration = load_script("calibration")
-    fp32 = load_script("fp32_baseline_accuracy")
-    assert fp32.IMAGE_SIZE == calibration.IMAGE_SIZE
+    baseline = load_script("baseline_accuracy")
+    accuracy = baseline.accuracy
+    assert baseline.IMAGE_SIZE == calibration.IMAGE_SIZE
 
     root = tmp_path / accuracy.DATASET
     (root / "images" / accuracy.SPLIT).mkdir(parents=True)
     (root / "annotations" / accuracy.SPLIT).mkdir(parents=True)
-    image_mod.new("RGB", (20, 10), color=(128, 64, 32)).save(root / "images" / accuracy.SPLIT / "ADE_val_00000001.jpg")
-    # Left half is label 2 (class 1), right half is label 1 (class 0) — exact match for _ramp_logits.
+    image = root / "images" / accuracy.SPLIT / "ADE_val_00000001.jpg"
+    image_mod.new("RGB", (20, 10), color=(128, 64, 32)).save(image)
+    # Left half is label 2 (class 1), right half is label 1 (class 0), as _ramp_logits predicts.
     label = np.zeros((10, 20), dtype=np.uint8)
     label[:, :10] = 2
     label[:, 10:] = 1
     image_mod.fromarray(label).save(root / "annotations" / accuracy.SPLIT / "ADE_val_00000001.png")
-    monkeypatch.setattr(accuracy, "IMAGES", 1)
 
-    seen_shapes: list[tuple[int, ...]] = []
-    session = MagicMock()
-    session.get_inputs.return_value = [SimpleNamespace(name="pixel_values")]
+    feeds: list[tuple[int, ...]] = []
 
-    def run_onnx(_outputs: Any, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
-        seen_shapes.append(feed["pixel_values"].shape)
-        return [_ramp_logits(fp32)[None]]
+    def run(outputs: Any, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+        feeds.append(feed["pixel_values"].shape)
+        return [_ramp_logits(baseline)[None]]
 
-    session.run.side_effect = run_onnx
-    onnxruntime_stub = SimpleNamespace(__version__="test-ort", InferenceSession=MagicMock(return_value=session))
-    monkeypatch.setattr(fp32, "ort", onnxruntime_stub)
+    counts = baseline.predict(SimpleNamespace(run=run), root, [image])
 
-    output_file = tmp_path / "fp32.json"
-    status = fp32.main(
-        ["--onnx", "model.onnx", "--dataset", f"{accuracy.DATASET}={tmp_path}", "--output", str(output_file)]
-    )
-
-    assert status == 0
-    assert seen_shapes == [(1, 3, 512, 512)]
-    payload = json.loads(output_file.read_text(encoding="utf-8"))
-    assert payload == {
-        "dataset": accuracy.DATASET,
-        "images": 1,
-        "metrics": {"miou": 1.0, "pixel_accuracy": 1.0},
-    }
-    captured = capsys.readouterr()
-    assert json.loads(captured.out.strip()) == {"miou": 1.0, "pixel_accuracy": 1.0}
-    assert "ONNX Runtime" in captured.err
+    assert feeds == [(1, 3, 512, 512)]
+    assert accuracy.evaluate(counts) == {"miou": 1.0, "pixel_accuracy": 1.0, "classes": 2}
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

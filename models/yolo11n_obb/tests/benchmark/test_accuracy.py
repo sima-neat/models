@@ -4,7 +4,7 @@ import importlib.util
 import math
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -287,6 +287,44 @@ def test_predict_matches_synchronous_infer_across_window_layouts(
     # The 64-pixel input box shrinks by each image's letterbox gain: 1.28 for 800x600 and 1024 / 60 for 60x40.
     widths = [detections[name].boxes[0, 2] for name in ("P0001.png", "P0004.png")]
     np.testing.assert_allclose(widths, [64 / 1.28, 64 * 60 / 1024])
+
+
+def test_baseline_runs_the_windows_infer_runs_and_merges_them_the_same_way(
+    inference: ModuleType,
+    pyneat_runners: Callable,
+    load_script: Callable[[str], ModuleType],
+    model_package_dir: Path,
+    tmp_path: Path,
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    baseline = load_script("baseline_accuracy")
+    pyneat_runners(lambda window_input: _outputs_for(inference, window_input))
+    layouts = {"P0001.png": (600, 800), "P0002.png": (720, 1280), "P0004.png": (40, 60)}
+    images = {name: np.full((*shape, 3), 200, np.uint8) for name, shape in layouts.items()}
+    images["P0002.png"][:, 640:] = 30
+    for name, image in images.items():
+        assert cv2.imwrite(str(tmp_path / name), image[:, :, ::-1])
+
+    feeds = []
+
+    def run(names: list[str], feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+        """Return the stand-in device's NHWC heads as the converted graph's NCHW outputs."""
+        assert names == baseline.OUTPUTS
+        (batch,) = feed.values()
+        feeds.append(batch.shape)
+        heads = _outputs_for(inference, batch[0].transpose(1, 2, 0))
+        return [head.transpose(0, 3, 1, 2) for head in heads]
+
+    detections = baseline.predict(SimpleNamespace(run=run), tmp_path, list(images))
+    with inference.Yolo11nObb(model_package_dir) as model:
+        expected = {name: model.infer(image) for name, image in images.items()}
+
+    assert feeds == [(1, 3, 1024, 1024)] * 4
+    assert list(detections) == list(images)
+    for name, found in detections.items():
+        for field in ("boxes", "corners", "scores", "class_ids"):
+            np.testing.assert_array_equal(getattr(found, field), getattr(expected[name], field))
+    assert [len(found.scores) for found in detections.values()] == [1, 2, 1]
 
 
 def test_probiou_matches_the_bhattacharyya_closed_form(inference: ModuleType) -> None:

@@ -377,13 +377,19 @@ digests. Use the retained conversion output when exact file identity matters.
 For checkpoint baselines, check the pinned revision in the report and the
 evaluation precision in `conditions`. The script never edits `model.yaml`.
 
-Earlier models keep `scripts/fp32_baseline_accuracy.py` and its `fp32_baseline` entry.
-The rest of this section covers those scripts, which take `--limit` instead of reading
-`accuracy.samples`.
+For speech, pass one `--dataset NAME=DIRECTORY` per declared dataset. Nemotron
+320 ms reads the sample count from its declaration. With the converted files
+in `converted/` and both datasets extracted, run
 
-For Nemotron 320 ms, pass `--limit 1000` to the baseline script. For Parakeet
-TDT 0.6B v3 and both Fluid Speech Pro modes, pass `--limit 2000`. These limits
-select that many of the 2,939 LibriSpeech recordings and all 647 FLEURS recordings.
+```bash
+python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/baseline_accuracy.py \
+  --model-dir converted --dataset "fleurs-en-us-test=$fleurs" \
+  --dataset "librispeech-val=$librispeech" --output results
+```
+
+Earlier scripts named `scripts/fp32_baseline_accuracy.py` take `--limit` instead.
+For Parakeet TDT 0.6B v3 and both Fluid Speech Pro modes, pass `--limit 2000`
+to select 2,000 LibriSpeech recordings and all 647 FLEURS recordings.
 
 Some published baselines score more than the accuracy stage does. For RF-DETR Seg
 Nano and Small, the published baseline scores all 5,000 COCO val2017 images, and the
@@ -391,21 +397,6 @@ accuracy stage scores a seeded sample of 2,000. For Nemotron 80 ms, the publishe
 baseline scores all 647 FLEURS recordings, and the accuracy stage scores a seeded
 sample of 200. Omit `--limit` to reproduce the published baseline. Pass the
 `accuracy.samples` value as `--limit` to score the accuracy stage's sample.
-
-SuperGlue Outdoor runs the converted graph with ONNX Runtime and reuses
-scoring from `accuracy.py`. In a host environment with ONNX Runtime and the
-model's accuracy dependencies installed, run from the repository root.
-Set `dataset` to the extracted YFCC100M keypoints directory.
-
-```bash
-python -m pip install --no-deps -e .
-python models/superglue_outdoor/scripts/fp32_baseline_accuracy.py \
-  --onnx build/superglue_outdoor/onnx/model.onnx --dataset "yfcc100m-keypoints-val=$dataset" \
-  --output fp32-baseline.json
-```
-
-Run it with the package versions `scripts/requirements-accuracy.txt` pins, because a new
-release of an image library can change the resized pixels and move the score.
 
 Copy its metrics into a `reference_metrics` entry with `origin: fp32_baseline`,
 or `origin: baseline` for `baseline_accuracy.py`

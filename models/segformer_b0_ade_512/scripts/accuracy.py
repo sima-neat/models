@@ -23,7 +23,7 @@ benchmark (https://github.com/CSAILVision/sceneparsing):
   each class's intersection over union.
 
 inference.py's standalone CLI and performance.py read RGB inputs with OpenCV rather than Pillow, and
-fp32_baseline_accuracy.py interpolates FP32 ONNX logits bilinearly to each label map's original size before argmax.
+baseline_accuracy.py interpolates FP32 ONNX logits bilinearly to the 1280x720 class map before argmax.
 """
 
 from __future__ import annotations

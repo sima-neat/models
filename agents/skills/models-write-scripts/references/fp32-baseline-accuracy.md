@@ -24,10 +24,12 @@ cell–class pair instead can raise recall even when the network outputs are ide
 `baseline_accuracy.py` keeps the interface
 [`tools/model_report/onnx_baseline.py`](../../../../tools/model_report/onnx_baseline.py) defines,
 as [YOLO26s](../../../../models/yolo26s/scripts/baseline_accuracy.py) shows:
-`--model-dir DIR --dataset NAME=DIR --output DIR [--validate-only]`. It reads the sample
-count and the one accuracy dataset from `model.yaml`, runs the conversion output in FP32 with
+`--model-dir DIR --dataset NAME=DIR --output DIR [--validate-only]`. Repeat `--dataset` for each declared
+dataset. Read the sample counts from `model.yaml`. The archive variant can differ from
+the evaluation split. For example, `pitts30k-val` contains the official test split, so
+pass `split=accuracy.SPLIT` to `save()`. Run the pinned graph or conversion output in FP32 with
 ONNX Runtime (CUDA with TF32 disabled when available, otherwise the CPU, never a silent
-fallback), and writes `reference.json` and a candidate `reference-metrics.yaml` for a person to
+fallback). Write `reference.json` and a candidate `reference-metrics.yaml` for a person to
 review. It never edits `model.yaml`. A GenAI model packaged as a deployment folder may instead
 run the pinned source checkpoint in the dtype its authors evaluate; record that in `conditions`.
 

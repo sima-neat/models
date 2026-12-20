@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import sys
@@ -333,86 +332,58 @@ def test_queued_predictions_match_infer(load_script, inference, package, tmp_pat
             np.testing.assert_array_equal(queued_tensor, sync_tensor, strict=True)
 
 
-def test_fp32_reference_scores_are_probabilities_without_an_extra_sigmoid(load_script, pyneat) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
-    outputs = [np.zeros(shape, np.float32) for shape in baseline.OUTPUT_SHAPES]
-    outputs[3][0, 20, 20, 7] = 0.75
+def test_baseline_decode_keeps_the_best_class_of_each_cell_without_an_extra_sigmoid(load_script) -> None:
+    baseline = load_script("baseline_accuracy")
+    heads = [np.zeros(shape, np.float32) for shape in baseline.OUTPUT_SHAPES]
+    # Stride-8 cell at row 20, column 30. Uniform edge bins put each edge 7.5 cells from its center.
+    heads[3][0, 7, 20, 30] = 0.75
+    heads[3][0, 9, 20, 30] = 0.5
 
-    result = baseline.decode(outputs, 42, 640, 640, np.arange(80))
+    rows = baseline.decode(heads, 640, 640)
 
-    assert result.shape == (1, 7)
-    assert result[0, 0] == 42 and result[0, -1] == 7
-    assert result[0, -2] == 0.75
+    np.testing.assert_allclose(rows, [[184, 104, 304, 224, 0.75, 7]], rtol=1e-6)
 
 
-def test_fp32_baseline_shares_dataset_and_scoring_and_writes_schema(load_script, pyneat, tmp_path, monkeypatch) -> None:
-    cv2 = pytest.importorskip("cv2")
-    baseline = load_script("fp32_baseline_accuracy")
-    accuracy = sys.modules["accuracy"]
-    image_dir = tmp_path / "coco/val2017"
-    image_dir.mkdir(parents=True)
-    assert cv2.imwrite(str(image_dir / "image.png"), _frame(9, 640, 640))
+def test_baseline_decode_maps_letterbox_pixels_to_the_source_image(load_script) -> None:
+    baseline = load_script("baseline_accuracy")
+    heads = [np.zeros(shape, np.float32) for shape in baseline.OUTPUT_SHAPES]
+    heads[3][0, 0, 40, 40] = 0.75
 
-    categories = [
-        {"id": 90, "name": "toothbrush"},
-        *({"id": index, "name": f"class {index}"} for index in range(1, 80)),
-    ]
-    ground_truth = MagicMock(dataset={"categories": categories})
-    ground_truth.getImgIds.return_value = [42]
-    ground_truth.loadImgs.return_value = [{"id": 42, "file_name": "image.png", "width": 640, "height": 640}]
-    monkeypatch.setattr(accuracy, "COCO", MagicMock(return_value=ground_truth))
-    scorer = MagicMock()
-    scorer.params.maxDets = [1, 10, 100]
-    scorer.stats_as_dict = dict.fromkeys(accuracy.METRICS.values(), 0.4)
-    monkeypatch.setattr(accuracy, "COCOeval_faster", MagicMock(return_value=scorer))
+    # 1280x640 letterboxes at half scale with 160 rows of padding above.
+    (row,) = baseline.decode(heads, 1280, 640)
 
-    onnx_path = tmp_path / "detector.onnx"
-    onnx_path.write_bytes(b"fake-onnx")
-    prompts_path = tmp_path / "prompts_bf16.npz"
-    np.savez(
-        prompts_path,
-        text_embeddings=np.zeros((1, 80, 512), np.float32),
-        prompt_mask=np.ones((1, 80), np.float32),
-        category_ids=np.array([*range(1, 80), 90]),
-    )
-    nhwc_outputs = [np.zeros(shape, np.float32) for shape in baseline.OUTPUT_SHAPES]
-    nhwc_outputs[3][0, 20, 20, 79] = 0.75
-    nchw_outputs = [value.transpose(0, 3, 1, 2) for value in nhwc_outputs]
-    session = MagicMock()
-    session.run.return_value = nchw_outputs
-    ort = SimpleNamespace(
-        SessionOptions=MagicMock,
-        get_available_providers=lambda: ["CPUExecutionProvider"],
-        InferenceSession=MagicMock(return_value=session),
-    )
-    monkeypatch.setattr(baseline, "ort", ort)
+    np.testing.assert_allclose(row[:4], [(324 - 60) * 2, (324 - 60 - 160) * 2, (324 + 60) * 2, (324 + 60 - 160) * 2])
 
-    output = tmp_path / "out/fp32-baseline.json"
-    args = [
-        "--onnx",
-        str(onnx_path),
-        "--prompts",
-        str(prompts_path),
-        "--dataset",
-        f"coco-2017-val={tmp_path / 'coco'}",
-        "--output",
-        str(output),
-    ]
-    assert baseline.main(args) == 0
 
-    rows = ground_truth.loadRes.call_args.args[0]
-    assert rows.shape == (1, 7)
-    assert (rows[0, 0], rows[0, -2], rows[0, -1]) == (42, 0.75, 90)
-    assert scorer.params.imgIds == [42]
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert set(result) == {
-        "evaluated_samples",
-        "available_samples",
-        "metrics",
-        "seconds",
-        "onnx_sha256",
-        "prompts_sha256",
-    }
-    assert (result["evaluated_samples"], result["available_samples"]) == (1, 1)
-    assert result["onnx_sha256"] == hashlib.sha256(onnx_path.read_bytes()).hexdigest()
-    assert result["prompts_sha256"] == hashlib.sha256(prompts_path.read_bytes()).hexdigest()
+def test_baseline_nms_suppresses_overlaps_within_a_class_only(load_script) -> None:
+    baseline = load_script("baseline_accuracy")
+    corners = np.array([[0, 0, 10, 10], [0, 0, 10, 10], [0, 0, 10, 10], [50, 50, 60, 60]], np.float64)
+
+    kept = baseline.class_nms(corners, np.array([0.9, 0.8, 0.7, 0.6]), np.array([0, 0, 1, 0]))
+
+    np.testing.assert_array_equal(kept, [0, 2, 3])
+
+
+def test_baseline_encodes_each_prompt_in_the_graph_layout(load_script, tmp_path, monkeypatch) -> None:
+    baseline = load_script("baseline_accuracy")
+    np.save(tmp_path / baseline.TOKEN_TABLE_FILE, np.zeros((2, 512), np.float32))
+    lookup = np.arange(2 * 77 * 512, dtype=np.float32).reshape(2, 1, 77, 512)
+    selectors = np.zeros((2, 1, 96, 1), np.float32)
+    selectors[:, 0, 5, 0] = 1
+    monkeypatch.setattr(baseline, "tokenize", lambda names, tokenizer, table: (lookup[: len(names)], selectors))
+
+    feeds = []
+
+    def run(outputs, feed):
+        feeds.append(feed)
+        return [np.full((1, 512), 1.01 / np.sqrt(512), np.float32)]
+
+    vectors, mask = baseline.encode_prompts(SimpleNamespace(run=run), tmp_path, ["cat", "dog"])
+
+    assert [feed["token_embeddings"].shape for feed in feeds] == [(1, 512, 1, 77)] * 2
+    np.testing.assert_array_equal(feeds[1]["token_embeddings"][0, :, 0, 3], lookup[1, 0, 3])
+    assert np.flatnonzero(feeds[0]["eos_selector"].reshape(-1)).tolist() == [5]
+    assert feeds[0]["eos_selector"].shape == (1, 1, 1, 96)
+    np.testing.assert_allclose(np.linalg.norm(vectors[0, :2], axis=1), 1, rtol=1e-6)
+    assert not vectors[0, 2:].any()
+    np.testing.assert_array_equal(mask[0], [1, 1] + [0] * 78)
