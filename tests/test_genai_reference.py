@@ -13,7 +13,7 @@ SCRIPT = ROOT / "models/qwen3_5_4b/scripts/baseline_accuracy.py"
 
 def test_workflow_keeps_the_dataset_role_out_of_model_execution():
     workflow = yaml.safe_load((ROOT / ".github/workflows/vulcan-model-reference-accuracy.yml").read_text())
-    assert set(workflow[True]) == {"workflow_dispatch", "workflow_call"}
+    assert set(workflow[True]) == {"workflow_dispatch"}
     assert workflow[True]["workflow_dispatch"]["inputs"]["environment"]["default"] == "production"
     job = workflow["jobs"]["reference"]
     assert {"gpu", "amd64", "runner-market-on-demand"} <= set(job["runs-on"])

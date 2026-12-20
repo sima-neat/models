@@ -22,20 +22,6 @@ on:
         description: Use a 48 GB GPU for checkpoints with 8 billion parameters or more
         type: boolean
         default: false
-  workflow_call:
-    inputs:
-      environment:
-        required: true
-        type: string
-      model:
-        required: true
-        type: string
-      mode:
-        required: true
-        type: string
-      large_gpu:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -133,7 +119,7 @@ jobs:
           if [[ "$MODE" == validate ]]; then
             args+=(--validate-only)
           fi
-          PYTHONPATH=tools python scripts/stop_probe.py gpu "${args[@]}" --output reference
+          PYTHONPATH=tools python "models/$MODEL_ID/scripts/baseline_accuracy.py" "${args[@]}" --output reference
           if [[ "$MODE" == score ]]; then
             {
               echo '~~~yaml'

@@ -462,18 +462,10 @@ jobs:
           scripts/run_model_tests.sh performance "_source/models/$MODEL_ID" _performance/model-report.json \
             "$BUILD_PROFILE_ID" > _performance/test-status.txt || [[ "$(<_performance/test-status.txt)" == failed ]]
 
-      - name: Compare text stopping rules
-        id: probe
-        if: >-
-          ${{ !cancelled() && github.ref_name == 'test/1591-stop-parity' && steps.build.outcome == 'success' && steps.core.outcome == 'success' &&
-          steps.dataset-cache.outcome == 'success' && (env.BENCHMARK_RUNNER != 'mole' || steps.mole.outcome == 'success') &&
-          steps.stages.outputs.accuracy == 'true' }}
-        run: scripts/stop_probe.sh
-
       - name: Measure accuracy on DevKit
         id: accuracy
         if: >-
-          ${{ !cancelled() && github.ref_name != 'test/1591-stop-parity' && steps.build.outcome == 'success' && steps.core.outcome == 'success' &&
+          ${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' &&
           steps.dataset-cache.outcome == 'success' && (env.BENCHMARK_RUNNER != 'mole' || steps.mole.outcome == 'success') &&
           steps.stages.outputs.accuracy == 'true' }}
         run: scripts/run_model_accuracy.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _accuracy
@@ -496,7 +488,7 @@ jobs:
           retention-days: 14
 
       - name: Retain accuracy evidence
-        if: always() && github.ref_name != 'test/1591-stop-parity' && steps.stages.outputs.accuracy == 'true'
+        if: always() && steps.stages.outputs.accuracy == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: accuracy-${{ inputs.model_id }}-${{ inputs.build_profile_id }}-${{ inputs.compile_invocation_id }}
@@ -520,7 +512,7 @@ jobs:
     name: Publish benchmarks to Vulcan
     needs: [stage, benchmark]
     if: >-
-      !cancelled() && github.ref_name != 'test/1591-stop-parity' &&
+      !cancelled() &&
       inputs.source_branch == github.ref_name &&
       (needs.benchmark.outputs.performance == 'success' ||
       needs.benchmark.outputs.accuracy == 'success')
