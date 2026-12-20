@@ -15,7 +15,11 @@ if [[ "$1" == onnx ]]; then
   args+=(--model-dir "$RUNNER_TEMP/onnx")
 fi
 
-python "models/$MODEL_ID/scripts/baseline_accuracy.py" "${args[@]}" --output reference
+script="models/$MODEL_ID/scripts/baseline_accuracy.py"
+if [[ "$1" == onnx && "$MODE" == score ]]; then
+  python "$script" "${args[@]}" --output reference --validate-only
+fi
+python "$script" "${args[@]}" --output reference
 if [[ "$MODE" == score ]]; then
   test -s reference/reference.json
   test -s reference/reference-metrics.yaml

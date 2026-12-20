@@ -1,5 +1,6 @@
 # Python 3.12. Keep CPU ONNX Runtime in the separate conversion environment.
-numpy==1.26.4
+numpy>=1.26.4,<3
 onnx==1.17.0
 onnxruntime-gpu[cuda,cudnn]==1.22.0
 opencv-python-headless==4.11.0.86
+Pillow==12.3.0

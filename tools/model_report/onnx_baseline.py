@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import onnxruntime as ort
@@ -83,16 +83,22 @@ def open_session(graph: Path) -> ort.InferenceSession:
     return session
 
 
-def graph_sources(graphs: dict[Path, ort.InferenceSession]) -> dict[str, dict[str, str]]:
+def graph_sources(graphs: dict[Path, ort.InferenceSession]) -> dict[str, dict]:
     """Identify the exact converted files and the provider that ran each one."""
-    sources = {}
-    for graph, session in graphs.items():
+    def sha256(path: Path) -> str:
         digest = hashlib.sha256()
-        with graph.open("rb") as stream:
+        with path.open("rb") as stream:
             while chunk := stream.read(1024 * 1024):
                 digest.update(chunk)
+        return digest.hexdigest()
 
-        sources[graph.name] = {"sha256": digest.hexdigest(), "provider": session.get_providers()[0]}
+    sources = {}
+    for graph, session in graphs.items():
+        source = {"sha256": sha256(graph), "provider": session.get_providers()[0]}
+        weights = [path for path in graph.parent.glob(f"{graph.name}.*") if path.suffix in {".ext", ".data"}]
+        if weights:
+            source["weights"] = {path.name: sha256(path) for path in weights}
+        sources[graph.name] = source
 
     return sources
 
@@ -100,35 +106,37 @@ def graph_sources(graphs: dict[Path, ort.InferenceSession]) -> dict[str, dict[st
 def save(
     args: argparse.Namespace,
     graphs: dict[Path, ort.InferenceSession],
-    image_ids: list[int],
+    image_ids: list[int] | list[str],
     available: int,
     metrics: dict[str, float],
     conditions: str,
+    *,
+    split: str | None = None,
 ) -> None:
     """Save reproducibility details and a candidate reference_metrics entry, never per-image predictions."""
     expected = args.limit if args.limit is not None else available
     unique = len(set(image_ids))
-    if not image_ids or len(image_ids) != expected or unique != expected:
+    if not image_ids or len(image_ids) != expected or unique != expected or expected > available:
         raise ValueError(f"expected {expected} unique images, got {unique} distinct IDs in {len(image_ids)} rows")
-
-    for name, value in metrics.items():
-        if error := accuracy_value_error(name, value):
-            raise ValueError(error)
 
     reference = {
         "origin": "baseline",
         "script": "scripts/baseline_accuracy.py",
-        "dataset": {"id": args.pin["id"], "split": args.pin["variant"]},
-        "conditions": f"FP32 ONNX Runtime, {len(image_ids)} images, {conditions}",
+        "dataset": {"id": args.pin["id"], "split": split or args.pin["variant"]},
+        "conditions": f"FP32 ONNX Runtime, {len(image_ids)} samples, {conditions}",
         "metrics": metrics,
     }
 
     selection = json.dumps(image_ids).encode()
     versions = {
         "numpy": version("numpy"),
-        "faster-coco-eval": version("faster-coco-eval"),
         "onnxruntime": ort.__version__,
     }
+    for package in ("faster-coco-eval", "opencv-python-headless", "pillow", "shapely"):
+        try:
+            versions[package] = version(package)
+        except PackageNotFoundError:
+            continue
     report = {
         "model": args.model_id,
         "graphs": graph_sources(graphs),
@@ -140,10 +148,23 @@ def save(
         "reference_metrics": [reference],
     }
 
-    args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "reference.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    proposal = yaml.safe_dump({"reference_metrics": [reference]}, sort_keys=False)
-    (args.output / "reference-metrics.yaml").write_text(proposal)
+    write_results(args.output, report)
 
-    summary = {name: round(value, 4) for name, value in metrics.items()}
-    print(json.dumps(summary))
+
+def write_results(output: Path, report: dict) -> None:
+    """Write aggregate results only, after validating every dataset's scores."""
+    references = report["reference_metrics"]
+    if not references or any(not ref["metrics"] for ref in references):
+        raise ValueError("missing reference scores")
+    for reference in references:
+        for name, value in reference["metrics"].items():
+            if error := accuracy_value_error(name, value):
+                raise ValueError(error)
+
+    output.mkdir(parents=True, exist_ok=True)
+    results = json.dumps(report, indent=2, allow_nan=False)
+    proposal = yaml.safe_dump({"reference_metrics": references}, sort_keys=False)
+    for filename, text in (("reference.json", results + "\n"), ("reference-metrics.yaml", proposal)):
+        with (output / filename).open("x", encoding="utf-8") as stream:
+            stream.write(text)
+    print(proposal, end="")

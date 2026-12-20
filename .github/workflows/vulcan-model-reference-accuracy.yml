@@ -90,9 +90,9 @@ jobs:
         run: scripts/unpack_benchmark_datasets.sh "models/$MODEL_ID" "$PROFILE" "$RUNNER_TEMP/datasets" > "$RUNNER_TEMP/pins.jsonl"
       - name: Record verified dataset pins
         run: jq -er '"Verified " + .name + " (" + .sha256 + ")"' "$RUNNER_TEMP/pins.jsonl" >> "$GITHUB_STEP_SUMMARY"
-      - name: Convert the pinned source with the same recipe as compilation
+      - name: Prepare the same ONNX input as compilation
         if: inputs.mode != 'datasets' && steps.selection.outputs.source == 'onnx'
-        run: scripts/run_model_conversion.sh "models/$MODEL_ID" default "$RUNNER_TEMP/onnx"
+        run: scripts/prepare_reference_graph.sh "models/$MODEL_ID" "$RUNNER_TEMP/onnx"
       - name: Install reference dependencies
         if: inputs.mode != 'datasets'
         env:

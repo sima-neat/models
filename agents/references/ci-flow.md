@@ -419,8 +419,9 @@ declared evaluation. Choose the larger GPU for a checkpoint that needs it.
 
 The config job resolves the environment. The reference job selects the first
 accuracy-enabled profile and uses the dataset reader role only to unpack its
-verified inputs. ONNX models run the same conversion recipe as compilation in
-a separate environment, then score the unquantized graph with CUDA. A Hugging
+verified inputs. An ONNX run converts the pinned checkpoint in a separate environment or
+fetches the pinned graph directly. It validates a small input before scoring
+the full selection with CUDA. A Hugging
 Face baseline loads its pinned checkpoint and can use the download token.
 Neither path publishes a conversion or writes to the model registry.
 

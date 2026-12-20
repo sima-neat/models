@@ -5,8 +5,14 @@ set -euo pipefail
 
 case "$1" in
   onnx)
-    python -m pip install . -r tools/model_report/requirements-onnx-baseline.txt \
-      -r "models/$MODEL_ID/scripts/requirements-accuracy.txt"
+    requirements="models/$MODEL_ID/scripts/requirements-accuracy.txt"
+    extra=()
+    if [[ -f "$requirements" ]]; then
+      # Speech uses CPU ONNX Runtime on the board. The GPU wheel owns the same Python module.
+      sed '/^onnxruntime==/d' "$requirements" > "$RUNNER_TEMP/accuracy.txt"
+      extra=(-r "$RUNNER_TEMP/accuracy.txt")
+    fi
+    python -m pip install . -r tools/model_report/requirements-onnx-baseline.txt "${extra[@]}"
     python - <<'PYTHON'
 import onnxruntime as ort
 if "CUDAExecutionProvider" not in ort.get_available_providers():
