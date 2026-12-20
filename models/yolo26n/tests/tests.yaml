@@ -49,10 +49,11 @@ accuracy:
         coco_ar_medium: 0.6177
         coco_ar_large: 0.7375
 performance:
-  run_tests: false
-  skip_reason: Develop reports time top 10 above 0.25; performance.py now times top 300 above 0.001.
+  run_tests: true
   expected:
     w16a16:
-      throughput_fps: 315.5
+      throughput_fps: 237.3
     w8a8:
-      throughput_fps: 964.5
+      throughput_fps: 1236.1
+    w8a16:
+      throughput_fps: 236.2

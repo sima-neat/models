@@ -54,10 +54,11 @@ accuracy:
         coco_box_map: 0.3827
         coco_box_ap50: 0.5423
 performance:
-  run_tests: false
-  skip_reason: Develop reports time a 720p frame through Neat preprocessing; performance.py now times the CPU-prepared 640x640 input.
+  run_tests: true
   expected:
     w16a16:
-      throughput_fps: 231.5
+      throughput_fps: 325.9
     w8a8:
-      throughput_fps: 5.9
+      throughput_fps: 493.1
+    w8a16:
+      throughput_fps: 277.9

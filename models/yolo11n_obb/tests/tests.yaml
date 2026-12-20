@@ -14,5 +14,9 @@ accuracy:
         dota_obb_map50: 0.7409
         dota_obb_map: 0.4657
 performance:
-  run_tests: false
-  skip_reason: Develop reports time a 720p frame through Neat preprocessing and the YoloV8Obb box decoder; performance.py now times one CPU-prepared 1024x1024 window.
+  run_tests: true
+  expected:
+    w16a16:
+      throughput_fps: 168.1
+    w8a8:
+      throughput_fps: 335.0
