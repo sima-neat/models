@@ -7,12 +7,12 @@ Set up the DevKit shell as in step 7 of docs/getting-started.md.
 Run from /media/nvme/neat-tests/depth_anything_v2_small.
 
     ~/pyneat/bin/python models/depth_anything_v2_small/scripts/performance.py \
-        --mpk build/depth_anything_v2_small/w8a8_mixed/model/depth_anything_v2_small_w8a8_mixed_mpk.tar.gz \
+        --mpk build/depth_anything_v2_small/w8a16/model/depth_anything_v2_small_w8a16_mpk.tar.gz \
         --dataset nyu-depth-v2-val=/media/nvme/datasets/nyu-depth-v2-val \
         --output results/performance
 
 It writes results/performance/model-report.json, with Core's benchmark-report.json beside it. For another build
-profile, replace w8a8_mixed in the paths.
+profile, replace w8a16 in the paths.
 """
 
 # Copied from models/depth_anything_3_small_1view_280x504/scripts/performance.py

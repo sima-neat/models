@@ -3,7 +3,7 @@ r"""Measure Depth Anything V2 Small's relative depth on NYU Depth V2's official 
 Run from /media/nvme/neat-tests/depth_anything_v2_small on a DevKit set up as in step 8 of docs/getting-started.md.
 
     ~/pyneat/bin/python models/depth_anything_v2_small/scripts/accuracy.py \
-        --mpk model=build/depth_anything_v2_small/w8a8_mixed/model/depth_anything_v2_small_w8a8_mixed_mpk.tar.gz \
+        --mpk model=build/depth_anything_v2_small/w8a16/model/depth_anything_v2_small_w8a16_mpk.tar.gz \
         --dataset nyu-depth-v2-val=/media/nvme/datasets/nyu-depth-v2-val \
         --output results/accuracy
 

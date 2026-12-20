@@ -2,29 +2,25 @@
 r"""Compile a converted Depth Anything V2 Small ONNX, which convert.py folded, into a Modalix MPK and measure its
 numerical fidelity.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the two graphs the conversion wrote (step 4). $calibration is the nyu-depth-v2-cal archive
-that step 3 fetches, or a directory with at least 10 rgb_*.jpg images in a cal/ folder: calibration takes the first 10
-in sorted order. $fidelity is the nyu-depth-v2 val archive (dataset-registry resolve nyu-depth-v2 --variant val), or a
-directory with at least 5 rgb_*.jpg images in a test/ folder: fidelity compares images 0 to 4 of their seeded shuffle.
+Run from the repository root after installing the tools in the Model Compiler environment
+(step 5 of docs/getting-started.md). Both active profiles compile model.onnx without calibration.
+Set $fidelity to the NYU Depth V2 validation archive or a directory with at least five rgb_*.jpg
+images in test/. The fidelity check uses five images from a seeded shuffle.
 
     python models/depth_anything_v2_small/scripts/compile.py \
         --model build/depth_anything_v2_small/onnx/model.onnx \
         --model build/depth_anything_v2_small/onnx/model_batched.onnx \
-        --build-profile w8a8_mixed \
-        --dataset "$calibration" \
+        --build-profile w8a16 \
         --fidelity-dataset "$fidelity" \
-        --output-dir build/depth_anything_v2_small/w8a8_mixed
+        --output-dir build/depth_anything_v2_small/w8a16
 
-w8a8_mixed marks its BF16 regions on a copy of model_batched.onnx and stops unless the quantized operations kept their
-marked precisions. It writes
+The compiler writes
 
-    build/depth_anything_v2_small/w8a8_mixed/model/depth_anything_v2_small_w8a8_mixed_mpk.tar.gz
-    build/depth_anything_v2_small/w8a8_mixed/fidelity.json
+    build/depth_anything_v2_small/w8a16/model/depth_anything_v2_small_w8a16_mpk.tar.gz
+    build/depth_anything_v2_small/w8a16/fidelity.json
 
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk. w16a16 and w8a16 compile
-model.onnx and read no calibration images: leave out --dataset and use a fresh output directory.
-"""
+Pass the model folder to inference.py and the MPK to the benchmarks. To compile w16a16,
+change the build profile and output directory."""
 
 from __future__ import annotations
 

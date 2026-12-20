@@ -216,11 +216,12 @@ def boundary_quantize(load_script, monkeypatch) -> ModuleType:
     return quantize
 
 
-def test_mixed_profile_marks_a_copy_that_keeps_the_interface(boundary_quantize):
+@pytest.mark.parametrize("profile_id", ["w8a8_mixed"])
+def test_mixed_profile_marks_a_copy_that_keeps_the_interface(boundary_quantize, profile_id):
     model = _boundary_graph()
     source = model.SerializeToString()
 
-    marked = boundary_quantize.apply_mixed_precision(model, "w8a8_mixed")
+    marked = boundary_quantize.apply_mixed_precision(model, profile_id)
 
     assert model.SerializeToString() == source
     hints = {node.output[0]: node for node in marked.graph.node if node.domain == "ai.sima"}
@@ -342,8 +343,9 @@ def test_a_failed_compile_or_audit_publishes_no_mpk(load_script, monkeypatch, tm
     assert list((tmp_path / "build").rglob("*")) == [tmp_path / "build/model"]
 
 
+@pytest.mark.parametrize("profile_id", ["w8a8_mixed"])
 def test_a_mixed_build_that_lost_its_precision_marks_never_compiles(
-    load_script, boundary_quantize, monkeypatch, tmp_path
+    load_script, boundary_quantize, monkeypatch, tmp_path, profile_id
 ):
     recipe = load_script("compile")
     source, calls = _failing_compile(recipe, monkeypatch, tmp_path, "none")
@@ -356,12 +358,13 @@ def test_a_mixed_build_that_lost_its_precision_marks_never_compiles(
     monkeypatch.setattr(recipe, "_check_precision", reject)
 
     with pytest.raises(RuntimeError, match="marked precision"):
-        recipe.compile_model(source, tmp_path / "build", "w8a8_mixed", tmp_path / "nyu.tgz")
+        recipe.compile_model(source, tmp_path / "build", profile_id, tmp_path / "nyu.tgz")
     assert "compile" not in calls
     assert list((tmp_path / "build").rglob("*")) == [tmp_path / "build/model"]
 
 
-def test_a_mixed_build_without_annotations_never_quantizes(load_script, monkeypatch, tmp_path):
+@pytest.mark.parametrize("profile_id", ["w8a8_mixed"])
+def test_a_mixed_build_without_annotations_never_quantizes(load_script, monkeypatch, tmp_path, profile_id):
     recipe = load_script("compile")
     source, _ = _failing_compile(recipe, monkeypatch, tmp_path, "none")
     monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count, name: "samples")
@@ -369,7 +372,7 @@ def test_a_mixed_build_without_annotations_never_quantizes(load_script, monkeypa
     monkeypatch.setattr(recipe, "load_model", lambda imported, target: pytest.fail("quantized an unmarked graph"))
 
     with pytest.raises(RuntimeError, match="apply_mixed_precision marked none"):
-        recipe.compile_model(source, tmp_path / "build", "w8a8_mixed", tmp_path / "nyu.tgz")
+        recipe.compile_model(source, tmp_path / "build", profile_id, tmp_path / "nyu.tgz")
 
 
 class _Precision(Enum):
@@ -478,11 +481,12 @@ def test_precision_check_fails_when_a_region_kept_nothing_bf16(load_script, monk
         recipe._check_precision(quantized, MARKS, REGION_SOURCES)
 
 
-def test_calibrated_profile_requires_a_dataset(load_script, tmp_path):
+@pytest.mark.parametrize("profile_id", ["w8a8_mixed"])
+def test_calibrated_profile_requires_a_dataset(load_script, tmp_path, profile_id):
     recipe = load_script("compile")
 
     with pytest.raises(ValueError, match="w8a8_mixed requires --dataset"):
-        recipe.compile_model(tmp_path / "model_batched.onnx", tmp_path, "w8a8_mixed", None)
+        recipe.compile_model(tmp_path / "model_batched.onnx", tmp_path, profile_id, None)
     assert not (tmp_path / "model").exists()
 
 
