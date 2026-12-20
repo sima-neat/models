@@ -171,8 +171,32 @@ def record_compile_outputs(
     compile_invocation_id: str,
     component_ids: list[str],
 ) -> Path:
-    """Write compile-outputs.json for a recipe that wrote one MPK per component directory and no manifest."""
+    """Write compile-outputs.json for a recipe that wrote one MPK per component directory and no manifest.
+
+    Recording again replaces a manifest this function wrote. A recipe's manifest that lists runtime_files or
+    derived_graphs holds what this function cannot reproduce, so it is kept and the call fails. A manifest that
+    cannot be read as a JSON object is kept too, because nothing shows what it held.
+    """
     root = Path(output_root).expanduser().resolve()
+    manifest = root / "compile-outputs.json"
+    try:
+        existing = json.loads(manifest.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        existing = {}
+    except (OSError, ValueError) as exc:
+        raise ValidationError(
+            f"{manifest}: cannot read the existing manifest, so recording would overwrite it: {exc}"
+        ) from exc
+    if not isinstance(existing, dict):
+        raise ValidationError(
+            f"{manifest}: the existing manifest is not a JSON object, so recording would overwrite it"
+        )
+    recipe_fields = sorted({"runtime_files", "derived_graphs"} & set(existing))
+    if recipe_fields:
+        raise ValidationError(
+            f"{manifest}: the recipe recorded {', '.join(recipe_fields)}, which recording again would drop; "
+            "check it with model-registry validate-compile-outputs instead"
+        )
     outputs = []
     for component_id in component_ids:
         archives = compiled_artifacts(root / component_id)
@@ -184,7 +208,6 @@ def record_compile_outputs(
             "artifact_path" if native else "mpk_path": f"{component_id}/{archives[0].name}",
             "artifact_sha256" if native else "mpk_sha256": sha256_file(archives[0])[0],
         })
-    manifest = root / "compile-outputs.json"
     manifest.write_text(
         json.dumps({
             "model_id": model_id,
