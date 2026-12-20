@@ -4,6 +4,8 @@
 
 Every baseline is `scripts/baseline_accuracy.py`, and its `reference_metrics` entry has origin
 `baseline` and `script: scripts/baseline_accuracy.py`. A model needs no other baseline script.
+An ONNX model that declares `accuracy` needs this script before `model.yaml` records a score,
+so the GPU run can produce the first `reference-metrics.yaml` for review.
 
 Run the source model on the host as a [separate reference](../../../rules.md#benchmark).
 Follow `accuracy.py` as closely as possible: import its sample draw, preprocessing,

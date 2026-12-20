@@ -274,9 +274,11 @@ later or never. Apply them while you write.
   results that could silently corrupt predictions. Rely on a documented runtime guarantee
   when it covers the same case. Keep a check if removing it would hide or delay a failure
   or make the error harder to understand.
-- **Keep the baseline a separate reference run.** `baseline_accuracy.py` scores the source model, and its
-  docstring names the steps it shares with the compiled path and the steps it
-  replaces, as Nemotron 320 ms's names its shared windowing, frontend and decoding.
+- **Keep the baseline a separate reference run.** Every ONNX model that declares `accuracy`
+  has `baseline_accuracy.py`, even before `model.yaml` records a baseline score. It scores
+  the source model, and its docstring names the steps it shares with the compiled path
+  and the steps it replaces, as Nemotron 320 ms's names its shared windowing, frontend
+  and decoding.
   Before changing or removing a helper in `accuracy.py` or `inference.py`, check
   whether a baseline script imports it. Move processing only the reference needs
   into the baseline script, and keep its methodology and results unchanged unless

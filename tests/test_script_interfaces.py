@@ -25,6 +25,9 @@ def test_onnx_script_entry_points() -> None:
         model = load_model(manifest.parent)
         if model["components"][0]["interface"]["format"] != "onnx":
             continue
+        if "accuracy" in model:
+            baseline = manifest.parent / "scripts" / "baseline_accuracy.py"
+            assert baseline.is_file(), f"{manifest.parent.name} declares accuracy and needs {baseline}"
         for script in sorted((manifest.parent / "scripts").glob("*.py")):
             if script.name not in REQUIRED and script.name not in ALTERNATIVES:
                 continue
