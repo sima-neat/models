@@ -9,11 +9,13 @@ run those scripts yourself and reproduce every step on your own machine.
 
 ## Start here
 
-Read [Getting started](getting-started.md) first. It shows the path every model
-takes, from the official model to the measured results, and walks through it once with
-real commands. A contributor follows the same path, so read it before the contribution
-guides below. [Concepts](concepts.md) defines the terms both use, such as build, build
-profile, stage, and fingerprint.
+With a compiled model, [run inference on one image](getting-started.md#run-inference-on-one-image)
+and [use the model in a Python loop](getting-started.md#run-several-frames).
+[Try another model](getting-started.md#try-another-model) shows how to select
+classes with text prompts, save segmentation maps or transcribe a recording.
+To build the model yourself and compare its speed
+and accuracy with the model page, follow the [full walkthrough](getting-started.md#before-you-start).
+[Concepts](concepts.md) defines build, build profile, stage and fingerprint.
 
 ## Contribute a model
 

@@ -1,0 +1,95 @@
+# `surgery.py`
+
+`surgery.py` holds every change the compiler needs that is not the upstream export, even an exact
+one such as a cut at an inner tensor ([`rules.md` "Conversion"](../../../rules.md#conversion)).
+It also owns the component interface that `compile.py`, the tests and the README read. For which
+rewrite to make, use [`sima-compile-model`](../../../../skills/sima-compile-model/SKILL.md).
+
+## Interfaces
+
+| In | Out |
+|---|---|
+| `prepare_model(source, output_dir)`, called by `convert.py` with the checked export or the checkpoint | the path of each file written, in `conversion.outputs` order or by name |
+| `output_dir`, a temporary directory of `convert.py` | module constants: `INPUT`, `INPUT_SHAPE`, `OUTPUT_SHAPES`, `OUTPUTS`, and split boundaries such as RF-DETR's `BOUNDARY_SHAPES` |
+
+`convert.py` passes the checked ONNX export, or the verified checkpoint when the rewrite must run
+in PyTorch before export, as in [YOLO-World S](../../../../models/yolo_world_s/scripts/surgery.py).
+`convert.py` imports `surgery.py`; `compile.py` and build tests import its constants. Keep
+runtime constants on the standalone inference class and test that they agree with these.
+
+The pipeline never runs `surgery.py` as a script. The one exception is a maintenance command that
+regenerates a committed file, with the command and checksums in its docstring:
+[CLIP ViT-B/16](../../../../models/clip_vit_b_16/scripts/surgery.py) writes `text_probe.npz`
+and [SigLIP 2](../../../../models/siglip2_vit_b_16/scripts/surgery.py) writes
+`text_encoder_check.npz`.
+
+## Shape
+
+1. Check the source's inputs and outputs first with `_require(condition, message)`, which raises
+   `ValueError("Unsupported <model> graph: ...")`, so an upstream change fails here and not in
+   the compiler.
+2. Find each node by tensor name and check its operator type before changing it.
+3. A split names the tensors that cross between components and checks their shapes on both
+   sides, as RF-DETR's `BOUNDARY_SHAPES` do.
+4. Each written graph passes `onnx.checker.check_model` before `prepare_model` returns.
+5. Keep the whole rewrite here. Only `convert.py` imports
+   [conversion helpers](helpers.md#stage-ownership), because compilation can also import surgery.
+
+Comment why each rewrite is needed, which rewrite must run before another, and any compiler
+workaround in the words of the compiler's output.
+
+## Mistakes to avoid
+
+```python
+# Bad: a re-export moves the index, and the rewrite edits the wrong node without an error.
+head = model.graph.node[-3]
+```
+
+```python
+# Good, as YOLO26n finds its heads.
+producers = {name: node for node in model.graph.node for name in node.output}
+_require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
+```
+
+```python
+# Bad: tests that read INPUT_SHAPE now need PyTorch on the host.
+import torch
+```
+
+```python
+# Good: import inside the function that builds the PyTorch rewrite.
+def encoder_parts(model: Any, window: Window) -> tuple[Any, list[Any], Any]:
+    import torch
+    from torch import nn
+
+    class Subsampling(nn.Module):
+        ...
+```
+
+That is [Parakeet TDT](../../../../models/parakeet_tdt_0_6b_v3/scripts/surgery.py)'s form
+([host imports](workflow.md#host-imports-stay-compiler-free)). When the script deletes the
+checkpoint before a later step, pass it to the class's constructor: a class that reads it from the
+enclosing function keeps it in memory after `del` until the garbage collector runs.
+
+## Exceptions
+
+- A value that fixes the published graph's shapes, such as a streaming chunk size, is a constant
+  here, not a build parameter.
+- Profile-specific precision marks go in [`quantize.py`](quantize.md), so changing them leaves
+  conversion unchanged. A structural variant one profile needs, such as a different cut, is a
+  separate declared conversion output.
+- Omit `surgery.py` when the export compiles unchanged, as
+  [ResNet-18](../../../../models/resnet_18/scripts) does.
+
+## Failure
+
+A source that fails `_require`, a node with the wrong operator type, or a graph that fails
+`onnx.checker` raises before any file is returned. Never relax a check to accept a new upstream
+graph without reading what changed.
+
+## Checks
+
+- `tests/build/test_compile.py` runs each rewrite on a fixture graph built with `onnx.helper`.
+- A test that takes the `converted` fixture checks the opset and interface against these
+  constants and reads every `.json`, `.npy` and `.npz` output.
+- `surgery.py` is a conversion and compile input: an edit reruns conversion and every build.

@@ -317,14 +317,19 @@ calibrations:
 
 A build profile that needs calibration names its entry with
 `calibration_dataset`. The recipe receives the verified archive as
-`--dataset`, calibrates the first component, and calibrates later components
-on its outputs. Calibration prepares quantization ranges. It is not a
-quality measurement. See [Datasets for local model
-development](datasets.md).
+`--dataset`. Each component calibrates only when its parameters name
+`calibration_samples`, and a later component calibrates on inputs the recipe
+prepares from the earlier components' results. The first component need not
+calibrate: in RF-DETR Nano's `w8a16_w16a16`, only the decoder calibrates. The
+metadata records the archive on the profile's first component, so
+`model-registry fetch-calibration --component` takes that component's ID.
+Calibration prepares quantization ranges. It is not a quality measurement. See
+[Datasets for local model development](datasets.md).
 
 A component's `calibration_samples` parameter sets how many samples it
 calibrates on. Keep it at 20 or fewer, because every sample adds compile time
-to each build. Validation does not check this value.
+to each build. For an ONNX model, validation checks that a declared sample
+count is a positive integer. The recipe determines which components need data.
 
 ## Build profiles
 

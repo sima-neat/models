@@ -60,7 +60,7 @@ runs on the CPU and the tensors it passes on. Leave the section out otherwise.>
 
 Postprocessing:
 
-<Only when `scripts/performance.py` selects a BoxDecode type: [BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `<type>` runs these steps for you:>
+<Only when the performance pipeline selects a BoxDecode type: [BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `<type>` runs these steps for you:>
 
 1. <Each decode step, in order, one line per step.>
 
@@ -141,11 +141,11 @@ the model alone. A reviewer checks each point:
 
 - Open `## Inputs` with one sentence that gives the input's size, layout, and value range, such as "One 640×640×3 (height, width, channel) RGB image with values from 0 to 1." A model with several inputs lists them in a table.
 - Under `Preprocessing:`, give each step with its exact values as a numbered list. A model with several inputs names each list, such as `Image preprocessing:` and `Text preprocessing:`.
-- Describe the preprocessing of the original model, which is the one its published accuracy uses. When `calibration.py` and `accuracy.py` differ, follow `accuracy.py`.
+- Describe the preprocessing that `accuracy.py` uses, including any native steps the imported model class configures. When calibration differs, follow the accuracy path.
 - For a model with several components, give each step the application runs between them under `## Between the components`.
 - Open `## Outputs` with a table that names each actual output tensor, with its size and what it holds. A model with one output may state it in a sentence.
 - Under `Postprocessing:`, write the decode steps as a numbered list, in the order the application performs them. Leave the list out when the output needs no decoding.
-- When `scripts/performance.py` selects a `BoxDecodeType`, write one line between `Postprocessing:` and the list, such as "[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV26` runs these steps for you:". Name the type the script selects, and the option or profile when it sets one. When BoxDecode covers only some of the steps or returns a different result, say so in that line, as `yolo26n_obb` and `yolo26n_seg` do. A model whose script selects no type has no such line. `python -m pytest tests/test_documentation.py` checks the type against the script.
+- When `scripts/performance.py` selects a `BoxDecodeType` directly or through its imported inference class, write one line between `Postprocessing:` and the list, such as "[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV26` runs these steps for you:". Name the type the script selects, and the option or profile when it sets one. When BoxDecode covers only some of the steps or returns a different result, say so in that line, as `detr_resnet_50` does. A model whose script selects no type has no such line. `python -m pytest tests/test_documentation.py` checks the type against the configured decoder.
 - Give the class-index mapping.
 - State what to do, not what to prefer: no advice, no comparison of paths, no reasons that the steps do not need.
 - Write each step in full, so that a reader can implement it without guessing, and so that it holds for every input. To shorten a long prompt, set the tokenizer's truncation, because cutting the token list drops its end token.
@@ -202,12 +202,11 @@ A reviewer checks the rest:
 - Use the same wording for every size in a model family, so the READMEs differ only in values.
 - Keep explanations for maintainers out of the README: what the model's scripts do, how a result was measured, and how the model was converted or compiled.
 
-Put an explanation for maintainers in a `model.yaml` comment, or in the docstring of
-`convert.py`, `performance.py`, or `accuracy.py`. For an ONNX model, every other `.py`
-and `.sh` file under `scripts/`, except `fp32_baseline_accuracy.py`, is a compile input,
-so a comment there recompiles the model. An edit to `convert.py` reruns the conversion,
-and an edit to `performance.py` or `accuracy.py` reruns that benchmark. A procedure that
-applies to every model belongs in `docs/`.
+Put an explanation for maintainers in a `model.yaml` comment or in the docstring
+of the script it describes. Changing a comment in a compile input recompiles
+the model. An edit to `inference.py` reruns only the benchmarks that import it.
+See [what a change reruns](adding-a-model.md#9-know-what-a-change-reruns).
+A procedure that applies to every model belongs in `docs/`.
 
 ### 6. Add the hero
 

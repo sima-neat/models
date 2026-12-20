@@ -1,0 +1,289 @@
+# `inference.py`
+
+## Contents
+
+- [Purpose](#purpose)
+- [Interfaces](#interfaces)
+- [Shape of the file](#shape-of-the-file)
+- [The model class](#the-model-class)
+- [Model operations](#model-operations)
+- [CLI](#cli)
+- [Composing models](#composing-models)
+- [Exceptions](#exceptions)
+- [Failure](#failure)
+- [Checks](#checks)
+
+## Purpose
+
+`inference.py` is the one prediction path. A customer copies it with the extracted model package to
+a DevKit and runs it without repository tooling, and `accuracy.py` and `performance.py` import the
+same class ([`rules.md` "Benchmark"](../../../rules.md#benchmark)).
+
+```text
+extracted model_package_dir → standalone model → infer(one logical input) → owned result
+main()         → read one input → infer → print or save
+accuracy.py    → load samples → public predictions → score
+performance.py → image or features: infer on one selected sample → close runners → time components or pipeline
+               → speech: warm up on recordings → measure transcription
+```
+
+[One inference pipeline](../../../references/architecture.md#one-inference-pipeline) shows how the
+class and both benchmarks connect.
+
+## Interfaces
+
+| In | Out |
+|---|---|
+| `model_package_dir`: the directory created by unzipping the downloaded package | a configured class whose PyNeat models are exposed by component ID, such as `model`, or `backbone` and `decoder` |
+| keyword settings with defaults, such as input limits and decoder thresholds | defaults shared by the CLI and benchmarks |
+| one logical input per synchronous call: an image, an audio window with its state, a prepared prompt set with an image | owned NumPy or Python values that survive the next call and `close()` |
+
+The customer-facing usage lives in the shipped
+[inference reference](../../../../skills/sima-benchmark-model/references/inference-script.md).
+Change it with any public input or output.
+
+## Shape of the file
+
+If you start from a related model, leave a source comment near the top, for example
+`# Copied from models/yolo26n/scripts/inference.py`. The comment is informational.
+Edit each script independently and check its package names, defaults and output format.
+When fixing a copied script, check the source and every affected variant. Keep a
+regression test where it catches a distinct model failure.
+
+1. Start the module docstring with the task and one command a customer can run on a DevKit.
+   Include required inputs and the expected result. Preserve the command's line breaks in
+   `--help` with `argparse.RawDescriptionHelpFormatter`.
+   Use `import pyneat` without an alias. If an FP32 baseline uses the class for
+   decoding or subclassing, keep it usable on a host without PyNeat.
+   Never store a module on an instance.
+2. One public model class named by `class_name_for(model_id)` in
+   `tests/test_inference_scripts.py`.
+3. Supporting records and private types, with postponed annotations.
+4. Private CLI helpers, a short `main(argv=None) -> int`, and the entry guard.
+
+Keep execution on the model class. Avoid common bases. Never import `tools/` or
+sibling scripts. Only [composed examples](#composing-models) may import a second model.
+Follow the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) for names,
+type hints and docstrings. Document a public input or result by shape, dtype, units, coordinate
+system, label meaning and lifetime when the name and type leave them unclear.
+
+## The model class
+
+Give the class a one-line purpose. Then, in reading order: shared architecture constants,
+lifecycle methods, `infer()`, other public operations, private helpers. Use `Attributes:` for
+public handles whose roles need explanation.
+
+When a class offers several ways to run it, explain when to use each in the class docstring.
+For example, use `transcribe()` for a recording or `new_state()` and `infer()` for individual windows.
+
+**Constructor.** `model_package_dir` comes first. Use `_find_mpk` for one archive, `_find_mpks`
+for several or `_find_package_files` for an archive and runtime assets.
+Resolve each component by its role and check
+required files before loading any model. Leave MPKs compressed. Follow `mpk_filename` in
+`tools/model_registry/model.py`: one `<model>_<build>_mpk.tar.gz`, or one
+`<model>_<build>_<role>_mpk.tar.gz` per role with a common build prefix. Reject missing, extra or
+mixed archives with the role and path in the error.
+
+Initialize instance attributes in `__init__`. Keep temporary values local and unpack them directly.
+The constructor owns the model's settings, such as input limits and native thresholds. It
+validates them once, runs no prediction, and leaves runners unbuilt until the first call. These
+defaults apply to the model being demonstrated and benchmarked. When a CLI also
+uses a producer, set its options to meet the consumer's input requirements.
+
+Configure PyNeat directly in the constructor: set the fields of `pyneat.ModelOptions` the model
+needs and pass them to `pyneat.Model`, with no wrapper or settings record in between. Group the
+settings so a reader finds preprocessing and decoding at a glance, as the detector constructor in
+[`coding-style.md`](../../../coding-style.md#group-related-operations) shows. Ask for each
+preprocessing step as [`performance.md`](performance.md#preprocessing-options) describes.
+
+**Dimensions and constants.** Keep fixed dimensions several operations need on the class. Derive
+dimensions from validated metadata only when it is available before use. YOLO-World keeps its image
+size fixed because detector setup needs it before the query. Put filenames, padding and limits used
+once beside their use. Share a timeout only where several calls need the same limit. No settings
+record for constants.
+
+**Lifecycle.** Own explicit runners or a Graph run. Implement `__enter__` and `__exit__` with an
+idempotent `close()` that releases runners on success, error and early exit. A closed model stays
+configured, so a benchmark can measure its components afterwards. If a run fails or times
+out, close the cached runners before propagating the error. Check that the next call builds
+fresh runners.
+
+## Model operations
+
+`infer()` runs one logical prediction or sequence step synchronously: preprocessing in Python or
+natively, every component transfer, and postprocessing. It returns when the result is ready.
+Expose a step such as RF-DETR's `decode_boxes()` when another caller needs it.
+Keep a step inline when it makes the prediction easier to follow. A test alone is
+no reason to expose a method, add an argument or branch on the environment.
+Exercise the [customer command](../../models-write-tests/references/model-tests.md#standalone-inference)
+and replace unavailable hardware in the test.
+
+Keep semantic inputs in the signature and derive masks, features and other mechanical tensors
+inside. Omit a second entry point for the same step (`forward`, `infer_stream`), batch or queued
+variants, reference-mode flags, setters that change what the next call means, and helpers that
+only rename one operation.
+
+```python
+# Bad: the prompts are hidden state, and the reader cannot see which call uses them.
+detector.set_prompts(["person", "dog"])
+boxes = detector.infer(image)
+```
+
+```python
+# Good: the caller prepares the prompts once and passes them to each call.
+prompt_embeddings = detector.encode_prompts(["person", "dog"])
+boxes = detector.infer(image, prompt_embeddings)
+```
+
+**Prepared inputs.** Work that depends only on an input that stays the same across calls is its
+own operation, such as tokenizing and encoding prompts. The caller holds the result and decides
+when to replace it. Name it by the representation it holds, with the shortest name that tells it
+from the raw input, and keep that name at call sites.
+
+| Raw input | Prepared value | Not |
+|---|---|---|
+| `names` for a prompt-conditioned detector | `prompt_embeddings` | `prompts`, which also names the raw strings, or `encoded_prompt_text_feature_vectors` |
+| `texts` for a dual image-text encoder | `text_embeddings` | `text_features` beside a `text`, `cache` |
+
+Use a frozen dataclass for prepared data, such as `PromptEmbeddings` with ordered names, vectors
+and an active mask. Disable generated equality for array fields unless the type compares arrays.
+Mark owned arrays read-only. The model reads a prepared value and never changes it, and any order
+or mask it needs lives in that value.
+
+Give `pyneat.Tensor.from_numpy` a writable C-order array with positive strides,
+even with `copy=True`. Check a read-only view and a single row as well as a photo.
+A singleton axis added by indexing has stride 0 even though NumPy reports the
+array as C-contiguous, and `np.ascontiguousarray` keeps that stride. PyNeat can
+reject the array before `copy=True` takes effect.
+
+```python
+# Bad: rows[None] has strides (0, ...), and ascontiguousarray returns it unchanged.
+tensor = pyneat.Tensor.from_numpy(np.ascontiguousarray(rows[None]), copy=True)
+```
+
+```python
+# Good: reshape gives the new axis a real stride. Copy too when rows may be read-only.
+tensor = pyneat.Tensor.from_numpy(rows.reshape(1, *rows.shape).copy(), copy=True)
+# Good: fancy indexing returns a fresh array, as CLIP's token lookup does.
+token_embeddings = self._token_table[ids[None, :]]
+```
+
+**Sequence state.** A model whose next step needs the previous one keeps that history in a mutable
+state object, not on the model. The caller chooses when a sequence starts and passes its semantic
+inputs, such as the language, to `new_state(...)` or the task method. The class creates and
+updates the state's contents. When a runner holds device caches, prevent a new sequence
+from reusing stale state. When state lives entirely in the caller's object,
+test independent sequences. Comment state only where responsibility, a dependency, a reset
+or a buffer lifetime is not obvious:
+
+```python
+# Keep the samples backing the zero-state views alive for the lifetime of the graph.
+self.zero_states, self.zero_samples = self._shared_zero_states()
+```
+
+**Outputs.** Check the model's own constraints. For example, PyNeat's `decode_bbox` returns
+float32 rows of six values, including an empty result with six columns. It cannot tell
+which class IDs the model accepts. Check the output count, finite scores and valid IDs
+before returning detections. Keep the [validation rule](../../../rules.md#benchmark) in mind.
+
+Return a single array or string as it is. When a result has parts a caller reuses,
+such as keypoints with scores and descriptors, return a frozen dataclass. Unpack component outputs
+used once inside the method that consumes them, as RF-DETR's `decoder_inputs()` unpacks
+`features, scores, boxes`.
+
+**Task methods.** A method that owns the ordered steps of one whole request keeps the task's name:
+
+- Speech recognition: `transcribe(audio)` creates fresh state with `new_state(...)`, prepares
+  windows and yields the cumulative text after each `infer(window, state)`, as Nemotron 80 ms's
+  does. It signals observable stage boundaries through `on_stage_end`: finish feature padding
+  before marking features, and cache feedback before marking the encoder.
+  A server handling one window per request checks the duration before upload,
+  yields one transcript and closes the server on exit. If loading or starting the server
+  fails, release its resources before propagating the original error.
+- For tracking, `track(frames, box=...)` creates fresh state and yields the
+  first result and each subsequent result in order. The frame API takes the
+  prompt only on the first call. Keep a separate memory per object.
+- For synthesis, `infer` returns the waveform for one sentence. Load a voice
+  once and pass it to `synthesize`, which splits the request within the model's
+  limits and yields one waveform per segment. Write them in order in the CLI.
+
+Keep clocks and reports in the benchmark scripts. A generator yields results in
+sequence. It does not by itself overlap the work.
+
+## CLI
+
+`main()` reads as parse, read one input, infer, print or save. Keep simple parsing and printing
+inline. Use private helpers when a step needs more explanation. Let the constructor find the
+package files once.
+
+- Take `--model-package-dir` and one input. Use `--input` for an image,
+  a stereo pair or a video, `--audio` for a recording and `--text` for synthesis.
+  Include only the task options the model needs, such as a prompt, language,
+  voice or output path.
+- Expose no tuning flags, such as `--top-k`, thresholds or queue depth, and no `--async`. The CLI
+  uses the consumer's defaults in a [composed example](#composing-models). A display filter applies only when printing, never to scored predictions.
+- A single-image CLI may read the image before constructing the model, to size the input limits
+  from its width and height.
+- A variable-length list takes one JSON array, such as `--prompts '["person", "traffic light"]'`. Check the
+  container and element types before model-specific validation.
+- Reject invalid options through `parser.error` before loading models. Reuse the class's checks. A
+  check that needs package data, such as a prompt's token count, uses the loaded tokenizer once,
+  before any runner is built.
+- Open the model in a context so a print or save failure still releases the runners.
+- An ordered frame list or one video is a single tracking input. Avoid directory scans and live capture. Dataset selection, scoring and timing stay out of
+  this file.
+
+## Composing models
+
+When two independently packaged models work together, keep the connection in
+the consuming example. Multiple components of one package still belong in
+one class.
+
+1. Use the public class from `models.<id>.scripts.inference` in the example.
+   Only `main()` constructs the producer. Callers with prepared inputs can omit it.
+   Explain any missing dependency when the user runs the two-model example.
+   Show how to keep both script paths and run the consumer with
+   `python -m models.<id>.scripts.inference` from the directory above `models/`.
+2. Take both folders under `--model-package-dir` in execution order. Use
+   fixed argument counts and role names in help. One pair of images takes
+   `--input A B`. Each class checks its own folder, including similar names.
+3. Prepare the inputs with one producer instance. Select settings required
+   by the consumer explicitly. Pass the owned results directly to its
+   `infer()` without intermediate files or imports inside the class.
+4. Validate the fields the consumer reads, including units, count and shape.
+   State which inputs are compatible. Identical shapes alone cannot tell
+   whether descriptors came from the right extractor.
+5. Keep the consumer's benchmark inputs and timing independent. Precheck
+   the selected prepared inputs before timing. Measure the combined
+   example separately.
+
+For example, LightGlue SiMa uses SuperPoint Open. LightGlue SuperPoint and
+SuperGlue Outdoor use SuperPoint. The matcher requests 512 points per image.
+The extractor can return fewer. Report which image is short and its count.
+An empty set of matches between two valid inputs is a valid result.
+
+## Exceptions
+
+- A hand-built `Graph` needs a reason in the module docstring a reader can check, such as state
+  tensors that stay on the device between calls.
+
+## Failure
+
+- A missing, extra or mixed archive fails in the constructor with the role and path.
+- An invalid setting fails in the constructor, before any runner is built.
+- A runner that returns no tensors or times out raises with the component name, and `close()`
+  still releases every runner.
+- Compile inputs, including `surgery.py`, `calibration.py`, `quantize.py` and compile helpers, never
+  import `inference.py`, because it is outside `compile_fingerprint`.
+
+## Checks
+
+- Run `tests/test_inference_scripts.py`. It discovers each `models/*/scripts/inference.py` and
+  checks naming, imports, lifecycle methods and standalone loading. Test the model's own behavior
+  as [Standalone inference](../../models-write-tests/references/model-tests.md#standalone-inference) says.
+- Trace one input and, for a stateful model, a second input and a reset through `infer()`, the
+  CLI and both benchmarks. Compare defaults, color handling, resize, thresholds, coordinates and
+  category mapping on each path.
+- [Check every consumer](../../../change-map.md#check-every-consumer-of-a-models-inference) before
+  changing a public operation.
+- On a DevKit, run the CLI on one input with the documented assets.

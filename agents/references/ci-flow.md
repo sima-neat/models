@@ -91,7 +91,8 @@ To merge `develop` into `main`:
    profile except LLMs and VLMs, and each of those needs a single-model dispatch
    ([manual dispatch](#manual-dispatch)).
 5. Withdraw each promotion that blocker 7 names, on the branch it names.
-6. Confirm that no accuracy test failed on `develop`, and comment out each profile that
+6. Review failed benchmark tests individually, including performance. Confirm
+   that no accuracy test failed on `develop`, and comment out each profile that
    fails the reference test, because the check accepts a completed result whatever its test
    outcome ([`rules.md` "Tests"](../rules.md#tests)).
 7. Re-run the failed `main-merge` job. Nothing re-runs it for you when a benchmark finishes.
@@ -99,6 +100,12 @@ To merge `develop` into `main`:
    catalog snapshot.
 9. Merge a pull request into `develop` that sets `scope: representative` again. No
    fingerprint reads the file, so this reruns nothing.
+
+After any main promotions, compare the published platform and Core selection
+with the final main catalog. Check the catalog ID, the selected deployment for
+each changed profile and its completed measurements. A promotion can create
+a newer catalog than the one the orchestrator selected. Verify which one the
+customer page shows before declaring the release complete.
 
 After a forced rebuild on `develop`, merge into `main` within 30 days. The registry
 deletes the files of a replaced compile run after that time, and `main`'s catalog may
@@ -246,9 +253,11 @@ Runs on a GitHub-hosted runner.
    deployment folder), the runner (`mole` for a deployment that generates text, `pyneat` for
    every other model, a speech deployment included), and the DevKit job's timeout: 45 minutes, 90 for LLiMa performance, and 4320 for a speculative profile
    with a `benchmark_baseline`.
-4. `scripts/require_source_board_tooling.sh` fails when the workflow revision and the
-   source revision differ in a file the benchmark fingerprints hash. The newer push then
-   benchmarks the build.
+4. `scripts/require_source_board_tooling.sh` compares the workflow and source revisions
+   of the shared board tooling. For the Core backend it checks both frame preparation
+   and package staging. The guard knows the backend but lacks the model ID. Accuracy
+   and performance fingerprints include `tools/model_inputs/package.py` only when
+   the stage imports it. A mismatch stops the job so the newer push can run it.
 5. In production the job assumes the publisher role for signed registry reads.
    `scripts/stage_benchmark_inputs.sh` stages the build's receipts and file list from the
    catalog, and the baseline's for a performance stage. It downloads no MPK or deployment
@@ -286,7 +295,10 @@ with `-datasets` appended, `DATASET_DIR` ([benchmark input](../../docs/benchmark
 7. For the `mole` runner, `scripts/install_mole_benchmark_runtime.sh` installs MoLE from
    the LLiMa pin and reuses a matching installation on the NVMe.
 8. `scripts/run_model_performance.sh` measures performance. It needs steps 4 and 6, and
-   step 5 or step 7.
+   step 5 or step 7. For image models with `inference.py`, the script
+   [runs one prediction](../../docs/benchmarking.md#check-inference-before-timing)
+   on the selected frame before timing. A failed prediction stops the stage even
+   when saved report tests are disabled.
 9. `scripts/run_model_accuracy.sh` measures accuracy. It needs steps 4, 5, and 6.
 10. After each measurement, `scripts/run_model_tests.sh` runs the model's test of that
     stage on `model-report.json` and writes `passed`, `failed`, or `skipped` to
@@ -401,7 +413,7 @@ source changes to `conversion` there.
 `vulcan-model-registry.yml` runs on a push that changes `deps/manifest.json`, `models/`,
 `schemas/`, `taxonomies/`, `datasets/`, `artifact-browser/`, `.github/workflows/`,
 `scripts/`, `tests/`, `conftest.py`, `packaging/model-registry/`, `tools/model_registry/`,
-`tools/model_report/`, `tools/model_inputs/`, or `pyproject.toml`.
+`tools/model_utils/`, `tools/model_report/`, `tools/model_inputs/`, or `pyproject.toml`.
 
 | Job | Does |
 | --- | --- |
@@ -410,8 +422,10 @@ source changes to `conversion` there.
 | `publish` | Publishes the package files under `models-utils/model-registry` with the shared artifact publisher. |
 | `promote-latest` | On a branch, calls the shared `vulcan-update-latest-artifacts.yml`, which defines what the `latest` tag moves to. |
 
-The package holds `model_registry` without the CI-only modules, plus `model_report` and
-`model_inputs` ([module map](architecture.md#module-map)).
+The package holds `model_registry` without the CI-only modules, plus `model_report`,
+`model_inputs` and `model_utils`, which every ONNX `convert.py` and `compile.py` imports
+([module map](architecture.md#module-map)). A branch build's version is `0.1.0+<commit>`, so an
+author can tell whether it matches the checkout they compile.
 
 ## Model browser publication
 

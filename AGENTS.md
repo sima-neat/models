@@ -2,10 +2,11 @@
 
 This repository is the source of truth for model definitions and for how each model is
 compiled, benchmarked, and published. `model.yaml` declares a model, the model's `scripts/`
-hold code specific to that model, and `tools/model_registry` holds the shared lifecycle.
+show each decision from conversion to measurement, and `tools/` holds the shared lifecycle.
 
-Read [agents/rules.md](agents/rules.md) before any change. It holds the stages and
-fingerprints, the rules no check catches, the limits, and where a lesson goes.
+Read [agents/rules.md](agents/rules.md) before any change. For a model, follow one
+[build profile](agents/skills/models-write-scripts/references/workflow.md) from its README
+and source files through the scripts to the prediction and reports.
 
 ## Three trees, three readers
 
@@ -25,22 +26,23 @@ which hold one link per skill folder and no copies. A new skill goes in its tree
 link in both folders. A repository skill's name starts with `models-` and a customer skill's
 with `sima-`, because Claude Code lets a personal skill of the same name hide a project skill.
 
-- Repository skills: [`models-add-model`](agents/skills/models-add-model/SKILL.md) for a
-  model change through to its pull request,
-  [`models-review-pr`](agents/skills/models-review-pr/SKILL.md) for every review, and
-  [`models-write-pr-description`](agents/skills/models-write-pr-description/SKILL.md) for a
-  pull request description.
+- [Add or qualify a model](agents/skills/models-add-model/SKILL.md).
+- [Write or refactor scripts](agents/skills/models-write-scripts/SKILL.md).
+- [Write model or repository tests](agents/skills/models-write-tests/SKILL.md).
+- [Review a change](agents/skills/models-review-pr/SKILL.md).
+- [Write a PR description](agents/skills/models-write-pr-description/SKILL.md).
 - Customer skills, used here too: [`sima-compile-model`](skills/sima-compile-model/SKILL.md)
   for operator audit, graph surgery, quantization, and compilation, and
-  [`sima-benchmark-model`](skills/sima-benchmark-model/SKILL.md) for performance and accuracy
-  on a DevKit.
+  [`sima-benchmark-model`](skills/sima-benchmark-model/SKILL.md) for standalone inference,
+  performance and accuracy on a DevKit.
 
 ## References
 
 | When you | Read |
 |---|---|
 | change a field, script, schema, command, or workflow that other files depend on | [agents/change-map.md](agents/change-map.md) |
-| write or review a model script, a model test, or Python under `tools/` | [agents/coding-style.md](agents/coding-style.md) |
+| write or review Python | [Coding style](agents/coding-style.md) and the applicable script or test guides in [Skills](#skills) |
+| decide which model script or helper owns a step, or which stage its edit reruns | [Model scripts](agents/references/architecture.md#model-scripts) |
 | draw or review a model's flowgraph | [agents/references/flowgraph.md](agents/references/flowgraph.md) |
 | write or review the text of a model README | [agents/references/writing-model-readmes.md](agents/references/writing-model-readmes.md) |
 | write or change a page under `docs/`, or check the wording of any text a person or agent reads | [agents/references/writing-docs.md](agents/references/writing-docs.md) |
@@ -113,8 +115,7 @@ When a lesson cannot be written without one of these, leave it out and tell the 
 
 ## Contributing
 
-Follow [`models-add-model`](agents/skills/models-add-model/SKILL.md) for a model change and
-[docs/contributing.md](docs/contributing.md) for what a pull request submits. Before you request
+Read [what a pull request submits](docs/contributing.md). Before you request
 review of any change, run `models-review-pr` on it in a fresh session or subagent.
 
 Before a push, run `ruff check .`, `python -m pytest`, and
@@ -134,7 +135,7 @@ Every review, the automatic one included, follows
 
 1. **Shape:** whether the change follows [agents/rules.md](agents/rules.md),
    [agents/coding-style.md](agents/coding-style.md), and
-   [agents/change-map.md](agents/change-map.md).
+   [agents/change-map.md](agents/change-map.md), including the applicable script and test guides.
 2. **Rule, skill, and knowledge updates:** the text the change should add or correct, as
    [where a lesson goes](agents/rules.md#where-a-lesson-goes) defines, or
    `Rule, skill, and knowledge updates: none` with the reason.

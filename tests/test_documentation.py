@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 import struct
 import zlib
@@ -121,12 +122,39 @@ def test_model_readme_contract_requires_the_hero_line(tmp_path: Path) -> None:
         load_model_documentation(model_dir, "Fixture Model", repository=tmp_path)
 
 
+def _performance_decoders(script: Path) -> set[str]:
+    """Check direct decoder settings and those on the inference class the benchmark constructs."""
+    stage = ast.parse(script.read_bytes(), filename=str(script))
+    sources: list[ast.AST] = [stage]
+    constructors = {
+        node.func.id for node in ast.walk(stage) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    classes = {
+        alias.name
+        for node in stage.body
+        if isinstance(node, ast.ImportFrom) and node.module == "inference"
+        for alias in node.names
+        if (alias.asname or alias.name) in constructors
+    }
+    if classes:
+        inference = script.with_name("inference.py")
+        tree = ast.parse(inference.read_bytes(), filename=str(inference))
+        sources.extend(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in classes)
+    return {
+        node.attr
+        for source in sources
+        for node in ast.walk(source)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "BoxDecodeType"
+    }
+
+
 def test_repository_model_readmes_name_the_box_decode_type_of_their_performance_script() -> None:
     root = Path(__file__).resolve().parents[1]
     for readme in sorted((root / "models").glob("*/README.md")):
         script = readme.parent / "scripts" / "performance.py"
-        source = script.read_text(encoding="utf-8") if script.is_file() else ""
-        selected = set(re.findall(r"BoxDecodeType\.(\w+)", source))
+        selected = _performance_decoders(script) if script.is_file() else set()
         named = set(re.findall(r"\[BoxDecode\]\(\S+\) with decode type `(\w+)`", readme.read_text(encoding="utf-8")))
         assert named == selected, f"{readme} names {sorted(named)}, but {script.name} selects {sorted(selected)}"
 

@@ -7,12 +7,14 @@ same. The Models repository's published results fix each of these:
 | --- | --- | --- |
 | The MPK | Published results differ between build profiles. An INT8 build calibrated on other images is a different model. | the archive name, and its build profile |
 | The runtime | The DevKit runs the platform version and Core package that `deps/manifest.json` pins. Component reports must share one runtime. | `runtime.pyneat` and `runtime.build` in the report |
+| The DevKit variant | Two boards at the same clock speed can have different throughput. | Compare `cat /proc/device-tree/model` and the memory size with the reference board. |
 | The MLA and CPU clocks | Throughput and power depend on both clocks, because the CPU feeds the MLA and runs postprocessing. Model outputs do not depend on them. | the two clock reads before the run, MLA 1 GHz and CPU 1.4 GHz |
 | The workload | Preprocessing, the frame, and decoder settings are part of the measurement. | the report's `workload` line |
 | The measurement settings | They size the latency pass and the throughput window. | `num_samples` 1000 and `min_duration_ms` 60000 in the script |
 | The scope | A whole-model report, a component measured alone, and an independent component measure different things. | a per-component report sets `scope: components` and holds `metrics` under each component. A whole-model report has no `scope` field and holds the whole model's `metrics` at its top level; with several components it also holds each component's `metrics` measured alone under `components`, with Core's synthetic inputs on the whole model's route and without the CPU work between components. Compare a component's numbers only with another component measured alone. |
 | The telemetry source | An older Sentinel reports no DSP memory. | the presence of `ev74_memory_avg_mib` |
-| For accuracy, the dataset and its samples | A `--limit` run scores a subset. A score compares with a reference only for the same dataset `id`. | each dataset's `split`, `evaluated_samples`, and `available_samples` |
+| For accuracy, the prediction pipeline | Native decoding can select different classes from a Python decoder even at the same detection limit. | Compare preprocessing, ranking and thresholds in `accuracy.py` and any `inference.py` it imports at the measured revisions. |
+| For accuracy, the dataset and its samples | A full split and a seeded subset can score differently. Match the dataset, split and selected samples. | each dataset's `split`, `evaluated_samples`, and `available_samples` |
 | For a speculative decoding benchmark, the prompts | Generation speed depends on the prompts. A model page that shows "50 of 1,319" measured a seeded random subset, and the baseline measured the same prompts. | each dataset workload's `measured_samples`, `available_samples`, `selection`, and `seed` |
 
 Results measured before the scripts took a dataset image used Core's synthetic
@@ -65,8 +67,19 @@ SoM with `cat /proc/device-tree/model`, which prints a name such as
 Each published model's `tests/tests.yaml` in the Models repository holds the
 expected values of each build profile, taken from the latest published results
 and rounded to 4 decimal places for accuracy and 1 for throughput, or for the
-`rtfx` a speech recognition model expects in its place. YOLO26n
-expects `coco_map: 0.3808` for `w8a8` on `coco-2017-val`.
+`rtfx` a speech recognition model expects in its place. Check which pipeline
+produced those values. For example, a YOLO26n score from ranking location-class
+pairs in Python can differ from a score with native `YoloV26` decoding.
+
+To reproduce an older score, use the original scripts, runtime, model package
+and dataset. Record the image decoder and its version for each run. Even with
+the same detection limits, a change in image decoding or resizing can change
+the predictions.
+
+When several steps change together, report the difference between the complete
+pipelines. Isolate a step in a separate run before attributing a change to it.
+For detection, compare precision and recall by object size as well as overall
+mAP. A small change in mAP can hide a larger loss on small objects.
 
 CI tests a stage's values only when its entry in `tests.yaml` leaves
 `run_tests` at `true`. An entry with `run_tests: false` gives a `skip_reason`

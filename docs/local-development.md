@@ -33,18 +33,44 @@ before opening a pull request:
 
 ## Install the contributor tool
 
-Install the repository-pinned Model Compiler before installing
-`model-registry`. The contributor package installs into that compiler
-environment so validation and compilation use one Python environment:
+Install the repository-pinned Model Compiler first. Then, with its environment
+active, install this checkout into it once, from the repository root:
+
+```bash
+python -m pip install --no-deps -e .
+python -c "import model_utils; print(model_utils.__file__)"
+model-registry --help
+```
+
+The check prints a path under this checkout's `tools/model_utils/`. A model's
+`compile.py` imports helpers from `model_utils`, so they must come from the
+same revision as the model's scripts. The editable install reads them from the
+checkout, so it stays matched after you pull or switch branches. `--no-deps`
+leaves the compiler's packages unchanged and skips `boto3`, which only registry
+publication uses.
+
+This install and the published author package share the package name
+`sima-neat-model-registry`. Installing one replaces the other in that
+environment, so run the check again after either. The editable install also
+lists CI-only commands; they need CI's credentials and do not run locally.
+
+### Use the published author package instead
+
+The published package holds only the author commands: validation, verified
+downloads, the compile matrix, compile-output and MPK checks, and local package
+assembly. It cannot publish models, taxonomy, or results; publication is
+CI-only. Use it only when it was built from the revision you compile:
 
 ```bash
 sima-cli neat install --stg models-utils/model-registry@develop:latest
 model-registry --version
-model-registry --help
+git rev-parse --short=12 HEAD
 ```
 
-Install it again after you pull new changes. A model's `compile.py` imports
-helpers from this package, and an older package does not have them.
+A branch build prints `model-registry 0.1.0+<commit>`, the first 12 characters
+of the commit it was built from, and a release prints the version of its
+`v<version>` tag. When that does not match your checkout, a model's `compile.py`
+can fail on a missing or changed helper: install the checkout as above.
 
 The installer finds an active Model Compiler virtual environment, a Model
 Compiler installed with the NEAT SDK, or the standard standalone installation.
@@ -59,10 +85,6 @@ MODEL_COMPILER_HOME=/path/to/model-compiler \
 The installer keeps the compiler environment's existing dependencies and
 places `model-registry` beside its Python executable. Activate that environment
 or call the executable from its `bin` directory if it is not on `PATH`.
-
-This package holds only the author commands: validation, verified downloads,
-the compile matrix, compile-output and MPK checks, and local package assembly.
-It cannot publish models, taxonomy, or results; publication is CI-only.
 
 Models that use calibration, fidelity, or accuracy data also need Dataset
 Registry and working Artifactory access. Complete [Datasets for local model
@@ -136,7 +158,9 @@ model-registry fetch-resources models/<model-id> --output-dir <directory>
 
 `fetch-calibration` and `fetch-fidelity-dataset` verify the datasets for the
 selected profile and component. With `--json`, they report `kind: none` when
-the build needs no such input. `fetch-resources` verifies the pinned `resources`
+the build needs no such input. Pass the profile's first component to
+`fetch-calibration`: the metadata records the calibration dataset there,
+whichever component calibrates. `fetch-resources` verifies the pinned `resources`
 and lays them out as the package installs them. It prints the directory for a
 model with resources and nothing otherwise.
 
@@ -230,9 +254,14 @@ mapfile -t source_paths < <(model-registry fetch models/<model-id> \
   --component <component-id> --json | jq -r '.paths[]')
 ```
 
-For either source, resolve the datasets for each component. Use the nonempty
-paths for the build. The recipe takes at most one calibration dataset and one
-fidelity dataset across all components.
+For either source, resolve the datasets once. Set `<component-id>` to the
+first component the profile lists in `model.yaml`. The recipe takes at most one
+calibration dataset and one fidelity dataset for the whole profile. The
+metadata records the profile's `calibration_dataset` on its first component,
+even when only a later one calibrates, as RF-DETR Nano's decoder does in
+`w8a16_w16a16`. Asked for any other component, `fetch-calibration` reports
+`kind: none` with an empty path. The fidelity dataset belongs to the model, so
+any component returns it.
 
 ```bash
 calibration_path="$(model-registry fetch-calibration \
@@ -261,13 +290,14 @@ python models/<model-id>/scripts/compile.py \
   "${model_args[@]}" \
   --output-dir <new-output-directory> \
   --build-profile <profile-id> \
-  --compile-invocation <profile-id> \
   "${recipe_args[@]}"
 ```
 
 In short, the interface is `compile.py --model <verified-entrypoint>`, with one
 `--model` per conversion output, then `--output-dir <directory> --build-profile
-<profile-id> --compile-invocation <profile-id>`, plus the optional dataset flags.
+<profile-id>`, plus the optional dataset flags. CI's runner also passes
+`--compile-invocation <profile-id>`. The recipe derives it from the build
+profile when you leave it out.
 The recipe runs once and writes every component's MPK.
 
 ### Check the compile outputs
@@ -279,62 +309,105 @@ MPK with:
 model-registry verify-mpk <output-directory>/<component-id>
 ```
 
-For a manual single-component compile, record the outputs before validating
-them; a multi-component recipe writes its own `compile-outputs.json`, which
-must also list each component's `derived_graphs` digest:
+Then validate `compile-outputs.json`. Many recipes write it themselves:
+every multi-component recipe, which must also list each component's
+`derived_graphs` digest, and single-component recipes that list
+`runtime_files`, such as Nemotron 80 ms. Record it only when the recipe wrote
+none, as CI's runner does. `record-compile-outputs` refuses to replace a
+manifest that lists `runtime_files` or `derived_graphs`.
 
 ```bash
-model-registry record-compile-outputs <output-directory> \
-  --model-id <model-id> --build-profile-id <profile-id> \
-  --compile-invocation-id <profile-id> --components <component-id>
-model-registry validate-compile-outputs <output-directory>/compile-outputs.json \
+manifest=<output-directory>/compile-outputs.json
+if [[ ! -f "$manifest" ]]; then
+  model-registry record-compile-outputs <output-directory> \
+    --model-id <model-id> --build-profile-id <profile-id> \
+    --compile-invocation-id <profile-id> --components <component-ids>
+fi
+model-registry validate-compile-outputs "$manifest" \
   --output-root <output-directory> --model-id <model-id> \
   --build-profile-id <profile-id> --compile-invocation-id <profile-id> \
-  --components <component-a>,<component-b>
+  --components <component-ids>
 ```
+
+`<component-ids>` lists the profile's component IDs, separated by commas.
 
 When `model.yaml` declares `numerical_fidelity`, read
 `<output-directory>/fidelity.json` and confirm its metrics are what the
 section's status claims. See [Accuracy and
 fidelity](local-accuracy-development.md#compile-time-fidelity).
 
-To check a download package, assemble it from the compiled output:
-
-```bash
-model-registry assemble-package \
-  --repository . \
-  --compiled-dir <output-root> \
-  --output-dir <package-output> \
-  --model <model-id> \
-  --build-profile <profile-id> \
-  --package default
-```
-
-Confirm the ZIP holds every component MPK at its top level. Package assembly
-does not replace MPK validation or application testing.
+`model-registry assemble-package` builds the download ZIP only from CI's
+compile results. It reads `<model-id>/<profile-id>/<component-id>/compile-result.json`
+under `--compiled-dir` and requires provenance in it that names the model,
+profile, component, target and source SHA-256. A local compile writes no such
+file, and writing one by hand would invent that provenance. To run a local
+build, lay it out as [Prepare a local build for
+inference](#prepare-a-local-build-for-inference) describes.
 
 Keep MPKs and compiler intermediates outside the repository or in an ignored
 directory, and never commit them. If the pinned compiler is not installed, get
 access to it before continuing; validation alone is not enough to submit.
 
+## Prepare a local build for inference
+
+Lay out a local build from its `compile-outputs.json`. Leave each MPK
+compressed. For YOLO26n, the `model/` folder already has everything you need.
+For a build with several components or extra runtime files, open
+`build/<model>/<profile>/compile-outputs.json`.
+
+1. Create an empty folder for this build.
+2. Copy each file listed under `outputs` at `mpk_path` into the top level
+   of that folder. Keep the filenames. RF-DETR Nano needs both the backbone
+   and decoder MPKs, even if they came from separate directories.
+3. Copy each file listed under `runtime_files` to the same relative `path`
+   in the new folder. YOLO-World S needs `prompt_assets/` beside the two
+   MPKs. Nemotron 80 ms needs `model/` beside its encoder MPK.
+4. If `model.yaml` lists `resources`, fetch them into that same folder.
+   Supertonic 3 needs the CPU models and voices under `supertonic-3/` in
+   addition to its MPKs and runtime file.
+
+   ```bash
+   model-registry fetch-resources models/<model-id> --output-dir <package-folder>
+   ```
+
+For [image matching](getting-started.md#match-two-images), repeat these steps
+for the second package. Keep both scripts in their original folders and pass
+both package folders in order, extractor first.
+
+For one model, copy the folder and its `inference.py` to the DevKit. For example,
+if you named your folder `rf_detr_nano`, run this beside a photo called
+`frame.jpg`.
+
+```bash
+~/pyneat/bin/python inference.py --model-package-dir rf_detr_nano --input frame.jpg
+```
+
 ## Benchmark locally on a Modalix DevKit
 
-The performance stage runs the model's standalone `scripts/performance.py`
+If the model has `scripts/inference.py`, [try one input](getting-started.md#run-inference-on-one-image)
+before measuring it. A matcher benchmark uses stored features and needs no extractor.
+The benchmark scripts still take `--mpk` and any required `--resources`.
+Keep the inference script beside the benchmark scripts that import it.
+
+The performance stage runs the model's `scripts/performance.py`
 once per benchmarked build profile, with every component's MPK, and measures
-the whole model. Its input is one image from the model's accuracy dataset in
-a 1280x720 frame, which Neat preprocesses inside the measurement, or one sample
-as tensors for a model whose inputs are not images (see
-[Benchmark input](benchmarking.md#benchmark-input)); the stage does not
-measure accuracy.
+the configured pipeline. Most image models use a 1280×720 frame and include
+Neat preprocessing in the measurement. ResNet-50, SuperPoint and YOLO-World S prepare
+tensors on the CPU before timing. See [Benchmark input](benchmarking.md#benchmark-input)
+for what the measurement covers.
 
 Complete the DevKit setup in [DevKit performance](benchmarking.md#set-up-a-devkit)
 once. Then copy the exact compiled MPKs, the model folder,
 `tools/model_report`, and `tools/model_inputs` to the DevKit, extract the model's accuracy dataset as
-for [accuracy](local-accuracy-development.md#run-it-on-a-devkit), and run the
-script:
+for [accuracy](local-accuracy-development.md#run-it-on-a-devkit), and install
+the model's performance dependencies in a temporary directory. ResNet-50
+uses Pillow to resize and crop the input before timing.
 
 ```bash
-PYTHONPATH=tools ~/pyneat/bin/python models/resnet_50/scripts/performance.py \
+site=$(mktemp -d)
+~/pyneat/bin/python -m pip install --no-deps --only-binary=:all: --target "$site" \
+  -r models/resnet_50/scripts/requirements-performance.txt
+PYTHONPATH="tools:$site" ~/pyneat/bin/python models/resnet_50/scripts/performance.py \
   --mpk /workspace/resnet_50_w8a8_mpk.tar.gz \
   --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
   --output /workspace/performance 2>&1 | tee /workspace/performance.log
@@ -401,7 +474,7 @@ When this checklist passes, continue to [Submit for review](contributing.md).
 
 | Failure | What to check |
 | --- | --- |
-| `No module named 'model_registry.compile_script'` | The installed `model-registry` is older than the model's `compile.py`. [Install it again](#install-the-contributor-tool). |
+| `No module named 'model_utils'`, or an `ImportError` from `model_utils` in `compile.py` | The Model Compiler environment has no install of this checkout, or holds a package built from another revision. [Install the checkout](#install-the-contributor-tool) and run its import check. |
 | `unknown model id(s)` | Pass the folder name under `models/`. The folder name is the model ID, and `model.yaml` does not repeat it. |
 | Unknown or incompatible taxonomy ID | Select an ID from the canonical taxonomy or propose a reviewed taxonomy change. |
 | `source.sha256` or size mismatch | Hash and measure the exact immutable bytes addressed by `source.uri`. |

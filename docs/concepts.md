@@ -34,7 +34,7 @@ A build is one build profile of one model. It compiles in one compile invocation
 has the same name as the build profile.
 
 Example: `resnet_50` has three builds, one per build profile. The scripts name the `w8a8`
-build with `--build-profile w8a8 --compile-invocation w8a8`.
+build with `--build-profile w8a8`, and the compile invocation takes the same name.
 
 ## Stage
 
@@ -53,6 +53,28 @@ produces a deployment folder instead of MPKs.
 
 Example: `resnet_50` declares `performance` and `accuracy` in `model.yaml`, so each of its
 builds passes through all three stages.
+
+## Inference
+
+Inference runs a compiled model on input and returns a prediction. When a model
+provides `scripts/inference.py`, you can [try one input](getting-started.md#run-inference-on-one-image)
+or import the class in your application. Each class takes one unzipped
+[model package](#model-package). A command that uses two models, such as
+[image matching](getting-started.md#match-two-images), takes both package
+folders in execution order. Keep the component archives compressed. Running the example creates no stage or model report.
+
+The model class owns preprocessing, execution and decoding. In
+[YOLO26n](getting-started.md#how-a-model-produces-a-result), the example and
+both benchmarks use the same class defaults. Each caller chooses its inputs
+and what to do with the predictions. Performance repeats a fixed frame for
+timing. Accuracy scores predictions across the dataset. An application can
+filter the results for display.
+
+`infer()` is synchronous: it waits for the result of one input before it returns.
+To process several inputs, open the class once and call `infer()` in a loop, as the
+[YOLO26n example](getting-started.md#run-several-frames) shows. An accuracy script may
+overlap independent samples on the class's components, but it scores the same
+predictions ([schedule predictions](local-accuracy-development.md#schedule-predictions)).
 
 ## Benchmark
 
@@ -109,6 +131,18 @@ value ranges of an INT8 build. `model.yaml` pins each calibration dataset under
 Example: the `w8a8` build profile of `resnet_50` sets
 `calibration_dataset: imagenet-2012-cal` and `calibration_samples: 20`. The `w8a16` and
 `w16a16` build profiles use no calibration dataset.
+
+## Quantization
+
+Quantization converts the floating-point ONNX model into the formats the build profile
+names, such as INT8 or BF16, during the compile stage. The model's `scripts/quantize.py`
+gives the compiler's settings for each precision the model supports. When a build profile
+keeps some operations at a higher precision than the rest, as SegFormer B0's `w8a8_mixed`
+keeps attention, normalization and GELU in BF16, the same module marks them on a copy of
+the ONNX, and the ONNX that conversion wrote stays unchanged.
+
+Example: for the `w8a16` build profile of `resnet_50`, the compiler keeps the weights in
+INT8 and the activations in BF16. `resnet_50` marks no operations.
 
 ## Fingerprint
 

@@ -40,8 +40,11 @@ the results exactly the same. That includes a cut: an export that ends at an inn
 tensor, such as the raw heads before the official decode step, or one that starts after
 an official step. This split keeps the export comparable with the official model.
 
-`surgery.py` is a module that `convert.py` imports, with no command line of its own.
-Its entry point is `prepare_model`, and `convert.py` calls it in one of two orders:
+Run conversion through `convert.py`. It imports `prepare_model` from `surgery.py`.
+CLIP ViT-B/16 and SigLIP 2 also let maintainers run `surgery.py` separately to
+regenerate test inputs. Conversion needs no separate surgery command.
+
+`convert.py` calls `prepare_model` in one of two orders:
 
 - When surgery edits an ONNX graph, `convert.py` exports to a temporary directory,
   checks the export's interface, and passes the export to `prepare_model`.
@@ -125,7 +128,7 @@ names in order. Pass one `--model` per output to `compile.py` in any order.
 order. For example, Supertonic uses each path by position.
 
 ```python
-from model_registry.compile_script import parse_arguments
+from model_utils.compile import parse_arguments
 from model_registry.conversion import conversion_outputs
 
 # convert.py
@@ -201,11 +204,14 @@ Run **Vulcan Model Convert** again after changing anything that can change the
 converted files:
 
 - the checkpoint pin under `conversion.source`, or `conversion.outputs`
-- `scripts/convert.py`, or a module beside it that `convert.py` imports, such as
-  `surgery.py`, directly or through another such module
+- `scripts/convert.py`, or a module that `convert.py` imports from `scripts/`,
+  such as `surgery.py` or `utils/convert_helpers.py`, directly or through
+  another such module
 - any other file directly in `scripts/` that is not a `.py` file, such as
   `requirements-convert.txt` or an exporter patch
-- any file in a subfolder of `scripts/`
+- `tools/model_utils/convert.py` for recipes that import it
+- nested exporter files and assets under `scripts/`. Other stages’ helpers and the
+  empty `utils/__init__.py` stay outside conversion.
 - the ONNX opset, `onnx.opset` in `deps/manifest.json`, which changes every
   conversion-backed model at once
 - the model ID, which is its folder name: a renamed or copied model folder has
@@ -215,13 +221,12 @@ converted files:
 Three files never count, wherever they sit: `requirements-compile.txt`,
 `requirements-accuracy.txt`, and `requirements-performance.txt`.
 
-Everything else leaves the conversion valid, including shared tooling, tests,
+Everything else leaves the conversion valid, including tests,
 compile and benchmark code, and the taxonomy. A changed conversion test runs the
 next time Convert runs.
 
-No shared file is on the list because the checkpoint is verified against its
-pinned SHA-256: where it is hosted and how it is fetched cannot change the output.
-When a shared change does alter converted output, such as a new Python version in
+The checkpoint must match its pinned SHA-256 wherever you fetch it.
+When other shared tooling changes the output, such as a new Python version in
 `scripts/run_model_conversion.sh` or a new bundle layout, raise
 `FINGERPRINT_VERSION` in `tools/model_registry/conversion.py` in the same change.
 Every conversion-backed model then needs Convert again.
@@ -229,7 +234,9 @@ Every conversion-backed model then needs Convert again.
 Leave a successful conversion alone. A repeated Convert whose output bytes differ
 recompiles that model on every branch.
 
-Import helpers with a plain `import helper` or `from helper import name`. The check
-does not detect a module that `convert.py` loads dynamically or through a relative
-import, so a change to it does not ask for a new conversion. Pin exporter
-requirements too, because the check does not track packages they pull in indirectly.
+Import helpers with an `import` statement, such as `import surgery`,
+`from surgery import prepare_model` or `from utils import convert_helpers`. The check
+reads those statements, relative ones included, but does not detect a module that
+`convert.py` loads dynamically, such as through `importlib`, so a change to that module
+does not ask for a new conversion. Pin exporter requirements too. The check does not
+track the packages they pull in indirectly.

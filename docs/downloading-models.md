@@ -17,14 +17,18 @@ variant is one build profile of a model.
   ```
 
 - You need no account and no credentials. The commands read the public Model Registry.
+- Choose a download folder outside any clone of this repository. This page uses
+  `~/neat-models`. Without `--output`, both commands write to `models/<model id>/`
+  under the current folder, which inside a clone is the model's source folder.
 
 ## Steps
 
 1. Find the model. The command reads the Main catalog and opens a list of the models
-   that match your words.
+   that match your words. The list does not ask where to save a download, so name
+   the folder on this command.
 
    ```bash
-   sima-cli models list -q rf_detr_nano
+   sima-cli models list -q rf_detr_nano --output ~/neat-models
    ```
 
    You see RF-DETR Nano (`rf_detr_nano`) with the number of its variants. Press Enter
@@ -37,32 +41,26 @@ variant is one build profile of a model.
    **Benchmark** lists time to first token, prefill speed, and decode speed for each
    prompt length.
 
-3. Answer `y` at `Download this model artifact?` to download the package. Answer `n`
-   to leave.
+3. Answer `y` at `Download this model artifact?` to download the package into
+   `~/neat-models`. Answer `n` to leave.
 
 4. To download without the list, name the model and the variant. Write the variant ID
    in lowercase.
 
    ```bash
-   sima-cli models download --id rf_detr_nano --variant w8a16_w16a16
+   sima-cli models download --id rf_detr_nano --variant w8a16_w16a16 --output ~/neat-models
    ```
 
-   You see the path of the package:
+   The command creates `<model id>/<variant>/` under the `--output` folder and prints
+   the path of the package, which ends in:
 
    ```text
-   Downloaded to models/rf_detr_nano/w8a16_w16a16/rf_detr_nano_w8a16_w16a16_default.zip
+   neat-models/rf_detr_nano/w8a16_w16a16/rf_detr_nano_w8a16_w16a16_default.zip
    ```
 
    The ZIP holds one MPK per model component, the model's license file, and any notice or
    credits file. A model packaged as a deployment folder, such as an LLM or a VLM,
    downloads as a folder of files instead of a ZIP.
-
-5. To save the package somewhere else, add `--output`. The command creates
-   `<model id>/<variant>/` under that folder.
-
-   ```bash
-   sima-cli models download --id rf_detr_nano --variant w8a16_w16a16 --output ~/neat-models
-   ```
 
 ## Use another branch
 
@@ -97,6 +95,26 @@ sima-cli models branches
 | `Model selection requires an interactive terminal. Use --json to list models.` | `models list` ran without a terminal, for example in a script. | Add `--json` to print the list, then use `models download`. |
 
 ## Next
+
+To try RF-DETR Nano on a DevKit, collect what the script needs in one folder
+outside the repository:
+
+1. Unzip the package into its own folder. Keep both MPKs compressed and leave
+   their filenames unchanged.
+
+   ```bash
+   mkdir -p ~/neat-models/try-rf-detr-nano && cd ~/neat-models/try-rf-detr-nano
+   unzip ~/neat-models/rf_detr_nano/w8a16_w16a16/rf_detr_nano_w8a16_w16a16_default.zip -d rf_detr_nano
+   ```
+
+2. Copy `models/rf_detr_nano/scripts/inference.py` from the revision that built
+   the package into this folder. If that `scripts/` folder also holds
+   `requirements-performance.txt`, copy it too. The
+   [DevKit inference examples](getting-started.md#try-another-model) install it.
+3. Copy the folder to the DevKit and pass `--model-package-dir rf_detr_nano`.
+
+For YOLO-World S, keep the `prompt_assets/` folder with the two archives.
+It holds the tokenizer and the token embedding table used to prepare object names.
 
 To rebuild a model from its scripts and measure it yourself, read
 [Getting started](getting-started.md).
