@@ -82,8 +82,8 @@ Name a multi-step image loader inside `predict`, as
 
 ## Failure
 
-- No CI stage runs this script, so moving or renaming a helper in `accuracy.py` or `inference.py`
-  can break it unnoticed. Check its imports before such a change and run it afterwards.
+- Pushes do not run the baseline. After moving a helper in `accuracy.py` or `inference.py`,
+  check its imports and run the baseline locally or through [manual GPU evaluation](../../../references/ci-flow.md#reference-accuracy).
 - A change to its methodology changes the published reference. Keep methodology and results
   unchanged unless the change is about them, and state the new result in the pull request.
 - A changed `model.yaml` score comes from a reviewed `reference-metrics.yaml` or the script's

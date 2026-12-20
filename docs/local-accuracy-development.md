@@ -368,11 +368,14 @@ images `accuracy.py` scores, `accuracy.samples` of them or the whole split, and 
 - `reference-metrics.yaml`: a candidate `reference_metrics` entry with
   `origin: baseline` and `script: scripts/baseline_accuracy.py`.
 
-Review both before copying the entry into `model.yaml`: the graph sha256 against the
-conversion output the builds compiled, the sample count against `accuracy.samples`, and the conditions.
-The script never edits `model.yaml`. A GenAI model packaged as a deployment folder has
-no graph to run; its baseline may run the pinned source checkpoint in the dtype its
-authors evaluate, recorded in `conditions`.
+Before copying the entry into `model.yaml`, check the dataset pin, sample IDs, count
+and evaluation conditions. The graph digest identifies the exact file scored. For a
+fresh export, check the source revision, conversion recipe and output checks too.
+An exporter can embed the time of conversion, so two runs can produce different file
+digests. Use the retained conversion output when exact file identity matters.
+
+For checkpoint baselines, check the pinned revision in the report and the
+evaluation precision in `conditions`. The script never edits `model.yaml`.
 
 Earlier models keep `scripts/fp32_baseline_accuracy.py` and its `fp32_baseline` entry.
 The rest of this section covers those scripts, which take `--limit` instead of reading
@@ -414,10 +417,8 @@ protocol from the deployment (such as Whisper's OpenAI standard decoding beside
 a greedy deployment), record that protocol in `conditions`, set
 `accuracy_gate: false`, and explain the difference in `note` (which requires
 code owner approval) so the score displays without gating the 8% reference
-check. No stage runs the script and no fingerprint includes it, so adding or
-editing it reruns nothing. An `fp32_baseline_accuracy.py` run on a local conversion need
-not match the sha256 of the file Vulcan Model Convert published; `reference.json` records
-the sha256 `baseline_accuracy.py` ran, so a reviewer can compare it.
+check. Automatic builds and benchmarks do not run these scripts or include
+them in their fingerprints.
 
 ### Report and publication
 

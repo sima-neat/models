@@ -420,10 +420,10 @@ the introduction says, and check the change against every requirement they state
   environment that builds the model
   ([when to run Convert again](../../../docs/conversion-artifacts.md#when-to-run-convert-again)).
 - **Baseline.** A new or changed `reference_metrics` entry with `origin: baseline` or
-  `fp32_baseline` comes with its command and output. For `baseline_accuracy.py`, the output is
-  `reference.json`: its graph sha256 matches the conversion output the builds compiled, its
-  sample count matches `accuracy.samples`, and the entry matches `reference-metrics.yaml`
-  ([baseline](../../../docs/local-accuracy-development.md#fp32-baseline)).
+  `fp32_baseline` comes with its command and output. For `baseline_accuracy.py`, compare
+  `reference.json` with the declared dataset, sample selection and `reference-metrics.yaml`.
+  Verify the graph or checkpoint as described in the
+  [baseline guide](../../../docs/local-accuracy-development.md#fp32-baseline).
 - **Runner.** An elevated class or the on-demand market links the first run's
   **Compile runner** summary
   ([verify the result](../../../docs/runner-class-requests.md#verify-the-result-and-diagnose-failures)).
