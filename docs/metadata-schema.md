@@ -557,15 +557,16 @@ feeds the fingerprints.
 `reference_metrics` lists reference scores for these weights. Each entry has an
 `origin`:
 
-- `published` (the default): scores the source model's authors published,
-  copied by hand from a pinned page. They are engineering diagnostics: the model
-  browser never shows them or compares them with DevKit scores.
 - `baseline`: what the source model scores on the package's own inputs,
   measured on a host by the model's `scripts/baseline_accuracy.py` from the
-  conversion output, the pinned source graph, or for a deployment folder the
+  verified conversion output, the pinned source graph, or for a deployment folder the
   pinned checkpoint ([baseline](local-accuracy-development.md#baseline)).
-  Use it when no published score matches the package's setup. Record the
-  precision and protocol in `conditions`.
+  Copy it from a reviewed `reference-metrics.yaml`, never by hand. Each ONNX model
+  that declares `accuracy` needs one per dataset, as its only reference score. Record the precision and protocol in `conditions`.
+- `published` (the default): scores the source model's authors published,
+  copied by hand from a pinned page. They are engineering diagnostics of
+  conversion, surgery or runtime differences: the model browser never shows them,
+  and an ONNX model's checks never use them.
 
 Match the deployment's protocol when possible. When a baseline uses a different
 protocol (such as OpenAI beam decoding beside a greedy deployment), set
@@ -612,14 +613,16 @@ beside a measured score only when both name the same dataset `id`. The field
 feeds no fingerprint, so editing it reruns nothing. `model-registry validate` and
 the DevKit accuracy test compare each build profile's accuracy with it, as
 [comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
-describes. The matched baseline on a dataset is that comparison's reference.
-Until a dataset has a measured baseline, validation and the DevKit accuracy test
-use the published score for the evaluated split when available. The same 8% limit
-applies. The model browser shows only measured baselines.
+describes. The matched baseline on a dataset is that comparison's reference. An
+ONNX dataset without a recorded baseline has no 8% check until one is recorded.
+A model that is not ONNX, such as a deployment folder, still falls back to the
+published score for the evaluated split until it has a baseline. The model browser
+shows only measured baselines.
 
-When a published entry scores a metric the package measures on the same dataset `id` but
-comes from a different test, such as other preprocessing or another protocol, comment it
-out so that the CI fallback does not compare the two. Put it after
+For a model that is not ONNX, when a published entry scores a metric the package
+measures on the same dataset `id` but comes from a different test, such as other
+preprocessing or another protocol, comment it out so that the fallback does not
+compare the two. Put it after
 `reference_metrics`, under the line
 `# The published table, kept for reference and not shown:` and a commented
 `# reference_metrics:` line, and say why in the comment above `reference_metrics`. When no

@@ -66,9 +66,10 @@ source ID, here `imagenet-2012-val`. The metrics the report must hold come from
 `datasets/<registry id>.yaml` for the model's `tasks`; see
 [Required accuracy metrics](datasets.md#required-accuracy-metrics).
 Without `build_profiles`, every build profile is measured; see
-[`accuracy`](metadata-schema.md#accuracy). Record the source model's published
-scores in the top-level [`reference_metrics`](metadata-schema.md#reference-metrics),
-not in `accuracy`, so the model page shows them before the first DevKit run.
+[`accuracy`](metadata-schema.md#accuracy). Record reference scores in the top-level
+[`reference_metrics`](metadata-schema.md#reference-metrics), not in `accuracy`. For an
+ONNX model that is the measured [baseline](#baseline), which the model page shows
+before the first DevKit run.
 
 Optional `scripts/requirements-accuracy.txt` pins extra wheels. They install
 into a separate folder beside PyNeat's environment, never into it.
@@ -339,8 +340,10 @@ For another model, run its `accuracy.py --help` after the export for the argumen
 
 The model page compares DevKit scores only with a baseline: what the unquantized
 source model scores on the package's own inputs (and normally the same protocol).
-It never shows scores the model's authors published; those stay in `model.yaml` for
-engineers. Run the model's `scripts/baseline_accuracy.py` on a host. Check the samples,
+For an ONNX model the baseline is also the only reference of the 8% check. Scores
+the model's authors published stay in `model.yaml` as diagnostics of conversion,
+surgery or runtime differences; the page never shows them and an ONNX model's checks
+never use them. Run the model's `scripts/baseline_accuracy.py` on a host. Check the samples,
 preprocessing, decoding and scorer before attributing a score difference to
 quantization. A shared scorer alone does not establish that the predictions
 were produced the same way.
@@ -412,9 +415,8 @@ draw or decoding changed. Review those differences before recording a new score.
 
 Copy the reviewed `reference-metrics.yaml` entry into `model.yaml`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
-its output in the pull request. When a published score in `model.yaml` comes from a
-different test, keep it commented out with the reason, as
-[reference metrics](metadata-schema.md#reference-metrics) describes. When the baseline uses a different decoding
+its output in the pull request. The DevKit regression values in `tests/tests.yaml`
+come from the compiled build's own reports, never from the baseline. When the baseline uses a different decoding
 protocol from the deployment (such as Whisper's OpenAI standard decoding beside
 a greedy deployment), record that protocol in `conditions`, set
 `accuracy_gate: false`, and explain the difference in `note` (which requires

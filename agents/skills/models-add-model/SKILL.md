@@ -39,8 +39,8 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
 2. Declare `model.yaml` as [steps 2 to 8](../../../docs/adding-a-model.md#2-create-the-directory)
    and the [`model.yaml` reference](../../../docs/metadata-schema.md) describe, including the
    license resource, the `NOTICE` and `CREDITS.md` files of a [model SiMa.ai
-   fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and the source
-   model's published scores in `reference_metrics`. The step is
+   fine-tuned](../../../docs/metadata-schema.md#models-simaai-fine-tuned), and any
+   published scores in `reference_metrics` as diagnostics. The step is
    done when `model-registry validate models/<model_id>` passes.
 3. When upstream publishes a checkpoint, or an ONNX graph the compiler needs rewritten, write
    `convert.py` and its requirements. Add `surgery.py` only for structural changes. Follow the [conversion](../models-write-scripts/references/convert.md)
@@ -98,6 +98,11 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
      [PR description](../models-write-pr-description/SKILL.md#cells). Update the
      [comparison guidance](../../../skills/sima-benchmark-model/references/comparability.md)
      only when the lesson generalizes.
+   - For an ONNX model, run `baseline_accuracy.py` on the verified conversion output or
+     pinned graph, review its `reference.json` and `reference-metrics.yaml`, and copy the
+     entry into `reference_metrics` ([baseline](../../../docs/local-accuracy-development.md#baseline)).
+     It is the model's only reference for the model browser and the 8% check; a published
+     score never replaces it. Take `tests/tests.yaml` values from the DevKit reports.
 
    The step is done when each measured difference from the old path or the baseline
    is explained, and an inference migration changes the benchmark fingerprint while

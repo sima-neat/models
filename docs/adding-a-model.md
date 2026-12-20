@@ -440,12 +440,14 @@ the metrics [`metrics.json`](../tools/model_report/metrics.json) marks
 `required`. Decoder choices and measurement settings stay in the scripts. See [Quality and
 performance](metadata-schema.md#quality-and-performance).
 
-Record the scores the source model's authors published under
-[`reference_metrics`](metadata-schema.md#reference-metrics), with the dataset,
-conditions, and pinned page of each. Record only numbers the page prints for
-these weights; leave the field out when none are published. Comment out a score
-of a metric the package measures when it comes from a different test, as
-[reference metrics](metadata-schema.md#reference-metrics) says.
+An ONNX model's reference score is its measured FP32 baseline: run
+`scripts/baseline_accuracy.py` on the verified conversion output or pinned graph,
+review its `reference-metrics.yaml`, and copy the entry into
+[`reference_metrics`](metadata-schema.md#reference-metrics) with `origin: baseline`
+([baseline](local-accuracy-development.md#baseline)). Scores the source model's authors
+published may stay beside it, with the dataset, conditions, and pinned page of each,
+as diagnostics; they never gate an ONNX model or appear on the model page. Record only
+numbers the page prints for these weights.
 
 Follow [Accuracy and fidelity](local-accuracy-development.md) for the fidelity
 and accuracy scripts, and [DevKit performance](benchmarking.md#the-performance-script)
@@ -717,11 +719,11 @@ next section describes.
 
 A build profile ships only when its accuracy is at most 8% below the source
 model's [reference score](concepts.md#reference-score), relative to that score.
-The reference score is the model's matched baseline on the dataset. Until every
-model has one, CI falls back to the score its authors published for the split the
-model evaluates; the model page never shows that score. The
-check uses the first metric of that reference score that `expected` names. A
-dataset with no such reference score passes. Entries with `accuracy_gate: false`
+The reference score is the model's matched baseline on the dataset. An ONNX
+model never falls back to a published score: a dataset without a recorded baseline
+passes this check until the baseline is recorded. A model that is not ONNX falls
+back to the score its authors published for the split the model evaluates. The
+check uses the first metric of the reference score that `expected` names. Entries with `accuracy_gate: false`
 (which require a `note` explaining the protocol difference and code owner
 approval) do not gate this check; a baseline among them still appears on the model page. Every model uses
 this limit, `ACCURACY_ALLOWED_REFERENCE_DROP` in
@@ -736,9 +738,9 @@ Two checks apply it:
 - The DevKit accuracy test fails when the measured accuracy is further below
   the reference score, even when it passes against `expected`.
 
-For example, YOLO26l `w8a8` originally scored 0.4877 mAP. That was 10.3% below
-the published 0.544. The measured baseline of 0.5287 changes the gap to 7.8%.
-Requalify the build with the same decoder before enabling it again.
+For example, YOLO26l `w8a8` scored 0.4877 mAP with an earlier decoder, 7.8% below
+its baseline of 0.5287. The published 0.544 does not gate it. Requalify the build
+with the native decoder before enabling it again.
 
 When either check fails, comment the profile out in `model.yaml`, so that CI
 neither compiles nor benchmarks it. Commenting a profile out does not withdraw a
@@ -752,7 +754,7 @@ longer shows, such as the calibration samples here:
 
 ```yaml
 build_profiles:
-  # The previous decoder scored 0.4877 mAP with 50 calibration samples, 10.3% below the published 0.544.
+  # The previous decoder scored 0.4877 mAP with 50 calibration samples, 7.8% below the baseline 0.5287.
   # Requalify w8a8 with native BoxDecode against the matched baseline before enabling it.
   # w8a8:
   #   calibration_dataset: coco-2017-cal

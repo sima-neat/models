@@ -141,11 +141,13 @@ the introduction says, and check the change against every requirement they state
   same inputs with the same protocol as the build, or that an entry with
   `accuracy_gate: false` states the protocol difference in `note` and has code owner approval
   ([`rules.md` "Tests"](../../rules.md#tests)).
-- **Published scores.** The browser never shows a published score. Where no baseline exists,
-  CI's 8% check still falls back to the published score on the evaluated split, so check
-  each such score against the measured score by dataset ID and metric. Report incompatible
-  tests as a major finding even when the description explains the difference. Recommend commenting out only the incompatible score
-  and keeping or adding a comparable
+- **Published scores.** The browser never shows a published score, and an ONNX model's 8%
+  check uses only its reviewed baseline. Report an ONNX model whose accuracy dataset has no
+  baseline entry, or a baseline not copied from a reviewed `reference-metrics.yaml`, as a
+  major finding. For another format, CI still falls back to the published score on the
+  evaluated split where no baseline exists, so check each such score against the measured
+  score by dataset ID and metric. Report incompatible tests as a major finding, and recommend
+  commenting out only the incompatible score and keeping or adding a comparable
   [baseline](../../../docs/metadata-schema.md#reference-metrics).
 - **Gains over the baseline.** If a build beats its baseline in the direction specified by
   `tools/model_report/metrics.json`, verify the checkpoint, inputs, evaluation protocol, and

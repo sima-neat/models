@@ -93,10 +93,9 @@ Name a multi-step image loader inside `predict`, as
 - A change to its methodology changes the published reference. Keep methodology and results
   unchanged unless the change is about them, and state the new result in the pull request.
 - A changed `model.yaml` score comes from a reviewed `reference-metrics.yaml`, never from an
-  estimate. When the new baseline is not comparable with a published score, keep that score
-  commented out with the reason, as
-  [reference metrics](../../../../docs/metadata-schema.md#reference-metrics) describes. The
-  8% reference check applies unchanged.
+  estimate or a published score. For an ONNX model the baseline is the only reference of the
+  model browser and the 8% check. A published score that differs from it is a diagnostic of
+  conversion, surgery or runtime differences, not a reason to change the baseline.
 
 ## Sharing host code
 

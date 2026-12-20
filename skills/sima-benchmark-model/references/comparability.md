@@ -84,11 +84,11 @@ mAP. A small change in mAP can hide a larger loss on small objects.
 CI tests a stage's values only when its entry in `tests.yaml` leaves
 `run_tests` at `true`. An entry with `run_tests: false` gives a `skip_reason`
 instead. The Models tests fail an accuracy score more than 5% below its expected
-value, and a throughput or `rtfx` more than 10% below. They also fail an accuracy score
-more than 8% below the model's reference score for that dataset: its matched
-baseline when it has one. Until every model has a baseline, a model without one falls
-back to the score its authors published for the same split; the model page does not
-show that score. Entries that set `accuracy_gate: false` are skipped. A metric
+value, and a throughput or `rtfx` more than 10% below. For ONNX models, CI also checks accuracy
+against the measured FP32 baseline for that dataset. A drop of more than 8% fails.
+Published scores help diagnose discrepancies but never gate an ONNX build or
+appear as the baseline on the model page. Other model formats can fall back to
+a published score for the same split when no baseline applies. Entries that set `accuracy_gate: false` are skipped. A metric
 whose better direction is lower may rise by that much instead. Every model
 shares these limits. The reference check uses the first metric of that
 reference that `tests.yaml` expects. A model's performance test can check more,

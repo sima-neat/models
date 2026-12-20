@@ -186,21 +186,22 @@ Example: `models/resnet_50/tests/tests.yaml` records 1508.0 as the expected
 
 ## Reference score
 
-A reference score is an accuracy of the source model before compilation, which
-`reference_metrics` in `model.yaml` records. The source model's authors published it, or
-the model's baseline script measured it on the package's own inputs:
-`scripts/baseline_accuracy.py`.
-Validation and the DevKit accuracy test compare each build profile with one gated
-reference score per dataset: the matched baseline, skipping entries that set
-`accuracy_gate: false`. They fail a profile more than 8% below it
+A reference score is the accuracy of the source model before compilation, which
+`reference_metrics` in `model.yaml` records. For an ONNX model it is the FP32 baseline
+that `scripts/baseline_accuracy.py` measured on the package's own inputs and a person
+reviewed (`origin: baseline`). Validation and the DevKit accuracy test fail a build profile
+more than 8% below it, and the model browser compares DevKit scores with it
 ([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
-For a dataset without a baseline, both checks use the published score for the
-evaluated split when available. The model browser shows and compares only
-measured baselines.
+Scores the source model's authors published (`origin: published`) stay in `model.yaml`
+as diagnostics of conversion, surgery or runtime differences. An ONNX model's checks
+never use them, and the browser never shows them.
 
-Example of the fallback: `resnet_50` records a published top-1 accuracy of 0.80382 on the ImageNet
-validation split. Its `w8a8` build expects 0.7754, which is 3.5% below that reference
-score.
+A reference score is not a regression expectation: `tests/tests.yaml` records each
+build's measured DevKit scores, and the accuracy test fails a score more than 5% below
+them, separately from the 8% check.
+
+Example: `yolo26l` records a baseline `coco_map` of 0.5287 on COCO val2017. Its
+`w16a16` build expects 0.5294 in `tests/tests.yaml`, so it passes both checks.
 
 ## Representative model
 

@@ -283,7 +283,11 @@ later or never. Apply them while you write.
   whether a baseline script imports it. Move processing only the reference needs
   into the baseline script, and keep its methodology and results unchanged unless
   the change is about them. A person reviews `baseline_accuracy.py`'s
-  `reference.json` and `reference-metrics.yaml` before the entry enters `model.yaml`.
+  `reference.json` and `reference-metrics.yaml` before the entry enters `model.yaml`
+  with `origin: baseline`. That entry is an ONNX model's only reference score, for the
+  model browser and the 8% check; a published score never stands in for it. Published
+  scores may stay as diagnostics of conversion, surgery or runtime differences.
+  `tests/tests.yaml` takes its expected values from the build's DevKit reports instead.
   Reuse dataset and scoring functions from `accuracy.py`. Match preprocessing
   and decoding as closely as practical with existing host operations. Document
   native substitutions. A difference between pipelines cannot by itself
