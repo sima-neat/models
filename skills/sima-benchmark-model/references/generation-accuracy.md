@@ -34,8 +34,11 @@ from the same answers.
 
 MoLE's lm-eval model stops at any single token of any stop string, not at the
 whole string. lm-eval's GSM8K tasks stop at `Q:`, so the answer ended at the
-first colon, such as after "We are given:". Give the task `until: []`; lm-eval
-then stops only at the tokenizer's end token.
+first colon, such as after "We are given:". Give the task `until: []` and keep
+the model's native end tokens alongside the tokenizer's end token. Check
+`generation_config.json` for multiple end tokens. Missing a turn boundary can
+append another answer and change the score. On 100 Gemma 4 E4B IFEval prompts,
+preserving all three end tokens raised strict prompt accuracy from 69% to 80%.
 
 ## Keep filelock below 4
 
@@ -87,5 +90,6 @@ examples, or come from the base model before instruction tuning. Published
 RealWorldQA scores may use thinking mode. At 95% confidence, a score on 80
 questions varies by up to 11 points either way, near 50%, and by about 8 near
 85%; on 500 questions, by up to 4.4. Compare models on the same questions and
-settings, and read a gap to a published score, or between two models, smaller
-than that as noise.
+settings, and check the answers that changed before attributing a gap to quantization.
+The sampling uncertainty of one score cannot tell you whether the difference
+between two scores on the same questions is meaningful.

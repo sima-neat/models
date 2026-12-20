@@ -339,12 +339,13 @@ and the dataset, without the MPKs or `--resources`.
 
 `run_model_accuracy.sh` takes every declared dataset from `DATASET_DIR` with the same script.
 It lists the build with `model-component-artifacts` and passes each MPK as `--mpk`, or
-`--deployment` for a build that is a deployment folder. It passes the build's `runtime_files` folder as
-`--resources` when the compile declared any, and passes `--limit` when the datasets in
-`model.yaml` set `samples`, which must then be the same for each. It installs `scripts/requirements-accuracy.txt`, runs `accuracy.py`,
-and runs `check-report`. For the `mole` runner it runs `accuracy.py` in MoLE's Python with
-`--deployment`, the datasets and a `--limit <name>=<samples>` for each dataset that sets `samples`, offline, with Hugging Face's cache and temporary
-files in `WORK_DIR`. It then runs `check-accuracy-samples`, which fails the run when a dataset that sets no
+`--deployment` for a deployment folder. For the `pyneat` runner it installs
+`scripts/requirements-accuracy.txt`, passes `--resources` when the compile declared runtime
+files and uses one `--limit` shared by all datasets that set `samples`.
+For the `mole` runner it runs `accuracy.py` offline in MoLE's Python with `--deployment`,
+the datasets and a separate `--limit <name>=<samples>` for each dataset that sets `samples`.
+Hugging Face's cache and temporary files stay in `WORK_DIR`. Both runners check the report
+with `check-report`. The script then runs `check-accuracy-samples`, which fails the run when a dataset that sets no
 `samples` has an `evaluated_samples` below its `available_samples`.
 
 ### `publish` and `check`

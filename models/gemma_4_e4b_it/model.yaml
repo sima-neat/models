@@ -67,7 +67,8 @@ reference_metrics:
   script: scripts/baseline_accuracy.py
   dataset: {id: ifeval, split: train}
   conditions: BF16 Transformers, greedy decoding, 100 samples, seed 0
-  metrics: {ifeval_prompt_strict_accuracy: 0.87}
+  # Paired with the corrected DevKit run on the same 100 prompts (GPU run 50547643773).
+  metrics: {ifeval_prompt_strict_accuracy: 0.86}
 - origin: baseline
   script: scripts/baseline_accuracy.py
   dataset: {id: realworldqa, split: test}

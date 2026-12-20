@@ -44,7 +44,7 @@ GSM8K_TASK = {
     "doc_to_text": "{{question}}\nPlease reason step by step, and put your final answer within \\boxed{}.",
     "doc_to_target": "{{answer.split('####')[-1].strip()}}",
     "num_fewshot": 0,
-    # MoLE stops at any token of a stop string, so only the model's end of turn ends an answer. Step-by-step
+    # MoLE stops at any token of a stop string, so use only the tokenizer and model end tokens. Step-by-step
     # answers run past lm-eval's default budget of 256 tokens.
     "generation_kwargs": {"until": [], "do_sample": False, "max_gen_toks": 512},
     "filter_list": [{"name": GSM8K_FILTER, "filter": [
@@ -68,7 +68,7 @@ IMAGE_TAG = re.compile(r"<image(?:\s+\d+)?>")
 
 def sample(available: int, limit: int | None) -> list[int]:
     """Every row, or the seeded draw of rows every model shares, in upstream order."""
-    return subset.sample(range(available), None if limit is None or limit >= available else limit)
+    return subset.sample(range(available), limit)
 
 
 def image_tags_as_text(row: dict[str, Any]) -> dict[str, str]:
@@ -122,6 +122,12 @@ def evaluate(deployment: Path, datasets: dict[str, Path], limits: dict[str, int]
     unknown = sorted(set(datasets) - set(SCORERS))
     if unknown:
         raise ValueError(f"no scorer for {', '.join(unknown)}; genai_accuracy scores {', '.join(SCORERS)}")
+    missing = sorted(limits.keys() - datasets.keys())
+    if missing:
+        raise ValueError(f"No dataset for limits {missing}")
+    for name, count in limits.items():
+        if type(count) is not int or count < 1:
+            raise ValueError(f"the samples of {name} must be a positive whole number, not {count!r}")
     results = {}
     for name, directory in datasets.items():
         log(f"Scoring {name}")
@@ -162,6 +168,26 @@ def _runtime() -> dict[str, Any]:
     return {"llima": llima, "mole": version("sima-lmm"), "build": {}}
 
 
+@contextmanager
+def _native_stops(lm, deployment: Path):
+    # MoLE 0.6.2 replaces the model's end tokens with the task's stops. Remove this workaround in #1682.
+    config = json.loads((deployment / "devkit" / "generation_config.json").read_text())
+    eos = config["eos_token_id"]
+    native = {eos} if isinstance(eos, int) else set(eos)
+    infer = lm._zmq_infer
+
+    def infer_with_stops(tensor, request_type, **kwargs):
+        if request_type == "generate":
+            kwargs["stop_token_ids"] = sorted(native.union(kwargs["stop_token_ids"]))
+        return infer(tensor, request_type, **kwargs)
+
+    lm._zmq_infer = infer_with_stops
+    try:
+        yield
+    finally:
+        lm._zmq_infer = infer
+
+
 def _lm_eval(deployment: Path, task, output: Path) -> tuple[dict[str, Any], float]:
     """Run one lm-eval task on the deployment, in its chat template with thinking off. Returns lm-eval's results,
     with every logged question, and the seconds it took."""
@@ -173,11 +199,12 @@ def _lm_eval(deployment: Path, task, output: Path) -> tuple[dict[str, Any], floa
         lm = ModalixLM(board=board, pretrained=str(deployment / "devkit"), device="cpu",
                        max_length=_context(deployment), enable_thinking=False)
         try:
-            results = lm_eval.evaluator.simple_evaluate(
-                model=lm, tasks=[task], apply_chat_template=True, batch_size=1, log_samples=True,
-                random_seed=SAMPLE_SEED, numpy_random_seed=SAMPLE_SEED, torch_random_seed=SAMPLE_SEED,
-                fewshot_random_seed=SAMPLE_SEED,
-            )
+            with _native_stops(lm, deployment):
+                results = lm_eval.evaluator.simple_evaluate(
+                    model=lm, tasks=[task], apply_chat_template=True, batch_size=1, log_samples=True,
+                    random_seed=SAMPLE_SEED, numpy_random_seed=SAMPLE_SEED, torch_random_seed=SAMPLE_SEED,
+                    fewshot_random_seed=SAMPLE_SEED,
+                )
         finally:
             lm.zmq_socket.close(linger=0)
             lm.zmq_context.term()

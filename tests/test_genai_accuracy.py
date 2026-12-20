@@ -6,6 +6,8 @@ import importlib.util
 import json
 from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 from model_registry.benchmark_declarations import benchmark_runner
@@ -78,6 +80,39 @@ def test_the_subset_is_seeded_and_a_full_limit_keeps_the_upstream_order():
     assert genai_accuracy.sample(765, None) == genai_accuracy.sample(765, 765) == list(range(765))
 
 
+def test_sample_rejects_a_limit_larger_than_the_split():
+    with pytest.raises(ValueError, match="cannot select 3 samples from 2"):
+        genai_accuracy.sample(2, 3)
+
+
+@pytest.mark.parametrize(("native", "requested", "expected"), [
+    ([1, 106, 50], [1, 42], [1, 42, 50, 106]),
+    ([151643, 151645], [151645], [151643, 151645]),
+    (1, [42], [1, 42]),
+])
+def test_text_generation_keeps_native_and_requested_stops_per_request(tmp_path, native, requested, expected):
+    devkit = tmp_path / "devkit"
+    devkit.mkdir()
+    (devkit / "generation_config.json").write_text(json.dumps({"eos_token_id": native}))
+    infer = Mock()
+    lm = SimpleNamespace(_zmq_infer=infer)
+
+    with genai_accuracy._native_stops(lm, tmp_path):
+        result = lm._zmq_infer(tensor=1, request_type="generate", stop_token_ids=requested, max_num_tokens=512)
+        lm._zmq_infer(2, "generate", stop_token_ids=[])
+        lm._zmq_infer(3, "model_call")
+        lm._zmq_infer(4, "generate_for_perf", stop_token_ids=[42])
+
+    assert lm._zmq_infer is infer
+    assert result is infer.return_value
+    assert infer.call_args_list == [
+        call(1, "generate", stop_token_ids=expected, max_num_tokens=512),
+        call(2, "generate", stop_token_ids=sorted(native) if isinstance(native, list) else [native]),
+        call(3, "model_call"),
+        call(4, "generate_for_perf", stop_token_ids=[42]),
+    ]
+
+
 def test_a_question_naming_several_images_keeps_its_tags_as_plain_text():
     """MMStar row 1305 names two images MMStar joins into one, and a question with one tag keeps it for MoLE."""
     several = {"question": "Given the data.<image 1>With L1 regularization.<image 2>Which option is correct?"}
@@ -93,9 +128,23 @@ def test_evaluate_rejects_a_dataset_it_has_no_scorer_for(tmp_path):
         genai_accuracy.evaluate(tmp_path, {"imagenet-2012-val": tmp_path}, {}, tmp_path / "out")
 
 
+@pytest.mark.parametrize(("limits", "message"), [
+    ({"ifeval-val": 1}, "No dataset for limits.*ifeval-val"),
+    ({"gsm8k-val": 0}, "gsm8k-val.*positive"),
+    ({"gsm8k-val": -1}, "gsm8k-val.*positive"),
+    ({"gsm8k-val": 1.5}, "gsm8k-val.*positive"),
+    ({"gsm8k-val": True}, "gsm8k-val.*positive"),
+])
+def test_evaluate_rejects_bad_limits_before_scoring(tmp_path, limits, message):
+    with pytest.raises(ValueError, match=message):
+        genai_accuracy.evaluate(tmp_path, {"gsm8k-val": tmp_path}, limits, tmp_path / "out")
+
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize("limit", ["gsm8k-val", "gsm8k-val=0", "gsm8k-val=all", "=80"])
 def test_a_script_rejects_a_limit_that_names_no_dataset_and_count(tmp_path, limit):
-    spec = importlib.util.spec_from_file_location("accuracy", script("qwen3_0_6b"))
+    spec = importlib.util.spec_from_file_location("accuracy", script("qwen3_1_7b"))
     accuracy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(accuracy)
     with pytest.raises(SystemExit):
@@ -112,15 +161,15 @@ def mole_report() -> dict:
 
 def test_a_mole_accuracy_report_is_published_as_a_llima_run(tmp_path):
     compiled = tmp_path / "_compiled"
-    registered_build(compiled, "qwen3_0_6b", "w4a16", ["model"])
-    profile = compiled / "qwen3_0_6b/w4a16"
+    registered_build(compiled, "qwen3_1_7b", "w4a16", ["model"])
+    profile = compiled / "qwen3_1_7b/w4a16"
     manifest = profile / "model/deployment-manifest.json"
     manifest.write_text("{}")
     (profile / "compile-outputs.json").write_text(json.dumps({"outputs": [{
         "component_id": "model", "artifact_path": "model/deployment-manifest.json",
         "artifact_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
     }]}))
-    calls, result = publish(tmp_path, "qwen3_0_6b", "w4a16", "accuracy", mole_report())
+    calls, result = publish(tmp_path, "qwen3_1_7b", "w4a16", "accuracy", mole_report())
     assert result["run_type"] == "model_accuracy"
     created = next(body for _, path, body in calls if path == "/v1/runs")
     assert created["environment"]["toolchain_version"] == RUNTIME["llima"]

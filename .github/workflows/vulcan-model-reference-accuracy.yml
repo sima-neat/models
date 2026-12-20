@@ -66,17 +66,7 @@ jobs:
           python-version: "3.12"
       - name: Check model selection and install the Dataset Registry
         shell: bash
-        run: |
-          [[ "$MODEL_ID" =~ ^[a-z][a-z0-9_]*$ ]]
-          [[ "$MODE" =~ ^(datasets|validate|score)$ ]]
-          test -f "models/$MODEL_ID/scripts/baseline_accuracy.py"
-          nvidia-smi --query-gpu=name,memory.total --format=csv
-          python -m venv "$RUNNER_TEMP/registry"
-          registry_python="$RUNNER_TEMP/registry/bin/python"
-          "$registry_python" -m pip install . sima-cli==2.1.25
-          export PATH="$RUNNER_TEMP/registry/bin:$PATH"
-          sima-cli neat install --help
-          scripts/install_dataset_registry.sh "$registry_python" "$DATASET_REGISTRY_ENVIRONMENT"
+        run: scripts/prepare_reference_accuracy.sh
       - name: Assume the dataset reader role
         id: reader
         uses: aws-actions/configure-aws-credentials@v6
@@ -94,39 +84,21 @@ jobs:
           AWS_REGION: ${{ needs.config.outputs.dataset_aws_region }}
           AWS_DEFAULT_REGION: ${{ needs.config.outputs.dataset_aws_region }}
           SIMA_DATASET_S3_URI: s3://${{ needs.config.outputs.dataset_bucket }}
-        run: |
-          export REGISTRY_PYTHON="$RUNNER_TEMP/registry/bin/python"
-          export DATASET_CACHE="$RUNNER_TEMP/cache" DATASET_LOCK="$RUNNER_TEMP/prepare.lock"
-          scripts/unpack_benchmark_datasets.sh "models/$MODEL_ID" w4a16 "$RUNNER_TEMP/datasets" > "$RUNNER_TEMP/pins.jsonl"
-          test -s "$RUNNER_TEMP/pins.jsonl"
-          jq -r '"Verified " + .name + " (" + .sha256 + ")"' "$RUNNER_TEMP/pins.jsonl" >> "$GITHUB_STEP_SUMMARY"
+          REGISTRY_PYTHON: ${{ runner.temp }}/registry/bin/python
+          DATASET_CACHE: ${{ runner.temp }}/cache
+          DATASET_LOCK: ${{ runner.temp }}/prepare.lock
+        run: scripts/unpack_benchmark_datasets.sh "models/$MODEL_ID" w4a16 "$RUNNER_TEMP/datasets" > "$RUNNER_TEMP/pins.jsonl"
+      - name: Record verified dataset pins
+        run: jq -er '"Verified " + .name + " (" + .sha256 + ")"' "$RUNNER_TEMP/pins.jsonl" >> "$GITHUB_STEP_SUMMARY"
       - name: Install reference dependencies
         if: inputs.mode != 'datasets'
-        run: |
-          python -m pip install -r tools/model_report/requirements-genai-baseline.txt
-          python -m pip install --no-deps lmms-eval==0.7.3
-          python -m nltk.downloader -q punkt_tab
+        run: scripts/install_reference_dependencies.sh
       - name: Run the model's standalone baseline script
         if: inputs.mode != 'datasets'
         shell: bash
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          args=()
-          while IFS= read -r dataset; do
-            args+=(--dataset "$dataset")
-          done < <(jq -r '.name + "=" + .directory' "$RUNNER_TEMP/pins.jsonl")
-          if [[ "$MODE" == validate ]]; then
-            args+=(--validate-only)
-          fi
-          PYTHONPATH=tools python "models/$MODEL_ID/scripts/baseline_accuracy.py" "${args[@]}" --output reference
-          if [[ "$MODE" == score ]]; then
-            {
-              echo '~~~yaml'
-              cat reference/reference-metrics.yaml
-              echo '~~~'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: scripts/run_reference_accuracy.sh
       - name: Save aggregate results only
         if: inputs.mode == 'score'
         uses: actions/upload-artifact@v7

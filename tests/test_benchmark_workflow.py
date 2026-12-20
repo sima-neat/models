@@ -1423,12 +1423,12 @@ def test_accuracy_runner_passes_only_verified_local_resources(tmp_path, supporti
 
 
 def test_accuracy_runner_scores_an_llm_offline_in_moles_python(tmp_path):
-    arguments = accuracy_runner(tmp_path, deployment=True, samples=80, model=("qwen3_0_6b", "w4a16"),
+    arguments = accuracy_runner(tmp_path, deployment=True, samples=80, model=("qwen3_1_7b", "w4a16"),
                                 dataset_name="gsm8k-val")
 
     invocation = json.loads((tmp_path / "invocation.json").read_text())
     assert invocation == {"python": "mole-python", "environment": {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1"}}
-    deployment = tmp_path / "compiled with spaces/qwen3_0_6b/w4a16/deployment"
+    deployment = tmp_path / "compiled with spaces/qwen3_1_7b/w4a16/deployment"
     assert arguments[arguments.index("--deployment") + 1] == str(deployment)
     # MoLE's scorer takes each dataset's samples by the dataset's name.
     assert arguments[arguments.index("--limit") + 1] == "gsm8k-val=80"

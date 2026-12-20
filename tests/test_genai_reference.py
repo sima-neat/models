@@ -1,6 +1,8 @@
 """The GPU workflow runs the same reference script as a host and publishes only aggregate scores."""
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,34 @@ def test_workflow_keeps_the_dataset_role_out_of_model_execution():
     upload, = [step for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
     assert upload["if"] == "inputs.mode == 'score'"
     assert upload["with"]["path"].splitlines() == ["reference/reference-metrics.yaml", "reference/reference.json"]
+
+
+@pytest.mark.parametrize("mode", ["validate", "score"])
+def test_reference_runner_passes_every_pin_and_only_publishes_scores(tmp_path, mode):
+    model = tmp_path / "models/example/scripts"
+    model.mkdir(parents=True)
+    (model / "baseline_accuracy.py").write_text(
+        "import json, sys, pathlib\n"
+        "pathlib.Path('args.json').write_text(json.dumps(sys.argv[1:]))\n"
+        "if '--validate-only' not in sys.argv:\n"
+        "    pathlib.Path('reference').mkdir()\n"
+        "    pathlib.Path('reference/reference.json').write_text('{}')\n"
+        "    pathlib.Path('reference/reference-metrics.yaml').write_text('score: 0.8\\n')\n"
+    )
+    pins = [{"name": "gsm8k-val", "directory": "text data"}, {"name": "realworldqa-val", "directory": "images"}]
+    (tmp_path / "pins.jsonl").write_text("".join(json.dumps(pin) + "\n" for pin in pins))
+    summary = tmp_path / "summary"
+    env = dict(os.environ, MODEL_ID="example", RUNNER_TEMP=str(tmp_path), MODE=mode, GITHUB_STEP_SUMMARY=str(summary))
+
+    subprocess.run([ROOT / "scripts/run_reference_accuracy.sh"], cwd=tmp_path, env=env, check=True)
+
+    args = ["--dataset", "gsm8k-val=text data", "--dataset", "realworldqa-val=images"]
+    if mode == "validate":
+        args.append("--validate-only")
+        assert not summary.exists()
+    else:
+        assert "score: 0.8" in summary.read_text()
+    assert json.loads((tmp_path / "args.json").read_text()) == [*args, "--output", "reference"]
 
 
 @pytest.mark.parametrize("validate_only", [True, False])

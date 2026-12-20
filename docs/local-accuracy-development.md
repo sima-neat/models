@@ -276,7 +276,7 @@ DevKit, because `accuracy.py` imports `model_inputs.subset` and
 ### LLMs and VLMs
 
 A model that LLiMa compiles and that generates text is scored with MoLE in place
-of PyNeat. Every LLM and VLM has the same `scripts/accuracy.py`, which passes
+of PyNeat. For models with an accuracy stage, `scripts/accuracy.py` passes
 the datasets `model.yaml` declares to `evaluate` in
 [`genai_accuracy.py`](../tools/model_report/genai_accuracy.py). It scores each
 dataset in turn on the deployment's MoLE server on the DevKit and writes one
@@ -316,9 +316,13 @@ does and unpack the dataset archive:
 
 ```bash
 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 PYTHONPATH=tools /media/nvme/llima/mole-venv/bin/python \
-  models/qwen3_0_6b/scripts/accuracy.py --deployment <deployment folder> \
+  models/qwen3_1_7b/scripts/accuracy.py --deployment <deployment folder> \
   --dataset gsm8k-val=<extracted dataset> --limit gsm8k-val=80 --output /media/nvme/neat-tests/qwen3-accuracy
 ```
+
+Each `--limit` must name a supplied dataset and fit its split. For text generation,
+the scorer preserves the checkpoint’s end tokens alongside the task’s stops.
+Compare the same prompts with the same stopping rules on both devices.
 
 The report names LLiMa and MoLE in place of PyNeat. Beside it, each dataset gets
 a folder named after it with MoLE's server log: the script saves each GSM8K
@@ -353,10 +357,10 @@ can affect the generated tokens.
    Hugging Face account or pass `--checkpoint <folder>` with your own copy of that
    revision. Check the revision yourself when using a local folder.
 
-3. Check one input per dataset before scoring. For example, run Qwen3 0.6B on GSM8K.
+3. Check one input per dataset before scoring. For example, run Qwen3 1.7B on GSM8K.
 
    ```bash
-   PYTHONPATH=tools python models/qwen3_0_6b/scripts/baseline_accuracy.py \
+   PYTHONPATH=tools python models/qwen3_1_7b/scripts/baseline_accuracy.py \
      --dataset gsm8k-val=<extracted-directory> --output reference --validate-only
    ```
 

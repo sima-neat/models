@@ -510,10 +510,10 @@ def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
 def test_only_genai_accuracy_reruns_when_the_mole_scorer_changes(tmp_path: Path, scorer: str) -> None:
     """A change to the MoLE scorer or to the MoLE it installs reruns the accuracy of a model that MoLE measures,
     and no other model's."""
-    _copy_repository(tmp_path, "qwen3_0_6b")
+    _copy_repository(tmp_path, "qwen3_1_7b")
     shutil.copytree(ROOT / "models/rf_detr_small", tmp_path / "models/rf_detr_small")
     schema = tmp_path / "schemas" / "model.schema.json"
-    generator = load_and_validate_model(tmp_path / "models/qwen3_0_6b", schema)
+    generator = load_and_validate_model(tmp_path / "models/qwen3_1_7b", schema)
     detector = load_and_validate_model(tmp_path / "models/rf_detr_small", schema)
 
     def fingerprints() -> list[str]:
