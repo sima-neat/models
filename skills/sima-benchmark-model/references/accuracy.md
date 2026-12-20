@@ -359,15 +359,23 @@ mode.
 
 When no published score matches the package's setup, a model can report an FP32
 baseline measured with the unquantized source model on a host. Check the
-model's `scripts/fp32_baseline_accuracy.py` for the source and scoring protocol.
-For example, SuperGlue Outdoor runs the FP32 graph with ONNX Runtime and
-reuses scoring from `accuracy.py`.
+model's `scripts/baseline_accuracy.py`, or `scripts/fp32_baseline_accuracy.py`
+in earlier models, for the source and scoring protocol. For example, SuperGlue
+Outdoor runs the FP32 graph with ONNX Runtime and reuses scoring from `accuracy.py`.
+
+`baseline_accuracy.py` runs the model's converted ONNX graph in FP32 with ONNX
+Runtime, on CUDA with TF32 disabled when `onnxruntime-gpu` is installed and
+otherwise on the CPU, without PyNeat. It takes `--model-dir`, `--dataset NAME=DIR`
+and `--output`, and `--validate-only` checks one image without writing scores. It
+writes `reference.json`, which records each graph's sha256 and the evaluated
+sample count, and `reference-metrics.yaml`, a candidate `reference_metrics` entry.
+Check both before trusting the score; the script does not edit `model.yaml`.
 
 Follow `accuracy.py` as closely as possible when selecting samples, preprocessing
 inputs, decoding predictions and scoring results. Report any differences that
 could affect the scores. The gap alone cannot isolate quantization loss.
 
-For example, YOLO26s uses native BoxDecode on the DevKit. Its host baseline picks
+For example, YOLO26 S, M, L and X use native BoxDecode on the DevKit. Their host baseline picks
 one class per cell, ranks candidates across all three scales and keeps up to 300
 without NMS. Ranking every class at every cell can raise small-object recall even
 with the same network outputs. Compare both paths on the same images before

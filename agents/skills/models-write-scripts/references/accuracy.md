@@ -251,5 +251,5 @@ rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories
 - Test the scheduling contract as [Accuracy scheduling](../../models-write-tests/references/model-tests.md#accuracy-scheduling)
   says, and the [host imports](../../models-write-tests/references/model-tests.md#host-imports) the FP32
   baseline and a DevKit rely on.
-- Before changing a helper, check whether [`fp32_baseline_accuracy.py`](fp32-baseline-accuracy.md)
+- Before changing a helper, check whether the [baseline script](fp32-baseline-accuracy.md)
   imports it.

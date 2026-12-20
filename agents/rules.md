@@ -274,13 +274,15 @@ later or never. Apply them while you write.
   results that could silently corrupt predictions. Rely on a documented runtime guarantee
   when it covers the same case. Keep a check if removing it would hide or delay a failure
   or make the error harder to understand.
-- **Keep the FP32 baseline a separate reference run.** `fp32_baseline_accuracy.py`
-  scores the source model, and its docstring names the steps it shares with the
-  compiled path and the steps it replaces, as Nemotron 80 ms's names its shared
-  windowing, frontend and decoding. Before changing or removing a helper in
-  `accuracy.py` or `inference.py`, check whether the FP32 script imports it. Move
-  processing only the reference needs into the FP32 script, and keep its
-  methodology and results unchanged unless the change is about them.
+- **Keep the baseline a separate reference run.** `baseline_accuracy.py`, or an
+  earlier model's `fp32_baseline_accuracy.py`, scores the source model, and its
+  docstring names the steps it shares with the compiled path and the steps it
+  replaces, as Nemotron 80 ms's names its shared windowing, frontend and decoding.
+  Before changing or removing a helper in `accuracy.py` or `inference.py`, check
+  whether a baseline script imports it. Move processing only the reference needs
+  into the baseline script, and keep its methodology and results unchanged unless
+  the change is about them. A person reviews `baseline_accuracy.py`'s
+  `reference.json` and `reference-metrics.yaml` before the entry enters `model.yaml`.
   Reuse dataset and scoring functions from `accuracy.py`. Match preprocessing
   and decoding as closely as practical with existing host operations. Document
   native substitutions. A difference between pipelines cannot by itself

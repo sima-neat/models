@@ -32,7 +32,7 @@ pinned ONNX without conversion (ResNet-50) → compile.py, one profile
       ├─ accuracy.py scores predictions
       └─ performance.py times the workload
 
-host: fp32_baseline_accuracy.py scores the unquantized model with the
+host: baseline_accuracy.py (earlier: fp32_baseline_accuracy.py) scores the unquantized model with the
       evaluation steps it shares with accuracy.py
 ```
 
@@ -69,7 +69,7 @@ model needs.
 | `calibration.py` | at least one of `prepare_calibration_data`, `preprocess_image`, `fidelity_samples` |
 | `quantize.py` | at least one of `quantization_config`, `apply_mixed_precision` |
 | `compile.py` | `compile_model`, `main` |
-| any other executable script, such as `inference.py`, `accuracy.py`, `performance.py` or `fp32_baseline_accuracy.py` | `main` |
+| any other executable script, such as `inference.py`, `accuracy.py`, `performance.py`, `baseline_accuracy.py` or `fp32_baseline_accuracy.py` | `main` |
 
 Use the names in each guide for steps the model needs. For example, a recipe with only
 `quantization_config` already satisfies the quantization rule. Adding an empty

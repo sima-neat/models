@@ -1,6 +1,10 @@
-# `fp32_baseline_accuracy.py`
+# `baseline_accuracy.py` and `fp32_baseline_accuracy.py`
 
 ## Purpose
+
+A new baseline is `baseline_accuracy.py` with a `reference_metrics` entry of origin `baseline`.
+Earlier models keep `fp32_baseline_accuracy.py` and origin `fp32_baseline`; leave them unless
+the change is about them. Both follow this guide.
 
 Run the source model on the host as a [separate reference](../../../rules.md#benchmark).
 Follow `accuracy.py` as closely as possible: import its sample draw, preprocessing,
@@ -17,7 +21,17 @@ cell–class pair instead can raise recall even when the network outputs are ide
 
 ## Interfaces
 
-Read this model’s `--help` and docstring before editing. A graph-based run uses
+`baseline_accuracy.py` keeps the interface
+[`tools/model_report/onnx_baseline.py`](../../../../tools/model_report/onnx_baseline.py) defines,
+as [YOLO26s](../../../../models/yolo26s/scripts/baseline_accuracy.py) shows:
+`--model-dir DIR --dataset NAME=DIR --output DIR [--validate-only]`. It reads the sample
+count and the one accuracy dataset from `model.yaml`, runs the conversion output in FP32 with
+ONNX Runtime (CUDA with TF32 disabled when available, otherwise the CPU, never a silent
+fallback), and writes `reference.json` and a candidate `reference-metrics.yaml` for a person to
+review. It never edits `model.yaml`. A GenAI model packaged as a deployment folder may instead
+run the pinned source checkpoint in the dtype its authors evaluate; record that in `conditions`.
+
+For `fp32_baseline_accuracy.py`, read this model’s `--help` and docstring before editing. A graph-based run uses
 the converted ONNX files and their runtime assets. Whisper uses `--checkpoint`
 and a framework model. Preserve the existing dataset arguments, dependencies,
 sample limit and any prepared inputs such as prompt embeddings. Give a copyable command with
@@ -30,8 +44,8 @@ Those names and their host imports are its interface. Keep them importable witho
 Model Compiler, and keep declared subset and full-set evaluation working. Rename or move one only
 together with every baseline that imports it.
 
-`--output` names a standalone JSON **file** with the baseline metrics and
-model-specific details. Keep its keys and any stdout summary intact. The
+For `fp32_baseline_accuracy.py`, `--output` names a standalone JSON **file** with the baseline
+metrics and model-specific details. Keep its keys and any stdout summary intact. The
 DevKit runner writes `model-report.json` separately.
 
 ## Shape
@@ -72,10 +86,17 @@ Name a multi-step image loader inside `predict`, as
   can break it unnoticed. Check its imports before such a change and run it afterwards.
 - A change to its methodology changes the published reference. Keep methodology and results
   unchanged unless the change is about them, and state the new result in the pull request.
+- A changed `model.yaml` score comes from a reviewed `reference-metrics.yaml` or the script's
+  printed output, never from an estimate. When the new baseline is not comparable with a
+  published score, keep that score commented out with the reason, as
+  [reference metrics](../../../../docs/metadata-schema.md#reference-metrics) describes. The
+  8% reference check applies unchanged.
 
 ## Checks
 
 - Run it on the same sample as `accuracy.py` and compare with the published `reference_metrics`.
+- For `baseline_accuracy.py`, run `--validate-only` first, then check that `reference.json`
+  names the conversion output's sha256 and the expected sample count.
 - Import the baseline with PyNeat, AFE and `sima_utils` blocked, as
   [host imports](../../models-write-tests/references/model-tests.md#host-imports) shows. After
   changing a shared helper, check that the intermediate files and results still match.

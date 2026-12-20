@@ -339,10 +339,44 @@ For another model, run its `accuracy.py --help` after the export for the argumen
 When no published score matches the package's setup, such as SuperGlue's 512
 keypoints from a 640x480 image, the model page can show an FP32 baseline instead:
 what the unquantized source model scores on the same inputs (and normally the same
-protocol). Run `scripts/fp32_baseline_accuracy.py` on a host. Check the samples,
+protocol). Run the model's baseline script on a host. Check the samples,
 preprocessing, decoding and scorer before attributing a score difference to
 quantization. A shared scorer alone does not establish that the predictions
 were produced the same way.
+
+A new baseline is `scripts/baseline_accuracy.py`, as YOLO26 S, M, L and X have. It
+runs the pinned conversion output with the same graph topology, sample IDs, inputs,
+decoding rules and scorer as `accuracy.py`, with host operations standing in for Neat
+kernels such as BoxDecode. It runs in FP32 with ONNX Runtime: on CUDA with TF32 disabled
+when `onnxruntime-gpu` is installed, otherwise on the CPU. It needs no PyNeat. From
+the repository root, with `$dataset` the extracted COCO val2017 directory:
+
+```bash
+scripts/run_model_conversion.sh models/yolo26s default build/yolo26s/onnx
+python -m pip install -e '.[dev]' -r models/yolo26s/scripts/requirements-accuracy.txt
+python models/yolo26s/scripts/baseline_accuracy.py --model-dir build/yolo26s/onnx \
+  --dataset "coco-2017-val=$dataset" --output build/yolo26s/baseline --validate-only
+python models/yolo26s/scripts/baseline_accuracy.py --model-dir build/yolo26s/onnx \
+  --dataset "coco-2017-val=$dataset" --output build/yolo26s/baseline
+```
+
+`--validate-only` runs one selected image and writes nothing. The full run scores the
+images `accuracy.py` scores, `accuracy.samples` of them or the whole split, and refuses an `--output` that already holds results. It writes:
+
+- `reference.json`: the sha256 and provider of each graph, the package versions, the
+  declared dataset, the sample counts and a sha256 of the image IDs, for review.
+- `reference-metrics.yaml`: a candidate `reference_metrics` entry with
+  `origin: baseline` and `script: scripts/baseline_accuracy.py`.
+
+Review both before copying the entry into `model.yaml`: the graph sha256 against the
+conversion output the builds compiled, the sample count against `accuracy.samples`, and the conditions.
+The script never edits `model.yaml`. A GenAI model packaged as a deployment folder has
+no graph to run; its baseline may run the pinned source checkpoint in the dtype its
+authors evaluate, recorded in `conditions`.
+
+Earlier models keep `scripts/fp32_baseline_accuracy.py` and its `fp32_baseline` entry.
+The rest of this section covers those scripts, which take `--limit` instead of reading
+`accuracy.samples`.
 
 For Nemotron 320 ms, pass `--limit 1000` to the baseline script. For Parakeet
 TDT 0.6B v3 and both Fluid Speech Pro modes, pass `--limit 2000`. These limits
@@ -370,16 +404,20 @@ python models/superglue_outdoor/scripts/fp32_baseline_accuracy.py \
 Run it with the package versions `scripts/requirements-accuracy.txt` pins, because a new
 release of an image library can change the resized pixels and move the score.
 
-Copy its metrics into a `reference_metrics` entry with `origin: fp32_baseline`
+Copy its metrics into a `reference_metrics` entry with `origin: fp32_baseline`,
+or `origin: baseline` for `baseline_accuracy.py`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
-its output in the pull request. When the baseline uses a different decoding
+its output in the pull request. When a published score in `model.yaml` comes from a
+different test, keep it commented out with the reason, as
+[reference metrics](metadata-schema.md#reference-metrics) describes. When the baseline uses a different decoding
 protocol from the deployment (such as Whisper's OpenAI standard decoding beside
 a greedy deployment), record that protocol in `conditions`, set
 `accuracy_gate: false`, and explain the difference in `note` (which requires
 code owner approval) so the score displays without gating the 8% reference
 check. No stage runs the script and no fingerprint includes it, so adding or
-editing it reruns nothing, and the ONNX you convert locally need not match the
-sha256 of the file Vulcan Model Convert published.
+editing it reruns nothing. An `fp32_baseline_accuracy.py` run on a local conversion need
+not match the sha256 of the file Vulcan Model Convert published; `reference.json` records
+the sha256 `baseline_accuracy.py` ran, so a reviewer can compare it.
 
 ### Report and publication
 

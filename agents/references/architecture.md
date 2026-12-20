@@ -62,7 +62,7 @@ model.yaml + verified upstream source
   → audited MPK per component → model package
   → inference.py class → standalone CLI, accuracy.py, performance.py
 
-host: fp32_baseline_accuracy.py → same shared defaults, preprocessing, decoding and scoring
+host: baseline_accuracy.py, or the earlier fp32_baseline_accuracy.py → same shared defaults, preprocessing, decoding and scoring
 ```
 
 A model with a pinned compiler-ready ONNX and no conversion starts at `compile.py`. CI checks
@@ -79,7 +79,7 @@ only the generic public names each file defines; review judges the engineering
 | `inference.py` | The standalone class and CLI ([one inference pipeline](#one-inference-pipeline)) | each benchmark that imports it |
 | `accuracy.py`, `utils/accuracy_helpers.py` | Sample selection, prediction, scoring, and the report | accuracy |
 | `performance.py`, `utils/performance_helpers.py` | The input check, timing, and the report | performance |
-| `fp32_baseline_accuracy.py` | The floating-point reference run | nothing |
+| `baseline_accuracy.py`, or the earlier `fp32_baseline_accuracy.py` | The source-model reference run on a host; `baseline_accuracy.py` writes a candidate `reference_metrics` entry for review | nothing |
 
 Before moving code between these files, list every consumer of what moves: `calibration.py`
 can serve a conversion check, the compile, a benchmark and the FP32 baseline at once. The
@@ -142,7 +142,7 @@ accuracy.py     → CPU prefetch → configured handles: bounded push/pull, or i
                 → ordered predictions → dataset format → scoring
 performance.py  → image or features: infer on selected sample → close runners → time components or pipeline
                 → speech: warm up → time recordings with fresh state
-fp32_baseline_accuracy.py → source model → reference protocol → scoring
+baseline_accuracy.py       → conversion output → reference protocol → scoring → reference-metrics.yaml
 ```
 
 - Two independent packages can share a [CLI example](../skills/models-write-scripts/references/inference.md#composing-models).

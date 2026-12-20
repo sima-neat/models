@@ -440,7 +440,7 @@ Model package folder: the MPK of each component and any runtime files
 
 All three callers use the class with the same defaults, so the benchmarks
 measure the predictions your application gets. A model with
-`scripts/fp32_baseline_accuracy.py` also scores the source model without an MPK,
+`scripts/baseline_accuracy.py`, or `scripts/fp32_baseline_accuracy.py` in earlier models, also scores the source model without an MPK,
 as a separate reference for the accuracy of the compiled model. YOLO26n has none.
 
 1. `model.yaml` names the official model and pins its files, so everyone starts from the

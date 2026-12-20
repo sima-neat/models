@@ -483,7 +483,7 @@ Each file under `scripts/` belongs to the stages that run it:
 | `inference.py` | the benchmarks that import it |
 | `accuracy.py`, `utils/accuracy_helpers.py` | accuracy |
 | `performance.py`, `utils/performance_helpers.py` | performance |
-| `fp32_baseline_accuracy.py` | none |
+| `baseline_accuracy.py`, `fp32_baseline_accuracy.py` | none |
 
 The shared model loader, `tools/model_registry/model.py`, is an input to
 every ONNX compile fingerprint, and so are the shared compile helpers,
@@ -515,7 +515,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | the Convert workflow, `scripts/run_model_conversion.sh`, or the registry's conversion, fetch or source code | nothing. When the change alters converted output, raise `FINGERPRINT_VERSION` in `conversion.py`, and every conversion-backed model then needs Convert again. |
 | a model's `resources`: a source pin or an `install_path` | that model's compilation, and the stages after it |
 | a model's tests, or `scripts/run_model_tests.sh` | nothing. The changed test runs the next time its stage runs. |
-| a model's `fp32_baseline_accuracy.py` | nothing; no stage runs it |
+| a model's `baseline_accuracy.py` or `fp32_baseline_accuracy.py` | nothing; no stage runs it |
 | `tools/model_inputs/package.py` | only the benchmark stages that import `model_inputs.package` |
 | a model's `inference.py` | only the benchmark stages of that model that import `inference` |
 | a model's `performance.py`, its requirements, or `performance` declaration, including `scope` | that model's performance stages |
@@ -717,7 +717,7 @@ next section describes.
 
 A build profile ships only when its accuracy is at most 8% below the source
 model's [reference score](concepts.md#reference-score), relative to that score.
-The reference score is the model's FP32 baseline on the dataset. Without one,
+The reference score is the model's baseline on the dataset. Without one,
 it is the score its authors published for the split the model evaluates. The
 check uses the first metric of that reference score that `expected` names. A
 dataset with no such reference score passes. Entries with `accuracy_gate: false`
