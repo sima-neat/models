@@ -21,7 +21,7 @@ def test_performance_meets_its_expected_values(
 
 def test_performance_records_each_components_execution_plan(performance: dict[str, Any]) -> None:
     assert performance["scope"] == "components" and "metrics" not in performance
-    assert list(performance["components"]) == ["image_encoder", "text_encoder"]
+    assert set(performance["components"]) == {"image_encoder", "text_encoder"}
     for item in performance["components"].values():
         assert item["workload"].count("Not timed:") == 1
         plan = item["execution_plan"]

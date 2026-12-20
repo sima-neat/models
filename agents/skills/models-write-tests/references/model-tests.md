@@ -74,7 +74,7 @@ and observable results where possible.
 | `compile.py` | `build/test_compile.py` | Check the package a customer receives, including component interfaces, precision and declared fidelity. Exercise model-specific failure paths such as a missing calibration dataset. |
 | `inference.py` | An enabled benchmark file | [Standalone inference](#standalone-inference). |
 | `accuracy.py`, `baseline_accuracy.py` | `benchmark/test_accuracy.py` | Check measured metrics, population, scorer inputs, baseline differences and any [scheduling](#accuracy-scheduling) that can change results. |
-| `performance.py` | `benchmark/test_performance.py` | Check throughput, the input actually timed and [MLA statistics](../../../../docs/benchmarking.md#mla-profiling). Distinguish a prepared tensor from a 720p frame. A failed prediction must prevent timing. |
+| `performance.py` | `benchmark/test_performance.py` | Check throughput, the input actually timed and [MLA statistics](../../../../docs/benchmarking.md#mla-profiling). Distinguish a prepared tensor from a 720p frame. A failed prediction must prevent timing. Serialization can reorder the saved `components` mapping, so check its IDs by name with `set(...)` and test execution order in a functional test. |
 
 Test the shared MPK parser's malformed archives once in the
 [repository tests](repository-tests.md). In a model, check its own archive.
