@@ -27,7 +27,7 @@ def parse_args(script: str, description: str, argv: list[str] | None) -> argpars
     args.model_id = directory.name
     accuracy = yaml.safe_load((directory / "model.yaml").read_text())["accuracy"]
     (args.pin,) = accuracy["datasets"]
-    args.limit = accuracy.get("samples")
+    args.limit = args.pin.get("samples", accuracy.get("samples"))
 
     expected = f"{args.pin['id']}-{args.pin['variant']}"
     name, _, path = args.dataset.partition("=")
