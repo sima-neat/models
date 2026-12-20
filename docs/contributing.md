@@ -134,8 +134,9 @@ can judge the change without running it:
 - **One block per changed model:** the upstream source and revision, the license and its
   redistribution terms, the components in run order, each graph rewrite with its reason, the
   quantization and compiler options of each build profile, the variants, the accuracy dataset,
-  the reference the result is judged against (an ONNX model's reviewed baseline, or for
-  another format a published score) and where that score comes from, and a table with each variant's performance and accuracy.
+  and a table with each variant's performance and accuracy. Give the reference used for
+  each dataset, if any, and its source. Use the measured baseline when available.
+  Only non-ONNX models can fall back to a published score for the evaluated split.
 - **Not verified:** each stage or check that did not run, and why.
 - **Tested locally:** which stages you ran for each build and whether each passed:
   compilation, MPK verification, the compile tests, performance, and accuracy.

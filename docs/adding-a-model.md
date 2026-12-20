@@ -717,30 +717,31 @@ next section describes.
 
 ### Comment out a variant far below its reference score
 
-A build profile ships only when its accuracy is at most 8% below the source
-model's [reference score](concepts.md#reference-score), relative to that score.
-The reference score is the model's matched baseline on the dataset. An ONNX
-model never falls back to a published score: a dataset without a recorded baseline
-passes this check until the baseline is recorded. A model that is not ONNX falls
-back to the score its authors published for the split the model evaluates. The
-check uses the first metric of the reference score that `expected` names. Entries with `accuracy_gate: false`
-(which require a `note` explaining the protocol difference and code owner
-approval) do not gate this check; a baseline among them still appears on the model page. Every model uses
-this limit, `ACCURACY_ALLOWED_REFERENCE_DROP` in
+A build's primary accuracy metric must stay within 8% of its
+[reference score](concepts.md#reference-score) in the worse direction. For
+example, mAP may fall by up to 8%, while a depth error may rise by up to 8%.
+The check uses the first reference metric that `expected` names.
+
+For ONNX, record the matched FP32 baseline for each dataset. Until it is
+recorded, CI skips the reference comparison. Only other model formats can fall
+back to the authors' score for the evaluated split. The check ignores entries
+with `accuracy_gate: false`. These require a `note` explaining the protocol
+difference and code owner approval. The model page still shows measured baselines.
+
+The shared limit is `ACCURACY_ALLOWED_REFERENCE_DROP` in
 `tools/model_registry/model_tests.py`.
 
-Two checks apply it:
+Both of these checks apply the limit.
 
-- `model-registry validate` and `model-registry validate-models` fail when a
-  declared profile's `expected` accuracy is further below the reference score.
-  Loading a model does not apply this check, so staging, planning, publication,
-  and promotion still read a branch revision that declares such a profile.
-- The DevKit accuracy test fails when the measured accuracy is further below
-  the reference score, even when it passes against `expected`.
+- `model-registry validate` and `model-registry validate-models` check a
+  declared profile's `expected` accuracy. Staging, planning, publication, and
+  promotion can still load a revision whose expected accuracy fails the check.
+- The DevKit accuracy test checks the measured value, even when it passes
+  the separate 5% regression check against `expected`.
 
-For example, YOLO26l `w8a8` scored 0.4877 mAP with an earlier decoder, 7.8% below
-its baseline of 0.5287. The published 0.544 does not gate it. Requalify the build
-with the native decoder before enabling it again.
+For example, Depth Anything V2 Small `w8a8_mixed` scored 0.055556 AbsRel on
+NYU Depth V2. That is close to its previous DevKit expectation of 0.0559 but
+8.37% above the FP32 baseline of 0.051266. The reference check fails.
 
 When either check fails, comment the profile out in `model.yaml`, so that CI
 neither compiles nor benchmarks it. Commenting a profile out does not withdraw a
@@ -748,24 +749,29 @@ promoted build of it, and the model browser keeps listing that build while its
 promotion stands. Ask a maintainer to withdraw it on both `develop` and `main`
 ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
 
-Above the commented-out profile, write a comment that gives the metric, both
-values, and the gap. Name any setting the measurement used that the profile no
-longer shows, such as the calibration samples here:
+Record the metric, both scores and the gap above the disabled profile. Include
+settings that affected the measurement, such as the number of calibration samples.
 
 ```yaml
 build_profiles:
-  # The previous decoder scored 0.4877 mAP with 50 calibration samples, 7.8% below the baseline 0.5287.
-  # Requalify w8a8 with native BoxDecode against the matched baseline before enabling it.
-  # w8a8:
-  #   calibration_dataset: coco-2017-cal
+  # With 10 calibration samples, w8a8_mixed scored 0.055556 AbsRel on NYU Depth V2.
+  # That is 8.37% above the FP32 baseline of 0.051266, beyond the 8% limit.
+  # w8a8_mixed:
+  #   calibration_dataset: nyu-depth-v2-cal
   #   components:
   #     model:
-  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+  #       parameters:
+  #         precision: w8a8
+  #         input_name: pixel_values
+  #         input_shape: [1, 3, 518, 686]
+  #         calibration_samples: 10
+  #         bf16_regions: [normalization_residual, attention]
 ```
 
 Leave the profile's entries in `tests/tests.yaml`. Validation does not check
-the values of a profile `model.yaml` leaves out. Commenting a profile out
-reruns nothing for the model's other profiles.
+the values of a profile `model.yaml` leaves out. Disabling a profile in YAML
+does not invalidate the other profiles. Editing examples inside Python scripts
+changes the fingerprints of the stages that use those files.
 
 ### Run the tests locally
 

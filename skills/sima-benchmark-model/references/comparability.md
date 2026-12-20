@@ -81,16 +81,18 @@ pipelines. Isolate a step in a separate run before attributing a change to it.
 For detection, compare precision and recall by object size as well as overall
 mAP. A small change in mAP can hide a larger loss on small objects.
 
-CI tests a stage's values only when its entry in `tests.yaml` leaves
-`run_tests` at `true`. An entry with `run_tests: false` gives a `skip_reason`
-instead. The Models tests fail an accuracy score more than 5% below its expected
-value, and a throughput or `rtfx` more than 10% below. For ONNX models, CI also checks accuracy
-against the measured FP32 baseline for that dataset. A drop of more than 8% fails.
-Published scores help diagnose discrepancies but never gate an ONNX build or
-appear as the baseline on the model page. Other model formats can fall back to
-a published score for the same split when no baseline applies. Entries that set `accuracy_gate: false` are skipped. A metric
-whose better direction is lower may rise by that much instead. Every model
-shares these limits. The reference check uses the first metric of that
-reference that `tests.yaml` expects. A model's performance test can check more,
+Check `tests/tests.yaml` for `run_tests`. A disabled stage gives a `skip_reason`.
+For a stage with tests enabled, compare each result with the right number.
+
+- **DevKit regression.** Each accuracy metric can get up to 5% worse than
+  that build's expected value. Throughput and `rtfx` can fall by up to 10%.
+- **Reference accuracy.** The first metric in the reference that
+  the build expects can get up to 8% worse. For ONNX, the only reference is the
+  measured FP32 baseline on that dataset. Other formats can fall back to a
+  published score for the evaluated split. The check skips entries with
+  `accuracy_gate: false`. The model page shows only measured baselines.
+
+For lower-is-better metrics such as depth error, a rise is a regression.
+A model's performance test can check more,
 such as MLA stats with status `ok` and a 1280x720 benchmark frame, so read its
 `tests/benchmark/test_performance.py`.

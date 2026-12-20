@@ -189,22 +189,25 @@ def _reference_shortfall(
 
 
 def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[str, float]) -> tuple[str, float] | None:
-    """The metric and reference score a build profile's accuracy on one dataset is compared with, or None. The
-    reference is the model's baseline on the dataset, else, for a model that is not ONNX, the score published for
-    the split the model evaluates, and the metric is the first of that reference that tests.yaml expects. An ONNX
-    model is compared only with its measured FP32 baseline. Entries with accuracy_gate: false are skipped."""
+    """Use the first baseline metric the build expects on this dataset.
+
+    Only non-ONNX formats can fall back to a published score for the evaluated split.
+    """
     dataset = model["accuracy"]["datasets"][dataset_name]
     on_dataset = [
         entry
         for entry in model.get("reference_metrics", [])
         if entry["dataset"]["id"] == dataset["id"] and entry.get("accuracy_gate", True)
     ]
+    allow_published = model["components"][0]["interface"]["format"] != "onnx"
     baselines = [entry for entry in on_dataset if entry.get("origin") == "baseline"]
     published = [
         entry
         for entry in on_dataset
-        if entry.get("origin", "published") == "published" and entry["dataset"]["split"] == dataset["variant"]
-    ] if model["components"][0]["interface"]["format"] != "onnx" else []
+        if allow_published
+        and entry.get("origin", "published") == "published"
+        and entry["dataset"]["split"] == dataset["variant"]
+    ]
     reference = next(iter([*baselines, *published]), None)
     if reference is None:
         return None
