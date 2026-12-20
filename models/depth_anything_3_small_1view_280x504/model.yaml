@@ -59,9 +59,12 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: nyu-depth-v2, split: test}
-  conditions: >-
-    FP32 ONNX; 654 NYU test images; 280x504; original PNG/float32 depth;
-    Eigen crop; per-image inverse-depth scale/shift alignment.
-  note: NYU images center-cropped to 16:9.
-  metrics: {abs_rel: 0.08771951082427801, delta1: 0.9133138888479831}
+  dataset:
+    id: nyu-depth-v2
+    split: test
+  conditions: FP32 ONNX Runtime, 654 samples, 504x280 cover resize and center crop,
+    registered JPEG and millimeter-PNG archive, Eigen crop, per-image scale and shift
+    in inverse depth
+  metrics:
+    abs_rel: 0.0789655977407595
+    delta1: 0.9300433857857973

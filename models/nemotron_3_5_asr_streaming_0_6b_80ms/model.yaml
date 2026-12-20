@@ -81,6 +81,14 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 80 ms cached chunks; en-US language prompt; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0951, wer_as_written: 0.1201, cer: 0.0443}
+  dataset:
+    id: fleurs
+    split: test
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CUDAExecutionProvider;
+    80 ms cached chunks; en-US language prompt; a seeded sample of 200 of the 647
+    recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English
+    text normalization
+  metrics:
+    wer: 0.0927
+    wer_as_written: 0.1185
+    cer: 0.0428

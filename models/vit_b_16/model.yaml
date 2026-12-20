@@ -68,6 +68,16 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 50000 samples, resize to 224x224 without crop, Pillow
+    bilinear, mean and std 0.5
+  metrics:
+    top1_accuracy: 0.80326
+    top5_accuracy: 0.95486
 - source: https://github.com/google-research/vision_transformer/blob/64801f1b3b367b3611cc27a3d45cc22870a36fb3/README.md
   dataset: {id: imagenet-2012, split: val}
   conditions: 224x224

@@ -98,11 +98,27 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0462, wer_as_written: 0.0547, cer: 0.0196}
+  dataset:
+    id: fleurs
+    split: test
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CUDAExecutionProvider;
+    14-second windows with a 2-second chunk, log-mel features normalized per window;
+    greedy decoding; no language given; all 647 recordings of the fleurs-en-us-test
+    dataset; wer and cer after Whisper's English text normalization
+  metrics:
+    wer: 0.0462
+    wer_as_written: 0.0547
+    cer: 0.0196
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: librispeech, split: test-other}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; the seeded sample of 2,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0401, wer_as_written: 0.0428, cer: 0.0175}
+  dataset:
+    id: librispeech
+    split: test-other
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CUDAExecutionProvider;
+    14-second windows with a 2-second chunk, log-mel features normalized per window;
+    greedy decoding; no language given; a seeded sample of 2000 of the 2939 recordings
+    of the librispeech-val dataset; wer and cer after Whisper's English text normalization
+  metrics:
+    wer: 0.0401
+    wer_as_written: 0.0428
+    cer: 0.0175

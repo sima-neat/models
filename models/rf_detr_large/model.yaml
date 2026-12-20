@@ -53,8 +53,8 @@ calibrations:
 # compiles mid-run (sima-neat/vulcan#298), at the default size because a larger
 # runner did not shorten RF-DETR compiles (#118).
 build_profiles:
-  # No w8a8_w16a16: its COCO val2017 mAP of 0.499, measured with 50 calibration samples, is 11.7% below the
-  # published 0.565, more than the 8% that model-registry validate allows. quantize.py retains the settings.
+  # The previous COCO val2017 mAP was 0.499 with 50 calibration samples.
+  # That is 11.77% below the FP32 baseline of 0.5656. Requalify before enabling this build.
   # w8a8_w16a16:
   #   calibration_dataset: coco-2017-cal
   #   runner_market: on-demand
@@ -110,6 +110,26 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 704x704 stretch, ImageNet normalization,
+    300 proposals, top 300 box-class pairs, threshold 0.001
+  metrics:
+    coco_map: 0.565560365335274
+    coco_ap50: 0.7511220637753087
+    coco_ap75: 0.6130543813025978
+    coco_ap_small: 0.38990743659542776
+    coco_ap_medium: 0.610635873670577
+    coco_ap_large: 0.7398895945324241
+    coco_ar1: 0.4097276248078298
+    coco_ar10: 0.6808224568915208
+    coco_ar100: 0.7427662978157159
+    coco_ar_small: 0.5742707073211081
+    coco_ar_medium: 0.7947035619337857
+    coco_ar_large: 0.9091837986166484
 - source: https://github.com/roboflow/rf-detr/blob/56cdbbf57fc51c090f3aca398802d2cbc6703a05/README.md
   dataset: {id: coco-2017, split: val}
   conditions: 704x704

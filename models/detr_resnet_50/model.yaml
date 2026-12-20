@@ -76,9 +76,25 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; each image stretched to 640x640, ImageNet-normalized; all 100 queries scored; 5000 images
-  metrics: {coco_map: 0.3651, coco_ap50: 0.5584, coco_ap75: 0.3775, coco_ap_small: 0.1367, coco_ap_medium: 0.3918, coco_ap_large: 0.5893, coco_ar1: 0.3061, coco_ar10: 0.4759, coco_ar100: 0.514, coco_ar_small: 0.2254, coco_ar_medium: 0.5582, coco_ar_large: 0.7851}
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: 'FP32 ONNX Runtime, 5000 samples, 640x640 stretch, ImageNet normalization,
+    host DETR decode: softmax with no-object class, top 100 queries, threshold 0.0,
+    whole-pixel boxes'
+  metrics:
+    coco_map: 0.36450042113004244
+    coco_ap50: 0.5579517778339167
+    coco_ap75: 0.3777511815473925
+    coco_ap_small: 0.1363508967427013
+    coco_ap_medium: 0.3900997381895388
+    coco_ap_large: 0.5900876265819224
+    coco_ar1: 0.3058622970652496
+    coco_ar10: 0.47585343814857245
+    coco_ar100: 0.5139517163151922
+    coco_ar_small: 0.22564066191055843
+    coco_ar_medium: 0.5586519017433003
+    coco_ar_large: 0.7841945498353095
 
 # The published table, kept for reference and not shown:
 # reference_metrics:

@@ -51,9 +51,8 @@ calibrations:
 # Every profile requests on-demand because Spot runners repeatedly lost RF-DETR
 # compiles mid-run (sima-neat/vulcan#298).
 build_profiles:
-  # No w8a8_w16a16: its COCO val2017 mask mAP of 0.3877, on the seeded 2,000 images, is 10.0% below the
-  # published 0.431, more than the 8% that model-registry validate allows.
-  # quantize.py retains the settings.
+  # The previous COCO val2017 mask mAP was 0.3877 on 2,000 seeded images.
+  # That is 10.64% below the FP32 baseline of 0.4339. Requalify before enabling this build.
   # w8a8_w16a16:
   #   calibration_dataset: coco-2017-cal
   #   runner_market: on-demand
@@ -146,6 +145,24 @@ reference_metrics:
   metrics: {coco_mask_map: 0.431, coco_mask_ap50: 0.662}
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX from convert.py on ONNX Runtime CPU; images stretched to 384x384, decoded and scored as accuracy.py does; 5000 val2017 images
-  metrics: {coco_mask_map: 0.4306, coco_mask_ap50: 0.6665, coco_box_map: 0.5161}
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 2000 samples, 384x384 Pillow bilinear stretch, ImageNet
+    normalization, 100 proposals, top 100 box-class pairs, threshold 0.001, masks
+    resized bilinearly and cut at logit 0
+  metrics:
+    coco_mask_map: 0.4338738146522585
+    coco_mask_ap50: 0.6696962881901384
+    coco_mask_ap75: 0.45911799687036114
+    coco_mask_ap_small: 0.18658751133670545
+    coco_mask_ap_medium: 0.48116248520232435
+    coco_mask_ap_large: 0.6982886756919134
+    coco_mask_ar1: 0.3391929425477088
+    coco_mask_ar10: 0.5317512161737388
+    coco_mask_ar100: 0.5598995222975087
+    coco_mask_ar_small: 0.3118758332967695
+    coco_mask_ar_medium: 0.6294582739424578
+    coco_mask_ar_large: 0.8047871007657887
+    coco_box_map: 0.5186456334773815
+    coco_box_ap50: 0.7045433024390761

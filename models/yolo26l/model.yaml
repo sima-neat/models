@@ -49,7 +49,7 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # The previous decoder scored 0.4877 mAP with 50 calibration samples, 10.3% below the published 0.544.
+  # The previous decoder scored 0.4877 mAP with 50 calibration samples, 7.8% below the FP32 baseline of 0.5287.
   # Requalify w8a8 with native BoxDecode against the matched baseline before enabling it.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
@@ -73,21 +73,24 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX Runtime, 5000 images, 640x640 letterbox, one class per cell, top 300, threshold 0.001, no NMS
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, one class per cell,
+    top 300, threshold 0.001, no NMS
   metrics:
-    coco_map: 0.5287
-    coco_ap50: 0.7011
-    coco_ap75: 0.5781
-    coco_ap_small: 0.3353
-    coco_ap_medium: 0.5760
-    coco_ap_large: 0.6902
-    coco_ar1: 0.3879
-    coco_ar10: 0.6442
-    coco_ar100: 0.7011
-    coco_ar_small: 0.5105
-    coco_ar_medium: 0.7586
-    coco_ar_large: 0.8477
+    coco_map: 0.52874085222101
+    coco_ap50: 0.701090429905859
+    coco_ap75: 0.5781110069858042
+    coco_ap_small: 0.3353000188572507
+    coco_ap_medium: 0.5759516586908378
+    coco_ap_large: 0.6901693925371096
+    coco_ar1: 0.38787311109715433
+    coco_ar10: 0.6441768379397667
+    coco_ar100: 0.7011441228559149
+    coco_ar_small: 0.5105155870599271
+    coco_ar_medium: 0.7585966313073261
+    coco_ar_large: 0.8477102648530079
 
 # The published table, kept for reference and not shown:
 # reference_metrics:

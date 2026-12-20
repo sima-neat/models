@@ -84,9 +84,18 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: yfcc100m-keypoints, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; 512 SuperPoint keypoints per image from the image stretched to 640x480 without keeping its aspect ratio, threshold 0.0005 and NMS radius 4 (match_pairs.py uses 0.005 and 3); 20 Sinkhorn iterations, 0.2 match threshold; 3978 of 4000 pairs
-  metrics: {pose_auc_5: 0.2865, pose_auc_10: 0.4927, pose_auc_20: 0.6806, match_precision: 0.9738, matching_score: 0.2783}
+  dataset:
+    id: yfcc100m-keypoints
+    split: val
+  conditions: FP32 ONNX Runtime, 3978 samples, 512 stored SuperPoint keypoints per
+    image from the image stretched to 640x480; 20 Sinkhorn iterations, 0.2 match threshold,
+    145.3 matches per pair; 3978 of 4000 pairs
+  metrics:
+    pose_auc_5: 0.28660143188248977
+    pose_auc_10: 0.49265569680038857
+    pose_auc_20: 0.6805255884252716
+    match_precision: 0.9737691413215667
+    matching_score: 0.27828054298642535
 
 # The published table, kept for reference and not shown:
 # reference_metrics:

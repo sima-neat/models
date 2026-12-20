@@ -86,9 +86,12 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: hpatches, split: val}
-  conditions: >-
-    FP32 ONNX on ONNX Runtime CPU; the 106 hpatches-val sequences of HPatches' 116; every image resized to 640x480
-    without keeping its aspect ratio; Magic Leap's demo decode in NumPy, at most 1000 keypoints per image; one-way
-    nearest-neighbour descriptor matching
-  metrics: {keypoint_repeatability: 0.6281, homography_accuracy: 0.7755}
+  dataset:
+    id: hpatches
+    split: val
+  conditions: FP32 ONNX Runtime, 106 samples, 640x480 grayscale; Magic Leap's demo
+    decode in NumPy, threshold 0.015, NMS radius 4, at most 1000 keypoints, 886.7
+    per image on average; 5 pairs per sequence
+  metrics:
+    keypoint_repeatability: 0.6280970702561327
+    homography_accuracy: 0.7754716981132076

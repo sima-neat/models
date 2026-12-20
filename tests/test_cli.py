@@ -235,7 +235,7 @@ def test_validation_rejects_a_profile_far_below_its_reference_that_loading_accep
     model_dir = repository / "models" / "resnet_50"
     tests_yaml = model_dir / "tests" / "tests.yaml"
     tests = yaml.safe_load(tests_yaml.read_text(encoding="utf-8"))
-    # 0.73 is 9.2% below the published top-1 of 0.80382.
+    # 0.73 falls more than 8% below the matched FP32 top-1 score.
     tests["accuracy"]["expected"]["w8a8"]["imagenet-2012-val"]["top1_accuracy"] = 0.73
     tests_yaml.write_text(yaml.safe_dump(tests, sort_keys=False), encoding="utf-8")
     arguments = [str(model_dir)] if command == "validate" else ["--repository", str(repository)]
@@ -248,7 +248,7 @@ def test_validation_rejects_a_profile_far_below_its_reference_that_loading_accep
     assert set(load_models(repository)) == {"resnet_50"}
     assert result == 2
     assert (
-        "accuracy.expected.w8a8.imagenet-2012-val: top1_accuracy 0.73 is below the reference 0.80382 by more than 8%; "
+        "accuracy.expected.w8a8.imagenet-2012-val: top1_accuracy 0.73 is below the reference 0.80146 by more than 8%; "
         "comment the w8a8 profile out in model.yaml"
     ) in capsys.readouterr().err
 

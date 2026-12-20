@@ -70,21 +70,24 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX Runtime, 5000 images, 640x640 letterbox, one class per cell, top 300, threshold 0.001, no NMS
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, one class per cell,
+    top 300, threshold 0.001, no NMS
   metrics:
-    coco_map: 0.5130
-    coco_ap50: 0.6865
-    coco_ap75: 0.5612
-    coco_ap_small: 0.3367
-    coco_ap_medium: 0.5581
-    coco_ap_large: 0.6786
-    coco_ar1: 0.3782
-    coco_ar10: 0.6298
-    coco_ar100: 0.6878
-    coco_ar_small: 0.5239
-    coco_ar_medium: 0.7382
-    coco_ar_large: 0.8305
+    coco_map: 0.5130085182347469
+    coco_ap50: 0.6865437608407425
+    coco_ap75: 0.5612296852182161
+    coco_ap_small: 0.33665166154287635
+    coco_ap_medium: 0.5581120189832013
+    coco_ap_large: 0.6786040357297544
+    coco_ar1: 0.3782050811467091
+    coco_ar10: 0.6298389062586716
+    coco_ar100: 0.6877981926119378
+    coco_ar_small: 0.5239044312241157
+    coco_ar_medium: 0.738155203770583
+    coco_ar_large: 0.8305261252243062
 
 # The published table, kept for reference and not shown:
 # reference_metrics:

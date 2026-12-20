@@ -89,9 +89,14 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: ade20k, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; each image stretched to 512x512, ImageNet-normalized; single scale; 2000 images; logits resized directly to the label grid
-  metrics: {miou: 0.3594}
+  dataset:
+    id: ade20k
+    split: val
+  conditions: FP32 ONNX Runtime, 2000 samples, 512x512 stretch, ImageNet-normalized;
+    single scale; logits interpolated bilinearly to 1280x720 before argmax, then nearest-neighbor
+    to each label map
+  metrics:
+    miou: 0.3594044530202855
 
 # The published table, kept for reference and not shown:
 # reference_metrics:

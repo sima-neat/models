@@ -73,6 +73,16 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: scene-flow
+    split: test
+  conditions: FP32 ONNX Runtime, 4370 samples, each 960x540 view ImageNet-normalized,
+    pixels with true disparity above 0 and under 192
+  metrics:
+    epe: 0.5913491734889607
+    d1_all: 2.138525830853895
 - source: https://github.com/XiandaGuo/OpenStereo/blob/23d71c92e33ad1f80dfc42bf29f5c6a914d38769/docs/1.model_zoo.md
   dataset: {id: scene-flow, split: test}
   conditions: Mixed precision (AMP), each view edge-padded above to 544x960, pixels with true disparity above 0 and under 192

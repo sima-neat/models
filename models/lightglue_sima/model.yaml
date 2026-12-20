@@ -111,6 +111,13 @@ performance: {}
 reference_metrics:
 - origin: baseline
   script: scripts/baseline_accuracy.py
-  dataset: {id: yfcc100m-superpoint-open, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; 512 SuperPoint Open keypoints per image from the image stretched to 640x480, threshold 0.0005 and NMS radius 4; mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 4000 of 4000 pairs
-  metrics: {pose_auc_5: 0.1539, pose_auc_10: 0.2854, pose_auc_20: 0.4327}
+  dataset:
+    id: yfcc100m-superpoint-open
+    split: val
+  conditions: FP32 ONNX Runtime, 4000 samples, 512 stored SuperPoint Open keypoints
+    per image from the image stretched to 640x480; mutual matches above 0.1, 140.8
+    per pair; RANSAC at 1 px of the 640x480 input; 4000 of 4000 usable pairs
+  metrics:
+    pose_auc_5: 0.1538288661805457
+    pose_auc_10: 0.2852511379957456
+    pose_auc_20: 0.4327507297551282
