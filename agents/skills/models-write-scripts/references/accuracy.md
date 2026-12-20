@@ -46,7 +46,7 @@ difference from the published evaluation.
 
 ## Shape
 
-Keep scoring helpers available to the FP32 baseline on hosts without PyNeat.
+Keep scoring helpers available to the baseline on hosts without PyNeat.
 
 Parse arguments and verified component paths → load and sample the dataset → open the model on
 the staged package → predict → evaluate → save. Prefer these functions, each named for its step:
@@ -251,5 +251,5 @@ rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories
 - Test the scheduling contract as [Accuracy scheduling](../../models-write-tests/references/model-tests.md#accuracy-scheduling)
   says, and the [host imports](../../models-write-tests/references/model-tests.md#host-imports) the FP32
   baseline and a DevKit rely on.
-- Before changing a helper, check whether the [baseline script](fp32-baseline-accuracy.md)
+- Before changing a helper, check whether the [baseline script](baseline-accuracy.md)
   imports it.

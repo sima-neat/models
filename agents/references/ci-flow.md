@@ -419,11 +419,15 @@ declared evaluation. Choose the larger GPU for a checkpoint that needs it.
 
 The config job resolves the environment. The reference job selects the first
 accuracy-enabled profile and uses the dataset reader role only to unpack its
-verified inputs. An ONNX run converts the pinned checkpoint in a separate environment or
-fetches the pinned graph directly. It validates a small input before scoring
-the full selection with CUDA. A Hugging
-Face baseline loads its pinned checkpoint and can use the download token.
-Neither path publishes a conversion or writes to the model registry.
+verified inputs. An ONNX run retrieves the verified production conversion output from
+the model registry by its conversion fingerprint and artifact digest; it does not
+re-export on the GPU. When the registry has no such output, run
+**Vulcan Model Convert**
+([publish a conversion](../../docs/conversion-artifacts.md#publish-a-conversion)) first. ResNet-50, which has no conversion,
+fetches its pinned graph directly. A checkpoint baseline loads its pinned checkpoint
+independently and can use the download token. The run validates a small input before
+scoring the full selection with CUDA. No path publishes a conversion or writes to the
+model registry.
 
 Only `score` uploads `reference.json` and `reference-metrics.yaml`. Check the
 model, dataset, sample selection, precision and scoring protocol before copying
@@ -615,7 +619,7 @@ from a push to this repository or a manual dispatch.
 | `stage` and `promoted` | GitHub-hosted | none | the publisher role, for production registry reads only |
 | Benchmark on DevKit | DevKit | `performance.py`, `accuracy.py`, and the benchmark tests | the dataset reader role, passed only to the caching step, which runs no model code |
 | `publish` (benchmark workflow) | GitHub-hosted | none | the publisher role |
-| `reference` | self-hosted GPU | For ONNX, `convert.py`, then `baseline_accuracy.py`. For checkpoints, just the baseline. | Dataset reader credentials only while unpacking. The Hugging Face token only for checkpoint evaluation. |
+| `reference` | self-hosted GPU | `baseline_accuracy.py` on a verified ONNX bundle or pinned checkpoint. | Dataset reader credentials only while unpacking. The Hugging Face token only for checkpoint evaluation. |
 | `convert` | self-hosted | `convert.py` and the conversion tests | the publisher role, assumed after conversion and its tests |
 | Publish jobs of the release state, branch lifecycle, and Main metadata workflows | GitHub-hosted | none | the publisher role of their target |
 | Package and browser publish jobs | set by the shared workflows in `sima-neat/.github` | none in this repository | the role this repository passes as `role_to_assume` |

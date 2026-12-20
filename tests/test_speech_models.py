@@ -82,8 +82,6 @@ def test_both_stages_of_a_speech_model_run_it_with_the_same_code(model_dir: Path
         return
     scripts = [model_dir / SCRIPTS[stage] for stage in SHARED_CALLS]
     baseline = model_dir / "scripts/baseline_accuracy.py"
-    if not baseline.is_file():
-        baseline = model_dir / "scripts/fp32_baseline_accuracy.py"
     if baseline.is_file():
         scripts.append(baseline)
     for script in scripts:

@@ -36,7 +36,7 @@ model.yaml + pinned official checkpoint or ONNX
        ├─ accuracy.py     scores its predictions
        └─ performance.py  times its configured model
 
-host: baseline_accuracy.py (earlier: fp32_baseline_accuracy.py) scores the unquantized model with the same
+host: baseline_accuracy.py scores the unquantized model with the same
       defaults, preprocessing, decoding and scoring as accuracy.py
 ```
 

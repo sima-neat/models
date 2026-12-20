@@ -19,7 +19,7 @@ their neighbours from the ImageNet train set, so this score is not comparable wi
 
 Each image is decoded to RGB with Pillow, resized straight to 224x224 with an antialiased bilinear filter and
 ImageNet-normalized on the CPU, as calibration.py does, and scored on the embedding infer() returns.
-fp32_baseline_accuracy.py scores the FP32 ONNX with this script's evaluate().
+baseline_accuracy.py scores the FP32 ONNX with this script's evaluate().
 """
 
 # Copied from models/dinov3_vit_s_16/scripts/accuracy.py
@@ -68,7 +68,7 @@ PREFETCH = 2 * WORKERS
 # Overlap transfers with execution while retaining at most four submitted inputs.
 QUEUE_DEPTH = 4
 PULL_TIMEOUT_MS = 120_000
-# One preprocessed HWC image in, its class embedding out (used by fp32_baseline_accuracy.py).
+# One preprocessed HWC image in, its class embedding out (used by baseline_accuracy.py).
 Embed = Callable[[np.ndarray], np.ndarray]
 
 

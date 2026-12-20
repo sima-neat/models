@@ -1,6 +1,6 @@
 ---
 name: models-write-scripts
-description: Writes, fixes or refactors the Python under models/<model_id>/scripts/ in sima-neat/models, from convert.py, surgery.py, calibration.py, quantize.py and compile.py to inference.py, accuracy.py, performance.py, the FP32 baseline and their helpers. Use for a focused script change or the script step of a model contribution. Excludes tests (models-write-tests), the rest of a contribution (models-add-model) and reviewing a diff (models-review-pr).
+description: Writes, fixes or refactors the Python under models/<model_id>/scripts/ in sima-neat/models, from convert.py, surgery.py, calibration.py, quantize.py and compile.py to inference.py, accuracy.py, performance.py, baseline_accuracy.py and their helpers. Use for a focused script change or the script step of a model contribution. Excludes tests (models-write-tests), the rest of a contribution (models-add-model) and reviewing a diff (models-review-pr).
 ---
 
 # Write or change a model script
@@ -30,7 +30,7 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
    | `inference.py` | [inference.md](references/inference.md) |
    | `accuracy.py` | [accuracy.md](references/accuracy.md) |
    | `performance.py` | [performance.md](references/performance.md) |
-   | `baseline_accuracy.py`, `fp32_baseline_accuracy.py` | [fp32-baseline-accuracy.md](references/fp32-baseline-accuracy.md) |
+   | `baseline_accuracy.py` | [baseline-accuracy.md](references/baseline-accuracy.md) |
 
 4. Open a reference model for the operation you are writing. For a step none covers, look in a
    model of the same family, then one with the same task, and check that its inputs and outputs
@@ -51,7 +51,7 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
    for attribution and variant checks. Verify the transform against that model's own reference.
 5. List the callers that must keep working: the [change map rows](../../change-map.md#files-that-change-together),
    the [consumers of `inference.py`](../../change-map.md#check-every-consumer-of-a-models-inference),
-   and any `baseline_accuracy.py`, `fp32_baseline_accuracy.py` or test that imports the function. Check which stages the
+   and any `baseline_accuracy.py` or test that imports the function. Check which stages the
    edit reruns ([stages and fingerprints](../../rules.md#stages-and-fingerprints)).
 6. Before changing tests, follow [`models-write-tests`](../models-write-tests/SKILL.md).
    Open [Model tests](../models-write-tests/references/model-tests.md) even when copying
@@ -73,7 +73,7 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
    precision marks in `quantize.py`, never in `surgery.py`; sample choice in `calibration.py`;
    the AFE calls in `compile.py`. Keep modules a host imports, such as `calibration.py`,
    `surgery.py` and `quantize.py`, free of module-level compiler imports.
-4. When a helper moves, update every caller in the same change, including FP32 baselines,
+4. When a helper moves, update every caller in the same change, including baselines,
    siblings and tests, and search for the old name afterwards. Import a helper only from its own
    stage ([stage ownership](references/helpers.md#stage-ownership)).
 

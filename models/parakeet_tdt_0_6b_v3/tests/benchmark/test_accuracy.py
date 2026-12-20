@@ -224,12 +224,12 @@ def test_the_runtime_config_gives_25_encoder_rows_per_chunk_at_the_fleurs_sample
     assert fleurs.SAMPLE_RATE == config["sample_rate"] == getattr(load_script("inference"), CLASS_NAME).SAMPLE_RATE_HZ
 
 
-def test_fp32_baseline_scores_with_the_accuracy_stage_and_the_fp32_graphs(load_script, tmp_path, monkeypatch):
+def test_baseline_scores_with_the_accuracy_stage_and_the_fp32_graphs(load_script, tmp_path, monkeypatch):
     pytest.importorskip("onnxruntime")
-    baseline, accuracy = load_script("fp32_baseline_accuracy"), load_script("accuracy")
+    baseline, accuracy = load_script("baseline_accuracy"), load_script("accuracy")
     assert issubclass(baseline.FP32Transcriber, getattr(load_script("inference"), CLASS_NAME))
     config = runtime_config(load_script)
-    sessions, predicted = {}, []
+    opened, predicted = [], []
 
     class Encoder:
         def get_inputs(self):
@@ -242,9 +242,11 @@ def test_fp32_baseline_scores_with_the_accuracy_stage_and_the_fp32_graphs(load_s
             }
             return [np.zeros((1, 175, 640), np.float32)]
 
-    def session(path: Path, threads: int) -> Any:
-        sessions[path.name] = threads
-        return Encoder() if path.name == "model.onnx" else None
+    def open_session(path: Path) -> Any:
+        opened.append(path.name)
+        session = Encoder() if path.name == "model.onnx" else SimpleNamespace()
+        session.get_providers = lambda: ["CPUExecutionProvider"]
+        return session
 
     def predict(transcriber, name, dataset_dir, recordings):
         inputs = transcriber._encoder_inputs(np.zeros((1, 10, 128), np.float32))
@@ -252,17 +254,20 @@ def test_fp32_baseline_scores_with_the_accuracy_stage_and_the_fp32_graphs(load_s
         return ["hello"], 1.0
 
     recording = SimpleNamespace(filename="a.wav", transcription="Hello")
-    monkeypatch.setattr(baseline, "session", session)
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", open_session)
     monkeypatch.setattr(baseline.FP32Transcriber, "_load_assets", classmethod(lambda cls, path: (config, {}, None)))
-    monkeypatch.setattr(accuracy, "load_dataset", lambda name, dataset_dir, limit: ([recording], 647))
+    monkeypatch.setattr(accuracy, "load_dataset", lambda name, dataset_dir, limit: ([recording], 1))
     monkeypatch.setattr(accuracy, "predict", predict)
-    (tmp_path / "model.onnx").touch()
-    output = tmp_path / "fp32.json"
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    for graph in ("model.onnx", "predictor.onnx", "joiner.onnx"):
+        (converted / graph).touch()
+    output = tmp_path / "results"
 
     status = baseline.main(
         [
-            "--model",
-            str(tmp_path / "model.onnx"),
+            "--model-dir",
+            str(converted),
             "--dataset",
             f"fleurs-en-us-test={tmp_path}",
             "--dataset",
@@ -274,19 +279,16 @@ def test_fp32_baseline_scores_with_the_accuracy_stage_and_the_fp32_graphs(load_s
 
     assert status == 0
     # The FP32 encoder and decoder graphs, not the int8 CPU decoder the package ships.
-    assert set(sessions) == {"model.onnx", "predictor.onnx", "joiner.onnx"}
+    assert opened == ["model.onnx", "predictor.onnx", "joiner.onnx"]
     assert predicted == [
         ((1, 175, 640), "fleurs-en-us-test", tmp_path, [recording]),
         ((1, 175, 640), "librispeech-val", tmp_path, [recording]),
     ]
-    results = json.loads(output.read_text(encoding="utf-8"))
-    assert list(results) == ["fleurs-en-us-test", "librispeech-val"]
-    result = results["librispeech-val"]
-    assert (result["precision"], result["split"], result["evaluated_samples"], result["available_samples"]) == (
-        "fp32",
-        "test-other",
-        1,
-        647,
-    )
-    assert result["metrics"]["wer"] == 0 and result["details"] == {"inference_seconds": 1.0}
-    assert result["transcripts"] == [{"file": "a.wav", "reference": "Hello", "transcript": "hello"}]
+    report = json.loads((output / "reference.json").read_text(encoding="utf-8"))
+    assert list(report["datasets"]) == ["fleurs-en-us-test", "librispeech-val"]
+    assert report["datasets"]["librispeech-val"]["evaluated_samples"] == 1
+    fleurs_reference, librispeech_reference = report["reference_metrics"]
+    assert librispeech_reference["dataset"] == {"id": "librispeech", "split": "test-other"}
+    assert librispeech_reference["metrics"]["wer"] == 0
+    # Aggregates only: no transcripts or references reach the report.
+    assert "Hello" not in json.dumps(report)

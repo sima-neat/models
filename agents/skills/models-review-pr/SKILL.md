@@ -106,7 +106,7 @@ the introduction says, and check the change against every requirement they state
 | `scripts/compile.sh` | [LLiMa models](../../../docs/adding-a-model.md#llima-language-and-vision-language-models), [LLiMa builds](../../references/llima-builds.md), [`rules.md` "Compile"](../../rules.md#compile) |
 | `scripts/inference.py` | [one inference pipeline](../../references/architecture.md#one-inference-pipeline), [`inference.md`](../models-write-scripts/references/inference.md), [`rules.md` "Benchmark"](../../rules.md#benchmark), [`tests/test_inference_scripts.py`](../../../tests/test_inference_scripts.py), [`sima-benchmark-model` inference script](../../../skills/sima-benchmark-model/references/inference-script.md) |
 | `scripts/performance.py`, `requirements-performance.txt` | [DevKit performance](../../../docs/benchmarking.md), [`performance.md`](../models-write-scripts/references/performance.md), [`rules.md` "Benchmark"](../../rules.md#benchmark), [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) |
-| `scripts/accuracy.py`, `scripts/baseline_accuracy.py`, `scripts/fp32_baseline_accuracy.py`, `requirements-accuracy.txt` | [accuracy and fidelity](../../../docs/local-accuracy-development.md), [`accuracy.md`](../models-write-scripts/references/accuracy.md), [`fp32-baseline-accuracy.md`](../models-write-scripts/references/fp32-baseline-accuracy.md), [`calibration.md`](../models-write-scripts/references/calibration.md), [`rules.md` "Benchmark"](../../rules.md#benchmark), [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) |
+| `scripts/accuracy.py`, `scripts/baseline_accuracy.py`, `requirements-accuracy.txt` | [accuracy and fidelity](../../../docs/local-accuracy-development.md), [`accuracy.md`](../models-write-scripts/references/accuracy.md), [`baseline-accuracy.md`](../models-write-scripts/references/baseline-accuracy.md), [`calibration.md`](../models-write-scripts/references/calibration.md), [`rules.md` "Benchmark"](../../rules.md#benchmark), [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) |
 | `models/<model_id>/tests/`, `tests/tests.yaml` | [the tests step](../../../docs/adding-a-model.md#10-write-the-models-tests), [Model tests](../models-write-tests/references/model-tests.md), [`rules.md` "Tests"](../../rules.md#tests) |
 | `tests/`, root `conftest.py`, `tests/browser/` | [Repository tests](../models-write-tests/references/repository-tests.md), [`rules.md` "Tests"](../../rules.md#tests), [`change-map.md`](../../change-map.md) |
 | `docs/`, root `README.md`, `skills/` | [`writing-docs.md`](../../references/writing-docs.md), [check the public guides](../../change-map.md#check-the-public-guides), [`tests/test_docs.py`](../../../tests/test_docs.py) |
@@ -122,7 +122,7 @@ the introduction says, and check the change against every requirement they state
   listed in `artifact-browser/licenses.json`, and a downloadable ONNX model carries its
   [license files](../../../docs/metadata-schema.md#license-files-in-the-package). A
   `published` entry in `reference_metrics` holds only numbers its pinned page prints for these
-  weights, and a `baseline` or `fp32_baseline` entry holds what its `script` measured
+  weights, and a `baseline` entry holds what its `script` measured
   ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)).
 - **License.** For a new model or a change to the source, weights, license, or packaged
   resources, open the license file at the pinned upstream revision and the model card. Check
@@ -141,12 +141,13 @@ the introduction says, and check the change against every requirement they state
   same inputs with the same protocol as the build, or that an entry with
   `accuracy_gate: false` states the protocol difference in `note` and has code owner approval
   ([`rules.md` "Tests"](../../rules.md#tests)).
-- **Published scores.** Check each published score the browser pairs with a measured score by
-  dataset ID and metric. Report incompatible tests as a major finding even when the
-  description explains the difference. Recommend commenting out only the incompatible score
+- **Published scores.** The browser never shows a published score. Where no baseline exists,
+  CI's 8% check still falls back to the published score on the evaluated split, so check
+  each such score against the measured score by dataset ID and metric. Report incompatible
+  tests as a major finding even when the description explains the difference. Recommend commenting out only the incompatible score
   and keeping or adding a comparable
   [baseline](../../../docs/metadata-schema.md#reference-metrics).
-- **Gains over FP32.** If a build beats its FP32 baseline in the direction specified by
+- **Gains over the baseline.** If a build beats its baseline in the direction specified by
   `tools/model_report/metrics.json`, verify the checkpoint, inputs, evaluation protocol, and
   reproducibility. Report a material gain that the evidence cannot explain as a major finding,
   even when the accuracy check passes.
@@ -181,7 +182,7 @@ the introduction says, and check the change against every requirement they state
   the architecture and which scripts exist, BF16 or mixed precision, build parameters, runtime
   settings set only where they differ from the default (`overflow_policy` already blocks under
   the default preset), detector `top_k` and thresholds that match the upstream evaluation, and
-  parity of accuracy, timing and the FP32 baseline with `infer()`. Report a placeholder
+  parity of accuracy, timing and the baseline with `infer()`. Report a placeholder
   function added only to satisfy a name, and a check that fails a model for lacking a feature.
   Call a build qualified only with its published compile, performance and accuracy results.
 - **Inference script.** Trace
@@ -232,7 +233,7 @@ the introduction says, and check the change against every requirement they state
     Check that the baseline script imports its shared helpers without PyNeat, matches the compiled path
     as closely as available host operations allow (with any host-op substitution explained in
     its docstring), and keeps its own reference protocol
-    ([`fp32-baseline-accuracy.md`](../models-write-scripts/references/fp32-baseline-accuracy.md)).
+    ([`baseline-accuracy.md`](../models-write-scripts/references/baseline-accuracy.md)).
   - Check that `main()` reads as read one input, run `infer()` (or `transcribe()` or
     `synthesize()`), and print or save. Reject malformed flags and prompt lists through `parser.error`
     before reading inputs or loading models. Check token limits before running the
@@ -304,7 +305,7 @@ the introduction says, and check the change against every requirement they state
   decision moved into a helper, a helper imported by a stage it does not belong to, an edit
   that reruns a stage it should not, a compiler import on a host import path, and a shared
   helper with a model-specific switch, forwarding layer, or base class. When code moves, list
-  every consumer, such as a conversion check, benchmark or FP32 baseline that imports
+  every consumer, such as a conversion check, benchmark or baseline that imports
   `calibration.py`, and check that each still imports what it uses.
 - **Shared code.** A change outside `models/` follows its reference, and Python under `tools/`
   follows [How the code reads](../../coding-style.md#how-the-code-reads). A browser change
@@ -419,11 +420,10 @@ the introduction says, and check the change against every requirement they state
 - **Conversion.** When a conversion input changed, **Vulcan Model Convert** ran again in each
   environment that builds the model
   ([when to run Convert again](../../../docs/conversion-artifacts.md#when-to-run-convert-again)).
-- **Baseline.** A new or changed `reference_metrics` entry with `origin: baseline` or
-  `fp32_baseline` comes with its command and output. For `baseline_accuracy.py`, compare
-  `reference.json` with the declared dataset, sample selection and `reference-metrics.yaml`.
+- **Baseline.** A new or changed `reference_metrics` entry with `origin: baseline`
+  comes with its command and output. Compare `reference.json` with the declared dataset, sample selection and `reference-metrics.yaml`.
   Verify the graph or checkpoint as described in the
-  [baseline guide](../../../docs/local-accuracy-development.md#fp32-baseline).
+  [baseline guide](../../../docs/local-accuracy-development.md#baseline).
 - **Runner.** An elevated class or the on-demand market links the first run's
   **Compile runner** summary
   ([verify the result](../../../docs/runner-class-requests.md#verify-the-result-and-diagnose-failures)).

@@ -17,7 +17,14 @@ from typing import Any
 
 import cv2
 import numpy as np
-import pyneat
+
+# The FP32 baseline uses the proposal selection and box decoding on hosts without PyNeat.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
 
 
 class RfDetrLarge:

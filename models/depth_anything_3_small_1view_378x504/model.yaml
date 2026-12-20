@@ -57,8 +57,8 @@ accuracy:
 performance: {}
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: nyu-depth-v2, split: test}
   conditions: >-
     FP32 ONNX; 654 NYU test images; 378x504; original PNG/float32 depth;

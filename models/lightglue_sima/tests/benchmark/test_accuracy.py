@@ -244,18 +244,25 @@ def test_each_pair_keeps_its_own_score_with_any_number_of_scorer_threads(
     np.testing.assert_array_equal(scored, alone)
 
 
-def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
+def _converted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline: ModuleType, session: Any) -> Path:
+    """A converted directory whose model.onnx opens as session."""
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    (converted / "model.onnx").touch()
+    session.get_providers = lambda: ["CPUExecutionProvider"]
+    monkeypatch.setattr(baseline.lightglue_baseline.onnx_baseline, "open_session", lambda graph: session)
+    return converted
+
+
+def test_the_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     _write_val(tmp_path / "yfcc100m-superpoint-open-val", 3)
     feeds: list[dict[str, np.ndarray]] = []
     names = ["encoding0", "descriptors0", "encoding1", "descriptors1"]
 
     class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            assert providers == ["CPUExecutionProvider"]
-
         def get_inputs(self) -> list[SimpleNamespace]:
             return [SimpleNamespace(name=name) for name in names]
 
@@ -263,16 +270,18 @@ def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
             feeds.append(inputs)
             return [_diagonal().reshape(1, 512, 1, 512)]
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
-    output = tmp_path / "fp32-baseline.json"
+    converted = _converted(tmp_path, monkeypatch, baseline, Session())
+    output = tmp_path / "results"
     dataset = f"yfcc100m-superpoint-open-val={tmp_path}"
-    arguments = ["--onnx", "model.onnx", "--dataset", dataset, "--output", str(output)]
+    arguments = ["--model-dir", str(converted), "--dataset", dataset, "--output", str(output)]
 
     assert baseline.main(arguments) == 0
 
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert (result["dataset"], result["pairs"], result["mean_matches"]) == ("yfcc100m-superpoint-open-val", 2, 512)
-    assert set(result["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
+    result = json.loads((output / "reference.json").read_text(encoding="utf-8"))
+    assert (result["evaluated_samples"], result["available_samples"]) == (2, 2)
+    (reference,) = result["reference_metrics"]
+    assert set(reference["metrics"]) == {"pose_auc_5", "pose_auc_10", "pose_auc_20"}
+    assert "512.0 per pair" in reference["conditions"]
     # The ONNX gets the matcher's inputs channels-first, not channels-last as the MPK does.
     assert [{name: value.shape for name, value in inputs.items()} for inputs in feeds] == [
         {
@@ -284,42 +293,17 @@ def test_the_fp32_baseline_scores_the_onnx_with_the_accuracy_scripts_evaluation(
     ] * 2
 
 
-def test_the_fp32_baseline_scores_the_limit_sample_the_board_scores(
+def test_the_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
-    _write_val_with_two_usable_pairs(tmp_path / "yfcc100m-superpoint-open-val")
-    session = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name=name) for name in baseline.INPUT_SHAPES])
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=lambda path, providers: session))
-    scored: list[list] = []
-
-    def evaluate(root: Path, pairs: list, match_indices: Callable) -> tuple[dict[str, float], float]:
-        scored.append(pairs)
-        return {}, 0.0
-
-    monkeypatch.setattr(baseline.accuracy, "evaluate", evaluate)
-    output = tmp_path / "fp32-baseline.json"
-
-    baseline.main(["--onnx", "model.onnx", "--dataset", f"x={tmp_path}", "--output", str(output), "--limit", "1"])
-
-    # The pair accuracy.py scores with --limit 1.
-    assert scored == [[baseline.accuracy.Pair("s/1.jpg", "s/2.jpg")]]
-
-
-def test_the_fp32_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_rows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     _write_val(tmp_path / "yfcc100m-superpoint-open-val", 2)
     assignment = np.zeros((512, 512), np.float32)
     assignment[2, 15] = 0.9
 
     class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            pass
-
         def get_inputs(self) -> list[SimpleNamespace]:
-            return [SimpleNamespace(name=name) for name in baseline.INPUT_SHAPES]
+            return [SimpleNamespace(name=name) for name in baseline.calibration.INPUT_SHAPES]
 
         def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
             # The ONNX writes entry (i, j) at [0, j, 0, i].
@@ -334,11 +318,12 @@ def test_the_fp32_baseline_reads_the_onnxs_assignment_with_image_0_keypoints_as_
         returned.append(match_indices(image_a, image_b))
         return {}, 0.0
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
+    converted = _converted(tmp_path, monkeypatch, baseline, Session())
     monkeypatch.setattr(baseline.accuracy, "evaluate", evaluate)
-    output = tmp_path / "fp32-baseline.json"
+    dataset = f"yfcc100m-superpoint-open-val={tmp_path}"
+    arguments = ["--model-dir", str(converted), "--dataset", dataset, "--output", str(tmp_path)]
 
-    baseline.main(["--onnx", "model.onnx", "--dataset", f"x={tmp_path}", "--output", str(output)])
+    baseline.main([*arguments, "--validate-only"])
 
     np.testing.assert_array_equal(returned, [[[2, 15]]])
 

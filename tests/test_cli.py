@@ -437,14 +437,13 @@ def test_component_pipelines_writes_each_declared_pipeline(tmp_path: Path) -> No
     ]
 
 
-def test_reference_metrics_writes_each_models_published_scores(tmp_path: Path) -> None:
+def test_reference_metrics_exports_only_measured_baselines(tmp_path: Path) -> None:
     output = tmp_path / "reference-metrics.json"
     assert main(["reference-metrics", "--repository", str(ROOT), "--output", str(output)]) == 0
 
     reference = json.loads(output.read_text(encoding="utf-8"))
     assert "gpt_oss_20b" not in reference
-    assert reference["resnet_50"][0]["dataset"] == {"id": "imagenet-2012", "split": "val"}
-    assert reference["resnet_50"][0]["metrics"] == {"top1_accuracy": 0.80382, "top5_accuracy": 0.94598}
+    assert all(entry["origin"] == "baseline" for entries in reference.values() for entry in entries)
 
 
 def test_example_apps_writes_the_page_of_each_model_that_declares_one(tmp_path: Path) -> None:

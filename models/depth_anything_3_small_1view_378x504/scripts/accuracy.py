@@ -144,7 +144,7 @@ def mean_scores(predictions: Iterable[tuple[np.ndarray, np.ndarray]], total: int
 
 def evaluate(images: list[Path], infer: Callable[[np.ndarray], np.ndarray]) -> dict[str, float]:
     """Score infer, which maps one preprocess_image() input to its 378x504 relative depth, on the images: mean
-    AbsRel and delta1. fp32_baseline_accuracy.py scores the ONNX through it."""
+    AbsRel and delta1. baseline_accuracy.py scores the ONNX through it."""
     predictions = ((infer(preprocess_image(frame.read_bytes())), read_ground_truth(frame)) for frame in images)
     return mean_scores(predictions, len(images))
 

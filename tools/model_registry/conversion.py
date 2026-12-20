@@ -192,6 +192,23 @@ def _resolve(read, base, run_type, fingerprint):
         raise
 
 
+def select_conversion(read, read_api_url: str, model_id: str, fingerprint: str, producer: str | None = None) -> dict:
+    """Select a validated conversion, keeping the recorded producer on compile retries."""
+    if producer is None:
+        conversion = _resolve(read, read_api_url, "model_conversion", fingerprint)
+        if not conversion:
+            raise ValidationError(f"{model_id}: no matching validated conversion; run Vulcan Model Convert first")
+        producer = conversion["id"]
+    artifact = _artifact(read, read_api_url, producer)
+    return {
+        **{key: artifact[key] for key in FIELDS},
+        "run_id": producer,
+        "artifact_id": artifact["id"],
+        "conversion_fingerprint": fingerprint,
+        "read_api_url": read_api_url.rstrip("/"),
+    }
+
+
 def plan_conversions(root, models, *, read, read_api_url, client=None, branch="") -> dict:
     result = {}
     for model_id, model in models.items():
@@ -222,21 +239,8 @@ def plan_conversions(root, models, *, read, read_api_url, client=None, branch=""
         path = f"/v1/runs/{plan['run_id']}"
         provenance = read(f"{read_api_url.rstrip('/')}{path}/provenance")
         prior = next((i for i in provenance["inputs"] if i["name"] == "conversion"), None)
-        if prior:
-            producer = prior["metadata"]["conversion_run_id"]
-        else:
-            conversion = _resolve(read, read_api_url, "model_conversion", fingerprint)
-            if not conversion:
-                raise ValidationError(f"{model_id}: no matching validated conversion; run Vulcan Model Convert first")
-            producer = conversion["id"]
-        artifact = _artifact(read, read_api_url, producer)
-        selection = {key: artifact[key] for key in FIELDS}
-        selection.update(
-            run_id=producer,
-            artifact_id=artifact["id"],
-            conversion_fingerprint=fingerprint,
-            read_api_url=read_api_url.rstrip("/"),
-        )
+        producer = prior["metadata"]["conversion_run_id"] if prior else None
+        selection = select_conversion(read, read_api_url, model_id, fingerprint, producer)
         if prior and any(prior[field] != selection[field] for field in FIELDS):
             raise ValidationError("Recorded conversion object changed; refusing to reselect latest")
         if provenance["run"]["status"] not in {"running", "completed"}:

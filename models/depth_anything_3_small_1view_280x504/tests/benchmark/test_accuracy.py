@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -12,17 +11,6 @@ import pytest
 from model_registry.model_tests import measured_shortfalls
 
 GRID = (280, 504)
-
-
-def _nyu_test_set(dataset: Path, accuracy: ModuleType) -> None:
-    """All 654 official test images across the archive's splits, each with millimeter ground truth of 2 m."""
-    cv2 = pytest.importorskip("cv2")
-    truth = np.full((480, 640), 2000, np.uint16)
-    for index in range(accuracy.FRAMES):
-        split = dataset / accuracy.SPLITS[index % 3]
-        split.mkdir(parents=True, exist_ok=True)
-        assert cv2.imwrite(str(split / f"rgb_{index:04}.jpg"), np.full((48, 64, 3), index % 256, np.uint8))
-        assert cv2.imwrite(str(split / f"sync_depth_{index:04}.png"), truth)
 
 
 def _nyu_images(directory: Path, *sizes: tuple[int, int]) -> list[Path]:
@@ -111,35 +99,29 @@ def test_queued_depth_matches_synchronous_infer(
     assert accuracy.mean_scores(iter(queued), len(images)) == accuracy.mean_scores(iter(expected), len(images))
 
 
-def test_fp32_baseline_feeds_the_onnx_accuracys_published_input(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+def test_baseline_feeds_the_onnx_accuracys_published_input(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline, preprocess = load_script("fp32_baseline_accuracy"), load_script("preprocess")
-    accuracy = baseline.accuracy
-    dataset = tmp_path / "nyu"
-    _nyu_test_set(dataset, accuracy)
+    pytest.importorskip("onnxruntime")
+    baseline, preprocess = load_script("baseline_accuracy"), load_script("preprocess")
+    images = _nyu_images(tmp_path, (480, 640), (700, 300), (50, 60))
     feeds = []
 
-    class Session:
-        def __init__(self, path: str, options: Any, providers: list[str]) -> None:
-            assert path == "model.onnx"
+    def run(names: list[str], inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+        assert names == list(baseline.OUTPUTS)
+        (pixels,) = inputs.values()
+        feeds.append(pixels)
+        return _depth_and_confidence(pixels[0].transpose(1, 2, 0))
 
-        def run(self, names: Any, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
-            feeds.append(inputs["image"])
-            return [np.full((1, 1, *GRID), 4.0, np.float32), np.ones((1, 1, *GRID), np.float32)]
+    with contextlib.closing(baseline.predict(SimpleNamespace(run=run), images)) as predictions:
+        truths = [truth for _, truth in predictions]
 
-    monkeypatch.setattr(baseline.ort, "InferenceSession", Session)
-    monkeypatch.setattr(baseline.ort, "SessionOptions", SimpleNamespace)
-    output = tmp_path / "fp32.json"
-
-    arguments = ["--onnx", "model.onnx", "--dataset", f"nyu-depth-v2-default={dataset}", "--output", str(output)]
-    baseline.main([*arguments, "--limit", "2"])
-
-    images = accuracy.subset.sample(accuracy.frames(dataset), 2)
     expected = [preprocess.preprocess_image(image.read_bytes()).transpose(2, 0, 1)[None] for image in images]
     for feed, published in zip(feeds, expected, strict=True):
         np.testing.assert_array_equal(feed, published, strict=True)
-    assert json.loads(output.read_text())["metrics"] == pytest.approx({"abs_rel": 0, "delta1": 1}, abs=1e-9)
+    # Each prediction pairs with its own image's ground truth, in selection order.
+    for truth, image in zip(truths, images, strict=True):
+        np.testing.assert_array_equal(truth, baseline.accuracy.read_ground_truth(image), strict=True)
 
 
 def test_accuracy_meets_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:

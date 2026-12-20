@@ -19,12 +19,8 @@ from .errors import ValidationError
 
 BENCHMARK_STAGES = ("performance", "accuracy")
 SCRIPTS = {"performance": "scripts/performance.py", "accuracy": "scripts/accuracy.py"}
-# The host script that measures a reference_metrics entry of each baseline origin. No stage runs them.
-# fp32_baseline is the earlier origin; models that still declare it keep their published scores.
-BASELINE_SCRIPTS = {
-    "baseline": "scripts/baseline_accuracy.py",
-    "fp32_baseline": "scripts/fp32_baseline_accuracy.py",
-}
+# Host reference measurements run independently of all build and benchmark stages.
+BASELINE_SCRIPT = "scripts/baseline_accuracy.py"
 ACCURACY_REQUIREMENTS = "scripts/requirements-accuracy.txt"
 PERFORMANCE_REQUIREMENTS = "scripts/requirements-performance.txt"
 DATASET_REQUIREMENTS_DIR = "datasets"
@@ -134,7 +130,7 @@ def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str
     for index, entry in enumerate(entries):
         label = f"{directory}: reference_metrics[{index}]"
         origin, dataset = entry.get("origin", "published"), entry["dataset"]["id"]
-        if origin in BASELINE_SCRIPTS:
+        if origin == "baseline":
             if dataset not in datasets:
                 raise ValidationError(f"{label}: the baseline's dataset {dataset} is not an accuracy dataset")
             if dataset in baseline_datasets:
@@ -153,9 +149,10 @@ def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str
 
 
 def reference_metrics_by_model(models: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Each model's reference scores, keyed by model ID, for the model browser."""
-    return {
-        model_id: model["reference_metrics"]
-        for model_id, model in sorted(models.items())
-        if model.get("reference_metrics")
-    }
+    """Export measured baselines to the browser. Published scores stay in model.yaml."""
+    result = {}
+    for model_id, model in sorted(models.items()):
+        entries = [entry for entry in model.get("reference_metrics", []) if entry.get("origin") == "baseline"]
+        if entries:
+            result[model_id] = entries
+    return result

@@ -2,7 +2,7 @@
 
 A reviewer, and the next contributor, read a model's scripts to learn what the package does to
 the upstream model and how its numbers were measured. Write each script so that reader follows
-it in one pass. This page holds the readability rules every model script, every FP32 baseline and
+it in one pass. This page holds the readability rules every model script, every baseline and
 the shared Python under `tools/` follow. Which file owns each step is in
 [model scripts](references/architecture.md#model-scripts), and each script's interfaces and
 shape are in the [script guides](#script-guides).
@@ -125,7 +125,7 @@ images = accuracy.prefetched(lambda record: preprocess((image_dir / record["file
 log(f"{count}/{len(records)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
 ```
 
-In this FP32 baseline, the loader captures the image directory. Keep it inside
+In this baseline, the loader captures the image directory. Keep it inside
 `predict()` so the reader sees what each worker does and where the timer starts.
 
 ```python

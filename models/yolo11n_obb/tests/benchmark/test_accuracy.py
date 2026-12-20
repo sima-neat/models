@@ -309,13 +309,13 @@ def test_baseline_runs_the_windows_infer_runs_and_merges_them_the_same_way(
 
     def run(names: list[str], feed: dict[str, np.ndarray]) -> list[np.ndarray]:
         """Return the stand-in device's NHWC heads as the converted graph's NCHW outputs."""
-        assert names == baseline.OUTPUTS
+        assert names == baseline.surgery.OUTPUTS
         (batch,) = feed.values()
         feeds.append(batch.shape)
         heads = _outputs_for(inference, batch[0].transpose(1, 2, 0))
         return [head.transpose(0, 3, 1, 2) for head in heads]
 
-    detections = baseline.predict(SimpleNamespace(run=run), tmp_path, list(images))
+    detections = baseline.BASELINE.predict(SimpleNamespace(run=run), tmp_path, list(images))
     with inference.Yolo11nObb(model_package_dir) as model:
         expected = {name: model.infer(image) for name, image in images.items()}
 

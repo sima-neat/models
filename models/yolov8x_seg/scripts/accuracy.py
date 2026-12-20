@@ -42,14 +42,14 @@ import numpy as np
 from calibration import decode_image
 from faster_coco_eval import COCO, COCOeval_faster
 from faster_coco_eval.core import mask as mask_util
+from inference import Yolov8xSeg
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
 
-# Host scoring can load without the DevKit runtime.
+# Host scoring and the FP32 baseline load without the DevKit runtime.
 try:
     import pyneat
-    from inference import Yolov8xSeg
 except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise

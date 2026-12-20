@@ -140,7 +140,7 @@ from a failed conversion.
 - `convert.py` and `surgery.py` never import `quantize.py`, so the output is the same for every
   build profile. Importing `calibration.py` for shared preprocessing makes it a conversion input
   ([workflow.md](workflow.md#boundaries-that-decide-reruns)).
-- The comparison is against the upstream model, not the FP32 baseline's accuracy.
+- The comparison is against the upstream model, not the baseline's accuracy.
 - `tests/build/test_conversion.py` covers `validate_source`, `validate_export` and the
   comparison.
 - Run `scripts/run_model_conversion.sh`, then the conversion tests on its output.

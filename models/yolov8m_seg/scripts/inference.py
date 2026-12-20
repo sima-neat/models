@@ -20,7 +20,14 @@ from typing import Any
 
 import cv2
 import numpy as np
-import pyneat
+
+# The host baseline decodes with this class without loading a DevKit model.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
 
 IMAGE_SIZE = 640
 FILL = 114

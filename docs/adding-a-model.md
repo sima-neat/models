@@ -149,7 +149,7 @@ so its benchmarks run without the extractor.
 
 When replacing a pipeline, compare the old and new predictions and performance
 on a DevKit for each build. Use the same package and inputs for each comparison.
-Explain any processing differences from the [FP32 baseline](local-accuracy-development.md#fp32-baseline).
+Explain any processing differences from the [baseline](local-accuracy-development.md#baseline).
 Keep conversion, surgery, calibration and compilation independent of
 `inference.py`. See [step 9](#9-know-what-a-change-reruns).
 
@@ -483,7 +483,7 @@ Each file under `scripts/` belongs to the stages that run it:
 | `inference.py` | the benchmarks that import it |
 | `accuracy.py`, `utils/accuracy_helpers.py` | accuracy |
 | `performance.py`, `utils/performance_helpers.py` | performance |
-| `baseline_accuracy.py`, `fp32_baseline_accuracy.py` | none |
+| `baseline_accuracy.py` | none |
 
 The shared model loader, `tools/model_registry/model.py`, is an input to
 every ONNX compile fingerprint, and so are the shared compile helpers,
@@ -515,7 +515,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | the Convert workflow, `scripts/run_model_conversion.sh`, or the registry's conversion, fetch or source code | nothing. When the change alters converted output, raise `FINGERPRINT_VERSION` in `conversion.py`, and every conversion-backed model then needs Convert again. |
 | a model's `resources`: a source pin or an `install_path` | that model's compilation, and the stages after it |
 | a model's tests, or `scripts/run_model_tests.sh` | nothing. The changed test runs the next time its stage runs. |
-| a model's `baseline_accuracy.py` or `fp32_baseline_accuracy.py` | nothing; no stage runs it |
+| a model's `baseline_accuracy.py` | nothing; no stage runs it |
 | `tools/model_inputs/package.py` | only the benchmark stages that import `model_inputs.package` |
 | a model's `inference.py` | only the benchmark stages of that model that import `inference` |
 | a model's `performance.py`, its requirements, or `performance` declaration, including `scope` | that model's performance stages |
@@ -717,12 +717,13 @@ next section describes.
 
 A build profile ships only when its accuracy is at most 8% below the source
 model's [reference score](concepts.md#reference-score), relative to that score.
-The reference score is the model's baseline on the dataset. Without one,
-it is the score its authors published for the split the model evaluates. The
+The reference score is the model's matched baseline on the dataset. Until every
+model has one, CI falls back to the score its authors published for the split the
+model evaluates; the model page never shows that score. The
 check uses the first metric of that reference score that `expected` names. A
 dataset with no such reference score passes. Entries with `accuracy_gate: false`
 (which require a `note` explaining the protocol difference and code owner
-approval) appear on the model page without gating this check. Every model uses
+approval) do not gate this check; a baseline among them still appears on the model page. Every model uses
 this limit, `ACCURACY_ALLOWED_REFERENCE_DROP` in
 `tools/model_registry/model_tests.py`.
 
@@ -735,13 +736,9 @@ Two checks apply it:
 - The DevKit accuracy test fails when the measured accuracy is further below
   the reference score, even when it passes against `expected`.
 
-YOLO26l `w8a8` expects a COCO val2017 mAP of 0.4877, and its authors published
-0.544. With `w8a8` declared, `model-registry validate models/yolo26l` prints
-this and exits with status 2:
-
-```text
-error: <repository>/models/yolo26l/tests/tests.yaml: accuracy.expected.w8a8.coco-2017-val: coco_map 0.4877 is below the reference 0.544 by more than 8%; comment the w8a8 profile out in model.yaml
-```
+For example, YOLO26l `w8a8` originally scored 0.4877 mAP. That was 10.3% below
+the published 0.544. The measured baseline of 0.5287 changes the gap to 7.8%.
+Requalify the build with the same decoder before enabling it again.
 
 When either check fails, comment the profile out in `model.yaml`, so that CI
 neither compiles nor benchmarks it. Commenting a profile out does not withdraw a
@@ -755,8 +752,8 @@ longer shows, such as the calibration samples here:
 
 ```yaml
 build_profiles:
-  # No w8a8: its COCO val2017 mAP of 0.4877, measured with 50 calibration samples, is 10.3% below the
-  # published 0.544, more than the 8% that model-registry validate allows. quantize.py retains the settings.
+  # The previous decoder scored 0.4877 mAP with 50 calibration samples, 10.3% below the published 0.544.
+  # Requalify w8a8 with native BoxDecode against the matched baseline before enabling it.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:

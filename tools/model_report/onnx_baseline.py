@@ -7,7 +7,9 @@ import hashlib
 import json
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from types import ModuleType
 
+import numpy as np
 import onnxruntime as ort
 import yaml
 
@@ -17,7 +19,7 @@ from . import accuracy_value_error, log
 def parse_args(script: str, description: str, argv: list[str] | None) -> argparse.Namespace:
     """Resolve a single evaluation dataset and its sample count from the model's declaration."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model-dir", type=Path, required=True, help="directory produced by convert.py")
+    parser.add_argument("--model-dir", type=Path, required=True, help="directory with pinned or converted ONNX")
     parser.add_argument("--dataset", required=True, help="NAME=DIRECTORY for the extracted accuracy dataset")
     parser.add_argument("--output", type=Path, required=True, help="directory for reference scores")
     parser.add_argument("--validate-only", action="store_true", help="run one selected sample without writing scores")
@@ -81,6 +83,17 @@ def open_session(graph: Path) -> ort.InferenceSession:
     log(f"{graph.name}: {provider}, FP32")
 
     return session
+
+
+def run_heads(session: ort.InferenceSession, surgery: ModuleType, image: np.ndarray) -> list[np.ndarray]:
+    """Check the converted heads before the decoder interprets their channels and axes."""
+    outputs = session.run(surgery.OUTPUTS, {surgery.INPUT: image})
+    for name, value in zip(surgery.OUTPUTS, outputs, strict=True):
+        shape = surgery.OUTPUT_SHAPES[name]
+        if value.dtype != np.float32 or list(value.shape) != list(shape):
+            raise ValueError(f"{name}: expected FP32 {shape}, got {value.dtype} {value.shape}")
+
+    return outputs
 
 
 def graph_sources(graphs: dict[Path, ort.InferenceSession]) -> dict[str, dict]:

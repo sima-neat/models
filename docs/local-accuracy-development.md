@@ -104,7 +104,7 @@ that used Pillow for resizing, use the scripts from that revision.
 DETR ResNet-50 returns COCO category IDs directly. YOLO-World S returns
 indices into the prompt list. Encode the 80 COCO category names in order of
 category ID once and map each predicted index back to the corresponding ID.
-Keep the saved BF16 prompt archive for the independent FP32 detector run.
+Use the converted FP32 text encoder for the baseline. Earlier detector-only measurements used saved BF16 prompts.
 
 DETR ResNet-50 and SegFormer B0 keep the Pillow RGB reader used in their
 earlier evaluations. Their standalone examples use OpenCV. Both readers
@@ -113,9 +113,10 @@ the decoded RGB pixels before comparing inference results.
 
 SegFormer B0 returns a 1280×720 class map by default. Align it to each label
 image with nearest-neighbor sampling before counting pixels. Interpolating
-class indices would introduce labels that the model never predicted. The FP32
-script resizes logits before choosing the highest-scoring class. These two
-orders of operations can give different predictions near boundaries.
+class indices would introduce labels that the model never predicted. The baseline
+resizes logits to 1280×720 before choosing the highest-scoring class, then
+aligns that class map to the label. Earlier scores resized logits directly to
+the label dimensions, which can change predictions near boundaries.
 
 In [ResNet-18](../models/resnet_18/scripts/accuracy.py), `main()` opens the
 verified package once. The script's `predict()` prepares images on CPU workers
@@ -334,22 +335,22 @@ page result, match `accuracy.samples` in `model.yaml`. Check the conditions in
 subset or the whole split.
 For another model, run its `accuracy.py --help` after the export for the arguments it takes.
 
-### FP32 baseline
+### Baseline
 
-When no published score matches the package's setup, such as SuperGlue's 512
-keypoints from a 640x480 image, the model page can show an FP32 baseline instead:
-what the unquantized source model scores on the same inputs (and normally the same
-protocol). Run the model's baseline script on a host. Check the samples,
+The model page compares DevKit scores only with a baseline: what the unquantized
+source model scores on the package's own inputs (and normally the same protocol).
+It never shows scores the model's authors published; those stay in `model.yaml` for
+engineers. Run the model's `scripts/baseline_accuracy.py` on a host. Check the samples,
 preprocessing, decoding and scorer before attributing a score difference to
 quantization. A shared scorer alone does not establish that the predictions
 were produced the same way.
 
-A new baseline is `scripts/baseline_accuracy.py`, as YOLO26 S, M, L and X have. It
-runs the pinned conversion output with the same graph topology, sample IDs, inputs,
-decoding rules and scorer as `accuracy.py`, with host operations standing in for Neat
-kernels such as BoxDecode. It runs in FP32 with ONNX Runtime: on CUDA with TF32 disabled
-when `onnxruntime-gpu` is installed, otherwise on the CPU. It needs no PyNeat. From
-the repository root, with `$dataset` the extracted COCO val2017 directory:
+The baseline runs the converted ONNX files, or the pinned source graph for a model
+without a conversion, with the same graph topology, sample IDs, inputs, decoding rules
+and scorer as `accuracy.py`, with host operations standing in for Neat kernels such as
+BoxDecode. It runs in FP32 with ONNX Runtime: on CUDA with TF32 disabled when
+`onnxruntime-gpu` is installed, otherwise on the CPU. It needs no PyNeat. From the
+repository root, with `$dataset` the extracted COCO val2017 directory:
 
 ```bash
 scripts/run_model_conversion.sh models/yolo26s default build/yolo26s/onnx
@@ -360,11 +361,14 @@ python models/yolo26s/scripts/baseline_accuracy.py --model-dir build/yolo26s/onn
   --dataset "coco-2017-val=$dataset" --output build/yolo26s/baseline
 ```
 
-`--validate-only` runs one selected image and writes nothing. The full run scores the
-images `accuracy.py` scores, `accuracy.samples` of them or the whole split, and refuses an `--output` that already holds results. It writes:
+Pass one `--dataset NAME=DIRECTORY` for each dataset the model declares. The script
+reads the sample counts from `model.yaml`. `--validate-only` runs one selected sample
+and writes nothing. The full run scores the samples `accuracy.py` scores,
+`accuracy.samples` of them or the whole split, and refuses an `--output` that already
+holds results. It writes:
 
 - `reference.json`: the sha256 and provider of each graph, the package versions, the
-  declared dataset, the sample counts and a sha256 of the image IDs, for review.
+  declared datasets, the sample counts and a sha256 of the sample IDs, for review.
 - `reference-metrics.yaml`: a candidate `reference_metrics` entry with
   `origin: baseline` and `script: scripts/baseline_accuracy.py`.
 
@@ -372,14 +376,18 @@ Before copying the entry into `model.yaml`, check the dataset pin, sample IDs, c
 and evaluation conditions. The graph digest identifies the exact file scored. For a
 fresh export, check the source revision, conversion recipe and output checks too.
 An exporter can embed the time of conversion, so two runs can produce different file
-digests. Use the retained conversion output when exact file identity matters.
+digests. The manual GPU reference workflow therefore does not re-export: it retrieves
+the verified production conversion output from the model registry by conversion
+fingerprint and artifact digest. When the registry has none, run Vulcan Model Convert
+first ([publish a conversion](conversion-artifacts.md#publish-a-conversion)).
+The script never edits `model.yaml`.
 
-For checkpoint baselines, check the pinned revision in the report and the
-evaluation precision in `conditions`. The script never edits `model.yaml`.
+ResNet-50 already supplies an ONNX file. After installing the repository, use
+`model-registry fetch models/resnet_50 --json` and pass the reported `root` directory
+as `--model-dir`.
 
-For speech, pass one `--dataset NAME=DIRECTORY` per declared dataset. Nemotron
-320 ms reads the sample count from its declaration. With the converted files
-in `converted/` and both datasets extracted, run
+For speech, pass both datasets. With Nemotron 320 ms's converted files in
+`converted/` and both datasets extracted, run
 
 ```bash
 python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/baseline_accuracy.py \
@@ -387,19 +395,20 @@ python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/baseline_accuracy.py
   --dataset "librispeech-val=$librispeech" --output results
 ```
 
-Earlier scripts named `scripts/fp32_baseline_accuracy.py` take `--limit` instead.
-For Parakeet TDT 0.6B v3 and both Fluid Speech Pro modes, pass `--limit 2000`
-to select 2,000 LibriSpeech recordings and all 647 FLEURS recordings.
+A model packaged as a deployment folder, such as Whisper, has no graph to run on a
+host. Its baseline takes no `--model-dir`; it runs the checkpoint `model.yaml` pins in
+the precision that checkpoint declares, with the same `--dataset`, `--output` and
+`--validate-only` and the same two output files. Run its `--help` for how it finds the
+checkpoint. For Whisper, check the checkpoint identity, file hashes and device in
+`reference.json`. Check the precision and decoding settings in `conditions`.
 
-Some published baselines score more than the accuracy stage does. For RF-DETR Seg
-Nano and Small, the published baseline scores all 5,000 COCO val2017 images, and the
-accuracy stage scores a seeded sample of 2,000. For Nemotron 80 ms, the published
-baseline scores all 647 FLEURS recordings, and the accuracy stage scores a seeded
-sample of 200. Omit `--limit` to reproduce the published baseline. Pass the
-`accuracy.samples` value as `--limit` to score the accuracy stage's sample.
+A `reference_metrics` entry measured before its model's script took this form keeps
+its values and `conditions`. Some of those score more samples than the accuracy stage
+does: RF-DETR Seg Nano and Small score all 5,000 COCO val2017 images, where the
+accuracy stage scores a seeded 2,000. A rerun scores the declared samples, so compare
+the `conditions` of both before comparing their values.
 
-Copy its metrics into a `reference_metrics` entry with `origin: fp32_baseline`,
-or `origin: baseline` for `baseline_accuracy.py`
+Copy the reviewed `reference-metrics.yaml` entry into `model.yaml`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
 its output in the pull request. When a published score in `model.yaml` comes from a
 different test, keep it commented out with the reason, as

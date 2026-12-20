@@ -34,8 +34,7 @@ branch filter, build history, the Details section and contributor
 navigation. It also leaves out the MLA's and each rail's power, the SoM temperature,
 the board's Linux memory, MLA Utilization, the
 **Raw result** download, and the commit and workflow links of each result. It leaves
-out each dataset's **Evaluation details** with the **Published scores**,
-**Baseline** and **FP32 baseline** rows, and the branch in the copied CLI command. The
+out each dataset's **Evaluation details** with the **Baseline** rows, and the branch in the copied CLI command. The
 developer view keeps all of them. Selecting a branch in the developer view changes
 the catalog, not the view.
 
@@ -373,12 +372,12 @@ in this order:
    The number in brackets after a score is its difference from a reference score on
    the same dataset: **4.70% (+0.08)** is 0.08 percentage points above the reference.
    The page subtracts the two scores as it shows them, and **(±0.00)** means they show
-   the same number. The reference is the dataset's measured baseline, or its published
-   score when `reference_metrics` records no baseline for the dataset. A score with no
-   reference has no brackets. The caption names the reference and the units of the
+   the same number. The reference is the dataset's measured baseline. The page never
+   shows a published upstream score or compares one with a DevKit score; those stay in
+   `model.yaml` for engineers. A score on a dataset without a baseline has no brackets.
+   The caption names the reference and the units of the
    differences. For example, it gives EPE differences in pixels and D1-all differences
-   in percentage points. When metrics come from different publications, the caption
-   links each metric to its source. It includes the note for each reference used,
+   in percentage points. It includes the note for each baseline used,
    such as a decoding difference that adds to the gap. Point at a difference, or move the keyboard focus to it, to read
    the reference score. Both views show the differences. On a screen narrower than
    840 pixels, each dataset is a block that lists its scores under one another.
@@ -390,12 +389,10 @@ in this order:
    In the developer UI, each dataset's **Evaluation details** explains the coverage
    (full when the run evaluated every sample of its split, sampled otherwise), names
    the Dataset Registry archive, such as **coco-2017 val**, and lists
-   the remaining metrics, each with its published score and its measured baseline
-   when `reference_metrics` in `model.yaml` records them for the measured
-   dataset. The **Published scores**, **Baseline** and **FP32 baseline** rows list each
-   origin's entries with their dataset, conditions, and source or script. A
-   build with no accuracy result yet shows only the reference scores, each
-   origin under its own explanation.
+   the remaining metrics, each with its measured baseline when `reference_metrics` in
+   `model.yaml` records one for the measured dataset. The **Baseline** rows list each
+   baseline entry with its dataset, conditions and script. A build with no accuracy
+   result yet shows only the baseline scores.
 4. **Details (developer UI only).** The package with its size, checksum, and download buttons.
    A package downloads as a ZIP of its MPKs. A single-component build published before
    packages became ZIPs downloads as its MPK.
@@ -406,7 +403,7 @@ in this order:
    and the attribution.
 
 A section that has no data, such as Accuracy for a model with neither an
-accuracy result nor published scores, is left out.
+accuracy result nor a baseline, is left out.
 
 For models declaring `performance.scope: components`, the Performance section
 shows a component selector. Each selection has its own throughput, latency,

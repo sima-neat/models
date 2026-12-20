@@ -189,12 +189,10 @@ def test_customer_interface_from_repository_root(model_id, monkeypatch, capsys):
      if load_model(path.parents[1])["components"][0]["interface"]["format"] == "onnx"],
     ids=lambda p: p.name,
 )
-def test_accuracy_helpers_and_fp32_import_without_pyneat(model_dir, load_script, monkeypatch):
+def test_accuracy_and_baseline_import_without_pyneat(model_dir, load_script, monkeypatch):
     monkeypatch.setitem(sys.modules, "pyneat", None)
     load_script("accuracy")
-    for baseline in ("fp32_baseline_accuracy", "baseline_accuracy"):
-        if (model_dir / "scripts" / f"{baseline}.py").is_file():
-            load_script(baseline)
+    load_script("baseline_accuracy")
 
 
 def test_only_inference_examples_may_import_another_model() -> None:

@@ -1,7 +1,7 @@
 """Stretch and normalize images the way Neat does for DETR, and select the INT8 calibration images.
 
 compile.py imports prepare_calibration_data for a build profile that declares calibration_samples.
-fp32_baseline_accuracy.py imports stretch, MEAN and STD, so this module loads on a host without the Model Compiler.
+The host baseline uses the same normalization constants without loading the Model Compiler.
 """
 
 from __future__ import annotations

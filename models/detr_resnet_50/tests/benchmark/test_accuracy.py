@@ -182,95 +182,46 @@ def test_image_readers_keep_the_same_rgb_pixels_and_ignore_exif_rotation(load_sc
     np.testing.assert_array_equal(benchmark, pixels, strict=True)
 
 
-# The FP32 reference keeps its own preprocessing and decoding, and shares the image sample and COCO scoring.
+# The FP32 reference stretches and decodes on the host as Neat does natively, with the class's default limits.
 
 
 @pytest.fixture
 def baseline(load_script: Callable[[str], ModuleType]) -> ModuleType:
     pytest.importorskip("cv2")
-    pytest.importorskip("PIL")
-    return load_script("fp32_baseline_accuracy")
+    pytest.importorskip("onnxruntime")
+    return load_script("baseline_accuracy")
 
 
-def test_fp32_preprocessing_matches_calibration(baseline, load_script, tmp_path) -> None:
-    image = pytest.importorskip("PIL.Image")
-    path = tmp_path / "image.png"
-    image.fromarray(np.random.default_rng(2).integers(0, 256, (37, 81, 3), dtype=np.uint8)).save(path)
-    content = path.read_bytes()
-
-    prepared = baseline.preprocess(content)
-
-    np.testing.assert_allclose(prepared, load_script("calibration").preprocess_image(content), rtol=0, atol=1e-6)
+def _decode(baseline: ModuleType, logits: np.ndarray, box_logits: np.ndarray, width: int, height: int) -> np.ndarray:
+    settings = baseline.detr_baseline.model_settings(baseline.DetrResnet50)
+    return baseline.detr_baseline.detr_decode(logits, box_logits, (width, height), **settings)
 
 
-def test_fp32_each_query_keeps_its_best_class_other_than_no_object(baseline) -> None:
-    logits = np.zeros((1, baseline.QUERY_COUNT, baseline.CLASSES), dtype=np.float32)
+def test_baseline_each_query_keeps_its_best_class_other_than_no_object(baseline) -> None:
+    logits = np.zeros((1, baseline.surgery.QUERY_COUNT, baseline.surgery.CLASS_COUNT), dtype=np.float32)
     logits[0, 0, 17] = 4.0
     # "No object" wins this query, so the detection takes the best real class and a low score.
     logits[0, 1, -1], logits[0, 1, 3] = 9.0, 2.0
-    boxes = np.full((1, baseline.QUERY_COUNT, 4), 0.5, dtype=np.float32)
+    boxes = np.zeros((1, baseline.surgery.QUERY_COUNT, 4), dtype=np.float32)
 
-    rows = baseline.decode(logits, boxes, image_id=7, width=640, height=480)
+    rows = _decode(baseline, logits, boxes, width=640, height=480)
 
-    assert rows.shape == (baseline.QUERY_COUNT, 7)
-    assert rows[0, 6] == 17 and rows[1, 6] == 3
+    # The class keeps every query, best score first.
+    assert rows.shape == (baseline.surgery.QUERY_COUNT, 6)
+    assert rows[0, 5] == 17 and rows[-1, 5] == 3
     probabilities = np.exp(logits[0, 1]) / np.exp(logits[0, 1]).sum()
-    assert rows[1, 5] == pytest.approx(probabilities[3])
-    assert rows[0, 5] > rows[1, 5]
+    assert rows[-1, 4] == pytest.approx(probabilities[3])
 
 
-def test_fp32_boxes_map_from_fractions_of_the_stretched_input_to_image_pixels(baseline) -> None:
-    logits = np.zeros((1, baseline.QUERY_COUNT, baseline.CLASSES), dtype=np.float32)
-    boxes = np.zeros((1, baseline.QUERY_COUNT, 4), dtype=np.float32)
-    # The box (100, 150) to (500, 270) in pixels of an 800x600 image, as fractions of the image.
+def test_baseline_boxes_map_from_the_stretched_input_to_image_pixels(baseline) -> None:
+    logits = np.zeros((1, baseline.surgery.QUERY_COUNT, baseline.surgery.CLASS_COUNT), dtype=np.float32)
+    boxes = np.zeros((1, baseline.surgery.QUERY_COUNT, 4), dtype=np.float32)
+    # The box (100, 150) to (500, 270) in pixels of an 800x600 image, as logits of fractions of the image.
     x1, y1, x2, y2 = 100 / 800, 150 / 600, 500 / 800, 270 / 600
-    boxes[0, 0] = [(x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1]
+    fractions = np.array([(x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1])
+    boxes[0, 0] = np.log(fractions / (1 - fractions))
 
-    (x, y, w, h) = baseline.decode(logits, boxes, image_id=1, width=800, height=600)[0, 1:5]
+    # Every query scores the same, so the stable order keeps query 0 first.
+    (x1, y1, x2, y2) = _decode(baseline, logits, boxes, width=800, height=600)[0, :4]
 
-    assert (x, y, w, h) == pytest.approx((100.0, 150.0, 400.0, 120.0), abs=1e-3)
-
-
-def test_fp32_baseline_feeds_the_onnx_the_nchw_image_and_reads_both_outputs(baseline, tmp_path: Path) -> None:
-    onnx = pytest.importorskip("onnx")
-    pytest.importorskip("onnxruntime")
-    helper = onnx.helper
-    # logits echo the NCHW input and box_logits undo the transpose, so each output shows the layout it received.
-    nodes = [
-        helper.make_node("Identity", ["input"], ["logits"]),
-        helper.make_node("Transpose", ["input"], ["box_logits"], perm=[0, 2, 3, 1]),
-    ]
-    graph = helper.make_graph(
-        nodes,
-        "layout",
-        [helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, [1, 3, 2, 4])],
-        [
-            helper.make_tensor_value_info("logits", onnx.TensorProto.FLOAT, [1, 3, 2, 4]),
-            helper.make_tensor_value_info("box_logits", onnx.TensorProto.FLOAT, [1, 2, 4, 3]),
-        ],
-    )
-    model = tmp_path / "model.onnx"
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10), model)
-    image = np.arange(2 * 4 * 3, dtype=np.float32).reshape(2, 4, 3)
-
-    logits, boxes = baseline.onnx_inference(model)(image)
-
-    np.testing.assert_array_equal(logits, image.transpose(2, 0, 1)[None])
-    np.testing.assert_allclose(boxes, 1 / (1 + np.exp(-image[None])), rtol=1e-6)
-
-
-def test_fp32_predict_decodes_each_record_in_dataset_order(baseline, monkeypatch, tmp_path) -> None:
-    records = [{"id": i, "file_name": f"{i}.jpg", "width": 10 * i, "height": 5} for i in (1, 2, 3)]
-    for record in records:
-        (tmp_path / record["file_name"]).write_bytes(str(record["id"]).encode())
-    monkeypatch.setattr(baseline, "preprocess", lambda content: int(content))
-    logits = np.zeros((1, 100, 92), np.float32)
-
-    def infer(image: int) -> tuple[np.ndarray, np.ndarray]:
-        return logits, np.full((1, 100, 4), image / 10, np.float32)
-
-    rows = baseline.predict(infer, tmp_path, records)
-
-    assert rows.shape == (300, 7)
-    assert rows[::100, 0].tolist() == [1, 2, 3]
-    np.testing.assert_allclose(rows[::100, 3], [0.1 * 10, 0.2 * 20, 0.3 * 30], rtol=1e-6)
+    assert (x1, y1, x2, y2) == (100.0, 150.0, 500.0, 270.0)

@@ -202,7 +202,7 @@ later or never. Apply them while you write.
   precision, build parameters, non-default runtime settings, reference decoding and parity
   are review decisions
   ([what engineering review decides](skills/models-write-scripts/references/workflow.md#what-engineering-review-decides)).
-- **Keep compiler imports off host paths.** Accuracy, the FP32 baseline, and host tests import
+- **Keep compiler imports off host paths.** Accuracy, the baseline, and host tests import
   constants, preprocessing, decoding and scoring from `surgery.py`, `calibration.py` and
   `quantize.py` where the Model Compiler is absent. In those modules, import the compiler
   inside the function that needs it ([host imports](skills/models-write-scripts/references/workflow.md#host-imports-stay-compiler-free)).
@@ -239,7 +239,7 @@ later or never. Apply them while you write.
 - **`inference.py` needs nothing from `tools/`, and benchmark scripts need only `tools/model_report`
   and `tools/model_inputs`.** Keep the model class standalone on a DevKit.
   Declare extra runtime dependencies in each stage that imports them, including through
-  the model class. Keep the FP32 baseline and its helpers usable without PyNeat.
+  the model class. Keep the baseline and its helpers usable without PyNeat.
   `performance.py` and `accuracy.py` run with `tools/`
   on `PYTHONPATH`. They can use `model_report`, `model_inputs` and the siblings they need,
   without `model_registry` imports, YAML configuration, registry credentials, or downloads. They
@@ -274,10 +274,9 @@ later or never. Apply them while you write.
   results that could silently corrupt predictions. Rely on a documented runtime guarantee
   when it covers the same case. Keep a check if removing it would hide or delay a failure
   or make the error harder to understand.
-- **Keep the baseline a separate reference run.** `baseline_accuracy.py`, or an
-  earlier model's `fp32_baseline_accuracy.py`, scores the source model, and its
+- **Keep the baseline a separate reference run.** `baseline_accuracy.py` scores the source model, and its
   docstring names the steps it shares with the compiled path and the steps it
-  replaces, as Nemotron 80 ms's names its shared windowing, frontend and decoding.
+  replaces, as Nemotron 320 ms's names its shared windowing, frontend and decoding.
   Before changing or removing a helper in `accuracy.py` or `inference.py`, check
   whether a baseline script imports it. Move processing only the reference needs
   into the baseline script, and keep its methodology and results unchanged unless

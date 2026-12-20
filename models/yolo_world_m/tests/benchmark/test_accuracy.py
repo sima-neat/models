@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import sys
@@ -336,86 +335,13 @@ def test_queued_predictions_match_infer(load_script, inference, package, tmp_pat
             np.testing.assert_array_equal(queued_tensor, sync_tensor, strict=True)
 
 
-def test_fp32_reference_scores_are_probabilities_without_an_extra_sigmoid(load_script, pyneat) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
-    outputs = [np.zeros(shape, np.float32) for shape in baseline.OUTPUT_SHAPES]
-    outputs[3][0, 20, 20, 7] = 0.75
+def test_baseline_preserves_class_probabilities(load_script) -> None:
+    from model_report.yolo_detection_baseline import decode_dfl
 
-    result = baseline.decode(outputs, 42, 640, 640, np.arange(80))
-
-    assert result.shape == (1, 7)
-    assert result[0, 0] == 42 and result[0, -1] == 7
-    assert result[0, -2] == 0.75
-
-
-def test_fp32_baseline_shares_dataset_and_scoring_and_writes_schema(load_script, pyneat, tmp_path, monkeypatch) -> None:
-    cv2 = pytest.importorskip("cv2")
-    baseline = load_script("fp32_baseline_accuracy")
-    accuracy = sys.modules["accuracy"]
-    image_dir = tmp_path / "coco/val2017"
-    image_dir.mkdir(parents=True)
-    assert cv2.imwrite(str(image_dir / "image.png"), _frame(9, 640, 640))
-
-    categories = [
-        {"id": 90, "name": "toothbrush"},
-        *({"id": index, "name": f"class {index}"} for index in range(1, 80)),
-    ]
-    ground_truth = MagicMock(dataset={"categories": categories})
-    ground_truth.getImgIds.return_value = [42]
-    ground_truth.loadImgs.return_value = [{"id": 42, "file_name": "image.png", "width": 640, "height": 640}]
-    monkeypatch.setattr(accuracy, "COCO", MagicMock(return_value=ground_truth))
-    scorer = MagicMock()
-    scorer.params.maxDets = [1, 10, 100]
-    scorer.stats_as_dict = dict.fromkeys(accuracy.METRICS.values(), 0.4)
-    monkeypatch.setattr(accuracy, "COCOeval_faster", MagicMock(return_value=scorer))
-
-    onnx_path = tmp_path / "detector.onnx"
-    onnx_path.write_bytes(b"fake-onnx")
-    prompts_path = tmp_path / "prompts_bf16.npz"
-    np.savez(
-        prompts_path,
-        text_embeddings=np.zeros((1, 80, 512), np.float32),
-        prompt_mask=np.ones((1, 80), np.float32),
-        category_ids=np.array([*range(1, 80), 90]),
-    )
-    nhwc_outputs = [np.zeros(shape, np.float32) for shape in baseline.OUTPUT_SHAPES]
-    nhwc_outputs[3][0, 20, 20, 79] = 0.75
-    nchw_outputs = [value.transpose(0, 3, 1, 2) for value in nhwc_outputs]
-    session = MagicMock()
-    session.run.return_value = nchw_outputs
-    ort = SimpleNamespace(
-        SessionOptions=MagicMock,
-        get_available_providers=lambda: ["CPUExecutionProvider"],
-        InferenceSession=MagicMock(return_value=session),
-    )
-    monkeypatch.setattr(baseline, "ort", ort)
-
-    output = tmp_path / "out/fp32-baseline.json"
-    args = [
-        "--onnx",
-        str(onnx_path),
-        "--prompts",
-        str(prompts_path),
-        "--dataset",
-        f"coco-2017-val={tmp_path / 'coco'}",
-        "--output",
-        str(output),
-    ]
-    assert baseline.main(args) == 0
-
-    rows = ground_truth.loadRes.call_args.args[0]
-    assert rows.shape == (1, 7)
-    assert (rows[0, 0], rows[0, -2], rows[0, -1]) == (42, 0.75, 90)
-    assert scorer.params.imgIds == [42]
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert set(result) == {
-        "evaluated_samples",
-        "available_samples",
-        "metrics",
-        "seconds",
-        "onnx_sha256",
-        "prompts_sha256",
-    }
-    assert (result["evaluated_samples"], result["available_samples"]) == (1, 1)
-    assert result["onnx_sha256"] == hashlib.sha256(onnx_path.read_bytes()).hexdigest()
-    assert result["prompts_sha256"] == hashlib.sha256(prompts_path.read_bytes()).hexdigest()
+    baseline = load_script("baseline_accuracy")
+    boxes = [np.zeros((1, 64, n, n), dtype=np.float32) for n in (4, 2, 1)]
+    scores = [np.zeros((1, 80, n, n), dtype=np.float32) for n in (4, 2, 1)]
+    scores[0][0, 7, 2, 2] = 0.75
+    result = decode_dfl(boxes, scores, baseline.STRIDES, baseline.SELECTION, logits=False)
+    assert result.shape == (1, 6)
+    assert tuple(result[0, 4:]) == (0.75, 7)

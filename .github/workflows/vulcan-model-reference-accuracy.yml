@@ -106,7 +106,10 @@ jobs:
         run: jq -er '"Verified " + .name + " (" + .sha256 + ")"' "$RUNNER_TEMP/pins.jsonl" >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare the same ONNX input as compilation
         if: inputs.mode != 'datasets' && steps.selection.outputs.source == 'onnx'
-        run: scripts/prepare_reference_graph.sh "models/$MODEL_ID" "$RUNNER_TEMP/onnx"
+        env:
+          REGISTRY_READ_API_URL: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL }}
+        run: |
+          "$RUNNER_TEMP/registry/bin/python" scripts/prepare_reference_graph.py "models/$MODEL_ID" "$RUNNER_TEMP/onnx" >> "$GITHUB_STEP_SUMMARY"
       - name: Install reference dependencies
         if: inputs.mode != 'datasets'
         env:

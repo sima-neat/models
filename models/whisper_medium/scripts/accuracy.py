@@ -99,7 +99,7 @@ def score(
 ) -> tuple[dict[str, Any], list[tuple[Any, str]]]:
     """One dataset's report entry, and each scored recording with its transcript.
 
-    `transcriber` is a Transcriber, or fp32_baseline_accuracy.py's FP32Transcriber with the same window and
+    `transcriber` is a Transcriber, or baseline_accuracy.py's FP32Transcriber with the same window and
     transcribe().
     """
     reader = DATASETS[name]

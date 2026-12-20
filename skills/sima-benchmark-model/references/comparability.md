@@ -48,8 +48,8 @@ and select the build profile's tab. Compare these fields:
 
 The Accuracy table has a row for each dataset and a column for each of the first four
 metrics. A number in brackets after a score, such as **(−1.34)**, is the score's
-difference from the FP32 baseline or the published score that the line under the table
-names. It is not part of the score, so compare your result with the score before it.
+difference from the measured baseline that the line under the table names. The
+page never compares with a score the model's authors published. It is not part of the score, so compare your result with the score before it.
 
 The page's SoC power tile adds up separate power readings and a fixed 0.5 W
 estimate, and matches no single field of the report, so compare throughput, latency, and accuracy.
@@ -85,9 +85,10 @@ CI tests a stage's values only when its entry in `tests.yaml` leaves
 `run_tests` at `true`. An entry with `run_tests: false` gives a `skip_reason`
 instead. The Models tests fail an accuracy score more than 5% below its expected
 value, and a throughput or `rtfx` more than 10% below. They also fail an accuracy score
-more than 8% below the model's reference score for that dataset: its FP32
-baseline, else the score its authors published for the same split (skipping
-entries that set `accuracy_gate: false`). A metric
+more than 8% below the model's reference score for that dataset: its matched
+baseline when it has one. Until every model has a baseline, a model without one falls
+back to the score its authors published for the same split; the model page does not
+show that score. Entries that set `accuracy_gate: false` are skipped. A metric
 whose better direction is lower may rise by that much instead. Every model
 shares these limits. The reference check uses the first metric of that
 reference that `tests.yaml` expects. A model's performance test can check more,

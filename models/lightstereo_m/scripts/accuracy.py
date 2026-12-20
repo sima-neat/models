@@ -130,7 +130,7 @@ def mean_errors(pairs: list[Pair], predictions: Iterable[tuple[np.ndarray, np.nd
 
 def evaluate(dataset: Path, pairs: list[Pair], disparity_of: Callable[[np.ndarray], np.ndarray]) -> dict[str, float]:
     """Score disparity_of, which maps one read_pair() frame to its 540x960 disparity, on the pairs: mean EPE and
-    D1-all. fp32_baseline_accuracy.py scores the ONNX through it."""
+    D1-all. baseline_accuracy.py scores the ONNX through it."""
     with contextlib.closing(prefetched(lambda pair: read_pair(dataset, pair), pairs)) as frames:
         return mean_errors(pairs, ((disparity_of(frame), truth) for frame, truth in frames))
 

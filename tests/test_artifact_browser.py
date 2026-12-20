@@ -538,7 +538,7 @@ def test_assembled_portal_ships_the_model_data_api_fetches(tmp_path: Path) -> No
     pipelines = json.loads((portal / "component-pipelines.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
     assert [stage.get("component") for stage in pipelines["rf_detr_nano"]] == ["backbone", None, "decoder"]
     reference = json.loads((portal / "reference-metrics.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
-    assert reference["rf_detr_nano"][0]["metrics"] == {"coco_ap50": 0.676, "coco_map": 0.484}
+    assert reference["yolo26s"][0]["origin"] == "baseline"
     licenses = json.loads((portal / "licenses.aaaaaaaaaaaa.json").read_text(encoding="utf-8"))
     assert licenses == json.loads((BROWSER / "licenses.json").read_text(encoding="utf-8"))
     api = (portal / "api.aaaaaaaaaaaa.js").read_text(encoding="utf-8")
@@ -1662,7 +1662,7 @@ def test_compare_explores_one_task_with_a_chart_and_selected_table() -> None:
     # The model page the reader came from fills the first empty picker.
     assert "if (viewed && !state.comparePicks.includes(viewed) && empty >= 0)" in script
     rows = (
-        "Pipeline throughput", "Pipeline latency", "SoM power", "Energy per inference", "Headline metric", "Published",
+        "Pipeline throughput", "Pipeline latency", "SoM power", "Energy per inference", "Headline metric", "Baseline",
     )  # fmt: skip
     for row in (f'"{label}"' for label in rows):
         assert row in script
