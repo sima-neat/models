@@ -43,7 +43,7 @@ different detections.
 
 Use the zero-based class index to look up the COCO category ID in the sorted list of category IDs.
 
-To compare with the converted model on a CPU, run `scripts/fp32_baseline_accuracy.py`
+To compare with the converted model on a CPU or GPU, run `scripts/baseline_accuracy.py`
 on the same COCO images. It uses NumPy to approximate BoxDecode and shares the
 DevKit evaluation's category mapping and scorer. Resizing and rounding can differ.
 

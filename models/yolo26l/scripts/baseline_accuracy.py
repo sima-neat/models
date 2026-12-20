@@ -1,41 +1,31 @@
-r"""Score YOLO26s's converted FP32 ONNX on a host with accuracy.py's COCO images and scoring.
+r"""Score YOLO26l's six converted FP32 heads on COCO val2017.
 
-By default, score all 5,000 val2017 images. Use the same sample, RGB reader, category mapping and COCO scorer
-as accuracy.py. ONNX Runtime runs the six heads on the CPU.
+From the repository root, with the conversion output in converted/:
 
-OpenCV rounds the shorter side up for letterboxing. NumPy approximates BoxDecode with one class per cell,
-Yolo26s's threshold and top K, no NMS, and separate rounding of box origins and sizes. Resize and sigmoid
-rounding can differ from the DevKit.
+    python -m pip install -e '.[dev]' -r models/yolo26l/scripts/requirements-accuracy.txt
 
-Set dataset to the extracted coco-2017-val directory. From the repository root, with convert.py's output in
-build/yolo26s/onnx/:
+    python models/yolo26l/scripts/baseline_accuracy.py \
+        --model-dir converted --dataset coco-2017-val=/path/to/coco --output results
 
-    python -m pip install -e .
-    python -m pip install \
-        -r models/yolo26s/scripts/requirements-accuracy.txt opencv-python-headless onnx onnxruntime
-    python models/yolo26s/scripts/fp32_baseline_accuracy.py \
-        --model build/yolo26s/onnx/model.onnx --dataset "coco-2017-val=$dataset" \
-        --output build/yolo26s/fp32-baseline.json
-
-It writes build/yolo26s/fp32-baseline.json. Add --limit 500 for a quick check on a seeded sample.
+For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
+Use accuracy.py's image selection, RGB reader, category mapping and COCO scorer. OpenCV and NumPy
+stand in for Neat's letterbox and YoloV26 BoxDecode. Resize and sigmoid rounding can differ from
+the DevKit. Each cell contributes at most one class, without NMS.
 """
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import json
 import math
-import time
 from pathlib import Path
 
 import accuracy
 import cv2
 import numpy as np
-import onnxruntime
+import onnxruntime as ort
 from calibration import FILL, decode_image
-from inference import Yolo26s
-from model_report import log
+from inference import Yolo26l
+from model_report import log, onnx_baseline
 from surgery import IMAGE_SIZE, INPUT, OUTPUT_SHAPES, OUTPUTS, STRIDES
 
 
@@ -67,7 +57,7 @@ def decode_level(distances: np.ndarray, logits: np.ndarray, stride: int) -> np.n
     # Bound the exponential for very low scores without changing which cells pass the threshold.
     winning_logits = np.clip(logits.max(axis=0), -80, 80)
     scores = 1.0 / (1.0 + np.exp(-winning_logits))
-    rows, columns = np.nonzero(scores >= Yolo26s.SCORE_THRESHOLD)
+    rows, columns = np.nonzero(scores >= Yolo26l.SCORE_THRESHOLD)
 
     left, top, right, bottom = distances[:, rows, columns]
     center_x = columns.astype(np.float32) + 0.5
@@ -101,7 +91,7 @@ def restore_image_coordinates(boxes: np.ndarray, width: int, height: int) -> Non
 
 
 def decode(head_tensors: list[np.ndarray], width: int, height: int) -> np.ndarray:
-    """Return original-image [x1, y1, x2, y2, score, class_index] rows as Yolo26s.infer does."""
+    """Return original-image [x1, y1, x2, y2, score, class_index] rows as Yolo26l.infer does."""
     heads = dict(zip(OUTPUTS, head_tensors, strict=True))
     for name, head in heads.items():
         expected_shape = OUTPUT_SHAPES[name]
@@ -119,36 +109,18 @@ def decode(head_tensors: list[np.ndarray], width: int, height: int) -> np.ndarra
 
     candidates = np.concatenate(levels)
     order = np.argsort(-candidates[:, 4], kind="stable")
-    boxes = candidates[order[: Yolo26s.TOP_K]]
+    boxes = candidates[order[: Yolo26l.TOP_K]]
     restore_image_coordinates(boxes, width, height)
 
     return boxes
 
 
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", type=Path, required=True, help="the converted model.onnx")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of images, for a quick check")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
-    if not args.dataset_id or not dataset_dir:
-        parser.error("--dataset must be <id>=<extracted directory>")
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
 def predict(
-    session: onnxruntime.InferenceSession,
+    session: ort.InferenceSession,
     image_dir: Path,
     records: list[dict],
     categories: np.ndarray,
 ) -> np.ndarray:
-    """Collect reference COCO result rows in dataset order."""
-
     def load_image(record: dict) -> np.ndarray:
         path = image_dir / record["file_name"]
         image = decode_image(path.read_bytes())
@@ -161,8 +133,6 @@ def predict(
 
     rows = []
     total = len(records)
-
-    started = time.monotonic()
     with contextlib.closing(accuracy.prefetched(load_image, records)) as images:
         for count, (record, image) in enumerate(zip(records, images, strict=True), start=1):
             head_tensors = session.run(OUTPUTS, {INPUT: image})
@@ -170,40 +140,35 @@ def predict(
             rows.append(accuracy.coco_rows(boxes, record["id"], categories))
 
             if count == 1 or count % 250 == 0 or count == total:
-                ms_per_image = (time.monotonic() - started) * 1000 / count
-                log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
+                log(f"{count}/{total} images")
 
     return np.concatenate(rows)
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    args = onnx_baseline.parse_args(__file__, __doc__, argv)
 
     ground_truth, image_ids, available, categories = accuracy.load_dataset(args.dataset_dir, args.limit)
-    session = onnxruntime.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
-    records = ground_truth.loadImgs(image_ids)
+    records = onnx_baseline.coco_records(ground_truth, image_ids, validate_only=args.validate_only)
+
+    graph = args.model_dir / "model.onnx"
+    session = onnx_baseline.open_session(graph)
 
     detections = predict(session, args.dataset_dir / accuracy.IMAGES, records, categories)
+
+    if args.validate_only:
+        return 0
+
     if not len(detections):
-        raise SystemExit("YOLO26s produced no detections on the selected COCO images")
+        raise SystemExit("YOLO26l produced no detections on the selected COCO images")
 
-    stats, _ = accuracy.evaluate(ground_truth, detections, image_ids)
+    metrics, _ = accuracy.evaluate(ground_truth, detections, image_ids)
 
-    rounded = {name: round(value, 4) for name, value in stats.items()}
-    output = {
-        "dataset": args.dataset_id,
-        "images": len(records),
-        "available_images": available,
-        "detections": len(detections),
-        "conditions": (
-            f"{IMAGE_SIZE}x{IMAGE_SIZE} letterbox, one class per cell, "
-            f"top {Yolo26s.TOP_K}, threshold {Yolo26s.SCORE_THRESHOLD}, no NMS"
-        ),
-        "metrics": rounded,
-    }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(rounded))
+    conditions = (
+        f"{IMAGE_SIZE}x{IMAGE_SIZE} letterbox, one class per cell, "
+        f"top {Yolo26l.TOP_K}, threshold {Yolo26l.SCORE_THRESHOLD}, no NMS"
+    )
+    onnx_baseline.save(args, {graph: session}, image_ids, available, metrics, conditions)
 
     return 0
 
