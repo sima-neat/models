@@ -613,11 +613,9 @@ feeds no fingerprint, so editing it reruns nothing. `model-registry validate` an
 the DevKit accuracy test compare each build profile's accuracy with it, as
 [comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
 describes. The matched baseline on a dataset is that comparison's reference.
-Until every model's baseline is measured, CI keeps a fallback for a dataset without
-one: the published score on the split the model evaluates, with the same thresholds.
-The fallback gates only CI; the browser still shows no published score. A published
-score measured under a protocol the package cannot match fails the test until the
-baseline exists, so measure the baseline before the first run on such a dataset.
+Until a dataset has a measured baseline, validation and the DevKit accuracy test
+use the published score for the evaluated split when available. The same 8% limit
+applies. The model browser shows only measured baselines.
 
 When a published entry scores a metric the package measures on the same dataset `id` but
 comes from a different test, such as other preprocessing or another protocol, comment it

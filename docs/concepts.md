@@ -194,9 +194,9 @@ Validation and the DevKit accuracy test compare each build profile with one gate
 reference score per dataset: the matched baseline, skipping entries that set
 `accuracy_gate: false`. They fail a profile more than 8% below it
 ([comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)).
-Until every model has a baseline, a dataset without one falls back to the published
-score for the evaluated split. That fallback is a CI check only: the model browser
-shows baselines and never shows or compares published scores.
+For a dataset without a baseline, both checks use the published score for the
+evaluated split when available. The model browser shows and compares only
+measured baselines.
 
 Example of the fallback: `resnet_50` records a published top-1 accuracy of 0.80382 on the ImageNet
 validation split. Its `w8a8` build expects 0.7754, which is 3.5% below that reference

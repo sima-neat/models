@@ -1567,7 +1567,7 @@ def test_accuracy_result_is_rendered_with_coverage_and_reference_comparison() ->
     assert "accuracy-explainer" not in browser
     for removed in ("Qualification", "Provisional", "Candidate top-1", "validation?.status"):
         assert removed not in script
-    # A build without an accuracy run still shows what the model's authors published.
+    # A measured baseline can appear before the first DevKit run.
     assert 'if (result.kind === "missing") return referenceAccuracySection(reference, variant);' in script
     assert ".accuracy-table table" in styles
     assert ".accuracy-summary" not in styles
@@ -1597,8 +1597,7 @@ def test_benchmark_runs_are_resolved_from_catalog_fingerprints_and_accuracy_is_r
     assert ".slice(0, ACCURACY_TABLE_METRICS)" in script
     assert ".filter(([name]) => !columns.includes(name))" in script
     assert '<th scope="col">${escapeHtml(REFERENCE_ORIGINS[origin].label)}</th>' in script
-    # Reference scores sit beside a measurement of the same dataset only, each origin apart; the headline is the
-    # first dataset's published score.
+    # Match the baseline by dataset. The headline uses the first dataset.
     assert "datasetReferences(reference, entry.dataset.id)" in script
     assert "referenceScores(reference, datasetId, origin)" in script
     assert "const { metrics, dataset } = result.value.datasets[0];" in script
