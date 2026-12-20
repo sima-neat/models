@@ -9,7 +9,7 @@ in BF16. The conversion also publishes prompts.npz, 64 fixed prompts for numeric
 calibration.
 
 To regenerate scripts/text_probe.npz, pass --checkpoint <fetched pytorch_model.bin>, --text-probe
-<converted text_encoder.onnx> and a fresh --output-dir, then update the checksum in accuracy.py and performance.py.
+<converted text_encoder.onnx> and a fresh --output-dir, then update the checksum in accuracy.py.
 """
 
 import argparse
@@ -44,6 +44,35 @@ INTERFACE = {
 INPUTS = ("pixel_values", "token_embeds")
 OUTPUTS = ("image_embeds", "text_embeds")
 TEXT_PROBE_PROMPTS = tuple(f"a photo of a {CLASS_NAMES[index]}." for index in range(0, CLASS_COUNT, 125))
+
+
+COMPONENT_GRAPHS = {
+    "image_encoder": {
+        "inputs": {"pixel_values": tuple(INTERFACE["pixel_values"])},
+        "outputs": {"image_embeds": tuple(INTERFACE["image_embeds"])},
+    },
+    "text_encoder": {
+        "inputs": {"token_embeds": tuple(INTERFACE["token_embeds"])},
+        "outputs": {"text_embeds": tuple(INTERFACE["text_embeds"])},
+    },
+}
+# The graph file of each component, the first conversion outputs.
+GRAPH_FILES = {component: f"{component}.onnx" for component in COMPONENT_GRAPHS}
+
+
+def prepare_model(source, output_dir):
+    """Adapt CLIP in PyTorch, export it, and split the independent encoders into output_dir. Returns the path of
+    each encoder graph."""
+    import torch
+
+    torch.set_num_threads(4)
+    clip, processor = load_clip(source)
+    _, prompt_embeds = prepare_prompts(clip, processor.tokenizer)
+    # The export of both encoders is a work file; only the split graphs stay in output_dir.
+    with tempfile.TemporaryDirectory(prefix="export-", dir=output_dir) as work_dir:
+        export = Path(work_dir) / "model.onnx"
+        export_onnx(build_model(clip), seeded_pixel_values(processor)[:1], prompt_embeds, export)
+        return split_encoders(export, output_dir)
 
 
 def validate_export(path):
@@ -310,20 +339,6 @@ def write_text_probe(source, text_encoder_graph, output_dir):
     return output
 
 
-COMPONENT_GRAPHS = {
-    "image_encoder": {
-        "inputs": {"pixel_values": tuple(INTERFACE["pixel_values"])},
-        "outputs": {"image_embeds": tuple(INTERFACE["image_embeds"])},
-    },
-    "text_encoder": {
-        "inputs": {"token_embeds": tuple(INTERFACE["token_embeds"])},
-        "outputs": {"text_embeds": tuple(INTERFACE["text_embeds"])},
-    },
-}
-# The graph file of each component, the first conversion outputs.
-GRAPH_FILES = {component: f"{component}.onnx" for component in COMPONENT_GRAPHS}
-
-
 def split_encoders(export, output_dir):
     """Extract each encoder from the export into its own graph in output_dir."""
     extractor = onnx.utils.Extractor(onnx.load(export))
@@ -334,21 +349,6 @@ def split_encoders(export, output_dir):
         onnx.checker.check_model(model)
         onnx.save(model, path)
     return paths
-
-
-def prepare_model(source, output_dir):
-    """Adapt CLIP in PyTorch, export it, and split the independent encoders into output_dir. Returns the path of
-    each encoder graph."""
-    import torch
-
-    torch.set_num_threads(4)
-    clip, processor = load_clip(source)
-    _, prompt_embeds = prepare_prompts(clip, processor.tokenizer)
-    # The export of both encoders is a work file; only the split graphs stay in output_dir.
-    with tempfile.TemporaryDirectory(prefix="export-", dir=output_dir) as work_dir:
-        export = Path(work_dir) / "model.onnx"
-        export_onnx(build_model(clip), seeded_pixel_values(processor)[:1], prompt_embeds, export)
-        return split_encoders(export, output_dir)
 
 
 def main():

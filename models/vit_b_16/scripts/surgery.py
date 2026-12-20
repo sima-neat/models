@@ -1,4 +1,8 @@
-"""Fuse each ViT-B/16 block's query, key and value projections into one, with the attention scale in its weights."""
+"""Fuse each ViT-B/16 block's query, key and value projections into one, with the attention scale in its weights.
+
+convert.py imports prepare_model and the graph's input and output names, and writes the fused graph as the
+conversion output that compile.py compiles.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,28 @@ HEAD_SIZE = 64
 # the query weights and bias without rounding them.
 ATTENTION_SCALE = np.float32(HEAD_SIZE**-0.5)
 PROJECTIONS = ("query", "key", "value")
+
+
+def prepare_model(source: Path, output_dir: Path) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    model = onnx.load(source)
+    onnx.checker.check_model(model)
+    _require([value.name for value in model.graph.input] == [INPUT], f"inputs {_shapes(model.graph.input)}")
+    _require([value.name for value in model.graph.output] == [OUTPUT], f"outputs {_shapes(model.graph.output)}")
+
+    # No onnxsim fold first: the attention blocks hold no shape arithmetic, and the Model Compiler's onnxsim 0.4 folds
+    # only with its optimizer on, which also rewrites the projections matched here. The compiler takes the export's
+    # remaining batch-size arithmetic as it is.
+    for layer in range(LAYERS):
+        _fuse_attention_projections(model, layer)
+    _prune_initializers(model)
+
+    del model.graph.value_info[:]
+    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    onnx.checker.check_model(model, full_check=True)
+    path = output_dir / "vit_b_16_fused_qkv.onnx"
+    onnx.save(model, path)
+    return path
 
 
 def _require(condition: bool, message: str) -> None:
@@ -114,25 +140,3 @@ def _prune_initializers(model: onnx.ModelProto) -> None:
     kept = [value for value in model.graph.initializer if value.name in used]
     del model.graph.initializer[:]
     model.graph.initializer.extend(kept)
-
-
-def prepare_model(source: Path, output_dir: Path) -> Path:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    model = onnx.load(source)
-    onnx.checker.check_model(model)
-    _require([value.name for value in model.graph.input] == [INPUT], f"inputs {_shapes(model.graph.input)}")
-    _require([value.name for value in model.graph.output] == [OUTPUT], f"outputs {_shapes(model.graph.output)}")
-
-    # No onnxsim fold first: the attention blocks hold no shape arithmetic, and the Model Compiler's onnxsim 0.4 folds
-    # only with its optimizer on, which also rewrites the projections matched here. The compiler takes the export's
-    # remaining batch-size arithmetic as it is.
-    for layer in range(LAYERS):
-        _fuse_attention_projections(model, layer)
-    _prune_initializers(model)
-
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-    path = output_dir / "vit_b_16_fused_qkv.onnx"
-    onnx.save(model, path)
-    return path

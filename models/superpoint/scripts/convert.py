@@ -3,9 +3,21 @@
 The exported graph takes one 640x480 grayscale image in [0, 1] and returns the 65 keypoint logits and the 256
 descriptor channels before L2 normalization, both on the 80x60 grid of 8x8 cells. The application decodes them on
 the CPU, or with Neat's SuperPoint decoder; keypoints.py is the reference decode.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/superpoint default build/superpoint/onnx
+
+It writes build/superpoint/onnx/model.onnx, prints one line per seed, such as
+
+    seed 11: <count> keypoints identical to transformers, descriptors within <error>
+
+and ends with
+
+    Synthetic-input PyTorch/ONNX keypoint check passed with seeds 11-16: .../build/superpoint/onnx/model.onnx
 """
 
-import argparse
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -23,8 +35,7 @@ from keypoints import (
     synthetic_image,
 )
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+from model_utils.convert import fetch_source, parse_arguments
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -49,6 +60,40 @@ OUTPUTS = {
 INTERFACE = {**INPUT, **OUTPUTS}
 SEEDS = range(11, 17)
 DESCRIPTOR_TOLERANCE = 1e-4
+
+
+def convert(source, output_dir):
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output = output_dir / "model.onnx"
+    import onnxruntime as ort
+    import torch
+    import transformers
+
+    if transformers.__version__ != EXPORTER:
+        raise RuntimeError(f"Expected transformers {EXPORTER}, found {transformers.__version__}")
+    torch.set_num_threads(4)
+    model = load_superpoint(source)
+    with torch.inference_mode():
+        torch.onnx.export(
+            build_heads(model), torch.zeros(INPUT["image"]), str(output), input_names=list(INPUT),
+            output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+        )
+    validate_export(output)
+
+    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
+    for seed in SEEDS:
+        image = synthetic_image(seed)
+        logits, descriptors = session.run(None, {"image": image[None, None]})
+        count, error = compare_with_reference(model, image, logits, descriptors)
+        print(f"seed {seed}: {count} keypoints identical to transformers, descriptors within {error:.1e}")
+    print(f"Synthetic-input PyTorch/ONNX keypoint check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
+    return output
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -125,48 +170,6 @@ def compare_with_reference(model, image, logits, descriptors):
     if error > DESCRIPTOR_TOLERANCE:
         raise AssertionError(f"descriptors differ by up to {error:.2e}")
     return count, error
-
-
-def convert(source, output_dir):
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    import onnxruntime as ort
-    import torch
-    import transformers
-
-    if transformers.__version__ != EXPORTER:
-        raise RuntimeError(f"Expected transformers {EXPORTER}, found {transformers.__version__}")
-    torch.set_num_threads(4)
-    model = load_superpoint(source)
-    with torch.inference_mode():
-        torch.onnx.export(
-            build_heads(model), torch.zeros(INPUT["image"]), str(output), input_names=list(INPUT),
-            output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
-        )
-    validate_export(output)
-
-    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        image = synthetic_image(seed)
-        logits, descriptors = session.run(None, {"image": image[None, None]})
-        count, error = compare_with_reference(model, image, logits, descriptors)
-        print(f"seed {seed}: {count} keypoints identical to transformers, descriptors within {error:.1e}")
-    print(f"Synthetic-input PyTorch/ONNX keypoint check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
-    return output
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

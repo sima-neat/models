@@ -1,36 +1,18 @@
 """Build EdgeTAM's four per-frame graphs for the compiler from the image encoder export and the pinned checkpoint.
 
 transformers' EdgeTAM video model tracks with Python lists of earlier frames' memories. The graphs here run one frame
-with fixed shapes, and every rewrite but the mask decoder's no-object gate keeps the tracker's numbers:
-
-- image_encoder adds the no-memory embedding to the vision features, so its image_embeddings feed the mask decoder
-  directly on a prompted frame. memory_attention and memory_encoder subtract it again.
-- memory_attention reads a fixed memory bank: MEMORY_SLOTS mask memories and OBJECT_POINTERS object pointers, each
-  with a 1 or 0 in its mask input. Every key of an empty slot gets -1e4 before the softmax, which leaves the
-  attention over the filled slots unchanged. Slot 0 holds the prompted frame's memory and slot k the memory of k
-  frames back, since each slot's temporal encoding is a constant. Rotary encoding multiplies by constant cos and
-  sin tables, with the pairwise rotation and the attention scale folded into the query and key projections; keys
-  without rotary encoding get cos 1 and sin 0.
-- mask_decoder embeds PROMPT_POINTS prompt slots from normalized coordinates and one-hot point types, as the
-  prompt encoder does, and returns all four masks, their scores and four object pointers, so the CPU picks the
-  mask. Each pointer is the no-object pointer when the object score is not positive, and a blend of the two for
-  a score below 1e-4, where transformers already keeps the object's pointer. The prompt encoder appends one
-  padding point to the user's points, and a tracked frame has two padding points. The slots hold up to two points
-  and padding in the rest; identical padding tokens stay identical through the decoder, so n of them weigh as m
-  when every attention that reads them as keys adds log(m / n) to their scores.
-- memory_encoder encodes a mask, already upsampled to 1024x1024 and turned into probabilities, into the 512 memory
-  tokens of one bank slot. Its fuser's pointwise Linears run as 1x1 convolutions.
+with fixed shapes: image_encoder, memory_attention over a fixed memory bank, mask_decoder and memory_encoder. Every
+rewrite but the mask decoder's no-object gate keeps the tracker's numbers; each is explained where it is made.
 
 load_state renames the pinned checkpoint's tensors to transformers' EdgeTAM video model with the key mapping of
 transformers' own converter. convert.py calls prepare_model on its image encoder export and the checkpoint, then
-upstream_parity_errors, which compares the memory_attention, mask_decoder and memory_encoder
-graphs with transformers' modules on seeded inputs. compile.py compiles the published graphs and imports only names,
-interfaces and the GELU marks from here.
+upstream_parity_errors, which compares the memory_attention, mask_decoder and memory_encoder graphs with transformers'
+modules on seeded inputs. compile.py compiles the published graphs and imports only names and interfaces from here;
+quantize.py marks a W16A16 image encoder's GELUs on a copy at compile time.
 """
 
 import math
 import re
-from collections import defaultdict
 from typing import NamedTuple
 
 import numpy as np
@@ -172,7 +154,8 @@ MASK_DOWNSAMPLER = r"memory_encoder.mask_downsampler.encoder.(\d+).*"
 SEEDS = range(123, 126)
 # The largest difference check_graph accepts between the ONNX and transformers, relative to the output's range.
 MAX_RELATIVE_ERROR = 1e-3
-# The score added to every key of an empty memory slot; exp(-1e4) is 0 in float32 and BF16.
+# The score added to every key of an empty memory slot; exp(-1e4) is 0 in float32 and BF16, so the attention over
+# the filled slots is unchanged.
 EMPTY_SLOT_SCORE = -1e4
 # The no-object gate is 1 for object scores of at least 1e-4 and 0 for scores of 0 or less, as transformers'
 # score > 0 is. Between them it rises linearly, where transformers' is already 1.
@@ -180,12 +163,33 @@ GATE_SCALE = 1e4
 # EdgeTAM scales mask probabilities to logits for the memory encoder.
 MASK_SCALE = 20.0
 MASK_BIAS = -10.0
-# The GELUs a W16A16 component runs as INT8 lookup tables, by the name of the last operation the export writes each
-# as, and how many it has. The compiler builds a BF16 GELU from an erf approximation instead, which is slower and
-# agrees less with FP32. The mask decoder's two GELUs are too little work to give it a second precision.
-INT8_GELUS = {"image_encoder": (r"/vision/.*/act1?/Mul_1", 27)}
-# Operations that move values without computing: a GELU's INT8 ends at the first other operation that reads it.
-LAYOUT_OPS = {"Reshape", "Transpose", "Split", "Concat", "Slice", "Squeeze", "Unsqueeze"}
+
+
+class EdgeTam(NamedTuple):
+    """The modules surgery builds, and transformers' modules and tensors they are checked against."""
+
+    components: dict  # component -> torch module, for every component after the image encoder
+    upstream: dict  # transformers' module name -> module
+    tensors: dict  # checkpoint tensor name -> tensor
+
+
+def prepare_model(source, output_dir):
+    """Write each component's FP32 graph as <output_dir>/<component>.onnx.
+
+    source is the image encoder export convert.py wrote and the pinned edgetam.pt, in that order. Returns the path of
+    each graph, in COMPONENTS order."""
+    image_encoder_export, checkpoint = source
+    output_dir.mkdir(parents=True, exist_ok=True)
+    edgetam = build_components(load_state(checkpoint))
+    paths = {component: output_dir / f"{component}.onnx" for component in COMPONENTS}
+    add_no_memory_embedding(
+        image_encoder_export, paths["image_encoder"], edgetam.tensors["no_memory_embedding"].numpy()
+    )
+    validate_export(paths["image_encoder"], "image_encoder")
+    for component, module in edgetam.components.items():
+        export_graph(module, component, paths[component])
+        validate_export(paths[component], component)
+    return paths
 
 
 def renamed_key(key):
@@ -365,7 +369,8 @@ def object_gate(object_score):
 
 def padding_scores(padding):
     """The score each decoder token adds as an attention key: log(m / n) for each of the n padding slots, which
-    weigh as the m padding points transformers' prompt encoder gives the frame; 0 for every other token.
+    weigh as the m padding points transformers' prompt encoder gives the frame; 0 for every other token. Identical
+    padding tokens stay identical through the decoder, so this weighting is exact.
 
     With at most PROMPT_POINTS - 1 points, n is 1, 2 or 3: 1 and 2 for a frame with points, 3 for a tracked
     frame. (n - 1)(3 - n) and (n - 1)(n - 2) / 2 are 1 for n = 2 and n = 3 and 0 otherwise.
@@ -379,14 +384,6 @@ def padding_scores(padding):
     return torch.cat([torch.zeros(1, OUTPUT_TOKENS, 1), prompt], dim=1).reshape(1, 1, 1, -1)
 
 
-class EdgeTam(NamedTuple):
-    """The modules surgery builds, and transformers' modules and tensors they are checked against."""
-
-    components: dict  # component -> torch module, for every component after the image encoder
-    upstream: dict  # transformers' module name -> module
-    tensors: dict  # checkpoint tensor name -> tensor
-
-
 def build_components(state):
     """The memory_attention, mask_decoder and memory_encoder modules the compiler builds, from the renamed
     checkpoint's tensors."""
@@ -397,7 +394,8 @@ def build_components(state):
     rotation = rotation_matrix(HIDDEN)
 
     class Attention(torch.nn.Module):
-        """One head's attention with rotary encoding from constant tables, and scores added before the softmax.
+        """One head's attention with rotary encoding from constant cos and sin tables, and scores added before the
+        softmax. The pairwise rotation is folded into the query and key projections.
 
         The attention scale, 1/16, is folded into the query projections; a power of two, it folds exactly. The
         value projection follows the weighted sum: softmax weights sum to 1, so the result is the same, and cross
@@ -425,12 +423,15 @@ def build_components(state):
             return self.o_proj(self.v_proj(torch.matmul(torch.softmax(weights, dim=-1), value)))
 
     class MemoryAttention(torch.nn.Module):
+        """Memory attention over a fixed bank: MEMORY_SLOTS mask memories and OBJECT_POINTERS object pointers, each
+        with a 1 or 0 in its mask input."""
+
         def __init__(self):
             super().__init__()
             upstream = modules["memory_attention"]
             query_rope = upstream.rotary_emb()
             slot_cos, slot_sin = upstream.rotary_emb_k()
-            # Each memory's whole-frame latents and the object pointers have no rotary encoding.
+            # Each memory's whole-frame latents and the object pointers have no rotary encoding: cos 1 and sin 0.
             plain_cos = torch.ones(MEMORY_TOKENS - slot_cos.shape[0], HIDDEN)
             plain_sin = torch.zeros(MEMORY_TOKENS - slot_sin.shape[0], HIDDEN)
             pointer_cos = torch.ones(OBJECT_POINTERS * POINTER_TOKENS, HIDDEN)
@@ -453,7 +454,8 @@ def build_components(state):
             self.register_buffer("no_memory", no_memory.clone())
             vision_encoding = sine_position_encoding(HIDDEN, 64, 64).flatten(2).transpose(1, 2)
             self.register_buffer("query_encoding", 0.1 * vision_encoding)
-            # Slot 0 is the prompted frame, whose temporal encoding is the last; slot k is k frames back.
+            # Slot 0 is the prompted frame, whose temporal encoding is the last; slot k is k frames back. Each slot's
+            # temporal encoding is therefore a constant.
             temporal = tensors["memory_temporal_positional_encoding"].reshape(MEMORY_SLOTS, MEMORY_DIM)
             slot_encoding = memory_position_encoding(modules["spatial_perceiver"])
             key_encoding = [slot_encoding + temporal[slot - 1] for slot in range(MEMORY_SLOTS)]
@@ -506,6 +508,10 @@ def build_components(state):
             return self.o_proj(attended.reshape(1, attended.shape[1], -1))
 
     class MaskDecoder(torch.nn.Module):
+        """Embeds PROMPT_POINTS prompt slots, up to two points and padding in the rest, from normalized coordinates and
+        one-hot point types as the prompt encoder does. Returns all four masks, their scores and four object pointers,
+        so the CPU picks the mask."""
+
         def __init__(self):
             super().__init__()
             prompt, decoder = modules["prompt_encoder"], modules["mask_decoder"]
@@ -561,6 +567,7 @@ def build_components(state):
             object_score = decoder.pred_obj_score_head(queries[:, 0:1])
             visible = object_gate(object_score)
             pointers = self.object_pointer_proj(mask_tokens)
+            # The no-object pointer for a score of 0 or less; the only rewrite that changes the tracker's numbers.
             pointers = self.no_object_pointer + visible * (pointers - self.no_object_pointer)
             return masks, iou_scores, object_score.reshape(1, 1), pointers
 
@@ -604,6 +611,9 @@ def build_components(state):
             return features + self.pointwise_conv2(self.activation(self.pointwise_conv1(update)))
 
     class MemoryEncoder(torch.nn.Module):
+        """Encodes a mask, already upsampled to 1024x1024 and turned into probabilities, into the MEMORY_TOKENS
+        tokens of one bank slot."""
+
         def __init__(self):
             super().__init__()
             upstream = modules["memory_encoder"]
@@ -780,7 +790,9 @@ def export_graph(module, component, output):
 
 
 def add_no_memory_embedding(source, output, no_memory):
-    """The converted image encoder with the no-memory embedding added to its vision features."""
+    """The converted image encoder with the no-memory embedding added to its vision features, so its
+    image_embeddings feed the mask decoder directly on a prompted frame. memory_attention and memory_encoder subtract
+    it again."""
     model = onnx.load(source)
     outputs = {value.name: value for value in model.graph.output}
     # convert.py's OUTPUTS; surgery.py cannot import convert.py, which is not a compile input.
@@ -840,95 +852,3 @@ def upstream_parity_errors(state, graphs):
     returns each graph's largest difference."""
     edgetam = build_components(state)
     return {component: check_graph(graphs[component], component, edgetam) for component in REFERENCES}
-
-
-def prepare_model(source, output_dir):
-    """Write each component's FP32 graph as <output_dir>/<component>.onnx.
-
-    source is the image encoder export convert.py wrote and the pinned edgetam.pt, in that order. Returns the path of
-    each graph, in COMPONENTS order."""
-    image_encoder_export, checkpoint = source
-    output_dir.mkdir(parents=True, exist_ok=True)
-    edgetam = build_components(load_state(checkpoint))
-    paths = {component: output_dir / f"{component}.onnx" for component in COMPONENTS}
-    add_no_memory_embedding(
-        image_encoder_export, paths["image_encoder"], edgetam.tensors["no_memory_embedding"].numpy()
-    )
-    validate_export(paths["image_encoder"], "image_encoder")
-    for component, module in edgetam.components.items():
-        export_graph(module, component, paths[component])
-        validate_export(paths[component], component)
-    return paths
-
-
-def _annotated_operation(node, readers):
-    """The operation a precision annotation follows: the Relu the compiler fuses into a convolution, or the node."""
-    after = readers[node.output[0]]
-    return after[0] if node.op_type == "Conv" and [reader.op_type for reader in after] == ["Relu"] else node
-
-
-def _first_operations(readers, value):
-    """The operations that read value, looking through layout operations."""
-    operations = []
-    for reader in readers[value]:
-        if reader.op_type in LAYOUT_OPS:
-            for output in reader.output:
-                operations.extend(_first_operations(readers, output))
-        else:
-            operations.append(reader)
-    return operations
-
-
-def gelu_marks(model, component):
-    """Return the precision to annotate after each operation, by name: int8 for the component's GELUs and bfloat16
-    for the operations that first read them.
-
-    The compiler fuses the five operations the export writes a GELU as, and gives the annotation after the last one
-    to the fused GELU. Each later operation takes the precision its inputs share, so a mark on each first reader ends
-    the GELU's INT8.
-    """
-    pattern, count = INT8_GELUS[component]
-    gelus = [node for node in model.graph.node if re.fullmatch(pattern, node.name)]
-    if len(gelus) != count:
-        raise ValueError(f"expected {count} {component} GELUs, found {len(gelus)}")
-    readers = defaultdict(list)
-    for node in model.graph.node:
-        for value in node.input:
-            readers[value].append(node)
-
-    marks = {gelu.name: "int8" for gelu in gelus}
-    for gelu in gelus:
-        for reader in _first_operations(readers, gelu.output[0]):
-            marks.setdefault(_annotated_operation(reader, readers).name, "bfloat16")
-    return marks
-
-
-def annotate_int8_gelus(source, output, component):
-    """Write the graph with the component's GELUs marked INT8 for the compiler; return the marks per precision.
-
-    ONNX Runtime cannot run the annotated graph, so checks against FP32 keep using the source.
-    """
-    model = onnx.load(source)
-    marks = gelu_marks(model, component)
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            value = node.output[0]
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                onnx.helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision=marks[node.name],
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(onnx.helper.make_opsetid("ai.sima", 1))
-    onnx.checker.check_model(model)
-    onnx.save(model, output)
-    return {precision: list(marks.values()).count(precision) for precision in ("bfloat16", "int8")}

@@ -1,7 +1,16 @@
 """Export RF-DETR Seg Medium from its Hugging Face checkpoint, check the ONNX against PyTorch, and split it into the
-backbone and decoder graphs with surgery.py."""
+backbone and decoder graphs with surgery.py.
 
-import argparse
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/rf_detr_seg_medium default build/rf_detr_seg_medium/onnx
+
+It writes build/rf_detr_seg_medium/onnx/backbone.onnx and decoder.onnx and prints
+
+    Synthetic-input PyTorch/ONNX check and split check passed: .../backbone.onnx, .../decoder.onnx
+"""
+
 import json
 import shutil
 import tempfile
@@ -13,8 +22,7 @@ import numpy as np
 import onnx
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_utils.convert import fetch_source, parse_arguments
 from PIL import Image
 from surgery import prepare_model, validate_float_split
 
@@ -39,6 +47,37 @@ OUTPUTS = ("dets", "labels", "masks")
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json", "preprocessor_config.json"])
 # Synthetic inputs tried until PyTorch and ONNX Runtime select the same proposals in the same order.
 SEEDS = range(123, 133)
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    # The graphs this conversion publishes, one per component: backbone.onnx and decoder.onnx.
+    output_graphs = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+    torch.set_num_threads(4)
+    torch.manual_seed(123)
+    segmenter, processor = load_segmenter(source.parent)
+    reference = boxes_logits_and_masks(segmenter)
+    with tempfile.TemporaryDirectory(prefix="rf_detr_seg_medium-") as temporary:
+        export = Path(temporary) / "export.onnx"
+        export_segmenter(with_fixed_position_encoding(reference), synthetic_image(processor, SEEDS[0]), export)
+        image = matching_image(reference, processor, export)
+        # surgery.py splits the export into the backbone and decoder graphs compile.py compiles. They are checked on
+        # the same image against the export they split.
+        split_graphs = prepare_model(export, Path(temporary) / "split")
+        validate_float_split(export, *split_graphs, image)
+        for split_graph, output_graph in zip(split_graphs, output_graphs, strict=True):
+            shutil.move(split_graph, output_graph)
+    names = ", ".join(str(path) for path in output_graphs)
+    print(f"Synthetic-input PyTorch/ONNX check and split check passed: {names}")
+    return output_graphs
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -231,45 +270,6 @@ def matching_image(reference, processor, export):
             return sample.numpy()[0]
         print(f"Seed {seed}: tied proposal scores swapped order; trying the next input")
     raise RuntimeError(f"Every synthetic input in {SEEDS} swapped tied proposals; outputs were not compared")
-
-
-def convert(source, output_dir):
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    # The graphs this conversion publishes, one per component: backbone.onnx and decoder.onnx.
-    output_graphs = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
-    torch.set_num_threads(4)
-    torch.manual_seed(123)
-    segmenter, processor = load_segmenter(source.parent)
-    reference = boxes_logits_and_masks(segmenter)
-    with tempfile.TemporaryDirectory(prefix="rf_detr_seg_medium-") as temporary:
-        export = Path(temporary) / "export.onnx"
-        export_segmenter(with_fixed_position_encoding(reference), synthetic_image(processor, SEEDS[0]), export)
-        image = matching_image(reference, processor, export)
-        # surgery.py splits the export into the backbone and decoder graphs compile.py compiles. They are checked on
-        # the same image against the export they split.
-        split_graphs = prepare_model(export, Path(temporary) / "split")
-        validate_float_split(export, *split_graphs, image)
-        for split_graph, output_graph in zip(split_graphs, output_graphs, strict=True):
-            shutil.move(split_graph, output_graph)
-    names = ", ".join(str(path) for path in output_graphs)
-    print(f"Synthetic-input PyTorch/ONNX check and split check passed: {names}")
-    return output_graphs
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

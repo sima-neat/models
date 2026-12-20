@@ -26,7 +26,8 @@ def repository(tmp_path):
     root = tmp_path / "repo"
     for name in (
         "schemas", "taxonomies", "datasets", "scripts", "deps",
-        "tools/model_registry", "tools/model_report", "tools/model_inputs", ".github/workflows",
+        "tools/model_registry", "tools/model_report", "tools/model_inputs", "tools/model_utils",
+        ".github/workflows",
     ):
         shutil.copytree(ROOT / name, root / name)
     (root / "artifact-browser").mkdir()
@@ -606,6 +607,60 @@ def test_other_files_under_scripts_invalidate_saved_selection(repository, relati
     assert conversion.conversion_fingerprint(repository, model) != baseline
 
 
+@pytest.mark.parametrize("stage", ["compile", "accuracy", "performance", "convert"])
+def test_a_stage_helper_reconverts_only_when_conversion_imports_it(repository, stage):
+    scripts = repository / "models/yolo26x/scripts"
+    model = load_and_validate_model(repository / "models/yolo26x")
+    helper = scripts / f"utils/{stage}_helpers.py"
+    helper.parent.mkdir()
+    helper.write_text("VALUE = 1\n")
+    unimported = conversion.conversion_fingerprint(repository, model)
+    helper.write_text("VALUE = 2\n")
+    assert conversion.conversion_fingerprint(repository, model) == unimported
+
+    # surgery.py, which convert.py imports, reaches the helper.
+    surgery = scripts / "surgery.py"
+    surgery.write_text(surgery.read_text() + f"\nfrom utils import {stage}_helpers\n")
+    imported = conversion.conversion_fingerprint(repository, model)
+    helper.write_text("VALUE = 3\n")
+    assert conversion.conversion_fingerprint(repository, model) != imported
+
+
+def test_an_imported_helper_must_not_be_a_symbolic_link(repository, tmp_path):
+    scripts = repository / "models/yolo26x/scripts"
+    model = load_and_validate_model(repository / "models/yolo26x")
+    target = tmp_path / "outside.py"
+    target.write_text("VALUE = 1\n")
+    (scripts / "utils").mkdir()
+    (scripts / "utils/convert_helpers.py").symlink_to(target)
+    convert = scripts / "convert.py"
+    convert.write_text(convert.read_text() + "\nfrom utils.convert_helpers import VALUE\n")
+    with pytest.raises(ValidationError, match="regular file"):
+        conversion.conversion_fingerprint(repository, model)
+
+
+@pytest.mark.parametrize("through_helper", [False, True])
+def test_shared_convert_mechanics_reconvert_only_the_models_that_import_them(repository, through_helper):
+    scripts = repository / "models/yolo26x/scripts"
+    shared = repository / conversion.CONVERT_TOOLING
+    model = load_and_validate_model(repository / "models/yolo26x")
+    convert = scripts / "convert.py"
+    convert.write_text("VALUE = 1\n")
+    unimported = conversion.conversion_fingerprint(repository, model)
+    shared.write_text(shared.read_text() + "\n# revised\n")
+    assert conversion.conversion_fingerprint(repository, model) == unimported
+
+    if through_helper:
+        (scripts / "utils").mkdir()
+        (scripts / "utils/convert_helpers.py").write_text("from model_utils import convert\n")
+        convert.write_text("from utils.convert_helpers import convert\n")
+    else:
+        convert.write_text("from model_utils.convert import parse_arguments\n")
+    imported = conversion.conversion_fingerprint(repository, model)
+    shared.write_text(shared.read_text() + "\n# revised again\n")
+    assert conversion.conversion_fingerprint(repository, model) != imported
+
+
 def test_conversion_fingerprint_ignores_generated_caches(repository):
     model = load_and_validate_model(repository / "models/yolo26x")
     original = conversion.conversion_fingerprint(repository, model)
@@ -630,6 +685,8 @@ def test_conversion_fingerprint_names_an_unparsable_recipe(repository):
         "tools/model_registry/conversion.py",
         "tools/model_registry/fetch.py",
         "tools/model_registry/source.py",
+        "tools/model_utils/compile.py",
+        "tools/model_utils/fidelity.py",
     ],
 )
 def test_shared_conversion_tooling_keeps_the_saved_selection(repository, relative):
@@ -887,7 +944,8 @@ def test_convert_calls_the_surgery_of_a_model_that_has_one():
     surgery_outside_conversion = set()
     for surgery in (ROOT / "models").glob("*/scripts/surgery.py"):
         scripts = surgery.parent
-        if not (scripts / "convert.py").is_file() or surgery not in conversion._imported_modules(scripts):
+        convert = scripts / "convert.py"
+        if not convert.is_file() or surgery not in conversion.local_imports(scripts, convert)[0]:
             surgery_outside_conversion.add(scripts.parent.name)
 
     assert not surgery_outside_conversion

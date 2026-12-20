@@ -1,11 +1,20 @@
-"""Export the unmodified DA3-Small forward pass to ONNX at the shipped input shape, rewrite it for MLA with
+r"""Export the unmodified DA3-Small forward pass to ONNX at the shipped input shape, rewrite it for MLA with
 surgery.py, and check the rewritten ONNX against PyTorch.
 
 Only static constant folding runs on the export; surgery.py owns all MLA-specific rewrites.
 The Cartesian-product symbolic fills an unsupported PyTorch-to-ONNX export operator.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/depth_anything_3_small_1view_378x504 default \
+        build/depth_anything_3_small_1view_378x504/onnx
+
+It writes build/depth_anything_3_small_1view_378x504/onnx/model.onnx and prints
+
+    Seeded-input PyTorch/ONNX depth and confidence check passed on 4 samples: .../model.onnx
 """
 
-import argparse
 import json
 import shutil
 import tempfile
@@ -15,8 +24,7 @@ import numpy as np
 import onnx
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+from model_utils.convert import fetch_source, parse_arguments
 from preprocess import HEIGHT, WIDTH
 from surgery import prepare_model
 
@@ -25,6 +33,32 @@ PRESET = "da3-small"
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json"])
 MISSING_KEYS = {f"head.scratch.output_conv2_aux.{level}.2.{name}" for level in (1, 2, 3) for name in ("weight", "bias")}
 INTERFACE = {"image": [1, 3, HEIGHT, WIDTH], "depth": [1, 1, HEIGHT, WIDTH], "depth_conf": [1, 1, HEIGHT, WIDTH]}
+
+
+def convert(source: Path, output_dir: Path) -> Path:
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    (filename,) = conversion_outputs(MODEL_DIR)
+    output_graph = output_dir / filename
+    torch.set_num_threads(4)
+    upstream = single_view(build_network(source.parent))
+    samples = sample_inputs()
+    references = pytorch_outputs(upstream, samples)
+    with tempfile.TemporaryDirectory(prefix="depth-anything-3-") as temporary:
+        export = export_network(upstream, samples[0], Path(temporary) / "export.onnx")
+        # The conversion output is the export rewritten for MLA, which is the graph compile.py compiles.
+        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_graph_with_pytorch(rewritten_graph, samples, references)
+        shutil.move(rewritten_graph, output_graph)
+    print(f"Seeded-input PyTorch/ONNX depth and confidence check passed on {len(samples)} samples: {output_graph}")
+    return output_graph
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -164,40 +198,6 @@ def compare_graph_with_pytorch(graph, samples, references):
             if not np.isfinite(actual).all():
                 raise ValueError("non-finite ONNX output")
             np.testing.assert_allclose(actual, reference, rtol=1e-3, atol=1e-3)
-
-
-def convert(source: Path, output_dir: Path) -> Path:
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output_graph = output_dir / filename
-    torch.set_num_threads(4)
-    upstream = single_view(build_network(source.parent))
-    samples = sample_inputs()
-    references = pytorch_outputs(upstream, samples)
-    with tempfile.TemporaryDirectory(prefix="depth-anything-3-") as temporary:
-        export = export_network(upstream, samples[0], Path(temporary) / "export.onnx")
-        # The conversion output is the export rewritten for MLA, which is the graph compile.py compiles.
-        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
-        compare_graph_with_pytorch(rewritten_graph, samples, references)
-        shutil.move(rewritten_graph, output_graph)
-    print(f"Seeded-input PyTorch/ONNX depth and confidence check passed on {len(samples)} samples: {output_graph}")
-    return output_graph
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

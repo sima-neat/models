@@ -1,7 +1,16 @@
 """Export DETR ResNet-50 from its Hugging Face checkpoint, rewrite it for the MLA with surgery.py, and check the
-converted ONNX against PyTorch."""
+converted ONNX against PyTorch.
 
-import argparse
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/detr_resnet_50 default build/detr_resnet_50/onnx
+
+It writes build/detr_resnet_50/onnx/model.onnx and prints
+
+    Synthetic-input PyTorch/rewritten ONNX check passed for seeds [123, 124, 125]: .../model.onnx
+"""
+
 import json
 import shutil
 import tempfile
@@ -9,9 +18,10 @@ from pathlib import Path
 
 import numpy as np
 import onnx
+import onnxruntime as ort
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_utils.convert import fetch_source, parse_arguments
+from onnxsim import simplify
 from PIL import Image
 from surgery import INPUT, OUTPUT_SHAPES, prepare_model
 
@@ -38,6 +48,39 @@ UNUSED_WEIGHTS = {f"model.backbone.model.layer{stage}.0.downsample.1.num_batches
 SEEDS = range(123, 126)
 
 
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+
+    torch.set_num_threads(4)
+    detector, processor = load_detector(source.parent)
+    samples = [synthetic_image(processor, seed) for seed in SEEDS]
+    expected = reference_outputs(detector, samples)
+
+    with tempfile.TemporaryDirectory(prefix="detr_resnet_50-") as temporary:
+        export = Path(temporary) / "export.onnx"
+        export_detector(detector, samples[0], export)
+
+        # The conversion output is the export rewritten for the MLA and ending at the box logits, which is the graph
+        # compile.py compiles.
+        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_graph_with_pytorch(expected, samples, rewritten_graph)
+
+        shutil.move(rewritten_graph, output_graph)
+
+    print(f"Synthetic-input PyTorch/rewritten ONNX check passed for seeds {list(SEEDS)}: {output_graph}")
+
+    return output_graph
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
+
+
 def validate_source(source):
     declared = (source.get("type"), source.get("entrypoint"), [item.get("path") for item in source.get("files", [])])
     if declared != SOURCE:
@@ -55,14 +98,17 @@ def validate_export(path):
     model = onnx.load(path, load_external_data=False)
     onnx.checker.check_model(model)
     require_onnx_opset_version(model)
+
     names = ([value.name for value in model.graph.input], [value.name for value in model.graph.output])
     if names != (["input"], list(OUTPUTS)):
         raise ValueError(f"Expected input, logits and pred_boxes in that order, found {names}")
+
     for value in [*model.graph.input, *model.graph.output]:
         tensor = value.type.tensor_type
         shape = [d.dim_value for d in tensor.shape.dim]
         if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
             raise ValueError(f"Unexpected dtype or shape for {value.name}")
+
     if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
         raise ValueError("This conversion workflow requires one self-contained ONNX file")
 
@@ -71,14 +117,14 @@ def compare_outputs(expected, actual):
     for name, reference, candidate in zip(OUTPUTS, expected, actual, strict=True):
         if list(reference.shape) != INTERFACE[name] or reference.shape != candidate.shape:
             raise ValueError(f"Unexpected shape for {name}")
+
         if not np.isfinite(reference).all() or not np.isfinite(candidate).all():
             raise ValueError(f"Non-finite output: {name}")
+
         np.testing.assert_allclose(candidate, reference, rtol=1e-3, atol=1e-3, err_msg=name)
 
 
 def fold_constants(path):
-    from onnxsim import simplify
-
     model, valid = simplify(
         onnx.load(path),
         perform_optimization=False,
@@ -87,6 +133,7 @@ def fold_constants(path):
     )
     if not valid:
         raise RuntimeError("onnxsim could not validate the folded DETR export")
+
     onnx.save(model, path)
 
 
@@ -107,6 +154,7 @@ def load_detector(directory):
         loading.get(key) for key in ("missing_keys", "mismatched_keys", "error_msgs")
     ):
         raise ValueError(f"Checkpoint does not match the model: {loading}")
+
     return detector.cpu().float().eval(), processor
 
 
@@ -114,6 +162,7 @@ def synthetic_image(processor, seed):
     """Return a seeded random image, preprocessed as the model expects."""
     image = Image.fromarray(np.random.RandomState(seed).randint(0, 256, (INPUT_HEIGHT, INPUT_WIDTH, 3), dtype=np.uint8))
     size = {"height": INPUT_HEIGHT, "width": INPUT_WIDTH}
+
     return processor(images=image, size=size, return_tensors="pt")["pixel_values"]
 
 
@@ -128,6 +177,7 @@ def reference_outputs(detector, samples):
     mask = torch.ones(1, INPUT_HEIGHT, INPUT_WIDTH, dtype=torch.long)
     with torch.inference_mode():
         references = [detector(pixel_values=sample, pixel_mask=mask) for sample in samples]
+
     return [[result.logits.numpy(), result.pred_boxes.numpy()] for result in references]
 
 
@@ -156,6 +206,7 @@ def export_detector(detector, sample, path):
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
+
     fold_constants(path)
     validate_export(path)
 
@@ -163,49 +214,13 @@ def export_detector(detector, sample, path):
 def compare_graph_with_pytorch(expected, samples, graph):
     """Compare the rewritten graph's logits and its box logits, after the decoder's sigmoid, with PyTorch's logits
     and boxes on each sample."""
-    import onnxruntime as ort
-
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
     session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+
     for sample, reference in zip(samples, expected, strict=True):
         logits, box_logits = session.run(list(OUTPUT_SHAPES), {INPUT: sample.numpy()})
         compare_outputs(reference, [logits, 1 / (1 + np.exp(-box_logits))])
-
-
-def convert(source, output_dir):
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output_graph = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    detector, processor = load_detector(source.parent)
-    samples = [synthetic_image(processor, seed) for seed in SEEDS]
-    expected = reference_outputs(detector, samples)
-    with tempfile.TemporaryDirectory(prefix="detr_resnet_50-") as temporary:
-        export = Path(temporary) / "export.onnx"
-        export_detector(detector, samples[0], export)
-        # The conversion output is the export rewritten for the MLA and ending at the box logits, which is the graph
-        # compile.py compiles.
-        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
-        compare_graph_with_pytorch(expected, samples, rewritten_graph)
-        shutil.move(rewritten_graph, output_graph)
-    print(f"Synthetic-input PyTorch/rewritten ONNX check passed for seeds {list(SEEDS)}: {output_graph}")
-    return output_graph
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

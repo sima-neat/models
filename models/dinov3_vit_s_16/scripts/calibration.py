@@ -1,4 +1,9 @@
-"""DINOv3 ViT-S/16 preprocessing and the seeded selection of imagenet-2012 cal images, used by compile.py."""
+"""DINOv3 ViT-S/16 preprocessing and the seeded selection of imagenet-2012 cal images.
+
+compile.py imports fidelity_samples for the numerical fidelity comparison. accuracy.py imports preprocess_image on a
+DevKit, so the module loads without the Model Compiler or model_registry: model_registry is imported inside
+fidelity_samples.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +25,7 @@ STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 # imagenet-2012/cal holds cal2012/<image>.
 IMAGE_SUFFIXES = (".jpeg",)
 CALIBRATION_SPLIT = "cal2012"
+MODEL_DIR = Path(__file__).resolve().parents[1]
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
@@ -44,3 +50,12 @@ def load_images(dataset: Path, names: list[str]) -> np.ndarray:
     """The named images, preprocessed and stacked in NHWC order."""
     images = read_images(dataset, names)
     return np.stack([preprocess_image(images[name]) for name in names])
+
+
+def fidelity_samples(dataset: Path) -> np.ndarray:
+    """The preprocessed cal images model.yaml declares for the fidelity comparison."""
+    from model_registry.model import load_model
+
+    selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]
+    names = select_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    return load_images(dataset, names)

@@ -1,24 +1,32 @@
 """Export Parakeet TDT 0.6B v3's encoder for one fixed audio window, its predictor and its joiner from the pinned
 checkpoint with surgery.py, with the files the application reads beside them.
 
-surgery.py rewrites the encoder in PyTorch before it exports, and writes runtime_config.json. This script then
-checks the graphs against the upstream model on seeded inputs with surgery.py's upstream_encoder_difference. It
-writes upstream's tokenizer and processor configuration as they are, and the mel filters and analysis window the
-upstream feature extractor computes at load time with librosa, and checks that those arrays reproduce the
-extractor on seeded recordings. Every file is written to a temporary directory beside --output-dir, and only once
-every check passed are the outputs conversion.outputs in model.yaml declares moved into --output-dir, with
-model.onnx.ext, which holds the encoder's weights.
+1. surgery.py rewrites the encoder in PyTorch, exports the graphs and writes runtime_config.json.
+2. surgery.py's upstream_encoder_difference checks the graphs against the upstream model on seeded inputs.
+3. Writes upstream's tokenizer and processor configuration unchanged, and the mel filters and analysis window the
+   upstream feature extractor computes at load time with librosa, and checks that those arrays reproduce the
+   extractor on seeded recordings.
+4. Moves the declared conversion outputs, with model.onnx.ext, which holds the encoder's weights, from a temporary
+   directory into --output-dir only once every check passed.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/parakeet_tdt_0_6b_v3 default build/parakeet_tdt_0_6b_v3/onnx
+
+It writes build/parakeet_tdt_0_6b_v3/onnx/model.onnx with the other declared outputs and prints
+
+    Upstream PyTorch/ONNX check and upstream log-mel check passed with seeds 440-442, largest encoder difference
+    <difference>: .../build/parakeet_tdt_0_6b_v3/onnx/model.onnx
 """
 
-import argparse
 import shutil
 import tempfile
 from pathlib import Path
 
 import numpy as np
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_registry.model import conversion_outputs
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import (
     ENCODER_WEIGHTS_FILE,
     FRONTEND_FILE,
@@ -36,6 +44,33 @@ ASSETS = ("config.json", "generation_config.json", "processor_config.json", "tok
 SEEDS = range(440, 443)
 # Samples of each seeded check recording: 3 s at 16 kHz.
 CHECK_SAMPLES = 48000
+
+
+def convert(source, output_dir):
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    # The fetched file set holds the checkpoint and its processor files side by side, as transformers loads them.
+    checkpoint_dir = source.parent
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        converted_dir = Path(temporary)
+        graphs = prepare_model(checkpoint_dir, converted_dir)
+        encoder_difference = upstream_encoder_difference(checkpoint_dir, graphs)
+        write_application_files(checkpoint_dir, converted_dir)
+        compare_published_frontend(checkpoint_dir, converted_dir)
+        publish_outputs(converted_dir, output_dir)
+    encoder_graph = output_dir / graphs["model"].name
+    print(
+        f"Upstream PyTorch/ONNX check and upstream log-mel check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest encoder difference {encoder_difference:.2e}: {encoder_graph}"
+    )
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -110,41 +145,6 @@ def publish_outputs(converted_dir, output_dir):
     output_dir.mkdir()
     for name in names:
         (converted_dir / name).rename(output_dir / name)
-
-
-def convert(source, output_dir):
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    # The fetched file set holds the checkpoint and its processor files side by side, as transformers loads them.
-    checkpoint_dir = source.parent
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
-    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
-        converted_dir = Path(temporary)
-        graphs = prepare_model(checkpoint_dir, converted_dir)
-        encoder_difference = upstream_encoder_difference(checkpoint_dir, graphs)
-        write_application_files(checkpoint_dir, converted_dir)
-        compare_published_frontend(checkpoint_dir, converted_dir)
-        publish_outputs(converted_dir, output_dir)
-    encoder_graph = output_dir / graphs["model"].name
-    print(
-        f"Upstream PyTorch/ONNX check and upstream log-mel check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
-        f"largest encoder difference {encoder_difference:.2e}: {encoder_graph}"
-    )
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

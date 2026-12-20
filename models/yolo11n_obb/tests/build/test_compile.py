@@ -2,24 +2,20 @@ from __future__ import annotations
 
 import io
 import itertools
-import json
 import math
+import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import MagicMock
 
 import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
-from model_registry.errors import ValidationError
-from model_registry.model import load_model as load_metadata
-from model_registry.model_tests import load_model_tests
 
 OPSET = onnx_opset_version()
-ROOT = Path(__file__).resolve().parents[4]
-MODEL_DIR = ROOT / "models" / "yolo11n_obb"
 
 
 def test_letterbox_geometry_matches_ultralytics_rounding(load_script: Callable[[str], ModuleType]) -> None:
@@ -197,127 +193,112 @@ def test_surgery_requires_a_folded_source(tmp_path: Path, load_script: Callable[
         surgery.prepare_model(source, tmp_path / "out")
 
 
-def _mpk_manifest(compile_module: ModuleType) -> dict:
-    sizes = compile_module.OUTPUT_BYTES
-    return {
-        "input_nodes": [{"name": "images", "size": 1 * 3 * 1024 * 1024 * 4}],
-        "plugins": [
-            {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
-            {"sequence": 1, "processor": "MLA", "config_params": {}},
-            {
-                "sequence": 2,
-                "processor": "EV74",
-                "config_params": {"kernel": "pass_through"},
-                "output_nodes": [{"size": size} for size in sizes],
-            },
-        ],
-    }
-
-
-def _write_mpk(path: Path, manifest: dict) -> None:
-    with tarfile.open(path, "w:gz") as stream:
-        for name, content in (("model.elf", b"elf"), ("model_mpk.json", json.dumps(manifest).encode())):
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            stream.addfile(info, io.BytesIO(content))
-
-
-@pytest.mark.parametrize("case", ["valid", "reordered", "two_mla", "host"])
-def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
-    tmp_path: Path, case: str, load_script: Callable[[str], ModuleType],
+@pytest.mark.parametrize(("precision", "calibrates"), [("w8a8", True), ("w16a16", False)])
+def test_quantization_calibrates_only_int8_activations(
+    load_script: Callable[[str], ModuleType], precision: str, calibrates: bool
 ) -> None:
-    compile_module = load_script("compile")
-    manifest = _mpk_manifest(compile_module)
-    plugins = manifest["plugins"]
-    if case == "reordered":
-        outputs = plugins[-1]["output_nodes"]
-        outputs[3], outputs[6] = outputs[6], outputs[3]
-    elif case == "two_mla":
-        plugins.insert(2, {"sequence": 1, "processor": "MLA", "config_params": {}})
-    elif case == "host":
-        plugins.insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
-    archive = tmp_path / "model_mpk.tar.gz"
-    _write_mpk(archive, manifest)
+    quantize = load_script("quantize")
+    defines = sys.modules["afe.apis.defines"]
+    parameters = {"precision": precision} | ({"calibration_bins": 2048} if calibrates else {})
 
-    if case == "valid":
-        compile_module.audit_mpk(archive)
-    else:
-        with pytest.raises(RuntimeError):
-            compile_module.audit_mpk(archive)
+    quantize.quantization_config(parameters)
+
+    arguments = defines.QuantizationParams.call_args.kwargs
+    calibration = defines.HistogramMSEMethod.return_value if calibrates else defines.SkipCalibration.return_value
+    assert arguments["calibration_method"] is calibration
+    if calibrates:
+        defines.HistogramMSEMethod.assert_called_once_with(2048)
+        assert arguments["biascorr_type"] is defines.BiasCorrectionType.REGULAR
+
+
+def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str], ModuleType]) -> None:
+    quantize = load_script("quantize")
+
+    with pytest.raises(ValueError, match="unsupported precision: w4a8"):
+        quantize.quantization_config({"precision": "w4a8"})
+
+
+def test_calibration_data_feeds_the_tiles_to_the_onnx_input(
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+) -> None:
+    calibration = load_script("calibration")
+    samples = np.zeros((2, 1024, 1024, 3), np.float32)
+    requested = []
+    monkeypatch.setattr(calibration, "calibration_tiles", lambda dataset, count: requested.append(count) or samples)
+
+    calibration.prepare_calibration_data(Path("dota.tgz"), 2, "images")
+
+    defines = sys.modules["afe.apis.defines"]
+    generator = sys.modules["sima_utils.data.data_generator"].DataGenerator
+    defines.InputName.assert_called_once_with("images")
+    ((feeds,), _) = generator.call_args
+    assert requested == [2]
+    assert list(feeds) == [defines.InputName.return_value] and feeds[defines.InputName.return_value] is samples
 
 
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8"])
-def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
-    expected = {"precision": profile_id}
-    if profile_id == "w8a8":
-        expected |= {"calibration_bins": 2048, "calibration_samples": 20}
-
-    recipe = load_script("compile")
-
-    assert recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID) == expected
-
-
-def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.component_parameters(recipe.MODEL_DIR, "w32a32", recipe.COMPONENT_ID)
-
-
-def test_model_preserves_compilation_and_quality_settings(load_script: Callable[[str], ModuleType]) -> None:
-    model = load_metadata(MODEL_DIR)
-    assert model["components"][0]["interface"]["format"] == "onnx"
-    assert model["license"] == {
-        "spdx": "AGPL-3.0-only",
-        "redistribution": "restricted",
-        "attribution": "YOLO11 is developed by Ultralytics and distributed under AGPL-3.0.",
-    }
-    entry = model["accuracy"]
-    for expected in load_model_tests(MODEL_DIR)["accuracy"].get("expected", {}).values():
-        assert set(expected["dota-v1-0-val"]) == set(load_script("accuracy").METRICS)
-    assert list(entry["datasets"]) == ["dota-v1-0-val"]
-    assert model["calibrations"][0]["dataset"]["variant"] == "cal"
-
-
-@pytest.mark.parametrize(
-    ("precision", "calibrates", "per_token"), [("w8a8", True, False), ("w8a16", False, True), ("w16a16", False, False)]
-)
-def test_quantization_calibrates_only_int8_activations(
-    load_script: Callable[[str], ModuleType], precision: str, calibrates: bool, per_token: bool
-) -> None:
-    recipe = load_script("compile")
-
-    recipe._quantization(precision, 2048 if calibrates else None)
-
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    calibration = recipe.HistogramMSEMethod.return_value if calibrates else recipe.SkipCalibration.return_value
-    assert arguments["calibration_method"] is calibration
-    assert arguments.get("per_token_quant", False) is per_token
-    if calibrates:
-        recipe.HistogramMSEMethod.assert_called_once_with(2048)
-
-
-@pytest.mark.parametrize("precision", ["w16a16", "w8a16", "w8a8"])
 def test_only_the_int8_build_quantizes_with_calibration_data(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_script: Callable[[str], ModuleType],
-    precision: str,
+    profile_id: str,
 ) -> None:
     recipe = load_script("compile")
-    parameters = {"precision": precision}
-    if precision == "w8a8":
-        parameters |= {"calibration_bins": 2048, "calibration_samples": 2}
-    monkeypatch.setattr(recipe, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
+    requested = []
     monkeypatch.setattr(
-        recipe, "calibration_tiles", lambda dataset, count: np.zeros((count, 1024, 1024, 3), np.float32)
+        recipe, "prepare_calibration_data", lambda dataset, count, name: requested.append((count, name)) or "data"
     )
 
     with pytest.raises(RuntimeError, match="expected one MPK"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", precision, tmp_path / "dota.tgz")
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile_id, tmp_path / "dota.tgz")
 
-    data = recipe.load_model.return_value.quantize.call_args.kwargs["calibration_data"]
-    if precision == "w8a8":
-        assert data is recipe.convert_data_generator_to_iterable.return_value
+    quantize = recipe.load_model.return_value.quantize.call_args.kwargs
+    if profile_id == "w8a8":
+        assert requested == [(20, "images")]
+        assert quantize["calibration_data"] == "data"
     else:
-        assert data is None
+        assert requested == []
+        assert quantize["calibration_data"] is None
+
+
+def test_the_int8_build_requires_a_calibration_dataset(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+
+    with pytest.raises(ValueError, match="w8a8 requires --dataset"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", None)
+
+
+def test_performance_times_the_first_of_the_frame_s_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    # tests.yaml skips the performance file, so this host check of performance.py stays here.
+    pytest.importorskip("cv2")
+    pyneat = MagicMock()
+    pyneat.Tensor.from_numpy.side_effect = lambda array, copy: array
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    performance = load_script("performance")
+    monkeypatch.setattr(performance.model_report, "from_performance", MagicMock())
+    (tmp_path / "yolo11n_obb_w8a8_mpk.tar.gz").touch()
+    # Only the first window holds the frame's left 256 columns; the second starts at column 256.
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[:, :256] = 30
+
+    with load_script("inference").Yolo11nObb(tmp_path) as obb:
+        performance.benchmark(obb, frame, "dota-v1-0-val P0001.jpg")
+
+    (options,) = pyneat.Model.return_value.benchmark.call_args.args
+    (window,) = options.inputs
+    np.testing.assert_array_equal(window[152:872, :256], np.float32(30) / 255)
+    np.testing.assert_array_equal(window[152:872, 256:], 0)
+
+
+def test_compiled_build_holds_one_audited_mpk(
+    compiled: Path, model_dir: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
+
+    assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
+    load_script("compile").audit_mpk(archives[0])

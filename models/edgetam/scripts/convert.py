@@ -12,17 +12,26 @@ transformers' EdgeTAM video model. Conversion then, in a temporary directory:
 It checks the published image encoder against transformers' vision model with the no-memory embedding added, and the
 other three graphs against transformers' modules with surgery.py's upstream_parity_errors, all on seeded inputs. Only
 once every check passed are the graphs conversion.outputs in model.yaml declares moved into --output-dir.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/edgetam default build/edgetam/onnx
+
+It writes image_encoder.onnx, memory_attention.onnx, mask_decoder.onnx and memory_encoder.onnx into
+build/edgetam/onnx and prints
+
+    transformers/ONNX check passed with seeds 123-125, largest relative error image_encoder ..., memory_attention ...,
+    mask_decoder ..., memory_encoder ...: .../image_encoder.onnx
 """
 
-import argparse
 import tempfile
 from pathlib import Path, PurePosixPath
 
 import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import HIDDEN, INTERFACES, load_state, prepare_model, upstream_parity_errors
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -49,6 +58,31 @@ OUTPUTS = {
     "high_res_features_0": [1, 32, 256, 256],
     "high_res_features_1": [1, 64, 128, 128],
 }
+
+
+def convert(checkpoint, output_dir):
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        state = load_state(checkpoint)
+        encoder = image_encoder(state)
+        export = export_image_encoder(encoder, Path(temporary) / "image_encoder_export.onnx")
+        graphs = prepare_model((export, checkpoint), Path(temporary) / "converted")
+        errors = parity_errors(encoder, state, graphs)
+        publish_outputs(graphs, output_dir)
+    measured = ", ".join(f"{component} {error:.1e}" for component, error in errors.items())
+    first_graph = output_dir / conversion_outputs(MODEL_DIR)[0]
+    print(
+        f"transformers/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, largest relative error "
+        f"{measured}: {first_graph}"
+    )
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -158,39 +192,6 @@ def publish_outputs(graphs, output_dir):
     output_dir.mkdir()
     for path in graphs.values():
         path.rename(output_dir / path.name)
-
-
-def convert(checkpoint, output_dir):
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
-        state = load_state(checkpoint)
-        encoder = image_encoder(state)
-        export = export_image_encoder(encoder, Path(temporary) / "image_encoder_export.onnx")
-        graphs = prepare_model((export, checkpoint), Path(temporary) / "converted")
-        errors = parity_errors(encoder, state, graphs)
-        publish_outputs(graphs, output_dir)
-    measured = ", ".join(f"{component} {error:.1e}" for component, error in errors.items())
-    first_graph = output_dir / conversion_outputs(MODEL_DIR)[0]
-    print(
-        f"transformers/ONNX check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, largest relative error "
-        f"{measured}: {first_graph}"
-    )
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

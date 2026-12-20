@@ -15,6 +15,20 @@ INPUT_SHAPE = [1, 3, 518, 686]
 OUTPUT_SHAPE = [1, 518, 686]
 
 
+def prepare_model(source: Path, output_dir: Path) -> tuple[Path, Path]:
+    """Write the folded graph and the folded graph with batched attention projections, and return their paths."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    folded_graph, batched_graph = output_dir / "folded.onnx", output_dir / "batched.onnx"
+    model = fold(source)
+    onnx.checker.check_model(model)
+    onnx.save(model, folded_graph)
+    # batched_attention_projections edits the model it receives, so the folded graph is saved first.
+    model = batched_attention_projections(model)
+    onnx.checker.check_model(model)
+    onnx.save(model, batched_graph)
+    return folded_graph, batched_graph
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(f"unexpected Depth Anything V2 graph: {message}")
@@ -109,17 +123,3 @@ def batched_attention_projections(model: onnx.ModelProto) -> onnx.ModelProto:
     model.graph.node.extend(nodes)
     del model.graph.value_info[:]
     return onnx.shape_inference.infer_shapes(model)
-
-
-def prepare_model(source: Path, output_dir: Path) -> tuple[Path, Path]:
-    """Write the folded graph and the folded graph with batched attention projections, and return their paths."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    folded_graph, batched_graph = output_dir / "folded.onnx", output_dir / "batched.onnx"
-    model = fold(source)
-    onnx.checker.check_model(model)
-    onnx.save(model, folded_graph)
-    # batched_attention_projections edits the model it receives, so the folded graph is saved first.
-    model = batched_attention_projections(model)
-    onnx.checker.check_model(model)
-    onnx.save(model, batched_graph)
-    return folded_graph, batched_graph

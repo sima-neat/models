@@ -29,6 +29,38 @@ OUTPUT_SHAPES = {
 OUTPUTS = list(OUTPUT_SHAPES)
 
 
+def prepare_model(source: Path, output_dir: Path) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    model = onnx.load(source)
+    onnx.checker.check_model(model)
+    _require(_shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {_shapes(model.graph.input)}")
+    _require(_shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {_shapes(model.graph.output)}")
+
+    producers = {name: node for node in model.graph.node for name in node.output}
+    for name, head in HEADS.items():
+        _require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
+        _rename_value(model, head, name)
+
+    del model.graph.output[:]
+    model.graph.output.extend(
+        onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in OUTPUT_SHAPES.items()
+    )
+    _prune(model)
+
+    # convert.py folds the export with onnxsim; the kept graph must hold no static-value computation.
+    unfolded = sorted({node.op_type for node in model.graph.node} & {"Constant", "Shape"})
+    _require(not unfolded, f"heads still depend on {unfolded} nodes; fold the source with onnxsim first")
+
+    del model.graph.value_info[:]
+    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    onnx.checker.check_model(model, full_check=True)
+
+    path = output_dir / "yolo26x_heads.onnx"
+    onnx.save(model, path)
+
+    return path
+
+
 def _require(condition, message):
     if not condition:
         raise ValueError(f"Unsupported YOLO26x graph: {message}")
@@ -54,34 +86,10 @@ def _prune(model: onnx.ModelProto) -> None:
         if any(name in needed for name in node.output):
             kept.append(node)
             needed.update(node.input)
+
     del model.graph.node[:]
     model.graph.node.extend(reversed(kept))
+
     initializers = [value for value in model.graph.initializer if value.name in needed]
     del model.graph.initializer[:]
     model.graph.initializer.extend(initializers)
-
-
-def prepare_model(source: Path, output_dir: Path) -> Path:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    model = onnx.load(source)
-    onnx.checker.check_model(model)
-    _require(_shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {_shapes(model.graph.input)}")
-    _require(_shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {_shapes(model.graph.output)}")
-    producers = {name: node for node in model.graph.node for name in node.output}
-    for name, head in HEADS.items():
-        _require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
-        _rename_value(model, head, name)
-    del model.graph.output[:]
-    model.graph.output.extend(
-        onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in OUTPUT_SHAPES.items()
-    )
-    _prune(model)
-    # convert.py folds the export with onnxsim; the kept graph must hold no static-value computation.
-    unfolded = sorted({node.op_type for node in model.graph.node} & {"Constant", "Shape"})
-    _require(not unfolded, f"heads still depend on {unfolded} nodes; fold the source with onnxsim first")
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-    path = output_dir / "yolo26x_heads.onnx"
-    onnx.save(model, path)
-    return path

@@ -1,11 +1,34 @@
 #!/usr/bin/env python3
-"""Compile the converted D-FINE Nano backbone and decoder ONNX for one build profile with the registry's existing flow.
+r"""Compile the converted D-FINE Nano backbone and decoder ONNX into one Modalix MPK each, and measure the quantized
+pipeline's fidelity.
 
-model.yaml owns each component's precision and calibration. Only W8A8 backbones
-calibrate; BF16-activation components, including every decoder, skip calibration. The mixed profile freezes a compact
-precision map onto a copy of the converted backbone and checks the compiler applied it. Full-model
-fidelity is diagnostic because quantization can reorder selected queries; COCO
-evaluation is the task gate.
+Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
+docs/getting-started.md), on the two graphs the conversion wrote (step 4). $calibration is the coco-2017-cal archive
+that step 3 fetches, or a directory. The build draws from its .jpg, .jpeg and .webp images under cal2017/, at any
+depth, or from all of them when it has no cal2017/, and needs at least 55 of those. Pass it as both datasets: the
+build shuffles those image names with seed 42, calibrates on positions 0 to 19 and compares fidelity on positions 50
+to 54, and stops if the two paths differ.
+
+    python models/dfine_n/scripts/compile.py \
+        --model build/dfine_n/onnx/backbone.onnx \
+        --model build/dfine_n/onnx/decoder.onnx \
+        --build-profile w8a8_mixed_w16a16 \
+        --dataset "$calibration" \
+        --fidelity-dataset "$calibration" \
+        --output-dir build/dfine_n/w8a8_mixed_w16a16
+
+Each phase runs in its own process. Only the W8A8 backbone calibrates. It compiles from a copy with BF16 regions marked
+by quantize.apply_mixed_precision, and the build stops unless both BF16 and INT8 convolutions remain. The W16A16 decoder
+skips calibration. The run writes, under build/dfine_n/w8a8_mixed_w16a16:
+
+    backbone/dfine_n_w8a8_mixed_w16a16_backbone_mpk.tar.gz
+    decoder/dfine_n_w8a8_mixed_w16a16_decoder_mpk.tar.gz
+    fidelity.json
+    compile-outputs.json
+
+Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
+and the benchmarks take each MPK as an --mpk. w16a16 calibrates nothing and needs only --fidelity-dataset. Fidelity is
+diagnostic, because quantization can reorder the selected queries; COCO evaluation is the task gate.
 """
 
 from __future__ import annotations
@@ -14,122 +37,131 @@ import json
 import logging
 import math
 import multiprocessing
-import os
 import shutil
-import tarfile
-import tempfile
 from collections import Counter
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import numpy as np
+import onnx
 import onnxruntime as ort
-from afe.apis.defines import (
-    BiasCorrectionType,
-    HistogramMSEMethod,
-    InputName,
-    QuantizationParams,
-    SkipCalibration,
-    bfloat16_scheme,
-    quantization_scheme,
-)
+from afe.apis.defines import InputName
 from afe.apis.loaded_net import load_model
 from afe.core.configs import QuantizationPrecision
-from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from calibration import decoder_inputs, load_images, select_images, to_afe_layout
-from model_registry.compile_script import compiler_log_level, parse_arguments
-from model_registry.fetch import sha256_file
-from model_registry.fidelity import write_fidelity_report
-from model_registry.model import load_model as load_metadata
-from sima_utils.data.data_generator import DataGenerator
-from surgery import (
-    BACKBONE_OUTPUTS,
-    DECODER_INPUTS,
-    INPUT_SHAPE,
-    OUTPUTS,
-    annotate_backbone,
-    region_precision_map,
-    validate_bf16_regions,
+from calibration import (
+    calibration_names,
+    decoder_inputs,
+    load_images,
+    prepare_calibration_data,
+    select_images,
+    to_afe_layout,
 )
+from model_registry.fetch import sha256_file
+from model_registry.model import load_model as load_metadata
+from model_utils.compile import (
+    compiler_log_level,
+    find_one_mpk,
+    parse_arguments,
+    read_mpk_manifest,
+    temporary_build_dir,
+)
+from model_utils.fidelity import write_fidelity_report
+from quantize import COMPONENTS, apply_mixed_precision, calibrates, profile_parameters, quantization_config
+from surgery import BACKBONE_OUTPUTS, DECODER_INPUTS, INPUT_SHAPE, OUTPUTS
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "dfine_n"
-COMPONENTS = ("backbone", "decoder")
-PRECISIONS = ("w16a16", "w8a8")
 SHAPES = {"backbone": {"input": INPUT_SHAPE}, "decoder": DECODER_INPUTS}
 OUTPUT_SHAPES = {"backbone": tuple(BACKBONE_OUTPUTS.values()), "decoder": tuple(OUTPUTS.values())}
 
 
-def calibrates(parameters):
-    return "calibration_samples" in parameters
+def compile_model(backbone_source, decoder_graph, profile, dataset, fidelity_dataset, output_dir):
+    metadata = load_metadata(MODEL_DIR)
+    parameters = profile_parameters(metadata, profile)
+    selection = metadata["numerical_fidelity"]["selection"]
+    calibration = calibration_names(parameters, dataset, fidelity_dataset, selection)
+    evaluation_names = select_images(fidelity_dataset, selection["seed"], selection["offset"], selection["samples"])
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    with temporary_build_dir() as work:
+        # A mixed build profile compiles a marked copy of the backbone, so the converted file stays as published.
+        backbone_graph = (
+            work / "graphs" / "backbone.onnx" if "bf16_regions" in parameters["backbone"] else backbone_source
+        )
+        run_phase(
+            prepare_phase,
+            backbone_source=backbone_source,
+            decoder_graph=decoder_graph,
+            backbone_graph=backbone_graph,
+            dataset=fidelity_dataset,
+            evaluation_names=evaluation_names,
+            work=work,
+            profile=profile,
+            parameters=parameters["backbone"],
+        )
+        if backbone_graph != backbone_source and not backbone_graph.is_file():
+            raise RuntimeError("graph preparation wrote no marked backbone")
+        run_phase(
+            backbone_phase,
+            graph=backbone_graph,
+            profile=profile,
+            parameters=parameters["backbone"],
+            dataset=fidelity_dataset,
+            calibration_images=calibration,
+            evaluation_names=evaluation_names,
+            work=work,
+        )
+        run_phase(decoder_phase, graph=decoder_graph, profile=profile, parameters=parameters["decoder"], work=work)
+        output_dir.mkdir(parents=True)
+        outputs = []
+        for name in COMPONENTS:
+            archive = find_one_mpk(work / name)
+            destination = output_dir / name
+            destination.mkdir()
+            target = destination / archive.name
+            shutil.copyfile(archive, target)
+            outputs.append(
+                {
+                    "component_id": name,
+                    "mpk_path": str(target.relative_to(output_dir)),
+                    "mpk_sha256": sha256_file(target)[0],
+                }
+            )
+        shutil.copyfile(work / "fidelity.json", output_dir / "fidelity.json")
+        document = {
+            "model_id": MODEL_ID,
+            "build_profile_id": profile,
+            "compile_invocation_id": profile,
+            "outputs": outputs,
+            "derived_graphs": [
+                {"component_id": name, "sha256": sha256_file(graph)[0]}
+                for name, graph in zip(COMPONENTS, (backbone_graph, decoder_graph), strict=True)
+            ],
+        }
+        (output_dir / "compile-outputs.json").write_text(json.dumps(document, indent=2) + "\n")
+    return {entry["component_id"]: output_dir / entry["mpk_path"] for entry in outputs}
 
 
-def _component_parameters(metadata, profile_id):
-    """Each component's build parameters, as model.yaml declares them."""
-    profiles = [profile for profile in metadata["build_profiles"] if profile["id"] == profile_id]
-    if len(profiles) != 1:
-        raise ValueError(f"model.yaml declares no build profile {profile_id!r}")
-    parameters = {binding["id"]: binding["parameters"] for binding in profiles[0]["components"]}
-    if list(parameters) != list(COMPONENTS):
-        raise ValueError("Expected ordered backbone and decoder components")
-    for name, value in parameters.items():
-        if value.get("precision") not in PRECISIONS:
-            raise ValueError(f"Unsupported {name} precision: {value.get('precision')!r}")
-        if ("calibration_bins" in value) != calibrates(value):
-            raise ValueError(f"The {name} declares calibration_bins and calibration_samples together or not at all")
-        if calibrates(value) and any(
-            type(value[key]) is not int or value[key] < 1 for key in ("calibration_bins", "calibration_samples")
-        ):
-            raise ValueError(f"Invalid {name} calibration parameters for {profile_id}")
-    decoder = parameters["decoder"]
-    if decoder["precision"] != "w16a16" or "bf16_regions" in decoder or calibrates(decoder):
-        raise ValueError("Every profile keeps an uncalibrated W16A16 decoder without BF16 regions")
-    regions = parameters["backbone"].get("bf16_regions")
-    if regions is not None:
-        validate_bf16_regions(regions)
-        if parameters["backbone"]["precision"] != "w8a8":
-            raise ValueError("BF16 regions apply to a W8A8 backbone")
-    if (regions is not None) != ("mixed" in profile_id.split("_")):
-        raise ValueError(f"Build profile {profile_id!r} must have the mixed token exactly when it has bf16_regions")
-    return parameters
-
-
-def quantization_config(parameters) -> QuantizationParams:
-    """The compiler's activation and weight formats for a component's precision."""
-    precision = parameters["precision"]
-    calibration = (
-        HistogramMSEMethod(int(parameters["calibration_bins"])) if calibrates(parameters) else SkipCalibration()
+def main():
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+    backbone_graph, decoder_graph = arguments.models
+    archives = compile_model(
+        backbone_graph,
+        decoder_graph,
+        arguments.build_profile,
+        arguments.dataset,
+        arguments.fidelity_dataset,
+        arguments.output_dir,
     )
-    int8_weights = quantization_scheme(asymmetric=False, per_channel=True, bits=8)
-    if precision == "w8a8":
-        if not calibrates(parameters):
-            raise ValueError("a W8A8 component must declare calibration_bins and calibration_samples")
-        return QuantizationParams(
-            calibration_method=calibration,
-            activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
-            weight_quantization_scheme=int8_weights,
-            # The measured Nano INT8 policy.
-            biascorr_type=BiasCorrectionType.REGULAR,
-        )
-    if precision == "w16a16":
-        return QuantizationParams(
-            calibration_method=calibration,
-            activation_quantization_scheme=bfloat16_scheme(),
-            weight_quantization_scheme=bfloat16_scheme(),
-        )
-    raise ValueError(f"Unsupported precision: {precision!r}")
+    for component, archive in archives.items():
+        print(f"Compiled {component} MPK: {archive}", flush=True)
+    return 0
 
 
-def quantize_component(graph, name, parameters, arrays):
-    """Quantize one component; arrays holds its calibration inputs, or None when it skips calibration."""
+def quantize_component(graph, name, parameters, data):
+    """Quantize one component; data is its calibration stream, or None when it skips calibration."""
     loaded = load_model(onnx_source(str(graph), layout="NCHW"))
-    data = None
-    if arrays is not None:
-        if any(v.dtype != np.float32 or not np.isfinite(v).all() for v in arrays.values()):
-            raise ValueError("Expected finite float32 calibration tensors")
-        data = convert_data_generator_to_iterable(
-            DataGenerator({InputName(key): to_afe_layout(value) for key, value in arrays.items()})
-        )
     quantized = loaded.quantize(
         calibration_data=data,
         quantization_config=quantization_config(parameters),
@@ -158,48 +190,11 @@ def require_mixed_precision(quantized):
         raise RuntimeError(f"Expected BF16 and INT8 convolutions in the mixed backbone, found {dict(counts)}")
 
 
-def audit_mpk(archive, component):
-    """Check hardware placement and the public ABI, not incidental adapter topology."""
-    with tarfile.open(archive) as stream:
-        members = stream.getmembers()
-        for member in members:
-            path = PurePosixPath(member.name)
-            if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk():
-                raise ValueError(f"Unsafe MPK member: {member.name}")
-        names = [m.name for m in members]
-        manifests = [n for n in names if n.endswith("_mpk.json")]
-        if len(manifests) != 1:
-            raise ValueError("Expected one MPK manifest")
-        manifest = json.load(stream.extractfile(manifests[0]))
-    plugins = sorted(manifest["plugins"], key=lambda n: n["sequence"])
-    mla = [n for n in plugins if n.get("processor") == "MLA"]
-    if (
-        len(mla) != 1
-        or len([n for n in names if n.endswith(".elf")]) != 1
-        or any(n.endswith(".so") or ".so." in n for n in names)
-        or any(n.get("processor") not in ("MLA", "EV74") for n in plugins)
-    ):
-        raise ValueError("Expected one MLA partition and EV74 adapters, without host model fallback")
-    inputs = {n["name"]: n["size"] for n in manifest["input_nodes"]}
-    expected = {name: math.prod(shape) * 4 for name, shape in SHAPES[component].items()}
-    terminal = plugins[-1]
-    if (
-        inputs != expected
-        or terminal.get("config_params", {}).get("kernel") != "pass_through"
-        or [n["size"] for n in terminal["output_nodes"]] != [math.prod(shape) * 4 for shape in OUTPUT_SHAPES[component]]
-    ):
-        raise ValueError(f"Unexpected {component} public input/output contract")
-    return manifest
-
-
 def compile_component(model, root, component):
     output = root / component
     output.mkdir()
-    model.compile(output_path=str(output), batch_size=1, log_level=compiler_log_level())
-    archives = list(output.glob("*_mpk.tar.gz"))
-    if len(archives) != 1:
-        raise ValueError(f"Expected one {component} model package")
-    audit_mpk(archives[0], component)
+    model.compile(output_path=str(output), log_level=compiler_log_level())
+    audit_mpk(find_one_mpk(output), component)
 
 
 def session(path):
@@ -227,11 +222,10 @@ def decoder_feed(outputs):
     }
 
 
-def prepare_phase(backbone_source, decoder_graph, backbone_graph, dataset, evaluation_names, work, parameters):
+def prepare_phase(backbone_source, decoder_graph, backbone_graph, dataset, evaluation_names, work, profile, parameters):
     """Save the converted graphs' outputs on the fidelity images as the reference.
 
-    Then, for a mixed build profile, copy the converted backbone to backbone_graph and freeze its precision
-    map there, as AFE-only annotations that ONNX Runtime cannot run.
+    Then, for a mixed build profile, save a marked copy of the converted backbone to backbone_graph.
     """
     before, after = session(backbone_source), session(decoder_graph)
     values = {name: [] for name in OUTPUTS}
@@ -241,17 +235,18 @@ def prepare_phase(backbone_source, decoder_graph, backbone_graph, dataset, evalu
             values[name].append(value[0])
     np.savez(work / "reference.npz", **{k: np.stack(v) for k, v in values.items()})
     if "bf16_regions" in parameters:
+        source = onnx.load(backbone_source)
+        marked = apply_mixed_precision(source, profile)
+        if marked is source:
+            raise RuntimeError(f"apply_mixed_precision marked none of the {profile} backbone")
         backbone_graph.parent.mkdir()
-        shutil.copyfile(backbone_source, backbone_graph)
-        precision_map = region_precision_map(backbone_graph, parameters["bf16_regions"])
-        (work / "precision-map.json").write_text(json.dumps(precision_map, indent=2) + "\n")
-        annotate_backbone(backbone_graph, precision_map)
+        onnx.save(marked, backbone_graph)
 
 
-def backbone_phase(graph, profile, parameters, dataset, calibration_names, evaluation_names, work):
+def backbone_phase(graph, profile, parameters, dataset, calibration_images, evaluation_names, work):
     """Quantize and compile the backbone, saving its outputs for the decoder phase's fidelity check."""
-    arrays = {"input": load_images(dataset, calibration_names)} if calibrates(parameters) else None
-    model = quantize_component(graph, f"{MODEL_ID}_{profile}_backbone", parameters, arrays)
+    data = prepare_calibration_data(dataset, calibration_images, "input") if calibrates(parameters) else None
+    model = quantize_component(graph, f"{MODEL_ID}_{profile}_backbone", parameters, data)
     evaluation = {name: [] for name in BACKBONE_OUTPUTS}
     for image in load_images(dataset, evaluation_names):
         for key, value in zip(BACKBONE_OUTPUTS, execute_backbone(model, image), strict=True):
@@ -306,96 +301,28 @@ def run_phase(target, **arguments):
         raise RuntimeError(f"{target.__name__} failed with exit code {process.exitcode}; see its compiler log")
 
 
-def calibration_images(parameters, dataset, fidelity_dataset, selection):
-    """The backbone's calibration images, or none when it skips calibration."""
-    if not calibrates(parameters["backbone"]):
-        return ()
-    count = parameters["backbone"]["calibration_samples"]
-    if dataset is None:
-        raise ValueError("calibrated components require --dataset")
-    if dataset != fidelity_dataset or selection["offset"] < count:
-        raise ValueError("Use the same verified dataset with disjoint calibration/fidelity images")
-    return select_images(dataset, selection["seed"], 0, count)
-
-
-def compile_model(backbone_source, decoder_graph, profile, dataset, fidelity_dataset, output_dir):
-    metadata = load_metadata(MODEL_DIR)
-    parameters = _component_parameters(metadata, profile)
-    selection = metadata["numerical_fidelity"]["selection"]
-    calibration_names = calibration_images(parameters, dataset, fidelity_dataset, selection)
-    evaluation_names = select_images(fidelity_dataset, selection["seed"], selection["offset"], selection["samples"])
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        work = Path(temporary)
-        # A mixed build profile compiles a marked copy of the backbone, so the converted file stays as published.
-        backbone_graph = (
-            work / "graphs" / "backbone.onnx" if "bf16_regions" in parameters["backbone"] else backbone_source
-        )
-        run_phase(
-            prepare_phase,
-            backbone_source=backbone_source,
-            decoder_graph=decoder_graph,
-            backbone_graph=backbone_graph,
-            dataset=fidelity_dataset,
-            evaluation_names=evaluation_names,
-            work=work,
-            parameters=parameters["backbone"],
-        )
-        run_phase(
-            backbone_phase,
-            graph=backbone_graph,
-            profile=profile,
-            parameters=parameters["backbone"],
-            dataset=fidelity_dataset,
-            calibration_names=calibration_names,
-            evaluation_names=evaluation_names,
-            work=work,
-        )
-        run_phase(decoder_phase, graph=decoder_graph, profile=profile, parameters=parameters["decoder"], work=work)
-        output_dir.mkdir(parents=True)
-        outputs = []
-        for name in COMPONENTS:
-            (archive,) = (work / name).glob("*_mpk.tar.gz")
-            destination = output_dir / name
-            destination.mkdir()
-            target = destination / archive.name
-            shutil.copyfile(archive, target)
-            outputs.append(
-                {
-                    "component_id": name,
-                    "mpk_path": str(target.relative_to(output_dir)),
-                    "mpk_sha256": sha256_file(target)[0],
-                }
-            )
-        shutil.copyfile(work / "fidelity.json", output_dir / "fidelity.json")
-        document = {
-            "model_id": MODEL_ID,
-            "build_profile_id": profile,
-            "compile_invocation_id": profile,
-            "outputs": outputs,
-            "derived_graphs": [
-                {"component_id": name, "sha256": sha256_file(graph)[0]}
-                for name, graph in zip(COMPONENTS, (backbone_graph, decoder_graph), strict=True)
-            ],
-        }
-        (output_dir / "compile-outputs.json").write_text(json.dumps(document, indent=2) + "\n")
-    return {entry["component_id"]: output_dir / entry["mpk_path"] for entry in outputs}
-
-
-def main():
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    backbone_graph, decoder_graph = arguments.models
-    compile_model(
-        backbone_graph,
-        decoder_graph,
-        arguments.build_profile,
-        arguments.dataset,
-        arguments.fidelity_dataset,
-        arguments.output_dir,
-    )
-    return 0
+def audit_mpk(archive, component):
+    """Check hardware placement and the public ABI, not incidental adapter topology."""
+    names, manifest = read_mpk_manifest(archive)
+    plugins = sorted(manifest["plugins"], key=lambda n: n["sequence"])
+    mla = [n for n in plugins if n.get("processor") == "MLA"]
+    if (
+        len(mla) != 1
+        or len([n for n in names if n.endswith(".elf")]) != 1
+        or any(n.endswith(".so") or ".so." in n for n in names)
+        or any(n.get("processor") not in ("MLA", "EV74") for n in plugins)
+    ):
+        raise ValueError("Expected one MLA partition and EV74 adapters, without host model fallback")
+    inputs = {n["name"]: n["size"] for n in manifest["input_nodes"]}
+    expected = {name: math.prod(shape) * 4 for name, shape in SHAPES[component].items()}
+    terminal = plugins[-1]
+    if (
+        inputs != expected
+        or terminal.get("config_params", {}).get("kernel") != "pass_through"
+        or [n["size"] for n in terminal["output_nodes"]] != [math.prod(shape) * 4 for shape in OUTPUT_SHAPES[component]]
+    ):
+        raise ValueError(f"Unexpected {component} public input/output contract")
+    return manifest
 
 
 if __name__ == "__main__":

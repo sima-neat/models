@@ -2,10 +2,18 @@
 converted ONNX against PyTorch.
 
 The checkpoint is a verified official release asset. Torch Hub supplies the original architecture
-at a full upstream commit; no checkpoint is downloaded by Hub. Compiler-specific cuts belong to surgery.py.
+at a full upstream commit; no checkpoint is downloaded by Hub.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/yolox_l default build/yolox_l/onnx
+
+It writes build/yolox_l/onnx/model.onnx and prints
+
+    PyTorch/ONNX raw-head check passed with seeds 123-132: .../build/yolox_l/onnx/model.onnx
 """
 
-import argparse
 import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -13,8 +21,7 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import HEADS, INPUT, INPUT_SHAPE, OUTPUTS, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -27,6 +34,29 @@ ANCHOR_COUNT = sum((IMAGE_SIZE // stride) ** 2 for stride in (8, 16, 32))
 # The export's interface, before surgery.py cuts it at the raw heads.
 INTERFACE = {"images": [1, 3, IMAGE_SIZE, IMAGE_SIZE], "predictions": [1, ANCHOR_COUNT, CLASS_COUNT + 5]}
 SEEDS = range(123, 133)
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    reference = load_reference(source)
+    with tempfile.TemporaryDirectory(prefix=f"{MODEL}-") as temporary:
+        export = export_reference(reference, Path(temporary) / "export.onnx")
+        # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
+        cut_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_graph_with_pytorch(reference, cut_graph)
+        shutil.move(cut_graph, output_graph)
+    print(f"PyTorch/ONNX raw-head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
+    return output_graph
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -126,37 +156,6 @@ def compare_graph_with_pytorch(reference, graph):
     for seed in SEEDS:
         sample = np.random.RandomState(seed).uniform(0, 255, INPUT_SHAPE).astype(np.float32)
         compare_heads(raw_heads(reference, sample), session.run(OUTPUTS, {INPUT: sample}))
-
-
-def convert(source, output_dir):
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output_graph = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    reference = load_reference(source)
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL}-") as temporary:
-        export = export_reference(reference, Path(temporary) / "export.onnx")
-        # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
-        cut_graph = prepare_model(export, Path(temporary) / "graphs")
-        compare_graph_with_pytorch(reference, cut_graph)
-        shutil.move(cut_graph, output_graph)
-    print(f"PyTorch/ONNX raw-head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
-    return output_graph
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

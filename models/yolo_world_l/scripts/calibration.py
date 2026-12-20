@@ -7,16 +7,19 @@ mask; the image/prompt pairing therefore includes every COCO category.
 The BF16 simulator processes 32 independent prompt rows per call. A cache bound
 to the graph, tokenizer, lookup table, prompts and compiler versions shares the
 vectors across model sizes. Set YOLO_WORLD_PROMPT_CACHE to share its directory.
+
+compile.py calibrates the detector on prepare_calibration_data, which alone imports AFE, so the FP32 baseline and
+host tests import the preprocessing without the Model Compiler.
 """
+import fcntl
 import hashlib
 import importlib.metadata
 import json
 import logging
 import os
-import fcntl
-from pathlib import Path, PurePosixPath
-import tempfile
 import random
+import tempfile
+from pathlib import Path, PurePosixPath
 
 import numpy as np
 from model_inputs.images import image_names, read_images
@@ -40,11 +43,34 @@ LOGGER = logging.getLogger(__name__)
 LOGGER.setLevel(logging.INFO)
 
 
-def letterbox_geometry(width, height):
-    gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
-    resized = round(width * gain), round(height * gain)
-    dx, dy = (IMAGE_SIZE - resized[0]) / 2, (IMAGE_SIZE - resized[1]) / 2
-    return gain, resized, (round(dx - .1), round(dy - .1), round(dx + .1), round(dy + .1))
+def prepare_calibration_data(dataset, sample_count, text_graph, tokenizer_json, table, create_text_model):
+    """Return the detector's AFE calibration data: each seeded cal2017 image with the BF16 vectors of all 80 COCO
+    prompts, which create_text_model's quantized text graph computes once per content-bound cache entry."""
+    from afe.apis.defines import InputName
+
+    images = calibration_images(dataset, sample_count)
+    embeddings = cached_prompt_vectors(list(COCO_PROMPTS), text_graph, tokenizer_json, table, create_text_model)[None]
+    mask = np.ones((1, len(COCO_PROMPTS)), np.float32)
+    return [{InputName("images"): image[None], InputName("text_embeddings"): embeddings,
+             InputName("prompt_mask"): mask} for image in images]
+
+
+def calibration_images(dataset: Path, count: int) -> np.ndarray:
+    """Return the selected calibration images as one NHWC float32 batch."""
+    names = calibration_names(dataset, count)
+    images = read_images(dataset, names)
+    return np.stack([preprocess_image(images[name]) for name in names])
+
+
+def calibration_names(dataset: Path, count: int) -> list[str]:
+    """Return a seeded sample of the dataset's cal2017 images, in sampling order."""
+    names = image_names(dataset, IMAGE_SUFFIXES)
+    names = [name for name in names if PurePosixPath(name).parent.name == CALIBRATION_SPLIT]
+    if count < 1 or len(names) < count:
+        raise ValueError(f"cannot select {count} calibration images from {len(names)} {CALIBRATION_SPLIT} images")
+    selected = random.Random(CALIBRATION_SEED).sample(names, count)
+    LOGGER.info("Calibration images (%d, seed %d): %s", count, CALIBRATION_SEED, selected)
+    return selected
 
 
 def preprocess_image(content):
@@ -61,37 +87,35 @@ def preprocess_image(content):
     return image.astype(np.float32) / np.float32(255)
 
 
-def calibration_names(dataset: Path, count: int) -> list[str]:
-    """Return a seeded sample of the dataset's cal2017 images, in sampling order."""
-    names = image_names(dataset, IMAGE_SUFFIXES)
-    names = [name for name in names if PurePosixPath(name).parent.name == CALIBRATION_SPLIT]
-    if count < 1 or len(names) < count:
-        raise ValueError(f"cannot select {count} calibration images from {len(names)} {CALIBRATION_SPLIT} images")
-    selected = random.Random(CALIBRATION_SEED).sample(names, count)
-    LOGGER.info("Calibration images (%d, seed %d): %s", count, CALIBRATION_SEED, selected)
-    return selected
+def letterbox_geometry(width, height):
+    gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
+    resized = round(width * gain), round(height * gain)
+    dx, dy = (IMAGE_SIZE - resized[0]) / 2, (IMAGE_SIZE - resized[1]) / 2
+    return gain, resized, (round(dx - .1), round(dy - .1), round(dx + .1), round(dy + .1))
 
 
-def calibration_images(dataset: Path, count: int) -> np.ndarray:
-    """Return the selected calibration images as one NHWC float32 batch."""
-    names = calibration_names(dataset, count)
-    images = read_images(dataset, names)
-    return np.stack([preprocess_image(images[name]) for name in names])
-
-
-def tokenize(prompts, tokenizer_json, table):
-    from tokenizers import Tokenizer
-
-    tokenizer = Tokenizer.from_file(str(tokenizer_json))
-    tokenizer.no_truncation()
-    tokenizer.enable_padding(length=77, pad_id=49407, pad_token="<|endoftext|>")
-    ids = [encoding.ids for encoding in tokenizer.encode_batch(prompts)]
-    if any(len(row) != 77 for row in ids):
-        raise ValueError("a prompt exceeds CLIP's 77-token context")
-    ids = np.asarray(ids, np.int64)
-    selectors = np.zeros((len(ids), 1, 96, 1), np.float32)
-    selectors[np.arange(len(ids)), 0, ids.argmax(axis=1), 0] = 1
-    return table[ids][:, None, :, :].astype(np.float32), selectors
+def cached_prompt_vectors(prompts, graph, tokenizer_json, table, create_model, cache_dir=None):
+    """S/M/L share the text tower; one process creates this content-bound cache."""
+    key = prompt_cache_key(prompts, graph, tokenizer_json, table)
+    root = Path(cache_dir or os.environ.get("YOLO_WORLD_PROMPT_CACHE", Path.home() / ".cache/yolo-world/prompts"))
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / (key + ".npy")
+    LOGGER.info("Calibration prompt cache: %s", path)
+    with (root / (key + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.exists():
+            vectors = np.load(path, allow_pickle=False)
+            if (vectors.shape != (len(prompts), 512) or vectors.dtype != np.float32
+                    or not np.isfinite(vectors).all() or np.any(abs(np.linalg.norm(vectors, axis=1) - 1) > 1e-5)):
+                raise ValueError(f"invalid calibration prompt cache: {path}")
+            LOGGER.info("Reusing %d cached BF16 prompt embeddings", len(prompts))
+            return vectors
+        vectors = execute_prompt_rows(create_model(), prompts, tokenizer_json, table)
+        with tempfile.NamedTemporaryFile(dir=root, prefix=key + ".", delete=False) as stream:
+            np.save(stream, vectors, allow_pickle=False)
+            temporary = Path(stream.name)
+        temporary.replace(path)
+        return vectors
 
 
 def prompt_cache_key(prompts, graph, tokenizer_json, table):
@@ -136,35 +160,16 @@ def execute_prompt_rows(model, prompts, tokenizer_json, table):
     return np.stack([vector / np.linalg.norm(vector) for vector in vectors])
 
 
-def cached_prompt_vectors(prompts, graph, tokenizer_json, table, create_model, cache_dir=None):
-    """S/M/L share the text tower; one process creates this content-bound cache."""
-    key = prompt_cache_key(prompts, graph, tokenizer_json, table)
-    root = Path(cache_dir or os.environ.get("YOLO_WORLD_PROMPT_CACHE", Path.home() / ".cache/yolo-world/prompts"))
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / (key + ".npy")
-    LOGGER.info("Calibration prompt cache: %s", path)
-    with (root / (key + ".lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if path.exists():
-            vectors = np.load(path, allow_pickle=False)
-            if (vectors.shape != (len(prompts), 512) or vectors.dtype != np.float32
-                    or not np.isfinite(vectors).all() or np.any(abs(np.linalg.norm(vectors, axis=1) - 1) > 1e-5)):
-                raise ValueError(f"invalid calibration prompt cache: {path}")
-            LOGGER.info("Reusing %d cached BF16 prompt embeddings", len(prompts))
-            return vectors
-        vectors = execute_prompt_rows(create_model(), prompts, tokenizer_json, table)
-        with tempfile.NamedTemporaryFile(dir=root, prefix=key + ".", delete=False) as stream:
-            np.save(stream, vectors, allow_pickle=False)
-            temporary = Path(stream.name)
-        temporary.replace(path)
-        return vectors
+def tokenize(prompts, tokenizer_json, table):
+    from tokenizers import Tokenizer
 
-
-def calibration_inputs(dataset, text_graph, tokenizer_json, table, create_text_model, count):
-    from afe.apis.defines import InputName
-
-    images = calibration_images(dataset, count)
-    embeddings = cached_prompt_vectors(list(COCO_PROMPTS), text_graph, tokenizer_json, table, create_text_model)[None]
-    mask = np.ones((1, len(COCO_PROMPTS)), np.float32)
-    return [{InputName("images"): image[None], InputName("text_embeddings"): embeddings,
-             InputName("prompt_mask"): mask} for image in images]
+    tokenizer = Tokenizer.from_file(str(tokenizer_json))
+    tokenizer.no_truncation()
+    tokenizer.enable_padding(length=77, pad_id=49407, pad_token="<|endoftext|>")
+    ids = [encoding.ids for encoding in tokenizer.encode_batch(prompts)]
+    if any(len(row) != 77 for row in ids):
+        raise ValueError("a prompt exceeds CLIP's 77-token context")
+    ids = np.asarray(ids, np.int64)
+    selectors = np.zeros((len(ids), 1, 96, 1), np.float32)
+    selectors[np.arange(len(ids)), 0, ids.argmax(axis=1), 0] = 1
+    return table[ids][:, None, :, :].astype(np.float32), selectors

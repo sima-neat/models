@@ -1440,6 +1440,51 @@ def test_compile_runner_leaves_the_output_directory_to_the_recipe(tmp_path: Path
     assert sorted(path.name for path in stale.parent.iterdir()) == ["compile-outputs.json", "compile-timing.json"]
 
 
+@pytest.mark.parametrize("helpers_match", [True, False])
+def test_compile_runner_keeps_the_earlier_build_when_the_recipe_cannot_import(
+    tmp_path: Path, helpers_match: bool
+) -> None:
+    model_dir = tmp_path / "repository" / "models" / "alpha"
+    (model_dir / "scripts").mkdir(parents=True)
+    recipe = "from model_utils.compile import compiler_log_level\n" + STRICT_RECIPE
+    (model_dir / "scripts" / "compile.py").write_text(recipe, encoding="utf-8")
+    # The installed helpers, outdated when they lack model_utils.compile.
+    installed = tmp_path / "site" / "model_utils"
+    installed.mkdir(parents=True)
+    (installed / "__init__.py").write_text('"""Shared helpers."""\n', encoding="utf-8")
+    if helpers_match:
+        (installed / "compile.py").write_text("def compiler_log_level():\n    return 20\n", encoding="utf-8")
+    python = tmp_path / "python"
+    python.write_text(FAKE_REGISTRY_PYTHON, encoding="utf-8")
+    python.chmod(0o755)
+    output_root = tmp_path / "output"
+    earlier = output_root / "alpha" / "fixture" / "earlier.json"
+    earlier.parent.mkdir(parents=True)
+    earlier.write_text("{}", encoding="utf-8")
+
+    result = subprocess.run(
+        [ROOT / "scripts" / "run_model_compilation.sh", model_dir, "fixture", "model", output_root],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(installed.parent),
+            "MODEL_COMPILER_PYTHON": str(python),
+            "MODEL_REGISTRY_CACHE_DIR": str(tmp_path / "cache"),
+            "FETCH_JSON": json.dumps({"path": "/sources/model.onnx", "paths": ["/sources/model.onnx"]}),
+        },
+    )
+
+    built = sorted(path.name for path in earlier.parent.glob("*"))
+    if helpers_match:
+        assert result.returncode == 0, result.stderr
+        assert built == ["compile-outputs.json", "compile-timing.json"]
+    else:
+        assert result.returncode != 0
+        assert "model_utils.compile" in result.stderr
+        assert built == ["earlier.json"]
+
+
 # Records the --model files it receives, like a recipe reading several conversion outputs.
 RECORDING_RECIPE = """import argparse
 import json
@@ -1490,7 +1535,7 @@ def test_resnet_recipe_is_python_and_uses_the_standard_cli_contract() -> None:
         for alias in node.names
     }
     # The recipe's command line is the shared parser's.
-    parser = ast.parse((ROOT / "tools" / "model_registry" / "compile_script.py").read_text(encoding="utf-8"))
+    parser = ast.parse((ROOT / "tools" / "model_utils" / "compile.py").read_text(encoding="utf-8"))
     option_strings = {
         value.value
         for node in ast.walk(parser)
@@ -1498,7 +1543,7 @@ def test_resnet_recipe_is_python_and_uses_the_standard_cli_contract() -> None:
         for value in node.args
         if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value.startswith("--")
     }
-    assert ("model_registry.compile_script", "parse_arguments") in imported
+    assert ("model_utils.compile", "parse_arguments") in imported
     assert {"--model", "--output-dir", "--build-profile", "--dataset"} <= option_strings
     assert "--accuracy-samples" not in option_strings
     assert "--accuracy-workers" not in option_strings

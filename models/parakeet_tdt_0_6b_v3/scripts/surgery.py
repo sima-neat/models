@@ -64,15 +64,6 @@ SEEDS = range(440, 443)
 ENCODER_ATOL, ENCODER_RTOL = 3e-3, 2e-4
 
 
-def _require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ValueError(f"Unsupported Parakeet TDT 0.6B v3 source: {message}")
-
-
-def _ceil_div(value: int, divisor: int) -> int:
-    return -(-value // divisor)
-
-
 @dataclass(frozen=True)
 class Window:
     """The encoder's fixed audio window, and every size that follows from it.
@@ -125,6 +116,39 @@ class Window:
 # lookahead, so the first text arrives about 4 seconds after speech starts. It fixes every shape of the encoder
 # graph, so one conversion serves every build profile.
 WINDOW = Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
+
+
+def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
+    """Export the rewritten encoder for WINDOW, the predictor and the joiner into output_dir, with
+    runtime_config.json. Returns the path of each graph: model, predictor and joiner."""
+    import torch
+
+    torch.set_num_threads(4)
+    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
+    model = load_checkpoint(checkpoint_dir)
+    with torch.inference_mode():
+        export_encoder(model, WINDOW, paths[COMPONENT_ID])
+        export_decoder(model, paths)
+    validate_graph(paths[COMPONENT_ID], WINDOW.input_shapes, {OUTPUT: WINDOW.output_shape})
+    for name, shapes in decoder_shapes(model).items():
+        inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
+        validate_graph(
+            paths[name],
+            {key: shape for key, shape in shapes.items() if key in inputs},
+            {key: shape for key, shape in shapes.items() if key not in inputs},
+        )
+    config = runtime_config(model, WINDOW)
+    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n")
+    return paths
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported Parakeet TDT 0.6B v3 source: {message}")
+
+
+def _ceil_div(value: int, divisor: int) -> int:
+    return -(-value // divisor)
 
 
 def padding_inputs(window: Window, valid_mel_frames: int) -> tuple[np.ndarray, np.ndarray]:
@@ -532,27 +556,3 @@ def upstream_encoder_difference(checkpoint_dir: Path, graphs: dict[str, Path]) -
 
     torch.set_num_threads(4)
     return compare_with_upstream(graphs, load_checkpoint(checkpoint_dir), WINDOW)
-
-
-def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
-    """Export the rewritten encoder for WINDOW, the predictor and the joiner into output_dir, with
-    runtime_config.json. Returns the path of each graph: model, predictor and joiner."""
-    import torch
-
-    torch.set_num_threads(4)
-    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
-    model = load_checkpoint(checkpoint_dir)
-    with torch.inference_mode():
-        export_encoder(model, WINDOW, paths[COMPONENT_ID])
-        export_decoder(model, paths)
-    validate_graph(paths[COMPONENT_ID], WINDOW.input_shapes, {OUTPUT: WINDOW.output_shape})
-    for name, shapes in decoder_shapes(model).items():
-        inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
-        validate_graph(
-            paths[name],
-            {key: shape for key, shape in shapes.items() if key in inputs},
-            {key: shape for key, shape in shapes.items() if key not in inputs},
-        )
-    config = runtime_config(model, WINDOW)
-    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n")
-    return paths

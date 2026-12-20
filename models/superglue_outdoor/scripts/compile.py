@@ -1,40 +1,52 @@
 #!/usr/bin/env python3
-"""Compile SuperGlue outdoor's converted matcher ONNX into one Modalix MPK.
+r"""Compile SuperGlue outdoor's converted matcher ONNX into one Modalix MPK.
 
-A W8A8 build calibrates its INT8 activations on yfcc100m-keypoints cal pairs, and runs the operations of its
-bf16_regions, if it declares any, in BF16.
+Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
+docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the yfcc100m-keypoints-cal archive
+that step 3 fetches, or its extracted directory with annotations/images.txt, annotations/pairs_cal.txt and the cal/
+features, holding at least 20 pairs whose images both have 512 keypoints.
+
+    python models/superglue_outdoor/scripts/compile.py \
+        --model build/superglue_outdoor/onnx/model.onnx \
+        --build-profile w8a8_mixed \
+        --dataset "$calibration" \
+        --output-dir build/superglue_outdoor/w8a8_mixed
+
+w8a8_mixed calibrates on the first 20 pairs of a seeded shuffle, marks its BF16 regions on a copy of the graph, and
+stops unless its 36 attention softmaxes quantized BF16. Every build stops before the MLA compile unless its best matches
+on one synthetic pair, not drawn from the dataset, agree with FP32's. It writes
+
+    build/superglue_outdoor/w8a8_mixed/model/superglue_outdoor_w8a8_mixed_mpk.tar.gz
+
+inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk. w16a16 reads no
+calibration pairs: leave out --dataset and use a fresh output directory.
 """
 
 from __future__ import annotations
 
 import math
-import os
 import shutil
-import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from afe.apis.defines import (
-    HistogramMSEMethod,
-    InputName,
-    QuantizationParams,
-    SkipCalibration,
-    bfloat16_scheme,
-    gen2_target,
-    quantization_scheme,
-)
+import onnx
+from afe.apis.defines import gen2_target
 from afe.apis.loaded_net import load_model
-from afe.apis.model import L2CachingMode
 from afe.core.configs import QuantizationPrecision
-from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from calibration import calibration_inputs
-from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
-from sima_utils.data.data_generator import DataGenerator
-from surgery import BF16_REGIONS, annotate_bf16_regions
+from calibration import prepare_calibration_data
+from model_utils.compile import (
+    compiler_log_level,
+    component_parameters,
+    find_one_mpk,
+    parse_arguments,
+    read_mpk_manifest,
+    temporary_build_dir,
+)
+from quantize import apply_mixed_precision, quantization_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "superglue_outdoor"
@@ -64,44 +76,78 @@ MIN_MATCH_AGREEMENT = {"w16a16": 0.95, "w8a16": 0.95, "w8a8": 0.85}
 SOFTMAXES = 36
 
 
-def _bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
-    """The regions the build profile runs in BF16, checking that its ID marks it mixed."""
-    regions = parameters.get("bf16_regions", [])
-    if regions and (parameters["precision"] != "w8a8" or len(set(regions)) != len(regions)):
-        raise ValueError(f"bf16_regions must name distinct regions of a W8A8 build: {regions}")
-    unknown = sorted(set(regions) - set(BF16_REGIONS))
-    if unknown:
-        raise ValueError(f"unknown BF16 regions {unknown}; choose from {list(BF16_REGIONS)}")
-    if bool(regions) != ("mixed" in profile_id.split("_")):
-        raise ValueError(f"build profile {profile_id!r} must have the mixed token exactly when it has bf16_regions")
-    return regions
-
-
-def _quantization(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for a precision. BF16 activations need no calibration."""
+def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
+    """Quantize the matcher for one build profile, check its matches against FP32, then compile and audit its MPK."""
+    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     precision = parameters["precision"]
-    if precision == "w8a8":
-        return QuantizationParams(
-            # Histogram MSE picks each activation range from the calibration pairs.
-            calibration_method=HistogramMSEMethod(int(parameters["calibration_bins"])),
-            activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
-            weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
+    # Checks the profile's bf16_regions before it returns the source unmarked.
+    source_graph = onnx.load(source)
+    marked = apply_mixed_precision(source_graph, profile_id)
+
+    calibration_data = None
+    if "calibration_samples" in parameters:
+        if dataset is None:
+            raise ValueError(f"a {precision} build calibrates; pass --dataset")
+        sample_count = int(parameters["calibration_samples"])
+        print(f"Calibrating on {sample_count} yfcc100m-keypoints cal pairs", flush=True)
+        calibration_data = prepare_calibration_data(dataset, sample_count)
+
+    component_dir = output_dir / COMPONENT_ID
+    component_dir.mkdir(parents=True, exist_ok=False)
+
+    with temporary_build_dir() as build_dir:
+        graph = source
+        if marked is not source_graph:
+            # The marks go on a copy, so the check against FP32 still runs the unmarked source.
+            graph = build_dir / "annotated.onnx"
+            onnx.save(marked, graph)
+            marks = Counter(_annotated_precisions(marked))
+            print(f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for "
+                  f"{parameters['bf16_regions']}", flush=True)
+        importer = onnx_source(
+            str(graph),
+            shape_dict={name: tuple(shape) for name, shape in INPUT_SHAPES.items()},
+            layout="NCHW",
+            flexible_batch_size=True,
         )
-    if precision == "w16a16":
-        return QuantizationParams(
-            calibration_method=SkipCalibration(),
-            activation_quantization_scheme=bfloat16_scheme(),
-            weight_quantization_scheme=bfloat16_scheme(),
+        loaded = load_model(importer, target=gen2_target)
+        quantized = loaded.quantize(
+            calibration_data=calibration_data,
+            quantization_config=quantization_config(parameters),
+            model_name=f"{MODEL_ID}_{profile_id}",
+            log_level=compiler_log_level(),
         )
-    if precision == "w8a16":
-        return QuantizationParams(
-            calibration_method=SkipCalibration(),
-            activation_quantization_scheme=bfloat16_scheme(),
-            weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
-            # Each token's activations get their own INT8 scale before an INT8-weight operation.
-            per_token_quant=True,
-        )
-    raise ValueError(f"unsupported precision: {precision}")
+        if marked is not source_graph:
+            _require_bf16_regions(quantized, parameters["bf16_regions"])
+        agreement = check_quantized_matches(source, quantized, MIN_MATCH_AGREEMENT[precision])
+        # The Model Compiler configures logging before this script runs, so the script prints its own lines.
+        print(f"Quantized best matches agree with FP32 for {agreement:.3f} of re-observed keypoints", flush=True)
+        quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
+
+        compiled = find_one_mpk(build_dir / "mpk")
+        audit_mpk(compiled)
+        archive = component_dir / compiled.name
+        shutil.copyfile(compiled, archive)
+    return archive
+
+
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    (model,) = arguments.models
+    archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    print(f"Compiled MPK: {archive}", flush=True)
+    return 0
+
+
+def _annotated_precisions(graph: onnx.ModelProto) -> list[str]:
+    """The precision of each AnnotatePrecision node in graph."""
+    return [
+        onnx.helper.get_attribute_value(attribute).decode()
+        for node in graph.graph.node
+        if node.op_type == "AnnotatePrecision"
+        for attribute in node.attribute
+        if attribute.name == "precision"
+    ]
 
 
 @dataclass(frozen=True)
@@ -186,7 +232,7 @@ def audit_mpk(archive: Path) -> None:
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
     plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
     mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
-    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU"}]
+    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU", "CPU"}]
     if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins:
         raise RuntimeError(
             f"invalid MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, host={len(host_plugins)}, "
@@ -200,73 +246,6 @@ def audit_mpk(archive: Path) -> None:
     outputs = [node.get("size") for node in terminal.get("output_nodes", [])]
     if kernel not in OUTPUT_KERNELS or outputs != OUTPUT_BYTES:
         raise RuntimeError(f"MPK output interface mismatch: kernel {kernel!r}, sizes {outputs}")
-
-
-def _calibration_data(parameters: dict[str, Any], dataset: Path | None) -> Any:
-    """The calibration pairs of a build with INT8 activations; BF16 activations take none."""
-    if parameters["precision"] != "w8a8":
-        return None
-    if dataset is None:
-        raise ValueError(f"a {parameters['precision']} build calibrates; pass --dataset")
-    samples = calibration_inputs(dataset, int(parameters["calibration_samples"]))
-    print(f"Calibrating on {int(parameters['calibration_samples'])} yfcc100m-keypoints cal pairs", flush=True)
-    return convert_data_generator_to_iterable(DataGenerator({InputName(name): samples[name] for name in INPUT_SHAPES}))
-
-
-def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
-    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
-    regions = _bf16_regions(profile_id, parameters)
-    component_dir = output_dir / COMPONENT_ID
-    component_dir.mkdir(parents=True, exist_ok=False)
-
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        build_dir = Path(temporary)
-        graph = source
-        if regions:
-            graph = build_dir / "annotated.onnx"
-            marks = annotate_bf16_regions(source, graph, regions)
-            print(f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for {regions}", flush=True)
-        importer = onnx_source(
-            str(graph),
-            shape_dict={name: tuple(shape) for name, shape in INPUT_SHAPES.items()},
-            layout="NCHW",
-            flexible_batch_size=True,
-        )
-        loaded = load_model(importer, target=gen2_target)
-        quantized = loaded.quantize(
-            calibration_data=_calibration_data(parameters, dataset),
-            quantization_config=_quantization(parameters),
-            model_name=f"{MODEL_ID}_{profile_id}",
-            log_level=compiler_log_level(),
-        )
-        if regions:
-            _require_bf16_regions(quantized, regions)
-        agreement = check_quantized_matches(source, quantized, MIN_MATCH_AGREEMENT[parameters["precision"]])
-        # The Model Compiler configures logging before this script runs, so the script prints its own lines.
-        print(f"Quantized best matches agree with FP32 for {agreement:.3f} of re-observed keypoints", flush=True)
-        quantized.compile(
-            output_path=str(build_dir / "mpk"),
-            batch_size=1,
-            compress=True,
-            log_level=compiler_log_level(),
-            tessellate_parameters=None,
-            l2_caching_mode=L2CachingMode.NONE,
-        )
-        archives = sorted((build_dir / "mpk").glob("*_mpk.tar.gz"))
-        if len(archives) != 1:
-            raise RuntimeError(f"expected one MPK, found {len(archives)}")
-        audit_mpk(archives[0])
-        archive = component_dir / archives[0].name
-        shutil.copyfile(archives[0], archive)
-    return archive
-
-
-def main() -> int:
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    (model,) = arguments.models
-    archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
-    print(f"Compiled MPK: {archive}", flush=True)
-    return 0
 
 
 if __name__ == "__main__":

@@ -1,4 +1,9 @@
-"""ViT-B/16 preprocessing and ImageNet sample selection, shared by compile.py and accuracy.py."""
+"""ViT-B/16 preprocessing and ImageNet sample selection, shared by compile.py and accuracy.py.
+
+compile.py imports fidelity_samples for the numerical fidelity comparison; neither build profile calibrates.
+accuracy.py imports the validation labels on a DevKit, so the module loads without model_registry: that import stays
+inside the function that uses it.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,7 @@ import random
 from pathlib import Path, PurePosixPath
 
 import numpy as np
-from model_inputs.images import image_names
+from model_inputs.images import image_names, read_images
 from PIL import Image
 
 # The checkpoint's declared preprocessing (its preprocessor_config.json): a bilinear resize straight to 224x224,
@@ -23,6 +28,7 @@ IMAGE_SUFFIXES = (".jpeg",)
 CALIBRATION_SPLIT = "cal2012"
 VALIDATION_SPLIT = "val2012"
 CLASSES = 1000
+MODEL_DIR = Path(__file__).resolve().parents[1]
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
@@ -56,3 +62,13 @@ def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[
         raise ValueError(f"fidelity selection needs {offset + samples} images, but {dataset} has {len(names)}")
     random.Random(seed).shuffle(names)
     return names[offset : offset + samples]
+
+
+def fidelity_samples(dataset: Path) -> list[np.ndarray]:
+    """The preprocessed calibration images model.yaml declares for the fidelity comparison."""
+    from model_registry.model import load_model
+
+    selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+    return [preprocess_image(images[name]) for name in names]

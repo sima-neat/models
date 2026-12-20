@@ -17,8 +17,10 @@ from .benchmark_declarations import (
     PERFORMANCE_REQUIREMENTS,
     SCRIPTS,
     benchmark_runner,
+    benchmarked_profiles,
     recognizes_speech,
 )
+from .conversion import HELPER_PACKAGE, STAGE_HELPERS, local_imports
 from .dependencies import onnx_opset_version, resolve_benchmark_runtime, resolve_model_compiler
 from .errors import ValidationError
 from .model import CONVERSION_FILES, SCRIPTS_DIR, build_profile_for, compile_invocations_for, load_and_validate_model
@@ -29,18 +31,30 @@ from .source import source_identity
 COMPILE_TOOLING = (
     "scripts/run_model_compilation.sh",
     "tools/model_registry/model.py",
-    "tools/model_registry/compile_script.py",
+    "tools/model_utils/compile.py",
     "tools/model_registry/mla_stage_simulation.py",
     "tools/model_inputs/images.py",
 )
 # Read only by the compile of a model that declares numerical_fidelity.
-FIDELITY_TOOLING = "tools/model_registry/fidelity.py"
+FIDELITY_TOOLING = "tools/model_utils/fidelity.py"
 
 _IGNORED_BUILD_PARTS = {".git", "__pycache__"}
 _IGNORED_BUILD_SUFFIXES = {".pyc", ".pyo"}
-# Conversion produces the pinned source, the benchmarks consume the MPK, and the FP32 baseline script runs the
-# source on a host; none changes compilation.
-NON_COMPILE_SCRIPTS = {*SCRIPTS.values(), FP32_BASELINE_SCRIPT, *CONVERSION_FILES}
+# Customer-facing inference script consumed by benchmark scripts, never a compile input.
+INFERENCE_SCRIPT = "scripts/inference.py"
+# Siblings a benchmark reaches by these names are the model's own: missing, they fail the stage, not fall through to
+# another module of that name.
+BENCHMARK_SIBLINGS = ("inference", "calibration")
+PACKAGE_INPUT_TOOLING = "tools/model_inputs/package.py"
+# A host script that compares the ONNX source with the published baseline; no stage runs it.
+BASELINE_SCRIPT = "scripts/baseline_accuracy.py"
+# Conversion produces the pinned source, the benchmarks and inference script consume the MPK, the baseline scripts
+# run the source on a host, the conversion, accuracy and performance helpers serve only their stages, and
+# utils/__init__.py holds only its docstring; none changes compilation. utils/compile_helpers.py stays a compile input.
+NON_COMPILE_SCRIPTS = {
+    *SCRIPTS.values(), FP32_BASELINE_SCRIPT, BASELINE_SCRIPT, INFERENCE_SCRIPT, *CONVERSION_FILES,
+    *(f"{SCRIPTS_DIR}/{helper}" for helper in {*STAGE_HELPERS, HELPER_PACKAGE} - {"utils/compile_helpers.py"}),
+}
 
 # Each benchmark stage's registry run type.
 BENCHMARK_RUN_TYPES = {"performance": "model_performance", "accuracy": "model_accuracy"}
@@ -99,6 +113,8 @@ SPEECH_PERFORMANCE_TOOLING = (
 # The client of Neat's GenAI server, which a speech model packaged as a deployment folder transcribes through in
 # both stages. Hashed only for those models, so a change there reruns no speech model that runs its own graphs.
 GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
+# The adapter that times a speech model's standalone inference. Hashed only for the stage scripts that import it.
+SPEECH_TIMING_TOOLING = "tools/model_report/speech_timing.py"
 # Readers of datasets only some speech models evaluate, by registry ID: hashed into the accuracy fingerprint of the
 # models that declare the dataset, so a reader change reruns only them. fleurs.py stays in the speech lists.
 DATASET_READER_TOOLING = {"librispeech": "tools/model_inputs/librispeech.py"}
@@ -285,7 +301,7 @@ def benchmark_fingerprint(
     the build of every component, the stage's declaration, the model's script, and the shared tooling. An
     accuracy declaration holds each dataset it evaluates with the metrics its datasets/<id>.yaml requires for
     the model's tasks, so changing another task's entry or another dataset's file keeps this fingerprint. The
-    declaration's ``build_profiles`` are left out, so benchmarking another profile keeps it too.
+    performance runner uses the first dataset of a profile with accuracy, without the scoring requirements.
     """
     root = Path(repository).expanduser().resolve()
     model_id = str(model["id"])
@@ -296,9 +312,24 @@ def benchmark_fingerprint(
     if missing:
         raise ValidationError(f"{stage} of {model_id}/{build_profile_id} needs compiled component {missing[0]!r}")
     model_dir = f"models/{model_id}"
-    required = [f"{model_dir}/{SCRIPTS[stage]}", *(PERFORMANCE_TOOLING if stage == "performance" else ACCURACY_TOOLING)]
+    # The stage script and every local module it reaches, such as inference.py, calibration.py or its helper.
+    scripts = root / model_dir / SCRIPTS_DIR
+    local, imports = local_imports(scripts, root / model_dir / SCRIPTS[stage])
+    imported = {name.partition(".")[0] for name in imports}
+    local.update(scripts / f"{name}.py" for name in BENCHMARK_SIBLINGS if name in imported)
+    required = [path.relative_to(root).as_posix() for path in sorted(local)]
+    required.extend(PERFORMANCE_TOOLING if stage == "performance" else ACCURACY_TOOLING)
+    if "model_inputs.package" in imports:
+        required.append(PACKAGE_INPUT_TOOLING)
+    if "model_report.speech_timing" in imports:
+        required.append(SPEECH_TIMING_TOOLING)
     native = model["components"][0]["interface"]["format"] == "huggingface"
+    performance_input = None
     if stage == "performance":
+        # run_model_performance.sh unpacks only the first dataset returned for this profile.
+        if not native and build_profile_id in benchmarked_profiles(model, "accuracy"):
+            name, pin = next(iter(model["accuracy"]["datasets"].items()))
+            performance_input = {"name": name, "sha256": pin["sha256"]}
         required.extend(LLIMA_PERFORMANCE_TOOLING if benchmark_runner(model) == "mole" else [FRAME_TOOLING])
         if recognizes_speech(model):
             required.extend(SPEECH_PERFORMANCE_TOOLING)
@@ -335,6 +366,7 @@ def benchmark_fingerprint(
             for component_id in components
         },
         stage: {key: value for key, value in model[stage].items() if key != "build_profiles"},
+        **({"performance_input": performance_input} if performance_input else {}),
         **({"benchmark_baseline": baseline} if baseline else {}),
         "files": _file_digests(root, required, optional),
         "runtime": runtime,

@@ -71,15 +71,6 @@ SEEDS = range(440, 443)
 ENCODER_ATOL, ENCODER_RTOL = 3e-3, 2e-4
 
 
-def _require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ValueError(f"Unsupported Fluid Speech Pro source: {message}")
-
-
-def _ceil_div(value: int, divisor: int) -> int:
-    return -(-value // divisor)
-
-
 @dataclass(frozen=True)
 class Window:
     """The encoder's fixed audio window, and every size that follows from it.
@@ -131,6 +122,39 @@ class Window:
 # The window the conversion exports the encoder for: each call reads 10 seconds of earlier audio, 2 seconds of new
 # audio and 2 seconds of lookahead. It fixes every shape of the encoder graph.
 WINDOW = Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
+
+
+def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
+    """Export the rewritten encoder for WINDOW, the predictor and the joiner from checkpoint_dir into output_dir,
+    with runtime_config.json. Returns the path of each graph: model, predictor and joiner."""
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    torch.set_num_threads(4)
+    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
+    model, cleaner = load_checkpoint(checkpoint_dir)
+    with torch.inference_mode():
+        export_encoder(model, WINDOW, cleaner, paths[COMPONENT_ID])
+        export_decoder(model, paths)
+    validate_graph(paths[COMPONENT_ID], WINDOW.input_shapes, {OUTPUT: WINDOW.output_shape})
+    for name, shapes in decoder_shapes(model).items():
+        inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
+        validate_graph(
+            paths[name],
+            {key: shape for key, shape in shapes.items() if key in inputs},
+            {key: shape for key, shape in shapes.items() if key not in inputs},
+        )
+    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(runtime_config(model, WINDOW), indent=2) + "\n")
+    return paths
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported Fluid Speech Pro source: {message}")
+
+
+def _ceil_div(value: int, divisor: int) -> int:
+    return -(-value // divisor)
 
 
 def padding_inputs(window: Window, valid_mel_frames: int) -> tuple[np.ndarray, np.ndarray]:
@@ -602,27 +626,3 @@ def largest_encoder_difference(checkpoint_dir: Path, graphs: dict[str, Path]) ->
     torch.set_num_threads(4)
     model, cleaner = load_checkpoint(checkpoint_dir)
     return compare_with_upstream(graphs, model, cleaner, WINDOW)
-
-
-def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
-    """Export the rewritten encoder for WINDOW, the predictor and the joiner from checkpoint_dir into output_dir,
-    with runtime_config.json. Returns the path of each graph: model, predictor and joiner."""
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    torch.set_num_threads(4)
-    paths = {name: output_dir / filename for name, filename in GRAPHS.items()}
-    model, cleaner = load_checkpoint(checkpoint_dir)
-    with torch.inference_mode():
-        export_encoder(model, WINDOW, cleaner, paths[COMPONENT_ID])
-        export_decoder(model, paths)
-    validate_graph(paths[COMPONENT_ID], WINDOW.input_shapes, {OUTPUT: WINDOW.output_shape})
-    for name, shapes in decoder_shapes(model).items():
-        inputs = PREDICTOR_INPUTS if name == "predictor" else JOINER_INPUTS
-        validate_graph(
-            paths[name],
-            {key: shape for key, shape in shapes.items() if key in inputs},
-            {key: shape for key, shape in shapes.items() if key not in inputs},
-        )
-    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(runtime_config(model, WINDOW), indent=2) + "\n")
-    return paths

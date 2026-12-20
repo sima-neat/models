@@ -1,4 +1,8 @@
-"""Depth Anything V2 preprocessing and NYU Depth V2 sample selection, shared by compile.py and accuracy.py."""
+"""Depth Anything V2 preprocessing and NYU Depth V2 sample selection, shared by compile.py and accuracy.py.
+
+compile.py calibrates on prepare_calibration_data. The module imports AFE only inside that function, so accuracy.py
+and host tests import the preprocessing without the Model Compiler.
+"""
 
 from __future__ import annotations
 
@@ -20,15 +24,31 @@ VALIDATION_SPLIT = "test"
 IMAGE_PREFIX = "rgb_"
 
 
-def preprocess_image(content: bytes) -> np.ndarray:
-    """Decode, resize and normalize one image into a float32 HWC tensor of the model's input size."""
-    import cv2
+def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str) -> Iterable[dict]:
+    """Return the first sample_count cal images as AFE calibration data for the named input, NHWC float32."""
+    from afe.apis.defines import InputName
+    from afe.core.utils import convert_data_generator_to_iterable
+    from sima_utils.data.data_generator import DataGenerator
 
-    image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise ValueError("could not decode image")
-    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32) / np.float32(255)
-    return (cv2.resize(rgb, (WIDTH, HEIGHT), interpolation=cv2.INTER_CUBIC) - MEAN) / STD
+    samples = calibration_samples(dataset, sample_count)
+    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): samples}))
+
+
+def calibration_samples(dataset: Path, count: int) -> np.ndarray:
+    """The first count calibration images, in the archive's sorted order, preprocessed and stacked NHWC."""
+    names = split_names(dataset, CALIBRATION_SPLIT)
+    if count < 1 or count > len(names):
+        raise ValueError(f"cannot take {count} calibration images from {len(names)}")
+    names = names[:count]
+    images = read_images(dataset, names)
+    return np.stack([preprocess_image(images[name]) for name in names])
+
+
+def split_names(dataset: Path, split: str) -> list[str]:
+    names = [name for name in _image_names(dataset) if PurePosixPath(name).parent.name == split]
+    if not names:
+        raise ValueError(f"{dataset} has no images under {split}/")
+    return names
 
 
 def _image_names(dataset: Path) -> list[str]:
@@ -39,13 +59,6 @@ def _image_names(dataset: Path) -> list[str]:
         with tarfile.open(dataset, "r:gz") as archive:
             names = [member.name for member in archive.getmembers() if member.isfile()]
     return sorted(name for name in names if PurePosixPath(name).name.startswith(IMAGE_PREFIX) and name.endswith(".jpg"))
-
-
-def split_names(dataset: Path, split: str) -> list[str]:
-    names = [name for name in _image_names(dataset) if PurePosixPath(name).parent.name == split]
-    if not names:
-        raise ValueError(f"{dataset} has no images under {split}/")
-    return names
 
 
 def read_images(dataset: Path, names: Iterable[str]) -> dict[str, bytes]:
@@ -66,14 +79,15 @@ def read_images(dataset: Path, names: Iterable[str]) -> dict[str, bytes]:
     return found
 
 
-def calibration_samples(dataset: Path, count: int) -> np.ndarray:
-    """The first count calibration images, in the archive's sorted order, preprocessed and stacked NHWC."""
-    names = split_names(dataset, CALIBRATION_SPLIT)
-    if count < 1 or count > len(names):
-        raise ValueError(f"cannot take {count} calibration images from {len(names)}")
-    names = names[:count]
-    images = read_images(dataset, names)
-    return np.stack([preprocess_image(images[name]) for name in names])
+def preprocess_image(content: bytes) -> np.ndarray:
+    """Decode, resize and normalize one image into a float32 HWC tensor of the model's input size."""
+    import cv2
+
+    image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if image is None:
+        raise ValueError("could not decode image")
+    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32) / np.float32(255)
+    return (cv2.resize(rgb, (WIDTH, HEIGHT), interpolation=cv2.INTER_CUBIC) - MEAN) / STD
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:

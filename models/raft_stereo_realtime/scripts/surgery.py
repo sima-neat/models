@@ -9,25 +9,7 @@ as upstream's realtime evaluation runs it.
 
 The export takes one side-by-side frame [1, 3, 540, 1920], the left and the right 540x960 image of a Scene Flow pair,
 RGB normalized with the ImageNet mean and std as Neat's ImageNet preset does, and returns the left image's disparity
-[1, 1, 540, 960]. Inside, it maps the frame to upstream's [-1, 1] range and pads each view to 544 rows, a multiple of
-32, by repeating its top and bottom rows twice as upstream's evaluation pads with replication; it removes those rows
-from the disparity. To fit the MLA, it rewrites the network exactly:
-- the rows are padded by slicing and joining, since edge Pad does not compile for the MLA;
-- the side-by-side frame is split in the graph, and the backbone runs once per view at batch 1;
-- InstanceNorm is written out as means over each channel's pixels;
-- the correlation pyramid pools the right features along the width before the matmul, which pooling's linearity
-  makes exact, with the right image's columns on channels;
-- each level's bilinear lookup at 9 offsets is a tent-weighted sum over the columns, relu(1 - |p - j|): what
-  grid_sample with align_corners=True and zero padding computes on a one-row image. The tent weights are computed
-  once per level and iteration over the columns widened by the radius, and each offset reads its own shifted,
-  zero-padded copy of the level's correlations, made once before the iterations; |x| is written as
-  leaky_relu(x, -1), which the MLA runs without a layout change on each side;
-- the refinement state is the x flow, kept small, instead of absolute coordinates, and the y flow, always 0 in
-  stereo, is a constant;
-- the convex upsampling is a channel softmax, a convolution taking each neighbour's difference from the centre, the
-  centre plus the weighted differences, which equals the weighted sum because the weights sum to 1 but rounds smaller
-  products, and a pixel shuffle;
-- the 7 iterations are unrolled.
+[1, 1, 540, 960]. static_graph rewrites the network exactly for the MLA; each rewrite is explained where it is made.
 
 convert.py calls prepare_model, which exports the static graph, then upstream_parity_errors, which compares it with
 the iterative network on seeded synthetic pairs. compile.py compiles the published graph and imports only its interface
@@ -83,6 +65,29 @@ SEEDS = range(123, 126)
 # The rewrites reorder float sums, which 7 iterations compound; on Scene Flow pairs the export differs from upstream
 # by under 0.002 px.
 TOLERANCE_PIXELS = 0.01
+
+
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the static graph from the realtime checkpoint to output_dir/model.onnx; return its path."""
+    import torch
+
+    torch.set_num_threads(4)
+    graph = output_dir / "model.onnx"
+    model = load_network(checkpoint)
+    parameters = sum(value.numel() for value in model.state_dict().values())
+    with torch.inference_mode():
+        torch.onnx.export(
+            static_graph(model),
+            (torch.zeros(INTERFACE[INPUT]),),
+            graph,
+            input_names=[INPUT],
+            output_names=[OUTPUT],
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    fold_constants(graph)
+    validate_export(graph, max_constants=parameters + EXTRA_CONSTANTS)
+    return graph
 
 
 def build_network() -> Any:
@@ -310,9 +315,13 @@ def static_graph(model: Any) -> Any:
             self.register_buffer("shift", torch.from_numpy(2 * MEAN - 1).reshape(1, 3, 1, 1), persistent=False)
 
         def lookup(self, shifted: list[list[torch.Tensor]], flow: torch.Tensor) -> torch.Tensor:
+            # Each level's bilinear lookup at 9 offsets as a tent-weighted sum over the columns, relu(1 - |p - j|):
+            # what grid_sample with align_corners=True and zero padding computes on a one-row image. The tents are
+            # computed once per level and iteration, over the columns widened by the radius.
             samples = []
             for level, volumes in enumerate(shifted):
                 position = getattr(self, f"offsets{level}") + flow / 2**level  # [1, columns + 8, H, W]
+                # |x| as leaky_relu(x, -1), which the MLA runs without a layout change on each side.
                 weight = torch.relu(1 - F.leaky_relu(position, negative_slope=-1.0))
                 # The tent around column p, read at column i + offset, is the tent around p - offset at column i.
                 samples.extend((volume * weight).sum(1, keepdim=True) for volume in volumes)
@@ -320,8 +329,11 @@ def static_graph(model: Any) -> Any:
 
         def forward(self, stereo: torch.Tensor) -> torch.Tensor:
             image = stereo * self.scale + self.shift
+            # Each view padded to 544 rows, a multiple of 32, by repeating its top and bottom rows as upstream's
+            # replication padding does, by slicing and joining, since edge Pad does not compile for the MLA.
             top, bottom = image[:, :, :1], image[:, :, -1:]
             image = torch.cat([top] * PAD + [image] + [bottom] * PAD, 2)
+            # The side-by-side frame is split in the graph, and the backbone runs once per view at batch 1.
             left = self.model.cnet.features(image[..., :WIDTH])
             right = self.model.cnet.features(image[..., WIDTH:])
             net, inp = self.model.context(left)
@@ -329,6 +341,8 @@ def static_graph(model: Any) -> Any:
             rows = fmap1.reshape(DEPTH, height, width).permute(1, 2, 0)  # [H, W, D]
             shifted = []
             for level in range(LEVELS):
+                # Pooling the right features along the width before the matmul is exact, since pooling is linear;
+                # the right image's columns end on channels.
                 pooled = F.avg_pool2d(fmap2, [1, 2**level], stride=[1, 2**level]) if level else fmap2
                 columns = width // 2**level
                 corr = rows @ pooled.reshape(DEPTH, height, columns).permute(1, 0, 2) / DEPTH**0.5  # [H, W, columns]
@@ -336,19 +350,25 @@ def static_graph(model: Any) -> Any:
                 # Zero columns, computed from the input like the first flow below, pad the volume by twice the radius.
                 zeros = corr[:, : 2 * RADIUS] * 0
                 padded = torch.cat([zeros, corr, zeros], 1)
-                # Offset k's copy holds column i + k at row i of the widened range, zero outside the volume.
+                # Offset k's copy, made once before the iterations, holds column i + k at row i of the widened range,
+                # zero outside the volume.
                 shifted.append(
                     [padded[:, k + RADIUS : k + RADIUS + columns + 2 * RADIUS] for k in range(-RADIUS, RADIUS + 1)]
                 )
-            # Zero, but computed from the input, so that the first iteration's lookup is not folded into constants.
+            # The state is the x flow, kept small, instead of absolute coordinates; the y flow, always 0 in stereo, is a
+            # constant. Zero, but computed from the input, so that the first iteration's lookup is not folded into
+            # constants.
             flow = net[0][:, :1] * 0
             zero = flow
-            for _ in range(ITERATIONS):
+            for _ in range(ITERATIONS):  # unrolled in the export
                 corr_features = self.lookup(shifted, flow)
                 # Slow-fast: the 1/16 GRU updates once more before each full update.
                 net = self.model.update_block.slow(net, inp)
                 net, mask, delta = self.model.update_block(net, inp, corr_features, torch.cat([flow, zero], 1))
                 flow = flow + delta[:, :1]
+            # Convex upsampling: the centre plus the softmax-weighted differences of its neighbours from it, then a
+            # pixel shuffle. It equals upstream's weighted sum because the weights sum to 1, but rounds smaller
+            # products.
             mask = torch.softmax(mask.reshape(1, 9, 64 * height, width), 1).reshape(1, 9 * 64, height, width)
             differences = F.conv2d(8 * flow, self.neighbours, padding=1)
             up = 8 * flow + sum(mask[:, k * 64 : (k + 1) * 64] * differences[:, k : k + 1] for k in range(9) if k != 4)
@@ -469,29 +489,6 @@ def compare_disparity(expected: np.ndarray, actual: np.ndarray) -> float:
     if difference > TOLERANCE_PIXELS:
         raise ValueError(f"The exported disparity differs from PyTorch by {difference:.3f} px")
     return difference
-
-
-def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
-    """Export the static graph from the realtime checkpoint to output_dir/model.onnx; return its path."""
-    import torch
-
-    torch.set_num_threads(4)
-    graph = output_dir / "model.onnx"
-    model = load_network(checkpoint)
-    parameters = sum(value.numel() for value in model.state_dict().values())
-    with torch.inference_mode():
-        torch.onnx.export(
-            static_graph(model),
-            (torch.zeros(INTERFACE[INPUT]),),
-            graph,
-            input_names=[INPUT],
-            output_names=[OUTPUT],
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(graph)
-    validate_export(graph, max_constants=parameters + EXTRA_CONSTANTS)
-    return graph
 
 
 def upstream_parity_errors(checkpoint: Path, graph: Path) -> list[float]:

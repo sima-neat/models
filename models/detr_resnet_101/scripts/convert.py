@@ -1,7 +1,16 @@
 """Export DETR ResNet-101 from its Hugging Face checkpoint, rewrite it for the MLA with surgery.py, and check the
-converted ONNX against PyTorch."""
+converted ONNX against PyTorch.
 
-import argparse
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/detr_resnet_101 default build/detr_resnet_101/onnx
+
+It writes build/detr_resnet_101/onnx/model.onnx and prints
+
+    Synthetic-input PyTorch/rewritten ONNX check passed for seeds [123, 124, 125]: .../model.onnx
+"""
+
 import json
 import shutil
 import tempfile
@@ -10,8 +19,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_utils.convert import fetch_source, parse_arguments
 from PIL import Image
 from surgery import INPUT, OUTPUT_SHAPES, prepare_model
 
@@ -36,6 +44,33 @@ SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json", 
 # Frozen batch norms keep no running counters, so the checkpoint's four downsample counters stay unused.
 UNUSED_WEIGHTS = {f"model.backbone.model.layer{stage}.0.downsample.1.num_batches_tracked" for stage in range(1, 5)}
 SEEDS = range(123, 126)
+
+
+def convert(source, output_dir):
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    detector, processor = load_detector(source.parent)
+    samples = [synthetic_image(processor, seed) for seed in SEEDS]
+    expected = reference_outputs(detector, samples)
+    with tempfile.TemporaryDirectory(prefix="detr_resnet_101-") as temporary:
+        export = Path(temporary) / "export.onnx"
+        export_detector(detector, samples[0], export)
+        # The conversion output is the export rewritten for the MLA and ending at the box logits, which is the graph
+        # compile.py compiles.
+        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_graph_with_pytorch(expected, samples, rewritten_graph)
+        shutil.move(rewritten_graph, output_graph)
+    print(f"Synthetic-input PyTorch/rewritten ONNX check passed for seeds {list(SEEDS)}: {output_graph}")
+    return output_graph
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -171,41 +206,6 @@ def compare_graph_with_pytorch(expected, samples, graph):
     for sample, reference in zip(samples, expected, strict=True):
         logits, box_logits = session.run(list(OUTPUT_SHAPES), {INPUT: sample.numpy()})
         compare_outputs(reference, [logits, 1 / (1 + np.exp(-box_logits))])
-
-
-def convert(source, output_dir):
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output_graph = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    detector, processor = load_detector(source.parent)
-    samples = [synthetic_image(processor, seed) for seed in SEEDS]
-    expected = reference_outputs(detector, samples)
-    with tempfile.TemporaryDirectory(prefix="detr_resnet_101-") as temporary:
-        export = Path(temporary) / "export.onnx"
-        export_detector(detector, samples[0], export)
-        # The conversion output is the export rewritten for the MLA and ending at the box logits, which is the graph
-        # compile.py compiles.
-        rewritten_graph = prepare_model(export, Path(temporary) / "graphs")
-        compare_graph_with_pytorch(expected, samples, rewritten_graph)
-        shutil.move(rewritten_graph, output_graph)
-    print(f"Synthetic-input PyTorch/rewritten ONNX check passed for seeds {list(SEEDS)}: {output_graph}")
-    return output_graph
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

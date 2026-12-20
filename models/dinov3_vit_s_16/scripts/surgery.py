@@ -58,6 +58,23 @@ GELU_CUBIC = 0.044715
 MIN_COSINE = 0.99999
 
 
+def prepare_model(source, output_dir):
+    """Export the encoder rebuilt from timm's checkpoint at source to output_dir / model.onnx and return its path."""
+    import torch
+
+    output = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    encoder = build_encoder(load_weights(source))
+    with torch.inference_mode():
+        torch.onnx.export(
+            encoder, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(output), input_names=list(INPUTS),
+            output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+        )
+    fold_constants(output)
+    validate_export(output)
+    return output
+
+
 def weight_shapes():
     """The shape of every load_weights entry: timm's DINOv3 ViT-S/16 state dict and the rotary embedding."""
     shapes = {
@@ -251,20 +268,3 @@ def compare_embeddings(expected, actual):
 
 def synthetic_pixels(seed):
     return np.random.RandomState(seed).standard_normal(INPUTS["pixel_values"]).astype(np.float32)
-
-
-def prepare_model(source, output_dir):
-    """Export the encoder rebuilt from timm's checkpoint at source to output_dir / model.onnx and return its path."""
-    import torch
-
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    encoder = build_encoder(load_weights(source))
-    with torch.inference_mode():
-        torch.onnx.export(
-            encoder, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(output), input_names=list(INPUTS),
-            output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
-        )
-    fold_constants(output)
-    validate_export(output)
-    return output

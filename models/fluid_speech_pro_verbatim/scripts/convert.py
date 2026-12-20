@@ -1,23 +1,32 @@
-"""Export Fluid Speech Pro in verbatim mode as its encoder for one audio window, its predictor and its joiner from
-the pinned NeMo checkpoint with surgery.py, with the files the application reads beside them.
+"""Export Fluid Speech Pro in verbatim mode from the pinned NeMo checkpoint with surgery.py: its encoder for one
+audio window, its predictor and its joiner, with the files the application reads beside them.
 
-The NeMo checkpoint is the full model: Parakeet TDT 0.6B v3's tensors, the frame cleaner block that upstream's
-fluid_speech.py runs between the encoder's subsampling and its first Conformer block, and clean mode's low-rank
-adapter. This script renames the Parakeet tensors as transformers' NeMo converter does and writes them as a
-checkpoint directory transformers' ParakeetForTDT loads, with the frame cleaner's tensors and kernel size beside
-them, because transformers has no such block. It leaves clean mode's adapter out, as fluid_speech.py does when clean
-mode is off, and keeps every other tensor value unchanged.
+The NeMo checkpoint holds Parakeet TDT 0.6B v3, the frame cleaner block that upstream's fluid_speech.py runs
+between the encoder's subsampling and its first Conformer block, and clean mode's low-rank adapter. Conversion:
 
-surgery.py's prepare_model then rewrites the model in PyTorch and exports the graphs, and its
-largest_encoder_difference checks them against the upstream model on seeded inputs. This script writes upstream's
-tokenizer and processor configuration as they are, and the two arrays the upstream feature extractor computes at
-load time, its mel filters and its analysis window, which the application applies without librosa. NeMo's own
-copies of them must equal them. Every file is written to a temporary directory beside --output-dir, and only once
-every check passed are the outputs conversion.outputs in model.yaml declares moved into --output-dir, with
-model.onnx.ext, which holds the encoder's weights.
+1. Renames the Parakeet tensors as transformers' NeMo converter does into a directory ParakeetForTDT loads, with
+   the frame cleaner's tensors and kernel size beside them, because transformers has no such block.
+2. Leaves clean mode's adapter out, as fluid_speech.py does when clean mode is off, and keeps every other tensor
+   value unchanged.
+3. surgery.py's prepare_model rewrites the model in PyTorch and exports the graphs, and its
+   largest_encoder_difference checks them against the upstream model on seeded inputs.
+4. Writes upstream's tokenizer and processor configuration unchanged, and the mel filters and analysis window the
+   upstream feature extractor computes at load time, so the application needs no librosa. NeMo's own copies of the
+   two arrays must equal them.
+5. Moves the declared conversion outputs, with model.onnx.ext, which holds the encoder's weights, from a temporary
+   directory into --output-dir only once every check passed.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/fluid_speech_pro_verbatim default build/fluid_speech_pro_verbatim/onnx
+
+It writes build/fluid_speech_pro_verbatim/onnx/model.onnx with the other declared outputs and prints
+
+    Upstream log-mel check passed with seeds 440-442, and upstream PyTorch/ONNX check passed with largest encoder
+    difference <difference>: .../build/fluid_speech_pro_verbatim/onnx/model.onnx
 """
 
-import argparse
 import json
 import re
 import shutil
@@ -26,9 +35,8 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_registry.model import conversion_outputs
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import (
     CHECKPOINT_FILE,
     ENCODER_WEIGHTS_FILE,
@@ -105,6 +113,38 @@ NEMO_DEFAULT_PREEMPHASIS = 0.97
 SEEDS = range(440, 443)
 # Samples of each seeded check recording: 3 s at 16 kHz.
 CHECK_SAMPLES = 48000
+
+
+def convert(source, output_dir):
+    from transformers import ParakeetFeatureExtractor
+
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    # The fetched file set holds the NeMo checkpoint and the transformers files side by side.
+    fetched_dir = source.parent
+    extractor = ParakeetFeatureExtractor.from_pretrained(fetched_dir, local_files_only=True)
+    frontend = frontend_arrays(extractor)
+    compare_frontend(frontend, extractor)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        checkpoint_dir, converted_dir = Path(temporary) / "checkpoint", Path(temporary) / "converted"
+        write_checkpoint(source, frontend, checkpoint_dir)
+        graphs = prepare_model(checkpoint_dir, converted_dir)
+        encoder_difference = largest_encoder_difference(checkpoint_dir, graphs)
+        write_application_files(fetched_dir, frontend, converted_dir)
+        publish_outputs(converted_dir, output_dir)
+    encoder_graph = output_dir / GRAPHS["model"]
+    print(
+        f"Upstream log-mel check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, and upstream PyTorch/ONNX check "
+        f"passed with largest encoder difference {encoder_difference:.2e}: {encoder_graph}"
+    )
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -313,46 +353,6 @@ def publish_outputs(converted_dir, output_dir):
     output_dir.mkdir()
     for name in names:
         (converted_dir / name).rename(output_dir / name)
-
-
-def convert(source, output_dir):
-    from transformers import ParakeetFeatureExtractor
-
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    # The fetched file set holds the NeMo checkpoint and the transformers files side by side.
-    fetched_dir = source.parent
-    extractor = ParakeetFeatureExtractor.from_pretrained(fetched_dir, local_files_only=True)
-    frontend = frontend_arrays(extractor)
-    compare_frontend(frontend, extractor)
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
-    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
-        checkpoint_dir, converted_dir = Path(temporary) / "checkpoint", Path(temporary) / "converted"
-        write_checkpoint(source, frontend, checkpoint_dir)
-        graphs = prepare_model(checkpoint_dir, converted_dir)
-        encoder_difference = largest_encoder_difference(checkpoint_dir, graphs)
-        write_application_files(fetched_dir, frontend, converted_dir)
-        publish_outputs(converted_dir, output_dir)
-    encoder_graph = output_dir / GRAPHS["model"]
-    print(
-        f"Upstream log-mel check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, and upstream PyTorch/ONNX check "
-        f"passed with largest encoder difference {encoder_difference:.2e}: {encoder_graph}"
-    )
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

@@ -6,16 +6,23 @@ surgery.py rebuilds the encoder from the checkpoint, with timm's rotary sines an
 timm's DINOv3, returning the final-norm class token and the 196 patch tokens without the 4 register tokens, as Meta's
 DINOv3 returns them, and the graph in ONNX Runtime on seeded inputs, and requires each output to keep surgery.py's
 MIN_COSINE with timm's. Only then are model.onnx and model.onnx.data moved into --output-dir.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this script
+in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/dinov3_vit_h_plus_16 default build/dinov3_vit_h_plus_16/onnx
+
+It writes build/dinov3_vit_h_plus_16/onnx/model.onnx and model.onnx.data and prints
+
+    timm check passed on 4 synthetic inputs, least cosine similarity <cosine>: .../dinov3_vit_h_plus_16/onnx/model.onnx
 """
 
-import argparse
 import json
 import shutil
 import tempfile
 from pathlib import Path
 
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import (
     HIDDEN_SIZE,
     IMAGE_SIZE,
@@ -33,6 +40,34 @@ MODEL_DIR = Path(__file__).resolve().parents[1]
 
 ARCHITECTURE = "vit_huge_plus_patch16_dinov3"
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json", "LICENSE.md"])
+
+
+def convert(checkpoint, output_dir):
+    import torch
+
+    validate_config(checkpoint.parent)
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        reference = embedding_model(load_dinov3(checkpoint))
+        expected_outputs = timm_outputs(reference)
+        # Release timm's 3.4 GB weights before surgery.py loads the checkpoint again to rebuild and export.
+        del reference
+        graph = prepare_model(checkpoint, Path(temporary))
+        similarity = compare_graph_with_timm(expected_outputs, graph)
+        shutil.move(graph, output_graph)
+        shutil.move(Path(temporary) / WEIGHTS_FILE, output_dir / WEIGHTS_FILE)
+    print(
+        f"timm check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {similarity:.6f}: {output_graph}"
+    )
+    return output_graph
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -106,42 +141,6 @@ def compare_graph_with_timm(expected_outputs, graph):
     for pixels, expected in expected_outputs:
         similarities.append(compare_embeddings(expected, session.run(list(OUTPUTS), {input_name: pixels})))
     return min(similarities)
-
-
-def convert(checkpoint, output_dir):
-    import torch
-
-    validate_config(checkpoint.parent)
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output_graph = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
-        reference = embedding_model(load_dinov3(checkpoint))
-        expected_outputs = timm_outputs(reference)
-        # Release timm's 3.4 GB weights before surgery.py loads the checkpoint again to rebuild and export.
-        del reference
-        graph = prepare_model(checkpoint, Path(temporary))
-        similarity = compare_graph_with_timm(expected_outputs, graph)
-        shutil.move(graph, output_graph)
-        shutil.move(Path(temporary) / WEIGHTS_FILE, output_dir / WEIGHTS_FILE)
-    print(
-        f"timm check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {similarity:.6f}: {output_graph}"
-    )
-    return output_graph
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

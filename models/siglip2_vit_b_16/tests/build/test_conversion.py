@@ -2,6 +2,7 @@
 fidelity prompts, and only once every check passed."""
 
 import hashlib
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -15,22 +16,37 @@ from model_registry.model import load_model
 MODEL_DIR = Path(__file__).resolve().parents[2]
 
 
-def test_main_converts_the_selected_source(monkeypatch, tmp_path, load_script):
+def test_main_checks_and_converts_the_selected_source(monkeypatch, tmp_path, load_script):
     recipe = load_script("convert")
-    source = tmp_path / "alternate.safetensors"
-    metadata = {"entrypoint": source.name, "files": [{"path": source.name}]}
-    monkeypatch.setattr(recipe, "load_model", lambda model_dir: {"conversion": {"alternate": {"source": metadata}}})
+    shared = sys.modules["model_utils.convert"]
+    source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
+    checkpoint = tmp_path / source["entrypoint"]
+    monkeypatch.setattr(
+        shared, "load_and_validate_model", lambda model_dir: {"conversion": {"alternate": {"source": source}}}
+    )
     fetcher = MagicMock()
-    fetcher.fetch_source.return_value = [source]
-    monkeypatch.setattr(recipe, "Fetcher", lambda: fetcher)
+    fetcher.fetch_source.return_value = [checkpoint]
+    monkeypatch.setattr(shared, "Fetcher", lambda: fetcher)
     convert = MagicMock()
     monkeypatch.setattr(recipe, "convert", convert)
     monkeypatch.setattr("sys.argv", ["convert.py", "--conversion", "alternate", "--output-dir", str(tmp_path / "out")])
 
     recipe.main()
 
-    fetcher.fetch_source.assert_called_once_with(metadata)
-    convert.assert_called_once_with(source, tmp_path / "out")
+    fetcher.fetch_source.assert_called_once_with(source)
+    convert.assert_called_once_with(checkpoint, tmp_path / "out")
+
+
+def test_source_must_be_the_pinned_checkpoint_set(load_script):
+    recipe = load_script("convert")
+    source = load_model(MODEL_DIR)["conversion"]["default"]["source"]
+    recipe.validate_source(source)
+
+    without_tokenizer = {**source, "files": [item for item in source["files"] if item["path"] != "tokenizer.json"]}
+    other_entrypoint = {**source, "entrypoint": "config.json"}
+    for changed in (without_tokenizer, other_entrypoint):
+        with pytest.raises(ValueError, match="the source must be"):
+            recipe.validate_source(changed)
 
 
 def test_declared_outputs_are_the_file_names_surgery_defines(load_script):

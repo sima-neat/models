@@ -79,11 +79,6 @@ PARITY_CHUNKS = 2
 PARITY_TOLERANCE = 1e-3
 
 
-def _require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ValueError(f"Unsupported Nemotron checkpoint: {message}")
-
-
 @dataclass(frozen=True)
 class ChunkSizes:
     """Every size of the exported graphs: the chunk profile, upstream's configuration, and what follows from them.
@@ -196,6 +191,26 @@ class ChunkSizes:
 
     def joiner_outputs(self) -> dict[str, tuple[int, ...]]:
         return {JOINER_OUTPUTS[0]: (1, 1, self.vocabulary)}
+
+
+def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
+    """Export the checkpoint for CHUNK_PROFILE into output_dir with runtime_config.json. Returns the path of each
+    graph: model, predictor and joiner."""
+    import torch
+
+    torch.set_num_threads(EXPORT_THREADS)
+    model, sizes, processor_config = load_checkpoint(checkpoint_dir)
+    # Each part is exported to a file before it joins the encoder graph, inside output_dir and not in a small /tmp.
+    with tempfile.TemporaryDirectory(prefix="parts-", dir=output_dir) as work_dir:
+        graphs = export_graphs(model, sizes, output_dir, Path(work_dir))
+    config = runtime_config(sizes, model.config, processor_config)
+    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    return graphs
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported Nemotron checkpoint: {message}")
 
 
 def chunk_sizes(profile: dict[str, int], config: Any, processor_config: dict[str, Any]) -> ChunkSizes:
@@ -807,18 +822,3 @@ def upstream_parity_errors(checkpoint_dir: Path, encoder_graph: Path) -> list[fl
     # ONNX Runtime loads the weights again, so the PyTorch copy goes first.
     del model
     return compare_with_upstream(expected, encoder_chunks(encoder_graph, sizes, features, prompt))
-
-
-def prepare_model(checkpoint_dir: Path, output_dir: Path) -> dict[str, Path]:
-    """Export the checkpoint for CHUNK_PROFILE into output_dir with runtime_config.json. Returns the path of each
-    graph: model, predictor and joiner."""
-    import torch
-
-    torch.set_num_threads(EXPORT_THREADS)
-    model, sizes, processor_config = load_checkpoint(checkpoint_dir)
-    # Each part is exported to a file before it joins the encoder graph, inside output_dir and not in a small /tmp.
-    with tempfile.TemporaryDirectory(prefix="parts-", dir=output_dir) as work_dir:
-        graphs = export_graphs(model, sizes, output_dir, Path(work_dir))
-    config = runtime_config(sizes, model.config, processor_config)
-    (output_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    return graphs

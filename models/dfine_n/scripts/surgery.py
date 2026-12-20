@@ -4,6 +4,9 @@ Shape freezing and the proposal split preserve numerical operations. The decoder
 gets three rewrites for the compiler: per-head attention sampling and a batch-preserving
 Integral, which reorder no arithmetic, and the bounded reference logits below, a measured
 approximation that convert.py checks against the export on seeded inputs.
+
+convert.py calls prepare_model and compile.py reads the component interface shapes. quantize.py, not this
+module, marks a mixed backbone's BF16 regions.
 """
 
 from __future__ import annotations
@@ -15,7 +18,6 @@ from pathlib import Path
 import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version
-from model_registry.fetch import sha256_file
 from onnx import TensorProto, helper, numpy_helper
 from onnx.reference import ReferenceEvaluator
 
@@ -48,35 +50,7 @@ DECODER_INPUTS = {
     "reference_logits": (1, QUERY_COUNT, 4),
 }
 OUTPUTS = {"pred_boxes": (1, QUERY_COUNT, 4), "pred_logits": (1, QUERY_COUNT, CLASSES)}
-BF16_REGIONS = ("backbone", "nonconv", "outputs")
-LAYOUT_OPS = {
-    "Identity",
-    "Reshape",
-    "Transpose",
-    "Flatten",
-    "Slice",
-    "Split",
-    "Concat",
-    "Squeeze",
-    "Unsqueeze",
-    "Tile",
-    "Expand",
-}
 INDEX_ROUTING = {"Identity", "Unsqueeze", "Reshape", "Expand", "Tile"}
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(f"Unsupported D-FINE graph: {message}")
-
-
-def attrs(node):
-    return {a.name: helper.get_attribute_value(a) for a in node.attribute}
-
-
-def shape(value):
-    dims = value.type.tensor_type.shape.dim
-    return tuple(d.dim_value for d in dims) if all(d.HasField("dim_value") for d in dims) else None
 
 
 @dataclass(frozen=True)
@@ -101,6 +75,35 @@ class GraphIndex:
         readers = self.users.get(node.output[0], [])
         require(len(readers) == 1 and readers[0].op_type == op_type, f"expected {node.name} -> one {op_type}")
         return readers[0]
+
+
+def prepare_model(source, destination):
+    """Write the two component graphs: the split backbone and the rewritten decoder."""
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=False)
+    backbone, decoder, _ = split_model(onnx.load(source))
+    decoder = per_head_attention(decoder)
+    decoder = batch_preserving_integral(decoder)
+    decoder = bounded_reference_logits(decoder)
+    validate_decoder(decoder)
+    paths = [destination / f"{name}.onnx" for name in ("backbone", "decoder")]
+    for model, path in zip((backbone, decoder), paths, strict=True):
+        onnx.save(model, path)
+    return tuple(paths)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(f"Unsupported D-FINE graph: {message}")
+
+
+def attrs(node):
+    return {a.name: helper.get_attribute_value(a) for a in node.attribute}
+
+
+def shape(value):
+    dims = value.type.tensor_type.shape.dim
+    return tuple(d.dim_value for d in dims) if all(d.HasField("dim_value") for d in dims) else None
 
 
 def index(model):
@@ -679,112 +682,3 @@ def validate_decoder(decoder):
             and policy.get("align_corners", 0) == 0,
             "unexpected attention interpolation",
         )
-
-
-def prepare_model(source, destination):
-    """Write the two component graphs: the split backbone and the rewritten decoder."""
-    destination = Path(destination)
-    destination.mkdir(parents=True, exist_ok=False)
-    backbone, decoder, _ = split_model(onnx.load(source))
-    decoder = per_head_attention(decoder)
-    decoder = batch_preserving_integral(decoder)
-    decoder = bounded_reference_logits(decoder)
-    validate_decoder(decoder)
-    paths = [destination / f"{name}.onnx" for name in ("backbone", "decoder")]
-    for model, path in zip((backbone, decoder), paths, strict=True):
-        onnx.save(model, path)
-    return tuple(paths)
-
-
-def validate_bf16_regions(regions):
-    if (
-        not isinstance(regions, list)
-        or not regions
-        or not all(isinstance(region, str) for region in regions)
-        or len(regions) != len(set(regions))
-        or not set(regions) <= set(BF16_REGIONS)
-    ):
-        raise ValueError(f"Expected distinct BF16 regions from {BF16_REGIONS}")
-
-
-def region_precision_map(graph, regions):
-    """Freeze a compact mixed policy onto the exact prepared graph, as RF-DETR does.
-
-    ``backbone`` is the HGNet feature extractor, not the encoder neck/projections.
-    ``nonconv`` keeps other floating operations BF16, matching the INC screening
-    domain. ``outputs`` also promotes numerical producers behind terminal views;
-    marking only a terminal Concat does not establish its inputs' precision.
-    """
-    validate_bf16_regions(regions)
-    model = onnx.load(graph)
-    names = [node.name for node in model.graph.node]
-    if not all(names) or len(names) != len(set(names)):
-        raise ValueError("Expected unique named operations in the prepared backbone")
-    floats = {
-        value.name
-        for value in (*model.graph.input, *model.graph.output, *model.graph.value_info)
-        if value.type.tensor_type.elem_type == onnx.TensorProto.FLOAT
-    }
-    nodes = {
-        node.name: "int8"
-        for node in model.graph.node
-        if node.op_type != "Constant" and (node.op_type == "Conv" or any(v in floats for v in node.output))
-    }
-    resolved = set()
-    for node in model.graph.node:
-        if node.name not in nodes:
-            continue
-        matches = set()
-        if "/backbone/" in node.name:
-            matches.add("backbone")
-        if node.op_type != "Conv":
-            matches.add("nonconv")
-        if matches.intersection(regions):
-            resolved.update(matches.intersection(regions))
-            nodes[node.name] = "bfloat16"
-    if "outputs" in regions:
-        producers = {value: node for node in model.graph.node for value in node.output}
-        pending, visited = [value.name for value in model.graph.output], set()
-        while pending:
-            node = producers.get(pending.pop())
-            if node is None or node.name in visited:
-                continue
-            visited.add(node.name)
-            if node.name in nodes:
-                nodes[node.name] = "bfloat16"
-                resolved.add("outputs")
-            if node.op_type in LAYOUT_OPS:
-                pending.extend(node.input if node.op_type == "Concat" else node.input[:1])
-    if resolved != set(regions):
-        raise ValueError(f"BF16 regions did not resolve: {sorted(set(regions) - resolved)}")
-    if set(nodes.values()) != {"int8", "bfloat16"}:
-        raise ValueError("BF16 regions must retain mixed arithmetic")
-    return {"graph_sha256": sha256_file(graph)[0], "nodes": nodes}
-
-
-def annotate_backbone(graph, precision_map):
-    """Apply a frozen INC map to exactly the graph it was selected for, using the bundled exporter."""
-    if (
-        not isinstance(precision_map, dict)
-        or set(precision_map) != {"graph_sha256", "nodes"}
-        or precision_map["graph_sha256"] != sha256_file(graph)[0]
-        or not isinstance(precision_map["nodes"], dict)
-        or not precision_map["nodes"]
-        or not all(isinstance(value, str) for value in precision_map["nodes"].values())
-        or set(precision_map["nodes"].values()) != {"int8", "bfloat16"}
-    ):
-        raise ValueError("Expected a mixed INC precision map bound to this prepared backbone")
-    model = onnx.load(graph)
-    names = [node.name for node in model.graph.node]
-    if len(names) != len(set(names)) or not set(precision_map["nodes"]) <= set(names):
-        raise ValueError("INC precision map has unknown or ambiguous operation names")
-    from neural_compressor.annotate_precision import annotate_graph
-
-    # The bundled exporter groups fused chains but rebuilds the graph without value_info.
-    # Replace only nodes, retaining the original shapes, metadata and public contract.
-    annotated = annotate_graph(model.graph, precision_map["nodes"])
-    model.graph.ClearField("node")
-    model.graph.node.extend(annotated.node)
-    model.opset_import.append(onnx.helper.make_opsetid("ai.sima", 1))
-    onnx.checker.check_model(model)
-    onnx.save(model, graph)

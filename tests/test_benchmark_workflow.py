@@ -16,9 +16,11 @@ from model_registry.fingerprints import (
     FRAME_TOOLING,
     GENAI_TRANSCRIPTION_TOOLING,
     LLIMA_PERFORMANCE_TOOLING,
+    PACKAGE_INPUT_TOOLING,
     PERFORMANCE_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_PERFORMANCE_TOOLING,
+    SPEECH_TIMING_TOOLING,
 )
 
 from tests.test_compile_workflow import evaluate
@@ -1216,6 +1218,7 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     ("tools/model_report/generation_benchmark.py", "core", False),
     ("tools/model_report/generation_benchmark.py", "llima", True),
     ("tools/model_inputs/frame.py", "core", True),
+    ("tools/model_inputs/package.py", "core", True),
     ("tools/model_inputs/frame.py", "llima", False),
     ("tools/model_report/speech_error_rates.py", "core", True),
     ("tools/model_report/speech_performance.py", "core", True),
@@ -1223,6 +1226,7 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     ("tools/model_inputs/librispeech.py", "core", True),
     ("tools/model_inputs/subset.py", "llima", True),
     ("tools/model_inputs/genai_transcription.py", "core", True),
+    ("tools/model_report/speech_timing.py", "core", True),
 ])
 def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, backend, rejected) -> None:
     stage = load_workflow()["jobs"]["stage"]
@@ -1231,8 +1235,8 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
     assert stage["steps"].index(step(stage["steps"], "Resolve benchmark job settings")) < stage["steps"].index(guard)
     source = tmp_path / "_source"
     for item in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *LLIMA_PERFORMANCE_TOOLING, *SPEECH_ACCURACY_TOOLING,
-                 *SPEECH_PERFORMANCE_TOOLING, *DATASET_READER_TOOLING.values(), FRAME_TOOLING,
-                 GENAI_TRANSCRIPTION_TOOLING,
+                 *SPEECH_PERFORMANCE_TOOLING, *DATASET_READER_TOOLING.values(),
+                 PACKAGE_INPUT_TOOLING, FRAME_TOOLING, GENAI_TRANSCRIPTION_TOOLING, SPEECH_TIMING_TOOLING,
                  "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}:
         (source / item).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / item, source / item)

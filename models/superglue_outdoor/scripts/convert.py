@@ -3,26 +3,28 @@ transformers' SuperGlue layers.
 
 surgery.py rebuilds the matcher for the MLA in PyTorch and exports it. The export is written to a temporary directory
 and moved into --output-dir only once its matches followed transformers' layers.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/superglue_outdoor default build/superglue_outdoor/onnx
+
+It writes build/superglue_outdoor/onnx/model.onnx and ends with
+
+    Seeded-pair transformers/ONNX match check passed with seeds 123-128, largest coupling error <error>:
+    .../build/superglue_outdoor/onnx/model.onnx
 """
 
-import argparse
 import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import SEEDS, load_superglue, prepare_model, upstream_parity_errors
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "model.safetensors"
-
-
-def validate_source(source):
-    declared = PurePosixPath(str(source.get("uri", ""))).name
-    if declared != CHECKPOINT:
-        raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared!r}")
 
 
 def convert(checkpoint, output_dir):
@@ -41,17 +43,15 @@ def convert(checkpoint, output_dir):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
+
+
+def validate_source(source):
+    declared = PurePosixPath(str(source.get("uri", ""))).name
+    if declared != CHECKPOINT:
+        raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared!r}")
 
 
 if __name__ == "__main__":

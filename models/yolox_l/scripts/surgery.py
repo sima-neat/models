@@ -27,29 +27,6 @@ OUTPUT_SHAPES = {
 OUTPUTS = list(OUTPUT_SHAPES)
 
 
-def _require(condition, message):
-    if not condition:
-        raise ValueError(f"Unsupported YOLOX graph: {message}")
-
-
-def _shapes(values):
-    return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
-
-
-def _prune(model):
-    needed = {value.name for value in model.graph.output}
-    kept = []
-    for node in reversed(model.graph.node):
-        if any(name in needed for name in node.output):
-            kept.append(node)
-            needed.update(node.input)
-    del model.graph.node[:]
-    model.graph.node.extend(reversed(kept))
-    initializers = [value for value in model.graph.initializer if value.name in needed]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)
-
-
 def prepare_model(source: Path, output_dir: Path) -> Path:
     from onnxsim import simplify
 
@@ -83,3 +60,26 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     output = output_dir / "yolox_l_heads.onnx"
     onnx.save(model, output)
     return output
+
+
+def _require(condition, message):
+    if not condition:
+        raise ValueError(f"Unsupported YOLOX graph: {message}")
+
+
+def _shapes(values):
+    return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+
+def _prune(model):
+    needed = {value.name for value in model.graph.output}
+    kept = []
+    for node in reversed(model.graph.node):
+        if any(name in needed for name in node.output):
+            kept.append(node)
+            needed.update(node.input)
+    del model.graph.node[:]
+    model.graph.node.extend(reversed(kept))
+    initializers = [value for value in model.graph.initializer if value.name in needed]
+    del model.graph.initializer[:]
+    model.graph.initializer.extend(initializers)

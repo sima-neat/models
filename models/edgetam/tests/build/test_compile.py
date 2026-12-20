@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import gc
+import hashlib
 import io
 import json
 import os
 import shutil
+import sys
 import tarfile
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -31,6 +37,11 @@ def calibration(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("calibration")
 
 
+@pytest.fixture
+def quantize(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("quantize")
+
+
 def test_every_build_profile_is_named_after_its_component_precisions(compiler: ModuleType) -> None:
     for profile in load_metadata(MODEL_DIR)["build_profiles"]:
         compiler.check_profile_id(profile["id"], compiler._component_parameters(profile["id"]))
@@ -45,19 +56,15 @@ def test_profile_id_writes_a_repeated_precision_once(compiler: ModuleType) -> No
     compiler.check_profile_id("w8a8_w16a16_w8a8", parameters)
 
 
-def test_only_a_w16a16_image_encoder_runs_its_gelus_in_int8(compiler: ModuleType) -> None:
-    assert compiler.int8_gelus("image_encoder", {"precision": "w16a16"})
-    assert not compiler.int8_gelus("image_encoder", {"precision": "w8a16"})
-    assert not compiler.int8_gelus("image_encoder", {"precision": "w8a8"})
-    assert not compiler.int8_gelus("mask_decoder", {"precision": "w16a16"})
+def test_only_a_w16a16_image_encoder_runs_its_gelus_in_int8(quantize: ModuleType) -> None:
+    assert quantize.int8_gelus("image_encoder", {"precision": "w16a16"})
+    assert not quantize.int8_gelus("image_encoder", {"precision": "w8a16"})
+    assert not quantize.int8_gelus("image_encoder", {"precision": "w8a8"})
+    assert not quantize.int8_gelus("mask_decoder", {"precision": "w16a16"})
 
 
-def test_gelu_marks_are_int8_on_each_gelu_and_bf16_on_the_operation_after_it(
-    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    onnx = pytest.importorskip("onnx")
-    surgery = load_script("surgery")
-    monkeypatch.setitem(surgery.INT8_GELUS, "image_encoder", (surgery.INT8_GELUS["image_encoder"][0], 1))
+def _gelu_graph(onnx: ModuleType) -> Any:
+    """One exported GELU, as five operations, between two convolutions of the image encoder."""
     helper, scope = onnx.helper, "/vision/stem/act1"
     value = helper.make_tensor_value_info
     weight = onnx.numpy_helper.from_array(np.ones((2, 2, 1, 1), np.float32), "weight")
@@ -66,35 +73,257 @@ def test_gelu_marks_are_int8_on_each_gelu_and_bf16_on_the_operation_after_it(
         for name, number in (("root", 1.41), ("one", 1), ("half", 0.5))
     ]
     nodes = [
-        helper.make_node("Conv", ["input", "weight"], ["features"], name="/vision/stem/conv1/Conv"),
+        helper.make_node("Conv", ["image", "weight"], ["features"], name="/vision/stem/conv1/Conv"),
         helper.make_node("Div", ["features", "root"], ["scaled"], name=f"{scope}/Div"),
         helper.make_node("Erf", ["scaled"], ["erf"], name=f"{scope}/Erf"),
         helper.make_node("Add", ["erf", "one"], ["shifted"], name=f"{scope}/Add"),
         helper.make_node("Mul", ["features", "shifted"], ["product"], name=f"{scope}/Mul"),
         helper.make_node("Mul", ["product", "half"], ["activated"], name=f"{scope}/Mul_1"),
-        helper.make_node("Conv", ["activated", "weight"], ["output"], name="/vision/stem/conv2/Conv"),
+        helper.make_node("Conv", ["activated", "weight"], ["image_embeddings"], name="/vision/stem/conv2/Conv"),
     ]
     graph = helper.make_graph(
         nodes,
         "gelu",
-        [value("input", onnx.TensorProto.FLOAT, [1, 2, 4, 4])],
-        [value("output", onnx.TensorProto.FLOAT, [1, 2, 4, 4])],
+        [value("image", onnx.TensorProto.FLOAT, [1, 2, 4, 4])],
+        [value("image_embeddings", onnx.TensorProto.FLOAT, [1, 2, 4, 4])],
         [weight, *constants],
     )
-    source, annotated = tmp_path / "source.onnx", tmp_path / "annotated.onnx"
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)]), source)
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)])
 
-    assert surgery.gelu_marks(onnx.load(source), "image_encoder") == {
+
+@pytest.fixture
+def one_gelu_quantize(quantize: ModuleType, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """quantize.py expecting the one GELU of _gelu_graph in the image encoder."""
+    monkeypatch.setitem(quantize.INT8_GELUS, "image_encoder", (quantize.INT8_GELUS["image_encoder"][0], 1))
+    return quantize
+
+
+def test_gelu_marks_are_int8_on_each_gelu_and_bf16_on_the_operation_after_it(
+    one_gelu_quantize: ModuleType, compiler: ModuleType
+) -> None:
+    onnx = pytest.importorskip("onnx")
+    scope = "/vision/stem/act1"
+    model = _gelu_graph(onnx)
+    source = model.SerializeToString()
+
+    assert one_gelu_quantize.gelu_marks(model, "image_encoder") == {
         f"{scope}/Mul_1": "int8",
         "/vision/stem/conv2/Conv": "bfloat16",
     }
-    assert surgery.annotate_int8_gelus(source, annotated, "image_encoder") == {"bfloat16": 1, "int8": 1}
+    marked = one_gelu_quantize.apply_mixed_precision(model, "w16a16_w8a16_w16a16_w8a8")
+
+    assert model.SerializeToString() == source
+    assert compiler.annotated_precisions(marked) == {"bfloat16": 1, "int8": 1}
     annotations = {
-        node.input[0]: helper.get_attribute_value(node.attribute[0]).decode()
-        for node in onnx.load(annotated).graph.node
+        node.input[0]: onnx.helper.get_attribute_value(node.attribute[0]).decode()
+        for node in marked.graph.node
         if node.op_type == "AnnotatePrecision"
     }
-    assert annotations == {"activated/unannotated": "int8", "output/unannotated": "bfloat16"}
+    assert annotations == {"activated/unannotated": "int8", "image_embeddings/unannotated": "bfloat16"}
+    assert [value.name for value in marked.graph.input] == ["image"]
+    assert [value.name for value in marked.graph.output] == ["image_embeddings"]
+
+
+def test_gelu_marks_reject_another_gelu_count(quantize: ModuleType) -> None:
+    onnx = pytest.importorskip("onnx")
+
+    with pytest.raises(ValueError, match="expected 27 image_encoder GELUs, found 1"):
+        quantize.apply_mixed_precision(_gelu_graph(onnx), "w16a16_w8a16_w16a16_w8a8")
+
+
+def test_an_int8_image_encoder_compiles_its_graph_unmarked(
+    one_gelu_quantize: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    onnx = pytest.importorskip("onnx")
+    model = _gelu_graph(onnx)
+    monkeypatch.setattr(
+        one_gelu_quantize, "component_parameters", lambda model_dir, profile_id, component_id: {"precision": "w8a8"}
+    )
+
+    assert one_gelu_quantize.apply_mixed_precision(model, "w8a8_w8a16_w16a16_w8a8") is model
+
+
+@pytest.mark.parametrize("component", ["image_encoder", "memory_attention", "mask_decoder", "memory_encoder"])
+def test_each_component_quantizes_its_graph_on_its_calibration_samples(
+    one_gelu_quantize: ModuleType,
+    compiler: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    component: str,
+) -> None:
+    onnx = pytest.importorskip("onnx")
+    profile_id = "w16a16_w8a16_w16a16_w8a8"
+    graph = tmp_path / f"{component}.onnx"
+    onnx.save(_gelu_graph(onnx), graph)
+    published = graph.read_bytes()
+    parameters = compiler._component_parameters(profile_id)[component]
+    build = compiler.ComponentBuild(
+        component=component,
+        graph=graph,
+        marked_graph=tmp_path / f"{component}-annotated.onnx",
+        calibration=tmp_path / f"{component}-calibration.pkl",
+        build_dir=tmp_path / "mpk" / component,
+        profile_id=profile_id,
+        model_name=f"edgetam_{profile_id}_{component}",
+        parameters=parameters,
+    )
+    seen = {}
+
+    class Loaded:
+        def quantize(self, **options: Any) -> Loaded:
+            seen["quantize"] = options
+            return self
+
+    def importer(path: str, **options: Any) -> str:
+        seen["graph"], seen["importer"] = Path(path), options
+        seen["marks"] = compiler.annotated_precisions(onnx.load(path))
+        return "importer"
+
+    checked = []
+    monkeypatch.setattr(compiler, "onnx_source", importer)
+    monkeypatch.setattr(compiler, "load_model", lambda imported, target: Loaded())
+    monkeypatch.setattr(compiler, "prepare_calibration_data", lambda name, samples: (name, samples))
+    monkeypatch.setattr(compiler, "quantization_config", lambda values: ("config", values["precision"]))
+    monkeypatch.setattr(compiler, "require_int8_gelus", lambda quantized, name: checked.append(name))
+
+    compiler.quantize_component(build, ["sample"])
+
+    shapes = {name: tuple(shape) for name, shape in compiler.INTERFACES[component]["inputs"].items()}
+    assert seen["importer"] == {"shape_dict": shapes, "layout": "NCHW", "flexible_batch_size": False}
+    assert seen["quantize"]["calibration_data"] == (component, ["sample"])
+    assert seen["quantize"]["quantization_config"] == ("config", parameters["precision"])
+    assert seen["quantize"]["model_name"] == f"edgetam_{profile_id}_{component}"
+    # Only the W16A16 image encoder compiles a marked copy and checks its GELUs; the converted graph stays unmarked
+    # for the check against FP32.
+    assert graph.read_bytes() == published
+    if component == "image_encoder":
+        assert seen["graph"] == build.marked_graph and seen["marks"] == {"bfloat16": 1, "int8": 1}
+        assert checked == ["image_encoder"]
+    else:
+        assert (seen["graph"], seen["marks"], checked) == (graph, {}, [])
+
+
+def test_each_component_compiles_into_its_build_dir_and_is_audited(
+    compiler: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    build = compiler.ComponentBuild(
+        component="memory_encoder",
+        graph=tmp_path / "memory_encoder.onnx",
+        marked_graph=tmp_path / "memory_encoder-annotated.onnx",
+        calibration=tmp_path / "memory_encoder-calibration.pkl",
+        build_dir=tmp_path / "mpk" / "memory_encoder",
+        profile_id="w16a16_w8a16_w16a16_w8a8",
+        model_name="edgetam_w16a16_w8a16_w16a16_w8a8_memory_encoder",
+        parameters={"precision": "w8a8"},
+    )
+    seen = {}
+
+    class Quantized:
+        def compile(self, *, output_path: str, **options: Any) -> None:
+            seen["options"] = options
+            (Path(output_path) / f"{build.model_name}_mpk.tar.gz").write_bytes(b"mpk")
+
+    monkeypatch.setattr(compiler, "audit_mpk", lambda archive, component: seen.update(audited=(archive, component)))
+
+    compiler.compile_component(Quantized(), build)
+
+    assert set(seen["options"]) == {"log_level"}
+    assert seen["audited"] == (build.build_dir / f"{build.model_name}_mpk.tar.gz", "memory_encoder")
+
+
+def test_compile_outputs_record_the_graph_each_component_compiled(
+    compiler: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile_id = "w16a16_w8a16_w16a16_w8a8"
+    graphs = {}
+    for component in compiler.COMPONENTS:
+        graphs[component] = tmp_path / f"{component}.onnx"
+        graphs[component].write_bytes(component.encode())
+
+    def build(build: Any) -> None:
+        # The image encoder runs its GELUs in INT8, so it compiles a marked copy.
+        if build.component == "image_encoder":
+            build.marked_graph.write_bytes(b"marked")
+        build.build_dir.mkdir(parents=True)
+        (build.build_dir / f"{build.model_name}_mpk.tar.gz").write_bytes(b"mpk")
+
+    monkeypatch.setattr(
+        compiler, "save_calibration_sets", lambda graphs, dataset, counts, build_dir: dict.fromkeys(graphs, build_dir)
+    )
+    monkeypatch.setattr(compiler, "run_in_process", lambda target, build_: build(build_))
+
+    compiler.compile_model(graphs, tmp_path / "out", profile_id, tmp_path / "davis.tar")
+
+    manifest = json.loads((tmp_path / "out" / "compile-outputs.json").read_text(encoding="utf-8"))
+    hashes = {graph["component_id"]: graph["sha256"] for graph in manifest["derived_graphs"]}
+    expected = {component: hashlib.sha256(component.encode()).hexdigest() for component in compiler.COMPONENTS}
+    expected["image_encoder"] = hashlib.sha256(b"marked").hexdigest()
+    assert hashes == expected
+    # The converted graph stays unmarked for the check against FP32.
+    assert graphs["image_encoder"].read_bytes() == b"image_encoder"
+
+
+def test_compile_fails_when_the_marked_graph_is_missing(
+    compiler: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    graphs = {component: tmp_path / f"{component}.onnx" for component in compiler.COMPONENTS}
+    for graph in graphs.values():
+        graph.write_bytes(b"graph")
+
+    def build(build: Any) -> None:
+        build.build_dir.mkdir(parents=True)
+        (build.build_dir / f"{build.model_name}_mpk.tar.gz").write_bytes(b"mpk")
+
+    monkeypatch.setattr(
+        compiler, "save_calibration_sets", lambda graphs, dataset, counts, build_dir: dict.fromkeys(graphs, build_dir)
+    )
+    monkeypatch.setattr(compiler, "run_in_process", lambda target, build_: build(build_))
+
+    with pytest.raises(FileNotFoundError, match="image_encoder-annotated.onnx"):
+        compiler.compile_model(graphs, tmp_path / "out", "w16a16_w8a16_w16a16_w8a8", tmp_path / "davis.tar")
+
+
+def test_saving_calibration_sets_keeps_none_in_memory(
+    compiler: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    alive = []
+
+    def calibration_sets(*arguments: Any) -> dict:
+        sets = {component: compiler.CalibrationSet(samples=[], checks=[]) for component in compiler.COMPONENTS}
+        alive.extend(weakref.ref(calibration) for calibration in sets.values())
+        return sets
+
+    monkeypatch.setattr(compiler, "calibration_sets", calibration_sets)
+
+    paths = compiler.save_calibration_sets({}, tmp_path / "davis.tar", {}, tmp_path)
+    gc.collect()
+
+    assert paths == {component: tmp_path / f"{component}-calibration.pkl" for component in compiler.COMPONENTS}
+    assert all(path.exists() for path in paths.values())
+    assert all(reference() is None for reference in alive)
+
+
+def test_calibration_data_stacks_each_input_channels_last_in_sample_order(
+    calibration: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules["afe.apis.defines"], "InputName", str)
+    monkeypatch.setattr(sys.modules["afe.core.utils"], "convert_data_generator_to_iterable", lambda data: data)
+    monkeypatch.setattr(sys.modules["sima_utils.data.data_generator"], "DataGenerator", lambda data: data)
+    samples = [
+        {
+            name: np.full(shape, index, np.float32)
+            for name, shape in calibration.INTERFACES["mask_decoder"]["inputs"].items()
+        }
+        for index in range(3)
+    ]
+
+    data = calibration.prepare_calibration_data("mask_decoder", samples)
+
+    assert list(data) == list(calibration.INTERFACES["mask_decoder"]["inputs"])
+    for name, shape in calibration.INTERFACES["mask_decoder"]["inputs"].items():
+        expected = [3, *shape[2:], shape[1]] if len(shape) == 4 else [3 * shape[0], *shape[1:]]
+        assert list(data[name].shape) == expected
+        assert data[name][:, ..., 0].reshape(3, -1)[:, 0].tolist() == [0, 1, 2]
 
 
 def test_a_build_fails_when_a_listed_gelu_does_not_run_in_int8(compiler: ModuleType) -> None:
@@ -135,9 +364,11 @@ def _mpk_manifest(compiler: ModuleType, component: str) -> dict:
     }
 
 
-def _write_mpk(path: Path, manifest: dict) -> None:
+def _write_mpk(path: Path, manifest: dict, extra: tuple[str, ...] = ()) -> None:
+    files = [("model.elf", b"elf"), ("model_mpk.json", json.dumps(manifest).encode())]
+    files += [(name, b"code") for name in extra]
     with tarfile.open(path, "w:gz") as stream:
-        for name, content in (("model.elf", b"elf"), ("model_mpk.json", json.dumps(manifest).encode())):
+        for name, content in files:
             info = tarfile.TarInfo(name)
             info.size = len(content)
             stream.addfile(info, io.BytesIO(content))
@@ -159,6 +390,10 @@ def _add_host_code(manifest: dict) -> None:
     manifest["plugins"].insert(2, {"sequence": 1, "processor": "A65", "config_params": {}})
 
 
+def _add_unnamed_processor(manifest: dict) -> None:
+    manifest["plugins"].insert(2, {"sequence": 1, "config_params": {}})
+
+
 @pytest.mark.parametrize("component", ["image_encoder", "memory_attention", "mask_decoder", "memory_encoder"])
 def test_mpk_audit_accepts_one_mla_segment_with_the_declared_interface(
     tmp_path: Path, compiler: ModuleType, component: str
@@ -168,8 +403,20 @@ def test_mpk_audit_accepts_one_mla_segment_with_the_declared_interface(
     compiler.audit_mpk(archive, component)
 
 
-@pytest.mark.parametrize("break_manifest", [_drop_an_input, _shrink_an_output, _add_an_mla_segment, _add_host_code])
-@pytest.mark.parametrize("component", ["image_encoder", "memory_attention", "mask_decoder", "memory_encoder"])
+@pytest.mark.parametrize(
+    ("component", "break_manifest"),
+    [
+        *(
+            (component, break_manifest)
+            for component in ("image_encoder", "memory_attention", "mask_decoder", "memory_encoder")
+            for break_manifest in (_drop_an_input, _shrink_an_output)
+        ),
+        # Placement does not depend on the component's interface.
+        ("memory_encoder", _add_an_mla_segment),
+        ("memory_encoder", _add_host_code),
+        ("memory_encoder", _add_unnamed_processor),
+    ],
+)
 def test_mpk_audit_rejects_another_interface_or_placement(
     tmp_path: Path, compiler: ModuleType, component: str, break_manifest: Callable[[dict], None]
 ) -> None:
@@ -181,26 +428,44 @@ def test_mpk_audit_rejects_another_interface_or_placement(
         compiler.audit_mpk(archive, component)
 
 
+@pytest.mark.parametrize("shared_object", ["lib/libpost.so", "lib/libpost.so.1"])
+def test_mpk_audit_rejects_a_shared_object(tmp_path: Path, compiler: ModuleType, shared_object: str) -> None:
+    archive = tmp_path / "model_mpk.tar.gz"
+    _write_mpk(archive, _mpk_manifest(compiler, "image_encoder"), (shared_object,))
+    with pytest.raises(RuntimeError, match="shared objects"):
+        compiler.audit_mpk(archive, "image_encoder")
+
+
 @pytest.mark.parametrize("precision", ["w8a8", "w8a16", "w16a16"])
-def test_every_precision_calibrates_with_histogram_mse(compiler: ModuleType, precision: str) -> None:
-    compiler.quantization({"precision": precision, "calibration_bins": 2048})
-    arguments = compiler.QuantizationParams.call_args.kwargs
-    compiler.HistogramMSEMethod.assert_called_with(2048)
-    assert arguments["calibration_method"] is compiler.HistogramMSEMethod.return_value
+def test_every_precision_calibrates_with_histogram_mse(quantize: ModuleType, precision: str) -> None:
+    defines = sys.modules["afe.apis.defines"]
+    quantize.quantization_config({"precision": precision, "calibration_bins": 2048})
+    arguments = defines.QuantizationParams.call_args.kwargs
+    defines.HistogramMSEMethod.assert_called_with(2048)
+    assert arguments["calibration_method"] is defines.HistogramMSEMethod.return_value
     # A16 activations are BF16 and W16 weights too; A8 activations are asymmetric INT8 and W8 weights per-channel
     # INT8. Only W8A16 scales each token's activations on their own.
     if precision.endswith("a16"):
-        assert arguments["activation_quantization_scheme"] is compiler.bfloat16_scheme.return_value
+        assert arguments["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
     else:
-        compiler.quantization_scheme.assert_any_call(asymmetric=True, per_channel=False, bits=8)
+        defines.quantization_scheme.assert_any_call(asymmetric=True, per_channel=False, bits=8)
     if precision.startswith("w8"):
-        compiler.quantization_scheme.assert_any_call(asymmetric=False, per_channel=True, bits=8)
+        defines.quantization_scheme.assert_any_call(asymmetric=False, per_channel=True, bits=8)
     assert arguments.get("per_token_quant", False) == (precision == "w8a16")
 
 
-def test_quantization_rejects_another_precision(compiler: ModuleType) -> None:
-    with pytest.raises(ValueError, match="unsupported precision: w4a8"):
-        compiler.quantization({"precision": "w4a8", "calibration_bins": 2048})
+@pytest.mark.parametrize("precision", ["w4a8", "w4a16"])
+def test_an_unsupported_precision_fails_before_reading_calibration_bins(
+    precision: str, monkeypatch: pytest.MonkeyPatch, quantize: ModuleType
+) -> None:
+    # A precision this recipe does not configure must name itself, not fail on calibration_bins it never declares.
+    defines = MagicMock()
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
+
+    with pytest.raises(ValueError, match=f"unsupported precision: {precision}"):
+        quantize.quantization_config({"precision": precision})
+    defines.HistogramMSEMethod.assert_not_called()
+    defines.QuantizationParams.assert_not_called()
 
 
 def test_calibration_sets_spread_samples_over_earlier_clips_and_check_on_the_last(

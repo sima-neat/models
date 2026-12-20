@@ -25,58 +25,97 @@ REPOSITORY_PATH = "/v1/repositories/sima-neat/models"
 ARTIFACT = "onnx"
 FIELDS = ("s3_bucket", "s3_key", "s3_version_id", "sha256", "size_bytes", "media_type")
 
-# The conversion fingerprint holds a model's own inputs, the ONNX opset and no shared file, so editing shared
-# tooling reconverts nothing. Raise this in the change that makes shared tooling produce a different converted
+# The conversion fingerprint holds a model's own inputs, the ONNX opset and, for a model whose conversion imports
+# it, CONVERT_TOOLING. Raise this in the change that makes other shared tooling produce a different converted
 # model from the same inputs, such as a new Python version in scripts/run_model_conversion.sh or a new bundle
 # layout. Every conversion-backed model then needs Vulcan Model Convert again.
 FINGERPRINT_VERSION = 1
+# The conversion mechanics every convert.py may share: hashed only for a model whose conversion imports it.
+CONVERT_TOOLING = "tools/model_utils/convert.py"
 # Other stages' dependencies, which never reach the conversion environment.
 OTHER_STAGE_REQUIREMENTS = {"requirements-compile.txt", "requirements-accuracy.txt", "requirements-performance.txt"}
+# Each stage's own helpers under scripts/: an input of a stage only when that stage's code imports it.
+STAGE_HELPERS = {f"utils/{stage}_helpers.py" for stage in ("convert", "compile", "accuracy", "performance")}
+# Marks utils/ as a package and holds only its docstring, so no stage hashes it.
+HELPER_PACKAGE = "utils/__init__.py"
 
 
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _imported_modules(scripts: Path) -> set[Path]:
-    """Return convert.py and every module beside it that it imports, directly or through another such module."""
-    modules = set()
-    pending = [scripts / "convert.py"]
+def local_imports(scripts: Path, entry: Path) -> tuple[set[Path], set[str]]:
+    """Return ``entry`` and the modules under ``scripts`` it imports, directly or through one another, with every
+    module name they import.
+
+    A script reaches a sibling by its name (``calibration``) and a stage helper as ``utils.<stage>_helpers``. A
+    script imported as ``models.<id>.scripts`` has that prefix dropped. Other files under ``scripts`` are never
+    looked up, and ``utils/__init__.py`` stays out: it holds only its docstring.
+    """
+    if not entry.is_file():
+        raise ValidationError(f"{entry}: stage script not found")
+    package = f"models.{scripts.parent.name}.scripts."
+    files: set[Path] = set()
+    names: set[str] = set()
+    pending = [entry]
     while pending:
         path = pending.pop()
-        if path in modules:
+        if path in files:
             continue
-        modules.add(path)
+        files.add(path)
         try:
-            nodes = ast.walk(ast.parse(path.read_bytes()))
+            nodes = ast.walk(ast.parse(path.read_bytes(), filename=str(path)))
         except SyntaxError as exc:
             raise ValidationError(f"{path}: cannot read its imports: {exc}") from exc
+        found = []
         for node in nodes:
             if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.level == 0:
-                names = [node.module]
-            else:
-                continue
-            siblings = (scripts / f"{name.partition('.')[0]}.py" for name in names)
-            pending += [sibling for sibling in siblings if sibling.is_file()]
-    return modules
+                found += [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                # "from utils import accuracy_helpers" names the module; "from . import x" in utils/ names utils.x.
+                base = "utils" if node.level == 1 and path.parent.name == "utils" else ""
+                module = ".".join(part for part in (base, node.module or "") if part)
+                found += [module] if module else []
+                found += [f"{module}.{alias.name}" if module else alias.name for alias in node.names]
+        for name in found:
+            name = name.removeprefix(package)
+            names.add(name)
+            first, _, rest = name.partition(".")
+            if first != "utils":
+                sibling = scripts / f"{first}.py"
+                pending += [sibling] if sibling.is_file() else []
+            elif rest:
+                helper = f"utils/{rest.partition('.')[0]}.py"
+                if (scripts / helper).is_file():
+                    pending.append(scripts / helper)
+                elif helper in STAGE_HELPERS:
+                    raise ValidationError(f"{path}: imports {helper}, which is not under {scripts}")
+    return files, names
+
+
+def _imported_only(scripts: Path, path: Path) -> bool:
+    """Whether a file under scripts/ is a conversion input only when conversion imports it."""
+    relative = path.relative_to(scripts)
+    return (relative.parent == Path() and relative.suffix == ".py") or relative.as_posix() in {
+        *STAGE_HELPERS, HELPER_PACKAGE}
 
 
 def conversion_fingerprint(root: Path, model: dict) -> str:
     """Return the digest of what decides a model's converted output: its source, conversion code and outputs."""
     scripts = root / "models" / model["id"] / "scripts"
-    imported = _imported_modules(scripts)
+    imported, names = local_imports(scripts, scripts / "convert.py")
     paths = [scripts / "requirements-convert.txt"]
-    # A module beside convert.py counts only when imported: surgery.py imported by convert.py counts, while
-    # unimported modules such as compile, benchmark, calibration, and precision code do not. Anything else
-    # under scripts/, such as an exporter patch or a helper package, always counts.
+    if "model_utils.convert" in names:
+        paths.append(root / CONVERT_TOOLING)
+    # A module beside convert.py or a stage helper counts only when imported: surgery.py imported by convert.py
+    # counts, while unimported compile, benchmark, calibration and precision code does not. Anything else under
+    # scripts/, such as an exporter patch or another helper package, always counts.
     paths += [
         path
         for path in scripts.rglob("*")
         if path.is_file()
         and path.name not in OTHER_STAGE_REQUIREMENTS
-        and (path.parent != scripts or path.suffix != ".py" or path in imported)
+        and (path in imported or not _imported_only(scripts, path))
     ]
     files = {}
     for path in sorted(set(paths)):

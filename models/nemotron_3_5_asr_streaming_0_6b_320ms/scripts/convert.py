@@ -1,24 +1,33 @@
-"""Export Nemotron 3.5 ASR Streaming's cached encoder, predictor and joiner for 320 ms chunks from the pinned
+r"""Export Nemotron 3.5 ASR Streaming's cached encoder, predictor and joiner for 320 ms chunks from the pinned
 checkpoint with surgery.py, with the files the application reads beside them.
 
-Upstream keeps the encoder's streaming memory in Python cache objects, so surgery.py rewrites the model in PyTorch
-before it exports, and writes runtime_config.json. This script then checks the encoder graph against upstream's
-streaming encoder on seeded features with surgery.py's upstream_parity_errors. It writes upstream's tokenizer and
-processor configuration as they are, and the mel filters and analysis window, which the upstream feature extractor
-builds with librosa. Every file is written to a temporary directory beside --output-dir, and only once every check
-passed are the outputs conversion.outputs in model.yaml declares moved into --output-dir, with model.onnx.ext,
-which holds the encoder's weights.
+1. Upstream keeps the encoder's streaming memory in Python cache objects, so surgery.py rewrites the model in
+   PyTorch, exports the graphs and writes runtime_config.json.
+2. surgery.py's upstream_parity_errors checks the encoder graph against upstream's streaming encoder on seeded
+   features.
+3. Writes upstream's tokenizer and processor configuration unchanged, and the mel filters and analysis window the
+   upstream feature extractor builds with librosa.
+4. Moves the declared conversion outputs, with model.onnx.ext, which holds the encoder's weights, from a temporary
+   directory into --output-dir only once every check passed.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/nemotron_3_5_asr_streaming_0_6b_320ms default \
+        build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx
+
+It writes build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx/model.onnx with the other declared outputs and prints
+
+    Upstream parity check passed: largest encoded error of consecutive chunks <error>, <error>: .../model.onnx
 """
 
-import argparse
 import shutil
 import tempfile
 from pathlib import Path
 
 import numpy as np
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_registry.model import conversion_outputs
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import (
     ENCODED,
     ENCODER_GRAPH,
@@ -42,6 +51,30 @@ ASSETS = (
     "tokenizer_config.json",
 )
 SOURCE = ("file_set", CHECKPOINT, sorted([CHECKPOINT, *ASSETS]))
+
+
+def convert(source, output_dir):
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    # The fetched file set holds the checkpoint and its processor files side by side, as transformers loads them.
+    checkpoint_dir = source.parent
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        converted_dir = Path(temporary)
+        graphs = prepare_model(checkpoint_dir, converted_dir)
+        parity_errors = upstream_parity_errors(checkpoint_dir, graphs["model"])
+        write_application_files(checkpoint_dir, converted_dir)
+        publish_outputs(converted_dir, output_dir)
+    measured = ", ".join(f"{error:.1e}" for error in parity_errors)
+    encoder_graph = output_dir / ENCODER_GRAPH
+    print(f"Upstream parity check passed: largest {ENCODED} error of consecutive chunks {measured}: {encoder_graph}")
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -83,38 +116,6 @@ def publish_outputs(converted_dir, output_dir):
     output_dir.mkdir()
     for name in names:
         (converted_dir / name).rename(output_dir / name)
-
-
-def convert(source, output_dir):
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    # The fetched file set holds the checkpoint and its processor files side by side, as transformers loads them.
-    checkpoint_dir = source.parent
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    # On the output's filesystem, so moving the 2.4 GB of encoder weights into output_dir is a rename.
-    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
-        converted_dir = Path(temporary)
-        graphs = prepare_model(checkpoint_dir, converted_dir)
-        parity_errors = upstream_parity_errors(checkpoint_dir, graphs["model"])
-        write_application_files(checkpoint_dir, converted_dir)
-        publish_outputs(converted_dir, output_dir)
-    measured = ", ".join(f"{error:.1e}" for error in parity_errors)
-    encoder_graph = output_dir / ENCODER_GRAPH
-    print(f"Upstream parity check passed: largest {ENCODED} error of consecutive chunks {measured}: {encoder_graph}")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

@@ -92,11 +92,16 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
         assert "model_registry/conversion.py" in names
         assert "model_registry/registry_http.py" in names
         assert "model_report/metrics.json" in names
-        assert {"model_inputs/images.py", "model_inputs/frame.py", "model_registry/fidelity.py"} <= names
+        assert {"model_inputs/images.py", "model_inputs/frame.py"} <= names
+        assert {
+            "model_utils/__init__.py", "model_utils/compile.py", "model_utils/convert.py", "model_utils/fidelity.py",
+        } <= names
+        assert "model_registry/compile_script.py" not in names
+        assert "model_registry/fidelity.py" not in names
         assert {
             "model_inputs/fleurs.py", "model_inputs/librispeech.py", "model_report/speech_accuracy.py",
             "model_report/speech_error_rates.py", "model_report/speech_performance.py",
-            "model_report/speech_transcript.py",
+            "model_report/speech_timing.py", "model_report/speech_transcript.py",
         } <= names
         ci_modules = ("report_publication", "registry", "candidates", "promotions", "neat_core", "catalog_selection")
         for ci_module in ci_modules:
@@ -112,6 +117,9 @@ import hashlib, io, json, sys, tarfile, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from model_registry import conversion, fetch
+import model_utils.compile, model_utils.convert, model_utils.fidelity
+for module in (model_utils.compile, model_utils.convert, model_utils.fidelity):
+    assert Path(module.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve()), module.__file__
 assert 'model_registry.registry' not in sys.modules
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

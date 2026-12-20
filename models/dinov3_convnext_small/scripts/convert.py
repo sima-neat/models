@@ -6,17 +6,24 @@ outputs are those of Meta's DINOv3 ConvNeXt: the final LayerNorm of the 7x7 feat
 (class_embedding, timm's pooled embedding) and the same LayerNorm at each of the 49 positions (patch_embeddings). This
 script runs timm's network with its exact GELU on the same seeded inputs, and moves model.onnx into --output-dir only
 once each output keeps the cosine similarity MIN_COSINE with it.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this script
+in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/dinov3_convnext_small default build/dinov3_convnext_small/onnx
+
+It writes build/dinov3_convnext_small/onnx/model.onnx and prints
+
+    timm check passed on 4 synthetic inputs, least cosine similarity <cosine>: .../dinov3_convnext_small/onnx/model.onnx
 """
 
-import argparse
 import json
 import shutil
 import tempfile
 from pathlib import Path
 
 import numpy as np
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import HIDDEN_SIZE, INPUT, INTERFACE, OUTPUTS, SEEDS, prepare_model, synthetic
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -25,6 +32,30 @@ SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json", 
 # The least cosine similarity of each output with timm's exact network on the synthetic inputs, just under the
 # 0.999960 the tanh GELU measures.
 MIN_COSINE = 0.99995
+
+
+def convert(source, output_dir):
+    import torch
+
+    validate_config(source.parent)
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    with tempfile.TemporaryDirectory(prefix=f"{MODEL_DIR.name}-") as temporary:
+        reference = embeddings(load_timm_network(source))
+        graph = prepare_model(source, Path(temporary))
+        similarity = compare_graph_with_timm(reference, graph)
+        shutil.move(graph, output_graph)
+    print(
+        f"timm check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {similarity:.6f}: {output_graph}"
+    )
+    return output_graph
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -103,38 +134,6 @@ def compare_graph_with_timm(reference, graph):
             compare_outputs(name, want, got) for name, want, got in zip(OUTPUTS, expected, actual, strict=True)
         ]
     return min(similarities)
-
-
-def convert(source, output_dir):
-    import torch
-
-    validate_config(source.parent)
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output_graph = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_DIR.name}-") as temporary:
-        reference = embeddings(load_timm_network(source))
-        graph = prepare_model(source, Path(temporary))
-        similarity = compare_graph_with_timm(reference, graph)
-        shutil.move(graph, output_graph)
-    print(
-        f"timm check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {similarity:.6f}: {output_graph}"
-    )
-    return output_graph
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

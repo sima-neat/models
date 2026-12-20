@@ -1,45 +1,60 @@
 #!/usr/bin/env python3
-"""Compile LightGlue's converted matcher ONNX into a Modalix MPK and measure its numerical fidelity.
+r"""Compile LightGlue's converted matcher ONNX into a Modalix MPK and measure its numerical fidelity.
 
-The converted ONNX is static: two images' 512 keypoint encodings and descriptors in, their soft assignment out.
-Calibration and numerical fidelity use one seeded order of the yfcc100m-keypoints cal pairs: the INT8-activation
-build, w8a8, calibrates on the first pairs, and fidelity compares the quantized graph's assignment with the ONNX's on
-a later span. A W8A8 build runs the operations of its bf16_regions, if it declares any, in BF16.
-A build whose matches overlap the ONNX's too little stops there, before the MLA compile.
+The converted ONNX is static: two images' 512 keypoint encodings and descriptors in, their soft assignment out. Run it
+from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
+docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the yfcc100m-keypoints-cal archive
+that step 3 fetches, or its extracted directory with annotations/images.txt, annotations/pairs_cal.txt and the cal/
+features. It is both datasets, and needs at least 37 pairs whose images both have 512 keypoints: the build shuffles
+those pairs with seed 42, calibrates on pairs 0 to 19, and compares the quantized graph's assignment with the ONNX's on
+pairs 32 to 36.
+
+    python models/lightglue_superpoint/scripts/compile.py \
+        --model build/lightglue_superpoint/onnx/model.onnx \
+        --build-profile w8a8_mixed \
+        --dataset "$calibration" \
+        --fidelity-dataset "$calibration" \
+        --output-dir build/lightglue_superpoint/w8a8_mixed
+
+w8a8_mixed marks its BF16 regions on a copy of the graph and stops unless its 36 attention softmaxes quantized BF16.
+Every build stops before the MLA compile when its matches overlap the ONNX's too little. It writes
+
+    build/lightglue_superpoint/w8a8_mixed/model/lightglue_superpoint_w8a8_mixed_mpk.tar.gz
+    build/lightglue_superpoint/w8a8_mixed/fidelity.json
+
+inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk. w8a8 calibrates the same
+way without marks. w16a16 reads no calibration pairs: leave out --dataset, keep --fidelity-dataset and use a fresh
+output directory.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import os
-import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import onnx
 import onnxruntime as ort
-from afe.apis.defines import (
-    HistogramMSEMethod,
-    InputName,
-    QuantizationParams,
-    SkipCalibration,
-    bfloat16_scheme,
-    gen2_target,
-    quantization_scheme,
-)
+from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.apis.model import L2CachingMode
 from afe.core.configs import QuantizationPrecision
-from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from calibration import INPUT_SHAPES, KEYPOINTS, calibration_inputs, fidelity_inputs, matches
-from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
-from model_registry.fidelity import fidelity_report
+from calibration import INPUT_SHAPES, KEYPOINTS, fidelity_inputs, matches, prepare_calibration_data
 from model_registry.model import load_model as load_metadata
-from sima_utils.data.data_generator import DataGenerator
-from surgery import BF16_REGIONS, INPUTS, annotate_bf16_regions, assignment_matrix
+from model_utils.compile import (
+    compiler_log_level,
+    component_parameters,
+    find_one_mpk,
+    parse_arguments,
+    read_mpk_manifest,
+    temporary_build_dir,
+)
+from model_utils.fidelity import fidelity_report
+from quantize import apply_mixed_precision, quantization_config
+from surgery import INPUTS, assignment_matrix
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "lightglue_superpoint"
@@ -54,6 +69,97 @@ MATCH_OVERLAP_FLOORS = {"w16a16": 0.9, "w8a16": 0.9, "w8a8": 0.6}
 ATTENTION_SOFTMAXES = 36
 
 
+def compile_model(
+    source: Path, output_dir: Path, profile_id: str, dataset: Path | None, fidelity_dataset: Path
+) -> dict[str, Any]:
+    """Quantize the matcher for one build profile, stop it if its matches drift from the ONNX's, then compile and
+    audit its MPK in output_dir/model. Returns the numerical fidelity report."""
+    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
+    precision = parameters["precision"]
+    fidelity = _metadata()["numerical_fidelity"]
+    # Checks the profile's bf16_regions before it returns the source unmarked.
+    source_graph = onnx.load(source)
+    marked = apply_mixed_precision(source_graph, profile_id)
+
+    calibration_data = None
+    if "calibration_samples" in parameters:
+        if dataset is None:
+            raise ValueError(f"{profile_id} calibrates; pass --dataset")
+        sample_count = int(parameters["calibration_samples"])
+        print(f"Calibrating on {sample_count} yfcc100m-keypoints cal pairs", flush=True)
+        # Calibration takes the first pairs of the order whose later span numerical fidelity measures.
+        calibration_data = prepare_calibration_data(dataset, sample_count, int(fidelity["selection"]["seed"]))
+
+    with temporary_build_dir() as build_dir:
+        graph = source
+        if marked is not source_graph:
+            # The marks go on a copy, so numerical fidelity still compares with the unmarked source.
+            graph = build_dir / "annotated.onnx"
+            onnx.save(marked, graph)
+            marks = _annotated_precisions(marked)
+            print(f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for "
+                  f"{parameters['bf16_regions']}", flush=True)
+        shapes = {name: tuple(shape) for name, shape in INPUTS.items()}
+        importer = onnx_source(str(graph), shape_dict=shapes, layout="NCHW", flexible_batch_size=True)
+        loaded = load_model(importer, target=gen2_target)
+        quantized = loaded.quantize(
+            calibration_data=calibration_data,
+            quantization_config=quantization_config(parameters),
+            model_name=f"{MODEL_ID}_{profile_id}",
+            log_level=compiler_log_level(),
+        )
+        if marked is not source_graph:
+            _require_bf16_regions(quantized, parameters["bf16_regions"])
+
+        # Before the MLA compile, so a broken quantization stops the build early. Printed, not logged: the Model
+        # Compiler's logging setup drops this script's INFO records.
+        print(f"Measuring numerical fidelity on {fidelity['selection']['samples']} pairs", flush=True)
+        report, overlap = measure_fidelity(source, quantized, fidelity_dataset, fidelity, profile_id)
+        for metric in report["metrics"]:
+            print(f"Fidelity {metric['name']}: cosine {metric['cosine_similarity']:.4f}, "
+                  f"max |error| {metric['max_absolute_error']:.4f}", flush=True)
+        print(f"Fidelity matches: overlap {overlap:.4f} with the ONNX's", flush=True)
+        require_match_overlap(precision, overlap)
+
+        # The compiler writes the MPK straight into the component directory.
+        component_dir = output_dir / COMPONENT_ID
+        component_dir.mkdir(parents=True, exist_ok=False)
+        quantized.compile(
+            output_path=str(component_dir),
+            log_level=compiler_log_level(),
+            # The option applies to every layer norm, and INT8 ones reject it.
+            layer_norm_use_fp32_intermediates=_bf16_activations(precision),
+        )
+        archive = find_one_mpk(component_dir)
+        audit_mpk(archive)
+        print(f"Compiled MPK: {archive}", flush=True)
+
+    return report
+
+
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    (model,) = arguments.models
+    report = compile_model(
+        model, arguments.output_dir, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset
+    )
+    (arguments.output_dir / "fidelity.json").write_text(
+        json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return 0
+
+
+def _annotated_precisions(graph: onnx.ModelProto) -> Counter[str]:
+    """How many operations the marked graph annotates at each precision."""
+    return Counter(
+        onnx.helper.get_attribute_value(attribute).decode()
+        for node in graph.graph.node
+        if node.op_type == "AnnotatePrecision"
+        for attribute in node.attribute
+        if attribute.name == "precision"
+    )
+
+
 def _metadata() -> dict[str, Any]:
     return load_metadata(MODEL_DIR)
 
@@ -61,19 +167,6 @@ def _metadata() -> dict[str, Any]:
 def _bf16_activations(precision: str) -> bool:
     """w16a16 and w8a16 keep activations in BF16, which need no calibrated ranges; w8a8's INT8 activations do."""
     return precision in ("w16a16", "w8a16")
-
-
-def _bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
-    """The regions the build profile runs in BF16, checking that its ID marks it mixed."""
-    regions = parameters.get("bf16_regions", [])
-    if regions and (parameters["precision"] != "w8a8" or len(set(regions)) != len(regions)):
-        raise ValueError(f"bf16_regions must name distinct regions of a W8A8 build: {regions}")
-    unknown = sorted(set(regions) - set(BF16_REGIONS))
-    if unknown:
-        raise ValueError(f"unknown BF16 regions {unknown}; choose from {list(BF16_REGIONS)}")
-    if bool(regions) != ("mixed" in profile_id.split("_")):
-        raise ValueError(f"build profile {profile_id!r} must have the mixed token exactly when it has bf16_regions")
-    return regions
 
 
 def _require_bf16_regions(quantized: Any, regions: list[str]) -> None:
@@ -91,66 +184,6 @@ def _require_bf16_regions(quantized: Any, regions: list[str]) -> None:
         raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")
 
 
-def _quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for a build."""
-    precision = parameters["precision"]
-    if precision == "w8a8":
-        return QuantizationParams(
-            # Histogram MSE picks each activation range from the calibration pairs.
-            calibration_method=HistogramMSEMethod(int(parameters["calibration_bins"])),
-            activation_quantization_scheme=quantization_scheme(asymmetric=True, per_channel=False, bits=8),
-            weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
-        )
-    if precision == "w16a16":
-        return QuantizationParams(
-            calibration_method=SkipCalibration(),
-            activation_quantization_scheme=bfloat16_scheme(),
-            weight_quantization_scheme=bfloat16_scheme(),
-        )
-    if precision == "w8a16":
-        return QuantizationParams(
-            calibration_method=SkipCalibration(),
-            activation_quantization_scheme=bfloat16_scheme(),
-            weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
-            # Each keypoint's activations get their own INT8 scale before an INT8-weight convolution.
-            per_token_quant=True,
-        )
-    raise ValueError(f"this recipe supports only the declared Modalix BF16 and INT8 builds, not {precision!r}")
-
-
-def quantize(source: Path, profile_id: str, dataset: Path | None, seed: int, build_dir: Path) -> Any:
-    """Quantize the ONNX; the INT8-activation build calibrates on the first pairs of the cal pairs' seeded order. A
-    mixed build marks its BF16 regions on a copy of the ONNX in build_dir."""
-    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
-    config = _quantization_config(parameters)
-    regions = _bf16_regions(profile_id, parameters)
-    graph = source
-    if regions:
-        graph = build_dir / "annotated.onnx"
-        marks = annotate_bf16_regions(source, graph, regions)
-        print(f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for {regions}", flush=True)
-    shapes = {name: tuple(shape) for name, shape in INPUTS.items()}
-    importer = onnx_source(str(graph), shape_dict=shapes, layout="NCHW", flexible_batch_size=True)
-    loaded = load_model(importer, target=gen2_target)
-    calibration_data = None
-    if not _bf16_activations(parameters["precision"]):
-        if dataset is None:
-            raise ValueError(f"{profile_id} calibrates; pass --dataset")
-        samples = calibration_inputs(dataset, seed, int(parameters["calibration_samples"]))
-        print(f"Calibrating on {int(parameters['calibration_samples'])} yfcc100m-keypoints cal pairs", flush=True)
-        data = {InputName(name): samples[name] for name in INPUT_SHAPES}
-        calibration_data = convert_data_generator_to_iterable(DataGenerator(data))
-    quantized = loaded.quantize(
-        calibration_data=calibration_data,
-        quantization_config=config,
-        model_name=f"{MODEL_ID}_{profile_id}",
-        log_level=compiler_log_level(),
-    )
-    if regions:
-        _require_bf16_regions(quantized, regions)
-    return quantized
-
-
 def audit_mpk(archive: Path) -> dict[str, Any]:
     """Require one MLA plugin, no CPU plugins and the matcher's four float32 inputs."""
     names, manifest = read_mpk_manifest(archive)
@@ -158,7 +191,7 @@ def audit_mpk(archive: Path) -> dict[str, Any]:
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
     plugins = manifest.get("plugins", [])
     mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
-    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU"}]
+    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU", "CPU"}]
     if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins:
         raise RuntimeError(
             f"invalid MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, host={len(host_plugins)}, "
@@ -169,27 +202,6 @@ def audit_mpk(archive: Path) -> dict[str, Any]:
     if public_inputs != expected:
         raise RuntimeError(f"MPK input interface mismatch: {public_inputs}")
     return {"elf": elfs[0], "mla_plugins": len(mla_plugins)}
-
-
-def compile_model(quantized: Any, component_dir: Path, precision: str) -> Path:
-    component_dir.mkdir(parents=True, exist_ok=False)
-    quantized.compile(
-        output_path=str(component_dir),
-        batch_size=1,
-        compress=True,
-        log_level=compiler_log_level(),
-        tessellate_parameters=None,
-        l2_caching_mode=L2CachingMode.NONE,
-        preserve=True,
-        # The option applies to every layer norm, and INT8 ones reject it.
-        layer_norm_use_fp32_intermediates=_bf16_activations(precision),
-    )
-    archives = sorted(component_dir.glob("*_mpk.tar.gz"))
-    if len(archives) != 1:
-        raise RuntimeError(f"expected exactly one MPK archive, found {len(archives)} in {component_dir}")
-    audit_mpk(archives[0])
-    print(f"Compiled MPK: {archives[0]}", flush=True)
-    return archives[0]
 
 
 def match_overlap(assignments: list[tuple[np.ndarray, np.ndarray]]) -> float:
@@ -241,33 +253,6 @@ def measure_fidelity(
         candidate="Quantized AFE graph (JAX execute)",
     )
     return report, match_overlap(assignments)
-
-
-def main() -> int:
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    (model,) = arguments.models
-    precision = str(component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)["precision"])
-    fidelity = _metadata()["numerical_fidelity"]
-    output_dir = arguments.output_dir
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        # Calibration takes the first pairs of the order whose later span numerical fidelity measures.
-        quantized = quantize(model, arguments.build_profile, arguments.dataset, int(fidelity["selection"]["seed"]),
-                             Path(temporary))
-        # Before the MLA compile, so a broken quantization stops the build early. Printed, not logged: the Model
-        # Compiler's logging setup drops this script's INFO records.
-        print(f"Measuring numerical fidelity on {fidelity['selection']['samples']} pairs", flush=True)
-        report, overlap = measure_fidelity(model, quantized, arguments.fidelity_dataset, fidelity,
-                                           arguments.build_profile)
-        for metric in report["metrics"]:
-            print(f"Fidelity {metric['name']}: cosine {metric['cosine_similarity']:.4f}, "
-                  f"max |error| {metric['max_absolute_error']:.4f}", flush=True)
-        print(f"Fidelity matches: overlap {overlap:.4f} with the ONNX's", flush=True)
-        require_match_overlap(precision, overlap)
-        compile_model(quantized, output_dir / COMPONENT_ID, precision)
-    (output_dir / "fidelity.json").write_text(
-        json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    return 0
 
 
 if __name__ == "__main__":

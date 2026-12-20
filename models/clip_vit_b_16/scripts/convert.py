@@ -6,17 +6,25 @@ script then compares each split graph with upstream CLIP on seeded images and fi
 tokenizer as it is, the token embedding table, and the 64 fidelity prompts. Every file is written to a temporary
 directory beside --output-dir, and only once every check passed are the outputs conversion.outputs in model.yaml
 declares moved into --output-dir.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/clip_vit_b_16 default build/clip_vit_b_16/onnx
+
+It writes the five conversion outputs into build/clip_vit_b_16/onnx and prints the passed check with the path of the
+first, build/clip_vit_b_16/onnx/image_encoder.onnx:
+
+    PyTorch/ONNX check of both encoders passed: <path>
 """
 
-import argparse
 import shutil
 import tempfile
 from pathlib import Path
 
 import numpy as np
 from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import (
     PROMPTS_FILE,
     TOKEN_EMBEDDINGS_FILE,
@@ -28,8 +36,43 @@ from surgery import (
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
+# The checkpoint, configuration, processor and tokenizer files the conversion loads, opened at the checkpoint.
+FILES = (
+    "pytorch_model.bin",
+    "config.json",
+    "preprocessor_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+    "merges.txt",
+    "special_tokens_map.json",
+)
 # The prompts whose end-of-text rows the comparison with upstream checks.
 COMPARED_PROMPTS = 4
+
+
+def convert(source, output_dir):
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    clip, processor = load_clip(source)
+    prompt_ids, prompt_embeds = prepare_prompts(clip, processor.tokenizer)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
+        converted_dir = Path(temporary)
+        graphs = prepare_model(source, converted_dir)
+        compare_with_checkpoint(graphs, clip, seeded_pixel_values(processor), prompt_ids, prompt_embeds)
+        # The fetched file set holds the checkpoint and its processor files side by side.
+        write_application_files(source.parent, clip, converted_dir)
+        write_fidelity_prompts(prompt_ids, prompt_embeds, converted_dir)
+        publish_outputs(converted_dir, output_dir)
+    image_encoder_graph = output_dir / graphs["image_encoder"].name
+    print(f"PyTorch/ONNX check of both encoders passed: {image_encoder_graph}")
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def text_features(clip, input_ids):
@@ -81,35 +124,10 @@ def publish_outputs(converted_dir, output_dir):
         (converted_dir / name).rename(output_dir / name)
 
 
-def convert(source, output_dir):
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    clip, processor = load_clip(source)
-    prompt_ids, prompt_embeds = prepare_prompts(clip, processor.tokenizer)
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
-        converted_dir = Path(temporary)
-        graphs = prepare_model(source, converted_dir)
-        compare_with_checkpoint(graphs, clip, seeded_pixel_values(processor), prompt_ids, prompt_embeds)
-        # The fetched file set holds the checkpoint and its processor files side by side.
-        write_application_files(source.parent, clip, converted_dir)
-        write_fidelity_prompts(prompt_ids, prompt_embeds, converted_dir)
-        publish_outputs(converted_dir, output_dir)
-    image_encoder_graph = output_dir / graphs["image_encoder"].name
-    print(f"PyTorch/ONNX check of both encoders passed: {image_encoder_graph}")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR)["conversion"]
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    metadata = conversions[args.conversion]["source"]
-    source, *_ = Fetcher().fetch_source(metadata)
-    convert(source, args.output_dir.resolve())
+def validate_source(source):
+    files = {item["path"] for item in source.get("files", [])}
+    if source.get("type") != "file_set" or source.get("entrypoint") != FILES[0] or files != set(FILES):
+        raise ValueError(f"the source must be CLIP ViT-B/16's {', '.join(FILES)}, opened at {FILES[0]}")
 
 
 if __name__ == "__main__":

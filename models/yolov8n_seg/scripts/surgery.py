@@ -41,38 +41,6 @@ OUTPUT_SHAPES = {
 OUTPUTS = list(OUTPUT_SHAPES)
 
 
-def _require(condition, message):
-    if not condition:
-        raise ValueError(f"Unsupported YOLOv8n-seg graph: {message}")
-
-
-def _shapes(values) -> dict[str, list[int]]:
-    return {value.name: [dimension.dim_value for dimension in value.type.tensor_type.shape.dim] for value in values}
-
-
-def _rename_value(model: onnx.ModelProto, old: str, new: str) -> None:
-    for node in model.graph.node:
-        for values in (node.input, node.output):
-            for index, value in enumerate(values):
-                if value == old:
-                    values[index] = new
-
-
-def _prune(model: onnx.ModelProto) -> None:
-    """Drop nodes and initializers that no longer reach a graph output."""
-    needed = {value.name for value in model.graph.output}
-    kept = []
-    for node in reversed(model.graph.node):
-        if any(name in needed for name in node.output):
-            kept.append(node)
-            needed.update(node.input)
-    del model.graph.node[:]
-    model.graph.node.extend(reversed(kept))
-    initializers = [value for value in model.graph.initializer if value.name in needed]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)
-
-
 def prepare_model(source: Path, output_dir: Path) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     model = onnx.load(source)
@@ -105,3 +73,35 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     path = output_dir / "yolov8n_seg_heads.onnx"
     onnx.save(model, path)
     return path
+
+
+def _require(condition, message):
+    if not condition:
+        raise ValueError(f"Unsupported YOLOv8n-seg graph: {message}")
+
+
+def _shapes(values) -> dict[str, list[int]]:
+    return {value.name: [dimension.dim_value for dimension in value.type.tensor_type.shape.dim] for value in values}
+
+
+def _rename_value(model: onnx.ModelProto, old: str, new: str) -> None:
+    for node in model.graph.node:
+        for values in (node.input, node.output):
+            for index, value in enumerate(values):
+                if value == old:
+                    values[index] = new
+
+
+def _prune(model: onnx.ModelProto) -> None:
+    """Drop nodes and initializers that no longer reach a graph output."""
+    needed = {value.name for value in model.graph.output}
+    kept = []
+    for node in reversed(model.graph.node):
+        if any(name in needed for name in node.output):
+            kept.append(node)
+            needed.update(node.input)
+    del model.graph.node[:]
+    model.graph.node.extend(reversed(kept))
+    initializers = [value for value in model.graph.initializer if value.name in needed]
+    del model.graph.initializer[:]
+    model.graph.initializer.extend(initializers)

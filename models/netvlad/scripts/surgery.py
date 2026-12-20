@@ -5,8 +5,8 @@ exact rewrites the Model Compiler needs: it aggregates the soft-assigned residua
 over the 64 clusters, and it scales the WPCA bias by the VLAD's norm instead of normalizing all 32768 values.
 
 convert.py calls prepare_model on the fetched checkpoint and checks the exported graph against Patch-NetVLAD's
-forward. compile.py compiles the published graph and imports the interface constants and the precision marks from
-here.
+forward. compile.py compiles the published graph and imports the interface constants from here; quantize.py marks
+a mixed build's encoder.
 """
 
 from __future__ import annotations
@@ -29,6 +29,26 @@ ENCODER_CONFIG = (64, 64, "M", 128, 128, "M", 256, 256, 256, "M", 512, 512, 512,
 ENCODER_SCOPE = "/encoder/"
 # torch.nn.functional.normalize's default epsilon.
 NORM_EPS = 1e-12
+
+
+def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
+    """Export the rebuilt network as output_dir/model.onnx with its static values folded; return its path."""
+    import torch
+
+    output = output_dir / "model.onnx"
+    encoder, pooling = load_netvlad(checkpoint)
+    torch.onnx.export(
+        build_netvlad(encoder, pooling),
+        (torch.zeros(INTERFACE["image"]),),
+        str(output),
+        input_names=["image"],
+        output_names=["descriptor"],
+        opset_version=onnx_opset_version(),
+        dynamo=False,
+    )
+    fold_constants(output)
+    validate_export(output)
+    return output
 
 
 def validate_export(path: Path) -> None:
@@ -134,61 +154,3 @@ def build_netvlad(encoder: Any, pooling: dict[str, np.ndarray]) -> Any:
             return normalize(projected, dim=1)
 
     return NetVLAD().eval()
-
-
-def annotate_int8_encoder(path: Path) -> dict[str, int]:
-    """Mark the VGG16 encoder's operations int8, except conv5_3, which returns to bfloat16.
-
-    AFE gives an AnnotatePrecision's precision to the operation producing its input, and each later operation takes
-    the precision its inputs share. So the per-cell normalization that reads conv5_3 inherits BF16 unmarked: a mark
-    on its ReduceL2 would split the ReduceL2, Clip and Div that AFE fuses into one L2Norm, and leave a Clip the MLA
-    compiler rejects. Returns the number of operations marked with each precision.
-    """
-    from onnx import helper
-
-    model = onnx.load(path)
-    encoder = [node for node in model.graph.node if node.name.startswith(ENCODER_SCOPE)]
-    marks = {node.name: "int8" for node in encoder[:-1]}
-    marks[encoder[-1].name] = "bfloat16"
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            value = node.output[0]
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision=marks[node.name],
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))
-    onnx.checker.check_model(model)
-    onnx.save(model, path)
-    return {precision: list(marks.values()).count(precision) for precision in ("int8", "bfloat16")}
-
-
-def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
-    """Export the rebuilt network as output_dir/model.onnx with its static values folded; return its path."""
-    import torch
-
-    output = output_dir / "model.onnx"
-    encoder, pooling = load_netvlad(checkpoint)
-    torch.onnx.export(
-        build_netvlad(encoder, pooling),
-        (torch.zeros(INTERFACE["image"]),),
-        str(output),
-        input_names=["image"],
-        output_names=["descriptor"],
-        opset_version=onnx_opset_version(),
-        dynamo=False,
-    )
-    fold_constants(output)
-    validate_export(output)
-    return output

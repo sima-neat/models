@@ -46,6 +46,20 @@ SOURCE_CHECK_STEPS = (0, 3, 7)
 SOURCE_TOLERANCE = {"max_absolute_error": 1e-4, "relative_l2": 1e-5, "min_cosine_similarity": 0.9999999}
 
 
+def prepare_model(source: tuple[Path, Path], output_dir: Path) -> tuple[Path, Path, Path]:
+    """Rewrite Supertone's vector estimator and vocoder for the compiled length of 192 frames and characters.
+
+    source is Supertone's vector_estimator.onnx and vocoder.onnx, in that order. Returns the derived vector
+    estimator, the derived vocoder, and the runtime data: the tables the application reads at run time.
+    """
+
+    vector_source, vocoder_source = source
+    output_dir.mkdir(parents=True, exist_ok=False)
+    vector_graph, runtime_data = _prepare_vector(vector_source, output_dir)
+    vocoder_graph = _prepare_vocoder(vocoder_source, output_dir)
+    return vector_graph, vocoder_graph, runtime_data
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -201,17 +215,3 @@ def validate_vocoder_against_source(source: Path, derived: Path) -> dict[str, An
         reference = Path(temporary) / "deterministic_vocoder_reference.npz"
         np.savez(reference, final_latent_natural=latent)
         return validate_vocoder_equivalence(source, derived, [reference])
-
-
-def prepare_model(source: tuple[Path, Path], output_dir: Path) -> tuple[Path, Path, Path]:
-    """Rewrite Supertone's vector estimator and vocoder for the compiled length of 192 frames and characters.
-
-    source is Supertone's vector_estimator.onnx and vocoder.onnx, in that order. Returns the derived vector
-    estimator, the derived vocoder, and the runtime data: the tables the application reads at run time.
-    """
-
-    vector_source, vocoder_source = source
-    output_dir.mkdir(parents=True, exist_ok=False)
-    vector_graph, runtime_data = _prepare_vector(vector_source, output_dir)
-    vocoder_graph = _prepare_vocoder(vocoder_source, output_dir)
-    return vector_graph, vocoder_graph, runtime_data

@@ -1,31 +1,29 @@
 """Rewrite Supertone's vector estimator and vocoder ONNX with surgery.py, and check each derived graph against
-the official graph in ONNX Runtime."""
+the official graph in ONNX Runtime.
 
-import argparse
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/supertonic_3 default build/supertonic_3/onnx
+
+It writes vector_estimator.onnx, vocoder.onnx and supertonic_runtime_data.npz under build/supertonic_3/onnx and
+prints
+
+    Seeded ONNX Runtime check against the official graphs passed (vector estimator max abs <error>, vocoder max abs
+    <error>): .../build/supertonic_3/onnx/vector_estimator.onnx
+"""
+
 import shutil
 import tempfile
 from pathlib import Path
 
-from model_registry.conversion import conversion_outputs
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_registry.model import conversion_outputs
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import DENOISING_STEPS, prepare_model, validate_against_source, validate_vocoder_against_source
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 SOURCE = ("file_set", "onnx/vector_estimator.onnx", ["onnx/vector_estimator.onnx", "onnx/vocoder.onnx"])
-
-
-def validate_source(source):
-    declared = (source.get("type"), source.get("entrypoint"), [item.get("path") for item in source.get("files", [])])
-    if declared != SOURCE:
-        raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
-
-
-def official_graphs(entrypoint):
-    """Supertone's vector estimator and vocoder, in the source file set the entrypoint belongs to."""
-    source_root = entrypoint.parents[len(Path(SOURCE[1]).parts) - 1]
-    return tuple(source_root / path for path in SOURCE[2])
 
 
 def convert(source, output_dir):
@@ -49,17 +47,21 @@ def convert(source, output_dir):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
+
+
+def validate_source(source):
+    declared = (source.get("type"), source.get("entrypoint"), [item.get("path") for item in source.get("files", [])])
+    if declared != SOURCE:
+        raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
+
+
+def official_graphs(entrypoint):
+    """Supertone's vector estimator and vocoder, in the source file set the entrypoint belongs to."""
+    source_root = entrypoint.parents[len(Path(SOURCE[1]).parts) - 1]
+    return tuple(source_root / path for path in SOURCE[2])
 
 
 if __name__ == "__main__":

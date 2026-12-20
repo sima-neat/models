@@ -1,9 +1,33 @@
 #!/usr/bin/env python3
-"""Compile Nemotron 3.5 ASR Streaming's converted cached encoder with BF16 activations, and quantize its converted
-CPU predictor and joiner to INT8.
+r"""Compile Nemotron 3.5 ASR Streaming's converted cached encoder with BF16 activations, and quantize its converted CPU
+predictor and joiner to INT8.
 
 It takes one --model per conversion output: the encoder, predictor and joiner graphs, and the files the application
-reads, which the package ships unchanged except for runtime_config.json, which gains the encoder MPK's ports.
+reads. The package ships them unchanged, except runtime_config.json, which gains the encoder MPK's ports. Run it from
+the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
+docs/getting-started.md), on the outputs the conversion wrote (step 4). The w8a16 build reads no calibration data.
+
+    python models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/compile.py \
+        --model build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx/model.onnx \
+        --model build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx/predictor.onnx \
+        --model build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx/joiner.onnx \
+        --model build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx/tokenizer.json \
+        --model build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx/processor_config.json \
+        --model build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx/frontend.npz \
+        --model build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx/runtime_config.json \
+        --build-profile w8a16 \
+        --output-dir build/nemotron_3_5_asr_streaming_0_6b_80ms/w8a16
+
+It writes compile-outputs.json under build/nemotron_3_5_asr_streaming_0_6b_80ms/w8a16, and in its model folder:
+
+    nemotron_3_5_asr_streaming_0_6b_80ms_w8a16_mpk.tar.gz
+    predictor_cpu_int8.onnx
+    joiner_cpu_int8.onnx
+    tokenizer.json, processor_config.json, frontend.npz, runtime_config.json
+    NOTICE.txt
+
+Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
+and the benchmarks take the MPK as --mpk.
 """
 
 from __future__ import annotations
@@ -12,25 +36,25 @@ import json
 import logging
 import math
 import multiprocessing
-import os
 import shutil
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from afe.apis.defines import QuantizationParams, SkipCalibration, bfloat16_scheme, gen2_target, quantization_scheme
+from afe.apis.defines import gen2_target
 from afe.apis.loaded_net import load_model
 from afe.load.importers.general_importer import onnx_source
-from model_registry.compile_script import (
+from model_registry.fetch import sha256_file
+from model_registry.model import conversion_outputs
+from model_registry.model import load_model as load_metadata
+from model_utils.compile import (
     compiler_log_level,
     component_parameters,
     parse_arguments,
     read_mpk_manifest,
+    temporary_build_dir,
 )
-from model_registry.fetch import sha256_file
-from model_registry.model import conversion_outputs
-from model_registry.model import load_model as load_metadata
+from quantize import quantization_config, quantize_cpu_graph
 from surgery import (
     ENCODER_GRAPH,
     FRONTEND_FILE,
@@ -71,46 +95,75 @@ This package optimizes the encoder graph and quantizes encoder, predictor, and j
 HOST_KERNELS = {"cast_transform", "pass_through"}
 FLOAT32_BYTES = 4
 BF16_BYTES = 2
-# ONNX Runtime threads while it folds a CPU graph's constants.
-CPU_QUANTIZATION_THREADS = 2
 
 
-def _quantization(precision: str) -> QuantizationParams:
-    """The compiler's activation and weight formats for a precision. BF16 activations need no calibration."""
-    if precision == "w8a16":
-        return QuantizationParams(
-            calibration_method=SkipCalibration(),
-            activation_quantization_scheme=bfloat16_scheme(),
-            weight_quantization_scheme=quantization_scheme(asymmetric=False, per_channel=True, bits=8),
-            # Each token's activations get their own INT8 scale before an INT8-weight operation.
-            per_token_quant=True,
+def compile_model(converted: dict[str, Path], profile_id: str, output_dir: Path) -> Path:
+    """Compile the encoder and quantize the CPU graphs, from the conversion outputs keyed by file name."""
+    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
+    encoder_graph = converted[ENCODER_GRAPH]
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+
+    with temporary_build_dir() as temporary:
+        cpu_graphs_dir, build_dir = temporary / "cpu_graphs", temporary / "compiled"
+        # ONNX Runtime runs the predictor and joiner with INT8 weights; the Model Compiler never sees them.
+        cpu_graphs_dir.mkdir()
+        for graph, int8_graph in CPU_GRAPHS.items():
+            quantize_cpu_graph(converted[graph], cpu_graphs_dir / int8_graph)
+
+        _run_phase(
+            "Nemotron encoder compilation",
+            _compile_phase,
+            graph=encoder_graph,
+            build_dir=build_dir,
+            model_name=f"{MODEL_ID}_{profile_id}",
+            parameters=parameters,
         )
-    raise ValueError(f"unsupported precision: {precision}")
+
+        built = _find_mpk(build_dir)
+        ports = audit_mpk(built, *graph_interface(encoder_graph))
+
+        # output_dir is created only now, once every step that can fail on the model has passed.
+        component_dir = output_dir / COMPONENT_ID
+        component_dir.mkdir(parents=True)
+        archive = component_dir / built.name
+        shutil.copyfile(built, archive)
+        for int8_graph in CPU_GRAPHS.values():
+            shutil.copyfile(cpu_graphs_dir / int8_graph, component_dir / int8_graph)
+
+    ship_application_files(converted, component_dir, ports)
+    write_compile_outputs(output_dir, archive, profile_id)
+
+    return archive
 
 
-def quantize_cpu_graph(source: Path, destination: Path) -> None:
-    """Write a CPU graph with INT8 weights that ONNX Runtime scales from each input at run time."""
-    import onnx
-    import onnxruntime as ort
-    from onnxruntime.quantization import QuantType, quantize_dynamic
+def _compile_phase(graph: Path, build_dir: Path, model_name: str, parameters: dict[str, Any]) -> None:
+    """Load, quantize and compile the encoder graph into build_dir, in the process _run_phase starts."""
+    importer = onnx_source(str(graph), layout="NCHW", flexible_batch_size=False)
+    loaded = load_model(importer, target=gen2_target)
+    quantized = loaded.quantize(
+        calibration_data=None,
+        quantization_config=quantization_config(parameters),
+        model_name=model_name,
+        log_level=compiler_log_level(),
+    )
 
-    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
-        # Dynamic quantization takes a MatMul weight only as an initializer, so ONNX Runtime first folds the
-        # Transpose and Reshape the export left in front of the weights.
-        folded = Path(directory) / "folded.onnx"
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = CPU_QUANTIZATION_THREADS
-        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
-        options.optimized_model_filepath = str(folded)
-        ort.InferenceSession(str(source), options, providers=["CPUExecutionProvider"])
-        quantize_dynamic(
-            folded,
-            destination,
-            per_channel=True,
-            weight_type=QuantType.QInt8,
-            op_types_to_quantize=["Gather", "LSTM", "MatMul"],
-        )
-    onnx.checker.check_model(str(destination))
+    # Compilation reads only the quantized model, so the float32 import is freed first.
+    del loaded
+    quantized.compile(output_path=str(build_dir), log_level=compiler_log_level(), preserve=False)
+
+
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
+
+    # Keyed by declared name: a resolved path may be a content-addressed file without it.
+    converted = dict(zip(conversion_outputs(MODEL_DIR), arguments.models, strict=True))
+    archive = compile_model(converted, arguments.build_profile, arguments.output_dir)
+
+    print(f"Compiled {COMPONENT_ID} MPK: {archive}", flush=True)
+
+    return 0
 
 
 def audit_mpk(
@@ -126,12 +179,15 @@ def audit_mpk(
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
     plugins = manifest.get("plugins", [])
     mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
+    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU", "CPU"}]
     host_kernels = {plugin["config_params"].get("kernel") for plugin in plugins if plugin not in mla_plugins}
-    if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or not host_kernels <= HOST_KERNELS:
+    if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins or not host_kernels <= HOST_KERNELS:
         raise RuntimeError(
-            f"invalid encoder MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, shared_objects={shared_objects}, "
+            f"invalid encoder MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, host={len(host_plugins)}, "
+            f"shared_objects={shared_objects}, "
             f"host stages={sorted(map(str, host_kernels))}, expected only {sorted(HOST_KERNELS)}"
         )
+
     public_inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
     expected_inputs = {name: math.prod(shape) * FLOAT32_BYTES for name, shape in inputs.items()}
     if public_inputs != expected_inputs:
@@ -140,6 +196,7 @@ def audit_mpk(
     casts = [plugin for plugin in plugins if plugin["config_params"].get("kernel") == "cast_transform"]
     cast_to_bf16 = {port["name"]: plugin for plugin in casts for port in plugin["output_nodes"]}
     cast_from_bf16 = {port["name"]: plugin for plugin in casts for port in plugin["input_nodes"]}
+
     input_ports, output_ports = [], []
     for port in mla_plugins[0]["input_nodes"]:
         cast = cast_to_bf16[port["name"]]
@@ -148,27 +205,15 @@ def audit_mpk(
         if parameters["out_dtype"] != "bfloat16" or port["size"] != math.prod(inputs[name]) * BF16_BYTES:
             raise RuntimeError(f"encoder MPK input {name} is {parameters['out_dtype']} in {port['size']} bytes")
         input_ports.append({"name": name, "shape": parameters["output_shapes"][0], "bytes": port["size"]})
+
     # The MLA plugin returns its outputs in the encoder graph's order.
     for (name, shape), port in zip(outputs.items(), mla_plugins[0]["output_nodes"], strict=True):
         parameters = cast_from_bf16[port["name"]]["config_params"]["params"]
         if parameters["in_dtype"] != "bfloat16" or port["size"] != math.prod(shape) * BF16_BYTES:
             raise RuntimeError(f"encoder MPK output {name} is {parameters['in_dtype']} in {port['size']} bytes")
         output_ports.append({"name": name, "shape": parameters["input_shapes"][0], "bytes": port["size"]})
+
     return {"inputs": input_ports, "outputs": output_ports}
-
-
-def _compile_phase(graph: Path, build_dir: Path, model_name: str, precision: str) -> None:
-    """Quantize the encoder graph and compile it into build_dir."""
-    loaded = load_model(onnx_source(str(graph), layout="NCHW", flexible_batch_size=False), target=gen2_target)
-    quantized = loaded.quantize(
-        calibration_data=None,
-        quantization_config=_quantization(precision),
-        model_name=model_name,
-        log_level=compiler_log_level(),
-    )
-    # Compilation reads only the quantized model, so the float32 import is freed first.
-    del loaded
-    quantized.compile(output_path=str(build_dir), batch_size=1, log_level=compiler_log_level(), preserve=False)
 
 
 def _execute_phase(target: Callable[..., None], arguments: dict[str, Any]) -> None:
@@ -195,6 +240,7 @@ def _find_mpk(build_dir: Path) -> Path:
     archives = sorted(build_dir.rglob("*_mpk.tar.gz"))
     if len(archives) != 1:
         raise RuntimeError(f"expected one encoder MPK, found {len(archives)}")
+
     return archives[0]
 
 
@@ -231,13 +277,6 @@ def write_compile_outputs(output_dir: Path, archive: Path, profile_id: str) -> N
     )
 
 
-def quantize_cpu_graphs(converted: dict[str, Path], cpu_graphs_dir: Path) -> None:
-    """Quantize the converted predictor and joiner into their INT8 graphs in cpu_graphs_dir."""
-    cpu_graphs_dir.mkdir()
-    for graph, int8_graph in CPU_GRAPHS.items():
-        quantize_cpu_graph(converted[graph], cpu_graphs_dir / int8_graph)
-
-
 def ship_application_files(
     converted: dict[str, Path], component_dir: Path, ports: dict[str, list[dict[str, Any]]]
 ) -> None:
@@ -245,53 +284,10 @@ def ship_application_files(
     runtime_config.json, and the license notice."""
     for name in (TOKENIZER_FILE, PROCESSOR_CONFIG_FILE, FRONTEND_FILE):
         shutil.copyfile(converted[name], component_dir / name)
+
     config = json.loads(converted[RUNTIME_CONFIG_FILE].read_text(encoding="utf-8"))
     (component_dir / RUNTIME_CONFIG_FILE).write_text(json.dumps({**config, **ports}, indent=2) + "\n", encoding="utf-8")
     (component_dir / NOTICE_FILE).write_text(_notice(), encoding="utf-8")
-
-
-def compile_model(converted: dict[str, Path], profile_id: str, output_dir: Path) -> Path:
-    """Compile the encoder and quantize the CPU graphs, from the conversion outputs keyed by file name."""
-    parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
-    encoder_graph = converted[ENCODER_GRAPH]
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        cpu_graphs_dir, build_dir = Path(temporary) / "cpu_graphs", Path(temporary) / "compiled"
-        quantize_cpu_graphs(converted, cpu_graphs_dir)
-        _run_phase(
-            "Nemotron encoder compilation",
-            _compile_phase,
-            graph=encoder_graph,
-            build_dir=build_dir,
-            model_name=f"{MODEL_ID}_{profile_id}",
-            precision=str(parameters["precision"]),
-        )
-        built = _find_mpk(build_dir)
-        ports = audit_mpk(built, *graph_interface(encoder_graph))
-
-        # output_dir is created only now, once every step that can fail on the model has passed.
-        component_dir = output_dir / COMPONENT_ID
-        component_dir.mkdir(parents=True)
-        archive = component_dir / built.name
-        shutil.copyfile(built, archive)
-        for int8_graph in CPU_GRAPHS.values():
-            shutil.copyfile(cpu_graphs_dir / int8_graph, component_dir / int8_graph)
-    ship_application_files(converted, component_dir, ports)
-    write_compile_outputs(output_dir, archive, profile_id)
-    return archive
-
-
-def main() -> int:
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-
-    # Keyed by declared name: a resolved path may be a content-addressed file without it.
-    converted = dict(zip(conversion_outputs(MODEL_DIR), arguments.models, strict=True))
-    archive = compile_model(converted, arguments.build_profile, arguments.output_dir)
-
-    logging.info("Compiled %s MPK: %s", COMPONENT_ID, archive)
-    return 0
 
 
 if __name__ == "__main__":

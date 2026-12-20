@@ -5,11 +5,20 @@ surgery.py rebuilds the network in PyTorch with the rewrites the Model Compiler 
 temporary directory. This script compares that graph's descriptors with Patch-NetVLAD's own forward, its VGG16
 encoder in PyTorch and its NetVLAD pooling and WPCA projection cluster by cluster in float64, and moves model.onnx
 into --output-dir only once the check passed.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/netvlad default build/netvlad/onnx
+
+It writes build/netvlad/onnx/model.onnx and ends with
+
+    NetVLAD reference check passed with seeds 123-127, lowest descriptor cosine similarity <cosine>:
+    .../build/netvlad/onnx/model.onnx
 """
 
 from __future__ import annotations
 
-import argparse
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -17,8 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import numpy as np
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import INTERFACE, NORM_EPS, load_netvlad, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -38,6 +46,30 @@ SEEDS = range(123, 128)
 # The export must match the reference, which runs the same float32 weights cluster by cluster in float64.
 MIN_COSINE = 0.9999
 ATOL = 1e-4
+
+
+def convert(checkpoint: Path, output_dir: Path) -> Path:
+    import torch
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    reference = load_reference(checkpoint)
+    with tempfile.TemporaryDirectory(prefix="netvlad-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        cosines = compare_graph_with_reference(reference, graph)
+        shutil.move(graph, output_graph)
+    print(
+        f"NetVLAD reference check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"lowest descriptor cosine similarity {min(cosines):.8f}: {output_graph}"
+    )
+    return output_graph
+
+
+def main() -> None:
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source: dict[str, Any]) -> None:
@@ -118,38 +150,6 @@ def compare_graph_with_reference(reference: Callable[[np.ndarray], np.ndarray], 
         image = np.random.RandomState(seed).normal(0, 1, INTERFACE["image"]).astype(np.float32)
         cosines.append(compare_descriptors(reference(image), session.run(["descriptor"], {"image": image})[0]))
     return cosines
-
-
-def convert(checkpoint: Path, output_dir: Path) -> Path:
-    import torch
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output_graph = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    reference = load_reference(checkpoint)
-    with tempfile.TemporaryDirectory(prefix="netvlad-") as temporary:
-        graph = prepare_model(checkpoint, Path(temporary))
-        cosines = compare_graph_with_reference(reference, graph)
-        shutil.move(graph, output_graph)
-    print(
-        f"NetVLAD reference check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
-        f"lowest descriptor cosine similarity {min(cosines):.8f}: {output_graph}"
-    )
-    return output_graph
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

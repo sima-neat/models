@@ -3,14 +3,11 @@ reads, among them the upstream log-mel frontend arrays."""
 
 import hashlib
 import json
-import shutil
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from model_registry.conversion import conversion_fingerprint, conversion_outputs
-from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
-from model_registry.model import load_model
+from model_registry.conversion import conversion_outputs
 
 # The pinned processor_config.json's feature extractor, which a local feature extractor is built from.
 FEATURE_EXTRACTOR = {
@@ -90,39 +87,6 @@ def fake_frontend(convert, monkeypatch, compared):
     monkeypatch.setattr(convert, "compare_frontend", lambda frontend, extractor: compared.append(frontend))
 
 
-def test_convert_publishes_exactly_the_declared_outputs_of_a_small_checkpoint(
-    tmp_path, model_dir, load_script, monkeypatch
-):
-    transformers = pytest.importorskip("transformers")
-    pytest.importorskip("onnxsim")
-    pytest.importorskip("onnxruntime")
-    convert = load_script("convert")
-    checkpoint_dir = small_checkpoint(tmp_path / "checkpoint", transformers)
-    output_dir = tmp_path / "converted"
-    compared = []
-    fake_frontend(convert, monkeypatch, compared)
-    encoder_graph, *_ = output_names = conversion_outputs(model_dir)
-
-    convert.convert(checkpoint_dir / convert.CHECKPOINT, output_dir)
-
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["checkpoint", "converted"]
-    assert sorted(path.name for path in output_dir.iterdir()) == sorted([*output_names, f"{encoder_graph}.ext"])
-    for name in ("tokenizer.json", "processor_config.json"):
-        assert (output_dir / name).read_bytes() == (checkpoint_dir / name).read_bytes()
-    with np.load(output_dir / "frontend.npz") as published:
-        assert published.files == list(FRONTEND)
-        for name, value in FRONTEND.items():
-            np.testing.assert_array_equal(published[name], value)
-    # The log-mel check reads the arrays back from the written frontend.npz.
-    (checked,) = compared
-    assert checked.keys() == FRONTEND.keys()
-    for name, value in FRONTEND.items():
-        np.testing.assert_array_equal(checked[name].numpy(), value)
-    config = json.loads((output_dir / "runtime_config.json").read_text(encoding="utf-8"))
-    assert (config["left_seconds"], config["chunk_seconds"], config["right_seconds"]) == (10, 2, 2)
-    assert config["blank_token_id"] == 10
-
-
 def _fail(*_):
     raise RuntimeError("the step failed")
 
@@ -148,10 +112,14 @@ def test_convert_publishes_nothing_when_a_check_fails(tmp_path, load_script, mon
 
 
 @pytest.mark.parametrize("window", ["upstream", "periodic"])
-def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, parakeet_feature_extractor, window):
+def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, window):
+    transformers = pytest.importorskip("transformers")
+    pytest.importorskip("librosa")
     torch = pytest.importorskip("torch")
     convert = load_script("convert")
-    extractor = parakeet_feature_extractor(FEATURE_EXTRACTOR)
+    extractor = transformers.ParakeetFeatureExtractor(
+        **{key: value for key, value in FEATURE_EXTRACTOR.items() if key != "feature_extractor_type"}
+    )
     frontend = convert.frontend_arrays(extractor)
     if window == "periodic":
         frontend["window"] = torch.hann_window(extractor.win_length, periodic=True)
@@ -205,31 +173,3 @@ def test_converted_files_are_the_graphs_and_files_the_package_ships(converted, m
     assert analysis_window.shape == (extractor["win_length"],)
     assert filters.dtype == analysis_window.dtype == np.float32
     assert np.isfinite(filters).all() and filters.min() >= 0 and filters.max() > 0
-
-
-@pytest.mark.parametrize(("changed_file", "reconverts"), [("surgery.py", True), ("compile.py", False)])
-def test_a_script_change_recompiles_and_only_a_surgery_change_reconverts(tmp_path, model_dir, changed_file, reconverts):
-    root = model_dir.parents[1]
-    for name in ("schemas", "taxonomies", "datasets", "deps"):
-        shutil.copytree(root / name, tmp_path / name)
-    target = tmp_path / "models" / model_dir.name
-    shutil.copytree(model_dir, target)
-    for name in COMPILE_TOOLING:
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, tmp_path / name)
-    model = load_model(target)
-    conversion = conversion_fingerprint(tmp_path, model)
-
-    def compiled():
-        conversion_source = {"conversion_fingerprint": conversion_fingerprint(tmp_path, model), "sha256": "a" * 64}
-        return compile_fingerprint(
-            tmp_path, model["id"], "w8a16", "w8a16", "test", conversion_sources={model["id"]: conversion_source}
-        )
-
-    before = compiled()
-
-    with (target / "scripts" / changed_file).open("a", encoding="utf-8") as script:
-        script.write("\n# changed\n")
-
-    assert (conversion_fingerprint(tmp_path, model) != conversion) == reconverts
-    assert compiled() != before

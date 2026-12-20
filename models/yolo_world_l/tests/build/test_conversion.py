@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import onnx
+import pytest
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model
@@ -45,13 +46,13 @@ def test_converted_files_are_the_graphs_and_prompt_assets_the_build_reads(
     assert table.dtype == np.float32 and table.shape == (49408, 512) and np.isfinite(table).all()
 
 
-def test_converted_detector_takes_the_mixed_profile_marks_on_a_copy(converted: Path, load_script, tmp_path: Path):
-    surgery, compiler = load_script("surgery"), load_script("compile")
+def test_converted_detector_takes_the_mixed_profile_marks_on_a_copy(converted: Path, load_script):
+    surgery, quantize = load_script("surgery"), load_script("quantize")
     detector = converted.with_name(surgery.DETECTOR_GRAPH)
     published = detector.read_bytes()
     assert not any(node.domain == "ai.sima" for node in onnx.load(detector).graph.node)
 
-    marked = onnx.load(compiler.mark_bf16_regions(detector, tmp_path, ["projection_attention"]))
+    marked = quantize.apply_mixed_precision(onnx.load(detector), "w16a16_w8a8_mixed")
 
     precisions = [
         attribute.s
@@ -62,3 +63,18 @@ def test_converted_detector_takes_the_mixed_profile_marks_on_a_copy(converted: P
     ]
     assert precisions.count(b"bfloat16") > 1 and b"int8" in precisions
     assert detector.read_bytes() == published
+
+
+def test_source_must_be_the_pinned_checkpoint_and_tokenizer(model_dir: Path, load_script):
+    converter = load_script("convert")
+    source = load_model(model_dir)["conversion"]["default"]["source"]
+    converter.validate_source(source)
+
+    without_tokenizer = {
+        **source,
+        "files": [item for item in source["files"] if item["path"] != "tokenizer/tokenizer.json"],
+    }
+    other_checkpoint = {**source, "entrypoint": "yolo_world_v2_s.pth"}
+    for changed in (without_tokenizer, other_checkpoint):
+        with pytest.raises(ValueError, match="the source must be the YOLO-World v2 L checkpoint"):
+            converter.validate_source(changed)

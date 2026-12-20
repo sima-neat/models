@@ -16,7 +16,7 @@ from __future__ import annotations
 import random
 import tarfile
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -82,6 +82,30 @@ class Pair:
     name1: str
 
 
+def prepare_calibration_data(dataset: Path, sample_count: int, seed: int) -> Iterable[dict]:
+    """The first pairs of the seeded order as Model Compiler calibration data, one entry per matcher input.
+
+    The inputs are channels-last, as the compiler takes them; the ONNX takes them channels-first. Calibration uses the
+    numerical fidelity seed, so its pairs come before the span fidelity compares.
+    """
+    from afe.apis.defines import InputName
+    from afe.core.utils import convert_data_generator_to_iterable
+    from sima_utils.data.data_generator import DataGenerator
+
+    samples = calibration_inputs(dataset, seed, sample_count)
+    return convert_data_generator_to_iterable(DataGenerator({InputName(name): samples[name] for name in INPUT_SHAPES}))
+
+
+def calibration_inputs(dataset: Path, seed: int, samples: int) -> dict[str, np.ndarray]:
+    """The first pairs of the seeded order, each input stacked along the batch axis."""
+    with opened(dataset) as root:
+        pairs = seeded_pairs(root, seed)
+        if len(pairs) < samples:
+            raise ValueError(f"calibration requires {samples} pairs, the dataset has {len(pairs)}")
+        stacked = [pair_inputs(root, pair) for pair in pairs[:samples]]
+    return {name: np.concatenate([inputs[name] for inputs in stacked]) for name in INPUT_SHAPES}
+
+
 @contextmanager
 def opened(path: Path) -> Iterator[Path]:
     """The dataset's root, holding annotations/, from an extracted directory or a Dataset Registry archive."""
@@ -104,21 +128,11 @@ def dataset_root(path: Path) -> Path:
     return roots[0]
 
 
-def split_of(root: Path) -> str:
-    """The variant's split, cal or val, which names its pairs file and its features directory."""
-    splits = sorted(path.stem.removeprefix("pairs_") for path in (root / "annotations").glob("pairs_*.txt"))
-    if len(splits) != 1:
-        raise ValueError(f"expected one annotations/pairs_<split>.txt in {root}, found {splits}")
-    return splits[0]
-
-
-def pairs_file(root: Path) -> Path:
-    return root / "annotations" / f"pairs_{split_of(root)}.txt"
-
-
-def read_pairs(root: Path) -> list[Pair]:
-    """Every pair's image names, the first two fields of its pairs line."""
-    return [Pair(*line.split()[:2]) for line in pairs_file(root).read_text(encoding="utf-8").splitlines()]
+def seeded_pairs(root: Path, seed: int) -> list[Pair]:
+    """Every usable pair in one seeded order: calibration takes the first ones, numerical fidelity a later span."""
+    pairs = sorted(usable_pairs(root), key=lambda pair: (pair.name0, pair.name1))
+    random.Random(seed).shuffle(pairs)
+    return pairs
 
 
 def usable_pairs(root: Path) -> list[Pair]:
@@ -128,11 +142,25 @@ def usable_pairs(root: Path) -> list[Pair]:
     return [pair for pair in read_pairs(root) if counts[pair.name0] == counts[pair.name1] == KEYPOINTS]
 
 
-def seeded_pairs(root: Path, seed: int) -> list[Pair]:
-    """Every usable pair in one seeded order: calibration takes the first ones, numerical fidelity a later span."""
-    pairs = sorted(usable_pairs(root), key=lambda pair: (pair.name0, pair.name1))
-    random.Random(seed).shuffle(pairs)
-    return pairs
+def read_pairs(root: Path) -> list[Pair]:
+    """Every pair's image names, the first two fields of its pairs line."""
+    return [Pair(*line.split()[:2]) for line in pairs_file(root).read_text(encoding="utf-8").splitlines()]
+
+
+def pairs_file(root: Path) -> Path:
+    return root / "annotations" / f"pairs_{split_of(root)}.txt"
+
+
+def split_of(root: Path) -> str:
+    """The variant's split, cal or val, which names its pairs file and its features directory."""
+    splits = sorted(path.stem.removeprefix("pairs_") for path in (root / "annotations").glob("pairs_*.txt"))
+    if len(splits) != 1:
+        raise ValueError(f"expected one annotations/pairs_<split>.txt in {root}, found {splits}")
+    return splits[0]
+
+
+def pair_inputs(root: Path, pair: Pair) -> dict[str, np.ndarray]:
+    return matcher_inputs(features(root, pair.name0), features(root, pair.name1))
 
 
 def features(root: Path, name: str) -> tuple[np.ndarray, np.ndarray]:
@@ -145,6 +173,23 @@ def features(root: Path, name: str) -> tuple[np.ndarray, np.ndarray]:
     if len(keypoints) != KEYPOINTS:
         raise ValueError(f"{name} has {len(keypoints)} keypoints; the matcher takes {KEYPOINTS} real keypoints")
     return keypoints, descriptors
+
+
+def matcher_inputs(
+    image0: tuple[np.ndarray, np.ndarray], image1: tuple[np.ndarray, np.ndarray]
+) -> dict[str, np.ndarray]:
+    """A pair's matcher inputs from each image's keypoints and descriptors."""
+    return dict(zip(INPUT_SHAPES, (*image_inputs(*image0), *image_inputs(*image1))))
+
+
+def image_inputs(keypoints: np.ndarray, descriptors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One image's matcher inputs [1, 1, 512, 128] and [1, 1, 512, 256] from its 512 keypoints and descriptors."""
+    if keypoints.shape != (KEYPOINTS, 2) or descriptors.shape != (KEYPOINTS, DESCRIPTOR_DIM):
+        raise ValueError(
+            f"the matcher takes {KEYPOINTS} keypoints and descriptors per image, not {keypoints.shape} and "
+            f"{descriptors.shape}"
+        )
+    return encoding(normalized(keypoints))[None, None], np.asarray(descriptors, np.float32)[None, None]
 
 
 def normalized(keypoints: np.ndarray) -> np.ndarray:
@@ -160,28 +205,6 @@ def encoding(normalized_keypoints: np.ndarray) -> np.ndarray:
     return np.repeat(np.concatenate([np.cos(phases), np.sin(phases)], -1), 2, -1)
 
 
-def image_inputs(keypoints: np.ndarray, descriptors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """One image's matcher inputs [1, 1, 512, 128] and [1, 1, 512, 256] from its 512 keypoints and descriptors."""
-    if keypoints.shape != (KEYPOINTS, 2) or descriptors.shape != (KEYPOINTS, DESCRIPTOR_DIM):
-        raise ValueError(
-            f"the matcher takes {KEYPOINTS} keypoints and descriptors per image, not {keypoints.shape} and "
-            f"{descriptors.shape}"
-        )
-    return encoding(normalized(keypoints))[None, None], np.asarray(descriptors, np.float32)[None, None]
-
-
-def matcher_inputs(
-    image0: tuple[np.ndarray, np.ndarray], image1: tuple[np.ndarray, np.ndarray]
-) -> dict[str, np.ndarray]:
-    """A pair's matcher inputs from each image's keypoints and descriptors."""
-    return dict(zip(INPUT_SHAPES, (*image_inputs(*image0), *image_inputs(*image1))))
-
-
-def pair_inputs(root: Path, pair: Pair) -> dict[str, np.ndarray]:
-    """A pair's matcher inputs."""
-    return matcher_inputs(features(root, pair.name0), features(root, pair.name1))
-
-
 def matches(assignment: np.ndarray, threshold: float = MATCH_THRESHOLD) -> np.ndarray:
     """LightGlue's match extraction: mutual best pairs whose assignment exceeds the threshold, as rows (i, j) of
     keypoint indices in image 0 and image 1."""
@@ -192,16 +215,6 @@ def matches(assignment: np.ndarray, threshold: float = MATCH_THRESHOLD) -> np.nd
     rows = np.arange(len(best0))
     keep = (best1[best0] == rows) & (assignment[rows, best0] > threshold)
     return np.stack([rows[keep], best0[keep]], 1)
-
-
-def calibration_inputs(dataset: Path, seed: int, samples: int) -> dict[str, np.ndarray]:
-    """The first pairs of the seeded order, each input stacked along the batch axis."""
-    with opened(dataset) as root:
-        pairs = seeded_pairs(root, seed)
-        if len(pairs) < samples:
-            raise ValueError(f"calibration requires {samples} pairs, the dataset has {len(pairs)}")
-        stacked = [pair_inputs(root, pair) for pair in pairs[:samples]]
-    return {name: np.concatenate([inputs[name] for inputs in stacked]) for name in INPUT_SHAPES}
 
 
 def fidelity_inputs(dataset: Path, seed: int, offset: int, samples: int) -> list[dict[str, np.ndarray]]:

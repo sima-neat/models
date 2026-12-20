@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import random
 import sys
 import tarfile
@@ -16,7 +17,7 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
-from model_registry.errors import ValidationError
+from model_registry.model import load_model as load_metadata
 from onnx import TensorProto, helper, numpy_helper
 from PIL import Image
 
@@ -87,33 +88,78 @@ def test_fidelity_selection_is_the_declared_seeded_val2017_sample(
         calibration.fidelity_names(tmp_path, 42, 1, 10)
 
 
+@pytest.fixture
+def afe_defines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the AFE configuration builders with readable values, so a test sees what reaches quantize()."""
+    defines = sys.modules["afe.apis.defines"]
+    monkeypatch.setattr(defines, "QuantizationParams", lambda **values: values)
+    monkeypatch.setattr(defines, "HistogramMSEMethod", lambda bins: ("histogram_mse", bins))
+    monkeypatch.setattr(defines, "SkipCalibration", lambda: "skip")
+    monkeypatch.setattr(defines, "BiasCorrectionType", SimpleNamespace(REGULAR="regular"))
+    monkeypatch.setattr(defines, "bfloat16_scheme", lambda: "bfloat16")
+    monkeypatch.setattr(defines, "quantization_scheme", lambda **values: ("int", values))
+
+
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a8", "w8a8_mixed"])
-def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType], profile_id: str) -> None:
-    recipe = load_script("compile")
-    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
+def test_each_declared_build_profile_has_its_quantization(
+    load_script: Callable[[str], ModuleType], afe_defines: None, profile_id: str
+) -> None:
+    quantize = load_script("quantize")
+    parameters = quantize.component_parameters(quantize.MODEL_DIR, profile_id, quantize.COMPONENT_ID)
 
-    assert parameters["precision"] == profile_id.removesuffix("_mixed")
-    if profile_id.startswith("w8a8"):
-        assert (parameters["calibration_bins"], parameters["calibration_samples"]) == (2048, 20)
+    config = quantize.quantization_config(parameters)
+
+    if profile_id == "w16a16":
+        assert config == {
+            "calibration_method": "skip",
+            "activation_quantization_scheme": "bfloat16",
+            "weight_quantization_scheme": "bfloat16",
+        }
+        assert "calibration_samples" not in parameters
+    else:
+        # Both W8A8 profiles share one configuration; only the mixed one marks regions.
+        assert config == {
+            "calibration_method": ("histogram_mse", 2048),
+            "activation_quantization_scheme": ("int", {"asymmetric": True, "per_channel": False, "bits": 8}),
+            "weight_quantization_scheme": ("int", {"asymmetric": False, "per_channel": True, "bits": 8}),
+            "biascorr_type": "regular",
+        }
+        assert parameters["calibration_samples"] == 20
     expected_regions = ["attention_core", "norms", "gelu"] if profile_id == "w8a8_mixed" else []
-    assert recipe._bf16_regions(profile_id, parameters) == expected_regions
+    assert parameters.get("bf16_regions", []) == expected_regions
 
 
-def test_bf16_regions_belong_to_a_w8a8_profile_marked_mixed(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
+def test_quantization_rejects_an_undeclared_precision(
+    load_script: Callable[[str], ModuleType], afe_defines: None
+) -> None:
+    quantize = load_script("quantize")
 
-    regions = ["attention_core", "norms"]
-    assert recipe._bf16_regions("w8a8_mixed", {"precision": "w8a8", "bf16_regions": regions}) == regions
-    assert recipe._bf16_regions("w8a8", {"precision": "w8a8"}) == []
-    for profile_id, parameters, message in [
+    with pytest.raises(ValueError, match="unsupported precision: w8a16"):
+        quantize.quantization_config({"precision": "w8a16"})
+
+
+# A hypothetical profile ID, not a declared one, so the conftest does not skip the case model.yaml leaves out.
+@pytest.mark.parametrize(
+    ("profile", "parameters", "message"),
+    [
         ("w8a8", {"precision": "w8a8", "bf16_regions": ["norms"]}, "mixed token"),
         ("w8a8_mixed", {"precision": "w8a8"}, "mixed token"),
         ("w16a16_mixed", {"precision": "w16a16", "bf16_regions": ["norms"]}, "W8A8 build"),
         ("w8a8_mixed", {"precision": "w8a8", "bf16_regions": ["norms", "norms"]}, "distinct"),
         ("w8a8_mixed", {"precision": "w8a8", "bf16_regions": ["decoder"]}, "unknown BF16 regions"),
-    ]:
-        with pytest.raises(ValueError, match=message):
-            recipe._bf16_regions(profile_id, parameters)
+    ],
+)
+def test_bf16_regions_belong_to_a_w8a8_profile_marked_mixed(
+    block_precision: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    parameters: dict[str, Any],
+    message: str,
+) -> None:
+    monkeypatch.setattr(block_precision, "component_parameters", lambda model_dir, profile_id, component: parameters)
+
+    with pytest.raises(ValueError, match=message):
+        block_precision.apply_mixed_precision(_segformer_block_graph(), profile)
 
 
 def test_bf16_check_requires_each_marked_region_to_quantize_bf16(load_script: Callable[[str], ModuleType]) -> None:
@@ -183,13 +229,6 @@ def test_marked_precision_check_names_each_operation_off_its_mark(
         "query (ConvAddActivationOp): bfloat16, expected ['int8'] from ['/model/query/MatMul', '/model/query/Add']",
         "softmax (SoftmaxOp): int8, expected ['bfloat16'] from ['/model/Softmax']",
     ]
-
-
-def test_compile_rejects_an_undeclared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValidationError, match="unknown build profile: w8a16"):
-        recipe.component_parameters(recipe.MODEL_DIR, "w8a16", recipe.COMPONENT_ID)
 
 
 def test_logits_come_back_in_onnx_order(load_script: Callable[[str], ModuleType]) -> None:
@@ -398,9 +437,10 @@ def _segformer_block_graph() -> onnx.ModelProto:
 
 @pytest.fixture
 def block_precision(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    precision = load_script("precision")
-    monkeypatch.setattr(precision, "BF16_REGIONS", BLOCK_REGIONS)
-    return precision
+    """quantize.py with the region counts of one block, so its walks run on _segformer_block_graph."""
+    quantize = load_script("quantize")
+    monkeypatch.setattr(quantize, "BF16_REGIONS", BLOCK_REGIONS)
+    return quantize
 
 
 def test_each_region_finds_its_operations_in_a_block(block_precision: ModuleType) -> None:
@@ -462,22 +502,108 @@ def test_precision_marks_reject_an_unknown_region_or_count(block_precision: Modu
         block_precision.precision_marks(model, ["gelu"])
 
 
-def test_annotation_writes_the_marks_and_keeps_the_interface(tmp_path: Path, block_precision: ModuleType) -> None:
-    path = tmp_path / "model.onnx"
-    onnx.save(_segformer_block_graph(), path)
+def test_mixed_profile_marks_a_copy_that_keeps_the_interface(
+    load_script: Callable[[str], ModuleType], block_precision: ModuleType
+) -> None:
+    model = _segformer_block_graph()
+    source = model.SerializeToString()
 
-    written = block_precision.annotate_bf16_regions(path, ["attention_core", "norms"])
+    marked = block_precision.apply_mixed_precision(model, "w8a8_mixed")
 
-    model = onnx.load(path)
-    annotations = [node for node in model.graph.node if node.op_type == "AnnotatePrecision"]
-    assert written == block_precision.precision_marks(_segformer_block_graph(), ["attention_core", "norms"])
-    assert Counter(written.values()) == {"bfloat16": 10, "int8": 5}
-    assert len(annotations) == 15 and all(node.domain == "ai.sima" for node in annotations)
-    assert [value.name for value in model.graph.output] == ["logits"]
-    assert any(item.domain == "ai.sima" for item in model.opset_import)
+    assert model.SerializeToString() == source
+    regions = ["attention_core", "norms", "gelu"]
+    expected = block_precision.precision_marks(_segformer_block_graph(), regions)
+    assert Counter(expected.values()) == {"bfloat16": 11, "int8": 6}
+    # compile.py reads the marks back from the graph it compiles to check the quantized precision.
+    assert load_script("compile").annotated_precisions(marked) == expected
+    annotations = [node for node in marked.graph.node if node.op_type == "AnnotatePrecision"]
+    assert len(annotations) == 17 and all(node.domain == "ai.sima" for node in annotations)
+    assert [value.name for value in marked.graph.input] == ["pixel_values"]
+    assert [value.name for value in marked.graph.output] == ["logits"]
+    assert any(item.domain == "ai.sima" for item in marked.opset_import)
 
 
-def test_the_full_graph_regions_have_the_declared_operation_counts(load_script: Callable[[str], ModuleType]) -> None:
-    precision = load_script("precision")
+@pytest.mark.parametrize("profile_id", ["w16a16", "w8a8", "w8a8_mixed"])
+def test_compile_model_quantizes_and_compiles_the_profile_graph(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
+    block_precision: ModuleType,
+    afe_defines: None,
+    profile_id: str,
+) -> None:
+    recipe = load_script("compile")
+    source = tmp_path / "model.onnx"
+    onnx.save(_segformer_block_graph(), source)
+    published = source.read_bytes()
+    dataset = tmp_path / "coco.tgz" if profile_id != "w16a16" else None
+    seen: dict[str, Any] = {}
 
-    assert precision.BF16_REGIONS == {"attention_core": 32, "norms": 40, "gelu": 8}
+    class Loaded:
+        def quantize(self, **options: Any) -> Loaded:
+            seen["quantize"] = options
+            return self
+
+        def compile(self, *, output_path: str, **options: Any) -> None:
+            Path(output_path).mkdir(parents=True)
+            (Path(output_path) / f"{seen['quantize']['model_name']}_mpk.tar.gz").write_bytes(b"mpk")
+
+    def importer(path: str, **options: Any) -> str:
+        seen["graph"], seen["importer"] = Path(path), options
+        seen["annotations"] = sum(node.op_type == "AnnotatePrecision" for node in onnx.load(path).graph.node)
+        return "importer"
+
+    checked = []
+    monkeypatch.setattr(recipe, "onnx_source", importer)
+    monkeypatch.setattr(recipe, "load_model", lambda imported, target: Loaded())
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count, name: (name, path, count))
+    monkeypatch.setattr(recipe, "audit_mpk", lambda archive: None)
+    monkeypatch.setattr(recipe, "_check_precision", lambda quantized, marks, regions: checked.append((marks, regions)))
+
+    archive, _ = recipe.compile_model(source, tmp_path / "build", profile_id, dataset)
+
+    assert archive == tmp_path / f"build/model/segformer_b0_ade_512_{profile_id}_mpk.tar.gz"
+    assert archive.read_bytes() == b"mpk"
+    assert seen["importer"] == {"shape_dict": {"pixel_values": (1, 3, 512, 512)}, "layout": "NCHW"}
+    parameters = block_precision.component_parameters(recipe.MODEL_DIR, profile_id, "model")
+    assert seen["quantize"]["quantization_config"] == block_precision.quantization_config(parameters)
+    assert seen["quantize"]["calibration_data"] == (None if dataset is None else ("pixel_values", dataset, 20))
+    # Only the mixed profile compiles a marked copy and checks the precision AFE applied against its marks.
+    assert source.read_bytes() == published
+    if profile_id == "w8a8_mixed":
+        regions = ["attention_core", "norms", "gelu"]
+        assert seen["graph"] != source and seen["annotations"] == 17
+        assert checked == [(block_precision.precision_marks(_segformer_block_graph(), regions), regions)]
+    else:
+        assert (seen["graph"], seen["annotations"], checked) == (source, 0, [])
+
+
+def test_calibrated_profiles_require_a_dataset(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], block_precision: ModuleType
+) -> None:
+    recipe = load_script("compile")
+    source = tmp_path / "model.onnx"
+    onnx.save(_segformer_block_graph(), source)
+
+    with pytest.raises(ValueError, match="w8a8 requires --dataset"):
+        recipe.compile_model(source, tmp_path / "build", "w8a8", None)
+    assert not (tmp_path / "build").exists()
+
+
+def test_compiled_build_holds_one_audited_mpk_and_its_declared_fidelity(
+    compiled: Path, model_dir: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
+    declared = load_metadata(model_dir)["numerical_fidelity"]
+    fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
+
+    assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
+    load_script("compile").audit_mpk(archives[0])
+    assert (fidelity["model_id"], fidelity["build_profile_id"], fidelity["status"]) == (
+        model_dir.name,
+        build_profile,
+        declared["status"],
+    )
+    assert fidelity["dataset"] == {key: declared["dataset"][key] for key in ("id", "variant", "sha256")}
+    assert (fidelity["selection"], fidelity["samples"]) == (declared["selection"], declared["selection"]["samples"])
+    assert [metric["name"] for metric in fidelity["metrics"]] == declared["outputs"]

@@ -48,8 +48,11 @@ def test_vector_surgery_import_does_not_require_onnxruntime(
 
 def test_vector_estimator_runs_both_guidance_branches_in_one_call(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
-    parameters = recipe._component_parameters(load_model(recipe.MODEL_DIR), PROFILE_ID)
-    assert list(parameters) == list(COMPONENT_IDS)
+    parameters = {
+        component_id: recipe.component_parameters(recipe.MODEL_DIR, PROFILE_ID, component_id)
+        for component_id in COMPONENT_IDS
+    }
+    assert [component["id"] for component in load_model(recipe.MODEL_DIR)["components"]] == list(COMPONENT_IDS)
     assert recipe._batch_size(parameters["vector_estimator"]) == 2
     assert recipe._batch_size(parameters["vocoder"]) == 1
     with pytest.raises(ValueError, match="positive"):
@@ -82,7 +85,7 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
     }
     importer, target, quantization = object(), object(), object()
     model = load_model(recipe.MODEL_DIR)
-    parameters = recipe._component_parameters(model, PROFILE_ID)[component_id]
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, PROFILE_ID, component_id)
     model_name = mpk_filename(model, PROFILE_ID, component_id).removesuffix("_mpk.tar.gz")
     batch_size = recipe._batch_size(parameters)
     output_sizes = [int(np.prod(shape)) * 4 * batch_size for shape in contract["outputs"].values()]
@@ -93,8 +96,7 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
 
     class Quantized:
         def compile(
-            self, output_path: str, *, batch_size: int, compress: bool, preserve: bool, log_level: int,
-            layer_norm_use_fp32_intermediates: bool,
+            self, output_path: str, *, batch_size: int, log_level: int, layer_norm_use_fp32_intermediates: bool
         ) -> None:
             assert batch_size == expected_batch
             assert layer_norm_use_fp32_intermediates is True
@@ -137,7 +139,7 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
         module = ModuleType(name)
         module.__dict__.update(attributes)
         monkeypatch.setitem(sys.modules, name, module)
-    monkeypatch.setattr(recipe, "_quantization", lambda _parameters: quantization)
+    monkeypatch.setattr(recipe, "quantization_config", lambda _parameters: quantization)
 
     actual_loaded, actual_quantized, _ = recipe._load_and_quantize(graph, component_id, model_name, parameters, inputs)
     assert (actual_loaded, actual_quantized) == (loaded, quantized)
@@ -145,9 +147,10 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
         with pytest.raises(RuntimeError, match="public output contract mismatch"):
             recipe._compile(quantized, tmp_path, component_id, batch_size)
     else:
-        archive = recipe._compile(quantized, tmp_path, component_id, batch_size)
+        archive, audit = recipe._compile(quantized, tmp_path, component_id, batch_size)
         assert archive.name == mpk_filename(model, PROFILE_ID, component_id)
-        assert recipe.audit_mpk(archive, component_id, batch_size)["output_sizes"] == output_sizes
+        assert audit == recipe.audit_mpk(archive, component_id, batch_size)
+        assert audit["output_sizes"] == output_sizes
 
 
 @pytest.mark.parametrize("content_addressed", [False, True], ids=["declared-names", "content-addressed"])
@@ -249,11 +252,11 @@ def test_build_holds_both_mpks_at_their_batch_sizes_and_the_runtime_data(
     recipe = load_script("compile")
     runtime = load_script("runtime_inputs")
     model = load_model(model_dir)
-    parameters = recipe._component_parameters(model, build_profile)
     _, _, runtime_data_name = conversion_outputs(model_dir)
     for component_id in COMPONENT_IDS:
         archive = compiled / component_id / mpk_filename(model, build_profile, component_id)
-        recipe.audit_mpk(archive, component_id, recipe._batch_size(parameters[component_id]))
+        parameters = recipe.component_parameters(model_dir, build_profile, component_id)
+        recipe.audit_mpk(archive, component_id, recipe._batch_size(parameters))
     with np.load(compiled / runtime_data_name) as archive:
         rope_bank = runtime.validate_rope_bank(archive[runtime.ROPE_TABLE_KEY])
         assert rope_bank.shape == runtime.ROPE_BANK_SHAPE
@@ -276,13 +279,13 @@ def test_quantized_components_agree_with_the_float_graphs(compiled: Path) -> Non
 def test_neither_precision_calibrates(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], precision: str
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
     defines = ModuleType("afe.apis.defines")
     for name in ("QuantizationParams", "SkipCalibration", "bfloat16_scheme", "quantization_scheme"):
         setattr(defines, name, MagicMock(name=name))
     defines.RequantizationMode = SimpleNamespace(sima="sima")
     monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
-    recipe._quantization({"precision": precision})
+    quantize.quantization_config({"precision": precision})
     options = defines.QuantizationParams.call_args.kwargs
     # BF16 activations for both; INT8 per-channel weights only for w8a16.
     assert options["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
@@ -296,4 +299,4 @@ def test_neither_precision_calibrates(
     assert options["calibration_method"] is defines.SkipCalibration.return_value
     assert (options["requantization_mode"], options["per_token_quant"]) == ("sima", False)
     with pytest.raises(ValueError, match="unsupported precision"):
-        recipe._quantization({"precision": "w4a8"})
+        quantize.quantization_config({"precision": "w4a8"})

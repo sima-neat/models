@@ -1,13 +1,16 @@
-"""Split RF-DETR-Seg around TopK and optimize each partition's attention layout."""
+"""Split RF-DETR-Seg around TopK and optimize each partition's attention layout.
+
+convert.py calls prepare_model and validate_float_split. compile.py, quantize.py and the build tests read the
+component interface constants, and quantize.py finds its BF16 regions with this module's graph lookups, so the
+module loads without ONNX Runtime or onnxsim.
+"""
 
 from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import onnx
@@ -24,7 +27,6 @@ MASK_SIZE = IMAGE_SIZE // 4
 BACKBONE_BLOCKS = 12
 WINDOW_BLOCKS = 9
 GLOBAL_ATTENTION_BLOCKS = BACKBONE_BLOCKS - WINDOW_BLOCKS
-FEATURE_TAPS = 4
 DECODER_LAYERS = 4
 
 INPUT = "input"
@@ -47,15 +49,71 @@ BOUNDARY_SHAPES = {
     PROPOSALS: [1, QUERY_COUNT, 4],
 }
 
-# Backbone regions a mixed build profile can run BF16 in an otherwise INT8 backbone.
-BACKBONE_BF16_REGIONS = ("residual", "attention_global", "projector", "head", "outputs")
-# The decoder's transformer computes the boxes and class logits; the mask head and mask product that only
-# the masks need stay INT8.
-DECODER_BF16_REGIONS = ("transformer", "outputs")
-# Each decoder layer has a self-attention softmax and a deformable-attention weight softmax.
-DECODER_SOFTMAXES = 2 * DECODER_LAYERS
-# Operations that only move values. AFE gives most of them the precision their inputs share, but runs a Concat INT8.
-LAYOUT_OPS = {"Reshape", "Transpose", "Slice", "Split", "Concat", "Tile"}
+
+@dataclass
+class GraphIndex:
+    """Lookups over one ONNX graph, built once per rewrite."""
+
+    shapes: dict[str, list[int]]
+    constants: dict[str, np.ndarray]
+    producers: dict[str, onnx.NodeProto]
+    # A None reader marks a graph output.
+    users: defaultdict[str, list[onnx.NodeProto | None]]
+
+
+def prepare_model(source: Path, output_dir: Path) -> tuple[Path, Path]:
+    from onnxsim import simplify
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    full = onnx.load(source)
+    onnx.checker.check_model(full)
+    _validate_source(full)
+    _require_folded(full)
+    full = _remove_noop_masks(full, {"Where": 6, "ScatterND": 1})
+    full = _remove_identities(full, {"Cast": 4, "Expand": 2, "Gather": 2})
+    for old, new in _cut_points(full).items():
+        _rename_value(full, old, new)
+    for name, shape in BOUNDARY_SHAPES.items():
+        _set_value_info(full, name, shape)
+    full = onnx.shape_inference.infer_shapes(full)
+    _validate_source(full)
+    full.ir_version = 8
+    onnx.checker.check_model(full)
+
+    full_path = output_dir / "rf_detr_seg_small_full.onnx"
+    backbone_path, decoder_path = graph_paths(output_dir)
+    onnx.save(full, full_path)
+    onnx.utils.extract_model(str(full_path), str(backbone_path), [INPUT], [FEATURES, SCORES, BOXES])
+    onnx.utils.extract_model(str(full_path), str(decoder_path), [FEATURES, PROPOSALS], OUTPUTS)
+
+    decoder = onnx.load(decoder_path)
+    decoder, valid = simplify(
+        decoder,
+        overwrite_input_shapes={
+            FEATURES: BOUNDARY_SHAPES[FEATURES],
+            PROPOSALS: BOUNDARY_SHAPES[PROPOSALS],
+        },
+        dynamic_input_shape=False,
+        # Keep the mask projections' batched MatMul + Add for quantization instead of Gemm.
+        skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"],
+    )
+    if not valid:
+        raise RuntimeError("RF-DETR decoder simplification failed validation")
+    # onnxsim turns the singleton feature-level axis of the reference points into a Gather.
+    decoder = _remove_identities(decoder, {"Gather": 1})
+    decoder = _optimize_decoder_attention(decoder, DECODER_LAYERS)
+    decoder = _merge_query_sine_embedding(decoder)
+    decoder.ir_version = 8
+    onnx.checker.check_model(decoder)
+    onnx.save(decoder, decoder_path)
+
+    backbone = _optimize_window_attention(onnx.load(backbone_path), WINDOW_BLOCKS)
+    backbone = _fold_backbone_score_scale(backbone, BACKBONE_BLOCKS)
+    backbone = _fold_gelu_constants(backbone, BACKBONE_BLOCKS)
+    backbone.ir_version = 8
+    onnx.checker.check_model(backbone)
+    onnx.save(backbone, backbone_path)
+    return backbone_path, decoder_path
 
 
 def _shape(value: onnx.ValueInfoProto) -> list[int]:
@@ -109,17 +167,6 @@ def _require(condition: bool, message: str) -> None:
 
 def _attributes(node: onnx.NodeProto) -> dict[str, object]:
     return {attribute.name: helper.get_attribute_value(attribute) for attribute in node.attribute}
-
-
-@dataclass
-class GraphIndex:
-    """Lookups over one ONNX graph, built once per rewrite."""
-
-    shapes: dict[str, list[int]]
-    constants: dict[str, np.ndarray]
-    producers: dict[str, onnx.NodeProto]
-    # A None reader marks a graph output.
-    users: defaultdict[str, list[onnx.NodeProto | None]]
 
 
 def _index(model: onnx.ModelProto) -> GraphIndex:
@@ -659,234 +706,9 @@ def _merge_query_sine_embedding(model: onnx.ModelProto) -> onnx.ModelProto:
     return _prune_and_check(model)
 
 
-def _readers(users: defaultdict[str, list[onnx.NodeProto | None]], value: str) -> list[onnx.NodeProto | None]:
-    """Return the operations that read value, looking through layout operations; None is a graph output."""
-    readers = []
-    for user in users[value]:
-        if user is not None and user.op_type in LAYOUT_OPS:
-            for output in user.output:
-                readers.extend(_readers(users, output))
-        else:
-            readers.append(user)
-    return readers
-
-
-def _upstream(
-    producers: dict[str, onnx.NodeProto], values: list[str], stops: Collection[str] = ()
-) -> list[onnx.NodeProto]:
-    """Return the operations that compute values from the graph inputs, constants and stops."""
-    upstream, pending = {}, list(values)
-    while pending:
-        value = pending.pop()
-        node = producers.get(value)
-        if value in stops or node is None or node.name in upstream:
-            continue
-        upstream[node.name] = node
-        pending.extend(node.input)
-    return list(upstream.values())
-
-
-def _backbone_blocks(model: onnx.ModelProto) -> list[dict[str, Any]]:
-    """Find each encoder block's attention, normalizations, LayerScales and residual Adds by structure."""
-    graph = _index(onnx.shape_inference.infer_shapes(model))
-    blocks = []
-    for softmax in model.graph.node:
-        if softmax.op_type != "Softmax" or "/backbone/" not in softmax.name:
-            continue
-        qk = _producer(graph.producers, softmax.input[0], "MatMul")
-        pv = _sole_reader(graph.users, softmax, "MatMul")
-        # Q = Transpose(Reshape(Add(bias, MatMul(norm1(x), weight)))).
-        q_heads = _producer(graph.producers, _producer(graph.producers, qk.input[0], "Transpose").input[0], "Reshape")
-        q_bias = _producer(graph.producers, q_heads.input[0], "Add")
-        q_projection = _producer(
-            graph.producers, next(name for name in q_bias.input if name not in graph.constants), "MatMul"
-        )
-        norm1 = _producer(graph.producers, q_projection.input[0], "LayerNormalization")
-        (dense,) = _readers(graph.users, pv.output[0])
-        _require(dense is not None and dense.op_type == "MatMul", f"attention output projection after {pv.name}")
-        (scale1,) = _readers(graph.users, _sole_reader(graph.users, dense, "Add").output[0])
-        _require(scale1 is not None and scale1.op_type == "Mul", f"LayerScale after {dense.name}")
-        residual1 = _sole_reader(graph.users, scale1, "Add")
-        # The attention residual feeds the MLP's normalization and its residual Add.
-        following = {node.op_type: node for node in graph.users[residual1.output[0]] if node is not None}
-        _require(
-            len(graph.users[residual1.output[0]]) == 2 and sorted(following) == ["Add", "LayerNormalization"],
-            f"MLP normalization and residual after {residual1.name}",
-        )
-        residual2 = following["Add"]
-        scale2 = _producer(
-            graph.producers, next(name for name in residual2.input if name != residual1.output[0]), "Mul"
-        )
-        blocks.append(
-            {
-                "windows": graph.shapes[qk.input[0]][0],
-                "attention": [qk, softmax, pv],
-                "residual": [norm1, scale1, residual1, following["LayerNormalization"], scale2, residual2],
-            }
-        )
-    _require(len(blocks) == BACKBONE_BLOCKS, f"expected {BACKBONE_BLOCKS} backbone blocks, found {len(blocks)}")
-    return blocks
-
-
-def _backbone_region_operations(model: onnx.ModelProto) -> dict[str, list[onnx.NodeProto]]:
-    """Find the operations of each backbone BF16 region by structure."""
-    graph = _index(model)
-    blocks = _backbone_blocks(model)
-    residual = [node for block in blocks for node in block["residual"]]
-    norms = {node.name for node in residual if node.op_type == "LayerNormalization"}
-    # Each feature tap normalizes a block's output for the projector; the projector region starts after them.
-    taps = [
-        reader
-        for block in blocks
-        for reader in graph.users[block["residual"][-1].output[0]]
-        if reader is not None and reader.op_type == "LayerNormalization" and reader.name not in norms
-    ]
-    _require(len(taps) == FEATURE_TAPS, f"expected {FEATURE_TAPS} feature taps, found {len(taps)}")
-    attention = [node for block in blocks if block["windows"] == 1 for node in block["attention"]]
-    _require(len(attention) == 3 * GLOBAL_ATTENTION_BLOCKS, f"expected {GLOBAL_ATTENTION_BLOCKS} global blocks")
-    return {
-        "residual": residual,
-        "attention_global": attention,
-        "projector": _upstream(graph.producers, [FEATURES], {tap.output[0] for tap in taps}),
-        "head": _upstream(graph.producers, [SCORES, BOXES], {FEATURES}),
-        # The operations whose results leave the backbone, and the layout operations after them.
-        "outputs": [node for node in model.graph.node if None in _readers(graph.users, node.output[0])],
-    }
-
-
-def _decoder_region_operations(model: onnx.ModelProto) -> dict[str, list[onnx.NodeProto]]:
-    """Find the operations of each decoder BF16 region by structure."""
-    graph = _index(model)
-    transformer = _upstream(graph.producers, ["dets", "labels"])
-    softmaxes = sum(node.op_type == "Softmax" for node in transformer)
-    _require(softmaxes == DECODER_SOFTMAXES, f"expected {DECODER_SOFTMAXES} decoder softmaxes, found {softmaxes}")
-    return {
-        "transformer": transformer,
-        # The operations whose results leave the decoder, and the layout operations after them.
-        "outputs": [node for node in model.graph.node if None in _readers(graph.users, node.output[0])],
-    }
-
-
-def _promoted(region_operations: dict[str, list[onnx.NodeProto]], regions: list[str]) -> set[str]:
-    """Return the names of the operations the regions run BF16.
-
-    Neat cannot run a component whose outputs mix BF16 and INT8, so only the outputs region promotes the
-    operations that produce them. It marks their layout operations too, because AFE runs a Concat INT8.
-    """
-    promoted = {node.name for region in regions for node in region_operations[region] if node.op_type not in LAYOUT_OPS}
-    outputs = {node.name for node in region_operations["outputs"]}
-    return promoted | outputs if "outputs" in regions else promoted - outputs
-
-
-def _precision_marks(model: onnx.ModelProto, promoted: set[str]) -> dict[str, str]:
-    """Mark the promoted operations bfloat16 and the operations that first read their results int8.
-
-    AFE gives an AnnotatePrecision's precision to the operation producing its input, and each later
-    operation takes the precision its inputs share, so an INT8 mark on each first reader ends a region.
-    """
-    users = _index(model).users
-    marks = dict.fromkeys(promoted, "bfloat16")
-    for node in model.graph.node:
-        if node.name in promoted:
-            for reader in _readers(users, node.output[0]):
-                if reader is not None and reader.name not in promoted:
-                    marks[reader.name] = "int8"
-    return marks
-
-
-def _insert_precision_hints(model: onnx.ModelProto, marks: dict[str, str]) -> None:
-    """Follow each marked operation with an AnnotatePrecision of its mark; readers keep the value names."""
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            _require(len(node.output) == 1, f"one output to annotate at {node.name}")
-            value = node.output[0]
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision=marks[node.name],
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))
-
-
-def annotate_bf16_regions(graph: Path, component_id: str, regions: list[str]) -> dict[str, int]:
-    """Rewrite a component graph to run the regions' operations BF16; return the marks per precision."""
-    model = onnx.load(graph)
-    find_regions = {"backbone": _backbone_region_operations, "decoder": _decoder_region_operations}[component_id]
-    marks = _precision_marks(model, _promoted(find_regions(model), regions))
-    _insert_precision_hints(model, marks)
-    onnx.checker.check_model(model)
-    onnx.save(model, graph)
-    return {precision: list(marks.values()).count(precision) for precision in ("bfloat16", "int8")}
-
-
 def graph_paths(output_dir: Path) -> tuple[Path, Path]:
     """Return where prepare_model writes the backbone and decoder graphs."""
     return tuple(output_dir / f"rf_detr_seg_small_{part}.onnx" for part in ("backbone", "decoder"))
-
-
-def prepare_model(source: Path, output_dir: Path) -> tuple[Path, Path]:
-    from onnxsim import simplify
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    full = onnx.load(source)
-    onnx.checker.check_model(full)
-    _validate_source(full)
-    _require_folded(full)
-    full = _remove_noop_masks(full, {"Where": 6, "ScatterND": 1})
-    full = _remove_identities(full, {"Cast": 4, "Expand": 2, "Gather": 2})
-    for old, new in _cut_points(full).items():
-        _rename_value(full, old, new)
-    for name, shape in BOUNDARY_SHAPES.items():
-        _set_value_info(full, name, shape)
-    full = onnx.shape_inference.infer_shapes(full)
-    _validate_source(full)
-    full.ir_version = 8
-    onnx.checker.check_model(full)
-
-    full_path = output_dir / "rf_detr_seg_small_full.onnx"
-    backbone_path, decoder_path = graph_paths(output_dir)
-    onnx.save(full, full_path)
-    onnx.utils.extract_model(str(full_path), str(backbone_path), [INPUT], [FEATURES, SCORES, BOXES])
-    onnx.utils.extract_model(str(full_path), str(decoder_path), [FEATURES, PROPOSALS], OUTPUTS)
-
-    decoder = onnx.load(decoder_path)
-    decoder, valid = simplify(
-        decoder,
-        overwrite_input_shapes={
-            FEATURES: BOUNDARY_SHAPES[FEATURES],
-            PROPOSALS: BOUNDARY_SHAPES[PROPOSALS],
-        },
-        dynamic_input_shape=False,
-        # Keep the mask projections' batched MatMul + Add for quantization instead of Gemm.
-        skipped_optimizers=["fuse_matmul_add_bias_into_gemm_batched"],
-    )
-    if not valid:
-        raise RuntimeError("RF-DETR decoder simplification failed validation")
-    # onnxsim turns the singleton feature-level axis of the reference points into a Gather.
-    decoder = _remove_identities(decoder, {"Gather": 1})
-    decoder = _optimize_decoder_attention(decoder, DECODER_LAYERS)
-    decoder = _merge_query_sine_embedding(decoder)
-    decoder.ir_version = 8
-    onnx.checker.check_model(decoder)
-    onnx.save(decoder, decoder_path)
-
-    backbone = _optimize_window_attention(onnx.load(backbone_path), WINDOW_BLOCKS)
-    backbone = _fold_backbone_score_scale(backbone, BACKBONE_BLOCKS)
-    backbone = _fold_gelu_constants(backbone, BACKBONE_BLOCKS)
-    backbone.ir_version = 8
-    onnx.checker.check_model(backbone)
-    onnx.save(backbone, backbone_path)
-    return backbone_path, decoder_path
 
 
 def validate_float_split(

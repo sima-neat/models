@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +33,16 @@ def surgery(load_script):
     return load_script("surgery")
 
 
+@pytest.fixture
+def quantize(load_script):
+    return load_script("quantize")
+
+
+@pytest.fixture
+def calibration(load_script):
+    return load_script("calibration")
+
+
 @pytest.mark.parametrize(
     ("profile_id", "backbone"),
     [
@@ -47,20 +59,20 @@ def surgery(load_script):
         ),
     ],
 )
-def test_compile_reads_each_declared_build_profile(compiler, model_dir, profile_id, backbone):
-    assert compiler._component_parameters(load_model(model_dir), profile_id) == {
+def test_compile_reads_each_declared_build_profile(quantize, model_dir, profile_id, backbone):
+    assert quantize.profile_parameters(load_model(model_dir), profile_id) == {
         "backbone": backbone,
         "decoder": DECODER,
     }
 
 
-def test_only_int8_backbones_calibrate(compiler, model_dir):
+def test_only_int8_backbones_calibrate(quantize, model_dir):
     # The W16A16 decoder keeps no INT8 lookup after surgery, so BF16 activations need no ranges.
     metadata = load_model(model_dir)
     for profile in metadata["build_profiles"]:
-        parameters = compiler._component_parameters(metadata, profile["id"])
-        assert not compiler.calibrates(parameters["decoder"]), profile["id"]
-        assert compiler.calibrates(parameters["backbone"]) == (parameters["backbone"]["precision"] == "w8a8")
+        parameters = quantize.profile_parameters(metadata, profile["id"])
+        assert not quantize.calibrates(parameters["decoder"]), profile["id"]
+        assert quantize.calibrates(parameters["backbone"]) == (parameters["backbone"]["precision"] == "w8a8")
 
 
 @pytest.mark.parametrize(
@@ -77,7 +89,7 @@ def test_only_int8_backbones_calibrate(compiler, model_dir):
         "token",
     ],
 )
-def test_component_parameters_reject_undeclared_or_inconsistent_profiles(compiler, model_dir, case):
+def test_component_parameters_reject_undeclared_or_inconsistent_profiles(quantize, model_dir, case):
     metadata = copy.deepcopy(load_model(model_dir))
     profile = metadata["build_profiles"][0]
     backbone, decoder = (binding["parameters"] for binding in profile["components"])
@@ -101,16 +113,16 @@ def test_component_parameters_reject_undeclared_or_inconsistent_profiles(compile
     else:
         backbone.update(precision="w8a8", calibration_bins=1024, calibration_samples=50, bf16_regions=["outputs"])
     with pytest.raises(ValueError):
-        compiler._component_parameters(metadata, "w16a16")
+        quantize.profile_parameters(metadata, "w16a16")
 
 
 @pytest.mark.parametrize("regions", [[], "outputs", ["typo"], ["outputs", "outputs"], [False], [{}]])
-def test_mixed_regions_are_explicit_and_validated(compiler, model_dir, regions):
+def test_mixed_regions_are_explicit_and_validated(quantize, model_dir, regions):
     metadata = copy.deepcopy(load_model(model_dir))
     candidate = [p for p in metadata["build_profiles"] if p["id"] == "w8a8_mixed_w16a16"]
     candidate[0]["components"][0]["parameters"]["bf16_regions"] = regions
     with pytest.raises(ValueError, match="BF16 regions"):
-        compiler._component_parameters(metadata, "w8a8_mixed_w16a16")
+        quantize.profile_parameters(metadata, "w8a8_mixed_w16a16")
 
 
 @pytest.mark.parametrize(
@@ -120,29 +132,40 @@ def test_mixed_regions_are_explicit_and_validated(compiler, model_dir, regions):
         ({"precision": "w16a16"}, False),
     ],
 )
-def test_quantization_config_states_calibration_per_precision(compiler, monkeypatch, parameters, calibrates):
-    for name in ("QuantizationParams", "HistogramMSEMethod", "SkipCalibration", "bfloat16_scheme"):
-        monkeypatch.setattr(compiler, name, MagicMock())
-    monkeypatch.setattr(compiler, "quantization_scheme", lambda **kwargs: kwargs)
-    monkeypatch.setattr(compiler, "BiasCorrectionType", SimpleNamespace(REGULAR="regular"))
+def test_quantization_config_states_calibration_per_precision(quantize, monkeypatch, parameters, calibrates):
+    defines = afe_defines(monkeypatch)
 
-    compiler.quantization_config(parameters)
+    quantize.quantization_config(parameters)
 
-    arguments = compiler.QuantizationParams.call_args.kwargs
+    arguments = defines.QuantizationParams.call_args.kwargs
     if calibrates:
-        compiler.HistogramMSEMethod.assert_called_once_with(parameters["calibration_bins"])
-        assert arguments["calibration_method"] is compiler.HistogramMSEMethod.return_value
+        defines.HistogramMSEMethod.assert_called_once_with(parameters["calibration_bins"])
+        assert arguments["calibration_method"] is defines.HistogramMSEMethod.return_value
     else:
-        assert arguments["calibration_method"] is compiler.SkipCalibration.return_value
+        assert arguments["calibration_method"] is defines.SkipCalibration.return_value
     assert "per_token_quant" not in arguments
     if parameters["precision"] == "w8a8":
         assert arguments["activation_quantization_scheme"] == {"asymmetric": True, "per_channel": False, "bits": 8}
         assert arguments["weight_quantization_scheme"] == {"asymmetric": False, "per_channel": True, "bits": 8}
         assert arguments["biascorr_type"] == "regular"
     else:
-        assert arguments["activation_quantization_scheme"] is compiler.bfloat16_scheme.return_value
-        assert arguments["weight_quantization_scheme"] is compiler.bfloat16_scheme.return_value
+        assert arguments["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
+        assert arguments["weight_quantization_scheme"] is defines.bfloat16_scheme.return_value
         assert "biascorr_type" not in arguments
+
+
+def afe_defines(monkeypatch):
+    """Stand in for the compiler's quantization definitions, which quantization_config imports when called."""
+    defines = SimpleNamespace(
+        QuantizationParams=MagicMock(),
+        HistogramMSEMethod=MagicMock(),
+        SkipCalibration=MagicMock(),
+        bfloat16_scheme=MagicMock(),
+        quantization_scheme=lambda **kwargs: kwargs,
+        BiasCorrectionType=SimpleNamespace(REGULAR="regular"),
+    )
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
+    return defines
 
 
 @pytest.mark.parametrize(
@@ -153,14 +176,13 @@ def test_quantization_config_states_calibration_per_precision(compiler, monkeypa
         ({"precision": "w8a8"}, "W8A8 component must declare calibration_bins"),
     ],
 )
-def test_quantization_config_rejects_undeclared_settings(compiler, monkeypatch, parameters, message):
-    monkeypatch.setattr(compiler, "SkipCalibration", MagicMock())
-    monkeypatch.setattr(compiler, "quantization_scheme", lambda **kwargs: kwargs)
+def test_quantization_config_rejects_undeclared_settings(quantize, monkeypatch, parameters, message):
+    afe_defines(monkeypatch)
     with pytest.raises(ValueError, match=message):
-        compiler.quantization_config(parameters)
+        quantize.quantization_config(parameters)
 
 
-def test_calibration_images_are_selected_only_for_a_calibrated_backbone(compiler, tmp_path):
+def test_calibration_images_are_selected_only_for_a_calibrated_backbone(calibration, tmp_path):
     for index in range(8):
         Image.new("RGB", (2, 2), color=(index, index, index)).save(tmp_path / f"{index}.jpg")
     calibrated = {
@@ -170,15 +192,15 @@ def test_calibration_images_are_selected_only_for_a_calibrated_backbone(compiler
     uncalibrated = {"backbone": {"precision": "w16a16"}, "decoder": {"precision": "w16a16"}}
     selection = {"seed": 42, "offset": 3, "samples": 3}
 
-    assert compiler.calibration_images(uncalibrated, None, tmp_path, selection) == ()
-    names = compiler.calibration_images(calibrated, tmp_path, tmp_path, selection)
-    assert names == compiler.select_images(tmp_path, 42, 0, 3)
+    assert calibration.calibration_names(uncalibrated, None, tmp_path, selection) == ()
+    names = calibration.calibration_names(calibrated, tmp_path, tmp_path, selection)
+    assert names == calibration.select_images(tmp_path, 42, 0, 3)
     with pytest.raises(ValueError, match="require --dataset"):
-        compiler.calibration_images(calibrated, None, tmp_path, selection)
+        calibration.calibration_names(calibrated, None, tmp_path, selection)
     with pytest.raises(ValueError, match="disjoint"):
-        compiler.calibration_images(calibrated, tmp_path, tmp_path, {**selection, "offset": 2})
+        calibration.calibration_names(calibrated, tmp_path, tmp_path, {**selection, "offset": 2})
     with pytest.raises(ValueError, match="same verified dataset"):
-        compiler.calibration_images(calibrated, tmp_path, tmp_path / "other", selection)
+        calibration.calibration_names(calibrated, tmp_path, tmp_path / "other", selection)
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -191,29 +213,16 @@ def test_quantization_enforces_applied_precision_only_for_the_mixed_profile(comp
 
     monkeypatch.setattr(compiler, "load_model", lambda source: SimpleNamespace(quantize=quantize))
     monkeypatch.setattr(compiler, "onnx_source", lambda *args, **kwargs: None)
-    monkeypatch.setattr(compiler, "DataGenerator", lambda data: data)
-    monkeypatch.setattr(compiler, "InputName", str)
-    monkeypatch.setattr(compiler, "convert_data_generator_to_iterable", lambda data: data)
     monkeypatch.setattr(compiler, "quantization_config", lambda parameters: "config")
     monkeypatch.setattr(compiler, "require_mixed_precision", checked.append)
     parameters = {"precision": "w8a8", "calibration_bins": 1024, "calibration_samples": 1}
     if mixed:
         parameters["bf16_regions"] = ["backbone", "nonconv", "outputs"]
-    result = compiler.quantize_component(
-        Path("unused.onnx"), "candidate", parameters, {"input": np.ones((1, 3, 2, 2), np.float32)}
-    )
+    data = object()
+    result = compiler.quantize_component(Path("unused.onnx"), "candidate", parameters, data)
     assert result is quantized
     assert checked == ([quantized] if mixed else [])
-    assert list(calls[0]["calibration_data"]) == ["input"]
-
-
-def test_bf16_activation_components_quantize_without_calibration_data(compiler, monkeypatch):
-    calls = []
-    monkeypatch.setattr(compiler, "load_model", lambda source: SimpleNamespace(quantize=lambda **k: calls.append(k)))
-    monkeypatch.setattr(compiler, "onnx_source", lambda *args, **kwargs: None)
-    monkeypatch.setattr(compiler, "quantization_config", lambda parameters: "config")
-    compiler.quantize_component(Path("unused.onnx"), "backbone", {"precision": "w16a16"}, None)
-    assert calls[0]["calibration_data"] is None
+    assert calls[0]["calibration_data"] is data
 
 
 @pytest.mark.parametrize("case", ["mixed", "ignored", "all_bf16", "ingress_only", "no_convolutions"])
@@ -258,7 +267,11 @@ def test_backbone_phase_calibrates_only_w8a8_and_saves_owned_evaluation_outputs(
     ]
     chosen = object()
     calls = []
+    data = object()
     monkeypatch.setattr(compiler, "load_images", lambda *args: image)
+    monkeypatch.setattr(
+        compiler, "prepare_calibration_data", lambda *args: calls.append(("calibration", *args)) or data
+    )
     monkeypatch.setattr(compiler, "quantize_component", lambda *args: calls.append(args) or chosen)
 
     def execute(model, pixels):
@@ -279,11 +292,13 @@ def test_backbone_phase_calibrates_only_w8a8_and_saves_owned_evaluation_outputs(
     names = ("cal",) if backbone_calibrates else ()
     graph = tmp_path / "backbone.onnx"
     compiler.backbone_phase(graph, "profile", parameters, tmp_path, names, ("eval",), tmp_path)
+    if backbone_calibrates:
+        assert calls.pop(0) == ("calibration", tmp_path, names, "input")
     assert calls[0][0] == graph
     assert calls[0][1] == "dfine_n_profile_backbone"
     assert calls[0][2] is parameters
     if backbone_calibrates:
-        assert list(calls[0][3]) == ["input"] and calls[0][3]["input"] is image
+        assert calls[0][3] is data
     else:
         assert calls[0][3] is None
     assert not (tmp_path / "decoder-calibration.npz").exists()
@@ -294,6 +309,112 @@ def test_backbone_phase_calibrates_only_w8a8_and_saves_owned_evaluation_outputs(
         assert np.all(values["reference_logits"] == 4)
 
 
+@pytest.mark.parametrize("finite", [True, False])
+def test_calibration_data_is_the_finite_nhwc_backbone_input(calibration, monkeypatch, finite):
+    images = np.ones((2, 3, 4, 5), np.float32)
+    if not finite:
+        images[0, 0, 0, 0] = np.nan
+    monkeypatch.setattr(calibration, "load_images", lambda dataset, names: images)
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", SimpleNamespace(InputName=str))
+    monkeypatch.setitem(sys.modules, "afe.core.utils", SimpleNamespace(convert_data_generator_to_iterable=list))
+    monkeypatch.setitem(
+        sys.modules, "sima_utils.data.data_generator", SimpleNamespace(DataGenerator=lambda data: [data])
+    )
+    if not finite:
+        with pytest.raises(ValueError, match="finite float32"):
+            calibration.prepare_calibration_data(Path("unused"), ("a", "b"), "input")
+        return
+    (data,) = calibration.prepare_calibration_data(Path("unused"), ("a", "b"), "input")
+    assert list(data) == ["input"]
+    assert data["input"].shape == (2, 4, 5, 3) and data["input"].flags.c_contiguous
+
+
+def mixed_metadata(model_dir, regions):
+    metadata = copy.deepcopy(load_model(model_dir))
+    (profile,) = [p for p in metadata["build_profiles"] if p["id"] == "w8a8_mixed_w16a16"]
+    profile["components"][0]["parameters"]["bf16_regions"] = regions
+    return metadata
+
+
+def test_compile_rejects_undeclared_regions_before_reading_data(compiler, model_dir, monkeypatch, tmp_path):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("read data or started a phase")
+
+    monkeypatch.setattr(compiler, "load_metadata", lambda directory: mixed_metadata(model_dir, ["typo"]))
+    for name in ("calibration_names", "select_images", "run_phase"):
+        monkeypatch.setattr(compiler, name, unexpected)
+    with pytest.raises(ValueError, match="BF16 regions"):
+        compiler.compile_model(
+            tmp_path / "backbone.onnx",
+            tmp_path / "decoder.onnx",
+            "w8a8_mixed_w16a16",
+            tmp_path,
+            tmp_path,
+            tmp_path / "out",
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_compile_never_falls_back_to_the_unmarked_backbone(compiler, monkeypatch, tmp_path):
+    phases = []
+    monkeypatch.setattr(compiler, "calibration_names", lambda *args: ("cal",))
+    monkeypatch.setattr(compiler, "select_images", lambda *args: ("eval",))
+    monkeypatch.setattr(compiler, "run_phase", lambda target, **arguments: phases.append(target.__name__))
+    with pytest.raises(RuntimeError, match="wrote no marked backbone"):
+        compiler.compile_model(
+            tmp_path / "backbone.onnx",
+            tmp_path / "decoder.onnx",
+            "w8a8_mixed_w16a16",
+            tmp_path,
+            tmp_path,
+            tmp_path / "out",
+        )
+    assert phases == ["prepare_phase"]
+
+
+@pytest.mark.parametrize("marks", [True, False])
+def test_prepare_phase_saves_only_a_marked_copy_of_the_backbone(compiler, monkeypatch, tmp_path, marks):
+    source = tmp_path / "backbone.onnx"
+    onnx.save(regional_graph(), source)
+    published = source.read_bytes()
+    profiles = []
+
+    def apply_mixed_precision(model, profile_id):
+        profiles.append(profile_id)
+        if not marks:
+            return model
+        marked = copy.deepcopy(model)
+        marked.graph.node[0].name = "marked"
+        return marked
+
+    outputs = [np.zeros((1, 1), np.float32), np.ones((1, 1), np.float32)]
+    monkeypatch.setattr(compiler, "session", lambda path: SimpleNamespace(run=lambda names, feed: outputs))
+    monkeypatch.setattr(compiler, "load_images", lambda *args: np.zeros((1, 3, 2, 2), np.float32))
+    monkeypatch.setattr(compiler, "decoder_feed", lambda heads: {})
+    monkeypatch.setattr(compiler, "apply_mixed_precision", apply_mixed_precision)
+    graph = tmp_path / "graphs" / "backbone.onnx"
+    arguments = dict(
+        backbone_source=source,
+        decoder_graph=tmp_path / "decoder.onnx",
+        backbone_graph=graph,
+        dataset=tmp_path,
+        evaluation_names=("eval",),
+        work=tmp_path,
+        profile="w8a8_mixed_w16a16",
+        parameters={"precision": "w8a8", "bf16_regions": ["outputs"]},
+    )
+    if marks:
+        compiler.prepare_phase(**arguments)
+        assert onnx.load(graph).graph.node[0].name == "marked"
+    else:
+        with pytest.raises(RuntimeError, match="marked none"):
+            compiler.prepare_phase(**arguments)
+        assert not graph.exists()
+    assert profiles == ["w8a8_mixed_w16a16"]
+    assert source.read_bytes() == published
+    assert (tmp_path / "reference.npz").is_file()
+
+
 def test_calibration_is_rgb_over_255_and_selection_is_disjoint(load_script, tmp_path):
     calibration = load_script("calibration")
     for i in range(8):
@@ -302,6 +423,19 @@ def test_calibration_is_rgb_over_255_and_selection_is_disjoint(load_script, tmp_
     next_ = calibration.select_images(tmp_path, 42, 3, 2)
     assert not set(first) & set(next_)
     assert first + next_ == calibration.select_images(tmp_path, 42, 0, 5)
+    # A mixed COCO root's val2017 images are scored, so they never calibrate or measure fidelity; cal2017/ images in
+    # nested shards still do.
+    mixed = tmp_path / "coco"
+    for split in ("cal2017", "cal2017/shard_1", "val2017"):
+        (mixed / split).mkdir(parents=True)
+        for i in range(4):
+            Image.new("RGB", (4, 2), (255, 128, 0)).save(mixed / split / f"{i}.jpg")
+    selected = calibration.select_images(mixed, 42, 0, 8)
+    assert sorted(name.rsplit("/", 1)[0] for name in selected) == ["cal2017"] * 4 + ["cal2017/shard_1"] * 4
+    # A validation-only source has no cal2017/, so its nested val2017 images calibrate and measure fidelity.
+    validation = tmp_path / "validation"
+    shutil.copytree(mixed / "val2017", validation / "val2017")
+    assert {name.split("/")[0] for name in calibration.select_images(validation, 42, 0, 4)} == {"val2017"}
     stream = io.BytesIO()
     Image.new("RGB", (4, 2), (255, 128, 0)).save(stream, format="PNG")
     pixels = calibration.preprocess_image(stream.getvalue())
@@ -323,7 +457,7 @@ def test_query_bridge_preserves_memory_and_stable_owned_rows(load_script):
     assert not np.shares_memory(selected, content) and not np.shares_memory(references, refs)
 
 
-def regional_graph(tmp_path):
+def regional_graph():
     h = onnx.helper
 
     def value(name, dimensions=(1, 1, 2, 2), dtype=onnx.TensorProto.FLOAT):
@@ -351,16 +485,14 @@ def regional_graph(tmp_path):
         ir_version=8,
     )
     onnx.checker.check_model(model)
-    path = tmp_path / "regional.onnx"
-    onnx.save(model, path)
-    return path
+    return model
 
 
-def test_regional_policy_keeps_neck_int8_and_freezes_the_complete_float_domain(surgery, tmp_path):
-    path = regional_graph(tmp_path)
-    before = path.read_bytes()
-    policy = surgery.region_precision_map(path, list(surgery.BF16_REGIONS))
-    assert policy["graph_sha256"] == surgery.sha256_file(path)[0]
+def test_regional_policy_keeps_neck_int8_and_freezes_the_complete_float_domain(quantize):
+    model = regional_graph()
+    before = model.SerializeToString()
+    policy = quantize.region_precision_map(model, list(quantize.BF16_REGIONS))
+    assert policy["graph_sha256"] == hashlib.sha256(before).hexdigest()
     assert policy["nodes"] == {
         "/model/backbone/stem/Conv": "bfloat16",
         "/model/encoder/Conv": "int8",
@@ -368,33 +500,30 @@ def test_regional_policy_keeps_neck_int8_and_freezes_the_complete_float_domain(s
         "view": "bfloat16",
         "concat": "bfloat16",
     }
-    assert path.read_bytes() == before
+    assert model.SerializeToString() == before
 
 
-def test_outputs_region_reaches_numerical_producers_without_following_shape_inputs(surgery, tmp_path):
-    path = regional_graph(tmp_path)
-    policy = surgery.region_precision_map(path, ["outputs"])["nodes"]
+def test_outputs_region_reaches_numerical_producers_without_following_shape_inputs(quantize):
+    policy = quantize.region_precision_map(regional_graph(), ["outputs"])["nodes"]
     assert policy["activation"] == policy["view"] == policy["concat"] == "bfloat16"
     assert policy["/model/backbone/stem/Conv"] == policy["/model/encoder/Conv"] == "int8"
     assert "shape" not in policy
 
 
-def test_requested_regions_cannot_silently_stop_matching_after_a_graph_change(surgery, tmp_path):
-    path = regional_graph(tmp_path)
-    graph = onnx.load(path)
-    graph.graph.node[0].name = "/model/renamed/stem/Conv"
-    onnx.save(graph, path)
+def test_requested_regions_cannot_silently_stop_matching_after_a_graph_change(quantize):
+    model = regional_graph()
+    model.graph.node[0].name = "/model/renamed/stem/Conv"
     with pytest.raises(ValueError, match="BF16 regions did not resolve.*backbone"):
-        surgery.region_precision_map(path, list(surgery.BF16_REGIONS))
+        quantize.region_precision_map(model, list(quantize.BF16_REGIONS))
 
 
-def test_regions_do_not_silently_turn_a_mixed_profile_into_all_bf16(surgery, tmp_path):
-    graph, _ = precision_graph(tmp_path)
+def test_regions_do_not_silently_turn_a_mixed_profile_into_all_bf16(quantize):
+    model, _ = precision_graph()
     with pytest.raises(ValueError, match="mixed arithmetic"):
-        surgery.region_precision_map(graph, ["nonconv"])
+        quantize.region_precision_map(model, ["nonconv"])
 
 
-def precision_graph(tmp_path):
+def precision_graph():
     h = onnx.helper
 
     def value(name):
@@ -415,17 +544,13 @@ def precision_graph(tmp_path):
     )
     model.graph.value_info.append(value("hidden"))
     onnx.helper.set_model_props(model, {"contract": "preserved"})
-    graph = tmp_path / "backbone.onnx"
-    onnx.save(model, graph)
-    from model_registry.fetch import sha256_file
-
-    return graph, {"graph_sha256": sha256_file(graph)[0], "nodes": {"first": "int8", "last": "bfloat16"}}
+    digest = hashlib.sha256(model.SerializeToString()).hexdigest()
+    return model, {"graph_sha256": digest, "nodes": {"first": "int8", "last": "bfloat16"}}
 
 
 @pytest.mark.parametrize("case", ["hash", "unknown", "dtype", "not_mixed", "missing", "duplicate"])
-def test_precision_maps_cannot_silently_drift_or_promote_everything(surgery, tmp_path, case):
-    graph, precision_map = precision_graph(tmp_path)
-    original = graph.read_bytes()
+def test_precision_maps_cannot_silently_drift_or_promote_everything(quantize, case):
+    model, precision_map = precision_graph()
     if case == "hash":
         precision_map["graph_sha256"] = "0" * 64
     elif case == "unknown":
@@ -437,37 +562,53 @@ def test_precision_maps_cannot_silently_drift_or_promote_everything(surgery, tmp
     elif case == "missing":
         del precision_map["nodes"]
     else:
-        model = onnx.load(graph)
         model.graph.node[1].name = "first"
-        onnx.save(model, graph)
-        from model_registry.fetch import sha256_file
-
-        precision_map["graph_sha256"] = sha256_file(graph)[0]
-        original = graph.read_bytes()
+        precision_map["graph_sha256"] = hashlib.sha256(model.SerializeToString()).hexdigest()
+    original = model.SerializeToString()
     with pytest.raises(ValueError):
-        surgery.annotate_backbone(graph, precision_map)
-    assert graph.read_bytes() == original
+        quantize.annotate_backbone(model, precision_map)
+    assert model.SerializeToString() == original
 
 
-def test_mixed_uses_bundled_exporter_without_changing_model_metadata(surgery, tmp_path, monkeypatch):
-    graph, precision_map = precision_graph(tmp_path)
+def bundled_exporter(monkeypatch):
+    """Stand in for the bundled INC exporter, which rebuilds GraphProto and drops its internal value_info."""
     seen = []
 
     def annotate_graph(model_graph, nodes):
         seen.append(nodes)
-        # The bundled helper rebuilds GraphProto and drops its internal value_info.
         return onnx.helper.make_graph(model_graph.node, model_graph.name, model_graph.input, model_graph.output)
 
     monkeypatch.setitem(
         sys.modules, "neural_compressor.annotate_precision", SimpleNamespace(annotate_graph=annotate_graph)
     )
-    surgery.annotate_backbone(graph, precision_map)
+    return seen
+
+
+def test_mixed_uses_bundled_exporter_without_changing_model_metadata(quantize, monkeypatch):
+    model, precision_map = precision_graph()
+    seen = bundled_exporter(monkeypatch)
+    quantize.annotate_backbone(model, precision_map)
     assert seen == [precision_map["nodes"]]
-    model = onnx.load(graph)
     assert dict((entry.key, entry.value) for entry in model.metadata_props) == {"contract": "preserved"}
     assert [v.name for v in model.graph.input] == ["input"]
     assert [v.name for v in model.graph.output] == ["output"]
     assert [v.name for v in model.graph.value_info] == ["hidden"]
+    assert ("ai.sima", 1) in [(entry.domain, entry.version) for entry in model.opset_import]
+
+
+@pytest.mark.parametrize("profile_id", ["w16a16", "w8a8_mixed_w16a16"])
+def test_mixed_precision_marks_only_a_copy_for_a_profile_with_regions(quantize, monkeypatch, profile_id):
+    model = regional_graph()
+    before = model.SerializeToString()
+    seen = bundled_exporter(monkeypatch)
+    marked = quantize.apply_mixed_precision(model, profile_id)
+    assert model.SerializeToString() == before
+    if profile_id != "w8a8_mixed_w16a16":
+        assert marked is model and seen == []
+        return
+    assert marked is not model
+    assert seen == [quantize.region_precision_map(model, ["backbone", "nonconv", "outputs"])["nodes"]]
+    assert "ai.sima" in [entry.domain for entry in marked.opset_import]
 
 
 def reference_graph():
@@ -767,7 +908,7 @@ def test_registry_compile_cli_requires_the_profile_invocation(compiler, monkeypa
     backbone, decoder = tmp_path / "backbone.onnx", tmp_path / "decoder.onnx"
     backbone.touch()
     decoder.touch()
-    monkeypatch.setattr(compiler, "compile_model", lambda *args: calls.append(args))
+    monkeypatch.setattr(compiler, "compile_model", lambda *args: calls.append(args) or {})
     monkeypatch.setattr(
         sys,
         "argv",
@@ -814,3 +955,58 @@ def test_compiled_packages_have_native_placement_and_real_checksums(compiler, mo
     assert fidelity["samples"] == 5 and fidelity["selection"]["offset"] >= 50
     assert [m["name"] for m in fidelity["metrics"]] == ["pred_boxes", "pred_logits"]
     assert len(receipt["derived_graphs"]) == 2
+
+
+def write_mpk(path, manifest, names=("model.elf",)):
+    """Write an MPK archive holding manifest and empty files named names."""
+    import tarfile
+
+    with tarfile.open(path, "w:gz") as archive:
+        members = {"model_mpk.json": json.dumps(manifest).encode(), **{name: b"" for name in names}}
+        for name, content in members.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+    return path
+
+
+def package_manifest(compiler, component):
+    """A manifest with one MLA partition and a pass-through EV74 adapter that meets the component's contract."""
+    sizes = {name: int(np.prod(shape)) * 4 for name, shape in compiler.SHAPES[component].items()}
+    outputs = [{"size": int(np.prod(shape)) * 4} for shape in compiler.OUTPUT_SHAPES[component]]
+    return {
+        "input_nodes": [{"name": name, "size": size} for name, size in sizes.items()],
+        "plugins": [
+            {"sequence": 2, "processor": "EV74", "config_params": {"kernel": "pass_through"}, "output_nodes": outputs},
+            {"sequence": 1, "processor": "MLA"},
+        ],
+    }
+
+
+@pytest.mark.parametrize("component", ["backbone", "decoder"])
+def test_audit_accepts_the_component_contract(compiler, tmp_path, component):
+    manifest = package_manifest(compiler, component)
+    assert compiler.audit_mpk(write_mpk(tmp_path / "a_mpk.tar.gz", manifest), component) == manifest
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("versioned_library", "without host model fallback"),
+        ("cpu", "without host model fallback"),
+        ("input", "public input/output contract"),
+        ("kernel", "public input/output contract"),
+    ],
+)
+def test_audit_rejects_fallback_and_contract_drift(compiler, tmp_path, case, message):
+    manifest, names = package_manifest(compiler, "decoder"), ["model.elf"]
+    if case == "versioned_library":
+        names.append("lib/fallback.so.1")
+    elif case == "cpu":
+        manifest["plugins"].append({"sequence": 3, "processor": "CPU"})
+    elif case == "input":
+        manifest["input_nodes"][0]["size"] += 4
+    else:
+        manifest["plugins"][0]["config_params"]["kernel"] = "detessellate"
+    with pytest.raises(ValueError, match=message):
+        compiler.audit_mpk(write_mpk(tmp_path / "a_mpk.tar.gz", manifest, names), "decoder")

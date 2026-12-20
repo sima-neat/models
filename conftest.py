@@ -10,13 +10,16 @@ commented out until it builds.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import io
 import json
-import math
 import sys
 import tarfile
-from collections.abc import Callable, Sequence
+import weakref
+from collections import deque
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -58,6 +61,7 @@ COMPILER_AND_BOARD_MODULES = (
     "faster_coco_eval",
     "faster_coco_eval.core",
     "shapely",
+    "tokenizers",
 )
 MISSING_MODULES = [
     name for name in COMPILER_AND_BOARD_MODULES if importlib.util.find_spec(name.partition(".")[0]) is None
@@ -170,33 +174,63 @@ def declared_sample_scored(model_dir: Path) -> Callable[..., None]:
 
 
 @pytest.fixture
-def load_script(model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], ModuleType]:
-    """Import one of the model's scripts by its path under scripts/, such as "compile" or "calibration"."""
+def write_librispeech() -> Callable[[Path, dict[str, tuple[str, Any]]], None]:
+    """Writes a LibriSpeech test-other split: each <speaker>-<chapter>-<utterance>.wav with its transcript and its
+    PCM16 samples, listed in its chapter's transcript file in the order given."""
+    import wave
+
+    import numpy as np
+
+    def write(directory: Path, recordings: dict[str, tuple[str, Any]]) -> None:
+        for name, (transcript, audio) in recordings.items():
+            speaker, chapter, _ = name.split("-")
+            folder = directory / "test-other" / speaker / chapter
+            folder.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(folder / name), "wb") as stream:
+                stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                stream.writeframes(np.asarray(audio, "<i2").tobytes())
+            with (folder / f"{speaker}-{chapter}.trans.txt").open("a", encoding="utf-8") as listing:
+                listing.write(f"{name.removesuffix('.wav')} {transcript}\n")
+
+    return write
+
+
+@pytest.fixture
+def isolated_script_dir():
+    """Let scripts import their own siblings and utils package by name, including those loaded indirectly.
+
+    Each name, and each submodule such as utils.compile_helpers, comes from the directory while it is isolated;
+    afterwards, even after a failure, the modules of those names loaded before it are back."""
+
+    def owned(names: set[str]) -> list[str]:
+        return [module for module in sys.modules if module.partition(".")[0] in names]
+
+    @contextmanager
+    def isolate(directory: Path) -> Iterator[None]:
+        names = {path.stem for path in directory.glob("*.py")} | {"utils"}
+        previous = {module: sys.modules.pop(module) for module in owned(names)}
+        sys.path.insert(0, str(directory))
+        importlib.invalidate_caches()
+        try:
+            yield
+        finally:
+            sys.path.remove(str(directory))
+            for module in owned(names):
+                del sys.modules[module]
+            sys.modules.update(previous)
+
+    return isolate
+
+
+@pytest.fixture
+def load_script(
+    model_dir: Path, monkeypatch: pytest.MonkeyPatch, isolated_script_dir
+) -> Iterator[Callable[[str], ModuleType]]:
+    """Import a model script by name. Each sibling loads once per test."""
     for name in MISSING_MODULES:
         monkeypatch.setitem(sys.modules, name, MagicMock())
-
-    def load(name: str) -> ModuleType:
-        path = model_dir / "scripts" / f"{name}.py"
-        spec = importlib.util.spec_from_file_location(f"{model_dir.name}_{name.replace('/', '_')}", path)
-        assert spec and spec.loader, f"cannot load {path}"
-        module = importlib.util.module_from_spec(spec)
-        # A script's dataclasses look their module up while it runs.
-        monkeypatch.setitem(sys.modules, spec.name, module)
-        # Scripts import their siblings by name, so another model's sibling must not stand in for this one's.
-        shadowed = {item.stem: sys.modules.pop(item.stem, None) for item in path.parent.glob("*.py")}
-        sys.path.insert(0, str(path.parent))
-        try:
-            spec.loader.exec_module(module)
-        finally:
-            sys.path.remove(str(path.parent))
-            for sibling, previous in shadowed.items():
-                if previous is None:
-                    sys.modules.pop(sibling, None)
-                else:
-                    sys.modules[sibling] = previous
-        return module
-
-    return load
+    with isolated_script_dir(model_dir / "scripts"):
+        yield importlib.import_module
 
 
 class _SavedAsJson(SimpleNamespace):
@@ -239,6 +273,86 @@ def speech_measurement_clock(load_script: Callable[[str], ModuleType], monkeypat
     return clock
 
 
+class _HostTensor:
+    """A PyNeat input tensor stand-in that owns its array and can be weakly referenced. It ignores the layout,
+    image format and memory a script passes, which only the device reads."""
+
+    def __init__(self, array: Any, copy: bool, **metadata: Any) -> None:
+        self.array = array.copy() if copy else array
+
+
+class _HostOutput:
+    """A PyNeat output tensor stand-in. Without a copy it hands out the runner's own buffer, as Core may."""
+
+    def __init__(self, array: Any) -> None:
+        self.array = array
+
+    def to_numpy(self, *, copy: bool) -> Any:
+        return self.array.copy() if copy else self.array
+
+
+class _HostRunner:
+    """A PyNeat runner stand-in whose outputs are predict(*input arrays), computed when a result is taken.
+
+    It returns results in push order and holds queued inputs weakly, so it fails if the caller frees an input
+    before its result or pushes beyond its queue depth. Where predict returns no outputs, pull returns none, as
+    Core's pull does on a timeout.
+    """
+
+    def __init__(self, predict: Callable[..., list[Any]], run_options: Any) -> None:
+        self.predict = predict
+        self.queue_depth = getattr(run_options, "queue_depth", None)
+        self.inputs: list[list[Any]] = []
+        self.queued: deque[list[weakref.ref]] = deque()
+
+    def run(self, tensors: list[_HostTensor], timeout_ms: int) -> list[_HostOutput]:
+        self.inputs.append([tensor.array for tensor in tensors])
+        return self._outputs(tensors)
+
+    def push(self, tensors: list[_HostTensor]) -> bool:
+        assert self.queue_depth is None or len(self.queued) < self.queue_depth, "pushed beyond the queue depth"
+        self.inputs.append([tensor.array for tensor in tensors])
+        self.queued.append([weakref.ref(tensor) for tensor in tensors])
+        return True
+
+    def pull(self, timeout_ms: int) -> SimpleNamespace:
+        tensors = [ref() for ref in self.queued.popleft()] if self.queued else []
+        return SimpleNamespace(tensors=self._outputs(tensors) if tensors else [])
+
+    def close_input(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def _outputs(self, tensors: list[_HostTensor | None]) -> list[_HostOutput]:
+        assert None not in tensors, "an input was released before its result"
+        return [_HostOutput(array) for array in self.predict(*(tensor.array for tensor in tensors))]
+
+
+@pytest.fixture
+def pyneat_runners(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> Callable[[Callable[..., list[Any]]], list[_HostRunner]]:
+    """Run predict on the input arrays in place of the device. Return the runners in build order."""
+    pyneat = MagicMock(__version__="test")
+    pyneat.Tensor.from_numpy.side_effect = _HostTensor
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+
+    def running(predict: Callable[..., list[Any]]) -> list[_HostRunner]:
+        runners: list[_HostRunner] = []
+
+        def build(tensors: list[_HostTensor], run_options: Any = None) -> _HostRunner:
+            runner = _HostRunner(predict, run_options)
+            runners.append(runner)
+            return runner
+
+        pyneat.Model.return_value.build.side_effect = build
+        return runners
+
+    return running
+
+
 @pytest.fixture
 def write_silent_fleurs() -> Callable[[Path, dict[str, int]], None]:
     """Writes a FLEURS test split of silent PCM16 recordings: each file name with its length in seconds, listed
@@ -258,140 +372,18 @@ def write_silent_fleurs() -> Callable[[Path, dict[str, int]], None]:
 
 
 @pytest.fixture
-def write_librispeech() -> Callable[[Path, dict[str, tuple[str, Any]]], None]:
-    """Writes a LibriSpeech test-other split: each <speaker>-<chapter>-<utterance>.wav with its transcript and its
-    PCM16 samples, listed in its chapter's transcript file in the order given."""
-    import wave
-
-    import numpy as np
-
-    def write(directory: Path, recordings: dict[str, tuple[str, Any]]) -> None:
-        for name, (transcript, audio) in recordings.items():
-            speaker, chapter, _ = name.split("-")
-            folder = directory / "test-other" / speaker / chapter
-            folder.mkdir(parents=True, exist_ok=True)
-            with wave.open(str(folder / name), "wb") as stream:
-                stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-                stream.writeframes(np.asarray(audio, "<i2").tobytes())
-            with (folder / f"{speaker}-{chapter}.trans.txt").open("a", encoding="utf-8") as listing:
-                listing.write(f"{name.removesuffix('.wav')} {transcript}\n")
-
-    return write
-
-
-# The fixtures below serve the tests of the Parakeet TDT family: Parakeet TDT and Fluid Speech Pro.
-
-
-@pytest.fixture
-def small_parakeet_tdt() -> Callable[..., tuple[ModuleType, Any]]:
-    """Builds a random two-block Parakeet TDT model from the upstream classes, returned with torch. Its encoder
-    scales its input unless the caller passes scale_input=False."""
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-
-    def build(scale_input: bool = True) -> tuple[ModuleType, Any]:
-        encoder = transformers.ParakeetEncoderConfig(
-            hidden_size=32,
-            intermediate_size=64,
-            num_attention_heads=4,
-            num_hidden_layers=2,
-            num_mel_bins=16,
-            subsampling_conv_channels=8,
-            scale_input=scale_input,
-        )
-        config = transformers.ParakeetTDTConfig(
-            encoder_config=encoder, decoder_hidden_size=24, num_decoder_layers=2, vocab_size=11, blank_token_id=10
-        )
-        torch.manual_seed(0)
-        model = transformers.ParakeetForTDT(config).eval()
-        # Upstream starts these biases at zero, which would leave their part of the attention untested.
-        for block in model.encoder.layers:
-            torch.nn.init.normal_(block.self_attn.bias_u)
-            torch.nn.init.normal_(block.self_attn.bias_v)
-        return torch, model
-
-    return build
-
-
-@pytest.fixture
-def small_frame_cleaner() -> Callable[[ModuleType, ModuleType], Any]:
-    """Builds upstream's frame cleaner block for small_parakeet_tdt's model through surgery.upstream_frame_cleaner,
-    from random tensors as convert.py saves them to frame_cleaner.pt."""
-    # The kernel reaches 7 rows to each side, past the 11 rows of audio in the tests' shorter window.
-    kernel = 15
-
-    def build(torch: ModuleType, surgery: ModuleType) -> Any:
-        generator = torch.Generator().manual_seed(1)
-        shapes = _frame_cleaner_shapes(hidden_size=32, size=16, kernel=kernel)
-        weights = {name: torch.randn(shape, generator=generator) * 0.3 for name, shape in shapes.items()}
-        return surgery.upstream_frame_cleaner({"state_dict": weights, "kernel_size": kernel})
-
-    return build
-
-
-def _frame_cleaner_shapes(hidden_size: int, size: int, kernel: int) -> dict[str, list[int]]:
-    """The shape of each frame cleaner tensor, by its name in frame_cleaner.pt."""
-    return {
-        "ln.weight": [hidden_size],
-        "ln.bias": [hidden_size],
-        "down.weight": [size, hidden_size],
-        "down.bias": [size],
-        "mix.weight": [size, 1, kernel],
-        "mix.bias": [size],
-        "up.weight": [hidden_size, size],
-        "up.bias": [hidden_size],
-    }
-
-
-@pytest.fixture
-def padded_speech_features() -> Callable[[ModuleType, ModuleType, Any, int, int], tuple[Any, Any, Any, Any]]:
-    """Builds seeded features with zeros after the valid frames, and the upstream and exported forms of the
-    padding: the attention mask, and surgery.padding_inputs' masks and bias."""
-    import numpy as np
-
-    def build(torch: ModuleType, surgery: ModuleType, window: Any, valid: int, bins: int) -> tuple[Any, Any, Any, Any]:
-        features = torch.from_numpy(np.random.default_rng(valid).normal(size=(1, window.mel_frames, bins))).float()
-        features[:, valid:] = 0
-        masks, bias = (torch.from_numpy(value) for value in surgery.padding_inputs(window, valid))
-        return features, (torch.arange(window.mel_frames)[None] < valid).long(), masks, bias
-
-    return build
-
-
-@pytest.fixture
-def encoder_mpk_manifest() -> Callable[[Any, ModuleType], dict[str, Any]]:
-    """Builds the manifest a BF16 build of the encoder carries: a cast per input, the MLA segment, a cast back."""
-
-    def build(window: Any, surgery: ModuleType) -> dict[str, Any]:
-        inputs = [{"name": name, "size": math.prod(shape) * 4} for name, shape in window.input_shapes.items()]
-        casts = [
-            {"processor": "EV74", "config_params": {"kernel": "cast_transform", "params": {"out_dtype": "bfloat16"}}}
-            for _ in inputs
-        ]
-        output = {"name": surgery.OUTPUT, "size": math.prod(window.output_shape) * 4}
-        return {
-            "input_nodes": inputs,
-            "plugins": [
-                *casts,
-                {"processor": "MLA", "config_params": {}},
-                {
-                    "processor": "EV74",
-                    "config_params": {"kernel": "cast_transform", "params": {"in_dtype": "bfloat16"}},
-                    "output_nodes": [output],
-                },
-            ],
-        }
-
-    return build
-
-
-@pytest.fixture
 def write_mpk() -> Callable[..., Path]:
-    """Writes an MPK archive at the path: the manifest as model_mpk.json, and each named member empty."""
+    """Writes an MPK archive at the path: the manifest JSON, and each named member empty."""
 
-    def write(path: Path, manifest: dict[str, Any], members: Sequence[str] = ("model.elf",)) -> Path:
+    def write(
+        path: Path,
+        manifest: dict[str, Any],
+        members: Sequence[str] = ("model.elf",),
+        *,
+        manifest_name: str = "model_mpk.json",
+    ) -> Path:
         with tarfile.open(path, "w:gz") as archive:
-            for name, data in [("model_mpk.json", json.dumps(manifest).encode()), *((name, b"") for name in members)]:
+            for name, data in [(manifest_name, json.dumps(manifest).encode()), *((name, b"") for name in members)]:
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 archive.addfile(info, io.BytesIO(data))
@@ -401,160 +393,22 @@ def write_mpk() -> Callable[..., Path]:
 
 
 @pytest.fixture
-def small_parakeet_tdt_config() -> Callable[[int], Any]:
-    """Builds a two-block Parakeet TDT configuration of the hidden size, with a feed-forward four times as wide, no
-    input scaling and no attention bias."""
-    transformers = pytest.importorskip("transformers")
-
-    def build(hidden_size: int) -> Any:
-        encoder = transformers.ParakeetEncoderConfig(
-            hidden_size=hidden_size,
-            intermediate_size=4 * hidden_size,
-            num_attention_heads=4,
-            num_hidden_layers=2,
-            num_mel_bins=16,
-            subsampling_conv_channels=8,
-            scale_input=False,
-            attention_bias=False,
-        )
-        return transformers.ParakeetTDTConfig(
-            encoder_config=encoder, decoder_hidden_size=24, num_decoder_layers=2, vocab_size=11, blank_token_id=10
-        )
-
-    return build
-
-
-@pytest.fixture
-def parakeet_feature_extractor() -> Callable[[dict[str, Any]], Any]:
-    """Builds upstream's feature extractor from the feature_extractor entry of a processor_config.json."""
-    transformers = pytest.importorskip("transformers")
-    pytest.importorskip("librosa")
-
-    def build(settings: dict[str, Any]) -> Any:
-        return transformers.ParakeetFeatureExtractor(
-            **{key: value for key, value in settings.items() if key != "feature_extractor_type"}
-        )
-
-    return build
-
-
-@pytest.fixture
-def nemo_frontend_tensors(parakeet_feature_extractor: Callable[[dict[str, Any]], Any]) -> Callable[..., dict[str, Any]]:
-    """Builds NeMo's log-mel filters and window, as a NeMo checkpoint stores them, from convert.frontend_arrays of
-    the feature extractor the settings describe."""
-
-    def build(convert: ModuleType, settings: dict[str, Any]) -> dict[str, Any]:
-        frontend = convert.frontend_arrays(parakeet_feature_extractor(settings))
-        frontend["mel_filters"] = frontend["mel_filters"][None]
-        return {nemo: frontend[name] for nemo, name in convert.NEMO_FRONTEND_TENSORS.items()}
-
-    return build
-
-
-@pytest.fixture
-def nemo_name() -> Callable[[str], str]:
-    """Turns a transformers Parakeet TDT tensor name into the NeMo name it comes from."""
-    # transformers' names and the NeMo names they come from, in the order that turns one into the other.
-    names = (
-        ("encoder.subsampling.layers.", "encoder.pre_encode.conv."),
-        ("encoder.subsampling.linear.", "encoder.pre_encode.out."),
-        (".conv.norm.", ".conv.batch_norm."),
-        ("relative_k_proj", "linear_pos"),
-        ("q_proj", "linear_q"),
-        ("k_proj", "linear_k"),
-        ("v_proj", "linear_v"),
-        ("o_proj", "linear_out"),
-        ("bias_u", "pos_bias_u"),
-        ("bias_v", "pos_bias_v"),
-        ("decoder.embedding.", "decoder.prediction.embed."),
-        ("decoder.lstm.", "decoder.prediction.dec_rnn.lstm."),
-        ("decoder.decoder_projector.", "joint.pred."),
-        ("encoder_projector.", "joint.enc."),
-        ("joint.head.", "joint.joint_net.2."),
-    )
-
-    def rename(name: str) -> str:
-        for hf, nemo in names:
-            name = name.replace(hf, nemo)
-        return name
-
-    return rename
-
-
-@pytest.fixture
-def frame_cleaner_tensors() -> Callable[[ModuleType, int, int, int], dict[str, Any]]:
-    """Builds random frame cleaner tensors of the sizes, seeded, by their names in frame_cleaner.pt."""
-
-    def build(torch: ModuleType, hidden_size: int, size: int, kernel: int) -> dict[str, Any]:
-        generator = torch.Generator().manual_seed(0)
-        shapes = _frame_cleaner_shapes(hidden_size, size, kernel)
-        return {name: torch.randn(shape, generator=generator) for name, shape in shapes.items()}
-
-    return build
-
-
-# The fixtures below serve the tests of the Nemotron 3.5 ASR Streaming models, one per chunk size.
-
-
-@pytest.fixture
-def nemotron_checkpoint_config() -> Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]]:
-    """Reads the pinned checkpoint's configuration from the model's tests/fixtures/checkpoint_config.json, as
-    surgery.chunk_sizes reads it from transformers, with its processor configuration."""
-
-    def read(model_dir: Path) -> tuple[SimpleNamespace, dict[str, Any]]:
-        document = json.loads((model_dir / "tests/fixtures/checkpoint_config.json").read_text(encoding="utf-8"))
-        encoder = SimpleNamespace(**document["config"]["encoder_config"])
-        return SimpleNamespace(**{**document["config"], "encoder_config": encoder}), document["processor_config"]
-
-    return read
-
-
-@pytest.fixture
-def nemotron_runtime_config(
-    nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
-) -> Callable[[Path, Callable[[str], ModuleType]], dict[str, Any]]:
-    """Builds runtime_config.json as the model's surgery.py writes it for the pinned checkpoint and chunk profile."""
-
-    def build(model_dir: Path, load_script: Callable[[str], ModuleType]) -> dict[str, Any]:
-        pytest.importorskip("onnx")
-        surgery = load_script("surgery")
-        config, processor_config = nemotron_checkpoint_config(model_dir)
-        sizes = surgery.chunk_sizes(surgery.CHUNK_PROFILE, config, processor_config)
-        return surgery.runtime_config(sizes, config, processor_config)
-
-    return build
-
-
-@pytest.fixture
-def nemotron_transcriber() -> Callable[..., Any]:
-    """Builds the model's Transcriber without a DevKit: tensors stay NumPy arrays and the encoder returns marked
-    state outputs. Each encoder call's inputs are kept in the transcriber's `calls`."""
+def numbered_coco(tmp_path: Path) -> Path:
+    """Writes a COCO image archive of lossless 6x4 WebP images: numbers 0 to 20 in cal2017, 21 to 24 in val2017.
+    Each image is (number, 0, 255) in OpenCV's BGR order, so its blue value names it."""
+    cv2 = pytest.importorskip("cv2")
     import numpy as np
 
-    def build(
-        benchmark: ModuleType, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, language: str = "en-US"
-    ) -> Any:
-        transcriber = benchmark.Transcriber.__new__(benchmark.Transcriber)
-        transcriber.config = config
-        transcriber.prompts = {"auto": 101, "en-US": 0}
-        transcriber.language_prompt = transcriber.prompt_index(language)
-        transcriber.filters = transcriber.window = transcriber.predictor = transcriber.joiner = None
-        transcriber.zero_states = {name: "zero" for name in config["state_feedback"].values()}
-        transcriber.zero_states[config["feature_state"]["input"]] = "zero"
-        transcriber.tokenizer = SimpleNamespace(decode=lambda tokens, **_: "Hello")
-        transcriber.tensor = lambda value: value
-        transcriber.calls = []
-
-        def encode(inputs: dict[str, Any]) -> tuple[Any, dict[str, str]]:
-            transcriber.calls.append(dict(inputs))
-            outputs = {output: f"{output}@{len(transcriber.calls)}" for output in config["state_feedback"]}
-            return np.zeros((1, config["chunk_frames"], config["decoder_hidden_size"]), np.float32), outputs
-
-        transcriber.encode = encode
-        monkeypatch.setattr(benchmark, "Decoder", lambda *_: SimpleNamespace(tokens=[1], step=lambda encoded: None))
-        return transcriber
-
-    return build
+    archive = tmp_path / "coco.tgz"
+    with tarfile.open(archive, "w:gz") as stream:
+        for split, numbers in (("cal2017", range(21)), ("val2017", range(21, 25))):
+            for number in numbers:
+                image = np.full((4, 6, 3), (number, 0, 255), np.uint8)
+                content = cv2.imencode(".webp", image, [cv2.IMWRITE_WEBP_QUALITY, 101])[1].tobytes()
+                info = tarfile.TarInfo(f"mini/{split}/{number:012d}.webp")
+                info.size = len(content)
+                stream.addfile(info, io.BytesIO(content))
+    return archive
 
 
 @pytest.fixture
@@ -576,198 +430,6 @@ def write_marked_fleurs() -> Callable[[Path, dict[str, str]], None]:
                 stream.writeframes(audio.tobytes())
             rows.append(f"{position}\t{name}\t{sentence}\t{sentence.lower()}\tx\t{len(audio)}\tFEMALE")
         (directory / "test.tsv").write_text("\n".join(reversed(rows)) + "\n", encoding="utf-8")
-
-    return write
-
-
-@pytest.fixture
-def hugging_face_file_set() -> Callable[[ModuleType], dict[str, Any]]:
-    """Builds the source a model's convert.py expects: a Hugging Face file set of its checkpoint and assets."""
-
-    def build(convert: ModuleType) -> dict[str, Any]:
-        files = [{"path": name} for name in (convert.CHECKPOINT, *convert.ASSETS)]
-        return {"type": "file_set", "entrypoint": convert.CHECKPOINT, "files": files}
-
-    return build
-
-
-@pytest.fixture
-def small_nemotron_asr() -> Callable[[], Any]:
-    """Builds a randomly initialized upstream model with two blocks, small enough to trace in seconds."""
-
-    def build() -> Any:
-        torch = pytest.importorskip("torch")
-        transformers = pytest.importorskip("transformers")
-        torch.manual_seed(0)
-        config = transformers.Nemotron3_5AsrConfig(
-            encoder_config={
-                "model_type": "nemotron_asr_streaming_encoder",
-                "hidden_size": 16,
-                "num_hidden_layers": 2,
-                "num_attention_heads": 2,
-                "intermediate_size": 32,
-                "num_mel_bins": 16,
-                "subsampling_conv_channels": 4,
-                "sliding_window": 5,
-                "attention_bias": False,
-                "convolution_bias": True,
-                "scale_input": True,
-            },
-            decoder_hidden_size=8,
-            num_decoder_layers=2,
-            vocab_size=11,
-            blank_token_id=10,
-            num_prompts=4,
-            prompt_intermediate_size=12,
-            default_prompt_id=1,
-        )
-        model = transformers.Nemotron3_5AsrForRNNT(config).eval()
-        # The default initialization leaves biases at zero, which would hide a bias a rewrite drops.
-        for parameter in model.parameters():
-            torch.nn.init.normal_(parameter, std=0.3)
-        return model
-
-    return build
-
-
-@pytest.fixture
-def nemotron_upstream_trace() -> Callable[[ModuleType, Any, Any, list[Any]], dict[str, Any]]:
-    """Runs upstream's streaming encoder over consecutive chunks through surgery.upstream_chunks, and returns what
-    each replaced module took and returned per chunk, with the encoded output."""
-
-    def trace_chunks(surgery: ModuleType, model: Any, sizes: Any, features: list[Any]) -> dict[str, Any]:
-        trace: dict[str, Any] = {"subsampling": [], "blocks": [[] for _ in model.encoder.layers]}
-        scale = model.encoder.input_scale
-        hooks = [
-            model.encoder.subsampling.register_forward_hook(
-                # The encoder scales this tensor in place afterwards, so the hook keeps a scaled copy.
-                lambda module, arguments, output: trace["subsampling"].append(output.clone() * scale)
-            )
-        ]
-        for index, layer in enumerate(model.encoder.layers):
-            hooks.append(
-                layer.register_forward_hook(
-                    lambda module, arguments, output, index=index: trace["blocks"][index].append(
-                        (arguments[0].clone(), output.clone())
-                    )
-                )
-            )
-        trace["encoded"] = surgery.upstream_chunks(model, sizes, features)
-        for hook in hooks:
-            hook.remove()
-        return trace
-
-    return trace_chunks
-
-
-@pytest.fixture
-def blocks_with_their_own_bias_preparation() -> Callable[[ModuleType, tuple[int, ...]], Any]:
-    """Builds an ONNX graph with one Slice, Transpose and Add per block on the shared attention_bias input, as
-    separate exports leave them; each block slices the key count given for it."""
-    pytest.importorskip("onnx")
-    import numpy as np
-    from model_registry.dependencies import onnx_opset_version
-    from onnx import TensorProto, helper, numpy_helper
-
-    def value(name: str, shape: tuple[int, ...]) -> Any:
-        return helper.make_tensor_value_info(name, TensorProto.FLOAT, list(shape))
-
-    def build(surgery: ModuleType, key_counts: tuple[int, ...]) -> Any:
-        nodes, initializers = [], []
-        scores = "scores"
-        for block, key_count in enumerate(key_counts):
-            prefix = f"b{block:02d}/"
-            for name, values in (("starts", [0]), ("ends", [key_count]), ("axes", [3])):
-                initializers.append(numpy_helper.from_array(np.array(values, np.int64), prefix + name))
-            slice_inputs = [surgery.ATTENTION_BIAS, prefix + "starts", prefix + "ends", prefix + "axes"]
-            nodes.append(helper.make_node("Slice", slice_inputs, [prefix + "sliced"]))
-            nodes.append(helper.make_node("Transpose", [prefix + "sliced"], [prefix + "bias"], perm=[0, 3, 1, 2]))
-            nodes.append(helper.make_node("Add", [scores, prefix + "bias"], [prefix + "scores"]))
-            scores = prefix + "scores"
-        graph = helper.make_graph(
-            nodes,
-            "fixture",
-            [value("scores", (1, 3, 1, 2)), value(surgery.ATTENTION_BIAS, (1, 1, 2, 4))],
-            [value(scores, (1, 3, 1, 2))],
-            initializers,
-        )
-        return helper.make_model(graph, opset_imports=[helper.make_opsetid("", onnx_opset_version())], ir_version=8)
-
-    return build
-
-
-@pytest.fixture
-def write_nemotron_encoder_mpk() -> Callable[[Path, str, dict[str, tuple[int, ...]], dict[str, tuple[int, ...]]], Path]:
-    """Writes an encoder MPK at the path whose manifest casts each given input and output to and from BF16 around
-    one MLA plugin. Each case other than "valid" breaks one property compile.audit_mpk checks; "missing input"
-    leaves the last input out of the manifest."""
-
-    def cast(name: str, shape: tuple[int, ...], source: str, to_bf16: bool) -> dict[str, Any]:
-        sizes = [math.prod(shape) * 4, math.prod(shape) * 2]
-        dtypes = ["float32", "bfloat16"]
-        if not to_bf16:
-            sizes, dtypes = sizes[::-1], dtypes[::-1]
-        layout = [shape[0], *shape[2:], shape[1]]
-        return {
-            "name": name,
-            "processor": "EV74",
-            "config_params": {
-                "kernel": "cast_transform",
-                "params": {
-                    "in_dtype": dtypes[0],
-                    "out_dtype": dtypes[1],
-                    "input_shapes": [layout],
-                    "output_shapes": [layout],
-                },
-            },
-            "input_nodes": [{"name": source, "size": sizes[0]}],
-            "output_nodes": [{"name": name, "size": sizes[1]}],
-        }
-
-    def write(path: Path, case: str, inputs: dict[str, tuple[int, ...]], outputs: dict[str, tuple[int, ...]]) -> Path:
-        input_casts = [cast(f"cast_{i}", shape, name, True) for i, (name, shape) in enumerate(inputs.items())]
-        output_casts = [cast(f"cast_out_{i}", shape, f"MLA_0_{i}", False) for i, shape in enumerate(outputs.values())]
-        mla = {
-            "name": "MLA_0",
-            "processor": "MLA",
-            "config_params": {},
-            "input_nodes": [plugin["output_nodes"][0] for plugin in input_casts],
-            "output_nodes": [plugin["input_nodes"][0] for plugin in output_casts],
-        }
-        final = {
-            "name": "PassThrough",
-            "processor": "EV74",
-            "config_params": {"kernel": "pass_through"},
-            "input_nodes": [plugin["output_nodes"][0] for plugin in output_casts],
-            "output_nodes": [],
-        }
-        plugins = [*input_casts, mla, *output_casts, final]
-        members = ["encoder_mpk.json", "encoder_stage1_mla.elf"]
-        if case == "host stage":
-            plugins.append({"name": "slice", "processor": "EV74", "config_params": {"kernel": "slice_transform"}})
-        elif case == "float32 input":
-            input_casts[0]["config_params"]["params"]["out_dtype"] = "float32"
-        elif case == "padded output":
-            mla["output_nodes"][0] = {**mla["output_nodes"][0], "size": mla["output_nodes"][0]["size"] * 2}
-        elif case == "second ELF":
-            members.append("encoder_stage2_mla.elf")
-        elif case == "shared object":
-            members.append("libhost.so")
-        manifest = {
-            "input_nodes": [
-                {"name": name, "size": math.prod(shape) * 4}
-                for index, (name, shape) in enumerate(inputs.items())
-                if not (case == "missing input" and index == len(inputs) - 1)
-            ],
-            "plugins": plugins,
-        }
-        with tarfile.open(path, "w:gz") as archive:
-            for member in members:
-                data = json.dumps(manifest).encode() if member.endswith(".json") else b"x"
-                info = tarfile.TarInfo(member)
-                info.size = len(data)
-                archive.addfile(info, io.BytesIO(data))
-        return path
 
     return write
 

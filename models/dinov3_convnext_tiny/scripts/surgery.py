@@ -38,6 +38,28 @@ GELU_CUBIC = 0.044715
 SEEDS = range(123, 127)
 
 
+def prepare_model(source: Path, output_dir: Path) -> Path:
+    """Rebuild the network from the checkpoint, export it to model.onnx in output_dir with its constants folded, and
+    check its interface. Returns the graph's path."""
+    import torch
+
+    network = load_network(source)
+    graph = output_dir / "model.onnx"
+    with torch.inference_mode():
+        torch.onnx.export(
+            network,
+            (torch.from_numpy(synthetic(SEEDS.start)),),
+            str(graph),
+            input_names=[INPUT],
+            output_names=list(OUTPUTS),
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    fold_constants(graph)
+    validate_export(graph)
+    return graph
+
+
 def build_network() -> Any:
     """timm's convnext_tiny with num_classes=0 and tanh-form GELUs, returning the class and patch embeddings. torch is
     imported here so the tests can load this script without it."""
@@ -154,25 +176,3 @@ def fold_constants(path: Path) -> None:
 
 def synthetic(seed: int) -> np.ndarray:
     return np.random.RandomState(seed).standard_normal(INTERFACE[INPUT]).astype(np.float32)
-
-
-def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Rebuild the network from the checkpoint, export it to model.onnx in output_dir with its constants folded, and
-    check its interface. Returns the graph's path."""
-    import torch
-
-    network = load_network(source)
-    graph = output_dir / "model.onnx"
-    with torch.inference_mode():
-        torch.onnx.export(
-            network,
-            (torch.from_numpy(synthetic(SEEDS.start)),),
-            str(graph),
-            input_names=[INPUT],
-            output_names=list(OUTPUTS),
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(graph)
-    validate_export(graph)
-    return graph

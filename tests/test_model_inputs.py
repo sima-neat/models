@@ -33,9 +33,12 @@ def _write_directory(root: Path) -> Path:
 
 
 def _write_archive(path: Path, prefix: str = "") -> Path:
+    # The archive holds b.jpg twice more, as tar -r appends a file again and under the other "./" spelling. A
+    # directory holds each path once, so both must list it once.
+    repeats = [(prefix + "coco/cal2017/b.jpg", b"b"), (("" if prefix else "./") + "coco/cal2017/b.jpg", b"b")]
     with tarfile.open(path, "w:gz") as archive:
-        for name, content in FILES.items():
-            member = tarfile.TarInfo(prefix + name)
+        for name, content in [*((prefix + name, content) for name, content in FILES.items()), *repeats]:
+            member = tarfile.TarInfo(name)
             member.size = len(content)
             archive.addfile(member, io.BytesIO(content))
     return path
@@ -48,7 +51,7 @@ def dataset(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
     return _write_archive(tmp_path / "dataset.tar.gz", "./" if request.param.endswith("names") else "")
 
 
-def test_image_names_are_the_sorted_images_without_macos_companions(dataset: Path) -> None:
+def test_image_names_are_the_sorted_unique_images_without_macos_companions(dataset: Path) -> None:
     assert image_names(dataset, (".jpg",)) == ["coco/cal2017/a.JPG", "coco/cal2017/b.jpg"]
 
 
@@ -437,3 +440,123 @@ def test_genai_request_asks_the_served_model_for_the_whole_transcript_in_the_giv
     }
     assert fields == {"model": b"asr", "language": b"auto", "stream": b"false", "file": b"RIFFwav"}
     assert parts[-1] == b"--\r\n"
+
+
+def test_package_reuses_one_build_and_isolates_separate_stage_files(tmp_path):
+    from model_inputs.package import model_package
+
+    encoder = tmp_path / "demo_w8_text_encoder_mpk.tar.gz"
+    detector = tmp_path / "demo_w8_detector_mpk.tar.gz"
+    encoder.touch()
+    detector.touch()
+    assets = tmp_path / "prompt_assets"
+    assets.mkdir()
+    components = {"text_encoder": encoder, "detector": detector}
+
+    with model_package("demo", components, {"prompt_assets": assets}) as package:
+        assert package == tmp_path
+
+    # A stage selects verified files even if the build cache has extra archives.
+    (tmp_path / "demo_other_detector_mpk.tar.gz").touch()
+    with pytest.raises(RuntimeError, match="measurement failed"):
+        with model_package("demo", components, {"prompt_assets": assets}) as staged:
+            assert staged != tmp_path
+            assert {p.resolve() for p in staged.iterdir()} == {encoder, detector, assets}
+            raise RuntimeError("measurement failed")
+
+    assert not staged.exists()
+    assert encoder.exists() and detector.exists() and assets.exists()
+
+
+def test_package_rejects_mixed_components(tmp_path):
+    from model_inputs.package import model_package
+
+    components = {
+        "backbone": tmp_path / "demo_w8_backbone_mpk.tar.gz",
+        "decoder": tmp_path / "demo_w16_decoder_mpk.tar.gz",
+    }
+    for path in components.values():
+        path.touch()
+
+    with pytest.raises(ValueError, match="different builds"), model_package("demo", components):
+        pytest.fail("the staged components cannot belong to one model package")
+
+
+def test_package_accepts_renamed_archive_for_a_single_component(tmp_path):
+    from model_inputs.package import model_package
+
+    archive = tmp_path / "encoder_mpk.tar.gz"
+    archive.touch()
+
+    with model_package("demo", {"encoder": archive}) as package:
+        assert (package / "demo_staged_mpk.tar.gz").samefile(archive)
+
+    assert not package.exists()
+    assert archive.exists()
+
+
+def test_package_rejects_missing_or_misplaced_inputs(tmp_path):
+    from model_inputs.package import model_package
+
+    archive = tmp_path / "demo_w8_backbone_mpk.tar.gz"
+    with pytest.raises(ValueError, match="at least one"), model_package("demo", {}):
+        pytest.fail()
+    with pytest.raises(FileNotFoundError, match="missing backbone"), model_package("demo", {"backbone": archive}):
+        pytest.fail()
+
+    archive.touch()
+    components = {"decoder": archive, "backbone": archive}
+    with pytest.raises(ValueError, match="unexpected demo decoder"), model_package("demo", components):
+        pytest.fail()
+
+    single = {"model": archive}
+    with pytest.raises(FileNotFoundError, match="missing assets"), model_package("demo", single, {"assets": archive}):
+        pytest.fail()
+    with pytest.raises(ValueError, match="invalid package entry"), model_package("demo", single, {"..": tmp_path}):
+        pytest.fail()
+
+
+def test_package_rejects_another_models_archive_before_renaming_it(tmp_path):
+    from model_inputs.package import model_package
+
+    for name in ("resnet_18_w8a8_mpk.tar.gz", "resnet_50_2_w16a16_mpk.tar.gz"):
+        archive = tmp_path / name
+        archive.touch()
+        with pytest.raises(ValueError, match="belongs to resnet_"), model_package("resnet_50", {"model": archive}):
+            pytest.fail("staging would present another model's archive under resnet_50's name")
+
+    detector = tmp_path / "demo_w16a16_w8a8_mixed_detector_mpk.tar.gz"
+    encoder = tmp_path / "other_w16a16_w8a8_mixed_text_encoder_mpk.tar.gz"
+    detector.touch()
+    encoder.touch()
+    components = {"text_encoder": encoder, "detector": detector}
+    with pytest.raises(ValueError, match="text_encoder archive belongs to other"), model_package("demo", components):
+        pytest.fail()
+
+
+def test_package_rejects_one_archive_for_several_components(tmp_path):
+    from model_inputs.package import model_package
+
+    archive = tmp_path / "encoder_mpk.tar.gz"
+    archive.touch()
+    alias = tmp_path / "detector_mpk.tar.gz"
+    alias.symlink_to(archive)
+
+    for detector in (archive, alias):
+        components = {"text_encoder": archive, "detector": detector}
+        with pytest.raises(ValueError, match="text_encoder and detector use the same archive"):
+            with model_package("demo", components):
+                pytest.fail()
+
+
+def test_package_stages_renamed_archives_of_several_components(tmp_path):
+    from model_inputs.package import model_package
+
+    encoder = tmp_path / "text_encoder_mpk.tar.gz"
+    detector = tmp_path / "detector_mpk.tar.gz"
+    encoder.touch()
+    detector.touch()
+
+    with model_package("demo", {"text_encoder": encoder, "detector": detector}) as package:
+        assert (package / "demo_staged_text_encoder_mpk.tar.gz").samefile(encoder)
+        assert (package / "demo_staged_detector_mpk.tar.gz").samefile(detector)

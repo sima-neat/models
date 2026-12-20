@@ -11,7 +11,7 @@ from __future__ import annotations
 import random
 import tarfile
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
@@ -32,6 +32,26 @@ INPUT_SHAPES = {
 }
 # Calibration takes the first pairs of this seeded order.
 SEED = 42
+
+
+def prepare_calibration_data(dataset: Path, sample_count: int) -> Iterable[dict]:
+    """The first pairs of the seeded order as Model Compiler calibration data, one channels-last entry per input."""
+    from afe.apis.defines import InputName
+    from afe.core.utils import convert_data_generator_to_iterable
+    from sima_utils.data.data_generator import DataGenerator
+
+    samples = calibration_inputs(dataset, sample_count)
+    return convert_data_generator_to_iterable(DataGenerator({InputName(name): samples[name] for name in INPUT_SHAPES}))
+
+
+def calibration_inputs(dataset: Path, samples: int) -> dict[str, np.ndarray]:
+    """The first pairs of the seeded order, each input stacked along the batch axis."""
+    with opened(dataset) as root:
+        pairs = seeded_pairs(root)
+        if len(pairs) < samples:
+            raise ValueError(f"calibration requires {samples} pairs, the dataset has {len(pairs)}")
+        stacked = [[*image_inputs(root, name0), *image_inputs(root, name1)] for name0, name1 in pairs[:samples]]
+    return {name: np.concatenate([inputs[index] for inputs in stacked]) for index, name in enumerate(INPUT_SHAPES)}
 
 
 @contextmanager
@@ -67,11 +87,6 @@ def seeded_pairs(root: Path) -> list[tuple[str, str]]:
     return pairs
 
 
-def normalized(keypoints: np.ndarray) -> np.ndarray:
-    size = np.array([IMAGE_WIDTH, IMAGE_HEIGHT], dtype=np.float64)
-    return ((keypoints.astype(np.float64) - size / 2) / (size.max() * 0.7)).astype(np.float32)
-
-
 def image_inputs(root: Path, name: str) -> list[np.ndarray]:
     """One image's keypoints [1, 1, 512, 2], scores [1, 1, 512, 1] and descriptors [1, 1, 512, 256]."""
     directory = root / "cal" / PurePosixPath(name).with_suffix("")
@@ -86,11 +101,6 @@ def image_inputs(root: Path, name: str) -> list[np.ndarray]:
     return [np.ascontiguousarray(value, dtype=np.float32)[None, None] for value in values]
 
 
-def calibration_inputs(dataset: Path, samples: int) -> dict[str, np.ndarray]:
-    """The first pairs of the seeded order, each input stacked along the batch axis."""
-    with opened(dataset) as root:
-        pairs = seeded_pairs(root)
-        if len(pairs) < samples:
-            raise ValueError(f"calibration requires {samples} pairs, the dataset has {len(pairs)}")
-        stacked = [[*image_inputs(root, name0), *image_inputs(root, name1)] for name0, name1 in pairs[:samples]]
-    return {name: np.concatenate([inputs[index] for inputs in stacked]) for index, name in enumerate(INPUT_SHAPES)}
+def normalized(keypoints: np.ndarray) -> np.ndarray:
+    size = np.array([IMAGE_WIDTH, IMAGE_HEIGHT], dtype=np.float64)
+    return ((keypoints.astype(np.float64) - size / 2) / (size.max() * 0.7)).astype(np.float32)

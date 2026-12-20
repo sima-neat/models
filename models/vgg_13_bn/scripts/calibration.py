@@ -1,10 +1,16 @@
-"""VGG-13-BN preprocessing and ImageNet sample selection, shared by compile.py and accuracy.py."""
+"""VGG-13-BN preprocessing and ImageNet sample selection, shared by compile.py and accuracy.py.
+
+compile.py imports prepare_calibration_data for the INT8 calibration and fidelity_samples for the numerical
+fidelity comparison. accuracy.py imports the validation labels on a DevKit, so the module loads without the Model
+Compiler or model_registry: those imports stay inside the functions that use them.
+"""
 
 from __future__ import annotations
 
 import io
 import json
 import random
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -26,6 +32,33 @@ CALIBRATION_SPLIT = "cal2012"
 CALIBRATION_SEED = 42
 VALIDATION_SPLIT = "val2012"
 CLASSES = 1000
+MODEL_DIR = Path(__file__).resolve().parents[1]
+
+
+def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str) -> Iterable[dict]:
+    """The seeded calibration images as AFE calibration data for the graph's one input."""
+    from afe.core.utils import convert_data_generator_to_iterable
+    from sima_utils.data.data_generator import DataGenerator
+
+    return convert_data_generator_to_iterable(DataGenerator({input_name: calibration_samples(dataset, sample_count)}))
+
+
+def calibration_samples(dataset: Path, count: int) -> np.ndarray:
+    """A seeded sample of the calibration images, preprocessed and stacked in NHWC order."""
+    names = split_names(dataset, CALIBRATION_SPLIT)
+    if count > len(names):
+        raise ValueError(f"calibration requires {count} images, but {dataset} has {len(names)}")
+    selected = random.Random(CALIBRATION_SEED).sample(names, count)
+    images = read_images(dataset, selected)
+    return np.stack([preprocess_image(images[name]) for name in selected])
+
+
+def split_names(dataset: Path, split: str) -> list[str]:
+    """The split's images; an archive holds them under its top-level directory."""
+    names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if PurePosixPath(name).parent.name == split]
+    if not names:
+        raise ValueError(f"{dataset} has no images under {split}/")
+    return names
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
@@ -44,14 +77,6 @@ def preprocess_image(content: bytes) -> np.ndarray:
     return (np.asarray(image, dtype=np.float32) * RESCALE - MEAN) / STD
 
 
-def split_names(dataset: Path, split: str) -> list[str]:
-    """The split's images; an archive holds them under its top-level directory."""
-    names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if PurePosixPath(name).parent.name == split]
-    if not names:
-        raise ValueError(f"{dataset} has no images under {split}/")
-    return names
-
-
 def validation_labels(dataset: Path) -> dict[str, int]:
     """Each validation image's class index, from the extracted dataset's labels file."""
     labels = json.loads((dataset / "annotations" / f"labels_{VALIDATION_SPLIT}.json").read_text(encoding="utf-8"))
@@ -61,14 +86,14 @@ def validation_labels(dataset: Path) -> dict[str, int]:
     return {names[annotation["image_id"]]: annotation["category_id"] for annotation in labels["annotations"]}
 
 
-def calibration_samples(dataset: Path, count: int) -> np.ndarray:
-    """A seeded sample of the calibration images, preprocessed and stacked in NHWC order."""
-    names = split_names(dataset, CALIBRATION_SPLIT)
-    if count > len(names):
-        raise ValueError(f"calibration requires {count} images, but {dataset} has {len(names)}")
-    selected = random.Random(CALIBRATION_SEED).sample(names, count)
-    images = read_images(dataset, selected)
-    return np.stack([preprocess_image(images[name]) for name in selected])
+def fidelity_samples(dataset: Path) -> list[np.ndarray]:
+    """The preprocessed calibration images model.yaml declares for the fidelity comparison."""
+    from model_registry.model import load_model
+
+    selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+    return [preprocess_image(images[name]) for name in names]
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:

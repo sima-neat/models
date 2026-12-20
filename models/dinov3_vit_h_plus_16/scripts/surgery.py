@@ -54,6 +54,31 @@ WEIGHTS_FILE = "model.onnx.data"
 MIN_COSINE = 0.99999
 
 
+def prepare_model(source, output_dir):
+    """Export the encoder rebuilt from timm's checkpoint at source to output_dir / model.onnx, with its weights in
+    WEIGHTS_FILE beside it, and return its path."""
+    import torch
+
+    output = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    weights = load_weights(source)
+    encoder = build_encoder(weights)
+    # Release the 6.8 GB float64 checkpoint before export, and the 3.4 GB encoder before onnx.load repacks its weights.
+    del weights
+    # Above 2 GB torch writes each weight to its own file beside the export, so it exports into a directory of its own.
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+        exported = Path(temporary) / output.name
+        with torch.inference_mode():
+            torch.onnx.export(
+                encoder, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(exported), input_names=list(INPUTS),
+                output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+            )
+        del encoder
+        save_export(exported, output)
+    validate_export(output)
+    return output
+
+
 def weight_shapes():
     """The shape of every load_weights entry: timm's DINOv3 ViT-H+/16 state dict and the rotary embedding."""
     shapes = {
@@ -253,28 +278,3 @@ def compare_embeddings(expected, actual):
 
 def synthetic_pixels(seed):
     return np.random.RandomState(seed).standard_normal(INPUTS["pixel_values"]).astype(np.float32)
-
-
-def prepare_model(source, output_dir):
-    """Export the encoder rebuilt from timm's checkpoint at source to output_dir / model.onnx, with its weights in
-    WEIGHTS_FILE beside it, and return its path."""
-    import torch
-
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    weights = load_weights(source)
-    encoder = build_encoder(weights)
-    # Release the 6.8 GB float64 checkpoint before export, and the 3.4 GB encoder before onnx.load repacks its weights.
-    del weights
-    # Above 2 GB torch writes each weight to its own file beside the export, so it exports into a directory of its own.
-    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
-        exported = Path(temporary) / output.name
-        with torch.inference_mode():
-            torch.onnx.export(
-                encoder, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(exported), input_names=list(INPUTS),
-                output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
-            )
-        del encoder
-        save_export(exported, output)
-    validate_export(output)
-    return output

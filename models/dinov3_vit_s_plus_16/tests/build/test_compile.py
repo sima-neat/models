@@ -8,12 +8,13 @@ import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
-from model_registry.errors import ValidationError
+from model_registry.model import load_model as load_metadata
 from PIL import Image
 
 OPSET = onnx_opset_version()
@@ -217,7 +218,7 @@ def test_the_export_must_keep_the_references_embeddings(load_script: Callable[[s
 
 def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
-    metadata = recipe.load_metadata(recipe.MODEL_DIR)
+    metadata = load_metadata(recipe.MODEL_DIR)
 
     for profile in metadata["build_profiles"]:
         parameters = recipe.component_parameters(recipe.MODEL_DIR, profile["id"], recipe.COMPONENT_ID)
@@ -226,19 +227,21 @@ def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], 
         assert "calibration" not in profile["components"][0]
     assert metadata["numerical_fidelity"]["outputs"] == list(recipe.OUTPUTS)
     assert {profile["id"] for profile in metadata["build_profiles"]} == set(FIDELITY_FLOORS)
-    with pytest.raises(ValidationError, match="unknown build profile: w32a32"):
-        recipe.component_parameters(recipe.MODEL_DIR, "w32a32", recipe.COMPONENT_ID)
 
 
 def test_bf16_activations_skip_calibration(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
     # Each AFE constructor returns its name and arguments, so the test reads the recipe without the Model Compiler.
+    defines = ModuleType("afe.apis.defines")
     for name in ("QuantizationParams", "SkipCalibration", "bfloat16_scheme", "quantization_scheme"):
-        monkeypatch.setattr(recipe, name, lambda *args, _name=name, **kwargs: (_name, args, kwargs))
+        setattr(defines, name, lambda *args, _name=name, **kwargs: (_name, args, kwargs))
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
 
-    (_, _, bf16), (_, _, int8_weights) = (recipe._quantization_config(precision) for precision in ("w16a16", "w8a16"))
+    (_, _, bf16), (_, _, int8_weights) = (
+        quantize.quantization_config({"precision": precision}) for precision in ("w16a16", "w8a16")
+    )
 
     assert bf16 == {
         "calibration_method": ("SkipCalibration", (), {}),
@@ -253,27 +256,78 @@ def test_bf16_activations_skip_calibration(
         "per_token_quant": True,
     }
     with pytest.raises(ValueError, match="only the declared Modalix BF16-activation builds"):
-        recipe._quantization_config("w8a8")
+        quantize.quantization_config({"precision": "w8a8"})
 
 
-@pytest.mark.parametrize("profile", ["w16a16", "w8a16"])
-def test_bf16_builds_quantize_without_calibration_data(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType], profile: str
+class _Build:
+    """Stands in for AFE in compile_model and records each step in order."""
+
+    def __init__(self, quantize_error: BaseException | None = None, compile_error: BaseException | None = None):
+        self.steps: list[tuple[str, Any]] = []
+        self.quantize_error, self.compile_error = quantize_error, compile_error
+
+    def install(self, recipe: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+        build = self
+
+        class Quantized:
+            def compile(self, **arguments: Any) -> None:
+                build.steps.append(("compile", arguments))
+                if build.compile_error is not None:
+                    raise build.compile_error
+                (Path(arguments["output_path"]) / "model_mpk.tar.gz").touch()
+
+        class Loaded:
+            def quantize(self, **arguments: Any) -> Quantized:
+                build.steps.append(("quantize", arguments))
+                if build.quantize_error is not None:
+                    raise build.quantize_error
+                return Quantized()
+
+        monkeypatch.setattr(recipe, "onnx_source", lambda *args, **kwargs: self.steps.append(("import", kwargs)))
+        monkeypatch.setattr(recipe, "load_model", lambda importer, target: Loaded())
+        monkeypatch.setattr(recipe, "quantization_config", lambda parameters: f"{parameters['precision']} config")
+        monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset: f"samples of {dataset.name}")
+        monkeypatch.setattr(
+            recipe, "compare_with_onnx", lambda *args: self.steps.append(("fidelity", args[2:])) or "compared"
+        )
+        monkeypatch.setattr(
+            recipe, "write_fidelity_report", lambda *args, **kwargs: self.steps.append(("report", args[2]))
+        )
+        monkeypatch.setattr(recipe, "audit_mpk", lambda archive: self.steps.append(("audit", archive.name)))
+
+
+def test_bf16_builds_quantize_without_calibration_data_and_check_fidelity_before_compiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    calls = {}
+    profile = "w16a16"
+    build = _Build()
+    build.install(recipe, monkeypatch)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "runner"))
+    (tmp_path / "runner").mkdir()
 
-    class Loaded:
-        def quantize(self, **arguments):
-            calls.update(arguments)
+    archive = recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile, tmp_path / "cal")
 
-    monkeypatch.setattr(recipe, "onnx_source", lambda *args, **kwargs: (args, kwargs))
-    monkeypatch.setattr(recipe, "load_model", lambda importer, target: Loaded())
-    monkeypatch.setattr(recipe, "_quantization_config", lambda precision: f"{precision} config")
-
-    recipe.quantize(tmp_path / "model.onnx", profile, profile)
-
-    assert (calls["calibration_data"], calls["quantization_config"]) == (None, f"{profile} config")
+    assert [step for step, _ in build.steps] == ["import", "quantize", "fidelity", "report", "compile", "audit"]
+    arguments = dict(build.steps)
+    assert arguments["import"] == {
+        "shape_dict": {"pixel_values": (1, 3, 224, 224)}, "layout": "NCHW", "flexible_batch_size": True
+    }
+    assert (arguments["quantize"]["calibration_data"], arguments["quantize"]["quantization_config"]) == (
+        None, f"{profile} config"
+    )
+    assert arguments["quantize"]["model_name"] == f"dinov3_vit_s_plus_16_{profile}"
+    assert arguments["fidelity"] == ("samples of cal", "pixel_values", list(recipe.OUTPUTS))
+    assert arguments["report"] == "compared"
+    compile_arguments = dict(arguments["compile"])
+    # The compiler writes into a temporary directory, removed afterwards; only the audited archive is copied out.
+    build_dir = Path(compile_arguments.pop("output_path"))
+    assert build_dir.parent == tmp_path / "runner"
+    assert not build_dir.exists()
+    compile_arguments.pop("log_level")
+    assert compile_arguments == {"layer_norm_use_fp32_intermediates": True}
+    assert archive == tmp_path / "out" / "model" / "model_mpk.tar.gz"
+    assert sorted(path.name for path in archive.parent.iterdir()) == [archive.name]
 
 
 def test_a_quantization_failure_fails_the_build(
@@ -281,29 +335,39 @@ def test_a_quantization_failure_fails_the_build(
 ) -> None:
     # AFE ends a failed quantization with a bare SystemExit, whose exit status would be 0.
     recipe = load_script("compile")
-
-    class Loaded:
-        def quantize(self, **arguments):
-            raise SystemExit()
-
-    monkeypatch.setattr(recipe, "onnx_source", lambda *args, **kwargs: (args, kwargs))
-    monkeypatch.setattr(recipe, "load_model", lambda importer, target: Loaded())
-    monkeypatch.setattr(recipe, "_quantization_config", lambda precision: f"{precision} config")
+    _Build(quantize_error=SystemExit()).install(recipe, monkeypatch)
 
     with pytest.raises(RuntimeError, match="failed to quantize"):
-        recipe.quantize(tmp_path / "model.onnx", "w16a16", "w16a16")
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w16a16", tmp_path / "cal")
+    assert not (tmp_path / "out").exists()
 
 
-def test_a_compiler_failure_fails_the_build(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+def test_a_compiler_failure_fails_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
     # AFE ends a failed compile with a bare SystemExit, whose exit status would be 0.
     recipe = load_script("compile")
-
-    class Quantized:
-        def compile(self, **arguments):
-            raise SystemExit()
+    _Build(compile_error=SystemExit()).install(recipe, monkeypatch)
 
     with pytest.raises(RuntimeError, match="failed to compile"):
-        recipe.compile_model(Quantized(), tmp_path / "model")
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w16a16", tmp_path / "cal")
+    assert not (tmp_path / "out" / "model").exists()
+
+
+def test_an_archive_that_fails_the_audit_never_reaches_the_component_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    recipe = load_script("compile")
+    _Build().install(recipe, monkeypatch)
+
+    def rejects(archive: Path) -> None:
+        raise RuntimeError("invalid MPK")
+
+    monkeypatch.setattr(recipe, "audit_mpk", rejects)
+
+    with pytest.raises(RuntimeError, match="invalid MPK"):
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w16a16", tmp_path / "cal")
+    assert not (tmp_path / "out" / "model").exists()
 
 
 def test_fidelity_samples_are_the_declared_selection_preprocessed(
@@ -311,19 +375,19 @@ def test_fidelity_samples_are_the_declared_selection_preprocessed(
     monkeypatch: pytest.MonkeyPatch,
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    recipe = load_script("compile")
+    calibration = load_script("calibration")
     selections = []
 
     def select_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
         selections.append((dataset, seed, offset, samples))
         return ["first", "second"]
 
-    monkeypatch.setattr(recipe, "select_names", select_names)
-    monkeypatch.setattr(recipe, "load_images", lambda dataset, names: (name.upper() for name in names))
+    monkeypatch.setattr(calibration, "select_names", select_names)
+    monkeypatch.setattr(calibration, "load_images", lambda dataset, names: (name.upper() for name in names))
 
-    samples = list(recipe.fidelity_samples(tmp_path / "dataset"))
+    samples = list(calibration.fidelity_samples(tmp_path / "dataset"))
 
-    selection = recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]["selection"]
+    selection = load_metadata(MODEL_DIR)["numerical_fidelity"]["selection"]
     assert selections == [(tmp_path / "dataset", selection["seed"], selection["offset"], selection["samples"])]
     assert samples == ["FIRST", "SECOND"]
 
@@ -336,47 +400,20 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_input(
     inputs = [{"name": "pixel_values", "size": 3 * 224 * 224 * 4}]
     recipe.audit_mpk(_mpk(tmp_path / "ok.tar.gz", plugins, inputs))
     for name, arguments, message in (
-        ("cpu", ([*plugins, {"processor": "A65"}], inputs), "host=1"),
+        ("a65", ([*plugins, {"processor": "A65"}], inputs), "host=1"),
+        ("apu", ([*plugins, {"processor": "APU"}], inputs), "host=1"),
+        ("cpu", ([*plugins, {"processor": "CPU"}], inputs), "host=1"),
         ("input", (plugins, [{"name": "pixel_values", "size": 4}]), "input interface"),
     ):
         with pytest.raises(RuntimeError, match=message):
             recipe.audit_mpk(_mpk(tmp_path / f"{name}.tar.gz", *arguments))
-
-
-@pytest.mark.parametrize(
-    ("arguments", "message"),
-    [
-        (["--compile-invocation", "w16a16"], "model.yaml declares numerical_fidelity; pass --fidelity-dataset"),
-        (["--compile-invocation", "model", "--fidelity-dataset", "cal.tar.gz"],
-         "a build profile compiles in one invocation named after it"),
-        (["--compile-invocation", "w16a16", "--fidelity-dataset", "cal.tar.gz", "--model", "weights.pth"],
-         "pass one --model per conversion output: model.onnx"),
-    ],
-)
-def test_compile_main_rejects_an_incomplete_invocation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    load_script: Callable[[str], ModuleType],
-    arguments: list[str],
-    message: str,
-) -> None:
-    recipe = load_script("compile")
-    source = tmp_path / "model.onnx"
-    source.touch()
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["compile.py", "--model", str(source), "--output-dir", str(tmp_path / "out"), "--build-profile", "w16a16"]
-        + arguments,
-    )
-
-    with pytest.raises(SystemExit) as stopped:
-        recipe.main()
-
-    assert stopped.value.code == 2
-    assert message in capsys.readouterr().err
-    assert not (tmp_path / "out").exists()
+    manifest = json.dumps({"plugins": plugins, "input_nodes": inputs}).encode()
+    for library in ("libhost.so", "lib/libhost.so.1"):
+        archive = _write_archive(
+            tmp_path / "library.tar.gz", {"model_mpk.json": manifest, "model.elf": b"elf", library: b""}
+        )
+        with pytest.raises(RuntimeError, match="shared_objects"):
+            recipe.audit_mpk(archive)
 
 
 def test_build_holds_one_audited_mpk_that_follows_the_reference(

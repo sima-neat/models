@@ -85,7 +85,7 @@ def test_source_must_be_the_pinned_checkpoint(converter: ModuleType):
 
 def test_bf16_regions_match_the_converted_graph(converted: Path, load_script: Callable[[str], ModuleType]):
     # The mixed build's region walks must find exactly their declared operations in the exported graph.
-    precision = load_script("precision")
-    marks = precision.precision_marks(onnx.load(converted), list(precision.BF16_REGIONS))
+    quantize = load_script("quantize")
+    marks = quantize.precision_marks(onnx.load(converted), list(quantize.BF16_REGIONS))
 
-    assert sum(mark == "bfloat16" for mark in marks.values()) == sum(precision.BF16_REGIONS.values())
+    assert sum(mark == "bfloat16" for mark in marks.values()) == sum(quantize.BF16_REGIONS.values())

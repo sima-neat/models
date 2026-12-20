@@ -9,6 +9,10 @@ CalibrationSet holds samples spread over the earlier clips and frames spread ove
 Frames are stretched to 1024x1024 with Pillow's bicubic resize and normalized with the ImageNet mean and standard
 deviation, as EdgeTAM's video predictor loads them. The tracker below follows transformers' EdgeTAM video model:
 see surgery.py for each graph's inputs and outputs.
+
+compile.py tracks the clips in its own process, hands each component's CalibrationSet to the process that quantizes
+that component, and there calls prepare_calibration_data. The module imports AFE only inside that function and
+PyTorch and ONNX Runtime only inside the tracker's functions, so host tests import it without them.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ import io
 import pickle
 import random
 import tarfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -90,6 +95,20 @@ class DavisCal:
     def object_ids(self, sequence: str, frame: str) -> np.ndarray:
         """The frame's palette mask: 0 is background, value k is object k."""
         return np.asarray(Image.open(io.BytesIO(self.read(f"annotations/{sequence}/{frame}.png"))))
+
+
+def prepare_calibration_data(component: str, samples: list[dict[str, np.ndarray]]) -> Iterable[dict]:
+    """Return one component's CalibrationSet samples as AFE calibration data: one channels-last entry per graph input
+    in INTERFACES order, the samples stacked along the batch axis in their order."""
+    from afe.apis.defines import InputName
+    from afe.core.utils import convert_data_generator_to_iterable
+    from sima_utils.data.data_generator import DataGenerator
+
+    stacked = {
+        InputName(name): np.concatenate([channels_last(sample[name]) for sample in samples])
+        for name in INTERFACES[component]["inputs"]
+    }
+    return convert_data_generator_to_iterable(DataGenerator(stacked))
 
 
 def _davis_path(name: str) -> str:
@@ -326,3 +345,8 @@ def calibration_sets(
             raise ValueError(f"{component} needs {count} calibration samples; {len(inputs)} were tracked")
         sets[component] = CalibrationSet(spread(inputs, count), spread(checking[component], check_frames))
     return sets
+
+
+def channels_last(value: np.ndarray) -> np.ndarray:
+    """A 4D NCHW value as the NHWC layout AFE takes; other values unchanged."""
+    return np.ascontiguousarray(value.transpose(0, 2, 3, 1)) if value.ndim == 4 else value

@@ -11,7 +11,6 @@ from types import ModuleType
 import numpy as np
 import onnx
 import pytest
-from model_registry.errors import ValidationError
 from model_registry.model import load_model as load_metadata
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -137,56 +136,102 @@ def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str]
         "calibration_bins": 2048,
         "calibration_samples": 20,
     }
-    with pytest.raises(ValidationError, match="unknown build profile: w4a8"):
-        compile_module.component_parameters(model_dir, "w4a8", component_id)
 
 
 @pytest.mark.parametrize(
-    ("precision", "calibrates", "per_token"), [("w8a8", True, False), ("w8a16", False, True), ("w16a16", False, False)]
+    ("profile_id", "calibrates", "per_token"), [("w8a8", True, False), ("w8a16", False, True), ("w16a16", False, False)]
 )
 def test_quantization_calibrates_only_int8_activations(
-    load_script: Callable[[str], ModuleType], precision: str, calibrates: bool, per_token: bool
+    load_script: Callable[[str], ModuleType], profile_id: str, calibrates: bool, per_token: bool
 ) -> None:
+    quantize = load_script("quantize")
     compile_module = load_script("compile")
+    defines = sys.modules["afe.apis.defines"]
 
-    compile_module._quantization(precision, 2048 if calibrates else None)
-
-    arguments = compile_module.QuantizationParams.call_args.kwargs
-    calibration = (
-        compile_module.HistogramMSEMethod.return_value if calibrates else compile_module.SkipCalibration.return_value
+    quantize.quantization_config(
+        compile_module.component_parameters(compile_module.MODEL_DIR, profile_id, compile_module.COMPONENT_ID)
     )
+
+    arguments = defines.QuantizationParams.call_args.kwargs
+    calibration = defines.HistogramMSEMethod.return_value if calibrates else defines.SkipCalibration.return_value
     assert arguments["calibration_method"] is calibration
     assert arguments.get("per_token_quant", False) is per_token
     if calibrates:
-        compile_module.HistogramMSEMethod.assert_called_once_with(2048)
+        defines.HistogramMSEMethod.assert_called_once_with(2048)
+        assert arguments["biascorr_type"] is defines.BiasCorrectionType.REGULAR
 
 
-@pytest.mark.parametrize("precision", ["w16a16", "w8a16", "w8a8"])
+def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str], ModuleType]) -> None:
+    quantize = load_script("quantize")
+
+    with pytest.raises(ValueError, match="unsupported precision: w4a8"):
+        quantize.quantization_config({"precision": "w4a8"})
+
+
+def test_calibration_data_feeds_the_seeded_images_to_the_named_input(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    calibration = load_script("calibration")
+    samples = np.zeros((2, 480, 640, 1), np.float32)
+    requested = []
+    monkeypatch.setattr(calibration, "calibration_images", lambda dataset, count: requested.append(count) or samples)
+
+    data = calibration.prepare_calibration_data(Path("hpatches.tgz"), 2, "image")
+
+    defines = sys.modules["afe.apis.defines"]
+    generator = sys.modules["sima_utils.data.data_generator"].DataGenerator
+    defines.InputName.assert_called_once_with("image")
+    ((feeds,), _) = generator.call_args
+    assert requested == [2]
+    assert list(feeds) == [defines.InputName.return_value] and feeds[defines.InputName.return_value] is samples
+    assert data is sys.modules["afe.core.utils"].convert_data_generator_to_iterable.return_value
+
+
+@pytest.mark.parametrize("profile_id", ["w16a16", "w8a16", "w8a8"])
 def test_only_the_int8_build_quantizes_with_calibration_data(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_script: Callable[[str], ModuleType],
-    precision: str,
+    profile_id: str,
 ) -> None:
     compile_module = load_script("compile")
-    parameters = {"precision": precision}
-    if precision == "w8a8":
-        parameters |= {"calibration_bins": 2048, "calibration_samples": 2}
-    monkeypatch.setattr(compile_module, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
+    requested, checked = [], []
     monkeypatch.setattr(compile_module, "validate_source", lambda source: None)
-    monkeypatch.setattr(compile_module, "check_quantized_keypoints", lambda source, quantized: (1.0, 1.0))
     monkeypatch.setattr(
-        compile_module, "calibration_images", lambda dataset, count: np.zeros((count, 480, 640, 1), np.float32)
+        compile_module, "check_quantized_keypoints", lambda source, quantized: checked.append(quantized)
+    )
+    monkeypatch.setattr(
+        compile_module,
+        "prepare_calibration_data",
+        lambda dataset, count, input_name: requested.append((count, input_name)) or "data",
     )
 
     with pytest.raises(RuntimeError, match="expected one MPK"):
-        compile_module.compile_model(tmp_path / "model.onnx", tmp_path / "out", precision, tmp_path / "hpatches.tgz")
+        compile_module.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile_id, tmp_path / "hpatches.tgz")
 
-    data = compile_module.load_model.return_value.quantize.call_args.kwargs["calibration_data"]
-    if precision == "w8a8":
-        assert data is compile_module.convert_data_generator_to_iterable.return_value
+    compile_module.onnx_source.assert_called_once_with(
+        str(tmp_path / "model.onnx"), shape_dict={"image": (1, 1, 480, 640)}, layout="NCHW", flexible_batch_size=True
+    )
+    quantize = compile_module.load_model.return_value.quantize
+    # The FP32 gate checks the quantized model before it compiles.
+    assert checked == [quantize.return_value]
+    assert quantize.call_args.kwargs["model_name"] == f"superpoint_{profile_id}"
+    if profile_id == "w8a8":
+        assert requested == [(20, "image")]
+        assert quantize.call_args.kwargs["calibration_data"] == "data"
     else:
-        assert data is None
+        assert requested == []
+        assert quantize.call_args.kwargs["calibration_data"] is None
+
+
+def test_the_int8_build_requires_a_calibration_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    compile_module = load_script("compile")
+    monkeypatch.setattr(compile_module, "validate_source", lambda source: None)
+
+    with pytest.raises(ValueError, match="w8a8 requires --dataset"):
+        compile_module.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", None)
 
 
 @pytest.mark.parametrize("case", ["valid", "shape"])
@@ -244,3 +289,12 @@ def test_model_preserves_compilation_and_licence_settings() -> None:
     assert [profile["id"] for profile in model["build_profiles"]] == ["w16a16", "w8a8", "w8a16"]
     assert model["license"]["redistribution"] == "restricted"
     assert model["license"]["spdx"] == "LicenseRef-MagicLeap-Noncommercial-Research"
+
+
+def test_compiled_build_holds_one_audited_mpk(
+    compiled: Path, model_dir: Path, build_profile: str, load_script: Callable[[str], ModuleType]
+) -> None:
+    archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
+
+    assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
+    load_script("compile").audit_mpk(archives[0])

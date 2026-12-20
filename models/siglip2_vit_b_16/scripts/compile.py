@@ -1,11 +1,34 @@
 #!/usr/bin/env python3
-"""Compile SigLIP 2's two converted encoders and measure fidelity.
+r"""Compile SigLIP 2's two converted encoders with BF16 activations and no calibration, then measure their fidelity.
 
-BF16 activations need no calibration. Image fidelity uses the declared dataset selection; text fidelity
-compares every fixed prompt the conversion prepared against the converted FP32 ONNX.
+It takes one --model per conversion output: both encoder graphs, the tokenizer and token embedding table that ship
+beside the text encoder MPK, and the fidelity prompts. Run it from the repository root in a Model Compiler environment
+with this checkout's tools installed (step 5 of docs/getting-started.md), on the outputs the conversion wrote (step 4).
+$fidelity is the imagenet-2012 cal archive (dataset-registry resolve imagenet-2012 --variant cal), or a directory with
+at least 55 .jpeg images in a cal2012/ folder. Image fidelity compares images 50 to 54 of its seeded shuffle, and text
+fidelity compares all 64 prompts in prompts.npz.
 
-It takes one --model per conversion output: the image and text encoder graphs, the tokenizer and token embedding
-table the package ships beside the text encoder MPK, and the fidelity prompts.
+    python models/siglip2_vit_b_16/scripts/compile.py \
+        --model build/siglip2_vit_b_16/onnx/image_encoder.onnx \
+        --model build/siglip2_vit_b_16/onnx/text_encoder.onnx \
+        --model build/siglip2_vit_b_16/onnx/tokenizer.json \
+        --model build/siglip2_vit_b_16/onnx/token_embeddings.npy \
+        --model build/siglip2_vit_b_16/onnx/prompts.npz \
+        --build-profile w8a16 \
+        --fidelity-dataset "$fidelity" \
+        --output-dir build/siglip2_vit_b_16/w8a16
+
+Each encoder quantizes and compiles in its own process. The run writes, under build/siglip2_vit_b_16/w8a16:
+
+    image_encoder/siglip2_vit_b_16_w8a16_image_encoder_mpk.tar.gz
+    text_encoder/siglip2_vit_b_16_w8a16_text_encoder_mpk.tar.gz
+    text_encoder/tokenizer.json
+    text_encoder/token_embeddings.npy
+    fidelity.json
+    compile-outputs.json
+
+Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
+and the benchmarks take each MPK as an --mpk. w16a16 takes the same arguments and a fresh output directory.
 """
 
 from __future__ import annotations
@@ -14,9 +37,7 @@ import json
 import logging
 import math
 import multiprocessing
-import os
 import shutil
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,23 +45,22 @@ from typing import Any
 
 import numpy as np
 import onnxruntime as ort
-from afe.apis.defines import (
-    InputName,
-    QuantizationParams,
-    RequantizationMode,
-    SkipCalibration,
-    bfloat16_scheme,
-    gen2_target,
-    quantization_scheme,
-)
+from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.apis.model import L2CachingMode
 from afe.load.importers.general_importer import onnx_source
 from calibration import load_images, select_names
-from model_registry.compile_script import compiler_log_level, parse_arguments, read_mpk_manifest
 from model_registry.fetch import sha256_file
 from model_registry.model import conversion_outputs
 from model_registry.model import load_model as load_metadata
+from model_utils.compile import (
+    compiler_log_level,
+    component_parameters,
+    find_one_mpk,
+    parse_arguments,
+    read_mpk_manifest,
+    temporary_build_dir,
+)
+from quantize import quantization_config
 from surgery import (
     COMPONENT_GRAPHS,
     FIDELITY_PROMPTS,
@@ -57,39 +77,79 @@ REFERENCE_OUTPUTS = "reference_outputs.npz"
 FIDELITY_REPORT = "fidelity.json"
 
 
+def compile_model(
+    converted: dict[str, Path], profile_id: str, fidelity_dataset: Path, output_dir: Path
+) -> dict[str, Path]:
+    """Compile both encoders and measure their fidelity, from the conversion outputs keyed by file name."""
+    metadata = load_metadata(MODEL_DIR)
+    parameters = {
+        component_id: component_parameters(MODEL_DIR, profile_id, component_id) for component_id in COMPONENT_IDS
+    }
+    precision = _precision_label(parameters)
+    fidelity_config = metadata["numerical_fidelity"]
+    selection = fidelity_config["selection"]
+    seed, offset, samples = (int(selection[key]) for key in ("seed", "offset", "samples"))
+    fidelity_names = select_names(fidelity_dataset, seed, offset, samples)
+    if output_dir.exists():
+        raise FileExistsError(f"output directory already exists: {output_dir}")
+    graphs = {component_id: converted[filename] for component_id, filename in GRAPH_FILES.items()}
+    graph_hashes = {component_id: sha256_file(path)[0] for component_id, path in graphs.items()}
+    with temporary_build_dir() as temporary_dir:
+        _run_phase(
+            "SigLIP 2 FP32 reference outputs",
+            _reference_phase,
+            graphs=graphs,
+            prompts_file=converted[PROMPTS_FILE],
+            fidelity_dataset=fidelity_dataset,
+            fidelity_names=fidelity_names,
+            temporary_dir=temporary_dir,
+        )
+        _run_phase(
+            "SigLIP 2 image encoder compilation and fidelity",
+            _image_phase,
+            graph=graphs["image_encoder"],
+            temporary_dir=temporary_dir,
+            profile_id=profile_id,
+            parameters=parameters["image_encoder"],
+            fidelity_dataset=fidelity_dataset,
+            fidelity_names=fidelity_names,
+        )
+        _run_phase(
+            "SigLIP 2 text encoder compilation and fidelity",
+            _text_phase,
+            graph=graphs["text_encoder"],
+            prompts_file=converted[PROMPTS_FILE],
+            temporary_dir=temporary_dir,
+            profile_id=profile_id,
+            parameters=parameters["text_encoder"],
+        )
+        _write_fidelity(temporary_dir, profile_id, fidelity_config, precision)
+        output_dir.mkdir(parents=True)
+        archives = _copy_component_archives(temporary_dir, profile_id, output_dir)
+        ship_application_files(converted, output_dir / "text_encoder")
+        shutil.copyfile(temporary_dir / FIDELITY_REPORT, output_dir / FIDELITY_REPORT)
+        _write_compile_outputs(output_dir, profile_id, archives, graph_hashes)
+        return archives
+
+
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+    # Keyed by declared name: a resolved path may be a content-addressed file without it.
+    converted = dict(zip(conversion_outputs(MODEL_DIR), arguments.models, strict=True))
+    outputs = compile_model(converted, arguments.build_profile, arguments.fidelity_dataset, arguments.output_dir)
+    for component_id, archive in outputs.items():
+        print(f"Compiled {component_id} MPK: {archive}", flush=True)
+    return 0
+
+
 def _float32_bytes(shape: tuple[int, ...]) -> int:
     return math.prod(shape) * 4
-
-
-def _component_parameters(metadata: dict[str, Any], profile_id: str) -> dict[str, dict[str, Any]]:
-    """Return each component's build parameters in the build profile."""
-    profiles = [profile for profile in metadata["build_profiles"] if profile["id"] == profile_id]
-    if len(profiles) != 1:
-        raise ValueError(f"model.yaml declares no build profile {profile_id!r}")
-    return {binding["id"]: binding["parameters"] for binding in profiles[0]["components"]}
 
 
 def _component_name(profile_id: str, component_id: str) -> str:
     """Name a component's quantized model and its build directory."""
     return f"{MODEL_ID}_{profile_id}_{component_id}"
-
-
-def _quantization_config(parameters: dict[str, Any]) -> Any:
-    precision = parameters["precision"]
-    if precision == "w8a16":
-        activation = bfloat16_scheme()
-        weights = quantization_scheme(asymmetric=False, per_channel=True, bits=8)
-    elif precision == "w16a16":
-        activation = weights = bfloat16_scheme()
-    else:
-        raise ValueError(f"unsupported precision: {precision}")
-    return QuantizationParams(
-        activation_quantization_scheme=activation,
-        weight_quantization_scheme=weights,
-        requantization_mode=RequantizationMode.sima,
-        calibration_method=SkipCalibration(),
-        per_token_quant=precision == "w8a16",
-    )
 
 
 def _afe_layout(array: np.ndarray) -> np.ndarray:
@@ -103,7 +163,7 @@ def _quantize_component(graph: Path, name: str, component_id: str, parameters: d
     loaded = load_model(importer, target=gen2_target)
     return loaded.quantize(
         calibration_data=None,
-        quantization_config=_quantization_config(parameters),
+        quantization_config=quantization_config(parameters),
         model_name=name,
         log_level=compiler_log_level(),
     )
@@ -116,7 +176,7 @@ def audit_mpk(archive: Path, component_id: str) -> dict[str, Any]:
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
     plugins = manifest.get("plugins", [])
     mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
-    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU"}]
+    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU", "CPU"}]
     if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins:
         raise RuntimeError(
             f"invalid {component_id} MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, "
@@ -129,27 +189,15 @@ def audit_mpk(archive: Path, component_id: str) -> dict[str, Any]:
     return {"elf": elfs[0], "mla_plugins": len(mla_plugins)}
 
 
-def _find_mpk(build_dir: Path, component_id: str) -> Path:
-    archives = sorted(build_dir.glob("*_mpk.tar.gz"))
-    if len(archives) != 1:
-        raise RuntimeError(f"expected one {component_id} MPK, found {len(archives)}")
-    return archives[0]
-
-
 def _compile_component(quantized: Any, build_dir: Path, component_id: str) -> Path:
     build_dir.mkdir(parents=True, exist_ok=False)
     quantized.compile(
         output_path=str(build_dir),
-        batch_size=1,
-        compress=True,
         log_level=compiler_log_level(),
-        tessellate_parameters=None,
-        l2_caching_mode=L2CachingMode.NONE,
-        preserve=True,
         # Keep FP32 LayerNorm intermediates in both BF16-activation profiles.
         layer_norm_use_fp32_intermediates=True,
     )
-    archive = _find_mpk(build_dir, component_id)
+    archive = find_one_mpk(build_dir)
     audit_mpk(archive, component_id)
     return archive
 
@@ -327,7 +375,7 @@ def _copy_component_archives(temporary_dir: Path, profile_id: str, output_dir: P
     """Copy each component's MPK to <output_dir>/<component>/."""
     archives = {}
     for component_id in COMPONENT_IDS:
-        built = _find_mpk(temporary_dir / _component_name(profile_id, component_id), component_id)
+        built = find_one_mpk(temporary_dir / _component_name(profile_id, component_id))
         component_dir = output_dir / component_id
         component_dir.mkdir()
         archives[component_id] = component_dir / built.name
@@ -368,72 +416,6 @@ def ship_application_files(converted: dict[str, Path], component_dir: Path) -> N
     """Ship the converted tokenizer and token embedding table unchanged beside the text encoder MPK."""
     for name in RUNTIME_FILES:
         shutil.copyfile(converted[name], component_dir / name)
-
-
-def compile_model(
-    converted: dict[str, Path], profile_id: str, fidelity_dataset: Path, output_dir: Path
-) -> dict[str, Path]:
-    """Compile both encoders and measure their fidelity, from the conversion outputs keyed by file name."""
-    metadata = load_metadata(MODEL_DIR)
-    component_parameters = _component_parameters(metadata, profile_id)
-    precision = _precision_label(component_parameters)
-    fidelity_config = metadata["numerical_fidelity"]
-    selection = fidelity_config["selection"]
-    seed, offset, samples = (int(selection[key]) for key in ("seed", "offset", "samples"))
-    image_parameters = component_parameters["image_encoder"]
-    fidelity_names = select_names(fidelity_dataset, seed, offset, samples)
-    if output_dir.exists():
-        raise FileExistsError(f"output directory already exists: {output_dir}")
-    graphs = {component_id: converted[filename] for component_id, filename in GRAPH_FILES.items()}
-    graph_hashes = {component_id: sha256_file(path)[0] for component_id, path in graphs.items()}
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        temporary_dir = Path(temporary)
-        _run_phase(
-            "SigLIP 2 FP32 reference outputs",
-            _reference_phase,
-            graphs=graphs,
-            prompts_file=converted[PROMPTS_FILE],
-            fidelity_dataset=fidelity_dataset,
-            fidelity_names=fidelity_names,
-            temporary_dir=temporary_dir,
-        )
-        _run_phase(
-            "SigLIP 2 image encoder compilation and fidelity",
-            _image_phase,
-            graph=graphs["image_encoder"],
-            temporary_dir=temporary_dir,
-            profile_id=profile_id,
-            parameters=image_parameters,
-            fidelity_dataset=fidelity_dataset,
-            fidelity_names=fidelity_names,
-        )
-        _run_phase(
-            "SigLIP 2 text encoder compilation and fidelity",
-            _text_phase,
-            graph=graphs["text_encoder"],
-            prompts_file=converted[PROMPTS_FILE],
-            temporary_dir=temporary_dir,
-            profile_id=profile_id,
-            parameters=component_parameters["text_encoder"],
-        )
-        _write_fidelity(temporary_dir, profile_id, fidelity_config, precision)
-        output_dir.mkdir(parents=True)
-        archives = _copy_component_archives(temporary_dir, profile_id, output_dir)
-        ship_application_files(converted, output_dir / "text_encoder")
-        shutil.copyfile(temporary_dir / FIDELITY_REPORT, output_dir / FIDELITY_REPORT)
-        _write_compile_outputs(output_dir, profile_id, archives, graph_hashes)
-        return archives
-
-
-def main() -> int:
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    # Keyed by declared name: a resolved path may be a content-addressed file without it.
-    converted = dict(zip(conversion_outputs(MODEL_DIR), arguments.models, strict=True))
-    outputs = compile_model(converted, arguments.build_profile, arguments.fidelity_dataset, arguments.output_dir)
-    for component_id, archive in outputs.items():
-        logging.info("Compiled %s MPK: %s", component_id, archive)
-    return 0
 
 
 if __name__ == "__main__":

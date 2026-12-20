@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
-from model_registry.errors import ValidationError
 from model_registry.model import load_model as load_metadata
 from PIL import Image
 
@@ -23,6 +25,11 @@ MODEL_DIR = ROOT / "models" / "lightstereo_m"
 @pytest.fixture
 def scene_flow(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("scene_flow")
+
+
+@pytest.fixture
+def calibration(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("calibration")
 
 
 def _png(value: int, size: tuple[int, int] = (960, 540)) -> bytes:
@@ -81,22 +88,24 @@ def test_pfm_rows_are_read_from_the_top(scene_flow: ModuleType) -> None:
         scene_flow.read_pfm(b"PF\n4 3\n-1.0\n" + bytes(144))
 
 
-def test_calibration_and_fidelity_take_spans_of_one_seeded_order(tmp_path: Path, scene_flow: ModuleType) -> None:
+def test_calibration_and_fidelity_take_spans_of_one_seeded_order(tmp_path: Path, calibration: ModuleType) -> None:
     dataset = _cal_archive(tmp_path / "cal.tgz", 12)
 
-    order = scene_flow.selected_pairs(dataset, seed=42, offset=0, samples=12)
+    order = calibration.selected_pairs(dataset, seed=42, offset=0, samples=12)
 
     # Every listed pair once, the same order for the same seed, and later spans of that order for fidelity.
     assert sorted(order) == [_pair(i) for i in range(12)]
-    assert scene_flow.selected_pairs(dataset, seed=42, offset=4, samples=6) == order[4:10]
+    assert calibration.selected_pairs(dataset, seed=42, offset=4, samples=6) == order[4:10]
     with pytest.raises(ValueError, match="needs 13 pairs"):
-        scene_flow.selected_pairs(dataset, seed=42, offset=1, samples=12)
+        calibration.selected_pairs(dataset, seed=42, offset=1, samples=12)
 
 
-def test_read_pairs_returns_side_by_side_frames_and_true_disparities(tmp_path: Path, scene_flow: ModuleType) -> None:
+def test_read_pairs_returns_side_by_side_frames_and_true_disparities(
+    tmp_path: Path, scene_flow: ModuleType, calibration: ModuleType
+) -> None:
     dataset = _cal_archive(tmp_path / "cal.tgz", 4)
 
-    frames, disparities = scene_flow.read_pairs(dataset, [_pair(3), _pair(1)])
+    frames, disparities = calibration.read_pairs(dataset, [_pair(3), _pair(1)])
 
     assert frames.shape == (2, 540, 1920, 3) and disparities.shape == (2, 540, 960)
     # The fixture's grey level is the pair index for the left view and 100 more for the right one; the left
@@ -106,7 +115,28 @@ def test_read_pairs_returns_side_by_side_frames_and_true_disparities(tmp_path: P
     np.testing.assert_allclose(frames[:, 20, 960, 0], grey[2:], rtol=1e-6)
     np.testing.assert_array_equal(disparities[:, 7, 7], [3, 1])
     with pytest.raises(ValueError, match="lacks 3 listed files"):
-        scene_flow.read_pairs(dataset, [_pair(7)])
+        calibration.read_pairs(dataset, [_pair(7)])
+
+
+def test_calibration_data_is_the_first_pairs_of_the_seeded_order_for_the_named_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calibration: ModuleType
+) -> None:
+    dataset = _cal_archive(tmp_path / "cal.tgz", 6)
+    defines, generator, iterable = MagicMock(), MagicMock(), MagicMock()
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
+    monkeypatch.setitem(sys.modules, "sima_utils.data.data_generator", generator)
+    monkeypatch.setitem(sys.modules, "afe.core.utils", iterable)
+
+    data = calibration.prepare_calibration_data(dataset, 2, 42, "stereo")
+
+    defines.InputName.assert_called_once_with("stereo")
+    ((inputs,), _) = generator.DataGenerator.call_args
+    (frames,) = inputs.values()
+    expected, _ = calibration.read_pairs(dataset, calibration.selected_pairs(dataset, 42, 0, 2))
+    np.testing.assert_array_equal(frames, expected)
+    assert list(inputs) == [defines.InputName.return_value]
+    iterable.convert_data_generator_to_iterable.assert_called_once_with(generator.DataGenerator.return_value)
+    assert data is iterable.convert_data_generator_to_iterable.return_value
 
 
 def test_end_point_error_scores_pixels_between_0_and_192(scene_flow: ModuleType) -> None:
@@ -220,12 +250,21 @@ def _readout_export(path: Path) -> Path:
     return path
 
 
-def test_readout_region_marks_the_softmaxes_and_everything_after_them_bf16(tmp_path: Path, surgery: ModuleType) -> None:
-    source = _readout_export(tmp_path / "model.onnx")
+@pytest.fixture
+def quantize(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("quantize")
 
-    assert surgery.annotate_bf16_regions(source, tmp_path / "marked.onnx", ["readout"]) == 4
 
-    marked = onnx.load(tmp_path / "marked.onnx")
+def test_readout_region_marks_the_softmaxes_and_everything_after_them_bf16(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quantize: ModuleType
+) -> None:
+    source = onnx.load(_readout_export(tmp_path / "model.onnx"))
+    unmarked = source.SerializeToString()
+    parameters = {"precision": "w8a8", "bf16_regions": ["readout"]}
+    monkeypatch.setattr(quantize, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
+
+    marked = quantize.apply_mixed_precision(source, "w8a8_mixed")
+
     marks = [node for node in marked.graph.node if node.op_type == "AnnotatePrecision"]
     # The convolution before the softmaxes stays INT8; each read-out operation is followed by its mark, which
     # keeps the operation's value name, so the graph still returns "disparity".
@@ -238,9 +277,10 @@ def test_readout_region_marks_the_softmaxes_and_everything_after_them_bf16(tmp_p
     assert marks[-1].output == ["disparity"] and [output.name for output in marked.graph.output] == ["disparity"]
     assert ("ai.sima", 1) in {(item.domain, item.version) for item in marked.opset_import}
     # The source stays unmarked: numerical fidelity runs it in ONNX Runtime.
-    assert not [node for node in onnx.load(source).graph.node if node.op_type == "AnnotatePrecision"]
+    assert source.SerializeToString() == unmarked
+    parameters["bf16_regions"] = ["backbone"]
     with pytest.raises(ValueError, match="unknown BF16 regions"):
-        surgery.annotate_bf16_regions(source, tmp_path / "marked.onnx", ["backbone"])
+        quantize.apply_mixed_precision(source, "w8a8_mixed")
 
 
 @pytest.mark.parametrize(
@@ -251,23 +291,17 @@ def test_readout_region_marks_the_softmaxes_and_everything_after_them_bf16(tmp_p
         ("w8a8", {"precision": "w8a8", "bf16_regions": ["readout"]}, "mixed token"),
         ("w8a8_mixed", {"precision": "w8a8"}, "mixed token"),
         ("w16a16_mixed", {"precision": "w16a16", "bf16_regions": ["readout"]}, "W8A8 build"),
+        ("w8a8_mixed", {"precision": "w8a8", "bf16_regions": ["readout", "readout"]}, "distinct regions"),
     ],
 )
 def test_bf16_regions_belong_to_a_w8a8_profile_named_mixed(
-    build_id: str,
-    parameters: dict,
-    error: str | None,
-    load_script: Callable[[str], ModuleType],
-    monkeypatch: pytest.MonkeyPatch,
+    build_id: str, parameters: dict, error: str | None, quantize: ModuleType
 ) -> None:
-    compile_module = load_script("compile")
-    monkeypatch.setattr(compile_module, "component_parameters", lambda model_dir, profile_id, component_id: parameters)
-
     if error is None:
-        assert compile_module._bf16_regions(build_id) == parameters.get("bf16_regions", [])
+        assert quantize._bf16_regions(build_id, parameters) == parameters.get("bf16_regions", [])
     else:
         with pytest.raises(ValueError, match=error):
-            compile_module._bf16_regions(build_id)
+            quantize._bf16_regions(build_id, parameters)
 
 
 @pytest.mark.parametrize(("bf16_softmaxes", "accepted"), [(2, True), (1, False), (0, False)])
@@ -414,10 +448,6 @@ def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str]
         "calibration_bins": 2048,
         "calibration_samples": 16,
     }
-    with pytest.raises(ValidationError, match="unknown build profile: w8a16"):
-        compile_module.component_parameters(model_dir, "w8a16", component_id)
-    with pytest.raises(ValueError, match="unsupported precision"):
-        compile_module._quantization({"precision": "w4a16", "calibration_bins": 2048})
 
 
 @pytest.mark.parametrize(
@@ -425,19 +455,139 @@ def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str]
     [("w8a8", "quantization_scheme", "quantization_scheme"), ("w16a16", "bfloat16_scheme", "bfloat16_scheme")],
 )
 def test_every_precision_calibrates_its_histogram_ranges(
-    precision: str, activations: str, weights: str, load_script: Callable[[str], ModuleType]
+    precision: str, activations: str, weights: str, monkeypatch: pytest.MonkeyPatch,
+    quantize: ModuleType,
 ) -> None:
-    compile_module = load_script("compile")
+    defines = MagicMock()
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
 
-    compile_module._quantization({"precision": precision, "calibration_bins": 2048})
+    config = quantize.quantization_config({"precision": precision, "calibration_bins": 2048})
 
     # The instance normalizations' square roots run as INT8 lookup tables even with BF16 activations, so each
     # precision takes its ranges from the calibration pairs rather than skipping calibration.
-    compile_module.HistogramMSEMethod.assert_called_once_with(2048)
-    params = compile_module.QuantizationParams.call_args.kwargs
-    assert params["calibration_method"] is compile_module.HistogramMSEMethod.return_value
-    assert params["activation_quantization_scheme"] is getattr(compile_module, activations).return_value
-    assert params["weight_quantization_scheme"] is getattr(compile_module, weights).return_value
+    assert config is defines.QuantizationParams.return_value
+    defines.HistogramMSEMethod.assert_called_once_with(2048)
+    params = defines.QuantizationParams.call_args.kwargs
+    assert params["calibration_method"] is defines.HistogramMSEMethod.return_value
+    assert params["activation_quantization_scheme"] is getattr(defines, activations).return_value
+    assert params["weight_quantization_scheme"] is getattr(defines, weights).return_value
+
+
+@pytest.mark.parametrize("precision", ["w4a8", "w4a16"])
+def test_an_unsupported_precision_fails_before_reading_calibration_bins(
+    precision: str, monkeypatch: pytest.MonkeyPatch, quantize: ModuleType
+) -> None:
+    # A precision this recipe does not configure must name itself, not fail on calibration_bins it never declares.
+    defines = MagicMock()
+    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
+
+    with pytest.raises(ValueError, match=f"unsupported precision: {precision}"):
+        quantize.quantization_config({"precision": precision})
+    defines.HistogramMSEMethod.assert_not_called()
+    defines.QuantizationParams.assert_not_called()
+
+
+def _declared_profiles() -> list[str]:
+    return [profile["id"] for profile in load_metadata(MODEL_DIR)["build_profiles"]]
+
+
+@pytest.fixture
+def afe_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> SimpleNamespace:
+    """compile.py with AFE stand-ins that record each step, on the read-out fixture graph."""
+    compile_module = load_script("compile")
+    events: list[str] = []
+    build = SimpleNamespace(
+        compile=compile_module, events=events, source=_readout_export(tmp_path / "model.onnx"), calibration=[]
+    )
+
+    def prepare_calibration_data(dataset: Path, count: int, seed: int, input_name: str) -> str:
+        build.calibration.append((dataset, count, seed, input_name))
+        return "calibration data"
+
+    def compile_mpk(output_path: str, log_level: int) -> None:
+        events.append("compile")
+        Path(output_path).mkdir(parents=True)
+        (Path(output_path) / "model_mpk.tar.gz").write_bytes(b"mpk")
+
+    def quantize(**kwargs: Any) -> MagicMock:
+        events.append("quantize")
+        return build.quantized
+
+    def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict, profile_id: str) -> dict:
+        events.append("fidelity")
+        build.fidelity_source = source
+        return {"metrics": [{"name": "disparity"}]}
+
+    build.quantized = MagicMock()
+    build.quantized.compile.side_effect = compile_mpk
+    build.load_model = MagicMock()
+    build.load_model.return_value.quantize.side_effect = quantize
+    build.onnx_source = MagicMock()
+    monkeypatch.setattr(compile_module, "prepare_calibration_data", prepare_calibration_data)
+    monkeypatch.setattr(compile_module, "load_model", build.load_model)
+    monkeypatch.setattr(compile_module, "onnx_source", build.onnx_source)
+    monkeypatch.setattr(compile_module, "measure_fidelity", measure_fidelity)
+    monkeypatch.setattr(compile_module, "_require_bf16_readout", lambda quantized: events.append("bf16 check"))
+    build.audit_mpk = compile_module.audit_mpk
+    monkeypatch.setattr(compile_module, "audit_mpk", lambda archive: events.append(f"audit {archive.name}"))
+    return build
+
+
+@pytest.mark.parametrize("profile_id", _declared_profiles())
+def test_compile_measures_fidelity_on_the_unmarked_graph_before_the_mla_compile(
+    tmp_path: Path, afe_build: SimpleNamespace, profile_id: str
+) -> None:
+    recipe = afe_build.compile
+    parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
+    mixed = "bf16_regions" in parameters
+    output_dir = tmp_path / "out"
+
+    archive = recipe.compile_model(afe_build.source, output_dir, profile_id, tmp_path / "cal.tgz", tmp_path / "fid")
+
+    seed = load_metadata(MODEL_DIR)["numerical_fidelity"]["selection"]["seed"]
+    assert afe_build.calibration == [(tmp_path / "cal.tgz", parameters["calibration_samples"], seed, "stereo")]
+    # A mixed build compiles a marked copy; fidelity always runs the unmarked source, before the MLA compile.
+    (graph,), importer = afe_build.onnx_source.call_args
+    assert (Path(graph).name == "model-bf16-regions.onnx") is mixed and (graph == str(afe_build.source)) is not mixed
+    assert importer == {"shape_dict": {"stereo": (1, 3, 540, 1920)}, "layout": "NCHW", "flexible_batch_size": True}
+    assert afe_build.fidelity_source == afe_build.source
+    assert afe_build.events == [
+        "quantize", *(["bf16 check"] if mixed else []), "fidelity", "compile", "audit model_mpk.tar.gz"
+    ]
+    quantize = afe_build.load_model.return_value.quantize.call_args.kwargs
+    assert quantize["calibration_data"] == "calibration data"
+    assert quantize["model_name"] == f"{MODEL_DIR.name}_{profile_id}"
+    assert set(afe_build.quantized.compile.call_args.kwargs) == {"output_path", "log_level"}
+    assert archive == output_dir / "model" / "model_mpk.tar.gz" and archive.read_bytes() == b"mpk"
+    assert json.loads((output_dir / "fidelity.json").read_text(encoding="utf-8")) == {
+        "metrics": [{"name": "disparity"}]
+    }
+
+
+@pytest.mark.parametrize("stage", ["quantize", "compile"])
+def test_a_compiler_system_exit_fails_the_build(tmp_path: Path, afe_build: SimpleNamespace, stage: str) -> None:
+    failing = afe_build.load_model.return_value.quantize if stage == "quantize" else afe_build.quantized.compile
+    failing.side_effect = SystemExit(0)
+    profile_id = _declared_profiles()[0]
+
+    with pytest.raises(RuntimeError, match=f"failed to {stage}"):
+        afe_build.compile.compile_model(afe_build.source, tmp_path / "out", profile_id, tmp_path, tmp_path)
+    assert not (tmp_path / "out" / "model").exists()
+
+
+def test_a_corrupted_mpk_fails_its_audit_before_it_is_copied(
+    tmp_path: Path, afe_build: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stand-in compiler writes bytes that are not a gzip archive.
+    monkeypatch.setattr(afe_build.compile, "audit_mpk", afe_build.audit_mpk)
+
+    with pytest.raises(tarfile.ReadError):
+        afe_build.compile.compile_model(
+            afe_build.source, tmp_path / "out", _declared_profiles()[0], tmp_path / "cal.tgz", tmp_path / "fid"
+        )
+    assert not (tmp_path / "out" / "model").exists()
 
 
 def test_model_calibrates_every_profile_and_compares_disparity_on_scene_flow() -> None:

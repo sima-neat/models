@@ -3,29 +3,29 @@ network built with OpenStereo's own operations.
 
 surgery.py rebuilds the network in PyTorch with its MLA rewrites and exports it to a temporary directory. The graph is
 moved into --output-dir only after it matched on every seeded synthetic pair.
+
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/lightstereo_s default build/lightstereo_s/onnx
+
+It writes build/lightstereo_s/onnx/model.onnx and prints
+"Synthetic-pair PyTorch/ONNX disparity check passed with seeds 123-127 (max <error> px): <path>".
 """
 
 from __future__ import annotations
 
-import argparse
 import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from model_registry.fetch import Fetcher
-from model_registry.model import load_model as load_metadata
+from model_utils.convert import fetch_source, parse_arguments
 from surgery import SEEDS, prepare_model, upstream_parity_errors
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "LightStereo-S-SceneFlow.ckpt"
-
-
-def validate_source(source: dict[str, Any]) -> None:
-    declared = PurePosixPath(str(source.get("uri", ""))).name
-    if declared != CHECKPOINT:
-        raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared!r}")
 
 
 def convert(checkpoint: Path, output_dir: Path) -> Path:
@@ -43,17 +43,15 @@ def convert(checkpoint: Path, output_dir: Path) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_metadata(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
+    convert(fetch_source(source), output_dir)
+
+
+def validate_source(source: dict[str, Any]) -> None:
+    declared = PurePosixPath(str(source.get("uri", ""))).name
+    if declared != CHECKPOINT:
+        raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared!r}")
 
 
 if __name__ == "__main__":

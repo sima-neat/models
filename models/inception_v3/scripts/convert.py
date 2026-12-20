@@ -1,14 +1,21 @@
-"""Export the pinned Inception v3 checkpoint (timm, torchvision's ImageNet weights) to a static ONNX graph."""
+"""Export the pinned Inception v3 checkpoint (timm, torchvision's ImageNet weights) to a static ONNX graph.
 
-import argparse
+From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
+script in it with --conversion default:
+
+    scripts/run_model_conversion.sh models/inception_v3 default build/inception_v3/onnx
+
+It writes build/inception_v3/onnx/model.onnx and prints
+"PyTorch/ONNX check passed on 4 synthetic inputs: <path>".
+"""
+
 import json
 from pathlib import Path
 
 import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
-from model_registry.fetch import Fetcher
-from model_registry.model import load_and_validate_model
+from model_utils.convert import fetch_source, parse_arguments
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 ARCHITECTURE = "inception_v3"
@@ -17,6 +24,57 @@ INTERFACE = {"pixel_values": [1, 3, 299, 299], "logits": [1, CLASS_COUNT]}
 OUTPUTS = ("logits",)
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json"])
 SEEDS = range(123, 127)
+
+
+def convert(source, output_dir):
+    import onnxruntime as ort
+    import timm
+    import torch
+    from safetensors.torch import load_file
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    validate_config(source.parent)
+    model = timm.create_model(ARCHITECTURE, pretrained=False, num_classes=CLASS_COUNT)
+    # strict=True raises on any missing or unexpected weight.
+    model.load_state_dict(load_file(source), strict=True)
+    model = model.cpu().float().eval()
+
+    def synthetic(seed):
+        values = np.random.RandomState(seed).standard_normal(INTERFACE["pixel_values"]).astype(np.float32)
+        return torch.from_numpy(values)
+
+    with torch.inference_mode():
+        torch.onnx.export(
+            model,
+            (synthetic(SEEDS[0]),),
+            str(output),
+            input_names=["pixel_values"],
+            output_names=list(OUTPUTS),
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    fold_constants(output)
+    validate_export(output)
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 4
+    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
+    for seed in SEEDS:
+        sample = synthetic(seed)
+        with torch.inference_mode():
+            expected = model(sample).numpy()
+        (actual,) = session.run(list(OUTPUTS), {"pixel_values": sample.numpy()})
+        compare_outputs(expected, actual)
+    print(f"PyTorch/ONNX check passed on {len(SEEDS)} synthetic inputs: {output}")
+    return output
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -68,65 +126,6 @@ def fold_constants(path):
     if not valid:
         raise RuntimeError("onnxsim could not validate the folded export")
     onnx.save(model, path)
-
-
-def convert(source, output_dir):
-    import onnxruntime as ort
-    import timm
-    import torch
-    from safetensors.torch import load_file
-
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-    torch.set_num_threads(4)
-    validate_config(source.parent)
-    model = timm.create_model(ARCHITECTURE, pretrained=False, num_classes=CLASS_COUNT)
-    # strict=True raises on any missing or unexpected weight.
-    model.load_state_dict(load_file(source), strict=True)
-    model = model.cpu().float().eval()
-
-    def synthetic(seed):
-        values = np.random.RandomState(seed).standard_normal(INTERFACE["pixel_values"]).astype(np.float32)
-        return torch.from_numpy(values)
-
-    with torch.inference_mode():
-        torch.onnx.export(
-            model,
-            (synthetic(SEEDS[0]),),
-            str(output),
-            input_names=["pixel_values"],
-            output_names=list(OUTPUTS),
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(output)
-    validate_export(output)
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        sample = synthetic(seed)
-        with torch.inference_mode():
-            expected = model(sample).numpy()
-        (actual,) = session.run(list(OUTPUTS), {"pixel_values": sample.numpy()})
-        compare_outputs(expected, actual)
-    print(f"PyTorch/ONNX check passed on {len(SEEDS)} synthetic inputs: {output}")
-    return output
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--conversion", default="default", help="conversion entry in model.yaml")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    conversions = load_and_validate_model(MODEL_DIR).get("conversion", {})
-    if args.conversion not in conversions:
-        parser.error(f"unknown conversion {args.conversion!r}; model.yaml declares: {', '.join(sorted(conversions))}")
-    source = conversions[args.conversion]["source"]
-    validate_source(source)
-    path, *_ = Fetcher().fetch_source(source)
-    convert(path, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

@@ -28,6 +28,24 @@ TOKENIZER_FILE = "tokenizer.json"
 SEED = 20261110
 
 
+def prepare_model(source: Path, directory: Path):
+    """Export each graph and the token embedding table into directory, and return their paths keyed by file name."""
+    from clip import token_table
+
+    directory.mkdir(parents=True, exist_ok=True)
+    state = load_checkpoint(source)
+    table = token_table(state)
+    modules = graph_modules(state)
+    written = {}
+    for name, inputs in example_inputs(table).items():
+        module, outputs = modules[name]
+        written[name] = directory / name
+        export(module, inputs, outputs, written[name])
+    written[TOKEN_TABLE_FILE] = directory / TOKEN_TABLE_FILE
+    np.save(written[TOKEN_TABLE_FILE], table, allow_pickle=False)
+    return written
+
+
 def finite_clip_bounds(model):
     """BF16 compilation requires finite clamp bounds; normalized input norms cannot reach this maximum."""
     for node in model.graph.node:
@@ -123,21 +141,3 @@ def pytorch_parity(source, graphs):
     for name, inputs in example_inputs(token_table(state)).items():
         module, outputs = modules[name]
         compare_with_pytorch(module, inputs, outputs, graphs[name])
-
-
-def prepare_model(source: Path, directory: Path):
-    """Export each graph and the token embedding table into directory, and return their paths keyed by file name."""
-    from clip import token_table
-
-    directory.mkdir(parents=True, exist_ok=True)
-    state = load_checkpoint(source)
-    table = token_table(state)
-    modules = graph_modules(state)
-    written = {}
-    for name, inputs in example_inputs(table).items():
-        module, outputs = modules[name]
-        written[name] = directory / name
-        export(module, inputs, outputs, written[name])
-    written[TOKEN_TABLE_FILE] = directory / TOKEN_TABLE_FILE
-    np.save(written[TOKEN_TABLE_FILE], table, allow_pickle=False)
-    return written

@@ -8,7 +8,7 @@ The conversion also publishes prompts.npz, 64 prompts for text-encoder fidelity 
 
 To regenerate the committed runtime probes, use --checkpoint <fetched model.safetensors> --text-check check.npz
 --onnx <converted text_encoder.onnx>, with the converted prompts.npz beside it, and update TEXT_CHECK_SHA256 in
-this script, accuracy.py and performance.py.
+this script and accuracy.py.
 """
 
 import argparse
@@ -61,6 +61,37 @@ PROBE_TEMPLATES = (
 )
 
 TEXT_CHECK_SHA256 = "273bfe20216fb3c1ef681f453335b37b066f687744dec2893154384e3c1305e5"
+
+
+COMPONENT_GRAPHS = {
+    "image_encoder": {
+        "inputs": {"pixel_values": tuple(INTERFACE["pixel_values"])},
+        "outputs": {"image_embeds": tuple(INTERFACE["image_embeds"])},
+    },
+    "text_encoder": {
+        "inputs": {"token_embeds": tuple(INTERFACE["token_embeds"])},
+        "outputs": {"text_embeds": tuple(INTERFACE["text_embeds"])},
+    },
+}
+
+
+# The graph file of each component, the first conversion outputs.
+GRAPH_FILES = {component: f"{component}.onnx" for component in COMPONENT_GRAPHS}
+
+
+def prepare_model(source, output_dir):
+    """Adapt SigLIP 2 in PyTorch, export it, and split the independent encoders into output_dir. Returns the path
+    of each encoder graph."""
+    import torch
+
+    torch.set_num_threads(4)
+    siglip, processor = load_siglip(source)
+    _, prompt_embeds = prepare_prompts(siglip, processor.tokenizer)
+    # The export of both encoders is a work file; only the split graphs stay in output_dir.
+    with tempfile.TemporaryDirectory(prefix="export-", dir=output_dir) as work_dir:
+        export = Path(work_dir) / "model.onnx"
+        export_onnx(adapted_model(siglip), seeded_pixel_values(processor)[:1], prompt_embeds, export)
+        return split_encoders(export, output_dir)
 
 
 def validate_config(directory):
@@ -253,22 +284,6 @@ def export_onnx(model, pixel_values, prompt_embeds, output):
     validate_export(output)
 
 
-COMPONENT_GRAPHS = {
-    "image_encoder": {
-        "inputs": {"pixel_values": tuple(INTERFACE["pixel_values"])},
-        "outputs": {"image_embeds": tuple(INTERFACE["image_embeds"])},
-    },
-    "text_encoder": {
-        "inputs": {"token_embeds": tuple(INTERFACE["token_embeds"])},
-        "outputs": {"text_embeds": tuple(INTERFACE["text_embeds"])},
-    },
-}
-
-
-# The graph file of each component, the first conversion outputs.
-GRAPH_FILES = {component: f"{component}.onnx" for component in COMPONENT_GRAPHS}
-
-
 def split_encoders(export, output_dir):
     """Extract each encoder from the export into its own graph in output_dir."""
     extractor = onnx.utils.Extractor(onnx.load(export))
@@ -279,21 +294,6 @@ def split_encoders(export, output_dir):
         onnx.checker.check_model(model)
         onnx.save(model, path)
     return paths
-
-
-def prepare_model(source, output_dir):
-    """Adapt SigLIP 2 in PyTorch, export it, and split the independent encoders into output_dir. Returns the path
-    of each encoder graph."""
-    import torch
-
-    torch.set_num_threads(4)
-    siglip, processor = load_siglip(source)
-    _, prompt_embeds = prepare_prompts(siglip, processor.tokenizer)
-    # The export of both encoders is a work file; only the split graphs stay in output_dir.
-    with tempfile.TemporaryDirectory(prefix="export-", dir=output_dir) as work_dir:
-        export = Path(work_dir) / "model.onnx"
-        export_onnx(adapted_model(siglip), seeded_pixel_values(processor)[:1], prompt_embeds, export)
-        return split_encoders(export, output_dir)
 
 
 def main():
@@ -310,7 +310,7 @@ def main():
     args = parser.parse_args()
     write_text_check(args.checkpoint.resolve(), args.onnx.resolve(), args.text_check.resolve())
     checksum = hashlib.sha256(args.text_check.read_bytes()).hexdigest()
-    print(f"Wrote {args.text_check}; set TEXT_CHECK_SHA256 in surgery.py, accuracy.py and performance.py to {checksum}")
+    print(f"Wrote {args.text_check}; set TEXT_CHECK_SHA256 in surgery.py and accuracy.py to {checksum}")
 
 
 if __name__ == "__main__":

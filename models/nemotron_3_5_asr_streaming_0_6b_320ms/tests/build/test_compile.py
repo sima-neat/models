@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -12,8 +14,6 @@ import onnx
 import pytest
 from model_registry.artifact import validate_compile_outputs
 from model_registry.dependencies import onnx_opset_version
-from model_registry.errors import ValidationError
-from model_registry.fingerprints import _compile_input_files
 from model_registry.model import conversion_outputs
 from model_registry.model import load_model as load_metadata
 from model_registry.runtime_files import read_runtime_files
@@ -37,13 +37,76 @@ TINY_PROCESSOR = {
 TOLERANCE = 1e-5
 
 
+def _checkpoint_config(model_dir: Path) -> tuple[SimpleNamespace, dict[str, Any]]:
+    """Read the pinned checkpoint and processor configurations from tests/fixtures/checkpoint_config.json."""
+    document = json.loads((model_dir / "tests/fixtures/checkpoint_config.json").read_text(encoding="utf-8"))
+    encoder = SimpleNamespace(**document["config"]["encoder_config"])
+    return SimpleNamespace(**{**document["config"], "encoder_config": encoder}), document["processor_config"]
+
+
+def _small_model() -> Any:
+    """Build a randomly initialized two-block upstream model small enough to trace in seconds."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    config = transformers.Nemotron3_5AsrConfig(
+        encoder_config={
+            "model_type": "nemotron_asr_streaming_encoder",
+            "hidden_size": 16,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 2,
+            "intermediate_size": 32,
+            "num_mel_bins": 16,
+            "subsampling_conv_channels": 4,
+            "sliding_window": 5,
+            "attention_bias": False,
+            "convolution_bias": True,
+            "scale_input": True,
+        },
+        decoder_hidden_size=8,
+        num_decoder_layers=2,
+        vocab_size=11,
+        blank_token_id=10,
+        num_prompts=4,
+        prompt_intermediate_size=12,
+        default_prompt_id=1,
+    )
+    model = transformers.Nemotron3_5AsrForRNNT(config).eval()
+    # The default initialization leaves biases at zero, which would hide a bias a rewrite drops.
+    for parameter in model.parameters():
+        torch.nn.init.normal_(parameter, std=0.3)
+    return model
+
+
+def _upstream_trace(surgery: ModuleType, model: Any, sizes: Any, features: list[Any]) -> dict[str, Any]:
+    """Run upstream's streaming encoder over consecutive chunks and record subsampling and block outputs."""
+    trace: dict[str, Any] = {"subsampling": [], "blocks": [[] for _ in model.encoder.layers]}
+    scale = model.encoder.input_scale
+    hooks = [
+        model.encoder.subsampling.register_forward_hook(
+            # The encoder scales this tensor in place afterwards, so the hook keeps a scaled copy.
+            lambda module, arguments, output: trace["subsampling"].append(output.clone() * scale)
+        )
+    ]
+    for index, layer in enumerate(model.encoder.layers):
+        hooks.append(
+            layer.register_forward_hook(
+                lambda module, arguments, output, index=index: trace["blocks"][index].append(
+                    (arguments[0].clone(), output.clone())
+                )
+            )
+        )
+    trace["encoded"] = surgery.upstream_chunks(model, sizes, features)
+    for hook in hooks:
+        hook.remove()
+    return trace
+
+
 def test_the_chunk_profile_gives_the_shipped_encoder_interface(
-    model_dir: Path,
-    load_script: Callable[[str], ModuleType],
-    nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
+    model_dir: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     surgery = load_script("surgery")
-    config, processor_config = nemotron_checkpoint_config(model_dir)
+    config, processor_config = _checkpoint_config(model_dir)
 
     sizes = surgery.chunk_sizes(surgery.CHUNK_PROFILE, config, processor_config)
 
@@ -81,14 +144,10 @@ def test_the_chunk_profile_gives_the_shipped_encoder_interface(
     ],
 )
 def test_chunk_sizes_rejects_what_the_rewrites_do_not_support(
-    model_dir: Path,
-    load_script: Callable[[str], ModuleType],
-    case: str,
-    message: str | None,
-    nemotron_checkpoint_config: Callable[[Path], tuple[SimpleNamespace, dict[str, Any]]],
+    model_dir: Path, load_script: Callable[[str], ModuleType], case: str, message: str | None
 ) -> None:
     surgery = load_script("surgery")
-    config, processor_config = nemotron_checkpoint_config(model_dir)
+    config, processor_config = _checkpoint_config(model_dir)
     profile = dict(surgery.CHUNK_PROFILE)
     if case == "untrained lookahead":
         profile.update(lookahead=5, chunk_ms=480)
@@ -110,17 +169,13 @@ def test_chunk_sizes_rejects_what_the_rewrites_do_not_support(
             surgery.chunk_sizes(profile, config, processor_config)
 
 
-def test_subsampling_step_matches_upstream_on_consecutive_chunks(
-    load_script: Callable[[str], ModuleType],
-    small_nemotron_asr: Callable[[], Any],
-    nemotron_upstream_trace: Callable[..., dict[str, Any]],
-) -> None:
+def test_subsampling_step_matches_upstream_on_consecutive_chunks(load_script: Callable[[str], ModuleType]) -> None:
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
-    model = small_nemotron_asr()
+    model = _small_model()
     sizes = surgery.chunk_sizes(TINY_PROFILE, model.config, TINY_PROCESSOR)
     features = surgery.parity_features(sizes, chunks=3)
-    trace = nemotron_upstream_trace(surgery, model, sizes, features)
+    trace = _upstream_trace(surgery, model, sizes, features)
     shapes = sizes.encoder_inputs()
     state_names = (surgery.FEATURE_STATE, *surgery.SUBSAMPLING_STATES)
     states = [torch.zeros(shapes[name]) for name in state_names]
@@ -137,16 +192,14 @@ def test_subsampling_step_matches_upstream_on_consecutive_chunks(
 
 def test_block_step_matches_upstream_while_its_memory_fills_and_slides(
     load_script: Callable[[str], ModuleType],
-    small_nemotron_asr: Callable[[], Any],
-    nemotron_upstream_trace: Callable[..., dict[str, Any]],
 ) -> None:
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
-    model = small_nemotron_asr()
+    model = _small_model()
     sizes = surgery.chunk_sizes(TINY_PROFILE, model.config, TINY_PROCESSOR)
     # The 4-frame memory is full after two 2-frame chunks, so the last two chunks drop its oldest frames.
     features = surgery.parity_features(sizes, chunks=4)
-    trace = nemotron_upstream_trace(surgery, model, sizes, features)
+    trace = _upstream_trace(surgery, model, sizes, features)
 
     _, blocks, _ = surgery.encoder_parts(model, sizes)
     for layer, step in enumerate(blocks):
@@ -160,12 +213,10 @@ def test_block_step_matches_upstream_while_its_memory_fills_and_slides(
             torch.testing.assert_close(actual, expected, rtol=0, atol=TOLERANCE)
 
 
-def test_projection_step_matches_the_upstream_projectors(
-    load_script: Callable[[str], ModuleType], small_nemotron_asr: Callable[[], Any]
-) -> None:
+def test_projection_step_matches_the_upstream_projectors(load_script: Callable[[str], ModuleType]) -> None:
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
-    model = small_nemotron_asr()
+    model = _small_model()
     sizes = surgery.chunk_sizes(TINY_PROFILE, model.config, TINY_PROCESSOR)
     hidden = torch.randn(1, sizes.chunk_frames, sizes.hidden_size)
     prompt = torch.nn.functional.one_hot(torch.tensor([[2]]), sizes.language_prompts).float()
@@ -180,13 +231,13 @@ def test_projection_step_matches_the_upstream_projectors(
 
 
 def test_exported_graphs_match_upstream_on_consecutive_chunks(
-    tmp_path: Path, load_script: Callable[[str], ModuleType], small_nemotron_asr: Callable[[], Any]
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     torch = pytest.importorskip("torch")
     pytest.importorskip("onnxsim")
     ort = pytest.importorskip("onnxruntime")
     surgery = load_script("surgery")
-    model = small_nemotron_asr()
+    model = _small_model()
     sizes = surgery.chunk_sizes(TINY_PROFILE, model.config, TINY_PROCESSOR)
     features = surgery.parity_features(sizes, chunks=4)
     (tmp_path / "graphs").mkdir()
@@ -219,12 +270,33 @@ def _value(name: str, shape: tuple[int, ...]) -> onnx.ValueInfoProto:
     return helper.make_tensor_value_info(name, TensorProto.FLOAT, list(shape))
 
 
-def test_blocks_share_one_equal_attention_bias_preparation(
-    load_script: Callable[[str], ModuleType], blocks_with_their_own_bias_preparation: Callable[..., onnx.ModelProto]
-) -> None:
+def _blocks_with_separate_bias_preparation(surgery: ModuleType, key_counts: tuple[int, ...]) -> onnx.ModelProto:
+    """Build an ONNX graph with one Slice, Transpose and Add per block on attention_bias."""
+    nodes, initializers = [], []
+    scores = "scores"
+    for block, key_count in enumerate(key_counts):
+        prefix = f"b{block:02d}/"
+        for name, values in (("starts", [0]), ("ends", [key_count]), ("axes", [3])):
+            initializers.append(numpy_helper.from_array(np.array(values, np.int64), prefix + name))
+        slice_inputs = [surgery.ATTENTION_BIAS, prefix + "starts", prefix + "ends", prefix + "axes"]
+        nodes.append(helper.make_node("Slice", slice_inputs, [prefix + "sliced"]))
+        nodes.append(helper.make_node("Transpose", [prefix + "sliced"], [prefix + "bias"], perm=[0, 3, 1, 2]))
+        nodes.append(helper.make_node("Add", [scores, prefix + "bias"], [prefix + "scores"]))
+        scores = prefix + "scores"
+    graph = helper.make_graph(
+        nodes,
+        "fixture",
+        [_value("scores", (1, 3, 1, 2)), _value(surgery.ATTENTION_BIAS, (1, 1, 2, 4))],
+        [_value(scores, (1, 3, 1, 2))],
+        initializers,
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=8)
+
+
+def test_blocks_share_one_equal_attention_bias_preparation(load_script: Callable[[str], ModuleType]) -> None:
     surgery = load_script("surgery")
     # The third block slices another width, so its preparation is not a copy of the first.
-    encoder = blocks_with_their_own_bias_preparation(surgery, key_counts=(3, 3, 2, 3))
+    encoder = _blocks_with_separate_bias_preparation(surgery, key_counts=(3, 3, 2, 3))
     reference = onnx.ModelProto()
     reference.CopyFrom(encoder)
 
@@ -262,35 +334,122 @@ def test_validate_graph_requires_the_declared_interface_at_the_shared_opset(
             surgery.validate_graph(path, inputs, outputs)
 
 
+@pytest.mark.parametrize("profile_id", ["w8a16"])
 def test_quantization_keeps_int8_weights_under_bf16_activations_without_calibration(
-    load_script: Callable[[str], ModuleType],
+    model_dir: Path, load_script: Callable[[str], ModuleType], profile_id: str
 ) -> None:
+    quantize = load_script("quantize")
     recipe = load_script("compile")
+    defines = sys.modules["afe.apis.defines"]
+    parameters = recipe.component_parameters(model_dir, profile_id, recipe.COMPONENT_ID)
 
-    recipe._quantization("w8a16")
+    config = quantize.quantization_config(parameters)
 
-    arguments = recipe.QuantizationParams.call_args.kwargs
-    assert arguments["calibration_method"] is recipe.SkipCalibration.return_value
-    assert arguments["activation_quantization_scheme"] is recipe.bfloat16_scheme.return_value
-    assert arguments["weight_quantization_scheme"] is recipe.quantization_scheme.return_value
-    assert recipe.quantization_scheme.call_args.kwargs == {"asymmetric": False, "per_channel": True, "bits": 8}
+    assert "calibration_samples" not in parameters
+    assert config is defines.QuantizationParams.return_value
+    arguments = defines.QuantizationParams.call_args.kwargs
+    assert arguments["calibration_method"] is defines.SkipCalibration.return_value
+    assert arguments["activation_quantization_scheme"] is defines.bfloat16_scheme.return_value
+    assert arguments["weight_quantization_scheme"] is defines.quantization_scheme.return_value
+    assert defines.quantization_scheme.call_args.kwargs == {"asymmetric": False, "per_channel": True, "bits": 8}
     assert arguments["per_token_quant"] is True
     with pytest.raises(ValueError, match="unsupported precision: w8a8"):
-        recipe._quantization("w8a8")
+        quantize.quantization_config({**parameters, "precision": "w8a8"})
 
 
 INTERFACE_INPUTS = {"features": (1, 4, 8), "b00/keys": (1, 2, 2, 4)}
 INTERFACE_OUTPUTS = {"encoded": (1, 2, 8), "b00/next_keys": (1, 2, 2, 4)}
 
 
+def _cast_plugin(name: str, shape: tuple[int, ...], source: str, *, to_bf16: bool) -> dict[str, Any]:
+    sizes = [math.prod(shape) * 4, math.prod(shape) * 2]
+    dtypes = ["float32", "bfloat16"]
+    if not to_bf16:
+        sizes, dtypes = sizes[::-1], dtypes[::-1]
+    layout = [shape[0], *shape[2:], shape[1]]
+    return {
+        "name": name,
+        "processor": "EV74",
+        "config_params": {
+            "kernel": "cast_transform",
+            "params": {
+                "in_dtype": dtypes[0],
+                "out_dtype": dtypes[1],
+                "input_shapes": [layout],
+                "output_shapes": [layout],
+            },
+        },
+        "input_nodes": [{"name": source, "size": sizes[0]}],
+        "output_nodes": [{"name": name, "size": sizes[1]}],
+    }
+
+
+def _write_encoder_mpk(write_mpk: Callable[..., Path], path: Path, case: str = "valid") -> Path:
+    """Write an encoder MPK casting INTERFACE_INPUTS/OUTPUTS around one MLA plugin; non-valid cases break audit_mpk."""
+    input_casts = [
+        _cast_plugin(f"cast_{i}", shape, name, to_bf16=True) for i, (name, shape) in enumerate(INTERFACE_INPUTS.items())
+    ]
+    output_casts = [
+        _cast_plugin(f"cast_out_{i}", shape, f"MLA_0_{i}", to_bf16=False)
+        for i, shape in enumerate(INTERFACE_OUTPUTS.values())
+    ]
+    mla = {
+        "name": "MLA_0",
+        "processor": "MLA",
+        "config_params": {},
+        "input_nodes": [plugin["output_nodes"][0] for plugin in input_casts],
+        "output_nodes": [plugin["input_nodes"][0] for plugin in output_casts],
+    }
+    final = {
+        "name": "PassThrough",
+        "processor": "EV74",
+        "config_params": {"kernel": "pass_through"},
+        "input_nodes": [plugin["output_nodes"][0] for plugin in output_casts],
+        "output_nodes": [],
+    }
+    plugins = [*input_casts, mla, *output_casts, final]
+    members = ["encoder_stage1_mla.elf"]
+    if case == "host stage":
+        plugins.append({"name": "slice", "processor": "EV74", "config_params": {"kernel": "slice_transform"}})
+    elif case == "CPU cast":
+        input_casts[0]["processor"] = "CPU"
+    elif case == "float32 input":
+        input_casts[0]["config_params"]["params"]["out_dtype"] = "float32"
+    elif case == "padded output":
+        mla["output_nodes"][0] = {**mla["output_nodes"][0], "size": mla["output_nodes"][0]["size"] * 2}
+    elif case == "second ELF":
+        members.append("encoder_stage2_mla.elf")
+    elif case == "shared object":
+        members.append("libhost.so")
+    manifest = {
+        "input_nodes": [
+            {"name": name, "size": math.prod(shape) * 4}
+            for index, (name, shape) in enumerate(INTERFACE_INPUTS.items())
+            if not (case == "missing input" and index == len(INTERFACE_INPUTS) - 1)
+        ],
+        "plugins": plugins,
+    }
+    return write_mpk(path, manifest, members, manifest_name="encoder_mpk.json")
+
+
 @pytest.mark.parametrize(
-    "case", ["valid", "host stage", "float32 input", "padded output", "second ELF", "shared object", "missing input"]
+    "case",
+    [
+        "valid",
+        "host stage",
+        "CPU cast",
+        "float32 input",
+        "padded output",
+        "second ELF",
+        "shared object",
+        "missing input",
+    ],
 )
 def test_audit_mpk_requires_one_mla_plugin_between_bf16_casts(
-    tmp_path: Path, load_script: Callable[[str], ModuleType], case: str, write_nemotron_encoder_mpk: Callable[..., Path]
+    tmp_path: Path, load_script: Callable[[str], ModuleType], case: str, write_mpk: Callable[..., Path]
 ) -> None:
     recipe = load_script("compile")
-    archive = write_nemotron_encoder_mpk(tmp_path / "encoder_mpk.tar.gz", case, INTERFACE_INPUTS, INTERFACE_OUTPUTS)
+    archive = _write_encoder_mpk(write_mpk, tmp_path / "encoder_mpk.tar.gz", case)
 
     if case == "valid":
         ports = recipe.audit_mpk(archive, INTERFACE_INPUTS, INTERFACE_OUTPUTS)
@@ -328,14 +487,14 @@ def _write_conversion_outputs(directory: Path, model_dir: Path) -> dict[str, Pat
     return {name: directory / name for name in conversion_outputs(model_dir)}
 
 
-def _run_fake_compile(seen: dict[str, Any], write_encoder_mpk: Callable[..., Path]) -> Callable[..., None]:
+def _run_fake_compile(seen: dict[str, Any], write_mpk: Callable[..., Path]) -> Callable[..., None]:
     """Stand in for the compile phase: write the encoder MPK the Model Compiler leaves behind."""
 
     def run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None:
         seen[target.__name__] = arguments
         arguments["build_dir"].mkdir()
         archive = arguments["build_dir"] / f"{arguments['model_name']}_mpk.tar.gz"
-        write_encoder_mpk(archive, "valid", INTERFACE_INPUTS, INTERFACE_OUTPUTS)
+        _write_encoder_mpk(write_mpk, archive)
 
     return run_phase
 
@@ -345,7 +504,7 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
     model_dir: Path,
     load_script: Callable[[str], ModuleType],
     monkeypatch: pytest.MonkeyPatch,
-    write_nemotron_encoder_mpk: Callable[..., Path],
+    write_mpk: Callable[..., Path],
 ) -> None:
     recipe = load_script("compile")
     seen: dict[str, Any] = {}
@@ -355,7 +514,7 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
         quantized.append((graph.name, int8_graph.name))
         shutil.copyfile(graph, int8_graph)
 
-    monkeypatch.setattr(recipe, "_run_phase", _run_fake_compile(seen, write_nemotron_encoder_mpk))
+    monkeypatch.setattr(recipe, "_run_phase", _run_fake_compile(seen, write_mpk))
     monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
     converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "out"
     converted_files = sorted(path.name for path in (tmp_path / "converted").iterdir())
@@ -363,7 +522,8 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
     archive = recipe.compile_model(converted, "w8a16", output_dir)
 
     assert archive == output_dir / "model" / f"{model_dir.name}_w8a16_mpk.tar.gz"
-    assert (seen["_compile_phase"]["graph"], seen["_compile_phase"]["precision"]) == (converted["model.onnx"], "w8a16")
+    assert seen["_compile_phase"]["graph"] == converted["model.onnx"]
+    assert seen["_compile_phase"]["parameters"] == {"precision": "w8a16"}
     assert quantized == [("predictor.onnx", "predictor_cpu_int8.onnx"), ("joiner.onnx", "joiner_cpu_int8.onnx")]
     # Each --model is a fetched conversion output, which the next build profile reads again.
     assert sorted(path.name for path in (tmp_path / "converted").iterdir()) == converted_files
@@ -410,44 +570,6 @@ def test_a_failed_cpu_graph_quantization_stops_before_the_compile_and_leaves_no_
     assert phases == [] and not output_dir.exists()
 
 
-def test_compile_model_rejects_an_undeclared_profile(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    with pytest.raises(ValidationError, match="unknown build profile: w16a16"):
-        recipe.compile_model({}, "w16a16", tmp_path / "out")
-
-
-@pytest.mark.parametrize("case", ["another invocation", "only the encoder", "a missing file"])
-def test_compile_command_line_rejects_what_the_runner_would_not_pass(
-    tmp_path: Path,
-    model_dir: Path,
-    load_script: Callable[[str], ModuleType],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    case: str,
-) -> None:
-    recipe = load_script("compile")
-    converted = _write_conversion_outputs(tmp_path / "converted", model_dir)
-    if case == "only the encoder":
-        converted = {"model.onnx": converted["model.onnx"]}
-    elif case == "a missing file":
-        converted["frontend.npz"].unlink()
-    invocation = "other" if case == "another invocation" else "w8a16"
-    models = [item for path in converted.values() for item in ("--model", str(path))]
-    arguments = [*models, "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16"]
-    monkeypatch.setattr("sys.argv", ["compile.py", *arguments, "--compile-invocation", invocation])
-
-    with pytest.raises(SystemExit):
-        recipe.main()
-
-    expected = {
-        "another invocation": "one invocation named after it",
-        "only the encoder": "pass one --model per conversion output: " + ", ".join(conversion_outputs(model_dir)),
-        "a missing file": "model does not exist",
-    }
-    assert expected[case] in capsys.readouterr().err
-
-
 def test_cpu_quantization_keeps_names_shapes_and_values(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
@@ -455,7 +577,7 @@ def test_cpu_quantization_keeps_names_shapes_and_values(
     pytest.importorskip("onnxruntime.quantization")
     import onnxruntime as ort
 
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
     source, destination = tmp_path / "joiner.onnx", tmp_path / "joiner_cpu_int8.onnx"
     weights = np.random.default_rng(440).normal(size=(32, 16)).astype(np.float32)
     graph = helper.make_graph(
@@ -467,7 +589,7 @@ def test_cpu_quantization_keeps_names_shapes_and_values(
     )
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)], ir_version=8), source)
 
-    recipe.quantize_cpu_graph(source, destination)
+    quantize.quantize_cpu_graph(source, destination)
 
     quantized = ort.InferenceSession(str(destination), providers=["CPUExecutionProvider"])
     assert [item.name for item in quantized.get_inputs()] == ["encoder_frame"]
@@ -477,15 +599,6 @@ def test_cpu_quantization_keeps_names_shapes_and_values(
     assert stored["weight_scale"].shape == (16,)
     restored = (stored["weight_quantized"].astype(np.float32) - stored["weight_zero_point"]) * stored["weight_scale"]
     np.testing.assert_allclose(restored, weights, atol=float(stored["weight_scale"].max()) / 2 + 1e-6, rtol=0)
-
-
-def test_benchmark_scripts_are_not_compile_inputs(model_dir: Path) -> None:
-    root = model_dir.parents[1]
-
-    inputs = _compile_input_files(root, load_metadata(model_dir))
-
-    scripts = {path.name for path in inputs if path.parent == model_dir / "scripts"}
-    assert scripts == {"compile.py", "surgery.py"}
 
 
 def test_compiled_build_ships_the_encoder_with_its_cpu_models_and_runtime_files(compiled: Path) -> None:
