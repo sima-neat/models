@@ -406,7 +406,9 @@ A `reference_metrics` entry measured before its model's script took this form ke
 its values and `conditions`. Some of those score more samples than the accuracy stage
 does: RF-DETR Seg Nano and Small score all 5,000 COCO val2017 images, where the
 accuracy stage scores a seeded 2,000. A rerun scores the declared samples, so compare
-the `conditions` of both before comparing their values.
+the `conditions` of both before comparing their values. The model browser and
+the 8% check match baselines by dataset ID. They cannot tell whether the sample
+draw or decoding changed. Review those differences before recording a new score.
 
 Copy the reviewed `reference-metrics.yaml` entry into `model.yaml`
 ([reference metrics](metadata-schema.md#reference-metrics)), and give the command and
