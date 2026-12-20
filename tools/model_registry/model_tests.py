@@ -16,7 +16,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from model_report import METRICS
 
-from .benchmark_declarations import BASELINE_SCRIPTS, benchmarked_profiles, recognizes_speech
+from .benchmark_declarations import benchmarked_profiles, recognizes_speech
 from .errors import ValidationError
 
 # How far a measured value may fall below the value tests.yaml expects and still pass, relative to that value.
@@ -199,7 +199,7 @@ def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[st
         for entry in model.get("reference_metrics", [])
         if entry["dataset"]["id"] == dataset["id"] and entry.get("accuracy_gate", True)
     ]
-    baselines = [entry for entry in on_dataset if entry.get("origin") in BASELINE_SCRIPTS]
+    baselines = [entry for entry in on_dataset if entry.get("origin") == "baseline"]
     published = [
         entry
         for entry in on_dataset

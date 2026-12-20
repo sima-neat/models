@@ -16,8 +16,15 @@ from typing import Any
 
 import cv2
 import numpy as np
-import pyneat
 from PIL import Image, UnidentifiedImageError
+
+# The FP32 baseline uses the image preparation, proposal selection and mask decoding on hosts without PyNeat.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
 
 
 class RfDetrSegNano:
@@ -152,7 +159,7 @@ class RfDetrSegNano:
     def prepare_image(cls, image: np.ndarray) -> np.ndarray:
         """Stretch an RGB image to 312x312 with Pillow bilinear resampling and ImageNet normalization.
 
-        Matches calibration.preprocess_image and fp32_baseline_accuracy.preprocess in the backbone's HWC layout.
+        Matches calibration.preprocess_image in the backbone's HWC layout.
 
         Args:
             image: Nonempty HWC uint8 RGB image.

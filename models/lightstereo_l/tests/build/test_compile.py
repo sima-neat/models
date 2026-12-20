@@ -885,10 +885,10 @@ def test_queued_disparities_match_synchronous_infer_and_the_fp32_frames(
     )
 
 
-def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
+def test_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     accuracy = baseline.accuracy
     dataset = tmp_path / "scene_flow"
     sparse, dense, _ = _test_list(dataset, accuracy.TEST_LIST)
@@ -896,22 +896,29 @@ def test_fp32_baseline_scores_the_onnx_as_accuracy_scores_the_mpk(
     feeds: list[np.ndarray] = []
 
     class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            assert path == "model.onnx"
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
 
         def run(self, names: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
             feeds.append(inputs["stereo"])
             return [next(outputs).reshape(1, 1, 540, 960)]
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
-    output = tmp_path / "fp32-baseline.json"
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    (converted / "model.onnx").touch()
+    opened = []
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda graph: opened.append(graph.name) or Session())
+    output = tmp_path / "results"
 
-    baseline.main(["--onnx", "model.onnx", "--dataset", f"scene-flow-val={dataset}", "--output", str(output)])
+    baseline.main(["--model-dir", str(converted), "--dataset", f"scene-flow-val={dataset}", "--output", str(output)])
 
     # The ONNX takes the frame channels-first, the layout surgery.py exports: [1, 3, 540, 1920].
     assert [feed.shape for feed in feeds] == [(1, 3, 540, 1920)] * 3
     scene_flow = load_script("scene_flow")
     np.testing.assert_allclose(feeds[0][0, :, 0, 960], (90 / 255 - scene_flow.MEAN) / scene_flow.STD, rtol=1e-6)
     # The same disparities score as test_each_pair_runs_side_by_side_and_scores_average_over_pairs scores them.
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert result == {"pairs": 3, "metrics": {"epe": 2.0, "d1_all": round(100 / 3, 4)}}
+    assert opened == ["model.onnx"]
+    result = json.loads((output / "reference.json").read_text(encoding="utf-8"))
+    assert (result["evaluated_samples"], result["available_samples"]) == (3, 3)
+    (reference,) = result["reference_metrics"]
+    assert reference["metrics"] == pytest.approx({"epe": 2.0, "d1_all": 100 / 3}, abs=1e-4)

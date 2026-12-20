@@ -18,7 +18,7 @@ sample of them. The matcher takes 512 real keypoints per image, so pairs with an
 image has 511, in 22 of the 4,000 pairs.
 
 Source: SuperGlue's match_pairs.py --eval and utils.py, github.com/magicleap/SuperGluePretrainedNetwork.
-fp32_baseline_accuracy.py scores the FP32 ONNX with this script's evaluate(), one pair at a time.
+baseline_accuracy.py scores the FP32 ONNX with this script's evaluate(), one pair at a time.
 """
 
 from __future__ import annotations

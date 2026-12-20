@@ -16,9 +16,16 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pyneat
 from PIL import Image, UnidentifiedImageError
 from tokenizers import Tokenizer
+
+# The FP32 baseline runs the tokenizer and image preparation on hosts without PyNeat.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
 
 
 class ClipVitB16:

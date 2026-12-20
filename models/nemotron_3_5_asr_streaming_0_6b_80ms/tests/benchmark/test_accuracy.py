@@ -153,7 +153,7 @@ def _runtime_config(model_dir: Path, load_script: Callable[[str], ModuleType]) -
     return surgery.runtime_config(sizes, config, processor_config)
 
 
-def test_fp32_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
+def test_baseline_runs_each_recording_from_zero_states_with_the_en_us_prompt(
     tmp_path: Path,
     model_dir: Path,
     load_script: Callable[[str], ModuleType],
@@ -162,7 +162,7 @@ def test_fp32_baseline_runs_each_recording_from_zero_states_with_the_en_us_promp
 ) -> None:
     pytest.importorskip("scipy")
     config = _runtime_config(model_dir, load_script)
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     write_marked_fleurs(tmp_path / "dataset", {"1.wav": "One.", "2.wav": "Two."})
     clocks = Mock(wraps=speech_transcript.StageClock)
     monkeypatch.setattr(speech_timing, "StageClock", clocks)
@@ -201,23 +201,32 @@ def test_fp32_baseline_runs_each_recording_from_zero_states_with_the_en_us_promp
             return [np.eye(config["blank_token_id"] + 1, dtype=np.float32)[config["blank_token_id"]]]
 
     sessions = {"model.onnx": Encoder(), "predictor.onnx": Predictor(), "joiner.onnx": Joiner()}
-    monkeypatch.setattr(baseline, "session", lambda path, threads: sessions[Path(path).name])
+    for session in sessions.values():
+        session.get_providers = lambda: ["CPUExecutionProvider"]
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda graph: sessions[graph.name])
+    # model.yaml's seeded 200-recording sample is larger than these two recordings, so both are scored.
+    load_dataset = baseline.accuracy.load_dataset
+    monkeypatch.setattr(baseline.accuracy, "load_dataset", lambda directory, limit: load_dataset(directory, None))
     filters = np.ones((config["mel_bins"], config["frontend"]["n_fft"] // 2 + 1), np.float32)
     window = np.hanning(config["frontend"]["win_length"]).astype(np.float32)
     tokenizer = SimpleNamespace(decode=lambda tokens, **_: "")
     prompts = {"auto": 101, "en-US": 3}
     assets = staticmethod(lambda directory: (config, prompts, filters, window, tokenizer))
     monkeypatch.setattr(baseline.FP32Transcriber, "_load_assets", assets)
-    model = tmp_path / "converted/model.onnx"
-    model.parent.mkdir()
-    model.touch()
-    output = tmp_path / "fp32.json"
-    arguments = ["--model", str(model), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    for graph in sessions:
+        (converted / graph).touch()
+    output = tmp_path / "results"
+    arguments = ["--model-dir", str(converted), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
 
     assert baseline.main([*arguments, "--output", str(output)]) == 0
 
-    result = json.loads(output.read_text(encoding="utf-8"))
-    assert result["language"] == "en-US" and result["evaluated_samples"] == 2
+    report = json.loads((output / "reference.json").read_text(encoding="utf-8"))
+    assert report["datasets"]["fleurs-en-us-test"]["evaluated_samples"] == 2
+    (reference,) = report["reference_metrics"]
+    assert reference["dataset"] == {"id": "fleurs", "split": "test"}
+    assert "en-US language prompt" in reference["conditions"]
     assert clocks.call_count == 2
     assert {int(call["language_one_hot"].argmax()) for call in calls} == {3}
     # Each one-second recording takes the same windows, and each starts from zero states.

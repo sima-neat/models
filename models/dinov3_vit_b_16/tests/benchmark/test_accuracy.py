@@ -203,38 +203,32 @@ def test_inference_cli_prints_the_embeddings_of_one_image(
     )
 
 
-def test_fp32_baseline_feeds_the_onnx_the_nchw_image_and_reads_the_class_embedding(
+def test_baseline_feeds_the_onnx_the_nchw_image_and_reads_the_class_embedding(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    pytest.importorskip("onnxruntime")
-    baseline = load_script("fp32_baseline_accuracy")
-    model = _embedding_onnx(tmp_path / "model.onnx")
+    ort = pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
+    session = ort.InferenceSession(str(_embedding_onnx(tmp_path / "model.onnx")), providers=["CPUExecutionProvider"])
     image = np.arange(2 * 4 * 3, dtype=np.float32).reshape(2, 4, 3)
 
-    embedding = baseline.onnx_embedding(model)(image)
+    embedding = baseline.class_embedding(session)(image)
 
     np.testing.assert_array_equal(embedding, image.transpose(2, 0, 1).reshape(-1))
 
 
-def test_fp32_baseline_scores_the_onnx_on_a_sample_of_classes(
+def test_baseline_scores_the_onnx_on_a_sample_of_classes(
     tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("onnxruntime")
+    ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("PIL")
-    baseline = load_script("fp32_baseline_accuracy")
+    baseline = load_script("baseline_accuracy")
     monkeypatch.setattr(baseline.accuracy, "NEIGHBOURS", 1)
-    model = _embedding_onnx(tmp_path / "model.onnx")
+    session = ort.InferenceSession(str(_embedding_onnx(tmp_path / "model.onnx")), providers=["CPUExecutionProvider"])
     # Three shades of each of four colours, one colour per class, so each image's nearest image shares its class.
     colours = [(220, 20, 20), (20, 220, 20), (20, 20, 220), (220, 220, 20)]
     images = [np.full((16, 16, 3), np.add(colour, shade), np.uint8) for shade in (-10, 0, 10) for colour in colours]
     _write_dataset(tmp_path / "imagenet", images, [index % 4 for index in range(12)])
-    output = tmp_path / "fp32-baseline.json"
-    arguments = ["--onnx", str(model), "--dataset", f"imagenet-2012-val={tmp_path / 'imagenet'}", "--limit", "6"]
 
-    assert baseline.main([*arguments, "--output", str(output)]) == 0
+    result = baseline.accuracy.evaluate(tmp_path / "imagenet", baseline.class_embedding(session), 6)
 
-    assert json.loads(output.read_text(encoding="utf-8")) == {
-        "dataset": "imagenet-2012-val",
-        "images": 6,
-        "metrics": {"knn_top1_accuracy": 1.0},
-    }
+    assert (result["evaluated_samples"], result["metrics"]) == (6, {"knn_top1_accuracy": 1.0})

@@ -93,16 +93,16 @@ performance: {}
 
 # The model card's one clean mode score is a 2.31 word error rate on SPGISpeech, whose references are edited text, from
 # NeMo with 4-beam decoding of whole recordings, which matches neither this package's buffered windows, its greedy
-# decoding, nor one of its accuracy datasets. scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the
+# decoding, nor one of its accuracy datasets. scripts/baseline_accuracy.py measures the FP32 baseline with the
 # package's own pipeline.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: fleurs, split: test}
   conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; clean mode; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; word-for-word references; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0492, wer_as_written: 0.0593, cer: 0.0203}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: librispeech, split: test-other}
   conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; clean mode; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; word-for-word references; the seeded sample of 2,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0399, wer_as_written: 0.0430, cer: 0.0170}

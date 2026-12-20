@@ -15,7 +15,14 @@ from typing import Any
 
 import cv2
 import numpy as np
-import pyneat
+
+# The FP32 baseline reads the unused COCO category IDs on hosts without PyNeat.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
 
 
 class DetrResnet50:

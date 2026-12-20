@@ -1,9 +1,8 @@
 """Select and preprocess RF-DETR images, and select the decoder's top proposals.
 
 compile.py imports the calibration and fidelity image selection, the preprocessing, prepare_calibration_data and
-select_top_proposals, the host step between the backbone and the decoder. fp32_baseline_accuracy.py imports the
-preprocessing constants and select_top_proposals, and the benchmark tests compare inference.py's copy of that step
-with this one on a host, so this module loads without the Model Compiler.
+select_top_proposals, the host step between the backbone and the decoder. The host tests compare proposal
+selection with inference.py, so this module loads without the Model Compiler.
 """
 
 from __future__ import annotations

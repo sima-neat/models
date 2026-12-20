@@ -12,7 +12,6 @@ REQUIRED = {
     "compile.py": {"compile_model", "main"},
     "accuracy.py": {"main"},
     "performance.py": {"main"},
-    "fp32_baseline_accuracy.py": {"main"},
     "baseline_accuracy.py": {"main"},
 }
 ALTERNATIVES = {

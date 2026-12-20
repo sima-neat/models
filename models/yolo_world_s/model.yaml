@@ -112,8 +112,8 @@ performance:
   scope: components
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset:
     id: coco-2017
     split: val

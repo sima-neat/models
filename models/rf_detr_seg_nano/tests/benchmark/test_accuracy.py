@@ -114,7 +114,7 @@ def test_cpu_proposals_match_calibration(load_script: Callable[[str], ModuleType
 
 # COCO val2017 shapes: one the resize shrinks, which Pillow antialiases, and one it enlarges.
 @pytest.mark.parametrize(("height", "width"), [(427, 640), (120, 160)])
-def test_cpu_preprocessing_matches_the_fp32_baseline_and_calibration(load_script, height, width) -> None:
+def test_cpu_preprocessing_matches_calibration(load_script, height, width) -> None:
     pytest.importorskip("cv2")
     pil_image = pytest.importorskip("PIL.Image")
     segmenter = getattr(load_script("inference"), CLASS)
@@ -127,7 +127,6 @@ def test_cpu_preprocessing_matches_the_fp32_baseline_and_calibration(load_script
     prepared = segmenter.prepare_image(decoded)
 
     assert prepared.shape == (segmenter.IMAGE_SIZE, segmenter.IMAGE_SIZE, 3)
-    np.testing.assert_array_equal(prepared, load_script("fp32_baseline_accuracy").preprocess(jpeg))
     np.testing.assert_array_equal(prepared, load_script("calibration").preprocess_image(jpeg).transpose(1, 2, 0))
 
 
@@ -176,29 +175,6 @@ def test_decode_ranks_pairs_before_filtering_and_keeps_masks_with_their_queries(
     assert not many.masks[count - 1, :40].any() and many.masks[count - 1, 40:].all()
 
 
-def test_compiled_and_fp32_baseline_decoding_give_the_same_coco_result(load_script, monkeypatch, outputs) -> None:
-    pytest.importorskip("cv2")
-    pytest.importorskip("PIL")
-    segmenter = getattr(load_script("inference"), CLASS)
-    accuracy = load_script("accuracy")
-    baseline = load_script("fp32_baseline_accuracy")
-    monkeypatch.setattr(accuracy, "mask_util", SimpleNamespace(encode=fake_encode))
-    monkeypatch.setattr(baseline, "mask_util", SimpleNamespace(encode=fake_encode))
-    dets, labels, masks = outputs
-    labels[0, QUERY, list(segmenter.UNUSED_CATEGORIES)] = 6.0
-    valid = np.ones(baseline.CLASS_COUNT, bool)
-    valid[list(segmenter.UNUSED_CATEGORIES)] = False
-    record = {"id": 7, "width": 200, "height": 100}
-
-    (actual,) = accuracy.coco_detections(segmenter.decode(dets, labels, masks, 200, 100), 7)
-    (expected,) = baseline.decode(dets, labels, masks, record=record, valid=valid)
-
-    assert (actual["image_id"], actual["category_id"]) == (expected["image_id"], expected["category_id"])
-    assert actual["score"] == pytest.approx(expected["score"])
-    assert actual["bbox"] == pytest.approx(expected["bbox"])
-    np.testing.assert_array_equal(actual["segmentation"]["mask"], expected["segmentation"]["mask"])
-
-
 def test_package_rejects_components_from_different_builds(load_script, tmp_path) -> None:
     pytest.importorskip("cv2")
     segmenter = getattr(load_script("inference"), CLASS)
@@ -225,7 +201,7 @@ def test_cli_segments_a_pillow_decoded_large_image(load_script, runtime, package
 
     np.testing.assert_array_equal(
         runtime.Tensor.from_numpy.call_args_list[0].args[0],
-        load_script("fp32_baseline_accuracy").preprocess(image_path.read_bytes()),
+        load_script("calibration").preprocess_image(image_path.read_bytes()).transpose(1, 2, 0),
     )
     out = capsys.readouterr().out
     assert "class=18 score=0.982 box=[350.0, 0.0, 1050.0, 400.0] mask_pixels=560000" in out
@@ -377,39 +353,38 @@ def test_queued_predictions_match_infer_in_dataset_order(load_script, queued, pa
         assert actual == wanted
 
 
-def test_fp32_baseline_feeds_nchw_and_returns_masks_in_the_mpk_layout(monkeypatch, load_script, outputs) -> None:
+def test_baseline_feeds_the_class_proposals_from_the_backbone_to_the_decoder(load_script, outputs) -> None:
     pytest.importorskip("cv2")
-    pytest.importorskip("PIL")
-    baseline = load_script("fp32_baseline_accuracy")
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
+    segmenter, surgery = getattr(baseline, CLASS), baseline.surgery
     dets, labels, masks = outputs
     rng = np.random.default_rng(0)
     features = rng.random((1, 8, 4, 4), dtype=np.float32)
-    scores = rng.random((1, baseline.QUERY_COUNT + 10), dtype=np.float32)
-    boxes = rng.random((1, baseline.QUERY_COUNT + 10, 4), dtype=np.float32)
+    scores = rng.random((1, segmenter.QUERY_COUNT + 10), dtype=np.float32)
+    boxes = rng.random((1, segmenter.QUERY_COUNT + 10, 4), dtype=np.float32)
     feeds = {}
 
-    class Session:
-        def __init__(self, path: str, providers: list[str]) -> None:
-            self.path = path
+    def session(name: str, results: list[np.ndarray]) -> SimpleNamespace:
+        def run(outputs: list[str], inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+            feeds[name] = (outputs, inputs)
+            return results
 
-        def get_inputs(self) -> list[Any]:
-            return [SimpleNamespace(name=name) for name in ("backbone_features", "proposals")]
+        return SimpleNamespace(run=run)
 
-        def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
-            feeds[self.path] = inputs
-            if self.path == "backbone.onnx":
-                return [features, scores, boxes]
-            return [dets, labels, masks.transpose(2, 0, 1)[None]]
+    backbone = session("backbone", [features, scores, boxes])
+    decoder = session("decoder", [dets, labels, masks.transpose(2, 0, 1)[None]])
+    image = rng.random((1, 3, segmenter.IMAGE_SIZE, segmenter.IMAGE_SIZE), dtype=np.float32)
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
-    image = rng.random((baseline.IMAGE_SIZE, baseline.IMAGE_SIZE, 3), dtype=np.float32)
+    result = baseline.detr_baseline.run_rf_detr(backbone, decoder, segmenter, surgery, image)
 
-    result = baseline.onnx_pipeline(Path("backbone.onnx"), Path("decoder.onnx"))(image)
-
-    np.testing.assert_array_equal(feeds["backbone.onnx"]["input"], image.transpose(2, 0, 1)[None])
-    np.testing.assert_array_equal(feeds["decoder.onnx"]["backbone_features"], features)
-    np.testing.assert_array_equal(feeds["decoder.onnx"]["proposals"], baseline.select_top_proposals(scores, boxes))
-    for actual, expected in zip(result, (dets, labels, masks), strict=True):
+    assert feeds["backbone"][0] == [surgery.FEATURES, surgery.SCORES, surgery.BOXES]
+    np.testing.assert_array_equal(feeds["backbone"][1][surgery.INPUT], image)
+    assert feeds["decoder"][0] == surgery.OUTPUTS
+    np.testing.assert_array_equal(feeds["decoder"][1][surgery.FEATURES], features)
+    proposals = segmenter.select_top_proposals(scores, boxes)
+    np.testing.assert_array_equal(feeds["decoder"][1][surgery.PROPOSALS], proposals)
+    for actual, expected in zip(result, (dets, labels, masks.transpose(2, 0, 1)[None]), strict=True):
         np.testing.assert_array_equal(actual, expected)
 
 

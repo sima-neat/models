@@ -28,7 +28,6 @@ ALLOWED_HELPERS = {
     "calibration.py": "utils/compile_helpers.py",
     "accuracy.py": "utils/accuracy_helpers.py",
     # The baseline imports the steps of accuracy.py.
-    "fp32_baseline_accuracy.py": "utils/accuracy_helpers.py",
     "baseline_accuracy.py": "utils/accuracy_helpers.py",
     "performance.py": "utils/performance_helpers.py",
     "inference.py": None,
@@ -104,7 +103,6 @@ def test_each_stage_may_reach_its_own_helper(tmp_path: Path) -> None:
             "quantize.py": "import utils.compile_helpers\n",
             "compile.py": "from calibration import decode_image\nfrom surgery import prepare_model\nimport quantize\n",
             "accuracy.py": "from calibration import decode_image\nfrom utils import accuracy_helpers\n",
-            "fp32_baseline_accuracy.py": "from accuracy import decode_image\n",
             "baseline_accuracy.py": "from accuracy import decode_image\n",
             "performance.py": "from models.detector.scripts.utils.performance_helpers import run\nimport inference\n",
             "inference.py": "import numpy\n",
@@ -115,7 +113,6 @@ def test_each_stage_may_reach_its_own_helper(tmp_path: Path) -> None:
     (model_dir / "scripts/calibration.py").write_text("from utils.compile_helpers import run\n", encoding="utf-8")
     assert helper_violations(model_dir) == [
         "accuracy.py: reaches utils/compile_helpers.py",
-        "fp32_baseline_accuracy.py: reaches utils/compile_helpers.py",
         "baseline_accuracy.py: reaches utils/compile_helpers.py",
     ]
 

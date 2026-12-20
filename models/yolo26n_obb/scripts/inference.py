@@ -21,7 +21,14 @@ from typing import Any
 
 import cv2
 import numpy as np
-import pyneat
+
+# The FP32 baseline decodes and merges windows on hosts without PyNeat.
+try:
+    import pyneat
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+    pyneat = None
 
 IMAGE_SIZE = 1024
 FILL = 114

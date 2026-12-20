@@ -483,29 +483,23 @@ def _reference(origin: str, split: str, *, accuracy_gate: bool | None = None, **
         # A score published for another split is not comparable.
         ([_reference("published", "test", coco_map=0.9)], {"coco_map": 0.45}, None),
         # A reference entry with accuracy_gate: false skips the 8% gate.
-        ([_reference("fp32_baseline", "val", accuracy_gate=False, coco_map=0.5)], {"coco_map": 0.45}, None),
+        ([_reference("baseline", "val", accuracy_gate=False, coco_map=0.5)], {"coco_map": 0.45}, None),
         ([_reference("published", "val", accuracy_gate=False, coco_map=0.5)], {"coco_map": 0.45}, None),
         # An ungated FP32 baseline still leaves a gated published score active.
         (
             [
                 _reference("published", "val", coco_map=0.5),
-                _reference("fp32_baseline", "val", accuracy_gate=False, coco_map=0.46),
+                _reference("baseline", "val", accuracy_gate=False, coco_map=0.46),
             ],
             {"coco_map": 0.45},
             "coco_map 0.45 is below the reference 0.5 by more than 8%",
         ),
         # The FP32 baseline decides when the model has one, whatever its authors published.
         (
-            [_reference("published", "val", coco_map=0.5), _reference("fp32_baseline", "val", coco_map=0.46)],
+            [_reference("published", "val", coco_map=0.5), _reference("baseline", "val", coco_map=0.46)],
             {"coco_map": 0.45},
             None,
         ),
-        (
-            [_reference("published", "val", coco_map=0.45), _reference("fp32_baseline", "val", coco_map=0.5)],
-            {"coco_map": 0.45},
-            "coco_map 0.45 is below the reference 0.5 by more than 8%",
-        ),
-        # A baseline decides the same way.
         (
             [_reference("published", "val", coco_map=0.45), _reference("baseline", "val", coco_map=0.5)],
             {"coco_map": 0.45},
@@ -558,9 +552,9 @@ def test_reference_rule_rejects_expected_accuracy_far_below_a_comparable_referen
         # A score published for another split is not comparable, so it decides nothing.
         (_reference("published", "test", coco_map=0.5), 0.455, []),
         # accuracy_gate: false skips the 8% reference gate while keeping the 5% expected check active.
-        (_reference("fp32_baseline", "val", accuracy_gate=False, coco_map=0.5), 0.455, []),
+        (_reference("baseline", "val", accuracy_gate=False, coco_map=0.5), 0.455, []),
         (
-            _reference("fp32_baseline", "val", accuracy_gate=False, coco_map=0.5),
+            _reference("baseline", "val", accuracy_gate=False, coco_map=0.5),
             0.44,
             ["coco-val: coco_map 0.44 is below 0.47 by more than 5%"],
         ),

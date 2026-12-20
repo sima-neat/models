@@ -84,13 +84,13 @@ accuracy:
 performance: {}
 
 # No published score is comparable to this package. The SegFormer paper resizes each image's short side to 512 and
-# keeps its aspect ratio, while this package stretches every image to 512x512. scripts/fp32_baseline_accuracy.py
+# keeps its aspect ratio, while this package stretches every image to 512x512. scripts/baseline_accuracy.py
 # measures the FP32 baseline on this package's own inputs instead.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset: {id: ade20k, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; each image stretched to 512x512, ImageNet-normalized; single scale; 2000 images
+  conditions: FP32 ONNX on ONNX Runtime CPU; each image stretched to 512x512, ImageNet-normalized; single scale; 2000 images; logits resized directly to the label grid
   metrics: {miou: 0.3594}
 
 # The published table, kept for reference and not shown:
