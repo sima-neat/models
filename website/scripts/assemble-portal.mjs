@@ -70,10 +70,9 @@ if (config.deploymentEnvironment === 'production') {
 }
 writeFileSync(join(output, 'index.html'), browserHtml);
 
-// Repository data the page reads beside the registry API. api.js fetches each file by its unfingerprinted
-// name: the order each multi-component model runs in, the scores each source model's authors published, the name
-// of each dataset, and the example application and research paper of each model, all built from the repository
-// by the registry tooling, and the browser's licenses.json, shipped as authored.
+// api.js requests these files by their original names. The registry exports component order,
+// measured baselines, dataset names, example applications and paper links. The browser supplies
+// licenses.json.
 const apiModule = join(output, `api.${revision}.js`);
 let apiSource = readFileSync(apiModule, 'utf8');
 function shipModelData(name, write) {

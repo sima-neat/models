@@ -13,7 +13,10 @@ from pathlib import Path, PurePosixPath
 
 
 def image_names(dataset: Path, suffixes: tuple[str, ...]) -> list[str]:
-    """The dataset's image paths relative to its root, sorted.
+    """The dataset's image paths relative to its root, sorted and each once.
+
+    A tar archive can hold one path more than once, as "a.jpg" and "./a.jpg" or as a file appended again, and a
+    directory holds it once. Listing it once keeps a split drawn from these names free of repeats.
 
     Args:
         dataset: An extracted dataset directory, or its tar archive with any compression.
@@ -29,7 +32,7 @@ def image_names(dataset: Path, suffixes: tuple[str, ...]) -> list[str]:
             names = [_member_name(member) for member in archive.getmembers() if member.isfile()]
     else:
         raise ValueError(f"{dataset} is neither a dataset directory nor a tar archive")
-    return sorted(name for name in names if _is_image(name, suffixes))
+    return sorted({name for name in names if _is_image(name, suffixes)})
 
 
 def read_images(dataset: Path, names: Iterable[str]) -> dict[str, bytes]:

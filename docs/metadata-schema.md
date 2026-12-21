@@ -31,7 +31,7 @@ model
 ├── numerical_fidelity ───── optional: quantized outputs compared during compilation
 ├── accuracy ─────────────── optional: whole-model DevKit accuracy
 ├── performance ──────────── optional: whole-model or independent-component DevKit performance
-└── reference_metrics ────── optional: reference scores shown beside the measured accuracy
+└── reference_metrics ────── optional: baselines shown beside the measured accuracy, and published scores
 ```
 
 The tree lists every top-level field. A field without "optional" is required, except
@@ -47,7 +47,8 @@ models/<model-id>/
   model.yaml
   README.md
   hero.png      1200x480 catalog card image
-  scripts/      compile.py (or compile.sh for LLiMa), performance.py, accuracy.py, convert.py, and helpers
+  scripts/      convert.py, compile.py (or compile.sh for LLiMa), inference.py, performance.py,
+                accuracy.py, baseline_accuracy.py, and helpers, as the model needs them
   tests/        tests.yaml and the model's stage tests
 ```
 
@@ -327,14 +328,19 @@ calibrations:
 
 A build profile that needs calibration names its entry with
 `calibration_dataset`. The recipe receives the verified archive as
-`--dataset`, calibrates the first component, and calibrates later components
-on its outputs. Calibration prepares quantization ranges. It is not a
-quality measurement. See [Datasets for local model
-development](datasets.md).
+`--dataset`. Each component calibrates only when its parameters name
+`calibration_samples`, and a later component calibrates on inputs the recipe
+prepares from the earlier components' results. The first component need not
+calibrate: in RF-DETR Nano's `w8a16_w16a16`, only the decoder calibrates. The
+metadata records the archive on the profile's first component, so
+`model-registry fetch-calibration --component` takes that component's ID.
+Calibration prepares quantization ranges. It is not a quality measurement. See
+[Datasets for local model development](datasets.md).
 
 A component's `calibration_samples` parameter sets how many samples it
 calibrates on. Keep it at 20 or fewer, because every sample adds compile time
-to each build. Validation does not check this value.
+to each build. For an ONNX model, validation checks that a declared sample
+count is a positive integer. The recipe determines which components need data.
 
 ## Build profiles
 
@@ -501,8 +507,8 @@ accuracy:
 
 | Field | Meaning |
 | --- | --- |
-| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
-| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, and the script scores that many samples of each dataset. Every script draws them with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. The speech models that score LibriSpeech beside FLEURS are the exception: they clamp it to each dataset's size, so FLEURS stays whole beside a capped LibriSpeech sample. Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
+| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. A pin may add `samples`. |
+| `datasets[].samples` | Optional. A positive whole number: CI has the script score that many samples of the dataset, drawn with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. A PyNeat `accuracy.py` takes one `--limit` for all its datasets, so every dataset that sets `samples` sets the same one, which `model-registry validate` checks. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. The speech models that score LibriSpeech beside FLEURS are the exception: they clamp `--limit` to each dataset's size, so FLEURS, which sets no `samples`, stays whole beside a capped LibriSpeech sample. An LLM or VLM gets `--limit <name>=<samples>` for each dataset, and a smaller `samples` answers a subset of the questions a larger one answers ([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its limit: 45 minutes for a compiled model, and 4 hours for each accuracy dataset of an LLM or VLM, as `benchmark-job` in `tools/model_registry/cli.py` sets. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from
@@ -521,9 +527,10 @@ performance: {}
 ```
 
 The optional `build_profiles` selects the measured profiles, as for `accuracy`.
-The optional `scope` is `model` by default: one measurement of the whole model,
-including composed pipelines such as RF-DETR, whose report also measures each
-component alone beside it. Independent encoders declare:
+The optional `scope` is `model` by default: one measurement of the whole model, from
+the input to the final predictions ([what one sample
+covers](benchmarking.md#what-one-sample-covers)). A pipeline of several components, such
+as RF-DETR, also reports each component alone. Independent encoders declare:
 
 ```yaml
 performance:
@@ -562,28 +569,34 @@ feeds the fingerprints.
 `reference_metrics` lists reference scores for these weights. Each entry has an
 `origin`:
 
+- `baseline`: what the source model scores on the package's own inputs,
+  measured on a host by the model's `scripts/baseline_accuracy.py` from the
+  verified conversion output, the pinned source graph, or for a deployment folder the
+  pinned checkpoint ([baseline](local-accuracy-development.md#baseline)). An ONNX
+  model runs in FP32. An LLM or VLM runs its original checkpoint in BF16
+  ([GenAI baseline](local-accuracy-development.md#genai-baseline)).
+  Copy the entry from a reviewed `reference-metrics.yaml`. Each ONNX model
+  that declares `accuracy` needs one per dataset, as its only reference score. Record the precision and protocol in `conditions`.
 - `published` (the default): scores the source model's authors published,
-  copied by hand from a pinned page.
-- `fp32_baseline`: what the FP32 source model scores on the package's own
-  inputs, measured on a host by the model's `scripts/fp32_baseline_accuracy.py`.
-  Use it when no published score matches the package's setup. Match the
-  deployment's protocol when possible; when the baseline uses a different
-  protocol (such as OpenAI beam decoding beside a greedy deployment), set
-  `accuracy_gate: false` with a `note` and code owner approval so it displays
-  without gating the 8% reference check. No stage runs the script, and it is
-  not a compile input.
+  copied by hand from a pinned page. They are engineering diagnostics of
+  conversion, surgery or runtime differences: the model browser never shows them,
+  and an ONNX model's checks never use them.
 
-The model page shows each measured score with its difference from one reference on
-the same dataset: the FP32 baseline, or the published score when the dataset has no
-baseline. The developer UI also lists each origin under its own label,
-**Published** or **FP32 baseline**. When no build has an accuracy report yet, the
-page shows the reference scores on their own. Each entry has:
+Match the deployment's protocol when possible. When a baseline uses a different one,
+such as OpenAI beam decoding beside a greedy deployment, set `accuracy_gate` as the table
+below describes. Baseline measurement is a separate manual step. Editing the script
+does not trigger compilation or a DevKit benchmark.
+
+The model page shows each measured score with its difference from the baseline on
+the same dataset, and no difference when the dataset has no baseline. The developer
+UI also lists the baseline entries under **Baseline**. When no build has an accuracy
+report yet, the page shows the baseline scores on their own. Each entry has:
 
 | Field | Meaning |
 | --- | --- |
-| `origin` | `published` or `fp32_baseline`; `published` when left out. |
+| `origin` | `published` or `baseline`; `published` when left out. |
 | `source` | For a published entry: HTTPS URL of the page that prints the scores, pinned to a commit or revision. |
-| `script` | For an FP32 baseline: `scripts/fp32_baseline_accuracy.py`, which measured it. |
+| `script` | For a baseline, the script that measured it: `scripts/baseline_accuracy.py`. |
 | `dataset` | `id` and `split` of the evaluation set, such as `{id: coco-2017, split: val}`. |
 | `conditions` | How the scores were measured, such as input size, preprocessing, and precision. |
 | `note` | Optional caveat a reader needs, such as a split the source does not name. Required when `accuracy_gate` is `false`. |
@@ -596,36 +609,40 @@ reference_metrics:
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS-free one-to-one head
   metrics: {coco_keypoint_map: 0.572, coco_keypoint_ap50: 0.833}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: yfcc100m-keypoints, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU, 512 keypoints from a 640x480 image
-  metrics: {pose_auc_5: 0.2865}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset: {id: coco-2017, split: val}
+  conditions: FP32 ONNX Runtime, 2346 samples, 640x640 letterbox, top 300, threshold 0.001, no NMS
+  metrics: {coco_keypoint_map: 0.5686643751875842, coco_keypoint_ap50: 0.8249793130054385}
 ```
+
+The example shows two of the baseline metrics YOLO26n Pose records.
 
 Metric names are accuracy metrics from `tools/model_report/metrics.json`, the
 names `accuracy.py` reports, and every value is in its metric's unit. Record
 only numbers the source or the script prints, not values derived from them. Two
-entries of one origin may not give the same metric for the same dataset. An FP32
-baseline names one of the model's `accuracy` datasets. A reference score appears
-beside a measured one only when both name the same dataset `id`. The field
+entries of one origin may not give the same metric for the same dataset. A
+baseline names one of the model's `accuracy` datasets, and a dataset has at most
+one baseline. A baseline appears
+beside a measured score only when both name the same dataset `id`. The field
 feeds no fingerprint, so editing it reruns nothing. `model-registry validate` and
 the DevKit accuracy test compare each build profile's accuracy with it, as
 [comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
-describes. The FP32 baseline on a dataset is that comparison's reference. When a
-dataset has none, the published score on the split the model evaluates is, so a
-published score measured under a protocol the package cannot match fails the
-test until the baseline exists. Measure the baseline before the first run on
-such a dataset.
+describes. The matched baseline on a dataset is that comparison's reference. An
+ONNX dataset without a recorded baseline has no 8% check until one is recorded.
+A model that is not ONNX, such as a deployment folder, still falls back to the
+published score for the evaluated split until it has a baseline. The model browser
+shows only measured baselines.
 
-When a published entry scores a metric the package measures on the same dataset `id` but
-comes from a different test, such as other preprocessing or another protocol, comment it
-out so that the model page does not show the two side by side. Put it after
+For a model that is not ONNX, when a published entry scores a metric the package
+measures on the same dataset `id` but comes from a different test, such as other
+preprocessing or another protocol, comment it out so that the fallback does not
+compare the two. Put it after
 `reference_metrics`, under the line
 `# The published table, kept for reference and not shown:` and a commented
 `# reference_metrics:` line, and say why in the comment above `reference_metrics`. When no
-comparable published score remains for that dataset, keep or add an `fp32_baseline` entry
-([FP32 baseline](local-accuracy-development.md#fp32-baseline)), so that the accuracy check
+comparable published score remains for that dataset, keep or add its
+`baseline` entry ([baseline](local-accuracy-development.md#baseline)), so that the accuracy check
 keeps a reference.
 
 ## Validation

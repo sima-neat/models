@@ -50,8 +50,8 @@ build_profiles:
       model:
         parameters: {precision: w16a16}
 
-  # No w8a8: its COCO val2017 keypoint mAP of 0.5197, measured with 50 calibration samples, is 9.1% below the
-  # published 0.572, more than the 8% that model-registry validate allows. compile.py keeps its recipe.
+  # The previous COCO val2017 keypoint mAP was 0.5197 with 50 calibration samples.
+  # That is 8.61% below the FP32 baseline of 0.5687. Requalify before enabling this build.
   # w8a8:
   #   calibration_dataset: coco-2017-cal
   #   components:
@@ -64,13 +64,33 @@ build_profiles:
         parameters: {precision: w8a16}
 
 accuracy:
-  # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
+  # The published score uses padded rectangular batches. Both benchmarks here use square 640x640 inputs.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 2346 samples, 640x640 letterbox, top 300, threshold
+    0.001, no NMS
+  metrics:
+    coco_keypoint_map: 0.5686643751875842
+    coco_keypoint_ap50: 0.8249793130054385
+    coco_keypoint_ap75: 0.6175672414219928
+    coco_keypoint_ap_medium: 0.4961185382339851
+    coco_keypoint_ap_large: 0.6872671440619759
+    coco_keypoint_ar: 0.6349653652392948
+    coco_keypoint_ar50: 0.8740554156171285
+    coco_keypoint_ar75: 0.6835642317380353
+    coco_keypoint_ar_medium: 0.5516252390057361
+    coco_keypoint_ar_large: 0.7510219249349686
+    coco_person_box_map: 0.5000650678461197
+    coco_person_box_ap50: 0.6997706133664869
 - source: https://huggingface.co/Ultralytics/YOLO26/blob/070ac3c51435984d992ba92eb3f234daf4e4500d/README.md
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS-free one-to-one head

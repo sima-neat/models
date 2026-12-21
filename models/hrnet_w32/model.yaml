@@ -77,6 +77,16 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 50000 samples, shorter side 256, center crop 224x224,
+    Pillow bilinear, ImageNet normalization
+  metrics:
+    top1_accuracy: 0.7844
+    top5_accuracy: 0.9419
 - source: https://github.com/huggingface/pytorch-image-models/blob/c709c9a4a26af45d01221caadfdc6b00a9622630/results/results-imagenet.csv
   dataset: {id: imagenet-2012, split: val}
   conditions: 224x224, center crop 0.875, bilinear, FP32

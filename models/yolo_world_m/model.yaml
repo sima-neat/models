@@ -102,7 +102,7 @@ pipeline:
 - component: text_encoder
 - cpu: Normalize prompts; resize RGB
 - component: detector
-- cpu: DFL decode and NMS
+- cpu: Restore original image coordinates
 accuracy:
   datasets:
   - id: coco-2017
@@ -113,24 +113,24 @@ performance:
   scope: components
 
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   dataset:
     id: coco-2017
     split: val
-  conditions: 640x640, all 80 COCO prompts, FP32 image detector with frozen BF16 CLIP vectors, score 0.001, class-aware NMS
-    IoU 0.7, max 300 detections; ONNX Runtime CUDA with TF32 disabled
-  note: Full official 5000-image validation; the same BF16 text encoder is used for the reference and mixed detector.
+  conditions: FP32 ONNX Runtime, 5000 samples, FP32 CLIP text encoder, all 80 COCO
+    prompts, 640x640 letterbox, best class per cell, score at least 0.001, class-wise
+    NMS IoU 0.7, top 300
   metrics:
-    coco_map: 0.4284161382157907
-    coco_ap50: 0.5819270039910992
-    coco_ap75: 0.4667481138776257
-    coco_ap_small: 0.26877682430737265
-    coco_ap_medium: 0.4739921374977266
-    coco_ap_large: 0.5587468717532671
-    coco_ar1: 0.35801692735022445
-    coco_ar10: 0.6084692036118317
-    coco_ar100: 0.6599766008585075
-    coco_ar_small: 0.48700569060287946
-    coco_ar_medium: 0.7158187498346191
-    coco_ar_large: 0.8186104945102428
+    coco_map: 0.4220136142397485
+    coco_ap50: 0.5739394180319003
+    coco_ap75: 0.4597922651347164
+    coco_ap_small: 0.25783617921795415
+    coco_ap_medium: 0.46498154547895115
+    coco_ap_large: 0.5487786753519095
+    coco_ar1: 0.34390425313629097
+    coco_ar10: 0.5666659766104193
+    coco_ar100: 0.611631052234049
+    coco_ar_small: 0.42929961767730446
+    coco_ar_medium: 0.6652385082836318
+    coco_ar_large: 0.7505811156343742

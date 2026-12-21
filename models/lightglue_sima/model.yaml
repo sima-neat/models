@@ -56,8 +56,8 @@ calibrations:
 
 build_profiles:
   # No w16a16: on yfcc100m-superpoint-open val its pose AUC at 5, 10 and 20 degrees, 0.1494 / 0.2841 / 0.4311, is no
-  # better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304, and it runs 90.7 pairs/s against 134.0. compile.py keeps its
-  # recipe.
+  # better than w8a8_mixed's 0.1520 / 0.2839 / 0.4304, and it runs 90.7 pairs/s against 134.0.
+  # quantize.py retains the settings.
   # w16a16:
   #   components:
   #     model:
@@ -69,7 +69,7 @@ build_profiles:
       model:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
-  # W8A8 whose attention and residual sums run BF16; surgery.BF16_REGIONS lists each region's operations. It keeps
+  # W8A8 whose attention and residual sums run BF16; quantize.BF16_REGIONS lists each region's operations. It keeps
   # w16a16's accuracy, where plain w8a8 is faster and loses 1.5% of the pose AUC at 5 degrees on
   # yfcc100m-superpoint-open val (6% in lightglue_superpoint, with the same recipe).
   w8a8_mixed:
@@ -80,7 +80,8 @@ build_profiles:
 
   # Inherited from lightglue_superpoint, not measured on this checkpoint: there W8A16 keeps 95.7% of the ONNX's matches,
   # but Model Compiler 3.0.0's simulator check rejects it ("Check FAILED", no MPK) with per-token quantization on.
-  # compile.py keeps its recipe; uncomment the profile once the check passes.
+  # quantize.py retains the settings.
+  # Uncomment the profile once the check passes.
   # w8a16:
   #   components:
   #     model:
@@ -103,14 +104,21 @@ performance: {}
 
 # No published score is comparable to this package: the checkpoint's model card reports none on this dataset, and the
 # authors of the weights it derives from evaluate Magic Leap SuperPoint keypoints. The builds compare with the FP32
-# baseline instead, which scripts/fp32_baseline_accuracy.py measures on this package's own inputs, on the converted ONNX.
+# baseline instead, which scripts/baseline_accuracy.py measures on this package's own inputs, on the converted ONNX.
 # These weights were tuned on keypoints decoded with NMS radius 2 and no score threshold. On the same pairs in FP32,
 # that decode scores pose AUC 0.1520 / 0.2850 / 0.4352, and descriptors sampled as Neat's LightGlueV1 decode samples
 # them, at ((x - 3.5) / 635.5 * 79, (y - 3.5) / 475.5 * 59), score 0.1524 / 0.2875 / 0.4369, against the baseline's
 # 0.1539 / 0.2854 / 0.4327: neither changes the result by more than 0.005.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: yfcc100m-superpoint-open, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; 512 SuperPoint Open keypoints per image from the image stretched to 640x480, threshold 0.0005 and NMS radius 4; mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 4000 of 4000 pairs
-  metrics: {pose_auc_5: 0.1539, pose_auc_10: 0.2854, pose_auc_20: 0.4327}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: yfcc100m-superpoint-open
+    split: val
+  conditions: FP32 ONNX Runtime, 4000 samples, 512 stored SuperPoint Open keypoints
+    per image from the image stretched to 640x480; mutual matches above 0.1, 140.8
+    per pair; RANSAC at 1 px of the 640x480 input; 4000 of 4000 usable pairs
+  metrics:
+    pose_auc_5: 0.1538288661805457
+    pose_auc_10: 0.2852511379957456
+    pose_auc_20: 0.4327507297551282

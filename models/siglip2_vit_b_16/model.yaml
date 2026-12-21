@@ -84,6 +84,17 @@ accuracy:
 performance: {scope: components}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: imagenet-2012
+    split: val
+  conditions: FP32 ONNX Runtime, 50000 samples, zero-shot over 1000 classes, 81 canonicalized
+    prompt templates per class from the FP32 text encoder; Big Vision's bilinear 256x256
+    resize and a centered 224x224 crop
+  metrics:
+    top1_accuracy: 0.7846
+    top5_accuracy: 0.95778
 - source: https://arxiv.org/pdf/2502.14786v1
   dataset: {id: imagenet-2012, split: val}
   conditions: 224x224, zero-shot

@@ -67,6 +67,17 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: dota-v1-0
+    split: val
+  conditions: FP32 ONNX Runtime, 458 samples, 1024x1024 windows every 824 pixels,
+    letterbox, best 300 box-class pairs above 0.01 per window, windows merged at IoU
+    0.3
+  metrics:
+    dota_obb_map50: 0.7422913877972701
+    dota_obb_map: 0.5010735887063295
 - source: https://github.com/ultralytics/ultralytics/blob/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/docs/en/models/yolo26.md
   dataset: {id: dota-v1-0, split: test}
   conditions: 1024x1024, single-model multiscale, NMS-free one-to-one head, scored by the DOTA evaluation server

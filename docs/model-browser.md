@@ -34,8 +34,7 @@ branch filter, build history, the Details section and contributor
 navigation. It also leaves out the MLA's and each rail's power, the SoM temperature,
 the board's Linux memory, MLA Utilization, the
 **Raw result** download, and the commit and workflow links of each result. It leaves
-out each dataset's **Evaluation details** with the **Published scores** and
-**FP32 baseline** rows, and the branch in the copied CLI command. The
+out each dataset's **Evaluation details** with the **Baseline** rows, and the branch in the copied CLI command. The
 developer view keeps all of them. Selecting a branch in the developer view changes
 the catalog, not the view.
 
@@ -210,16 +209,15 @@ in this order:
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    The tiles of a model that Core measures are:
-   - **Pipeline throughput**: the mean inferences per second through the whole pipeline.
-     The pipeline readings cover preprocessing, model inference, and postprocessing, the
-     steps the Execution Graph shows. Postprocessing that a model's README leaves to the
-     application, such as a softmax, is not included.
+   - **Pipeline throughput** counts results per second with several inputs in flight.
+     The [workload](benchmarking.md#what-one-sample-covers) in the CSV names the
+     timed steps. Earlier scripts may have run one input at a time.
    - **Accelerator-only latency**: the mean time the MLA spends executing the compiled
      model, the sum of the stages' `latency_us` values
      ([MLA profiling](benchmarking.md#mla-profiling)). A model measured as a whole across
      several components, such as RF-DETR, has no single value, and a result can lack
-     the MLA timings. Both show **Pipeline latency** here: the mean time for one
-     inference through the whole pipeline.
+     the MLA timings. Both show **Pipeline latency** here: the mean time for a single input
+     to pass through the measured steps.
    - **SoC power**: the MLA rail plus the SoC VDD rail, both measured, plus a
      fixed 0.5 W estimate for the SoC's interfaces, such as PCIe, Ethernet, DDR,
      and camera. The estimate stands in for the rails that feed them, which SoC
@@ -374,12 +372,12 @@ in this order:
    The number in brackets after a score is its difference from a reference score on
    the same dataset: **4.70% (+0.08)** is 0.08 percentage points above the reference.
    The page subtracts the two scores as it shows them, and **(±0.00)** means they show
-   the same number. The reference is the dataset's FP32 baseline, or its published
-   score when `reference_metrics` records no baseline for the dataset. A score with no
-   reference has no brackets. The caption names the reference and the units of the
+   the same number. The reference is the dataset's measured baseline. The page never
+   shows a published upstream score or compares one with a DevKit score; those stay in
+   `model.yaml` for engineers. A score on a dataset without a baseline has no brackets.
+   The caption names the reference and the units of the
    differences. For example, it gives EPE differences in pixels and D1-all differences
-   in percentage points. When metrics come from different publications, the caption
-   links each metric to its source. It includes the note for each reference used,
+   in percentage points. It includes the note for each baseline used,
    such as a decoding difference that adds to the gap. Point at a difference, or move the keyboard focus to it, to read
    the reference score. Both views show the differences. On a screen narrower than
    840 pixels, each dataset is a block that lists its scores under one another.
@@ -391,12 +389,10 @@ in this order:
    In the developer UI, each dataset's **Evaluation details** explains the coverage
    (full when the run evaluated every sample of its split, sampled otherwise), names
    the Dataset Registry archive, such as **coco-2017 val**, and lists
-   the remaining metrics, each with its published score and its FP32 baseline
-   when `reference_metrics` in `model.yaml` records them for the measured
-   dataset. The **Published scores** and **FP32 baseline** rows list each
-   origin's entries with their dataset, conditions, and source or script. A
-   build with no accuracy result yet shows only the reference scores, each
-   origin under its own explanation.
+   the remaining metrics, each with its measured baseline when `reference_metrics` in
+   `model.yaml` records one for the measured dataset. The **Baseline** rows list each
+   baseline entry with its dataset, conditions and script. A build with no accuracy
+   result yet shows only the baseline scores.
 4. **Details (developer UI only).** The package with its size, checksum, and download buttons.
    A package downloads as a ZIP of its MPKs. A single-component build published before
    packages became ZIPs downloads as its MPK.
@@ -407,7 +403,7 @@ in this order:
    and the attribution.
 
 A section that has no data, such as Accuracy for a model with neither an
-accuracy result nor published scores, is left out.
+accuracy result nor a baseline, is left out.
 
 For models declaring `performance.scope: components`, the Performance section
 shows a component selector. Each selection has its own throughput, latency,
