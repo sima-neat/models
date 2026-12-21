@@ -16,8 +16,7 @@ and source files through the scripts to the prediction and reports.
 | `agents/` | agents that maintain this repository | never | the rules, the change map, the coding style, repository skills in `agents/skills/`, and references in `agents/references/` |
 | `skills/` | customers' agents | alone, through sima-cli | customer skills for compiling and benchmarking a model |
 
-Each tree stands alone for its reader: `docs/` links no file under `agents/` and not this
-file, and `skills/` links only its own files and public URLs. Tests check both.
+Keep agent instructions out of `docs/`. Customer skills link only their own files and public URLs.
 
 ## Skills
 
@@ -29,6 +28,7 @@ with `sima-`, because Claude Code lets a personal skill of the same name hide a 
 - [Add or qualify a model](agents/skills/models-add-model/SKILL.md).
 - [Write or refactor scripts](agents/skills/models-write-scripts/SKILL.md).
 - [Write model or repository tests](agents/skills/models-write-tests/SKILL.md).
+- [Update the public guides](agents/skills/models-update-docs/SKILL.md) whenever developer steps or results change.
 - [Review a change](agents/skills/models-review-pr/SKILL.md).
 - [Write a PR description](agents/skills/models-write-pr-description/SKILL.md).
 - Customer skills, used here too: [`sima-compile-model`](skills/sima-compile-model/SKILL.md)

@@ -90,7 +90,7 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
    and the result. Check the script against its guide's **Checks**. After any edits,
    reread the function and rerun the affected checks.
 3. When inputs, outputs, commands or measurements change, check the
-   [public guides](../../change-map.md#check-the-public-guides) and the shipped
+   [public guides with models-update-docs](../models-update-docs/SKILL.md) and the shipped
    [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) references.
 4. Report what changed, which stages it reruns, and what ran where. Name missing SDK or DevKit
    evidence as `not verified`. A change to what a model predicts or how it is timed needs the

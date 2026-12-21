@@ -65,30 +65,12 @@ depends on.
 
 ## Before a push
 
-A push reruns each build whose fingerprint changed, among the models it plans: the models
-`representative-models.yaml` lists and the models the branch changed. Some files are
-fingerprint inputs of every model: `scripts/run_model_compilation.sh`, the compile helpers in
-`tools/model_utils/compile.py`, the `model.yaml` validation in
-`tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
-`scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
-`BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, and `ACCURACY_TOOLING` in `fingerprints.py`, the
-compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`.
-Other inputs affect subsets of models. `FIDELITY_TOOLING` recompiles each model that
-declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
-`tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
-`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `LLIMA_ACCURACY_TOOLING` the accuracy
-of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
-shared speech timing and recording reader, that of each model with the task
-`automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
-transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
-datasets require `wer`, `wer_as_written` or `cer`. `subset.py` also contributes to every accuracy fingerprint.
-An edit to one of them, even a comment made
-while working on one model, recompiles or remeasures models the pull request has nothing to do
-with: the listed models on each push, and every other model once a commit sets `scope: all`,
-which a release needs. Until then the catalog lists those builds as pending
-([which models a push plans](references/branch-catalogs.md#which-models-a-push-plans)).
+Check [which models the push plans](references/branch-catalogs.md#which-models-a-push-plans)
+and [which stages a change invalidates](references/architecture.md#stages-and-fingerprints)
+separately. A shared file can affect more models than the push selects. Even a comment in
+a hashed file changes its fingerprint. A later run may have to rebuild the remaining models.
 
-- Before each push, list the changed files and check each against those inputs.
+- Before each push, list the changed files and check each against the stage inputs.
 - When one matches, say so before you edit it, in these terms: the file, the stages it reruns,
   and that it reruns all models or how many, beyond the models the pull request is about.
   First look for a change that reruns nothing. Edit and push only after the user agrees, or

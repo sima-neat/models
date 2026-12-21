@@ -71,12 +71,8 @@ in step 7 on its evidence.
    Check the remaining [Shape](#shape) and [Evidence](#evidence) items across every
    declared build profile and venue, and report each one that fails or lacks proof.
 7. Compare the change with [`rules.md` "Where a lesson goes"](../../rules.md#where-a-lesson-goes).
-   [Check the public guides](../../change-map.md#check-the-public-guides) against the proposed
-   revision, including [Getting started](../../../docs/getting-started.md), even when the diff
-   edits no docs page. Check human documentation readability against
-   [`writing-docs.md`](../../references/writing-docs.md): plain English, task-first opening,
-   prerequisites, runnable commands, expected outputs, limits, no filler or internal process,
-   and no step where a new reader has to guess. Report a missing, stale, or unclear public
+   Use [models-update-docs](../models-update-docs/SKILL.md) in review mode to check
+   the public guides against the proposed revision. Report a missing, stale or unclear
    step as P1 even when the docs build passes, citing the changed behavior and the page
    section. Name each lesson the work established that no file holds, and each statement in
    `AGENTS.md`, `agents/`, `skills/`, or `docs/` the change proves wrong, with the file and

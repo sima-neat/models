@@ -11,19 +11,9 @@ Check the links again in a clean export and run `python -m pytest tests/test_doc
 
 ## Check the public guides
 
-When a change adds, removes or changes how a reader builds, runs or measures a
-model, open [Getting started](../docs/getting-started.md) even if the diff
-contains no docs. Trace the reader's steps from the [repository README](../README.md)
-and [docs index](../docs/README.md) through the relevant guides. Search for the
-model ID and old command names. A new entry point can be missing everywhere,
-so also check the workflow diagram, steps and examples for the new path.
-
-Compare the files to copy, dependencies, commands, Python calls and expected
-outputs with the implementation. For example, when a walkthrough model gains
-`inference.py`, show the input it accepts and the result it returns. Explain
-what the performance and accuracy scripts measure. Update only the pages whose
-instructions or examples need to change. Describe only what the code at this
-revision runs, never an interface a later change will add.
+Use [models-update-docs](skills/models-update-docs/SKILL.md) when a change affects what a
+developer does or sees, even when the diff has no Markdown. Correct stale instructions
+in the same PR. Check the [repository README](../README.md) for the same example.
 
 ## Check every consumer of a model's inference
 
@@ -73,7 +63,7 @@ in the same commit.
 | When you change | Also change |
 |---|---|
 | the Ruff version in `pyproject.toml` | the feature push check in `.github/workflows/vulcan-model-orchestrator.yml`, so a push and a pull request use the same formatter |
-| what a stage depends on: a `model.yaml` field its fingerprint reads, or a shared file it runs | the fingerprint function or the `COMPILE_TOOLING`, `FIDELITY_TOOLING`, `BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, `LLIMA_PERFORMANCE_TOOLING`, `LLIMA_ACCURACY_TOOLING`, `FRAME_TOOLING`, `PACKAGE_INPUT_TOOLING`, `SPEECH_PERFORMANCE_TOOLING`, `ACCURACY_TOOLING`, or `SPEECH_ACCURACY_TOOLING` list or the `DATASET_READER_TOOLING` map in `fingerprints.py`, for a board tooling list also `scripts/require_source_board_tooling.sh`, which imports those lists by name, and its case in `tests/test_benchmark_workflow.py`, the tables in [what a change reruns](../docs/adding-a-model.md#9-know-what-a-change-reruns), and a test in `tests/test_compile_matrix.py`, `tests/test_stage_plan.py` or, for inference dependencies, `tests/test_inference_scripts.py` |
+| a field or shared file that affects a stage result | Update the relevant function or tooling group in [fingerprints.py](../tools/model_registry/fingerprints.py) or [conversion.py](../tools/model_registry/conversion.py). For board tooling, check [the source guard](../scripts/require_source_board_tooling.sh) and `tests/test_benchmark_workflow.py` too. Update the [fingerprint inputs](references/architecture.md#stages-and-fingerprints) and [rerun guide](../docs/adding-a-model.md#9-know-what-a-change-reruns). Test which stages change and which stay reusable in `tests/test_compile_matrix.py`, `tests/test_stage_plan.py` or `tests/test_inference_scripts.py`. |
 | the list or the `scope` of `representative-models.yaml` | nothing else: no fingerprint reads it, and `validate-models` checks it. Keep the list as the file's header says. Scope `all` makes `develop` and each release and integration branch build every model, and the steps to [merge `develop` into `main`](references/ci-flow.md#the-merge-check-for-main) say when to set it and when to set it back |
 | which models a push plans (`models_planned_by_push`, `load_representative_models`), or which entries of a model folder a fingerprint reads | `UNBUILT_MODEL_ENTRIES` in `stage_plan.py`, the header of `representative-models.yaml`, the `models` input description in `vulcan-model-orchestrator.yml`, [which models a push plans](references/branch-catalogs.md#which-models-a-push-plans), [which models a push builds](../docs/contributing.md#which-models-a-push-builds), and `tests/test_stage_plan.py` |
 | the ONNX opset, `onnx.opset` in `deps/manifest.json` | nothing in a model folder: scripts and tests read it through `onnx_opset_version()`. Run Vulcan Model Convert for every conversion-backed model in each environment, because planning fails until each has a conversion at the new opset. Every ONNX build then recompiles and its benchmarks run again |

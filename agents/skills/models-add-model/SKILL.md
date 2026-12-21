@@ -134,12 +134,8 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    the README's Inputs, Between the components, and Outputs match the surgery constants and
    decoding in `inference.py` / `accuracy.py`, and `model-registry validate-models --repository .` passes.
 
-   [Check the public guides](../../change-map.md#check-the-public-guides) before
-   handing back even a local change. For a new or changed user workflow, name
-   the pages you updated or explain why [Getting started](../../../docs/getting-started.md)
-   and the related guides still apply. For docs edits, follow the
-   [page checks](../../references/writing-docs.md#before-a-page-merges).
-   Report any examples you could not run as `not verified`.
+   Use [models-update-docs](../models-update-docs/SKILL.md) if developers need to
+   follow a new step or should expect a different result.
 8. Run [both Ruff checks](../../../docs/local-development.md#check-python-formatting),
    `python -m pytest` and `model-registry validate models/<model_id>`.
    `tests/test_target_branch_checks.py` rejects a committed file that `.gitignore` excludes or
