@@ -17,7 +17,9 @@ upstream:
   repository: https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
   revision: ea30d66debe3740a08b573244286791d423d6b3e
 conversion:
-  outputs: [weights.pth]
+  # The encoder, predictor and joiner graphs surgery.py exports for 80 ms chunks, then the files the application reads
+  # beside them. model.onnx keeps its weights in model.onnx.ext, which the conversion publishes with it.
+  outputs: [model.onnx, predictor.onnx, joiner.onnx, tokenizer.json, processor_config.json, frontend.npz, runtime_config.json]
   source:
     repository: nvidia/nemotron-3.5-asr-streaming-0.6b
     revision: ea30d66debe3740a08b573244286791d423d6b3e
@@ -60,8 +62,6 @@ build_profiles:
       model:
         parameters:
           precision: w8a16
-          chunk_ms: 80
-          lookahead: 0
 pipeline:
 - cpu: 16 kHz audio to 128-bin log-mel features
 - component: model
@@ -69,10 +69,9 @@ pipeline:
 
 accuracy:
   datasets:
-  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
-  # 80 ms chunks took about 3.7 s per recording on a DevKit, so all 647 would take 40 of the benchmark job's 45 minutes.
-  # A seeded 200 take about 12.
-  samples: 200
+  # Each 80 ms chunk runs the whole encoder (4x the 320 ms package's calls), about 3.7 s per recording on a DevKit:
+  # all 647 would take 40 of the job's 45 minutes, a seeded 200 take about 12.
+  - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446, samples: 200}
 
 performance: {}
 

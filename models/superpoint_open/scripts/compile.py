@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Cut the converted SuperPoint Open ONNX at its raw heads, compile it into one Modalix MPK, and check the quantized
-keypoints against FP32."""
+"""Compile the converted SuperPoint Open ONNX, which convert.py cut at its raw heads, into one Modalix MPK, and check
+the quantized keypoints against FP32."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from calibration import calibration_images
 from keypoints import decode, sample_descriptors, synthetic_image
 from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, prepare_model
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "superpoint_open"
@@ -175,9 +175,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         build_dir = Path(temporary)
-        graph = prepare_model(source, build_dir / "graphs")
         importer = onnx_source(
-            str(graph), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW", flexible_batch_size=True
+            str(source), shape_dict={INPUT: tuple(INPUT_SHAPE)}, layout="NCHW", flexible_batch_size=True
         )
         loaded = load_model(importer, target=gen2_target)
         quantized = loaded.quantize(
@@ -186,7 +185,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
             model_name=f"{MODEL_ID}_{profile_id}",
             log_level=compiler_log_level(),
         )
-        check_quantized_keypoints(graph, quantized)
+        check_quantized_keypoints(source, quantized)
         quantized.compile(
             output_path=str(build_dir / "mpk"),
             batch_size=1,
@@ -208,7 +207,8 @@ def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     # The compiler's imports already give the root logger a handler, which a plain basicConfig would keep.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    archive = compile_model(arguments.model, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    (model,) = arguments.models
+    archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     logging.info("Compiled MPK: %s", archive)
     return 0
 

@@ -75,11 +75,11 @@ introduction says, and check the change against each requirement they state.
 |---|---|
 | `model.yaml` | [metadata schema](../../../docs/metadata-schema.md), [adding a model](../../../docs/adding-a-model.md) steps 2 to 8, [`naming-conventions.yaml`](../../../naming-conventions.yaml), `rules.md` "Sources" and "Compile" |
 | `README.md`, `hero.png` | [model README](../../../docs/model-readme.md), [writing model READMEs](../../references/writing-model-readmes.md) |
-| `scripts/convert.py` and its requirements | [conversion artifacts](../../../docs/conversion-artifacts.md), `rules.md` "Conversion", `coding-style.md` "convert.py" |
-| `scripts/surgery.py`, `calibration.py`, `compile.py` | their sections of `coding-style.md`, `rules.md` "Compile", [define build profiles](../../../docs/adding-a-model.md#6-define-build-profiles), [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md) |
+| `scripts/convert.py`, `surgery.py`, and their requirements | [conversion artifacts](../../../docs/conversion-artifacts.md), `rules.md` "Conversion", `coding-style.md` "convert.py" and "surgery.py", [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md) |
+| `scripts/calibration.py`, `compile.py`, `precision.py` | their sections of `coding-style.md`, `rules.md` "Compile", [define build profiles](../../../docs/adding-a-model.md#6-define-build-profiles), [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md) |
 | `scripts/compile.sh` | [LLiMa models](../../../docs/adding-a-model.md#llima-language-and-vision-language-models), `rules.md` "Compile" |
 | `scripts/performance.py`, `requirements-performance.txt` | [DevKit performance](../../../docs/benchmarking.md), `coding-style.md` "performance.py", `rules.md` "Benchmark", [`sima-benchmark-model`](../../../skills/sima-benchmark-model/SKILL.md) |
-| `scripts/accuracy.py`, `fp32_baseline_accuracy.py`, `requirements-accuracy.txt` | [accuracy and fidelity](../../../docs/local-accuracy-development.md), `coding-style.md` "calibration.py" and "accuracy.py", `rules.md` "Benchmark", `sima-benchmark-model` |
+| `scripts/accuracy.py`, `baseline_accuracy.py`, `fp32_baseline_accuracy.py`, `requirements-accuracy.txt` | [accuracy and fidelity](../../../docs/local-accuracy-development.md), `coding-style.md` "calibration.py" and "accuracy.py", `rules.md` "Benchmark", `sima-benchmark-model` |
 | `tests/` | [the tests step](../../../docs/adding-a-model.md#10-write-the-models-tests), `coding-style.md` "Tests", `rules.md` "Tests" |
 | the description | [`models-write-pr-description`](../models-write-pr-description/SKILL.md) |
 
@@ -92,8 +92,8 @@ introduction says, and check the change against each requirement they state.
   input](../../../docs/adding-a-model.md#3-pin-every-input) say. `license.spdx` is listed in
   `artifact-browser/licenses.json`, and a downloadable ONNX model carries its [license
   files](../../../docs/metadata-schema.md#license-files-in-the-package). A `published` entry in
-  `reference_metrics` holds only numbers its pinned page prints for these weights, and an
-  `fp32_baseline` entry holds what `scripts/fp32_baseline_accuracy.py` measured ([reference
+  `reference_metrics` holds only numbers its pinned page prints for these weights, and a
+  `baseline` or `fp32_baseline` entry holds what its declared script measured ([reference
   metrics](../../../docs/metadata-schema.md#reference-metrics)).
 - **License.** For a new model or a change to the source, weights, license, or packaged
   resources, open the license file at the pinned upstream revision and the model card.
@@ -110,9 +110,22 @@ introduction says, and check the change against each requirement they state.
 - **Accuracy.** When upstream documents an evaluation for this exact checkpoint, compare
   its dataset, split, sample selection, preprocessing, decoding, and scoring with
   `accuracy.py`. Report any difference the description omits. For an FP32 baseline, check
-  that it scores the same inputs with the same protocol as the build.
+  that it scores the same inputs with the same protocol as the build, or that an entry with
+  `accuracy_gate: false` states the protocol difference in `note` and has code owner
+  approval ([`rules.md` "Tests"](../../rules.md#tests)).
+- **Published scores.** Check each published score the browser pairs with a measured
+  score by dataset ID and metric. Report incompatible tests as a major finding even
+  when the description explains the difference. Recommend commenting out only the
+  incompatible score and keeping or adding a comparable
+  [FP32 baseline](../../../docs/metadata-schema.md#reference-metrics).
+- **Gains over FP32.** If a build beats its FP32 baseline in the direction specified by
+  `tools/model_report/metrics.json`, verify the checkpoint, inputs,
+  evaluation protocol and reproducibility. Report a material gain that the evidence
+  cannot explain as a major finding, even when the accuracy check passes.
 - **Conversion and surgery.** `convert.py` exports and `surgery.py` rewrites as `rules.md`
-  splits them. Each rewrite has a purpose in the description and a test.
+  splits them, `convert.py` calls `surgery.py` and publishes the graphs after surgery, and
+  `compile.py` compiles each conversion output as it is. Each rewrite has a purpose in the
+  description and a test.
 - **Recipe.** Compiler parameters live in the build profile, and profile IDs follow
   [`naming-conventions.yaml`](../../../naming-conventions.yaml). Each choice away from the
   compiler default carries its reason, and no `**kwargs` compiler argument is passed at its
@@ -140,13 +153,13 @@ introduction says, and check the change against each requirement they state.
   `normalize.enable = AutoFlag.Off`, because Neat then does not normalize. Either way the result
   measures input the model may not expect.
   `accuracy.py` scores every sample its evaluation protocol scores, or the `--limit` sample CI
-  passes from `accuracy.samples`. In an `accuracy.py` or `fp32_baseline_accuracy.py` the change
-  adds or edits, report a selection not drawn through `subset.sample`, or `fleurs.sample` for a
-  speech model, and a constant or branch that narrows the population, such as a fixed number of
+  passes from the datasets' `samples`. In an `accuracy.py` or `fp32_baseline_accuracy.py` the change
+  adds or edits, report a selection not drawn through `subset.sample`, `fleurs.sample` for a
+  speech model, or `genai_accuracy.evaluate` for an LLM or VLM, and a constant or branch that narrows the population, such as a fixed number of
   classes ([`coding-style.md` "accuracy.py"](../../coding-style.md#accuracypy)), also when it
   was copied from another model. Report a script that, without `--limit`, scores fewer samples
   than it writes as `available_samples`, because `check-accuracy-samples` fails that accuracy
-  run while `model.yaml` sets no `accuracy.samples`.
+  run while that dataset sets no `samples`.
 - **Code.** Each changed script follows `coding-style.md`. Model-specific code sits under
   `models/<model_id>/scripts/` and shared code under `tools/` ([review and merge
   expectations](../../../docs/contributing.md#review-and-merge-expectations)). Report each
@@ -235,6 +248,8 @@ introduction says, and check the change against each requirement they state.
 - **Conversion.** When a conversion input changed, **Vulcan Model Convert** ran again in each
   environment that builds the model ([when to run Convert
   again](../../../docs/conversion-artifacts.md#when-to-run-convert-again)).
+- **GenAI baseline.** Check the [baseline command](../../../docs/local-accuracy-development.md#genai-baseline)
+  and its output against the original checkpoint revision, dataset pins, sample counts and generation settings.
 - **FP32 baseline.** A `reference_metrics` entry with `origin: fp32_baseline` comes with its
   command and output ([FP32 baseline](../../../docs/local-accuracy-development.md#fp32-baseline)).
 - **Runner.** An elevated class or the on-demand market links the first run's **Compile

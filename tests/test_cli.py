@@ -30,6 +30,10 @@ def test_author_parser_exposes_only_supported_model_contributor_commands() -> No
 @pytest.mark.parametrize("model,profile,stages,backend,runner,baseline,timeout", [
     ("resnet_50", "w8a8", "performance,accuracy", "core", "pyneat", "false", "45"),
     ("qwen3_5_0_8b", "w4a16", "performance", "llima", "mole", "false", "90"),
+    ("qwen3_5_0_8b", "w4a16", "accuracy", "llima", "mole", "false", "240"),
+    ("qwen3_5_0_8b", "w4a16", "performance,accuracy", "llima", "mole", "false", "330"),
+    # Each accuracy dataset of an LLM or VLM adds 4 hours.
+    ("qwen3_5_4b", "w4a16", "accuracy", "llima", "mole", "false", "480"),
     ("gemma_4_e2b_it_mtp", "w4a16", "performance", "llima", "mole", "true", "4320"),
     ("gemma_4_e2b_it_mtp", "w4a16", "accuracy", "llima", "mole", "false", "45"),
     # A speech model is packaged as a deployment folder, and PyNeat measures it.
@@ -256,11 +260,11 @@ def test_validation_rejects_a_profile_far_below_its_reference_that_loading_accep
 def test_fetch_reports_file_set_root(monkeypatch, tmp_path: Path, capsys) -> None:
     source_root = tmp_path / "source"
     source_root.mkdir()
-    checkpoint = source_root / "checkpoint_best_regular.pth"
-    checkpoint.write_bytes(b"checkpoint")
+    graph = source_root / "model.onnx"
+    graph.write_bytes(b"graph")
     monkeypatch.setattr(
         "model_registry.cli.Fetcher.fetch_source",
-        lambda self, source: (checkpoint, True, "a" * 64, len(b"checkpoint")),
+        lambda self, source: (graph, True, "a" * 64, len(b"graph")),
     )
 
     result = main(
@@ -274,7 +278,24 @@ def test_fetch_reports_file_set_root(monkeypatch, tmp_path: Path, capsys) -> Non
     )
 
     assert result == 0
-    assert f'"root": "{source_root}"' in capsys.readouterr().out
+    output = json.loads(capsys.readouterr().out)
+    assert output["root"] == str(source_root)
+    assert output["paths"] == [str(graph)]
+
+
+def test_fetch_reports_every_conversion_output_as_a_path(monkeypatch, tmp_path: Path, capsys) -> None:
+    bundle = tmp_path / "conversions" / ("b" * 64)
+    monkeypatch.setattr("model_registry.conversion.apply_selection", lambda model, root: None)
+    monkeypatch.setattr(
+        "model_registry.conversion.fetch_conversion",
+        lambda source, cache_dir: (bundle / "backbone.onnx", True, "b" * 64, 1),
+    )
+
+    assert main(["fetch", str(ROOT / "models" / "rf_detr_nano"), "--component", "backbone", "--json"]) == 0
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["path"] == str(bundle / "backbone.onnx")
+    assert output["paths"] == [str(bundle / "backbone.onnx"), str(bundle / "decoder.onnx")]
 
 
 def test_fetch_calibration_resolves_registered_dataset(monkeypatch, tmp_path: Path, capsys) -> None:
@@ -476,7 +497,7 @@ def test_devkit_accuracy_datasets_passes_the_declared_sample_cap(tmp_path: Path,
     model_dir = repository_without_w16a16_accuracy(tmp_path) / "models" / "resnet_50"
     model_yaml = model_dir / "model.yaml"
     model = yaml.safe_load(model_yaml.read_text(encoding="utf-8"))
-    model["accuracy"]["samples"] = 500
+    model["accuracy"]["datasets"][0]["samples"] = 500
     model_yaml.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
 
     assert main(["devkit-accuracy-datasets", str(model_dir), "--build-profile", "w8a8"]) == 0
@@ -826,7 +847,7 @@ def test_publish_catalog_passes_optional_base_branches(monkeypatch, argument, ba
     assert calls[0]["environment"] == "staging"
 
 
-@pytest.mark.parametrize(("declared", "printed"), [({}, "model.onnx"), ({"outputs": ["a.onnx", "b.pth"]}, "a.onnx")])
+@pytest.mark.parametrize(("declared", "printed"), [({}, "model.onnx"), ({"outputs": ["a.onnx", "b.npz"]}, "a.onnx")])
 def test_conversion_entrypoint_prints_the_first_output(tmp_path, capsys, declared, printed):
     (tmp_path / "model.yaml").write_text(yaml.safe_dump({"conversion": declared}))
     assert main(["conversion-entrypoint", str(tmp_path)]) == 0

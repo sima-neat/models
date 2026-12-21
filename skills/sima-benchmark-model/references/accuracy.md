@@ -3,7 +3,9 @@
 Accuracy asks how well the compiled model does its task, such as top-1 accuracy
 for a classifier or COCO mAP for a detector. It needs the model's own decoding
 and scoring, so a model's `scripts/accuracy.py` runs every compiled MPK of a
-build on the DevKit with PyNeat. Two other measurements are not accuracy:
+build on the DevKit with PyNeat. A language or vision-language model is scored
+with MoLE instead ([accuracy of an LLM or VLM](generation-accuracy.md)). Two
+other measurements are not accuracy:
 
 - Numerical fidelity compares the quantized model's numbers with the source
   model's during compilation, before the MLA compile. It is a numerical
@@ -55,7 +57,7 @@ folders, that folder is the dataset directory to pass.
 | `--output <directory>` | where the report goes |
 
 Every script also accepts `--limit <samples>` to score a subset, such as for a
-quick check. CI passes it only when `model.yaml` sets `accuracy.samples`, so
+quick check. CI passes it only when the datasets in `model.yaml` set `samples`, so
 compare a run with the same limit, or none when the field is unset.
 
 The script lists the population its evaluation protocol scores, such as each
@@ -63,16 +65,19 @@ image that has keypoint labels, in a fixed order. It passes the population and
 the limit to `sample` from `model_inputs.subset`. Without a limit, `sample`
 returns the whole population. With one, it returns that many, drawn with
 `random.Random(0)` and kept in the population's order, the same draw in every
-model. A speech model draws its recordings with `fleurs.sample`, which selects
-the same way. A protocol that counts classes or pairs passes those to `sample`
+model. A speech model that scores one dataset draws its recordings with
+`fleurs.sample`, which selects the same way; one that scores several passes each
+dataset's recordings and the limit to `subset.sample`, clamped to that dataset's
+size (speech recognition, below). A protocol that counts classes or pairs passes those to `sample`
 and scores each drawn one whole, so a DINO model's limit is a multiple of the
 50 images in an ImageNet class. Draw no subset any other way, such as the first
 n samples or a fixed number of classes, because `model.yaml` then no longer
-declares what the published score covers. Without `accuracy.samples`, CI fails
-an accuracy run when a dataset's `evaluated_samples` is below its
+declares what the published score covers. When a dataset sets no `samples`, CI fails
+an accuracy run when its `evaluated_samples` is below its
 `available_samples`, so count in `available_samples` the population the script
 draws from. Keep the limit at or below the dataset's sample count, because
-`sample` stops with an error when the dataset holds fewer.
+`sample` stops with an error when the dataset holds fewer; only the clamped
+multi-dataset speech scripts take a limit above a dataset's size.
 
 Optional `scripts/requirements-accuracy.txt` pins extra wheels, which
 install into a separate folder beside PyNeat's environment and never into it.
@@ -159,16 +164,29 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | Drone airfield renders (SuperPoint Open MagicLeapDemoV1 keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 | FLEURS | automatic speech recognition | `wer` |
+| GSM8K | text generation | `gsm8k_exact_match` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
+| IFEval | text generation | `ifeval_prompt_strict_accuracy` |
+| LibriSpeech | automatic speech recognition | `wer` |
+| MMStar | visual question answering | `mmstar_accuracy` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
+| OCRBench | visual question answering | `ocrbench_accuracy` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
+| RealWorldQA | visual question answering | `realworldqa_accuracy` |
 | Scene Flow | depth estimation | `epe` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 | YFCC100M (SuperPoint Open keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 
 A speech recognition model measures with the shared speech modules, so every
 model is scored the same way. `model_inputs.fleurs` reads the FLEURS recordings
-in filename order and takes the seeded `--limit` sample.
+and `model_inputs.librispeech` the LibriSpeech ones, each in filename order, and
+each takes the seeded `--limit` sample. A model that scores both takes one
+`--dataset <name>=<directory>` per dataset, maps the name to its reader, and
+clamps `--limit` to each dataset's size, so FLEURS's 647 recordings stay whole
+beside a capped LibriSpeech test-other sample. A model behind Neat's GenAI
+server leaves out a recording longer than its 30 s window, which the server
+would cut, and records the count in the dataset's `details` as
+`longer_than_window`. test-other holds 7 such recordings.
 `model_report.speech_accuracy.transcribe_recordings(transcribe, audio, total=...)`
 runs them and returns the transcripts with the seconds they took. `transcribe`
 is the model's own function: it takes one recording's samples, starts from fresh
@@ -180,7 +198,7 @@ uses Whisper's English normalizer. `wer_as_written` lowercases and strips
 punctuation only, so it also counts a number written as digits against one
 written as words.
 
-FLEURS references are word for word. A model mode that edits its text, for
+FLEURS and LibriSpeech references are word for word. A model mode that edits its text, for
 example one that rewrites numbers and units and drops asides, therefore scores
 worse on them than the same model's word-for-word mode. Score an
 editing mode against references edited the same way, or report it beside the
@@ -188,20 +206,44 @@ word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
 
+## GenAI baseline
+
+Run the model's `scripts/baseline_accuracy.py` on a BF16 GPU with the original
+source checkpoint. The deployment's quantized weights would measure a different
+reference. Supply one `--dataset name=directory` per declared dataset. Each
+directory holds the extracted archive and its `source.json`. The script reads
+the sample counts from `model.yaml`. Check the pinned revision before passing
+a local `--checkpoint`. Follow the [host setup and example](https://github.com/sima-neat/models/blob/main/docs/local-accuracy-development.md#genai-baseline).
+Check the sample counts and versions in `reference.json` before comparing
+with the DevKit. A run with `--validate-only` produces no scores.
+
 ## FP32 baseline
 
 When no published score matches the package's setup, a model can report an FP32
 baseline: what the unquantized source model scores on the same inputs and
-protocol. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
+protocol. The baseline is also what the DevKit accuracy test judges the package
+against. Without one, the published score on the evaluated split is, so declare
+the baseline before the first run on a dataset whose published score comes from
+a protocol the package cannot match, such as offline decoding of whole
+recordings against a streaming package. A standalone `scripts/fp32_baseline_accuracy.py` runs an FP32 ONNX
 with ONNX Runtime on a host and scores it with the model's own `accuracy.py`, so
 only the model execution differs from the DevKit measurement. Its docstring
-names the ONNX it reads.
+names the ONNX it reads. Measure the baseline with the same `--limit` the stage
+uses, because a model whose greedy decoder loops on a few recordings scores the
+whole split differently from the sample: Whisper Small's FP32 WER on LibriSpeech
+test-other is 0.1148 on the 2,939 recordings and 0.0957 on the seeded 2,000.
 
 A model packaged as a deployment folder has no ONNX to run on a host. Its
 `fp32_baseline_accuracy.py` runs the pinned checkpoint in FP32 with
-`transformers` and decodes it as the deployment does. For Whisper, that means
-language detection over the language tokens, greedy tokens with the same
-suppressed tokens, and one 30 s window.
+`transformers`. For free-running seq2seq speech models such as Whisper, bare
+greedy decoding can get trapped in a repetition loop on isolated recordings:
+in Whisper Medium on FLEURS, one of 647 recordings repeated until the decoder's
+last position, adding 216 errors and raising corpus WER from 0.048 to 0.062
+(above the quantized DevKit build's 0.048). Whisper's `fp32_baseline_accuracy.py`
+therefore uses OpenAI's standard decoding (beam size 5, timestamps, automatic
+language detection, and temperature fallback) over the same 30 s window and
+scorer, and sets `accuracy_gate: false` with a `note` because the deployment
+uses greedy decoding.
 
 Run the baseline with the package versions `scripts/requirements-accuracy.txt`
 pins. A library that decodes or resizes images can change the pixels between
@@ -211,9 +253,5 @@ the FP32 baseline of
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
 
-Before you record a speech baseline, read the transcripts with the most errors.
-Greedy decoding can repeat one token until the decoder's last position. In the
-FP32 Whisper Medium baseline, one FLEURS recording looped this way and gave 216
-of the errors. It raised the corpus WER from 0.048 to 0.062, above the quantized
-DevKit build's 0.048. Record such a baseline as measured, and give its cause
-with the result.
+Before you record a speech baseline, read the transcripts with the most errors
+to verify that no recording hit a decoding failure or truncation.

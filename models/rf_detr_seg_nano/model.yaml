@@ -36,6 +36,8 @@ conversion:
       model.safetensors: {sha256: 769bf8c0d180f3a4d0dc7fedfbfe561023d1b00754e669b6aac16d713b8c4050, size_bytes: 134376252}
       config.json: {sha256: b35addc90a2c9e919c2f381d777024315e3ba203df8f11ec76bcab4e70aa85ce, size_bytes: 5778}
       preprocessor_config.json: {sha256: 3482ec4d8f229bcbcc49a9f8483d731bb691cd6907bacbaffd8123ca20877e46, size_bytes: 442}
+  # The graph of each component, split and rewritten by surgery.py.
+  outputs: [backbone.onnx, decoder.onnx]
 
 compilation:
   format: onnx
@@ -129,9 +131,8 @@ numerical_fidelity:
 
 accuracy:
   datasets:
-  - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
   # A seeded 2,000 of the 5,000 val images keeps the family's benchmark jobs inside 45 minutes.
-  samples: 2000
+  - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520, samples: 2000}
 
 performance: {}
 

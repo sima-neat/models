@@ -17,14 +17,13 @@ from model_report.speech_transcript import STAGES, Step
 
 
 def runtime_config(load_script) -> dict[str, Any]:
-    """runtime_config.json of the w8a16 build profile, from surgery.py."""
+    """runtime_config.json as surgery.py writes it for the window it exports."""
     surgery = load_script("surgery")
     config = SimpleNamespace(
         decoder_hidden_size=640, num_decoder_layers=2, vocab_size=8193, durations=[0, 1, 2, 3, 4],
         blank_token_id=8192, max_symbols_per_step=10,
     )
-    window = surgery.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
-    return surgery.runtime_config(SimpleNamespace(config=config), window)
+    return surgery.runtime_config(SimpleNamespace(config=config), surgery.WINDOW)
 
 
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
@@ -36,7 +35,13 @@ def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> Non
     assert fleurs["evaluated_samples"] == fleurs["available_samples"]
 
 
-def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_path, monkeypatch, capsys):
+def test_accuracy_scores_the_declared_sample_of_librispeech(accuracy: dict[str, Any], declared_sample_scored) -> None:
+    declared_sample_scored(accuracy, "librispeech-val", available=2939)
+
+
+def test_accuracy_scores_each_recording_with_the_shared_scorer(
+    load_script, write_librispeech, tmp_path, monkeypatch, capsys
+):
     accuracy = load_script("accuracy")
     folder = tmp_path / "audio/test"
     folder.mkdir(parents=True)
@@ -47,8 +52,9 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
             stream.writeframes(bytes(1600 * 2))
         rows.append(f"{index}\t{name}\t{text}\t{text.lower()}\tx\t1600\tMALE")
     (tmp_path / "test.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    # a.wav comes first: the recordings run in filename order.
-    heard = iter(["good morning", "hello there world"])
+    write_librispeech(tmp_path / "librispeech", {"1-2-0000.wav": ("IT'S DONE", np.zeros(1600, "<i2"))})
+    # a.wav comes first: the recordings run in filename order, and LibriSpeech's after FLEURS's.
+    heard = iter(["good morning", "hello there world", "it is done"])
 
     class Transcriber:
         def __init__(self, *_):
@@ -76,7 +82,10 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     mpk = tmp_path / "encoder_mpk.tar.gz"
     mpk.write_bytes(b"encoder")
     (tmp_path / "runtime_config.json").write_text("{}")
-    arguments = ["--mpk", f"model={mpk}", "--dataset", f"fleurs-en-us-test={tmp_path}", "--output", str(tmp_path)]
+    arguments = [
+        "--mpk", f"model={mpk}", "--dataset", f"fleurs-en-us-test={tmp_path}",
+        "--dataset", f"librispeech-val={tmp_path / 'librispeech'}", "--output", str(tmp_path),
+    ]
 
     status = accuracy.main(arguments)
 
@@ -86,13 +95,25 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(load_script, tmp_
     assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
     assert result["details"]["inference_seconds"] >= 0
+    # The normalization expands the contraction, so the LibriSpeech transcript matches as spoken.
+    librispeech = reported["librispeech-val"]
+    assert librispeech["metrics"]["wer"] == 0 and librispeech["metrics"]["wer_as_written"] > 0
+    assert (librispeech["split"], librispeech["evaluated_samples"]) == ("test-other", 1)
+    assert librispeech["available_samples"] == 1
     assert status == 0
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["wer"] == 0.25
+    printed = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert printed["fleurs-en-us-test"] == {name: round(value, 4) for name, value in result["metrics"].items()}
+    assert printed["librispeech-val"]["wer"] == 0
 
-    heard = iter(["good morning"])
+    # The cap applies to each dataset, and one with fewer recordings is scored whole.
+    heard = iter(["good morning", "it is done"])
     assert accuracy.main([*arguments, "--limit", "1"]) == 0
+    # A cap below 1 is refused before the model loads.
+    with pytest.raises(SystemExit):
+        accuracy.main([*arguments, "--limit", "0"])
     sampled = reported["fleurs-en-us-test"]
     assert (sampled["evaluated_samples"], sampled["available_samples"]) == (1, 2)
+    assert reported["librispeech-val"]["evaluated_samples"] == 1
 
 
 @pytest.mark.parametrize(

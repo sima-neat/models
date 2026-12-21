@@ -37,7 +37,6 @@ conversion:
     files:
       model.safetensors: {sha256: 320864fabf972cd00ce314e889cf89039e44c238e08d74d2b42d9cf2e80fc867, size_bytes: 55016112}
       config.json: {sha256: adea6db482a567b4f01c342b5771f18a0cdcdef047a44974f22e3bf490714471, size_bytes: 898}
-  outputs: [weights.pth]
 
 compilation:
   format: onnx
@@ -94,7 +93,7 @@ performance: {}
 # No published score is comparable to this package: the authors evaluate up to 2048 SuperPoint keypoints at a
 # 1600-pixel longer side on MegaDepth-1500, and this package matches 512 keypoints from a 640x480 image. The builds
 # compare with the FP32 baseline instead, which scripts/fp32_baseline_accuracy.py measures on this package's own
-# inputs, on the ONNX surgery.py exports from the converted weights.
+# inputs, on the converted ONNX.
 reference_metrics:
 - origin: fp32_baseline
   script: scripts/fp32_baseline_accuracy.py

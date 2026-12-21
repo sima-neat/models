@@ -221,8 +221,155 @@ def test_accuracy_scores_each_recording_with_the_shared_scorer(
     assert set(result["metrics"]) == {"wer", "wer_as_written", "cer"}
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 2, 2)
     assert status == 0
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["wer"] == 0.5
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["fleurs-en-us-test"]["wer"] == 0.5
 
     served.transcripts = ["sentence"]
     assert accuracy.main([*arguments, "--output", str(tmp_path), "--limit", "1"]) == 0
     assert reported["fleurs-en-us-test"]["evaluated_samples"] == 1
+
+
+def test_accuracy_scores_each_dataset_and_leaves_out_recordings_longer_than_the_window(
+    model, served, deployment, write_silent_fleurs, write_librispeech, monkeypatch, tmp_path, capsys
+):
+    accuracy = load_script(model, "accuracy")
+    write_silent_fleurs(tmp_path / "fleurs", {"b.wav": 1, "a.wav": 1})
+    # The 31 s recording would lose its last second to the window, so it is left out.
+    seconds = {"1-2-0001.wav": 31, "1-2-0000.wav": 1, "3-4-0000.wav": 2}
+    recordings = {name: ("SENTENCE", np.zeros(length * 16000, "<i2")) for name, length in seconds.items()}
+    write_librispeech(tmp_path / "librispeech", recordings)
+    reported = {}
+
+    def from_accuracy(datasets):
+        reported.update(datasets)
+        return types.SimpleNamespace(save=lambda _: None, document={"datasets": datasets})
+
+    monkeypatch.setattr(accuracy.model_report, "from_accuracy", from_accuracy)
+    # FLEURS first, as --dataset gives it, then the two LibriSpeech recordings that fit, in filename order.
+    served.transcripts = ["sentence", "sentence", "sentence", ""]
+    arguments = [
+        "--deployment",
+        str(deployment),
+        "--dataset",
+        f"fleurs-en-us-test={tmp_path / 'fleurs'}",
+        "--dataset",
+        f"librispeech-val={tmp_path / 'librispeech'}",
+        "--output",
+        str(tmp_path),
+    ]
+
+    # A limit above a dataset's size leaves the dataset whole.
+    status = accuracy.main([*arguments, "--limit", "5"])
+
+    assert status == 0 and list(reported) == ["fleurs-en-us-test", "librispeech-val"]
+    fleurs, librispeech = reported.values()
+    assert (fleurs["metrics"]["wer"], fleurs["evaluated_samples"]) == (0, 2)
+    assert fleurs["details"]["longer_than_window"] == 0
+    assert librispeech["metrics"]["wer"] == pytest.approx(0.5)
+    assert (librispeech["split"], librispeech["evaluated_samples"]) == ("test-other", 2)
+    assert librispeech["available_samples"] == 3
+    assert librispeech["details"]["longer_than_window"] == 1
+    assert len(served.requests) == 4
+    printed = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert printed["librispeech-val"]["wer"] == 0.5 and printed["fleurs-en-us-test"]["wer"] == 0
+
+
+@pytest.mark.parametrize(
+    ("datasets", "message"),
+    [
+        (["librispeech-test-clean=d"], "--dataset must be <name>=<directory> with a name among fleurs-en-us-test, "),
+        (["fleurs-en-us-test"], "--dataset must be <name>=<directory>"),
+        (["fleurs-en-us-test=a", "fleurs-en-us-test=b"], "--dataset names fleurs-en-us-test twice"),
+    ],
+)
+def test_accuracy_takes_each_declared_dataset_once(model, deployment, tmp_path, capsys, datasets, message):
+    accuracy = load_script(model, "accuracy")
+    arguments = ["--deployment", str(deployment), "--output", str(tmp_path)]
+    for dataset in datasets:
+        arguments += ["--dataset", dataset]
+
+    with pytest.raises(SystemExit):
+        accuracy.main(arguments)
+
+    assert message in capsys.readouterr().err
+
+
+def test_accuracy_refuses_a_cap_below_one_before_loading(model, deployment, tmp_path, capsys):
+    accuracy = load_script(model, "accuracy")
+    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path}",
+                 "--output", str(tmp_path), "--limit", "0"]
+
+    with pytest.raises(SystemExit):
+        accuracy.main(arguments)
+
+    assert "--limit must be at least 1" in capsys.readouterr().err
+
+
+def test_fp32_baseline_uses_openai_decoding_options_and_enforces_the_window(load_script, monkeypatch, tmp_path):
+    baseline = load_script("fp32_baseline_accuracy")
+    calls = types.SimpleNamespace(threads=None, seeds=[], generate=[], decoded=[])
+
+    class InferenceMode:
+        def __enter__(self):
+            return None
+
+        def __exit__(self, *_):
+            pass
+
+    class FeatureExtractor:
+        n_samples = 480000
+        sampling_rate = 16000
+
+        @classmethod
+        def from_pretrained(cls, _checkpoint):
+            return cls()
+
+        def __call__(self, audio, sampling_rate, return_tensors):
+            assert sampling_rate == 16000 and return_tensors == "pt"
+            return types.SimpleNamespace(input_features="features")
+
+    class Tokenizer:
+        @classmethod
+        def from_pretrained(cls, _checkpoint):
+            return cls()
+
+        def decode(self, tokens, skip_special_tokens):
+            calls.decoded.append((tokens, skip_special_tokens))
+            return "  Hello world.  "
+
+    class WhisperModel:
+        @classmethod
+        def from_pretrained(cls, _checkpoint, dtype):
+            assert dtype == "float32"
+            return cls()
+
+        def eval(self):
+            return self
+
+        def generate(self, features, **kwargs):
+            calls.generate.append((features, kwargs))
+            return [[1, 2, 3]]
+
+    torch_stub = types.SimpleNamespace(
+        float32="float32",
+        set_num_threads=lambda threads: setattr(calls, "threads", threads),
+        inference_mode=InferenceMode,
+        manual_seed=lambda seed: calls.seeds.append(seed),
+    )
+    transformers_stub = types.SimpleNamespace(
+        AutoTokenizer=Tokenizer,
+        WhisperFeatureExtractor=FeatureExtractor,
+        WhisperForConditionalGeneration=WhisperModel,
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch_stub)
+    monkeypatch.setitem(sys.modules, "transformers", transformers_stub)
+
+    with baseline.FP32Transcriber(tmp_path, threads=4) as transcriber:
+        [step] = transcriber.transcribe(np.zeros(1600, np.float32))
+        with pytest.raises(ValueError, match="30.0 s is longer than the 30 s window"):
+            list(transcriber.transcribe(np.zeros(480001, np.float32)))
+
+    assert calls.threads == 4
+    assert calls.seeds == [0]
+    assert calls.generate == [("features", baseline.DECODE_OPTIONS)]
+    assert calls.decoded == [([1, 2, 3], True)]
+    assert step.text == "Hello world." and step.stage_seconds == {}

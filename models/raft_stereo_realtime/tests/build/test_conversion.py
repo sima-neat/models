@@ -1,4 +1,4 @@
-"""Checks of the conversion's source pin and the weights.pth it publishes."""
+"""Checks of the conversion's source pin and the ONNX it publishes."""
 
 from __future__ import annotations
 
@@ -29,38 +29,30 @@ def test_source_must_be_the_pinned_realtime_checkpoint(converter: ModuleType) ->
         )
 
 
-def test_unwrap_drops_the_data_parallel_prefix_from_every_tensor(converter: ModuleType) -> None:
-    assert converter.unwrap({"module.cnet.conv1.weight": 1, "module.conv2.1.bias": 2}) == {
+def test_unwrap_drops_the_data_parallel_prefix_from_every_tensor(load_script: Callable[[str], ModuleType]) -> None:
+    surgery = load_script("surgery")
+
+    assert surgery.unwrap({"module.cnet.conv1.weight": 1, "module.conv2.1.bias": 2}) == {
         "cnet.conv1.weight": 1,
         "conv2.1.bias": 2,
     }
     # A checkpoint saved without the wrapper, or an empty one, is not the pinned realtime checkpoint.
     with pytest.raises(ValueError, match="under 'module.'"):
-        converter.unwrap({"module.cnet.conv1.weight": 1, "conv2.1.bias": 2})
+        surgery.unwrap({"module.cnet.conv1.weight": 1, "conv2.1.bias": 2})
     with pytest.raises(ValueError, match="under 'module.'"):
-        converter.unwrap({})
+        surgery.unwrap({})
 
 
-def test_converted_weights_are_the_realtime_networks_tensors(converted: Path) -> None:
-    """The conversion stage's real output: the checkpoint's state dict under the names surgery.py loads strictly."""
-    torch = pytest.importorskip("torch")
-    weights = torch.load(converted, weights_only=True)
-    assert not any(name.startswith("module.") for name in weights)
-    # The shared backbone and its context heads, the two GRU levels the realtime model updates, the convex
-    # upsampling mask and the correlation features' instance-normalized block.
-    assert {
-        "cnet.conv1.weight",
-        "cnet.outputs08.0.0.conv1.weight",
-        "cnet.outputs16.1.1.weight",
-        "update_block.gru08.convz.weight",
-        "update_block.gru16.convq.bias",
-        "update_block.mask.2.weight",
-        "context_zqr_convs.1.weight",
-        "conv2.0.conv1.weight",
-        "conv2.1.weight",
-    } <= set(weights)
-    # BatchNorm's num_batches_tracked counters are int64; every weight is float32.
-    tensors = {name: value for name, value in weights.items() if not name.endswith("num_batches_tracked")}
-    assert all(value.dtype == torch.float32 for value in tensors.values())
-    # 9.87 M weights, without the counters.
-    assert sum(value.numel() for value in tensors.values()) == 9_874_976
+def test_converted_graph_is_the_static_stereo_export_with_mla_operators(
+    converted: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    """The conversion stage's real output: validate_export checks the shared opset, the stereo input and disparity
+    output with their shapes, the operators the rewrites remove, that no iteration was folded into constants, and that
+    the file holds every tensor."""
+    pytest.importorskip("onnx")
+    surgery = load_script("surgery")
+
+    # The network's 9.87 M weights, without BatchNorm's counters, and the constants the rewrites add.
+    surgery.validate_export(converted, max_constants=9_874_976 + surgery.EXTRA_CONSTANTS)
+
+    assert converted.name == "model.onnx"

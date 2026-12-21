@@ -239,8 +239,10 @@ to compile its latest matching output. See
 when to run it again.
 
 `conversion.outputs` is optional and lists the files `convert.py` writes, such as
-several ONNX models or a `.pth` checkpoint. It defaults to `[model.onnx]`, and
-`compile.py` receives the first as `--model`. See
+several ONNX graphs, or the `.json`, `.npy`, and `.npz` files the compile or an
+application reads. The first name ends in `.onnx`. The others end in `.onnx`,
+`.json`, `.npy`, or `.npz`, and none is `manifest.json`. It defaults to
+`[model.onnx]`, and `compile.py` receives one `--model` per name. See
 [publish other files](conversion-artifacts.md#publish-other-files).
 
 ## Compilation and sources
@@ -426,16 +428,17 @@ must match its compiled graphs, as Supertonic's text encoder must match its
 vector estimator, the model's build test checks that the two pins name the
 same revision.
 
-A file the compile recipe derives for the CPU, such as tables from graph
-surgery, goes in `compile-outputs.json` as `runtime_files`: a list of `path`,
+A file the package ships for the CPU, such as a table the conversion published,
+goes in `compile-outputs.json` as `runtime_files`: a list of `path`,
 relative to the profile's output directory, and `sha256`. The package carries
 it at that path, beside the MPKs it was derived with. A resource is a compile
 input, so changing one recompiles the model; LLiMa packages ship their
 deployment folder and take neither.
 
 CLIP and SigLIP ship `text_encoder/tokenizer.json` and
-`text_encoder/token_embeddings.npy` as `runtime_files`. Surgery extracts both from
-the converted model, and the package carries them beside the encoder MPKs. The
+`text_encoder/token_embeddings.npy` as `runtime_files`. The conversion publishes
+both, `compile.py` copies them unchanged, and the package carries them beside the
+encoder MPKs. The
 accuracy runner passes the profile's output directory as `--resources`. Accuracy
 evaluation generates the class embeddings, so the package does not hold them.
 
@@ -488,8 +491,8 @@ accuracy:
 
 | Field | Meaning |
 | --- | --- |
-| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
-| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, and the script scores that many samples of each dataset. Every script draws them with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
+| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. A pin may add `samples`. |
+| `datasets[].samples` | Optional. A positive whole number: CI has the script score that many samples of the dataset, drawn with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. A PyNeat `accuracy.py` takes one `--limit` for all its datasets, so every dataset that sets `samples` sets the same one, which `model-registry validate` checks. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. The speech models that score LibriSpeech beside FLEURS are the exception: they clamp `--limit` to each dataset's size, so FLEURS, which sets no `samples`, stays whole beside a capped LibriSpeech sample. An LLM or VLM gets `--limit <name>=<samples>` for each dataset, and a smaller `samples` answers a subset of the questions a larger one answers ([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its limit: 45 minutes for a compiled model, and 4 hours for each accuracy dataset of an LLM or VLM, as `benchmark-job` in `tools/model_registry/cli.py` sets. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from
@@ -551,23 +554,34 @@ feeds the fingerprints.
 
 - `published` (the default): scores the source model's authors published,
   copied by hand from a pinned page.
+- `baseline` records what `scripts/baseline_accuracy.py` measured on the source checkpoint.
+  Record the precision in `conditions`. For [GenAI baselines](local-accuracy-development.md#genai-baseline)
+  the script runs the original checkpoint in BF16.
 - `fp32_baseline`: what the FP32 source model scores on the package's own
-  inputs and protocol, measured on a host by the model's
-  `scripts/fp32_baseline_accuracy.py`. Use it when no published score matches
-  the package's setup. No stage runs the script, and it is not a compile input.
+  inputs, measured on a host by the model's `scripts/fp32_baseline_accuracy.py`.
+  Use it when no published score matches the package's setup. Match the
+  deployment's protocol when possible; when the baseline uses a different
+  protocol (such as OpenAI beam decoding beside a greedy deployment), set
+  `accuracy_gate: false` with a `note` and code owner approval so it displays
+  without gating the 8% reference check. No stage runs the script, and it is
+  not a compile input.
 
-The model page shows each origin beside the measured scores under its own label,
-**Published** or **FP32 baseline**, and on their own when no build has an
-accuracy report yet. Each entry has:
+A dataset can have only one measured baseline.
+The model page shows each measured score with its difference from one reference on
+the same dataset: the measured baseline, or the published score when the dataset has no
+baseline. The developer UI also lists each origin under its own label,
+**Published**, **Baseline** or **FP32 baseline**. When no build has an accuracy report yet, the
+page shows the reference scores on their own. Each entry has:
 
 | Field | Meaning |
 | --- | --- |
-| `origin` | `published` or `fp32_baseline`; `published` when left out. |
+| `origin` | `published` (default), `baseline` or `fp32_baseline`. |
 | `source` | For a published entry: HTTPS URL of the page that prints the scores, pinned to a commit or revision. |
-| `script` | For an FP32 baseline: `scripts/fp32_baseline_accuracy.py`, which measured it. |
+| `script` | Use `scripts/baseline_accuracy.py` for `baseline` or `scripts/fp32_baseline_accuracy.py` for `fp32_baseline`. |
 | `dataset` | `id` and `split` of the evaluation set, such as `{id: coco-2017, split: val}`. |
 | `conditions` | How the scores were measured, such as input size, preprocessing, and precision. |
-| `note` | Optional caveat a reader needs, such as a split the source does not name. |
+| `note` | Optional caveat a reader needs, such as a split the source does not name. Required when `accuracy_gate` is `false`. |
+| `accuracy_gate` | Optional boolean, `true` when omitted. Set `false` (with a `note` and code owner approval) only when the reference uses a different protocol from the deployment and should display without gating the 8% reference check. |
 | `metrics` | A map from accuracy metric names to values, in each metric's unit from `tools/model_report/metrics.json`. |
 
 ```yaml
@@ -592,7 +606,21 @@ beside a measured one only when both name the same dataset `id`. The field
 feeds no fingerprint, so editing it reruns nothing. `model-registry validate` and
 the DevKit accuracy test compare each build profile's accuracy with it, as
 [comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
-describes.
+describes. The FP32 baseline on a dataset is that comparison's reference. When a
+dataset has none, the published score on the split the model evaluates is, so a
+published score measured under a protocol the package cannot match fails the
+test until the baseline exists. Measure the baseline before the first run on
+such a dataset.
+
+When a published entry scores a metric the package measures on the same dataset `id` but
+comes from a different test, such as other preprocessing or another protocol, comment it
+out so that the model page does not show the two side by side. Put it after
+`reference_metrics`, under the line
+`# The published table, kept for reference and not shown:` and a commented
+`# reference_metrics:` line, and say why in the comment above `reference_metrics`. When no
+comparable published score remains for that dataset, keep or add an `fp32_baseline` entry
+([FP32 baseline](local-accuracy-development.md#fp32-baseline)), so that the accuracy check
+keeps a reference.
 
 ## Validation
 

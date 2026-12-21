@@ -16,7 +16,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from model_report import METRICS
 
-from .benchmark_declarations import benchmarked_profiles, recognizes_speech
+from .benchmark_declarations import BASELINE_SCRIPTS, benchmarked_profiles, recognizes_speech
 from .errors import ValidationError
 
 # How far a measured value may fall below the value tests.yaml expects and still pass, relative to that value.
@@ -118,18 +118,17 @@ def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, repo
 
 
 def accuracy_sample_shortfalls(model_dir: str | Path, report: dict[str, Any]) -> list[str]:
-    """Each dataset of an accuracy report that scored fewer samples than it holds while model.yaml declares no
-    accuracy.samples, so the published score covers a subset model.yaml does not show."""
+    """Each dataset of an accuracy report that scored fewer samples than it holds while its pin in model.yaml declares
+    no samples, so the published score covers a subset model.yaml does not show."""
     # model.py imports this module.
     from .model import load_model
 
-    if "samples" in load_model(model_dir)["accuracy"]:
-        return []
+    declared = load_model(model_dir)["accuracy"]["datasets"]
     return [
         f"{name}: evaluated {result['evaluated_samples']} of {result['available_samples']} samples; "
-        "accuracy.samples in model.yaml must declare a subset"
+        "its samples in model.yaml must declare a subset"
         for name, result in report["datasets"].items()
-        if result["evaluated_samples"] != result["available_samples"]
+        if "samples" not in declared.get(name, {}) and result["evaluated_samples"] != result["available_samples"]
     ]
 
 
@@ -170,11 +169,16 @@ def _reference_shortfall(
 
 def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[str, float]) -> tuple[str, float] | None:
     """The metric and reference score a build profile's accuracy on one dataset is compared with, or None. The
-    reference is the model's FP32 baseline on the dataset, else the score published for the split the model
-    evaluates, and the metric is the first of that reference that tests.yaml expects."""
+    reference is the model's baseline on the dataset, else the score published for the split the model
+    evaluates, and the metric is the first of that reference that tests.yaml expects. Entries with
+    accuracy_gate: false are skipped."""
     dataset = model["accuracy"]["datasets"][dataset_name]
-    on_dataset = [entry for entry in model.get("reference_metrics", []) if entry["dataset"]["id"] == dataset["id"]]
-    baselines = [entry for entry in on_dataset if entry.get("origin") == "fp32_baseline"]
+    on_dataset = [
+        entry
+        for entry in model.get("reference_metrics", [])
+        if entry["dataset"]["id"] == dataset["id"] and entry.get("accuracy_gate", True)
+    ]
+    baselines = [entry for entry in on_dataset if entry.get("origin") in BASELINE_SCRIPTS]
     published = [
         entry
         for entry in on_dataset

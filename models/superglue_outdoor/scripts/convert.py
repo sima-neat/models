@@ -1,14 +1,18 @@
-"""Publish SuperGlue outdoor's pinned checkpoint as the weights.pth that surgery.py builds the matcher from.
+"""Export SuperGlue outdoor's matcher from the pinned checkpoint with surgery.py, and check the ONNX against
+transformers' SuperGlue layers.
 
-Conversion only changes the file format: surgery.py rebuilds the matcher for the MLA at compile time.
+surgery.py rebuilds the matcher for the MLA in PyTorch and exports it. The export is written to a temporary directory
+and moved into --output-dir only once its matches followed transformers' layers.
 """
 
 import argparse
+import shutil
+import tempfile
 from pathlib import Path, PurePosixPath
 
-from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
+from surgery import SEEDS, load_superglue, prepare_model, upstream_parity_errors
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -22,15 +26,18 @@ def validate_source(source):
 
 
 def convert(checkpoint, output_dir):
-    import torch
-    from safetensors.torch import load_file
-
     output_dir.mkdir(parents=True, exist_ok=False)
-    (weights,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / weights
-    torch.save(load_file(str(checkpoint)), output)
-    print(f"Wrote {output}")
-    return output
+    output_graph = output_dir / "model.onnx"
+    superglue = load_superglue(checkpoint)
+    with tempfile.TemporaryDirectory(prefix="superglue_outdoor-") as temporary:
+        graph = prepare_model(checkpoint, Path(temporary))
+        parity_errors = upstream_parity_errors(superglue, graph)
+        shutil.move(graph, output_graph)
+    print(
+        f"Seeded-pair transformers/ONNX match check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
+        f"largest coupling error {max(parity_errors):.1e}: {output_graph}"
+    )
+    return output_graph
 
 
 def main():

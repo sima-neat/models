@@ -18,7 +18,9 @@ upstream:
   revision: 46027a3bffc5817ce8f9b29add0a062610134a90
   derived_from: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
 conversion:
-  outputs: [weights.pth]
+  # The encoder, predictor and joiner graphs surgery.py exports for 14-second windows, then the files the application
+  # reads beside them. model.onnx keeps its weights in model.onnx.ext, which the conversion publishes with it.
+  outputs: [model.onnx, predictor.onnx, joiner.onnx, tokenizer.json, processor_config.json, frontend.npz, runtime_config.json]
   source:
     # The NeMo checkpoint is the full model. The repository's model.safetensors leaves out the frame cleaner block
     # between the subsampling and the first Conformer block.
@@ -74,17 +76,17 @@ build_profiles:
       model:
         parameters:
           precision: w8a16
-          left_seconds: 10
-          chunk_seconds: 2
-          right_seconds: 2
 pipeline:
 - cpu: 16 kHz audio to 128-bin log-mel features
 - component: model
 - cpu: INT8 ONNX predictor and joiner decode to text
 
 accuracy:
+  # A seeded 2,000 of LibriSpeech test-other's 2,939 (Parakeet's sample) keeps the job in time; FLEURS's 647 stay whole.
+  # Parakeet's FP32 wer on the split and the sample agree within 0.1 points, so the sample stands for the split.
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
+  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591, samples: 2000}
 
 performance: {}
 
@@ -98,3 +100,8 @@ reference_metrics:
   dataset: {id: fleurs, split: test}
   conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   metrics: {wer: 0.0462, wer_as_written: 0.0547, cer: 0.0196}
+- origin: fp32_baseline
+  script: scripts/fp32_baseline_accuracy.py
+  dataset: {id: librispeech, split: test-other}
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 14-second windows with a 2-second chunk, log-mel features normalized per window; greedy decoding; no language given; the seeded sample of 2,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores; wer and cer after Whisper's English text normalization
+  metrics: {wer: 0.0401, wer_as_written: 0.0428, cer: 0.0175}

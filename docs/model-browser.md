@@ -34,7 +34,7 @@ branch filter, build history, the Details section and contributor
 navigation. It also leaves out the MLA's and each rail's power, the SoM temperature,
 the board's Linux memory, MLA Utilization, the
 **Raw result** download, and the commit and workflow links of each result. It leaves
-out each dataset's **Evaluation details** with the **Published scores** and
+out each dataset's **Evaluation details** with the **Published scores**, **Baseline** and
 **FP32 baseline** rows, and the branch in the copied CLI command. The
 developer view keeps all of them. Selecting a branch in the developer view changes
 the catalog, not the view.
@@ -64,6 +64,11 @@ usable build do not appear. Search always shows matching individual models.
 The table always shows individual models,
 selected precision, measured accuracy and whole-model performance. Changing
 the precision updates its measurements; opening the model shows the full results.
+Most rows show **Pipeline throughput** and **Pipeline latency**, named as on
+[the model page](#the-model-page). When a model page's latency tile shows the
+accelerator-only latency, that latency differs from the table's. A row leaves out a
+reading its result does not hold. A speech recognition row shows **RTFx** and the
+**Pipeline latency** of one step.
 LLM and VLM rows show three lines: **TPS** (generation speed in tokens/s),
 **TTFT** (time to first token), and the input they were measured on. Text
 Generation rows show the 128-token input, the smallest one measured. Visual
@@ -178,7 +183,8 @@ one tab per profile, labelled with its variant ID in uppercase, such as
 first tab, whatever order `model.yaml` declares. A line under the tabs says that
 Performance and Accuracy are shown for the selected variant. **Download** below the
 selector downloads the selected variant, and the Performance and Accuracy titles name
-that variant.
+that variant. If no package covers all components, choose **Download** beside
+each file in the dialog.
 A model whose license does not permit redistribution has no download action. The page
 shows **Download restricted by license** in that place, which jumps to the License
 section, and its Details section has no package card. The GitHub link in the header opens
@@ -318,7 +324,7 @@ in this order:
    Sentinel version and the samples behind the board readings, or why they
    are missing) and the runtime. Beside it, **Raw result** downloads the
    model report and **Download CSV** saves one table of the result's context,
-   every metric, each component's accelerator-only throughput and latency, SoC power, every SoM rail, every CPU core, and all compiled layer timings.
+   every metric, each component's accelerator-only throughput and latency, SoC power, Inferences/Watt, every SoM rail, every CPU core, and all compiled layer timings.
    A metric the browser does not place in the tiles or the cards appears under **Other measurements**,
    so a new metric shows up without a browser change. The developer UI lists the
    SoM temperature there.
@@ -355,25 +361,38 @@ in this order:
    **MLA Utilization**, and **Execution Graph** each switch between the
    components, and **Download CSV** lists each component's readings alone and its
    layer timings.
-3. **Accuracy.** For each dataset the run evaluated, in `model.yaml` order:
-   the first four metrics in their units (ratios as
-   percentages, EPE in pixels, D1-all in percent), the date of the measurement, and,
-   in the developer UI, the commit and GitHub workflow of the run that measured them.
-   An info mark beside the title says how the result was measured: the compiled model
-   ran on the DevKit and was evaluated on the dataset, named as its
+3. **Accuracy.** One table for the selected variant, with a row for each dataset the
+   run evaluated, in `model.yaml` order. Each dataset is named as its
    [`datasets/<id>.yaml`](datasets.md#required-accuracy-metrics) names it, such as
-   **COCO 2017**, using the stated number of samples. With more than
-   one dataset, each result is titled by its dataset name and carries its own info mark. The catalog table
-   and **Compare** use the first dataset. Under each of the four metrics, both
-   views show its published score and its FP32 baseline when `reference_metrics`
-   records them for the measured dataset. A published score links to the
-   source `reference_metrics` names.
+   **COCO 2017**. Datasets that share that name go by their `model.yaml` names.
+   **Samples** is the number of samples the run evaluated, such as
+   **5,000**, or **500 of 5,000** when it evaluated a sample of the split. The other
+   columns are the first four metrics in their units (ratios as percentages, EPE in
+   pixels, D1-all in percent), each marked ↑ when a higher score is better and ↓ when
+   a lower one is. A dataset without one of these metrics shows a dash.
+   The number in brackets after a score is its difference from a reference score on
+   the same dataset: **4.70% (+0.08)** is 0.08 percentage points above the reference.
+   The page subtracts the two scores as it shows them, and **(±0.00)** means they show
+   the same number. The reference is the dataset's measured baseline, **Baseline** or **FP32 baseline**,
+   or its published score when `reference_metrics` records no baseline for the dataset. A score with no
+   reference has no brackets. The caption names the reference and the units of the
+   differences. For example, it gives EPE differences in pixels and D1-all differences
+   in percentage points. When metrics come from different publications, the caption
+   links each metric to its source. It includes the note for each reference used,
+   such as a decoding difference that adds to the gap. Point at a difference, or move the keyboard focus to it, to read
+   the reference score. Both views show the differences. On a screen narrower than
+   840 pixels, each dataset is a block that lists its scores under one another.
+   Above the table are the date of the measurement and, in the developer UI, the
+   commit and GitHub workflow of the run that measured it. An info mark beside the
+   title says how the result was measured: the compiled model ran on the DevKit and
+   was evaluated on each dataset using the stated number of samples. The catalog table
+   and **Compare** use the first dataset.
    In the developer UI, each dataset's **Evaluation details** explains the coverage
    (full when the run evaluated every sample of its split, sampled otherwise), names
    the Dataset Registry archive, such as **coco-2017 val**, and lists
-   the remaining metrics, each with its published score and its FP32 baseline
+   the remaining metrics, each with its published score and its measured baseline
    when `reference_metrics` in `model.yaml` records them for the measured
-   dataset. The **Published scores** and **FP32 baseline** rows list each
+   dataset. The **Published scores**, **Baseline** and **FP32 baseline** rows list each
    origin's entries with their dataset, conditions, and source or script. A
    build with no accuracy result yet shows only the reference scores, each
    origin under its own explanation.

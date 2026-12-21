@@ -43,7 +43,6 @@ conversion:
     files:
       model.safetensors: {sha256: 00733c8a6b8fd32c889e0ee3f436f3ebbd5b359bf8f43ac89db5bbe4be85a055, size_bytes: 49809620}
       config.json: {sha256: adea6db482a567b4f01c342b5771f18a0cdcdef047a44974f22e3bf490714471, size_bytes: 898}
-  outputs: [weights.pth]
 
 compilation:
   format: onnx
@@ -108,8 +107,7 @@ performance: {}
 
 # No published score is comparable to this package: the checkpoint's model card reports none on this dataset, and the
 # authors of the weights it derives from evaluate Magic Leap SuperPoint keypoints. The builds compare with the FP32
-# baseline instead, which scripts/fp32_baseline_accuracy.py measures on this package's own inputs, on the ONNX
-# surgery.py exports from the converted weights.
+# baseline instead, which scripts/fp32_baseline_accuracy.py measures on this package's own inputs, on the converted ONNX.
 # These weights were fine-tuned on keypoints decoded with NMS radius 2 and no score threshold, then given 2,000 more
 # quantization-aware training steps on keypoints decoded as MagicLeapDemoV1 decodes them: this dataset's NMS radius 4,
 # threshold 0.0005 and border 4, with each descriptor sampled at (x / 640 * 79, y / 480 * 59) instead of this dataset's

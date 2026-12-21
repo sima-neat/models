@@ -115,7 +115,7 @@ not report fields. Publication records them on the run.
 
 | Report | Requirement |
 | --- | --- |
-| accuracy | exactly the datasets `model.yaml` declares, each with the metrics its `datasets/<id>.yaml` requires for the model's tasks, and every score within its metric's bounds |
+| accuracy | exactly the datasets `model.yaml` declares, each with the metrics its `datasets/<id>.yaml` requires for the model's tasks, and every score within its metric's bounds. A report from MoLE names `llima` and `mole` as its runtime, and the run records LLiMa as its toolchain and the board's `sima-lmm` packages as its environment |
 | performance, whole model | every metric `metrics.json` marks `required`, and the components in `model.yaml` order. A model of several components also measures each component alone, with the required metrics under `components.<id>.metrics`; a single-component report has no component metrics |
 | performance of a speech recognition model | `rtfx`, `latency_avg_ms`, and `avg_power_watts` (`REQUIRED_SPEECH_PERFORMANCE_METRICS`) in place of the `required` metrics, and the components in `model.yaml` order |
 | performance, `scope: components` | the required metrics for each component |
@@ -243,7 +243,7 @@ qualification attests only that the catalog is complete and names the pinned rel
 deterministic `onnx.tar.gz` with the declared outputs, every external tensor file an ONNX
 output references, and a `manifest.json` that lists each file's SHA-256 and size. It fails
 when a declared output is missing and runs the ONNX checker on every `.onnx` file. Nothing
-shared checks a `.pt` or `.pth` output.
+shared checks a `.json`, `.npy` or `.npz` output, so the model's conversion tests do.
 
 The bundle is stored under `models/conversions/<model_id>/<bundle sha256>/`. The run keeps
 the artifact name `onnx` and type `model-onnx` whatever the bundle holds. Its

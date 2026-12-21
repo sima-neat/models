@@ -1,32 +1,42 @@
-"""Bundle the original checkpoint and pinned tokenizer assets without graph changes.
+"""Export YOLO-World's text encoder and detector graphs from the original checkpoint with surgery.py, check them
+against PyTorch, and publish them with the tokenizer and token embedding table the build reads.
 
-The inference adapters, fixed prompt mask, decoder cut and precision annotations
-are applied by surgery.py during compilation, not by conversion.
+The fixed prompt mask, the inference adapters and the decoder cut are applied by surgery.py. The detector's
+precision marks depend on the build profile, so compile.py adds them to a copy at compile time.
 """
 import argparse
+import shutil
+import tempfile
 from pathlib import Path
 
 from model_registry.conversion import conversion_outputs
 from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
+from surgery import TOKENIZER_FILE, prepare_model, pytorch_parity
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
+
+# The pinned CLIP tokenizer, fetched beside the checkpoint.
+TOKENIZER = "tokenizer/tokenizer.json"
 
 
 def convert(source, output_dir):
     import torch
 
-    metadata = load_metadata(MODEL_DIR)["conversion"]["default"]["source"]
-    assets = {item["path"]: (source.parent / item["path"]).read_text(encoding="utf-8")
-              for item in metadata["files"] if item["path"] != metadata["entrypoint"]}
-    state = torch.load(source, map_location="cpu", weights_only=False)["state_dict"]
-    if not state or any(not isinstance(value, torch.Tensor) for value in state.values()):
-        raise ValueError("expected the original YOLO-World state_dict")
     output_dir.mkdir(parents=True, exist_ok=False)
-    (filename,) = conversion_outputs(MODEL_DIR)
-    output = output_dir / filename
-    torch.save({"state_dict": state, "assets": assets}, output)
-    return output
+    output_files = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+    torch.set_num_threads(4)
+    with tempfile.TemporaryDirectory(prefix=f"{MODEL_DIR.name}-") as temporary:
+        converted_dir = Path(temporary)
+        # The text encoder, detector and text calibration graphs, and the token embedding table.
+        converted = prepare_model(source, converted_dir)
+        pytorch_parity(source, converted)
+        shutil.copyfile(source.parent / TOKENIZER, converted_dir / TOKENIZER_FILE)
+        for output_file in output_files:
+            shutil.move(converted_dir / output_file.name, output_file)
+    print(f"Seeded-input PyTorch/ONNX Runtime check of the text encoder, detector and calibration graphs passed: "
+          f"{output_files[0]}")
+    return output_files
 
 
 def main():
@@ -38,7 +48,7 @@ def main():
     if args.conversion not in conversions:
         parser.error(f"unknown conversion {args.conversion!r}")
     source, *_ = Fetcher().fetch_source(conversions[args.conversion]["source"])
-    print(convert(source, args.output_dir.resolve()))
+    convert(source, args.output_dir.resolve())
 
 
 if __name__ == "__main__":

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Prepare SigLIP 2 from its conversion bundle, compile both encoders, and measure fidelity.
+"""Compile SigLIP 2's two converted encoders and measure fidelity.
 
 BF16 activations need no calibration. Image fidelity uses the declared dataset selection; text fidelity
-compares every fixed prompt prepared by surgery against the original FP32 ONNX.
+compares every fixed prompt the conversion prepared against the converted FP32 ONNX.
+
+It takes one --model per conversion output: the image and text encoder graphs, the tokenizer and token embedding
+table the package ships beside the text encoder MPK, and the fidelity prompts.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import math
@@ -35,17 +37,22 @@ from afe.apis.loaded_net import load_model
 from afe.apis.model import L2CachingMode
 from afe.load.importers.general_importer import onnx_source
 from calibration import load_images, select_names
-from model_registry.compile_script import compiler_log_level, read_mpk_manifest
+from model_registry.compile_script import compiler_log_level, parse_arguments, read_mpk_manifest
 from model_registry.fetch import sha256_file
+from model_registry.model import conversion_outputs
 from model_registry.model import load_model as load_metadata
-from surgery import COMPONENT_GRAPHS, FIDELITY_PROMPTS, RUNTIME_FILES, prepare_model
-from surgery import graph_paths as _graph_paths
+from surgery import (
+    COMPONENT_GRAPHS,
+    FIDELITY_PROMPTS,
+    GRAPH_FILES,
+    PROMPTS_FILE,
+    RUNTIME_FILES,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "siglip2_vit_b_16"
 COMPONENT_IDS = tuple(COMPONENT_GRAPHS)
 # Files the compilation phases pass to each other in the temporary directory.
-PROMPTS_FILE = "prompts.npz"
 REFERENCE_OUTPUTS = "reference_outputs.npz"
 FIDELITY_REPORT = "fidelity.json"
 
@@ -149,7 +156,7 @@ def _compile_component(quantized: Any, build_dir: Path, component_id: str) -> Pa
 
 @dataclass
 class _OutputError:
-    """Running sums of one output's error against the original ONNX, over every fidelity sample."""
+    """Running sums of one output's error against the converted ONNX, over every fidelity sample."""
 
     name: str
     count: int = 0
@@ -194,42 +201,25 @@ def _session(path: Path) -> ort.InferenceSession:
     return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
 
 
-def _full_inputs(**inputs: np.ndarray) -> dict[str, np.ndarray]:
-    """Inputs for the full ONNX: the given ones, and zeros for the other encoder's input."""
-    shapes = {name: shape for graph in COMPONENT_GRAPHS.values() for name, shape in graph["inputs"].items()}
-    return {name: inputs.get(name, np.zeros(shape, dtype=np.float32)) for name, shape in shapes.items()}
-
-
-def _prepare_phase(source: Path, fidelity_dataset: Path, fidelity_names: list[str], temporary_dir: Path) -> None:
-    """Prepare the static graphs, check the split and record fidelity reference outputs."""
-    paths = prepare_model(source, temporary_dir / "graphs")
-    reference = _session(temporary_dir / "graphs/model.onnx")
-    with np.load(temporary_dir / "graphs" / PROMPTS_FILE, allow_pickle=False) as saved:
+def _reference_phase(
+    graphs: dict[str, Path], prompts_file: Path, fidelity_dataset: Path, fidelity_names: list[str], temporary_dir: Path
+) -> None:
+    """Record the converted encoders' FP32 outputs on the fidelity images and prompts."""
+    image_encoder, text_encoder = _session(graphs["image_encoder"]), _session(graphs["text_encoder"])
+    with np.load(prompts_file, allow_pickle=False) as saved:
         prompts = saved["prompts"]
     if prompts.shape != (FIDELITY_PROMPTS, *COMPONENT_GRAPHS["text_encoder"]["inputs"]["token_embeds"][1:]):
         raise RuntimeError(f"unexpected fidelity prompts: {prompts.shape}")
-    np.savez(temporary_dir / PROMPTS_FILE, prompts=prompts)
 
     images = load_images(fidelity_dataset, fidelity_names).transpose(0, 3, 1, 2)
     outputs: dict[str, list[np.ndarray]] = {"image_embeds": [], "text_embeds": []}
     for image in images:
-        (image_embeds,) = reference.run(["image_embeds"], _full_inputs(pixel_values=image[None]))
+        (image_embeds,) = image_encoder.run(["image_embeds"], {"pixel_values": image[None]})
         outputs["image_embeds"].append(image_embeds)
     for prompt in prompts:
-        (text_embeds,) = reference.run(["text_embeds"], _full_inputs(token_embeds=prompt[None]))
+        (text_embeds,) = text_encoder.run(["text_embeds"], {"token_embeds": prompt[None]})
         outputs["text_embeds"].append(text_embeds)
     np.savez(temporary_dir / REFERENCE_OUTPUTS, **{name: np.concatenate(values) for name, values in outputs.items()})
-
-    # Each encoder alone must reproduce the full ONNX.
-    image_encoder, text_encoder = _session(paths["image_encoder"]), _session(paths["text_encoder"])
-    expected_image = reference.run(["image_embeds"], _full_inputs(pixel_values=images[:1]))
-    expected_text = reference.run(["text_embeds"], _full_inputs(token_embeds=prompts[:1]))
-    for expected, actual in (
-        (expected_image, image_encoder.run(["image_embeds"], {"pixel_values": images[:1]})),
-        (expected_text, text_encoder.run(["text_embeds"], {"token_embeds": prompts[:1]})),
-    ):
-        for want, got in zip(expected, actual, strict=True):
-            np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
 
 
 def _execute(model: Any, input_name: str, value: np.ndarray) -> dict[tuple[int, ...], np.ndarray]:
@@ -267,9 +257,11 @@ def _image_phase(
     (temporary_dir / "image_encoder_fidelity.json").write_text(json.dumps([error.summary() for error in errors]))
 
 
-def _text_phase(graph: Path, temporary_dir: Path, profile_id: str, parameters: dict[str, Any]) -> None:
+def _text_phase(
+    graph: Path, prompts_file: Path, temporary_dir: Path, profile_id: str, parameters: dict[str, Any]
+) -> None:
     """Compile the text encoder and compare every fidelity prompt's pooled embedding."""
-    with np.load(temporary_dir / PROMPTS_FILE) as saved:
+    with np.load(prompts_file) as saved:
         prompts = saved["prompts"]
     name = _component_name(profile_id, "text_encoder")
     encoder = _quantize_component(graph, name, "text_encoder", parameters)
@@ -319,7 +311,7 @@ def _write_fidelity(temporary_dir: Path, profile_id: str, config: dict[str, Any]
         "model_id": MODEL_ID,
         "build_profile_id": profile_id,
         "status": config["status"],
-        "reference": "Original full ONNX (ONNX Runtime)",
+        "reference": "Converted FP32 image and text encoder ONNX (ONNX Runtime)",
         "candidate": f"AFE {precision} image encoder and text encoder (JAX execute)",
         "dataset": {key: config["dataset"][key] for key in ("id", "variant", "sha256")},
         "selection": config["selection"],
@@ -372,7 +364,16 @@ def _write_compile_outputs(
     )
 
 
-def compile_model(source: Path, profile_id: str, fidelity_dataset: Path, output_dir: Path) -> dict[str, Path]:
+def ship_application_files(converted: dict[str, Path], component_dir: Path) -> None:
+    """Ship the converted tokenizer and token embedding table unchanged beside the text encoder MPK."""
+    for name in RUNTIME_FILES:
+        shutil.copyfile(converted[name], component_dir / name)
+
+
+def compile_model(
+    converted: dict[str, Path], profile_id: str, fidelity_dataset: Path, output_dir: Path
+) -> dict[str, Path]:
+    """Compile both encoders and measure their fidelity, from the conversion outputs keyed by file name."""
     metadata = load_metadata(MODEL_DIR)
     component_parameters = _component_parameters(metadata, profile_id)
     precision = _precision_label(component_parameters)
@@ -383,18 +384,19 @@ def compile_model(source: Path, profile_id: str, fidelity_dataset: Path, output_
     fidelity_names = select_names(fidelity_dataset, seed, offset, samples)
     if output_dir.exists():
         raise FileExistsError(f"output directory already exists: {output_dir}")
+    graphs = {component_id: converted[filename] for component_id, filename in GRAPH_FILES.items()}
+    graph_hashes = {component_id: sha256_file(path)[0] for component_id, path in graphs.items()}
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         temporary_dir = Path(temporary)
-        graphs = _graph_paths(temporary_dir / "graphs")
         _run_phase(
-            "SigLIP 2 graph preparation",
-            _prepare_phase,
-            source=source,
+            "SigLIP 2 FP32 reference outputs",
+            _reference_phase,
+            graphs=graphs,
+            prompts_file=converted[PROMPTS_FILE],
             fidelity_dataset=fidelity_dataset,
             fidelity_names=fidelity_names,
             temporary_dir=temporary_dir,
         )
-        graph_hashes = {component_id: sha256_file(path)[0] for component_id, path in graphs.items()}
         _run_phase(
             "SigLIP 2 image encoder compilation and fidelity",
             _image_phase,
@@ -409,6 +411,7 @@ def compile_model(source: Path, profile_id: str, fidelity_dataset: Path, output_
             "SigLIP 2 text encoder compilation and fidelity",
             _text_phase,
             graph=graphs["text_encoder"],
+            prompts_file=converted[PROMPTS_FILE],
             temporary_dir=temporary_dir,
             profile_id=profile_id,
             parameters=component_parameters["text_encoder"],
@@ -416,33 +419,18 @@ def compile_model(source: Path, profile_id: str, fidelity_dataset: Path, output_
         _write_fidelity(temporary_dir, profile_id, fidelity_config, precision)
         output_dir.mkdir(parents=True)
         archives = _copy_component_archives(temporary_dir, profile_id, output_dir)
-        for name in RUNTIME_FILES:
-            shutil.copyfile(temporary_dir / "graphs" / "text_encoder" / name, output_dir / "text_encoder" / name)
+        ship_application_files(converted, output_dir / "text_encoder")
         shutil.copyfile(temporary_dir / FIDELITY_REPORT, output_dir / FIDELITY_REPORT)
         _write_compile_outputs(output_dir, profile_id, archives, graph_hashes)
         return archives
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--fidelity-dataset", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-    source = args.model.expanduser().resolve()
-    fidelity_dataset = args.fidelity_dataset.expanduser().resolve()
-    if source.suffix not in {".pt", ".pth"}:
-        parser.error("--model must be the verified checkpoint bundle from the manual conversion workflow")
-    if not source.is_file():
-        parser.error(f"source does not exist: {source}")
-    if not fidelity_dataset.exists():
-        parser.error(f"fidelity dataset does not exist: {fidelity_dataset}")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    outputs = compile_model(source, args.build_profile, fidelity_dataset, args.output_dir.expanduser().resolve())
+    # Keyed by declared name: a resolved path may be a content-addressed file without it.
+    converted = dict(zip(conversion_outputs(MODEL_DIR), arguments.models, strict=True))
+    outputs = compile_model(converted, arguments.build_profile, arguments.fidelity_dataset, arguments.output_dir)
     for component_id, archive in outputs.items():
         logging.info("Compiled %s MPK: %s", component_id, archive)
     return 0

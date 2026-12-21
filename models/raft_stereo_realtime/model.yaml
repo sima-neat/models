@@ -34,8 +34,6 @@ conversion:
     uri: hf://models/shriarul5273/RAFT-Stereo@97526bde05a11452d25cce032ccb1ad030bb775e/raftstereo-realtime.pth
     sha256: bf296740354438cdb318e3873117d2c742de1f95881e42047c7d608368930489
     size_bytes: 39603288
-  # The checkpoint's state dict under the network's own module names; surgery.py builds and exports the network.
-  outputs: [weights.pth]
 
 compilation:
   format: onnx

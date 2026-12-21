@@ -13,7 +13,7 @@ from typing import Any
 
 from .benchmark_declarations import (
     ACCURACY_REQUIREMENTS,
-    FP32_BASELINE_SCRIPT,
+    BASELINE_SCRIPTS,
     PERFORMANCE_REQUIREMENTS,
     SCRIPTS,
     benchmark_runner,
@@ -38,9 +38,8 @@ FIDELITY_TOOLING = "tools/model_registry/fidelity.py"
 
 _IGNORED_BUILD_PARTS = {".git", "__pycache__"}
 _IGNORED_BUILD_SUFFIXES = {".pyc", ".pyo"}
-# Conversion produces the pinned source, the benchmarks consume the MPK, and the FP32 baseline script runs the
-# source on a host; none changes compilation.
-NON_COMPILE_SCRIPTS = {*SCRIPTS.values(), FP32_BASELINE_SCRIPT, *CONVERSION_FILES}
+# Conversion, DevKit benchmarks and host baselines all run outside compilation.
+NON_COMPILE_SCRIPTS = {*SCRIPTS.values(), *BASELINE_SCRIPTS.values(), *CONVERSION_FILES}
 
 # Each benchmark stage's registry run type.
 BENCHMARK_RUN_TYPES = {"performance": "model_performance", "accuracy": "model_accuracy"}
@@ -63,6 +62,12 @@ LLIMA_PERFORMANCE_TOOLING = (
     "tools/model_report/board_telemetry.py",
     "scripts/install_mole_benchmark_runtime.sh",
     "scripts/stage_benchmark_inputs.sh",
+)
+# What the accuracy.py of a deployment that generates text shares: the MoLE scorer and the MoLE it installs.
+# Hashed only for those models, so a change there reruns their accuracy and no other model's.
+LLIMA_ACCURACY_TOOLING = (
+    "tools/model_report/genai_accuracy.py",
+    "scripts/install_mole_benchmark_runtime.sh",
 )
 # The 720p benchmark frame, which the performance.py of a model that PyNeat measures builds.
 FRAME_TOOLING = "tools/model_inputs/frame.py"
@@ -99,6 +104,9 @@ SPEECH_PERFORMANCE_TOOLING = (
 # The client of Neat's GenAI server, which a speech model packaged as a deployment folder transcribes through in
 # both stages. Hashed only for those models, so a change there reruns no speech model that runs its own graphs.
 GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
+# Readers of datasets only some speech models evaluate, by registry ID: hashed into the accuracy fingerprint of the
+# models that declare the dataset, so a reader change reruns only them. fleurs.py stays in the speech lists.
+DATASET_READER_TOOLING = {"librispeech": "tools/model_inputs/librispeech.py"}
 
 
 def _hash_files(digest: Any, root: Path, paths: set[Path] | list[Path]) -> None:
@@ -261,7 +269,7 @@ def compile_fingerprint(
             for item in package_resources(model)
         ]} if model.get("resources") else {}),
         "compiler_version": compiler,
-        # surgery.py exports at this opset.
+        # convert.py exports the graph compile.py compiles at this opset.
         "onnx_opset": onnx_opset_version(root),
     }
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode())
@@ -299,10 +307,15 @@ def benchmark_fingerprint(
         required.extend(LLIMA_PERFORMANCE_TOOLING if benchmark_runner(model) == "mole" else [FRAME_TOOLING])
         if recognizes_speech(model):
             required.extend(SPEECH_PERFORMANCE_TOOLING)
+    if stage == "accuracy" and benchmark_runner(model) == "mole":
+        required.extend(LLIMA_ACCURACY_TOOLING)
     if stage == "accuracy" and any(
         SPEECH_METRICS.intersection(dataset["required_metrics"]) for dataset in model[stage]["datasets"].values()
     ):
         required.extend(SPEECH_ACCURACY_TOOLING)
+    if stage == "accuracy":
+        evaluated = {dataset["id"] for dataset in model[stage]["datasets"].values()}
+        required.extend(reader for dataset_id, reader in DATASET_READER_TOOLING.items() if dataset_id in evaluated)
     if native and recognizes_speech(model):
         required.append(GENAI_TRANSCRIPTION_TOOLING)
     runtime = resolve_benchmark_runtime(root)

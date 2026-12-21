@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Compile one D-FINE Nano build profile with the registry's existing flow.
+"""Compile the converted D-FINE Nano backbone and decoder ONNX for one build profile with the registry's existing flow.
 
 model.yaml owns each component's precision and calibration. Only W8A8 backbones
 calibrate; BF16-activation components, including every decoder, skip calibration. The mixed profile freezes a compact
-precision map onto the prepared backbone and checks the compiler applied it. Full-model
+precision map onto a copy of the converted backbone and checks the compiler applied it. Full-model
 fidelity is diagnostic because quantization can reorder selected queries; COCO
 evaluation is the task gate.
 """
@@ -48,7 +48,6 @@ from surgery import (
     INPUT_SHAPE,
     OUTPUTS,
     annotate_backbone,
-    prepare_model,
     region_precision_map,
     validate_bf16_regions,
 )
@@ -228,35 +227,31 @@ def decoder_feed(outputs):
     }
 
 
-def prepare_phase(source, dataset, evaluation_names, work, parameters):
-    backbone, decoder = prepare_model(source, work / "graphs")
-    reference, before, after = session(source), session(backbone), session(decoder)
+def prepare_phase(backbone_source, decoder_graph, backbone_graph, dataset, evaluation_names, work, parameters):
+    """Save the converted graphs' outputs on the fidelity images as the reference.
+
+    Then, for a mixed build profile, copy the converted backbone to backbone_graph and freeze its precision
+    map there, as AFE-only annotations that ONNX Runtime cannot run.
+    """
+    before, after = session(backbone_source), session(decoder_graph)
     values = {name: [] for name in OUTPUTS}
     for image in load_images(dataset, evaluation_names):
-        expected = reference.run(None, {"input": image[None]})
         heads = before.run(None, {"input": image[None]})
-        actual = after.run(None, decoder_feed(heads))
-        for name, original, modified in zip(OUTPUTS, expected, actual, strict=True):
-            np.testing.assert_allclose(
-                modified,
-                original,
-                rtol=1e-3,
-                atol=1e-3,
-                err_msg=f"{name}: floating split/reference-logit approximation",
-            )
-            values[name].append(original[0])
+        for name, value in zip(OUTPUTS, after.run(None, decoder_feed(heads)), strict=True):
+            values[name].append(value[0])
     np.savez(work / "reference.npz", **{k: np.stack(v) for k, v in values.items()})
     if "bf16_regions" in parameters:
-        # ONNX Runtime validates the unannotated floating split before AFE-only annotations.
-        precision_map = region_precision_map(backbone, parameters["bf16_regions"])
+        backbone_graph.parent.mkdir()
+        shutil.copyfile(backbone_source, backbone_graph)
+        precision_map = region_precision_map(backbone_graph, parameters["bf16_regions"])
         (work / "precision-map.json").write_text(json.dumps(precision_map, indent=2) + "\n")
-        annotate_backbone(backbone, precision_map)
+        annotate_backbone(backbone_graph, precision_map)
 
 
-def backbone_phase(profile, parameters, dataset, calibration_names, evaluation_names, work):
+def backbone_phase(graph, profile, parameters, dataset, calibration_names, evaluation_names, work):
     """Quantize and compile the backbone, saving its outputs for the decoder phase's fidelity check."""
     arrays = {"input": load_images(dataset, calibration_names)} if calibrates(parameters) else None
-    model = quantize_component(work / "graphs/backbone.onnx", f"{MODEL_ID}_{profile}_backbone", parameters, arrays)
+    model = quantize_component(graph, f"{MODEL_ID}_{profile}_backbone", parameters, arrays)
     evaluation = {name: [] for name in BACKBONE_OUTPUTS}
     for image in load_images(dataset, evaluation_names):
         for key, value in zip(BACKBONE_OUTPUTS, execute_backbone(model, image), strict=True):
@@ -266,8 +261,8 @@ def backbone_phase(profile, parameters, dataset, calibration_names, evaluation_n
     compile_component(model, work, "backbone")
 
 
-def decoder_phase(profile, parameters, work):
-    model = quantize_component(work / "graphs/decoder.onnx", f"{MODEL_ID}_{profile}_decoder", parameters, None)
+def decoder_phase(graph, profile, parameters, work):
+    model = quantize_component(graph, f"{MODEL_ID}_{profile}_decoder", parameters, None)
     compile_component(model, work, "decoder")
     compared = []
     with (
@@ -287,7 +282,7 @@ def decoder_phase(profile, parameters, work):
         profile,
         compared,
         work,
-        reference="Original full ONNX (ONNX Runtime)",
+        reference="Converted backbone ONNX -> CPU Top300/Gather -> converted decoder ONNX (ONNX Runtime)",
         candidate=f"AFE profile {profile}: backbone -> CPU Top300/Gather -> bounded-reference decoder (JAX execute)",
     )
 
@@ -323,7 +318,7 @@ def calibration_images(parameters, dataset, fidelity_dataset, selection):
     return select_images(dataset, selection["seed"], 0, count)
 
 
-def compile_model(source, profile, dataset, fidelity_dataset, output_dir):
+def compile_model(backbone_source, decoder_graph, profile, dataset, fidelity_dataset, output_dir):
     metadata = load_metadata(MODEL_DIR)
     parameters = _component_parameters(metadata, profile)
     selection = metadata["numerical_fidelity"]["selection"]
@@ -333,9 +328,15 @@ def compile_model(source, profile, dataset, fidelity_dataset, output_dir):
         raise FileExistsError(f"output directory already exists: {output_dir}")
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         work = Path(temporary)
+        # A mixed build profile compiles a marked copy of the backbone, so the converted file stays as published.
+        backbone_graph = (
+            work / "graphs" / "backbone.onnx" if "bf16_regions" in parameters["backbone"] else backbone_source
+        )
         run_phase(
             prepare_phase,
-            source=source,
+            backbone_source=backbone_source,
+            decoder_graph=decoder_graph,
+            backbone_graph=backbone_graph,
             dataset=fidelity_dataset,
             evaluation_names=evaluation_names,
             work=work,
@@ -343,6 +344,7 @@ def compile_model(source, profile, dataset, fidelity_dataset, output_dir):
         )
         run_phase(
             backbone_phase,
+            graph=backbone_graph,
             profile=profile,
             parameters=parameters["backbone"],
             dataset=fidelity_dataset,
@@ -350,7 +352,7 @@ def compile_model(source, profile, dataset, fidelity_dataset, output_dir):
             evaluation_names=evaluation_names,
             work=work,
         )
-        run_phase(decoder_phase, profile=profile, parameters=parameters["decoder"], work=work)
+        run_phase(decoder_phase, graph=decoder_graph, profile=profile, parameters=parameters["decoder"], work=work)
         output_dir.mkdir(parents=True)
         outputs = []
         for name in COMPONENTS:
@@ -373,8 +375,8 @@ def compile_model(source, profile, dataset, fidelity_dataset, output_dir):
             "compile_invocation_id": profile,
             "outputs": outputs,
             "derived_graphs": [
-                {"component_id": name, "sha256": sha256_file(work / "graphs" / f"{name}.onnx")[0]}
-                for name in COMPONENTS
+                {"component_id": name, "sha256": sha256_file(graph)[0]}
+                for name, graph in zip(COMPONENTS, (backbone_graph, decoder_graph), strict=True)
             ],
         }
         (output_dir / "compile-outputs.json").write_text(json.dumps(document, indent=2) + "\n")
@@ -384,8 +386,14 @@ def compile_model(source, profile, dataset, fidelity_dataset, output_dir):
 def main():
     arguments = parse_arguments(__doc__, MODEL_DIR)
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+    backbone_graph, decoder_graph = arguments.models
     compile_model(
-        arguments.model, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset, arguments.output_dir
+        backbone_graph,
+        decoder_graph,
+        arguments.build_profile,
+        arguments.dataset,
+        arguments.fidelity_dataset,
+        arguments.output_dir,
     )
     return 0
 

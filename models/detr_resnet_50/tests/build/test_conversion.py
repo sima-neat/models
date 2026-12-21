@@ -79,6 +79,22 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
             converter.validate_export(path)
 
 
+def test_converted_graph_is_rewritten_and_ends_at_the_box_logits(
+    converted: Path, load_script: Callable[[str], ModuleType]
+):
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
+
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
+    assert shapes(model.graph.input) == {surgery.INPUT: surgery.INPUT_SHAPE}
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT_SHAPES.items())
+    assert "Sigmoid" not in {node.op_type for node in model.graph.node}
+
+
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):
     model = load_metadata(ROOT / "models/detr_resnet_50")
     converter.validate_source(model["conversion"]["default"]["source"])

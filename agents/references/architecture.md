@@ -33,7 +33,8 @@ Three rules follow from these boundaries:
   `tools/model_inputs`, and never `model_registry`. The report writer in
   `model_report/__init__.py` needs only the Python standard library and PyNeat, and
   `model_inputs` only what PyNeat's environment has, so both run inside it.
-  `generation_benchmark.py` also imports the MoLE environment's packages.
+  `generation_benchmark.py` and `genai_accuracy.py` also import the MoLE environment's
+  packages, and run in it.
 
 The product name is Model Browser. Commands, code, and paths keep `model-registry` and
 `model_registry`. "Registry" alone names the Vulcan service that stores runs and artifacts.
@@ -89,11 +90,11 @@ marked CI only from the author package.
 | Module | Owns |
 | --- | --- |
 | `cli.py` | The `model-registry` command. `AUTHOR_COMMANDS` lists the commands the author package exposes. |
-| `model.py` | Loading and validating `model.yaml` and the model folder (`load_models`). Expanding it into components, build profiles with their one compile invocation, and the `default` package. MPK file names (`mpk_filename`). It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build: a rule that only a benchmark needs goes in `benchmark_declarations.py`. |
+| `model.py` | Loading and validating `model.yaml` and the model folder (`load_models`). Expanding it into components, build profiles with their one compile invocation, and the `default` package. Declared conversion outputs (`conversion_outputs`) and MPK file names (`mpk_filename`). It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build: a rule that only a benchmark needs goes in `benchmark_declarations.py`. |
 | `compile_matrix.py` | The compile matrix: one entry per compile invocation, with its compile fingerprint and the benchmark stages that measure it (`build_matrix`). |
 | `fingerprints.py` | `compile_fingerprint`, `benchmark_fingerprint`, the shared files each one hashes, and each benchmark's run type. |
 | `stage_plan.py` | Which models a push plans (`load_representative_models`, `models_planned_by_push`), which builds compile and which benchmarks run (`plan_stages`), the registry reads that decision needs, base-branch resolution, the merge of source catalogs, and the check that `main` can take a merge from `develop` without compiling, losing a result, promoting a build without results, or keeping a promoted build of a profile that no longer builds on demand (`find_main_merge_blockers`). |
-| `conversion.py` | The conversion fingerprint, declared outputs, bundles, conversion publication, the saved selection a plan records, and exact downloads. |
+| `conversion.py` | The conversion fingerprint, bundles, conversion publication, the saved selection a plan records, and exact downloads. |
 | `registry_http.py` | The signed HTTP transport, and registry reads that sign only the configured IAM API. |
 | `registry.py` (CI only) | Publishing compile runs, packages with their fidelity report and MLA stage simulation, model documentation, and the branch catalog. Staging a published build's receipts and file list for a benchmark (`stage-registry-build`). |
 | `candidates.py` (CI only) | On-demand candidates: publication, run binding, finalization, and selection in a feature catalog. |
@@ -114,7 +115,7 @@ marked CI only from the author package.
 | `taxonomy.py` | Loading the taxonomy and validating a model's categories. |
 | `documentation.py` | Loading and validating a model's README and hero image, and the example application page the model browser links. |
 | `runner_approval.py` | Authorizing requested compile runner classes and markets, and selecting the runner audit fields a compile run records. |
-| `model_tests.py` | Each model's test files and `tests/tests.yaml`, the comparison of a report with its expected values and of measured accuracy with the reference score, an accuracy report's sample counts against `accuracy.samples` (`accuracy_sample_shortfalls`), the reference rule for expected accuracy that `validate` and `validate-models` apply (`require_reference_accuracy`), and the test outcomes. |
+| `model_tests.py` | Each model's test files and `tests/tests.yaml`, the comparison of a report with its expected values and of measured accuracy with the reference score, an accuracy report's sample counts against each dataset's `samples` (`accuracy_sample_shortfalls`), the reference rule for expected accuracy that `validate` and `validate-models` apply (`require_reference_accuracy`), and the test outcomes. |
 | `errors.py` | The error types every module raises. |
 
 `__init__.py` exports the loaders and error types, `__main__.py` runs `cli.main`, and
@@ -127,9 +128,11 @@ no compiler dependency.
 
 | Module | Owns |
 | --- | --- |
-| `__init__.py` | Building `model-report.json` from what Core returned: `from_performance`, which also takes each component measured alone, `from_component_performance`, `from_accuracy`, and `from_generation` for LLiMa. Also `log`, which a benchmark script prints its progress with. |
+| `__init__.py` | Building `model-report.json` from what Core returned: `from_performance`, which also takes each component measured alone, `from_component_performance`, `from_accuracy`, which takes the runtime MoLE reports for an LLM or VLM, and `from_generation` for LLiMa. Also `log`, which a benchmark script prints its progress with. |
 | `board_telemetry.py` | Sentinel traces around measured inference, summarized like Core's telemetry, and stopping a recording a killed benchmark left active (`stop_active_recording`). |
 | `generation_benchmark.py` | MoLE timings, dataset comparisons, and telemetry for deployed LLiMa models. |
+| `genai_reference.py`, `genai_baseline.py`, `genai_baseline_images.py` | Host reference scores for GenAI models. The model script pins the checkpoint. The host reads the model's sample counts and image size and uses the DevKit protocol. No stage fingerprint includes the host scripts. |
+| `genai_accuracy.py` | Accuracy of a deployed LLM or VLM through MoLE, which every LLM's and VLM's `accuracy.py` calls: `evaluate` scores each dataset `model.yaml` declares with its scorer in `SCORERS`, such as zero-shot GSM8K in the chat template, on the seeded subset every model scores, and saves the report. Runs in MoLE's Python. Hashed only into the accuracy fingerprints of models MoLE measures. |
 | `speech_performance.py` | Timing a speech recognition model: warm-up and timed passes over the recordings with board telemetry (`measure_transcription`), and the performance report with `rtfx`, the latency of one step, and the feature, encoder, and decoder latency of that step when the model times them, without throughput (`report`). `ModelWithoutExecutionPlan` stands in for a component Core can export no plan for. Hashed only into the performance fingerprints of models with the task `automatic_speech_recognition`. |
 | `speech_accuracy.py` | The loop a speech model's `accuracy.py` runs over its recordings (`transcribe_recordings`). Hashed with the scorer. |
 | `speech_transcript.py` | What the shared speech modules ask of a model: `transcribe(audio)` yields a `Step` after each step, with the text so far, the seconds it took, and the seconds of its `STAGES`. `StageClock` times the stages inside the model's `transcribe`, or the whole step for a model that cannot time them apart (`step_without_stages`), and `final_transcript` reads the last step's text. Hashed into both speech tooling lists. |
@@ -146,6 +149,7 @@ no compiler dependency.
 | `frame.py` | The 720p benchmark frame of an image model: `read_rgb`, `letterbox_to_720p`, and the frame size. It needs OpenCV and NumPy, and a performance fingerprint hashes it for a model that PyNeat measures. |
 | `genai_transcription.py` | Transcribing with a deployment loaded in Neat's GenAI server: `TranscriptionServer` starts the server on a free local port and sends each recording as one PCM16 WAV request (`wav_upload`, `transcription_request`). It imports PyNeat when it starts the server. Hashed into both benchmark fingerprints of a speech model packaged as a deployment folder (`GENAI_TRANSCRIPTION_TOOLING`). |
 | `fleurs.py` | The test split of a FLEURS dataset: its recordings in filename order (`recordings`), the seeded `--limit` sample (`sample`), which draws the way `subset.sample` does, the first recordings that hold 30 s for a performance run (`performance_recordings`), the clips of consecutive recordings that fit a fixed window, for a model that transcribes one window per request (`window_clips`), and a recording's samples from its PCM16 or float32 WAV (`read_audio`). It needs NumPy. Hashed into both speech tooling lists. |
+| `librispeech.py` | The test-other split of a LibriSpeech dataset in its own layout: its recordings in utterance order with each chapter's transcripts (`recordings`) and a recording's samples from its 16 kHz mono PCM16 WAV (`read_audio`). It needs NumPy. Hashed into the accuracy fingerprint of a model whose accuracy datasets include `librispeech` (`DATASET_READER_TOOLING`), and no other. |
 
 ## Stages and fingerprints
 
@@ -173,7 +177,7 @@ the truth for what each fingerprint hashes:
 | --- | --- |
 | ONNX compile | The profile's projection of `model.yaml` (sources, parameters, calibration pin, `numerical_fidelity`, `resources`), the compiler identity, the files in `COMPILE_TOOLING`, `fidelity.py` for a model that declares `numerical_fidelity`, and every `.py` and `.sh` file under the model's `scripts/` that is not in `NON_COMPILE_SCRIPTS`. |
 | LLiMa compile | Checkpoint content, target, the component's `parameters`, and the compiler identity. No script or shared file. |
-| benchmark | Each component's compile run ID, plus its MPK SHA-256 for an ONNX build. The stage's `model.yaml` declaration without `build_profiles`. For accuracy it includes the metrics each dataset's `datasets/<id>.yaml` requires for the model's tasks. The stage script and its optional requirements file. `PERFORMANCE_TOOLING` or `ACCURACY_TOOLING`. Performance adds `LLIMA_PERFORMANCE_TOOLING` for a model MoLE measures, `tools/model_inputs/frame.py` for a model PyNeat measures, and `SPEECH_PERFORMANCE_TOOLING` for a model with the task `automatic_speech_recognition`. Accuracy adds `SPEECH_ACCURACY_TOOLING` for a model whose accuracy datasets require `wer`, `wer_as_written` or `cer`. Both add `GENAI_TRANSCRIPTION_TOOLING` for a model with the task `automatic_speech_recognition` packaged as a deployment folder. The DevKit runtime pins. A performance fingerprint adds the profile's `benchmark_baseline` with that baseline's compile fingerprint. |
+| benchmark | Each component's compile run ID, plus its MPK SHA-256 for an ONNX build. The stage's `model.yaml` declaration without `build_profiles`. For accuracy it includes the metrics each dataset's `datasets/<id>.yaml` requires for the model's tasks. The stage script and its optional requirements file. `PERFORMANCE_TOOLING` or `ACCURACY_TOOLING`. Performance adds `LLIMA_PERFORMANCE_TOOLING` for a model MoLE measures, `tools/model_inputs/frame.py` for a model PyNeat measures, and `SPEECH_PERFORMANCE_TOOLING` for a model with the task `automatic_speech_recognition`. Accuracy adds `SPEECH_ACCURACY_TOOLING` for a model whose accuracy datasets require `wer`, `wer_as_written` or `cer`, and the reader `DATASET_READER_TOOLING` maps to each dataset ID the model's accuracy datasets include, such as `tools/model_inputs/librispeech.py` for `librispeech`, and `LLIMA_ACCURACY_TOOLING` for a model MoLE measures. Both add `GENAI_TRANSCRIPTION_TOOLING` for a model with the task `automatic_speech_recognition` packaged as a deployment folder. The DevKit runtime pins. A performance fingerprint adds the profile's `benchmark_baseline` with that baseline's compile fingerprint. |
 | conversion | `conversion.source`, `conversion.outputs`, `FINGERPRINT_VERSION`, and the model's conversion files under `scripts/`. No shared file. |
 
 [What a change reruns](../../docs/adding-a-model.md#9-know-what-a-change-reruns) lists each

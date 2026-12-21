@@ -239,7 +239,7 @@ def test_compile_recipe_uses_one_grouped_entrypoint_and_direct_afe_api() -> None
 
     assert "parse_arguments(__doc__, MODEL_DIR)" in source
     assert "export_model" not in source
-    assert "prepare_model(source" in source
+    assert "prepare_model" not in source
     assert "loaded.quantize(" in source
     assert "any_shape_on_mla=" not in source
     assert "automatic_layout_conversion=" not in source

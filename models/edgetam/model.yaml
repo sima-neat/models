@@ -29,14 +29,14 @@ resources:
       size_bytes: 11357
     install_path: licenses/LICENSE
 
-# convert.py exports the image encoder, whose RepViT backbone needs timm, and republishes the renamed checkpoint, from
-# which surgery.py builds the other three components at compile time.
+# convert.py exports the image encoder, whose RepViT backbone needs timm, and surgery.py builds the other three
+# components from the renamed checkpoint; the conversion publishes one graph per component, in compile order.
 conversion:
   source:
     uri: hf://models/facebook/EdgeTAM@14d7ecc48c656b94e5184519f698cd5386c5a2bf/edgetam.pt
     sha256: ed2d4850b8792c239689b043c47046ec239b6e808a3d9b6ae676c803fd8780df
     size_bytes: 56116523
-  outputs: [image_encoder.onnx, weights.pth]
+  outputs: [image_encoder.onnx, memory_attention.onnx, mask_decoder.onnx, memory_encoder.onnx]
 
 compilation:
   format: onnx

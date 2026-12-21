@@ -1,4 +1,4 @@
-"""Checks of the conversion's source pin, the architecture it accepts, and the weights.pth it publishes."""
+"""Checks of the conversion's source pin, the architecture it accepts, and the ONNX it publishes."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
+import onnx
 import pytest
+from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
 
 MODEL_DIR = Path(__file__).resolve().parents[2]
@@ -40,11 +42,19 @@ def test_config_must_declare_the_architecture_surgery_builds(
         converter.validate_config(tmp_path)
 
 
-def test_converted_weights_are_lightglues_matcher_without_superpoint(converted: Path) -> None:
-    """The conversion stage's real output: a plain float32 state dict of the matcher, leaving out SuperPoint."""
-    torch = pytest.importorskip("torch")
-    weights = torch.load(converted, weights_only=True)
+def test_converted_graph_is_the_static_matcher_surgery_exports(
+    converted: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    surgery = load_script("surgery")
+    model = onnx.load(converted)
+    onnx.checker.check_model(model, full_check=True)
 
-    assert {"positional_encoder.projector.weight", "match_assignment_layers.8.matchability.weight"} <= set(weights)
-    assert not [name for name in weights if name.startswith("keypoint_detector.")]
-    assert all(value.dtype == torch.float32 for value in weights.values())
+    def shapes(values):
+        return {value.name: [d.dim_value for d in value.type.tensor_type.shape.dim] for value in values}
+
+    assert converted.name == "model.onnx"
+    assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", onnx_opset_version())]
+    assert list(shapes(model.graph.input).items()) == list(surgery.INPUTS.items())
+    assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT.items())
+    # validate_export also requires float32 values, every weight inside the file, and no shape computation.
+    surgery.validate_export(converted)

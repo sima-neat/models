@@ -2,8 +2,8 @@
 
 The baseline is the accuracy the package would reach without quantization, on the same 512-keypoint inputs and val
 pairs of one accuracy dataset. model.yaml publishes it as that dataset's reference_metrics entry with origin
-fp32_baseline. Run it once per accuracy dataset on the model.onnx surgery.py exports from the converted weights, on a
-host with numpy, opencv-python-headless and onnxruntime, and tools on PYTHONPATH:
+fp32_baseline. Run it once per accuracy dataset on the converted model.onnx, on a host with numpy,
+opencv-python-headless and onnxruntime, and tools on PYTHONPATH:
 
     PYTHONPATH=tools python models/lightglue_sima/scripts/fp32_baseline_accuracy.py \\
         --onnx model.onnx --dataset yfcc100m-superpoint-open-val=<directory> --output fp32-baseline.json
@@ -23,7 +23,7 @@ from model_inputs import subset
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--onnx", type=Path, required=True, help="the model.onnx surgery.py exports")
+    parser.add_argument("--onnx", type=Path, required=True, help="the converted model.onnx")
     parser.add_argument("--dataset", required=True, help="<dataset>=<extracted directory>, one accuracy dataset")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for the metrics")
     parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs, for a quick check")

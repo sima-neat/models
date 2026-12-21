@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Build LightGlue's matcher from the converted weights with surgery.py, compile it into a Modalix MPK and measure
-its numerical fidelity.
+"""Compile LightGlue's converted matcher ONNX into a Modalix MPK and measure its numerical fidelity.
 
-surgery.py exports a static ONNX: two images' 512 keypoint encodings and descriptors in, their soft assignment out.
+The converted ONNX is static: two images' 512 keypoint encodings and descriptors in, their soft assignment out.
 Calibration and numerical fidelity use one seeded order of the yfcc100m-superpoint-open cal pairs: the INT8-activation
 builds, w8a8 and w8a8_mixed, calibrate on the first pairs, and fidelity compares the quantized graph's assignment with
 the ONNX's on a later span. A W8A8 build runs the operations of its bf16_regions, if it declares any, in BF16. A build
@@ -11,7 +10,6 @@ whose matches overlap the ONNX's too little stops there, before the MLA compile.
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
 import os
@@ -37,11 +35,11 @@ from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import INPUT_SHAPES, KEYPOINTS, calibration_inputs, fidelity_inputs, matches
-from model_registry.compile_script import compiler_log_level, component_parameters, read_mpk_manifest
+from model_registry.compile_script import compiler_log_level, component_parameters, parse_arguments, read_mpk_manifest
 from model_registry.fidelity import fidelity_report
 from model_registry.model import load_model as load_metadata
 from sima_utils.data.data_generator import DataGenerator
-from surgery import BF16_REGIONS, INPUTS, annotate_bf16_regions, assignment_matrix, export_matcher
+from surgery import BF16_REGIONS, INPUTS, annotate_bf16_regions, assignment_matrix
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "lightglue_sima"
@@ -120,14 +118,15 @@ def _quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
     raise ValueError(f"this recipe supports only the declared Modalix BF16 and INT8 builds, not {precision!r}")
 
 
-def quantize(source: Path, profile_id: str, dataset: Path | None, seed: int) -> Any:
-    """Quantize the ONNX; the INT8-activation builds calibrate on the first pairs of the cal pairs' seeded order."""
+def quantize(source: Path, profile_id: str, dataset: Path | None, seed: int, build_dir: Path) -> Any:
+    """Quantize the ONNX; the INT8-activation builds calibrate on the first pairs of the cal pairs' seeded order. A
+    mixed build marks its BF16 regions on a copy of the ONNX in build_dir."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     config = _quantization_config(parameters)
     regions = _bf16_regions(profile_id, parameters)
     graph = source
     if regions:
-        graph = source.with_name("annotated.onnx")
+        graph = build_dir / "annotated.onnx"
         marks = annotate_bf16_regions(source, graph, regions)
         print(f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for {regions}", flush=True)
     shapes = {name: tuple(shape) for name, shape in INPUTS.items()}
@@ -135,6 +134,8 @@ def quantize(source: Path, profile_id: str, dataset: Path | None, seed: int) -> 
     loaded = load_model(importer, target=gen2_target)
     calibration_data = None
     if not _bf16_activations(parameters["precision"]):
+        if dataset is None:
+            raise ValueError(f"{profile_id} calibrates; pass --dataset")
         samples = calibration_inputs(dataset, seed, int(parameters["calibration_samples"]))
         print(f"Calibrating on {int(parameters['calibration_samples'])} yfcc100m-superpoint-open cal pairs", flush=True)
         data = {InputName(name): samples[name] for name in INPUT_SHAPES}
@@ -243,37 +244,20 @@ def measure_fidelity(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True, help="the converted weights.pth")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--build-profile", required=True)
-    parser.add_argument("--compile-invocation", required=True)
-    parser.add_argument("--dataset", type=Path, help="dataset-registry calibration archive")
-    parser.add_argument("--fidelity-dataset", type=Path, help="dataset-registry fidelity archive")
-    args = parser.parse_args()
-    if args.compile_invocation != args.build_profile:
-        parser.error("a build profile compiles in one invocation named after it")
-
-    weights = args.model.expanduser().resolve()
-    if weights.suffix != ".pth" or not weights.is_file():
-        parser.error(f"--model must be the converted weights.pth, not {weights}")
-    precision = str(component_parameters(MODEL_DIR, args.build_profile, COMPONENT_ID)["precision"])
-    if not _bf16_activations(precision) and args.dataset is None:
-        parser.error(f"{args.build_profile} calibrates; pass --dataset")
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    (model,) = arguments.models
+    precision = str(component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)["precision"])
     fidelity = _metadata()["numerical_fidelity"]
-    if args.fidelity_dataset is None:
-        parser.error("model.yaml declares numerical_fidelity; pass --fidelity-dataset")
-    output_dir = args.output_dir.expanduser().resolve()
-    dataset = args.dataset.expanduser().resolve() if args.dataset else None
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-onnx-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
-        source = export_matcher(weights, Path(temporary) / "model.onnx")
+    output_dir = arguments.output_dir
+    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         # Calibration takes the first pairs of the order whose later span numerical fidelity measures.
-        quantized = quantize(source, args.build_profile, dataset, int(fidelity["selection"]["seed"]))
+        quantized = quantize(model, arguments.build_profile, arguments.dataset, int(fidelity["selection"]["seed"]),
+                             Path(temporary))
         # Before the MLA compile, so a broken quantization stops the build early. Printed, not logged: the Model
         # Compiler's logging setup drops this script's INFO records.
         print(f"Measuring numerical fidelity on {fidelity['selection']['samples']} pairs", flush=True)
-        report, overlap = measure_fidelity(source, quantized, args.fidelity_dataset.expanduser().resolve(), fidelity,
-                                           args.build_profile)
+        report, overlap = measure_fidelity(model, quantized, arguments.fidelity_dataset, fidelity,
+                                           arguments.build_profile)
         for metric in report["metrics"]:
             print(f"Fidelity {metric['name']}: cosine {metric['cosine_similarity']:.4f}, "
                   f"max |error| {metric['max_absolute_error']:.4f}", flush=True)

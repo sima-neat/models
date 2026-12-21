@@ -1,14 +1,17 @@
 """convert.py renames the NeMo checkpoint's tensors to transformers' names, keeps the frame cleaner, folds clean
-mode's adapter into the weights as fluid_speech.py does, and adds the upstream log-mel frontend arrays."""
+mode's adapter into the weights as fluid_speech.py does, publishes the graphs surgery.py exports from them, and adds
+the upstream log-mel frontend arrays."""
 
 import hashlib
 import io
 import json
 import shutil
 import tarfile
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
-from model_registry.conversion import conversion_fingerprint
+from model_registry.conversion import conversion_fingerprint, conversion_outputs
 from model_registry.fingerprints import COMPILE_TOOLING, compile_fingerprint
 from model_registry.model import load_model
 
@@ -167,15 +170,16 @@ def test_validate_source_accepts_only_the_pinned_checkpoint_files(load_script, d
             convert.validate_source(source)
 
 
-def test_convert_renames_every_tensor_folds_clean_mode_and_keeps_the_frame_cleaner(
-    tmp_path, load_script, write_nemo_checkpoint, small_parakeet_tdt_config, nemo_name
+def test_write_checkpoint_renames_every_tensor_folds_clean_mode_and_keeps_the_frame_cleaner(
+    tmp_path, load_script, write_nemo_checkpoint, small_parakeet_tdt_config, nemo_name, parakeet_feature_extractor
 ):
     torch = pytest.importorskip("torch")
-    pytest.importorskip("librosa")
+    safetensors = pytest.importorskip("safetensors.torch")
     convert = load_script("convert")
     source = tmp_path / "source"
     source.mkdir()
     state_dict, cleaner, adapter = write_nemo_checkpoint(source, convert)
+    frontend = convert.frontend_arrays(parakeet_feature_extractor(FEATURE_EXTRACTOR))
     transformers_names = {nemo_name(name): name for name in state_dict}
     scale = ADAPTER_ALPHA / ADAPTER_RANK
     folded = {}
@@ -188,22 +192,103 @@ def test_convert_renames_every_tensor_folds_clean_mode_and_keeps_the_frame_clean
     folded[lstm_bias] = state_dict[lstm_bias] + state_dict["decoder.lstm.weight_ih_l0"] @ adapter["decoder_input"]
     folded[projection_bias] = state_dict[projection_bias] + adapter["joint_hidden"]
 
-    output = convert.convert(source / convert.CHECKPOINT, tmp_path / "converted")
+    checkpoint_dir = tmp_path / "checkpoint"
 
-    bundle = torch.load(output, map_location="cpu", weights_only=True)
-    assert output.name == "weights.pth"
-    assert set(bundle) == {"state_dict", "assets", "frontend", "frame_cleaner"}
-    assert bundle["state_dict"].keys() == state_dict.keys()
+    convert.write_checkpoint(source / convert.CHECKPOINT, frontend, checkpoint_dir)
+
+    written = safetensors.load_file(checkpoint_dir / "model.safetensors")
+    frame_cleaner = torch.load(checkpoint_dir / "frame_cleaner.pt", map_location="cpu", weights_only=True)
+    assert written.keys() == state_dict.keys()
     for name, expected in folded.items():
-        assert not torch.equal(bundle["state_dict"][name], state_dict[name])
-        torch.testing.assert_close(bundle["state_dict"][name], expected, rtol=1e-6, atol=1e-6)
-    assert all(torch.equal(bundle["state_dict"][name], state_dict[name]) for name in state_dict.keys() - folded.keys())
-    assert all(tensor.dtype == state_dict[name].dtype for name, tensor in bundle["state_dict"].items())
-    assert bundle["frame_cleaner"]["kernel_size"] == CLEANER_KERNEL
-    assert all(torch.equal(bundle["frame_cleaner"]["state_dict"][name], value) for name, value in cleaner.items())
-    assert bundle["assets"]["generation_config.json"] == '{"file": "generation_config.json"}\r\n'
-    assert bundle["frontend"]["mel_filters"].shape == (128, 257)
-    assert sorted(path.name for path in output.parent.iterdir()) == ["weights.pth"]
+        assert not torch.equal(written[name], state_dict[name])
+        torch.testing.assert_close(written[name], expected, rtol=1e-6, atol=1e-6)
+    assert all(torch.equal(written[name], state_dict[name]) for name in state_dict.keys() - folded.keys())
+    assert all(tensor.dtype == state_dict[name].dtype for name, tensor in written.items())
+    assert set(frame_cleaner) == {"state_dict", "kernel_size"} and frame_cleaner["kernel_size"] == CLEANER_KERNEL
+    assert all(torch.equal(frame_cleaner["state_dict"][name], value) for name, value in cleaner.items())
+    # Windows line ends must survive: transformers reads the files as upstream wrote them.
+    for name in convert.ASSETS:
+        assert (checkpoint_dir / name).read_bytes() == (source / name).read_bytes()
+    assert sorted(path.name for path in checkpoint_dir.iterdir()) == sorted(
+        [*convert.ASSETS, "frame_cleaner.pt", "model.safetensors"]
+    )
+    # The extracted NeMo archive is gone.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["checkpoint", "source"]
+
+
+def _publish_stand_in_graphs(convert, prepared, difference):
+    """Stand in for surgery.py's export and comparison: write each graph, its weights and runtime_config.json."""
+
+    def prepare_model(checkpoint_dir, output_dir):
+        prepared.append(checkpoint_dir)
+        output_dir.mkdir()
+        graphs = {name: output_dir / filename for name, filename in convert.GRAPHS.items()}
+        for path in [*graphs.values(), output_dir / convert.ENCODER_WEIGHTS_FILE, output_dir / "runtime_config.json"]:
+            path.write_bytes(path.name.encode())
+        # A work file the conversion must not publish.
+        (output_dir / "part.onnx").write_bytes(b"part")
+        return graphs
+
+    return prepare_model, lambda checkpoint_dir, graphs: difference(graphs)
+
+
+def test_convert_publishes_exactly_the_declared_outputs(
+    tmp_path, model_dir, load_script, write_nemo_checkpoint, monkeypatch, capsys
+):
+    pytest.importorskip("librosa")
+    convert = load_script("convert")
+    source = tmp_path / "source"
+    source.mkdir()
+    write_nemo_checkpoint(source, convert)
+    prepared, compared = [], []
+    prepare_model, difference = _publish_stand_in_graphs(
+        convert, prepared, lambda graphs: compared.append(graphs) or 2.5e-4
+    )
+    monkeypatch.setattr(convert, "prepare_model", prepare_model)
+    monkeypatch.setattr(convert, "largest_encoder_difference", difference)
+    output_dir = tmp_path / "converted"
+    encoder_graph, *_ = output_names = conversion_outputs(model_dir)
+
+    convert.convert(source / convert.CHECKPOINT, output_dir)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["converted", "source"]
+    assert sorted(path.name for path in output_dir.iterdir()) == sorted([*output_names, f"{encoder_graph}.ext"])
+    assert prepared[0].name == "checkpoint" and len(compared) == 1
+    for name in ("tokenizer.json", "processor_config.json"):
+        assert (output_dir / name).read_bytes() == (source / name).read_bytes()
+    with np.load(output_dir / "frontend.npz") as published:
+        assert published.files == ["mel_filters", "window"]
+        assert published["mel_filters"].shape == (128, 257) and published["window"].shape == (400,)
+        assert published["mel_filters"].dtype == published["window"].dtype == np.float32
+    printed = capsys.readouterr().out.strip().splitlines()
+    assert printed[-1].endswith(f"largest encoder difference 2.50e-04: {output_dir / encoder_graph}")
+
+
+def _fail(*_):
+    raise RuntimeError("the step failed")
+
+
+@pytest.mark.parametrize("failed_step", ["comparison", "application files"])
+def test_convert_publishes_nothing_when_a_step_fails(
+    tmp_path, load_script, write_nemo_checkpoint, monkeypatch, failed_step
+):
+    pytest.importorskip("librosa")
+    convert = load_script("convert")
+    source = tmp_path / "source"
+    source.mkdir()
+    write_nemo_checkpoint(source, convert)
+    difference = _fail if failed_step == "comparison" else lambda graphs: 2.5e-4
+    prepare_model, largest_encoder_difference = _publish_stand_in_graphs(convert, [], difference)
+    monkeypatch.setattr(convert, "prepare_model", prepare_model)
+    monkeypatch.setattr(convert, "largest_encoder_difference", largest_encoder_difference)
+    if failed_step == "application files":
+        monkeypatch.setattr(convert, "write_application_files", _fail)
+
+    with pytest.raises(RuntimeError, match="the step failed"):
+        convert.convert(source / convert.CHECKPOINT, tmp_path / "converted")
+
+    # Neither the output directory nor the temporary directory beside it is left.
+    assert [path.name for path in tmp_path.iterdir()] == ["source"]
 
 
 @pytest.mark.parametrize(
@@ -301,7 +386,7 @@ def test_check_config_requires_the_transformers_configuration_to_match_nemo(
         declared["preprocessor"]["preemph"] = 0.9
     if change == "normalization":
         declared["preprocessor"]["normalize"] = "all_features"
-    # NeMo adds dither only while training, so its value changes nothing the bundle holds.
+    # NeMo adds dither only while training, so its value changes nothing the conversion writes.
     if change == "dither":
         declared["preprocessor"]["dither"] = 0.0
 
@@ -317,12 +402,12 @@ def test_check_config_requires_the_transformers_configuration_to_match_nemo(
     [
         (None, None),
         ("rounded window", None),
-        ("periodic window", "preprocessor.featurizer.window \\[6\\] differs from the bundled window"),
-        ("filters", "preprocessor.featurizer.fb \\[1, 4, 5\\] differs from the bundled mel_filters"),
+        ("periodic window", "preprocessor.featurizer.window \\[6\\] differs from the published window"),
+        ("filters", "preprocessor.featurizer.fb \\[1, 4, 5\\] differs from the published mel_filters"),
         ("filter bins", "preprocessor.featurizer.fb \\[1, 3, 5\\] differs"),
     ],
 )
-def test_check_nemo_frontend_requires_nemo_arrays_equal_to_the_bundled_ones(load_script, change, error):
+def test_check_nemo_frontend_requires_nemo_arrays_equal_to_the_published_ones(load_script, change, error):
     torch = pytest.importorskip("torch")
     convert = load_script("convert")
     filters = torch.rand(4, 5, generator=torch.Generator().manual_seed(0))
@@ -410,45 +495,6 @@ def test_check_frame_cleaner_requires_the_declared_sizes_and_place(load_script, 
             convert.check_frame_cleaner(cleaner, spec, HIDDEN_SIZE)
 
 
-@pytest.mark.parametrize(
-    ("change", "error"),
-    [
-        (None, None),
-        ("tensor", "changed the tensor weight"),
-        ("frame cleaner tensor", "changed the tensor mix.weight"),
-        ("file", "changed a processor or configuration file"),
-        ("entry", "Unexpected bundle entries"),
-    ],
-)
-def test_validate_bundle_rejects_a_changed_tensor_file_or_entry(tmp_path, load_script, change, error):
-    torch = pytest.importorskip("torch")
-    convert = load_script("convert")
-    tensors, cleaner = {"weight": torch.ones(2, 2)}, {"mix.weight": torch.ones(2, 1, 3)}
-    assets = {"config.json": "{}"}
-    saved = {
-        "state_dict": dict(tensors),
-        "assets": dict(assets),
-        "frontend": {},
-        "frame_cleaner": {"state_dict": dict(cleaner), "kernel_size": 3},
-    }
-    if change == "tensor":
-        saved["state_dict"]["weight"] = torch.zeros(2, 2)
-    if change == "frame cleaner tensor":
-        saved["frame_cleaner"]["state_dict"]["mix.weight"] = torch.zeros(2, 1, 3)
-    if change == "file":
-        saved["assets"]["config.json"] = "{ }"
-    if change == "entry":
-        saved["code"] = "print()"
-    path = tmp_path / "weights.pth"
-    torch.save(saved, path)
-
-    if error is None:
-        convert.validate_bundle(path, tensors, cleaner, assets)
-    else:
-        with pytest.raises(ValueError, match=error):
-            convert.validate_bundle(path, tensors, cleaner, assets)
-
-
 @pytest.mark.parametrize("window", ["upstream", "periodic"])
 def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, parakeet_feature_extractor, window):
     torch = pytest.importorskip("torch")
@@ -465,47 +511,50 @@ def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, p
             convert.compare_frontend(frontend, extractor)
 
 
-def test_converted_bundle_holds_the_pinned_files_frame_cleaner_and_frontend(converted, declared_source):
-    import torch
+def test_converted_files_are_the_graphs_and_files_the_package_ships(converted, model_dir, load_script, declared_source):
+    pytest.importorskip("onnx")
+    surgery = load_script("surgery")
+    encoder_graph, *others = conversion_outputs(model_dir)
+    # The decoder of the pinned checkpoint's config.json, which runtime_config.json and the decoder graphs follow.
+    config = SimpleNamespace(
+        decoder_hidden_size=640,
+        num_decoder_layers=2,
+        vocab_size=8193,
+        durations=[0, 1, 2, 3, 4],
+        blank_token_id=8192,
+        max_symbols_per_step=10,
+    )
+    model = SimpleNamespace(config=config)
+    pinned = {item["path"]: item for item in declared_source["files"]}
 
-    bundle = torch.load(converted, map_location="cpu", weights_only=True)
-
-    assert set(bundle) == {"state_dict", "assets", "frontend", "frame_cleaner"}
-    pinned = {item["path"]: item for item in declared_source["files"] if item["path"].endswith(".json")}
-    assert set(bundle["assets"]) == set(pinned)
-    for name, content in bundle["assets"].items():
-        data = content.encode("utf-8")
+    assert converted.name == encoder_graph
+    assert all(converted.with_name(name).is_file() for name in (*others, surgery.ENCODER_WEIGHTS_FILE))
+    # validate_graph also runs the ONNX checker and requires the shared opset.
+    window = surgery.WINDOW
+    surgery.validate_graph(converted, window.input_shapes, {surgery.OUTPUT: window.output_shape})
+    for name, shapes in surgery.decoder_shapes(model).items():
+        inputs = surgery.PREDICTOR_INPUTS if name == "predictor" else surgery.JOINER_INPUTS
+        surgery.validate_graph(
+            converted.with_name(surgery.GRAPHS[name]),
+            {key: shape for key, shape in shapes.items() if key in inputs},
+            {key: shape for key, shape in shapes.items() if key not in inputs},
+        )
+    for name in (surgery.TOKENIZER_FILE, surgery.PROCESSOR_FILE):
+        data = converted.with_name(name).read_bytes()
         assert (hashlib.sha256(data).hexdigest(), len(data)) == (pinned[name]["sha256"], pinned[name]["size_bytes"])
-    # Parakeet TDT 0.6B v3's 725 NeMo tensors, without NeMo's two frontend tensors.
-    assert len(bundle["state_dict"]) == 723
-    assert {tensor.dtype for tensor in bundle["state_dict"].values() if tensor.is_floating_point()} == {torch.float32}
-    assert {name.partition(".")[0] for name in bundle["state_dict"]} == {
-        "encoder",
-        "encoder_projector",
-        "decoder",
-        "joint",
-    }
-    cleaner = bundle["frame_cleaner"]
-    assert cleaner["kernel_size"] == 15
-    assert {name: list(tensor.shape) for name, tensor in cleaner["state_dict"].items()} == {
-        "ln.weight": [1024],
-        "ln.bias": [1024],
-        "down.weight": [1024, 1024],
-        "down.bias": [1024],
-        "mix.weight": [1024, 1, 15],
-        "mix.bias": [1024],
-        "up.weight": [1024, 1024],
-        "up.bias": [1024],
-    }
-    extractor = json.loads(bundle["assets"]["processor_config.json"])["feature_extractor"]
-    filters, window = bundle["frontend"]["mel_filters"], bundle["frontend"]["window"]
+    runtime_config = json.loads(converted.with_name(surgery.RUNTIME_CONFIG_FILE).read_text(encoding="utf-8"))
+    assert runtime_config == surgery.runtime_config(model, window)
+    extractor = json.loads(converted.with_name(surgery.PROCESSOR_FILE).read_text(encoding="utf-8"))["feature_extractor"]
+    with np.load(converted.with_name(surgery.FRONTEND_FILE)) as frontend:
+        filters, window_array = frontend["mel_filters"], frontend["window"]
     assert filters.shape == (extractor["feature_size"], extractor["n_fft"] // 2 + 1)
-    assert window.shape == (extractor["win_length"],)
-    assert filters.dtype == window.dtype == torch.float32
+    assert window_array.shape == (extractor["win_length"],)
+    assert filters.dtype == window_array.dtype == np.float32
+    assert np.isfinite(filters).all() and filters.min() >= 0 and filters.max() > 0
 
 
-@pytest.mark.parametrize("changed_file", ["surgery.py", "compile.py"])
-def test_compile_changes_do_not_invalidate_conversion(tmp_path, model_dir, changed_file):
+@pytest.mark.parametrize(("changed_file", "reconverts"), [("surgery.py", True), ("compile.py", False)])
+def test_a_script_change_recompiles_and_only_a_surgery_change_reconverts(tmp_path, model_dir, changed_file, reconverts):
     root = model_dir.parents[1]
     for name in ("schemas", "taxonomies", "datasets", "deps"):
         shutil.copytree(root / name, tmp_path / name)
@@ -516,9 +565,10 @@ def test_compile_changes_do_not_invalidate_conversion(tmp_path, model_dir, chang
         shutil.copyfile(root / name, tmp_path / name)
     model = load_model(target)
     conversion = conversion_fingerprint(tmp_path, model)
-    selected = {model["id"]: {"conversion_fingerprint": conversion, "sha256": "a" * 64}}
 
     def compiled():
+        conversion_source = {"conversion_fingerprint": conversion_fingerprint(tmp_path, model), "sha256": "a" * 64}
+        selected = {model["id"]: conversion_source}
         return compile_fingerprint(tmp_path, model["id"], "w8a16", "w8a16", "test", conversion_sources=selected)
 
     before = compiled()
@@ -526,5 +576,5 @@ def test_compile_changes_do_not_invalidate_conversion(tmp_path, model_dir, chang
     with (target / "scripts" / changed_file).open("a", encoding="utf-8") as script:
         script.write("\n# changed\n")
 
-    assert conversion_fingerprint(tmp_path, model) == conversion
+    assert (conversion_fingerprint(tmp_path, model) != conversion) == reconverts
     assert compiled() != before

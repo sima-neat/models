@@ -85,22 +85,33 @@ def test_fp32_baseline_feeds_nchw_and_returns_masks_in_the_mpk_layout(
     baseline = load_script("fp32_baseline_accuracy")
     accuracy = baseline.accuracy
     dets, labels, masks = _outputs(accuracy)
-    feeds = []
+    rng = np.random.default_rng(0)
+    features = rng.random((1, 8, 4, 4), dtype=np.float32)
+    scores = rng.random((1, accuracy.QUERY_COUNT + 10), dtype=np.float32)
+    boxes = rng.random((1, accuracy.QUERY_COUNT + 10, 4), dtype=np.float32)
+    feeds = {}
 
     class Session:
         def __init__(self, path: str, providers: list[str]) -> None:
-            pass
+            self.path = path
+
+        def get_inputs(self) -> list[Any]:
+            return [type("Input", (), {"name": name}) for name in ("backbone_features", "proposals")]
 
         def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
-            feeds.append(inputs["input"])
+            feeds[self.path] = inputs
+            if self.path == "backbone.onnx":
+                return [features, scores, boxes]
             return [dets, labels, masks.transpose(2, 0, 1)[None]]
 
     monkeypatch.setitem(sys.modules, "onnxruntime", type("onnxruntime", (), {"InferenceSession": Session}))
-    image = np.random.default_rng(0).random((accuracy.IMAGE_SIZE, accuracy.IMAGE_SIZE, 3), dtype=np.float32)
+    image = rng.random((accuracy.IMAGE_SIZE, accuracy.IMAGE_SIZE, 3), dtype=np.float32)
 
-    result = baseline.onnx_pipeline(Path("model.onnx"))(image)
+    result = baseline.onnx_pipeline(Path("backbone.onnx"), Path("decoder.onnx"))(image)
 
-    np.testing.assert_array_equal(feeds[0], image.transpose(2, 0, 1)[None])
+    np.testing.assert_array_equal(feeds["backbone.onnx"]["input"], image.transpose(2, 0, 1)[None])
+    np.testing.assert_array_equal(feeds["decoder.onnx"]["backbone_features"], features)
+    np.testing.assert_array_equal(feeds["decoder.onnx"]["proposals"], accuracy.select_top_proposals(scores, boxes))
     for actual, expected in zip(result, (dets, labels, masks), strict=True):
         np.testing.assert_array_equal(actual, expected)
 

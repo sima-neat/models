@@ -14,11 +14,10 @@ files that change together.
 | accuracy | DevKit | `scripts/accuracy.py` + `requirements-accuracy.txt` | `scripts/run_model_accuracy.sh` |
 
 Conversion comes before the stages when a model declares it: `scripts/convert.py`,
-run by `scripts/run_model_conversion.sh`, produces the files in
-`conversion.outputs`, and `compile.py` receives the first as `--model`. That is
-the ONNX in most models, and the checkpoint `weights.pth` where `surgery.py`
-exports the graph itself, as in `clip_vit_b_16`, `dino_resnet_50` and the DINOv3
-models.
+run by `scripts/run_model_conversion.sh`, exports the official model, rewrites it with
+`scripts/surgery.py`, checks it, and produces the files in `conversion.outputs`.
+`compile.py` receives one `--model` per conversion output and compiles the graphs
+the build profile needs.
 
 Each stage's registry run carries its fingerprint, and CI runs a stage only
 when no completed run carries the current fingerprint. A change therefore
@@ -40,8 +39,8 @@ depends on.
   tooling convert the same inputs to a different model. Planning then fails
   until Vulcan Model Convert reruns for every conversion-backed model.
 - For an ONNX model, every `.py` and `.sh` file under `models/<id>/scripts/` is a
-  compile input, except `convert.py`, `performance.py`, `accuracy.py`, and
-  `fp32_baseline_accuracy.py` (`NON_COMPILE_SCRIPTS`). Editing a comment in a
+  compile input, except `convert.py`, `performance.py`, `accuracy.py`,
+  `baseline_accuracy.py` and `fp32_baseline_accuracy.py` (`NON_COMPILE_SCRIPTS`). Editing a comment in a
   compile input recompiles and then remeasures the model.
 - No fingerprint reads a model's `README.md`, `hero.png`, `tests/`, its `license`
   field, the taxonomy, `docs/`, `agents/`, `skills/`, or `AGENTS.md`. Editing them
@@ -57,11 +56,12 @@ fingerprint inputs of every model: `scripts/run_model_compilation.sh`, the compi
 `tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
 `scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
 `BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, and `ACCURACY_TOOLING` in `fingerprints.py`, the
-compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Five
+compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Six
 more lists there each cover part of the models: `FIDELITY_TOOLING` recompiles each model that
 declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 `tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
-`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
+`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `LLIMA_ACCURACY_TOOLING` the accuracy
+of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
 shared speech timing and recording reader, that of each model with the task
 `automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
 transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
@@ -109,11 +109,34 @@ later or never. Apply them while you write.
   one. That includes a cut: an export that ends at an inner tensor, such as raw
   heads before the upstream decode, or starts after an upstream step
   ([what `convert.py` exports](../docs/conversion-artifacts.md#what-convertpy-exports)).
-- **Read conversion output names from `model.yaml`.** When a model declares
-  `conversion.outputs`, `convert.py`, `compile.py`, and the build tests read
-  the names with `conversion_outputs()`, so renaming a file changes only
-  `model.yaml`. The benchmark scripts take their paths as arguments, because
-  they run without `model_registry`.
+- **`convert.py` is the one entry point to the compiler-ready model.** `convert.py` imports
+  `prepare_model` from `surgery.py`, and the conversion publishes the graphs after surgery.
+  `compile.py` never rewrites, exports, or loads a checkpoint. A shared test fails for a
+  `surgery.py` that `convert.py` does not import. `surgery.py` is then a conversion input and
+  stays a compile input. After editing it, push the commit so Vulcan Model Convert can
+  check it out. Run Convert on that branch in each environment that builds the model.
+  If Vulcan Model Orchestrator stopped with `no matching validated conversion`, rerun it
+  after Convert publishes the outputs.
+- **One environment runs the conversion.** `requirements-convert.txt` pins every package
+  `convert.py` and `surgery.py` import, because `scripts/run_model_conversion.sh` builds the
+  conversion environment from that file.
+- **A published graph does not depend on a build profile.** A value that fixes the exported
+  graph's shapes, such as a streaming chunk size, is a constant in `surgery.py`, not a build
+  parameter, because a build parameter cannot change a conversion output. When a profile needs a
+  structurally different graph, the conversion publishes both and `compile.py` picks one from
+  the profile's parameters. Precision marks that depend on the profile stay a compile step on a
+  copy of the published graph. A module that holds only such marks is `precision.py`, not
+  `surgery.py`.
+- **Publish what only the official model can produce.** A file the package ships that only the
+  official model can produce, such as a tokenizer or a token table, is a conversion output under
+  the name the package ships it with. The first conversion output is an `.onnx` graph, which the
+  schema requires.
+- **Read conversion output names from `model.yaml`.** In `convert.py` and build tests,
+  use `conversion_outputs()` to read the declared names in order. In `compile.py`,
+  `parse_arguments` checks the `--model` file names and returns the paths in that order.
+  When renaming an output, update `conversion.outputs` and any scripts or tests that
+  refer to the old name. Check the benchmark scripts too, because they run without
+  `model_registry` and may open a packaged file by name.
 
 ### Compile
 
@@ -154,7 +177,8 @@ later or never. Apply them while you write.
 - **Every model exports at the opset `deps/manifest.json` sets.** An export passes
   `onnx_opset_version()` as its opset, and `validate_export` calls
   `require_onnx_opset_version(model)`, both from `model_registry.dependencies`. A model
-  script or test writes no opset number, so one edit to the manifest moves every model.
+  script writes no opset number, so one edit to the manifest moves every model. A conversion
+  that rewrites a pinned official ONNX exports nothing and keeps the official opset.
 - **A recipe takes its compiler log level from `compiler_log_level()`.** It passes the
   result to every `quantize` and `compile` call as `log_level`, so CI keeps the full log
   of a failed compile and a local compile stays readable. A hard-coded level loses one of
@@ -184,7 +208,8 @@ later or never. Apply them while you write.
   credentials, or downloads. They take verified local paths: `--mpk`, or `--deployment` for
   a build packaged as a deployment folder, `--dataset`, `--output`, and `--resources` when
   the model declares supporting files. `accuracy.py` also takes `--limit`, the size of
-  the seeded sample to score. `model_report` needs only the Python standard library,
+  the seeded sample to score, or for an LLM or VLM one `--limit <dataset name>=<count>` per
+  dataset that sets `samples`. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
 - **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each
@@ -211,16 +236,32 @@ later or never. Apply them while you write.
   change that remeasures every model, because an edit to `accuracy.py` or `performance.py`
   reruns that model's stage.
 - **A task whose models must compare measures through one shared module per stage.** Speech
-  recognition is that task today. Every model with the task `automatic_speech_recognition`
+  recognition and LLM and VLM performance and accuracy are those tasks today. The
+  `performance.py` of every LLM and VLM that MoLE measures parses its arguments and calls
+  `measure` from `tools/model_report/generation_benchmark.py`, and every ordinary or every
+  speculative one holds the same code, which `tests/test_llima_benchmark.py` checks. A model
+  script never imports a shared module's `main`. The `accuracy.py` of every LLM
+  and VLM that MoLE scores holds the same code: it parses its arguments and passes the datasets
+  `model.yaml` declares to `evaluate` in `tools/model_report/genai_accuracy.py`, which holds the
+  seeded question selection, the prompts, and the scorer of each dataset. A model declares the
+  same pin for a dataset as every other model that scores it, and its `samples` answers a
+  subset or a superset of every other model's questions, so scores share the smaller set.
+  `tests/test_genai_accuracy.py` fails a model whose script, pin, or questions break this. Every model with the task `automatic_speech_recognition`
   times its recordings with `measure_transcription` and writes its report with `report` from
   `tools/model_report/speech_performance.py`, runs its accuracy recordings with
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
   `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
-  `tools/model_inputs/fleurs.py`, whose `sample` is the speech form of the shared seeded draw.
-  The scorer is shared here, unlike the rule above, because two speech models compare only when
-  both transcribe the same recordings and count the same errors. The model keeps what is its
-  own: a `Transcriber` whose
+  `tools/model_inputs/fleurs.py`, and one that measures LibriSpeech with
+  `tools/model_inputs/librispeech.py`, and draws its `--limit` sample with `subset.sample`.
+  The sample selection and the scorer are shared here, unlike the rule above,
+  because two speech models compare only when both transcribe the same recordings and count the
+  same errors. `fleurs.py` is an input of both speech stages of every speech model.
+  `librispeech.py` is an input of the accuracy stage of a model whose accuracy datasets include
+  `librispeech` only (`DATASET_READER_TOOLING` in `fingerprints.py`), so a change to it reruns
+  no other model. A model that scores several datasets takes one `--dataset <name>=<directory>`
+  per dataset and applies `--limit` to each, clamped to the dataset's size, so FLEURS stays
+  whole beside a capped LibriSpeech sample. The model keeps what is its own: a `Transcriber` whose
   `transcribe(audio)` starts from fresh state and yields a `Step` after each step: the text so
   far, the seconds the step took, and the seconds of its features, encoder, and decoder
   stages, which a `StageClock` from `speech_transcript.py` times. A model that cannot time
@@ -254,6 +295,12 @@ later or never. Apply them while you write.
   `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, comment the profile out
   instead ([the reference rule](../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)),
   because `model-registry validate` fails that `expected` value.
+- **Disabling `accuracy_gate` requires code owner approval.** Setting `accuracy_gate: false`
+  on a `reference_metrics` entry turns off the 8% reference accuracy gate for that entry
+  (default `true`). Use it only when the reference and deployment differ in protocol, such as
+  beam search with fallback versus greedy decoding, never to waive quantization loss. The
+  entry must carry a `note` stating the protocol difference, and a code owner in
+  `.github/CODEOWNERS` must approve the pull request.
 - **Comment out a profile that fails the reference test on `develop` before the merge into
   `main`.** The DevKit accuracy test fails a measured accuracy more than
   `ACCURACY_ALLOWED_REFERENCE_DROP` below the reference score, but the stage still publishes

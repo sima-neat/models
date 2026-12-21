@@ -1,18 +1,19 @@
-// Accuracy section of the model page: measured scores, coverage, and published and FP32 baseline scores.
+// Accuracy section of the model page: one table of measured scores per dataset, each beside its difference from
+// the baseline or the published score, then coverage and the reference scores.
 import {
-  REFERENCE_ORIGINS, accuracyDisplay, accuracyMetricLabel, datasetName, formatAccuracy, orderedMetricNames,
-  referenceNotes, referenceOrigin, referenceScores, registryArchive,
+  REFERENCE_ORIGINS, accuracyDisplay, accuracyMetricDisplay, accuracyMetricLabel, comparisonOrigin, datasetName,
+  formatAccuracy, formatAccuracyDifference, orderedMetricNames, referenceOrigin, referenceScores, registryArchive,
 } from "./accuracy-metrics.js";
 import { formatDate } from "./metrics.js";
 import { readAccuracy } from "./model-report.js";
 import { shows } from "./state.js";
 import { icons, escapeHtml, disclosure } from "./ui.js";
 import {
-  humanize, infoMark, keyValue, measurementSource, targetName, trustedHttpsUrl, variantSectionTitle,
+  humanize, keyValue, measurementSource, targetName, trustedHttpsUrl, variantSectionTitle,
 } from "./page-parts.js";
 
-// The first metrics in display order are shown as tiles; any further metrics are listed in a table.
-const ACCURACY_SUMMARY_TILES = 4;
+// The first metrics in display order are the table's columns; Evaluation details lists any further metrics.
+const ACCURACY_TABLE_METRICS = 4;
 
 // The registry does not preserve a result's metric order, so known metrics follow the label order and
 // any others follow them in the order they arrive.
@@ -40,7 +41,7 @@ export function accuracyHeadline(variant) {
   };
 }
 
-// The build profile's accuracy run, with the published and FP32 baseline scores on the same dataset.
+// The build profile's accuracy run, with the published and baseline scores on the same dataset.
 export function accuracyPanel(variant, modelId) {
   const reference = variant.reference || [];
   const referenceMarkup = shows.referenceTables ? referenceDisclosures(reference) : "";
@@ -55,16 +56,28 @@ export function accuracyPanel(variant, modelId) {
   }
   const { datasets, tool, timestamp } = result.value;
   const measured = `${timestamp ? `Measured ${escapeHtml(formatDate(timestamp, false))}` : ""}${measurementSource(variant.accuracy.run, modelId)}`;
-  const target = targetName(variant.accuracy.run);
-  const results = datasets.map((entry) => accuracyResult(
-    entry, tool, target, datasetReferences(reference, entry.dataset.id), measured, datasets.length > 1,
-  )).join("");
-  // One dataset is described beside the section title; several each describe their own result.
+  const results = datasets.map((entry) => ({
+    ...entry, label: datasetLabel(entry, datasets), ...datasetReferences(reference, entry.dataset.id),
+  }));
+  const columns = orderedMetricNames([...new Set(results.flatMap(({ metrics }) => Object.keys(metrics)))])
+    .slice(0, ACCURACY_TABLE_METRICS);
+  const details = shows.evaluationDetails
+    ? results.map((entry) => evaluationDetails(entry, tool, columns, results.length > 1)).join("") : "";
   return `<section id="accuracy-section" class="accuracy-section" tabindex="-1">
-    ${variantSectionTitle("Accuracy", variant, datasets.length === 1 ? evaluatedOn(datasets[0].dataset, target) : "")}
-    ${results}
+    ${variantSectionTitle("Accuracy", variant, evaluatedOn(results, targetName(variant.accuracy.run)))}
+    <p class="accuracy-scope">${measured}</p>
+    ${accuracyTable(results, columns)}
+    ${details}
     ${referenceMarkup}
   </section>`;
+}
+
+// A dataset as its row names it: its display name, or its model.yaml name when another dataset of the result
+// has the same display name, such as two variants of one dataset.
+function datasetLabel({ name, dataset }, datasets) {
+  const display = datasetName(dataset);
+  const shared = datasets.filter((entry) => datasetName(entry.dataset) === display).length > 1;
+  return display && !shared ? display : name;
 }
 
 // Each origin's reference scores on a dataset, keyed by origin.
@@ -72,40 +85,116 @@ function scoresByOrigin(reference, datasetId) {
   return Object.fromEntries(Object.keys(REFERENCE_ORIGINS).map((origin) => [origin, referenceScores(reference, datasetId, origin)]));
 }
 
-// Where each origin's reference scores on a dataset come from, for the origins that name an https source.
-function referenceSources(reference, datasetId) {
-  return Object.fromEntries(Object.keys(REFERENCE_ORIGINS).map((origin) => {
-    const entry = reference.find((item) => item.dataset?.id === datasetId && referenceOrigin(item) === origin);
-    return [origin, trustedHttpsUrl(entry?.source)?.href];
-  }));
-}
-
-// What a dataset's result is compared with: each origin's reference scores and their sources.
+// Keep the entries alongside the scores so each difference can cite its own source and note.
 function datasetReferences(reference, datasetId) {
-  return { scores: scoresByOrigin(reference, datasetId), sources: referenceSources(reference, datasetId) };
+  return {
+    scores: scoresByOrigin(reference, datasetId),
+    entries: reference.filter((entry) => entry.dataset?.id === datasetId),
+  };
 }
 
-// One origin's note under an accuracy tile, such as "Published 39.50%", linked to its source when it has one.
-function referenceNote(name, origin, scores, sources) {
-  const [note] = referenceNotes(name, { [origin]: scores[origin] });
-  if (!note) return "";
-  const text = escapeHtml(note);
-  return `<small>${sources[origin]
-    ? `<a class="measurement-link" href="${escapeHtml(sources[origin])}" target="_blank" rel="noreferrer">${text}${icons.external}</a>`
-    : text}</small>`;
+// A score's difference from the dataset's reference score, in brackets after the score. Its tooltip gives the
+// reference score.
+function accuracyDifference(metric, value, origin, scores) {
+  const reference = scores[origin]?.[metric];
+  const difference = formatAccuracyDifference(metric, value, reference);
+  if (!difference) return "";
+  const score = `${REFERENCE_ORIGINS[origin].label} ${formatAccuracy(metric, reference)}`;
+  return ` <span class="accuracy-difference" tabindex="0" role="img" aria-label="${escapeHtml(`${difference} from ${score}`)}" data-tooltip="${escapeHtml(score)}">(${escapeHtml(difference)})</span>`;
 }
 
-function accuracyMetricTiles(metrics, scores, sources) {
-  return orderedAccuracyMetrics(metrics).slice(0, ACCURACY_SUMMARY_TILES).map(([name, value], index) => {
-    const notes = Object.keys(REFERENCE_ORIGINS).map((origin) => referenceNote(name, origin, scores, sources)).join("");
-    return `<div class="accuracy-metric${index === 0 ? " primary" : ""}"><span>${escapeHtml(accuracyMetricLabel(name))}</span><strong>${escapeHtml(formatAccuracy(name, value))}</strong>${notes || "<small></small>"}</div>`;
+// A metric's better direction as an arrow and in words: ↓ when a lower score is better.
+function metricDirection(metric) {
+  const lower = accuracyMetricDisplay(metric).direction === "lower";
+  return { arrow: lower ? "↓" : "↑", meaning: `${lower ? "Lower" : "Higher"} is better` };
+}
+
+// A metric's column heading with its better direction, such as "WER ↓".
+function metricHeading(metric) {
+  const { arrow, meaning } = metricDirection(metric);
+  return `${escapeHtml(accuracyMetricLabel(metric))}&nbsp;<span role="img" aria-label="${meaning}" title="${meaning}">${arrow}</span>`;
+}
+
+// The reference a dataset's differences compare with, linked to its source when it names one.
+function referencePhrase(origin, source) {
+  const phrase = escapeHtml(REFERENCE_ORIGINS[origin].phrase);
+  return source
+    ? `<a class="measurement-link" href="${escapeHtml(source)}" target="_blank" rel="noreferrer">${phrase}${icons.external}</a>`
+    : phrase;
+}
+
+// One published source can cover several metrics. Cite only entries that supplied a visible difference.
+function comparedReferences(label, entries, origin, metrics) {
+  const compared = [];
+  for (const entry of entries) {
+    if (referenceOrigin(entry) !== origin) continue;
+    const names = metrics.filter((name) => Number.isFinite(entry.metrics?.[name]));
+    if (!names.length) continue;
+    const reference = referencePhrase(origin, trustedHttpsUrl(entry.source)?.href);
+    compared.push({ label, names, reference, note: entry.note });
+  }
+  if (compared.length > 1) {
+    for (const entry of compared) {
+      entry.label += ` ${entry.names.map(accuracyMetricLabel).join(", ")}`;
+    }
+  }
+  return compared;
+}
+
+// A percentage changes by percentage points. Other differences keep the displayed score's unit.
+function differenceUnits(metric) {
+  const { unit } = accuracyMetricDisplay(metric);
+  if (unit === "%") return "in percentage points";
+  if (unit === "px") return "in pixels";
+  return "as a decimal";
+}
+
+function comparisonCaption(compared, multipleDatasets) {
+  if (!compared.length) return "";
+  const metrics = [...new Set(compared.flatMap((entry) => entry.names))];
+  const units = metrics.map(differenceUnits);
+  const sameUnit = units.every((value) => value === units[0]);
+  const unit = sameUnit ? units[0] : new Intl.ListFormat("en").format(
+    metrics.map((name, index) => `${accuracyMetricLabel(name)} ${units[index]}`),
+  );
+  const [{ reference }] = compared;
+  const shared = compared.every((entry) => entry.reference === reference);
+  const unitLabel = sameUnit ? escapeHtml(unit) : `(${escapeHtml(unit)})`;
+  const text = shared
+    ? `Difference from the ${reference}, ${escapeHtml(unit)}.`
+    : `Difference ${unitLabel}: ${compared.map((entry) => `${escapeHtml(entry.label)} from the ${entry.reference}`).join(", ")}.`;
+  const labelNotes = multipleDatasets || compared.length > 1;
+  const notes = compared.filter((entry) => entry.note).map(({ label, note }) =>
+    ` ${labelNotes ? escapeHtml(label) + ": " : ""}${escapeHtml(sentence(note))}`);
+  return `<p id="accuracy-caption" class="accuracy-caption">(±) ${text}${notes.join("")}</p>`;
+}
+
+// One row per dataset and one column per metric. Each score is followed by its difference from the dataset's
+// reference: the FP32 baseline, or the published score when the model has no baseline there.
+function accuracyTable(results, columns) {
+  if (!results.length) return "";
+  const compared = [];
+  const rows = results.map(({ name, label, metrics, dataset, scores, entries }) => {
+    const origin = comparisonOrigin(scores);
+    const differences = columns.map((metric) => accuracyDifference(metric, metrics[metric], origin, scores));
+    const comparedMetrics = columns.filter((_, index) => differences[index]);
+    compared.push(...comparedReferences(label, entries, origin, comparedMetrics));
+    // At phone width each cell carries its own heading, so the label holds the direction too.
+    const cells = columns.map((metric, index) => (
+      `<td data-label="${escapeHtml(`${accuracyMetricLabel(metric)} ${metricDirection(metric).arrow}`)}"><span class="accuracy-score">${escapeHtml(formatAccuracy(metric, metrics[metric]))}</span>${differences[index]}</td>`
+    )).join("");
+    return `<tr data-accuracy-dataset="${escapeHtml(name)}"><th scope="row">${escapeHtml(label)}</th><td data-label="Samples">${escapeHtml(evaluatedSamples(dataset) || "—")}</td>${cells}</tr>`;
   }).join("");
+  const headings = columns.map((metric) => `<th scope="col">${metricHeading(metric)}</th>`).join("");
+  const caption = comparisonCaption(compared, results.length > 1);
+  return `<div class="accuracy-table"><table${caption ? ' aria-describedby="accuracy-caption"' : ""}><thead><tr><th scope="col">Dataset</th><th scope="col">Samples</th>${headings}</tr></thead><tbody>${rows}</tbody></table>${caption}</div>`;
 }
 
-// The Published column always shows; the FP32 baseline column only when the model has a baseline here.
-function accuracyMetricTable(metrics, scores) {
+// The metrics the accuracy table has no column for. The Published column always shows; a baseline column only
+// when the model has that baseline here.
+function additionalMetricTable(metrics, scores, columns) {
   const origins = Object.keys(REFERENCE_ORIGINS).filter((origin) => origin === "published" || Object.keys(scores[origin]).length);
-  const rows = orderedAccuracyMetrics(metrics).slice(ACCURACY_SUMMARY_TILES).map(([name, value]) => (
+  const rows = orderedAccuracyMetrics(metrics).filter(([name]) => !columns.includes(name)).map(([name, value]) => (
     `<tr><th scope="row">${escapeHtml(accuracyMetricLabel(name))}</th><td>${escapeHtml(formatAccuracy(name, value))}</td>${origins.map((origin) => `<td>${escapeHtml(formatAccuracy(name, scores[origin][name]))}</td>`).join("")}</tr>`
   )).join("");
   if (!rows) return "";
@@ -148,6 +237,7 @@ function referenceTables(reference) {
 // A build without an accuracy result still shows its reference scores, each origin under its own explanation.
 const REFERENCE_SCOPES = {
   published: "The model's authors published these scores for the source model.",
+  baseline: "The baseline script measures the source model on the package's own inputs.",
   fp32_baseline: "The FP32 source model scores these on the package's own inputs.",
 };
 
@@ -169,24 +259,26 @@ function fullCoverage(dataset) {
   return Number.isInteger(dataset.evaluated_samples) && dataset.evaluated_samples === dataset.available_samples;
 }
 
-// How much of the dataset the run evaluated, such as "using 5,000 samples" or "using 500 of its 5,000 samples".
-function sampleCount(dataset) {
+// The samples a run evaluated, such as "5,000", or "500 of 5,000" for a sampled subset.
+function evaluatedSamples(dataset) {
   if (!Number.isInteger(dataset.evaluated_samples) || !Number.isInteger(dataset.available_samples)) return "";
   const evaluated = dataset.evaluated_samples.toLocaleString();
-  return fullCoverage(dataset)
-    ? `using ${evaluated} samples`
-    : `using ${evaluated} of its ${dataset.available_samples.toLocaleString()} samples`;
+  return fullCoverage(dataset) ? evaluated : `${evaluated} of ${dataset.available_samples.toLocaleString()}`;
 }
 
 // How an accuracy result was measured, such as "The compiled model ran on the Modalix DevKit and was evaluated
 // on COCO 2017 using 5,000 samples."
-function evaluatedOn(dataset, target) {
-  const samples = sampleCount(dataset);
-  return `The compiled model ran on the ${target} DevKit and was evaluated on ${datasetName(dataset) || "an unnamed dataset"}${samples ? ` ${samples}` : ""}.`;
+function evaluatedOn(results, target) {
+  if (!results.length) return "";
+  const evaluations = results.map(({ label, dataset }) => {
+    const samples = evaluatedSamples(dataset);
+    return `on ${label}${samples ? ` using ${samples} samples` : ""}`;
+  });
+  return `The compiled model ran on the ${target} DevKit and was evaluated ${new Intl.ListFormat("en").format(evaluations)}.`;
 }
 
-// One dataset's result. With several, each is titled by its model.yaml name.
-function accuracyResult({ name, metrics, dataset, details }, tool, target, { scores, sources }, measured, titled) {
+// How one dataset was evaluated, for the developer view. With several datasets, each row names its dataset.
+function evaluationDetails({ name, label, metrics, dataset, details, scores }, tool, columns, titled) {
   const full = fullCoverage(dataset);
   const coverageLabel = full ? "Full coverage" : "Sampled coverage";
   const coverageExplanation = full
@@ -196,11 +288,7 @@ function accuracyResult({ name, metrics, dataset, details }, tool, target, { sco
     .map(([key, value]) => keyValue(humanize(key), typeof value === "object" ? JSON.stringify(value) : String(value))).join("")}`;
   const evaluation = `<p class="disclosure-text"><strong>${coverageLabel}.</strong> ${escapeHtml(coverageExplanation)}</p>
       <dl class="key-grid">${context}</dl>
-      ${accuracyMetricTable(metrics, scores)}`;
-  return `<div class="accuracy-dataset" data-accuracy-dataset="${escapeHtml(name)}">
-    ${titled ? `<div class="accuracy-dataset-title"><h4>${escapeHtml(name)}${infoMark(evaluatedOn(dataset, target))}</h4></div>` : ""}
-    <p class="accuracy-scope">${measured}</p>
-    <div class="accuracy-summary">${accuracyMetricTiles(metrics, scores, sources)}</div>
-    ${shows.evaluationDetails ? disclosure(`accuracy:${name}`, "Evaluation details", evaluation, coverageLabel) : ""}
-  </div>`;
+      ${additionalMetricTable(metrics, scores, columns)}`;
+  const title = titled ? `Evaluation details: ${label}` : "Evaluation details";
+  return disclosure(`accuracy:${name}`, title, evaluation, coverageLabel);
 }

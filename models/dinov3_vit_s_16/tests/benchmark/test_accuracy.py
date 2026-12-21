@@ -147,7 +147,7 @@ def test_fp32_baseline_feeds_the_onnx_the_nchw_image_and_reads_the_class_embeddi
             helper.make_tensor_value_info("patch_embeddings", onnx.TensorProto.FLOAT, [1, 2, 4, 3]),
         ],
     )
-    model = tmp_path / "reference.onnx"
+    model = tmp_path / "model.onnx"
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10), model)
     image = np.arange(2 * 4 * 3, dtype=np.float32).reshape(2, 4, 3)
 
@@ -170,9 +170,9 @@ def test_fp32_baseline_scores_with_the_accuracy_evaluation(
     monkeypatch.setattr(baseline, "onnx_embedding", lambda onnx: f"session for {onnx.name}")
     output = tmp_path / "fp32-baseline.json"
 
-    baseline.main(["--onnx", "reference.onnx", "--dataset", "imagenet-2012-val=/data/in", "--output", str(output)])
+    baseline.main(["--onnx", "model.onnx", "--dataset", "imagenet-2012-val=/data/in", "--output", str(output)])
 
-    assert calls == [(Path("/data/in"), "session for reference.onnx", None)]
+    assert calls == [(Path("/data/in"), "session for model.onnx", None)]
     assert json.loads(output.read_text()) == {
         "dataset": "imagenet-2012-val",
         "images": 5000,
