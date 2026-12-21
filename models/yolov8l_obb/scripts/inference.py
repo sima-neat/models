@@ -226,7 +226,9 @@ class Yolov8lObb:
 
         fields = (decoded[0].geometry, decoded[0].scores, decoded[0].class_ids)
         geometry, scores, class_ids = (field.to_numpy(copy=False) for field in fields)
-        if (class_ids >= len(CLASSES)).any():
+        if not (np.isfinite(geometry).all() and np.isfinite(scores).all()):
+            raise RuntimeError("YOLOv8l-obb returned non-finite detections")
+        if ((class_ids < 0) | (class_ids >= len(CLASSES))).any():
             raise RuntimeError("YOLOv8l-obb returned an invalid class index")
 
         return np.column_stack([geometry, scores, class_ids]).astype(np.float64)
