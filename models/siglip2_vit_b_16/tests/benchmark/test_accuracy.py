@@ -194,13 +194,9 @@ def test_image_input_is_big_visions_resize_and_center_crop(inference, pyneat) ->
     pixels = np.zeros((256, 256, 3), np.uint8)
     pixels[16:240, 16:240] = (128, 192, 255)
 
-    prepared = inference.Siglip2VitB16.prepare_image(pixels)
-
-    assert prepared.shape == (224, 224, 3) and prepared.dtype == np.float32
-    expected = np.broadcast_to((np.array([128, 192, 255], np.float32) / 255 - 0.5) / 0.5, prepared.shape)
-    np.testing.assert_allclose(prepared, expected, atol=1e-6)
     (tensor,) = inference.Siglip2VitB16.image_inputs(pixels)
-    np.testing.assert_array_equal(tensor.array, prepared)
+
+    np.testing.assert_array_equal(tensor.array, pixels[16:240, 16:240], strict=True)
 
 
 def test_image_resize_does_not_antialias_before_sampling(inference) -> None:
@@ -208,7 +204,7 @@ def test_image_resize_does_not_antialias_before_sampling(inference) -> None:
     # An antialiasing filter would average these with their neighbors.
     pixels = np.zeros((768, 768, 3), np.uint8)
     pixels[1::3, 1::3] = 255
-    np.testing.assert_array_equal(inference.Siglip2VitB16.prepare_image(pixels), np.ones((224, 224, 3)))
+    np.testing.assert_array_equal(inference.Siglip2VitB16.prepare_image(pixels), np.full((224, 224, 3), 255))
 
 
 def test_cli_prints_every_prompt_best_match_first(inference, package, pyneat, tmp_path, capsys) -> None:
