@@ -10,9 +10,9 @@ accuracy:
         wer_as_written: 0.0526
         cer: 0.0202
       librispeech-val:
-        wer: 0.0724
-        wer_as_written: 0.0804
-        cer: 0.0405
+        wer: 0.0706
+        wer_as_written: 0.0773
+        cer: 0.0381
       fleurs-ja-jp-test:
         cer: 0.0720
 performance:
