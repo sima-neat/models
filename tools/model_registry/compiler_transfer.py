@@ -1,4 +1,5 @@
 """Private inter-job transfer for builds that must never enter GitHub artifacts."""
+
 from __future__ import annotations
 
 import json
@@ -42,8 +43,9 @@ def output_entries(directory: Path) -> list[tuple[str, Path, os.stat_result]]:
                 continue
             entries.append((arcname, path, info))
     if refused:
-        raise ValueError("Compiler output has links or special files that cannot be transferred: "
-                         + ", ".join(refused[:20]))
+        raise ValueError(
+            "Compiler output has links or special files that cannot be transferred: " + ", ".join(refused[:20])
+        )
     if not entries:
         raise ValueError("Missing compiler output")
     return entries
@@ -103,9 +105,16 @@ def upload(client, bucket: str, key: str, directory: Path) -> None:
     thread.start()
     with os.fdopen(read_fd, "rb") as raw:
         try:
-            client.upload_fileobj(_Upstream(raw, failure), bucket, key, ExtraArgs={
-                "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": os.environ["KMS_KEY_ID"],
-            }, Config=UPLOAD_CONFIG)
+            client.upload_fileobj(
+                _Upstream(raw, failure),
+                bucket,
+                key,
+                ExtraArgs={
+                    "ServerSideEncryption": "aws:kms",
+                    "SSEKMSKeyId": os.environ["KMS_KEY_ID"],
+                },
+                Config=UPLOAD_CONFIG,
+            )
         finally:
             raw.close()  # a writer still blocked on the pipe stops with BrokenPipeError
             thread.join()
@@ -134,8 +143,9 @@ def main() -> None:
     profile = os.environ["BUILD_PROFILE_ID"]
     # Run IDs survive partial reruns. Reuse outputs from successful sibling jobs.
     run = os.environ["GITHUB_RUN_ID"]
-    invocations = (json.loads(os.environ["INVOCATIONS"]) if action == "collect"
-                   else [os.environ["COMPILE_INVOCATION_ID"]])
+    invocations = (
+        json.loads(os.environ["INVOCATIONS"]) if action == "collect" else [os.environ["COMPILE_INVOCATION_ID"]]
+    )
     client = boto3.client("s3", region_name=os.environ["AWS_REGION"])
     for invocation in invocations:
         if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", part) for part in (run, model, profile, invocation)):

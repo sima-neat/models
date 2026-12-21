@@ -1178,9 +1178,7 @@ def test_self_hosted_compile_holds_no_publication_credentials() -> None:
             "Resource": "arn:aws:execute-api:${{ inputs.aws_region }}:*:*/*/GET/v1/runs/*/artifacts/onnx",
         }
     ]
-    assert compile_job["env"]["MODEL_REGISTRY_IAM_READ_API_URL"] == (
-        "${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}"
-    )
+    assert compile_job["env"]["MODEL_REGISTRY_IAM_READ_API_URL"] == ("${{ vars.VULCAN_ARTIFACT_REGISTRY_API_URL }}")
     assert "${{ secrets." not in text
     for item in compile_job["steps"]:
         run = item.get("run", "")

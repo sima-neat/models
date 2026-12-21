@@ -113,7 +113,12 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
             "model_report/speech_transcript.py",
         } <= names
         ci_modules = (
-            "report_publication", "registry", "candidates", "promotions", "neat_core", "catalog_selection",
+            "report_publication",
+            "registry",
+            "candidates",
+            "promotions",
+            "neat_core",
+            "catalog_selection",
             "compiler_transfer",
         )
         for ci_module in ci_modules:
