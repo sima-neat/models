@@ -202,8 +202,13 @@ def test_cli_segments_a_large_image(load_script, runtime, package, capsys) -> No
     assert load_script("inference").main(["--model-package-dir", str(package), "--input", str(image_path)]) == 0
 
     options = runtime.Model.call_args_list[0].args[1].preprocess
-    assert (options.input_max_width, options.input_max_height) == (1400, 800)
-    np.testing.assert_array_equal(runtime.Tensor.from_numpy.call_args_list[0].args[0], image)
+    segmenter = getattr(load_script("inference"), CLASS)
+    expected_max_w = min(1400, segmenter.MAX_ANTIALIASED_WIDTH)
+    assert (options.input_max_width, options.input_max_height) == (expected_max_w, 800)
+    if 1400 > segmenter.MAX_ANTIALIASED_WIDTH:
+        assert runtime.Tensor.from_numpy.call_args_list[0].args[0].shape == (800, 700, 3)
+    else:
+        np.testing.assert_array_equal(runtime.Tensor.from_numpy.call_args_list[0].args[0], image)
     out = capsys.readouterr().out
     assert "class=18 score=0.982 box=[350.0, 0.0, 1050.0, 400.0] mask_pixels=560000" in out
 
@@ -215,10 +220,66 @@ def test_an_image_over_neats_limit_shrinks_and_keeps_its_own_pixels_in_the_resul
         result = model.infer(np.zeros((40, 5000, 3), np.uint8))
 
     options = runtime.Model.call_args_list[0].args[1].preprocess
-    assert (options.input_max_width, options.input_max_height) == (4096, 40)
-    assert runtime.Tensor.from_numpy.call_args_list[0].args[0].shape == (20, 2500, 3)
+    assert (options.input_max_width, options.input_max_height) == (segmenter.MAX_ANTIALIASED_WIDTH, 40)
+    factor_w = (5000 + segmenter.MAX_ANTIALIASED_WIDTH - 1) // segmenter.MAX_ANTIALIASED_WIDTH
+    assert runtime.Tensor.from_numpy.call_args_list[0].args[0].shape == (40, 5000 // factor_w, 3)
     assert result.masks.shape == (1, 40, 5000)
     np.testing.assert_allclose(result.boxes, [[1250.0, 0.0, 3750.0, 20.0]])
+
+
+def test_frame_tensor_clamps_width_above_4x_image_size_only(load_script, runtime, package) -> None:
+    segmenter = getattr(load_script("inference"), CLASS)
+    wide = segmenter.MAX_ANTIALIASED_WIDTH + 32
+
+    with segmenter(package, max_frame_width=wide, max_frame_height=720) as model:
+        model.frame_tensor(np.zeros((480, 640, 3), np.uint8))
+        small_shape = runtime.Tensor.from_numpy.call_args.args[0].shape
+        model.frame_tensor(np.zeros((720, wide, 3), np.uint8))
+        wide_shape = runtime.Tensor.from_numpy.call_args.args[0].shape
+
+    assert small_shape == (480, 640, 3)
+    assert wide_shape == (720, wide // 2, 3)
+
+
+def test_frame_tensor_rejects_oversized_frame_before_downsampling(load_script, runtime, package) -> None:
+    segmenter = getattr(load_script("inference"), CLASS)
+
+    with segmenter(package) as model:
+        with pytest.raises(ValueError, match="exceeds the configured 1280x720"):
+            model.infer(np.zeros((720, 1920, 3), np.uint8))
+
+
+def test_decode_deduplicates_queries_before_resizing_masks(
+    load_script, monkeypatch: pytest.MonkeyPatch, outputs
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    segmenter = getattr(load_script("inference"), CLASS)
+    dets, labels, masks = outputs
+    # QUERY wins three distinct valid classes and QUERY+1 wins two: 5 detections across only 2 unique queries.
+    dup_labels = np.full_like(labels, -20.0)
+    dup_labels[0, QUERY, [1, 2, 3]] = [5.0, 4.5, 4.0]
+    dup_labels[0, QUERY + 1, [4, 5]] = [4.8, 3.5]
+    dup_masks = np.full_like(masks, -5.0)
+    dup_masks[: MASK_SIZE // 2, :, QUERY] = 5.0
+    dup_masks[MASK_SIZE // 2 :, :, QUERY + 1] = 5.0
+
+    resized_channels: list[int] = []
+    real_resize = cv2.resize
+
+    def spy_resize(src: np.ndarray, dsize: tuple[int, int], **kwargs: Any) -> np.ndarray:
+        resized_channels.append(src.shape[2] if src.ndim == 3 else 1)
+        return real_resize(src, dsize, **kwargs)
+
+    monkeypatch.setattr(cv2, "resize", spy_resize)
+    result = segmenter.decode(dets, dup_labels, dup_masks, 160, 80, top_k=5, score_threshold=0.001)
+
+    assert sum(resized_channels) == 2
+    assert list(result.category_ids) == [1, 4, 2, 3, 5]
+    for index, category in enumerate(result.category_ids):
+        if category in (1, 2, 3):
+            assert result.masks[index, :40].all() and not result.masks[index, 40:].any()
+        else:
+            assert not result.masks[index, :40].any() and result.masks[index, 40:].all()
 
 
 def test_image_readers_ignore_exif_rotation(load_script, tmp_path) -> None:
@@ -389,7 +450,7 @@ def test_baseline_feeds_the_class_proposals_from_the_backbone_to_the_decoder(loa
     decoder = session("decoder", [dets, labels, masks.transpose(2, 0, 1)[None]])
     image = rng.random((1, 3, segmenter.IMAGE_SIZE, segmenter.IMAGE_SIZE), dtype=np.float32)
 
-    result = baseline.detr_baseline.run_rf_detr(backbone, decoder, segmenter, surgery, image)
+    result = baseline.run_graphs(backbone, decoder, image)
 
     assert feeds["backbone"][0] == [surgery.FEATURES, surgery.SCORES, surgery.BOXES]
     np.testing.assert_array_equal(feeds["backbone"][1][surgery.INPUT], image)
@@ -397,7 +458,7 @@ def test_baseline_feeds_the_class_proposals_from_the_backbone_to_the_decoder(loa
     np.testing.assert_array_equal(feeds["decoder"][1][surgery.FEATURES], features)
     proposals = segmenter.select_top_proposals(scores, boxes)
     np.testing.assert_array_equal(feeds["decoder"][1][surgery.PROPOSALS], proposals)
-    for actual, expected in zip(result, (dets, labels, masks.transpose(2, 0, 1)[None]), strict=True):
+    for actual, expected in zip(result, (dets, labels, masks), strict=True):
         np.testing.assert_array_equal(actual, expected)
 
 

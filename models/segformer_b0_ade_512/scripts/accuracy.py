@@ -28,21 +28,25 @@ baseline_accuracy.py interpolates FP32 ONNX logits bilinearly to the 1280x720 cl
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Sequence
 from pathlib import Path
 
-import model_report
 import numpy as np
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
 from PIL import Image
+from utils.accuracy_helpers import (
+    RunnerQueue,
+    log_progress,
+    max_image_size,
+    parse_args,
+    parse_mpks,
+    prefetched,
+    save_report,
+)
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -56,38 +60,8 @@ DATASET = "ade20k-val"
 SPLIT = "validation"
 IMAGES = 2000
 CLASS_COUNT = 150
-# Pillow releases the GIL while decoding, so workers can load images and labels while the MPK runs.
-WORKERS = 4
-PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
 QUEUE_DEPTH = 4
-PULL_TIMEOUT_MS = 120_000
-
-
-def parse_args(argv: list[str] | None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", type=parse_dataset, required=True, help=f"{DATASET}=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", type=Path, help="package resource directory (license only)")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-
-    return parser, parser.parse_args(argv)
-
-
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
-
-
-def parse_dataset(value: str) -> Path:
-    dataset_id, _, path = value.partition("=")
-    if dataset_id != DATASET or not path:
-        raise argparse.ArgumentTypeError(f"--dataset must name {DATASET}=<directory>")
-
-    return Path(path)
 
 
 def load_dataset(directory: Path, limit: int | None) -> tuple[Path, list[Path], int]:
@@ -103,30 +77,6 @@ def load_dataset(directory: Path, limit: int | None) -> tuple[Path, list[Path], 
         raise ValueError(f"expected all {IMAGES} ADE20K validation images, found {len(available)}")
 
     return root, subset.sample(available, limit), len(available)
-
-
-def max_image_size(images: Sequence[Path], minimum: tuple[int, int]) -> tuple[int, int]:
-    """Return the width and height needed for all images, starting at the model's input capacity."""
-    max_width, max_height = minimum
-    for image in images:
-        with Image.open(image) as source:
-            width, height = source.size
-        max_width, max_height = max(max_width, width), max(max_height, height)
-
-    return max_width, max_height
-
-
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-
-        while pending:
-            yield pending.popleft().result()
 
 
 def predict(model: SegformerB0Ade512, root: Path, images: Sequence[Path]) -> tuple[np.ndarray, float]:
@@ -145,55 +95,34 @@ def predict(model: SegformerB0Ade512, root: Path, images: Sequence[Path]) -> tup
         return frame, label_map(root, image)
 
     def collect() -> None:
-        image, label, _ = in_flight[0]
-        sample = runner.pull(PULL_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(f"no result for {image.name} within {PULL_TIMEOUT_MS} ms")
-
-        # The runner has consumed the tensor once its result arrives.
-        in_flight.popleft()
-        classes = model.class_map(sample.tensors)
-        aligned = align_to_label(classes, label.shape)
+        """Score the oldest queued class map."""
         nonlocal counts, count
+        tensors, label = queue.pull()
+        aligned = align_to_label(model.class_map(tensors), label.shape)
         counts += confusion(aligned, label)
         count += 1
-        if count == 1 or count % 250 == 0 or count == total:
-            ms_per_image = (time.monotonic() - started) * 1000 / count
-            log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
+        log_progress(count, len(images), started)
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
 
     counts = np.zeros((CLASS_COUNT, CLASS_COUNT), np.int64)
-    in_flight = deque()
-    total = len(images)
     count = 0
-    runner = None
 
     started = time.monotonic()
-    try:
+    with RunnerQueue(model.model, options) as queue:
         with contextlib.closing(prefetched(load_sample, images)) as samples:
             for image, (frame, label) in zip(images, samples, strict=True):
                 tensor = model.frame_tensor(frame)
-                if runner is None:
-                    runner = model.model.build([tensor], run_options=options)
-
-                if len(in_flight) == QUEUE_DEPTH:
+                if queue.full:
                     collect()
+                queue.push(tensor, image.name, label)
 
-                if not runner.push([tensor]):
-                    raise RuntimeError(f"the runner rejected {image.name}")
-                in_flight.append((image, label, tensor))
-
-        if runner is not None:
-            runner.close_input()
-            while in_flight:
-                collect()
+        queue.close_input()
+        while queue.in_flight:
+            collect()
 
         elapsed = time.monotonic() - started
-    finally:
-        if runner is not None:
-            runner.close()
 
     return counts, elapsed
 
@@ -248,43 +177,8 @@ def evaluate(counts: np.ndarray) -> dict[str, float]:
     }
 
 
-def save_report(
-    args: argparse.Namespace,
-    measured: dict[str, float],
-    model: SegformerB0Ade512,
-    evaluated: int,
-    available: int,
-    inference_seconds: float,
-) -> None:
-    """Write model-report.json and print the rounded metrics as the last line on stdout."""
-    protocol = (
-        "Neat preprocessing (512x512 stretch, ImageNet), single scale, native semantic decode to "
-        f"{model.output_width}x{model.output_height}, nearest-neighbor resize to label size"
-    )
-    report = model_report.from_accuracy(
-        {
-            DATASET: {
-                "metrics": {"miou": measured["miou"]},
-                "split": SPLIT,
-                "evaluated_samples": evaluated,
-                "available_samples": available,
-                "details": {
-                    "pixel_accuracy": round(measured["pixel_accuracy"], 4),
-                    "classes_present": measured["classes"],
-                    "protocol": protocol,
-                    "inference_seconds": round(inference_seconds, 1),
-                },
-            },
-        }
-    )
-    report.save(args.output)
-
-    rounded = {"miou": round(measured["miou"], 4), "pixel_accuracy": round(measured["pixel_accuracy"], 4)}
-    print(json.dumps(rounded))
-
-
 def main(argv: list[str] | None = None) -> int:
-    parser, args = parse_args(argv)
+    parser, args = parse_args(argv, __doc__, DATASET)
     mpk = parse_mpks(args.mpk)
 
     try:
@@ -304,8 +198,16 @@ def main(argv: list[str] | None = None) -> int:
         counts, inference_seconds = predict(model, root, images)
 
     measured = evaluate(counts)
-
-    save_report(args, measured, model, len(images), available, inference_seconds)
+    save_report(
+        args,
+        DATASET,
+        SPLIT,
+        measured,
+        (model.output_width, model.output_height),
+        len(images),
+        available,
+        inference_seconds,
+    )
 
     return 0
 

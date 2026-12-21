@@ -19,12 +19,17 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
 
 
+@pytest.fixture
+def helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
 def _logits(seed=0):
     return np.random.RandomState(seed).normal(0, 4, (1, 150, 128, 128)).astype(np.float32)
 
 
 @pytest.mark.parametrize("case", ["valid", "shape", "nan", "drift"])
-def test_logits_agreement(case, converter: ModuleType):
+def test_logits_agreement(case, converter: ModuleType, helpers: ModuleType):
     expected = _logits()
     actual = expected + 1e-5
     error, match = ValueError, "Unexpected or non-finite"
@@ -36,14 +41,26 @@ def test_logits_agreement(case, converter: ModuleType):
         actual = _logits(1)
         error, match = AssertionError, "Not equal to tolerance"
     else:
-        converter.compare_logits(expected, actual)
+        helpers.compare_logits(
+            expected,
+            actual,
+            rtol=converter.RTOL,
+            atol=converter.ATOL,
+            min_class_agreement=converter.MIN_CLASS_AGREEMENT,
+        )
         return
     with pytest.raises(error, match=match):
-        converter.compare_logits(expected, actual)
+        helpers.compare_logits(
+            expected,
+            actual,
+            rtol=converter.RTOL,
+            atol=converter.ATOL,
+            min_class_agreement=converter.MIN_CLASS_AGREEMENT,
+        )
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
+def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType, helpers: ModuleType):
     helper = onnx.helper
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
@@ -68,10 +85,10 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path)
+        helpers.validate_export(path, converter.INTERFACE)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            helpers.validate_export(path, converter.INTERFACE)
 
 
 def test_source_must_be_the_pinned_checkpoint(converter: ModuleType):

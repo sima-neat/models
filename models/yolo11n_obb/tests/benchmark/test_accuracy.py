@@ -51,6 +51,7 @@ def inference(pyneat_runners: Callable, load_script: Callable[[str], ModuleType]
         }
         return [SimpleNamespace(**{name: _HostArray(values) for name, values in fields.items()})]
 
+    script.pyneat.Model.return_value.preprocess_requirements.return_value.output_dtype = "INT8"
     script.pyneat.decode_obb.side_effect = decode_obb
     return script
 
@@ -68,6 +69,12 @@ def baseline(inference: ModuleType, load_script: Callable[[str], ModuleType]) ->
     """baseline_accuracy.py, whose ONNX Runtime import the DevKit's test environment lacks."""
     pytest.importorskip("onnxruntime")
     return load_script("baseline_accuracy")
+
+
+@pytest.fixture
+def helpers(inference: ModuleType, load_script: Callable[[str], ModuleType]) -> ModuleType:
+    """utils/accuracy_helpers.py, whose window merge accuracy.py and baseline_accuracy.py share."""
+    return load_script("utils.accuracy_helpers")
 
 
 @pytest.fixture
@@ -153,15 +160,6 @@ def test_host_decoder_keeps_only_the_best_class_of_each_cell(baseline: ModuleTyp
     np.testing.assert_allclose(rows[:, 0], [10.5 * 8, 12.5 * 8])
 
 
-def test_tile_windows_follow_the_dota_split(inference: ModuleType) -> None:
-    windows = inference.Yolo11nObb.tile_windows
-
-    assert windows(800, 600) == [(0, 0, 1024, 1024)]
-    assert windows(1280, 720) == [(0, 0, 1024, 1024), (256, 0, 1280, 1024)]
-    # Windows step 824 pixels; the last moves back to end at the image edge.
-    assert [x for x, _, _, _ in windows(2700, 900)] == [0, 824, 1648, 1676]
-
-
 def _bright_object(tile: np.ndarray) -> np.ndarray:
     """The row [x, y, w, h, angle, score, class] of the bright rectangle in a tile, scoring higher the more of the
     tile's width lies left of it, or no row."""
@@ -173,7 +171,7 @@ def _bright_object(tile: np.ndarray) -> np.ndarray:
     return np.array([[(left + right) / 2, (top + bottom) / 2, right - left, bottom - top, 0.25, score, 2]])
 
 
-# Each image's size and the x, y, width, height of its one object.
+# Each image's size and the x, y, width, height of its object. Together they overfill the queue and leave a tail.
 LAYOUTS = {
     # Two windows, 256 pixels apart. Both see the object.
     "P0001.png": ((720, 1280), (600, 304, 64, 32)),
@@ -184,6 +182,8 @@ LAYOUTS = {
     "P0004.png": ((40, 61), (20, 8, 16, 8)),
     # Two windows, stacked. Only the second sees the object.
     "P0005.png": ((1100, 900), (300, 1040, 64, 32)),
+    # Two windows without an object.
+    "P0006.png": ((720, 1280), None),
 }
 
 
@@ -191,9 +191,11 @@ LAYOUTS = {
 def aerial_images(tmp_path: Path) -> dict[str, np.ndarray]:
     cv2 = pytest.importorskip("cv2")
     images = {}
-    for name, ((height, width), (x, y, w, h)) in LAYOUTS.items():
+    for name, ((height, width), box) in LAYOUTS.items():
         images[name] = np.zeros((height, width, 3), np.uint8)
-        images[name][y : y + h, x : x + w] = 255
+        if box is not None:
+            x, y, w, h = box
+            images[name][y : y + h, x : x + w] = 255
         assert cv2.imwrite(str(tmp_path / name), images[name])
     return images
 
@@ -208,13 +210,17 @@ def test_predictions_are_merged_boxes_in_image_pixels(
 ) -> None:
     runners = pyneat_runners(lambda tile: [_bright_object(tile)])
 
-    with inference.Yolo11nObb(model_package_dir) as model:
-        found, tiles, _ = load_script("accuracy").predict(model, tmp_path, list(aerial_images))
-        empty = model.infer(np.zeros((720, 1280, 3), np.uint8))
+    accuracy = load_script("accuracy")
 
-    assert tiles == 2 + 1 + 1 + 1 + 2
+    with inference.Yolo11nObb(model_package_dir, max_frame_width=1024, max_frame_height=1024) as model:
+        found, tiles, _ = accuracy.predict(model, tmp_path, list(aerial_images))
+
+    queued = [tile for (tile,) in runners[0].inputs]
+    assert tiles == len(queued) == 2 + 1 + 1 + 1 + 2 + 2
     assert list(found) == list(LAYOUTS)
-    for name, (_, (x, y, w, h)) in LAYOUTS.items():
+    empty = found.pop("P0006.png")
+    for name in found:
+        x, y, w, h = LAYOUTS[name][1]
         np.testing.assert_allclose(found[name].boxes, [[x + w / 2, y + h / 2, w, h, 0.25]])
         np.testing.assert_array_equal(found[name].corners, inference.Yolo11nObb.corners(found[name].boxes))
         assert found[name].class_ids.tolist() == [2] and found[name].class_ids.dtype == np.int64
@@ -224,8 +230,7 @@ def test_predictions_are_merged_boxes_in_image_pixels(
     assert (empty.boxes.shape, empty.corners.shape, empty.scores.shape) == ((0, 5), (0, 4, 2), (0,))
 
     # Neat 0.6.2 decodes oriented boxes only when its letterbox scales both sides alike.
-    (runner,) = runners
-    for (tile,) in runner.inputs:
+    for tile in queued:
         height, width = tile.shape[:2]
         assert max(height, width) == 1024 or height == width
 
@@ -247,7 +252,7 @@ def test_baseline_maps_a_letterboxed_box_to_image_pixels(
         heads[8][0, 0, 16, 16] = _angle_logit(0.25)
         return heads
 
-    found = baseline.BASELINE.predict(SimpleNamespace(run=run), tmp_path, ["P0002.png"])
+    found = baseline.predict(SimpleNamespace(run=run), tmp_path, ["P0002.png"])
 
     center, side = 16.5 * 32 * 900 / 1024, 64 * 900 / 1024
     np.testing.assert_allclose(found["P0002.png"].boxes, [[center, center - 100, side, side, 0.25]], rtol=1e-6)
@@ -276,17 +281,17 @@ def test_cli_prints_confident_detections_with_their_class_name_and_corners(
     )
 
 
-def test_probiou_matches_the_bhattacharyya_closed_form(inference: ModuleType) -> None:
+def test_probiou_matches_the_bhattacharyya_closed_form(helpers: ModuleType) -> None:
     box = np.array([[50.0, 40.0, 12.0, 6.0, 0.0]])
     # Equal covariances leave only the mean term: D = dx^2 / (8 * w^2 / 12) = 1/6 for dx = 4.
     shifted = box + [4.0, 0, 0, 0, 0]
 
-    np.testing.assert_allclose(inference._probiou(box, shifted), [[1 - math.sqrt(1 - math.exp(-1 / 6))]], atol=1e-6)
-    assert inference._probiou(box, box)[0, 0] > 0.999
-    assert inference._probiou(box, box + [500.0, 0, 0, 0, 0])[0, 0] < 1e-3
+    np.testing.assert_allclose(helpers._probiou(box, shifted), [[1 - math.sqrt(1 - math.exp(-1 / 6))]], atol=1e-6)
+    assert helpers._probiou(box, box)[0, 0] > 0.999
+    assert helpers._probiou(box, box + [500.0, 0, 0, 0, 0])[0, 0] < 1e-3
 
 
-def test_probiou_is_symmetric_and_turns_with_the_boxes(inference: ModuleType) -> None:
+def test_probiou_is_symmetric_and_turns_with_the_boxes(helpers: ModuleType) -> None:
     rng = np.random.default_rng(1)
     first = np.column_stack([rng.uniform(0, 50, (6, 2)), rng.uniform(2, 20, (6, 2)), rng.uniform(-1.5, 1.5, 6)])
     second = np.column_stack([rng.uniform(0, 50, (4, 2)), rng.uniform(2, 20, (4, 2)), rng.uniform(-1.5, 1.5, 4)])
@@ -296,27 +301,26 @@ def test_probiou_is_symmetric_and_turns_with_the_boxes(inference: ModuleType) ->
         x, y = boxes[:, 0], boxes[:, 1]
         return np.column_stack([x * cos - y * sin, x * sin + y * cos, boxes[:, 2:4], boxes[:, 4] + angle])
 
-    overlaps = inference._probiou(first, second)
-    np.testing.assert_allclose(overlaps, inference._probiou(second, first).T, atol=1e-9)
-    np.testing.assert_allclose(overlaps, inference._probiou(turned(first, 0.7), turned(second, 0.7)), atol=1e-6)
+    overlaps = helpers._probiou(first, second)
+    np.testing.assert_allclose(overlaps, helpers._probiou(second, first).T, atol=1e-9)
+    np.testing.assert_allclose(overlaps, helpers._probiou(turned(first, 0.7), turned(second, 0.7)), atol=1e-6)
 
 
 @pytest.mark.parametrize("block", [256, 2], ids=["one-block", "across-blocks"])
 def test_fast_nms_lets_a_dropped_box_still_drop_others(
-    block: int, monkeypatch: pytest.MonkeyPatch, inference: ModuleType
+    block: int, monkeypatch: pytest.MonkeyPatch, helpers: ModuleType
 ) -> None:
     # Box 2 overlaps box 1, which overlaps box 0, but box 0 does not reach box 2. Greedy NMS would keep 1, 0 and 3.
     # In blocks of two, box 0 is dropped by box 2 from the block before it.
     boxes = np.array([[8.0, 0, 10, 10, 0], [0, 0, 10, 10, 0], [4, 0, 10, 10, 0], [40, 0, 10, 10, 0]])
-    merge_iou = inference.Yolo11nObb.MERGE_IOU
-    overlaps = inference._probiou(boxes, boxes)
-    assert overlaps[1, 0] < merge_iou <= min(overlaps[1, 2], overlaps[2, 0])
-    monkeypatch.setattr(inference.Yolo11nObb, "MERGE_BLOCK", block)
+    overlaps = helpers._probiou(boxes, boxes)
+    assert overlaps[1, 0] < helpers.MERGE_IOU <= min(overlaps[1, 2], overlaps[2, 0])
+    monkeypatch.setattr(helpers, "MERGE_BLOCK", block)
 
-    assert inference.Yolo11nObb._fast_nms(boxes, np.array([0.7, 0.9, 0.8, 0.1]), merge_iou).tolist() == [1, 3]
+    assert helpers._fast_nms(boxes, np.array([0.7, 0.9, 0.8, 0.1]), helpers.MERGE_IOU).tolist() == [1, 3]
 
 
-def test_merge_suppresses_overlaps_within_a_class_only(inference: ModuleType) -> None:
+def test_merge_suppresses_overlaps_within_a_class_only(helpers: ModuleType) -> None:
     detections = np.array(
         [
             [1.0, 0, 10, 10, 0, 0.7, 4],
@@ -325,8 +329,8 @@ def test_merge_suppresses_overlaps_within_a_class_only(inference: ModuleType) ->
         ]
     )
 
-    np.testing.assert_array_equal(inference.Yolo11nObb.merge(detections), detections[[1, 0]])
-    assert inference.Yolo11nObb.merge(detections[:0]).shape == (0, 7)
+    np.testing.assert_array_equal(helpers.merge(detections), detections[[1, 0]])
+    assert helpers.merge(detections[:0]).shape == (0, 7)
 
 
 def test_corners_follow_ultralytics_point_order(inference: ModuleType) -> None:
@@ -339,24 +343,22 @@ def test_corners_follow_ultralytics_point_order(inference: ModuleType) -> None:
     )
 
 
-def test_ground_truth_reads_classes_and_difficult_flags(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+def test_ground_truth_reads_classes_and_difficult_flags(helpers: ModuleType, inference: ModuleType) -> None:
     content = b"imagesource:GoogleEarth\ngsd:0.1\n0 0 4 0 4 2 0 2 ship 1\n1 1 3 1 3 3 1 3 swimming-pool 0\n"
 
-    polygons, labels, difficult = accuracy.ground_truth(content)
+    polygons, labels, difficult = helpers.ground_truth(content, inference.CLASSES)
 
     np.testing.assert_array_equal(polygons[0], [[0, 0], [4, 0], [4, 2], [0, 2]])
     assert labels.tolist() == [1, 14] and difficult.tolist() == [True, False]
 
 
 @NEEDS_SHAPELY
-def test_best_overlaps_pick_the_first_of_equal_truths(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+def test_best_overlaps_pick_the_first_of_equal_truths(helpers: ModuleType) -> None:
     square = np.array([[0.0, 0], [2, 0], [2, 2], [0, 2]])
     truths = np.stack([square + [1, 0], square - [1, 0], square + [10, 0]])
     detections = np.stack([square, square + [10, 0], square + [50, 0]])
 
-    best, index = accuracy.best_overlaps(detections, truths)
+    best, index = helpers.best_overlaps(detections, truths)
 
     np.testing.assert_allclose(best, [1 / 3, 1, 0])
     assert index.tolist() == [0, 2, -1]
@@ -372,7 +374,7 @@ def test_class_ap_counts_dota_task1_matches(load_script: Callable[[str], ModuleT
     def ap(threshold: float) -> float:
         return accuracy.class_ap(best, truth, difficult, 2, threshold)
 
-    # Recall reaches 0.5 at precision 1 and 1.0 at precision 0.5; the difficult match counts neither way.
+    # Recall reaches 0.5 at precision 1 and 1.0 at precision 0.5. The difficult match counts neither way.
     assert ap(0.5) == pytest.approx((6 * 1 + 5 * 0.5) / 11)
     assert ap(0.65) == pytest.approx(6 / 11)
     assert ap(0.85) == 0
@@ -388,14 +390,14 @@ def test_score_averages_ap_over_labelled_classes_and_thresholds(
     (tmp_path / "P0001.txt").write_text("gsd:0.1\n100 100 130 100 130 110 100 110 plane 0\n")
     (tmp_path / "P0002.txt").write_text("200 200 230 200 230 210 200 210 ship 0\n")
     detections = {
-        # The plane is found exactly; the ship box is shifted 6 pixels, IoU 240 / 360.
+        # The plane is found exactly. The ship box is shifted 6 pixels, IoU 240 / 360.
         "P0001.jpg": _detections(inference, [[115.0, 105, 30, 10, 0, 0.9, 0]]),
         "P0002.jpg": _detections(inference, [[221.0, 205, 30, 10, 0, 0.8, 1], [221.0, 205, 30, 10, 0, 0.7, 2]]),
     }
 
     metrics, class_ap50 = accuracy.score(detections, tmp_path)
 
-    # The ship clears 0.50 to 0.65, four of the ten thresholds; the unlabelled third class is not averaged.
+    # The ship clears 0.50 to 0.65, four of the ten thresholds. The unlabelled third class is not averaged.
     assert class_ap50 == {"plane": 1.0, "ship": 1.0}
     assert metrics == {"dota_obb_map50": 1.0, "dota_obb_map": pytest.approx((1 + 0.4) / 2)}
 
@@ -436,3 +438,158 @@ def test_score_finds_each_truth_across_images(
 
     assert class_ap50 == {"plane": 1.0, "ship": 0.5}
     assert metrics == {"dota_obb_map50": 0.75, "dota_obb_map": 0.75}
+
+
+def _decoded(rows: np.ndarray) -> SimpleNamespace:
+    """Core's oriented-box result for rows [x, y, w, h, angle, score, class]."""
+    fields = {"geometry": rows[:, :5], "scores": rows[:, 5], "class_ids": rows[:, 6].astype(np.int32)}
+    return SimpleNamespace(
+        **{name: SimpleNamespace(to_numpy=lambda *, copy, v=values: v) for name, values in fields.items()}
+    )
+
+
+def test_predict_stops_on_a_lost_result(
+    pyneat_runners: Callable, load_script: Callable[[str], ModuleType], build_mpk: Path, tmp_path: Path
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    # The second window's pull returns no tensors, as one that timed out does.
+    pyneat_runners(lambda tile: [] if tile[0, 0, 0] == 255 else [np.zeros((0, 7))])
+    accuracy, inference = load_script("accuracy"), load_script("inference")
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[0, 256] = 255
+    assert cv2.imwrite(str(tmp_path / "P0001.png"), frame)
+    accuracy.pyneat.decode_obb = lambda outputs: [_decoded(outputs[0].to_numpy(copy=False))]
+
+    with (
+        inference.Yolo11nObb(build_mpk.parent) as model,
+        pytest.raises(RuntimeError, match=r"P0001.png.*origin=\(256, 0\)"),
+    ):
+        accuracy.predict(model, tmp_path, ["P0001.png"])
+
+
+def test_infer_runs_one_720p_frame_whole(
+    monkeypatch: pytest.MonkeyPatch,
+    pyneat_runners: Callable,
+    load_script: Callable[[str], ModuleType],
+    build_mpk: Path,
+) -> None:
+    runners = pyneat_runners(lambda frame: [np.array([[640.0, 360, 64, 32, 0.25, 0.9, 2]])])
+    inference = load_script("inference")
+    inference.pyneat.Model.return_value.preprocess_requirements.return_value.output_dtype = "INT8"
+
+    monkeypatch.setattr(inference.pyneat, "decode_obb", lambda outputs: [_decoded(outputs[0].to_numpy(copy=False))])
+    frame = np.zeros((720, 1280, 3), np.uint8)
+
+    with inference.Yolo11nObb(build_mpk.parent) as model:
+        assert model.uses_cpu_letterbox is False
+        found = model.infer(frame)
+        with pytest.raises(ValueError, match="exceeds the configured 1280x720"):
+            model.infer(np.zeros((721, 1280, 3), np.uint8))
+
+    preprocess = inference.pyneat.ModelOptions.return_value.preprocess
+    assert (preprocess.input_max_width, preprocess.input_max_height) == (1280, 720)
+    ((image,),) = runners[0].inputs
+    np.testing.assert_array_equal(image, frame)
+    np.testing.assert_array_equal(found.boxes, [[640, 360, 64, 32, 0.25]])
+
+
+def test_bf16_infer_letterboxes_720p_and_unletterboxes_detections(
+    monkeypatch: pytest.MonkeyPatch,
+    pyneat_runners: Callable,
+    load_script: Callable[[str], ModuleType],
+    build_mpk: Path,
+) -> None:
+    pytest.importorskip("cv2")
+    # 720p box (400, 200, 80, 40, 0.25) maps to 1024x1024 canvas box (320, 384, 64, 32, 0.25) with gain=0.8, top=224.
+    runners = pyneat_runners(lambda canvas: [np.array([[320.0, 384.0, 64.0, 32.0, 0.25, 0.9, 2]])])
+    inference = load_script("inference")
+    inference.pyneat.Model.return_value.preprocess_requirements.return_value.output_dtype = "EVXX_BFLOAT16"
+    monkeypatch.setattr(inference.pyneat, "decode_obb", lambda outputs: [_decoded(outputs[0].to_numpy(copy=False))])
+    frame = np.zeros((720, 1280, 3), np.uint8)
+
+    with inference.Yolo11nObb(build_mpk.parent) as model:
+        assert model.uses_cpu_letterbox is True
+        found = model.infer(frame)
+        with pytest.raises(ValueError, match="exceeds the configured 1280x720"):
+            model.infer(np.zeros((721, 1280, 3), np.uint8))
+
+    preprocess = inference.pyneat.ModelOptions.return_value.preprocess
+    assert (preprocess.input_max_width, preprocess.input_max_height) == (1024, 1024)
+    ((canvas,),) = runners[0].inputs
+    assert canvas.shape == (1024, 1024, 3)
+    assert (canvas[:224] == 114).all() and (canvas[800:] == 114).all() and (canvas[224:800] == 0).all()
+    np.testing.assert_allclose(found.boxes, [[400.0, 200.0, 80.0, 40.0, 0.25]], atol=1e-5)
+
+
+def test_bf16_predictions_unletterbox_non_1024_dota_tiles(
+    inference: ModuleType,
+    pyneat_runners: Callable,
+    load_script: Callable[[str], ModuleType],
+    model_package_dir: Path,
+    tmp_path: Path,
+    aerial_images: dict[str, np.ndarray],
+) -> None:
+    def detect_on_canvas(canvas: np.ndarray) -> list[np.ndarray]:
+        ys, xs = np.nonzero(canvas[:, :, 0] > 127)
+        if not len(xs):
+            return [np.zeros((0, 7))]
+        left, top, right, bottom = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+        score = 0.5 + 0.4 * left / canvas.shape[1]
+        return [np.array([[(left + right) / 2, (top + bottom) / 2, right - left, bottom - top, 0.25, score, 2]])]
+
+    runners = pyneat_runners(detect_on_canvas)
+    inference.pyneat.Model.return_value.preprocess_requirements.return_value.output_dtype = "EVXX_BFLOAT16"
+    accuracy = load_script("accuracy")
+
+    with inference.Yolo11nObb(model_package_dir, max_frame_width=1024, max_frame_height=1024) as model:
+        assert model.uses_cpu_letterbox is True
+        found, tiles, _ = accuracy.predict(model, tmp_path, list(aerial_images))
+        # Exact subpixel un-letterboxing on an upscaled 900x900 tile (P0002) and 61x61 tile (P0004).
+        for size in (900, 61):
+            gain = 1024 / size
+            exact = model.detections(
+                [_HostArray(np.array([[20.0 * gain, 15.0 * gain, 12.0 * gain, 8.0 * gain, 0.25, 0.9, 2]]))],
+                width=size,
+                height=size,
+            )
+            np.testing.assert_allclose(exact.boxes, [[20.0, 15.0, 12.0, 8.0, 0.25]], atol=1e-5)
+
+    queued = [canvas for (canvas,) in runners[0].inputs]
+    assert tiles == len(queued) == 2 + 1 + 1 + 1 + 2 + 2
+    assert all(canvas.shape == (1024, 1024, 3) for canvas in queued)
+    empty = found.pop("P0006.png")
+    assert (empty.boxes.shape, empty.corners.shape, empty.scores.shape) == ((0, 5), (0, 4, 2), (0,))
+    for name in found:
+        x, y, w, h = LAYOUTS[name][1]
+        atol = 1.0 if name in {"P0002.png", "P0004.png"} else 1e-5
+        np.testing.assert_allclose(found[name].boxes, [[x + w / 2, y + h / 2, w, h, 0.25]], atol=atol)
+        assert found[name].class_ids.tolist() == [2] and found[name].class_ids.dtype == np.int64
+
+
+def test_cli_pads_a_frame_whose_letterbox_would_scale_its_sides_differently(
+    monkeypatch: pytest.MonkeyPatch,
+    pyneat_runners: Callable,
+    load_script: Callable[[str], ModuleType],
+    build_mpk: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cv2 = pytest.importorskip("cv2")
+    # 768 * 1024 / 1366 is not a whole number, and Neat decodes rotated boxes only with one scale for both sides.
+    image = np.random.default_rng(0).integers(0, 256, (768, 1366, 3), np.uint8)
+    path = tmp_path / "aerial.png"
+    assert cv2.imwrite(str(path), image[:, :, ::-1])
+    runners = pyneat_runners(lambda frame: [np.array([[640.0, 360, 64, 32, 0.0, 0.9, 2]])])
+    inference = load_script("inference")
+    inference.pyneat.Model.return_value.preprocess_requirements.return_value.output_dtype = "INT8"
+    monkeypatch.setattr(inference.pyneat, "decode_obb", lambda outputs: [_decoded(outputs[0].to_numpy(copy=False))])
+
+    assert inference.main(["--model-package-dir", str(build_mpk.parent), "--input", str(path)]) == 0
+
+    ((frame,),) = runners[0].inputs
+    assert frame.shape == (1366, 1366, 3)
+    np.testing.assert_array_equal(frame[:768], image)
+    assert (frame[768:] == 114).all()
+    preprocess = inference.pyneat.ModelOptions.return_value.preprocess
+    assert (preprocess.input_max_width, preprocess.input_max_height) == (1366, 1366)
+    assert "box=[640.0, 360.0, 64.0, 32.0, 0.000]" in capsys.readouterr().out

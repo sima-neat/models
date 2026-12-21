@@ -1,6 +1,7 @@
 r"""Benchmark YOLO26l-pose with Neat's YOLO26 pose decoder on a COCO person image and save its report.
 
-One sample is the seeded image's 1280x720 RGB frame, from Neat's letterbox to people in frame pixels.
+One sample is the seeded image's 1280x720 RGB frame. INT8 builds letterbox the frame in Neat; BF16 builds letterbox
+it to 640x640 on the CPU before Neat normalization.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolo26l_pose.
 
@@ -16,51 +17,16 @@ It writes results/performance/model-report.json, with Core's benchmark-report.js
 
 from __future__ import annotations
 
-import argparse
-import json
-import random
-from pathlib import Path
-
 import model_report
 import numpy as np
 import pyneat
 from inference import Yolo26lPose
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
+from utils.performance_helpers import load_inputs, parse_args
 
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
 IMAGES = "val2017"
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", type=Path, required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args(argv)
-
-    if "=" not in args.dataset:
-        parser.error("--dataset must be <id>=<extracted directory>")
-
-    args.dataset_id, dataset_dir = args.dataset.split("=", 1)
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
-    """Choose, with a fixed seed, a val2017 image with a labelled person, as pose accuracy scores, in a 720p frame."""
-    coco = json.loads((dataset / ANNOTATIONS).read_text(encoding="utf-8"))
-    labelled = sorted({annotation["image_id"] for annotation in coco["annotations"] if annotation["num_keypoints"]})
-    if not labelled:
-        raise SystemExit(f"{dataset / ANNOTATIONS} labels no person keypoints")
-
-    file_names = {record["id"]: record["file_name"] for record in coco["images"]}
-    image = dataset / IMAGES / file_names[random.Random(0).choice(labelled)]
-    frame = letterbox_to_720p(read_rgb(image))
-
-    return image, frame
 
 
 def benchmark(pose: Yolo26lPose, frame: np.ndarray, image_name: str) -> model_report.Report:
@@ -72,22 +38,32 @@ def benchmark(pose: Yolo26lPose, frame: np.ndarray, image_name: str) -> model_re
     options.inputs = [pose.frame_tensor(frame)]
 
     postprocess = pose.model.info().selection.selected_post_kind
+    if pose.uses_cpu_letterbox:
+        preprocessing = "Neat normalization"
+        not_timed = (
+            f"CPU image decoding, 720p letterboxing, CPU letterboxing to {pose.INPUT_SIZE}x{pose.INPUT_SIZE}, "
+            "unpacking, un-letterboxing, copying and validating people."
+        )
+    else:
+        preprocessing = "Neat preprocessing"
+        not_timed = (
+            "CPU image decoding and 720p letterboxing, unpacking people, copying them to NumPy and validating them."
+        )
 
     return model_report.from_performance(
         pose.model.benchmark(options),
         {"model": pose.model},
         workload=(
-            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, YoloV26Pose decoder, "
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, {preprocessing}, YoloV26Pose decoder, "
             f"top {pose.TOP_K} people scoring at least {pose.SCORE_THRESHOLD}, {postprocess} post-processing. "
-            "Not timed: CPU image decoding and 720p letterboxing, unpacking people, copying them to NumPy and "
-            "validating them."
+            f"Not timed: {not_timed}"
         ),
     )
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    image, frame = load_inputs(args.dataset_dir)
+    args = parse_args(argv, __doc__)
+    image, frame = load_inputs(args.dataset_dir, ANNOTATIONS, IMAGES)
 
     with model_package("yolo26l_pose", {"model": args.mpk}) as model_package_dir:
         with Yolo26lPose(model_package_dir) as pose:

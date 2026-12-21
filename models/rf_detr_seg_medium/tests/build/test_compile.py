@@ -81,6 +81,19 @@ def test_afe_layout_converts_only_rank_four_tensors(load_script: Callable[[str],
     assert converted_proposals.flags.c_contiguous
 
 
+def test_calibration_data_is_plain_channels_last_arrays(load_script: Callable[[str], ModuleType]) -> None:
+    calibration = load_script("calibration")
+    images = np.arange(2 * 3 * 4 * 5, dtype=np.float32).reshape(2, 3, 4, 5)
+    proposals = np.ones((2, calibration.QUERY_COUNT, 4), dtype=np.float32)
+
+    data = calibration.prepare_calibration_data({"input": images, "proposals": proposals})
+
+    assert list(data) == ["input", "proposals"]
+    assert all(type(batch) is np.ndarray for batch in data.values())
+    np.testing.assert_array_equal(data["input"], images.transpose(0, 2, 3, 1))
+    np.testing.assert_array_equal(data["proposals"], proposals)
+
+
 def test_coco_archive_selection_and_webp_decoding(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
     calibration = load_script("calibration")
     image = io.BytesIO()
@@ -133,7 +146,7 @@ def _model(nodes, inputs, outputs, initializers=()) -> onnx.ModelProto:
 
 
 def test_surgery_requires_a_folded_source(load_script: Callable[[str], ModuleType]) -> None:
-    surgery = load_script("surgery")
+    surgery_helpers = load_script("utils.surgery_helpers")
     model = _model(
         [onnx.helper.make_node("Shape", ["x"], ["shape"], name="shape")],
         [_value("x", [2])],
@@ -141,7 +154,7 @@ def test_surgery_requires_a_folded_source(load_script: Callable[[str], ModuleTyp
     )
 
     with pytest.raises(ValueError, match="fold it with onnxsim"):
-        surgery._require_folded(model)
+        surgery_helpers.require_folded(model)
 
 
 @pytest.mark.parametrize("selects", [False, True])
@@ -170,9 +183,9 @@ def test_surgery_bypasses_only_noop_masks(selects: bool, load_script: Callable[[
 
     if selects:
         with pytest.raises(ValueError, match="selects elements"):
-            surgery._remove_noop_masks(model, expected)
+            surgery.remove_noop_masks(model, expected)
         return
-    result = surgery._remove_noop_masks(model, expected)
+    result = surgery.remove_noop_masks(model, expected)
 
     assert [(node.op_type, list(node.input)) for node in result.graph.node] == [("Relu", ["x"]), ("Relu", ["u"])]
     assert not result.graph.initializer
@@ -198,7 +211,7 @@ def test_surgery_bypasses_identities_and_unused_stacked_layers(load_script: Call
         ],
     )
 
-    result = surgery._remove_identities(model, {"Gather": 1, "Cast": 1})
+    result = surgery.remove_identities(model, {"Gather": 1, "Cast": 1})
 
     assert [(node.op_type, list(node.input)) for node in result.graph.node] == [("Relu", ["b"]), ("Relu", ["a"])]
 
@@ -237,7 +250,7 @@ def test_surgery_folds_the_backbone_score_scale_into_q(load_script: Callable[[st
     x = np.random.RandomState(1).standard_normal((1, 4, 8)).astype(np.float32)
     expected = ReferenceEvaluator(model).run(None, {"x": x})[0]
 
-    result = surgery._fold_backbone_score_scale(model, 1)
+    result = surgery.fold_backbone_score_scale(model, 1)
 
     assert "Mul" not in {node.op_type for node in result.graph.node}
     np.testing.assert_array_equal(ReferenceEvaluator(result).run(None, {"x": x})[0], expected)
@@ -247,7 +260,7 @@ def test_surgery_folds_only_power_of_two_score_scales(load_script: Callable[[str
     surgery = load_script("surgery")
 
     with pytest.raises(ValueError, match="power-of-two scale"):
-        surgery._fold_backbone_score_scale(_attention_block(0.1), 1)
+        surgery.fold_backbone_score_scale(_attention_block(0.1), 1)
 
 
 def _metadata() -> dict:
@@ -415,13 +428,13 @@ def test_bf16_activation_layer_norms_keep_fp32_intermediates(
 
     # The fake writes no MPK, so the component also fails instead of passing an empty build directory on.
     with pytest.raises(RuntimeError, match="expected one MPK"):
-        compile_module._compile_component(quantized, tmp_path / "backbone", "backbone", precision)
+        compile_module.compile_component(quantized, tmp_path / "backbone", "backbone", precision)
 
     assert calls == [{"layer_norm_use_fp32_intermediates": fp32_intermediates}]
 
 
 @pytest.mark.parametrize("decoder_calibrates", [True, False])
-def test_backbone_outputs_survive_the_file_between_phases(
+def test_backbone_outputs_survive_the_file_between_processes(
     decoder_calibrates: bool, tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     helpers = load_script("utils.compile_helpers")
@@ -510,12 +523,12 @@ def test_surgery_folds_gelu_constants_into_the_mlp_weights(load_script: Callable
     x = np.random.RandomState(1).standard_normal((1, 4, 8)).astype(np.float32)
     expected = ReferenceEvaluator(model).run(None, {"x": x})[0]
 
-    result = surgery._fold_gelu_constants(model, 1)
+    result = surgery.fold_gelu_constants(model, 1)
 
     assert [node.op_type for node in result.graph.node] == ["MatMul", "Add", "Erf", "Add", "Mul", "MatMul"]
     np.testing.assert_allclose(ReferenceEvaluator(result).run(None, {"x": x})[0], expected, rtol=1e-5, atol=1e-5)
     with pytest.raises(ValueError, match="expected 2"):
-        surgery._fold_gelu_constants(_gelu_mlp(), 2)
+        surgery.fold_gelu_constants(_gelu_mlp(), 2)
 
 
 def _query_sine_embedding(width: int = 8) -> onnx.ModelProto:
@@ -590,7 +603,7 @@ def test_surgery_merges_the_query_sine_embedding_into_one_sin(load_script: Calla
     coords = np.random.RandomState(2).uniform(0, 1, (1, 3, 4)).astype(np.float32)
     expected = ReferenceEvaluator(model).run(None, {"coords": coords})[0]
 
-    result = surgery._merge_query_sine_embedding(model)
+    result = surgery.merge_query_sine_embedding(model)
 
     assert [node.op_type for node in result.graph.node] == ["MatMul", "Add", "Sin"]
     np.testing.assert_allclose(ReferenceEvaluator(result).run(None, {"coords": coords})[0], expected, atol=1e-5)
@@ -620,8 +633,9 @@ def test_mixed_precision_marks_bf16_operations_and_their_first_readers(
         ],
     )
 
-    marks = quantize._precision_marks(model, {"norm", "relu"})
-    quantize._insert_precision_hints(model, marks)
+    helpers = load_script("utils.compile_helpers")
+    marks = helpers.precision_marks(model, {"norm", "relu"}, quantize.LAYOUT_OPS)
+    helpers.insert_precision_hints(model, marks)
 
     onnx.checker.check_model(model)
     assert marks == {"norm": "bfloat16", "relu": "bfloat16", "projection": "int8"}
@@ -735,7 +749,7 @@ def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
     global_softmaxes = [node(softmax, bf16) for _ in range(blocks)]
 
     def require(nodes: list[SimpleNamespace], component_id: str, regions: list[str]) -> None:
-        compile_module._require_bf16_regions(quantized(*nodes), component_id, regions)
+        compile_module.require_mixed_precision(quantized(*nodes), component_id, regions)
 
     require([*global_softmaxes, node(softmax, "int8")], "backbone", ["attention_global"])
     require([node(add, bf16), node(softmax, "int8")], "backbone", ["residual"])
@@ -751,7 +765,7 @@ def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
         require(decoder_softmaxes[:-1], "decoder", ["transformer"])
 
 
-def test_an_afe_system_exit_fails_the_phase(
+def test_an_afe_system_exit_fails_the_step(
     monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     helpers = load_script("utils.compile_helpers")
@@ -761,7 +775,7 @@ def test_an_afe_system_exit_fails_the_phase(
         raise SystemExit()
 
     with pytest.raises(RuntimeError, match="quantize stopped in AFE"):
-        helpers._execute_phase(quantize, {})
+        helpers.run_worker(quantize, {})
 
 
 def _afe_stand_in(name: str) -> MagicMock:
@@ -956,24 +970,24 @@ def test_the_decoder_calibrates_and_measures_fidelity_on_the_quantized_backbone_
     monkeypatch.setattr(compile_module, "load_model", lambda importer, target: SimpleNamespace(quantize=quantize))
     monkeypatch.setattr(
         compile_module,
-        "_require_bf16_regions",
+        "require_mixed_precision",
         lambda quantized, component_id, regions: checked.append((component_id, regions)),
     )
-    # Compiling and auditing an MPK have their own tests; the phases pass each other only arrays in build_dir.
+    # Compiling and auditing an MPK have their own tests; the steps pass each other only arrays in build_dir.
     monkeypatch.setattr(
         compile_module,
-        "_compile_component",
+        "compile_component",
         lambda quantized, directory, component_id, precision: compiled.append((component_id, precision)),
     )
     evaluation = [handoff(image) for image in calibration.load_images(dataset, evaluation_names)]
     np.savez(
-        build_dir / compile_module.REFERENCE_OUTPUTS,
+        build_dir / load_script("utils.compile_helpers").REFERENCE_OUTPUTS,
         dets=np.stack([proposals for _, proposals in evaluation]),
         labels=np.stack([np.full(surgery.OUTPUT_SHAPES["labels"][1:], level) for level, _ in evaluation]),
         masks=np.stack([np.full(surgery.OUTPUT_SHAPES["masks"][1:], level) for level, _ in evaluation]),
     )
 
-    compile_module._backbone_phase(
+    compile_module.compile_backbone(
         graph=tmp_path / "backbone.onnx",
         build_dir=build_dir,
         profile_id=recipe_id,
@@ -983,7 +997,7 @@ def test_the_decoder_calibrates_and_measures_fidelity_on_the_quantized_backbone_
         fidelity_dataset=dataset,
         evaluation_names=evaluation_names,
     )
-    compile_module._decoder_phase(tmp_path / "decoder.onnx", build_dir, recipe_id, parameters["decoder"], "candidate")
+    compile_module.compile_decoder(tmp_path / "decoder.onnx", build_dir, recipe_id, parameters["decoder"], "candidate")
 
     regions = {component_id: declared.get("bf16_regions") for component_id, declared in parameters.items()}
     assert checked == [(component_id, regions[component_id]) for component_id in parameters if regions[component_id]]
@@ -1037,15 +1051,15 @@ def test_compile_records_the_graph_and_precision_of_each_component(
         source.write_bytes(f"converted {component_id}".encode())
     compiled, candidates = {}, []
 
-    # Each phase leaves the files the next step reads; the phases have their own tests.
-    def run_phase(name: str, target: Callable[..., None], **arguments: object) -> None:
+    # Each step leaves the files the next one reads; the steps have their own tests.
+    def run_in_subprocess(target: Callable[..., None], **arguments: object) -> None:
         build_dir = arguments["build_dir"]
-        if target is compile_module._prepare_phase:
+        if target is compile_module.prepare_graphs:
             for component_id, graph in arguments["marked_graphs"].items():
                 graph.parent.mkdir(exist_ok=True)
                 graph.write_bytes(f"marked {component_id}".encode())
             return
-        component_id = "backbone" if target is compile_module._backbone_phase else "decoder"
+        component_id = "backbone" if target is compile_module.compile_backbone else "decoder"
         compiled[component_id] = arguments["graph"].read_bytes()
         directory = build_dir / f"{MODEL_DIR.name}_{recipe_id}_{component_id}"
         directory.mkdir()
@@ -1054,7 +1068,7 @@ def test_compile_records_the_graph_and_precision_of_each_component(
             candidates.append(arguments["candidate"])
             (build_dir / "fidelity.json").write_text("{}", encoding="utf-8")
 
-    monkeypatch.setattr(compile_module, "run_phase", run_phase)
+    monkeypatch.setattr(compile_module, "run_in_subprocess", run_in_subprocess)
     parameters = {
         component_id: compile_module.component_parameters(MODEL_DIR, recipe_id, component_id)
         for component_id in compile_module.COMPONENT_IDS
@@ -1091,27 +1105,28 @@ def test_compile_records_the_graph_and_precision_of_each_component(
 def test_the_mpk_audit_rejects_a_host_stage_a_repeated_input_or_another_interface(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    compile_module = load_script("compile")
-    interfaces = compile_module.COMPONENT_INTERFACES
+    helpers = load_script("utils.compile_helpers")
+    interfaces = helpers.COMPONENT_INTERFACES
     archive = tmp_path / "decoder_mpk.tar.gz"
     _fake_mpk(tmp_path, "decoder", interfaces["decoder"])
 
-    compile_module.audit_single_mla_mpk(archive, **interfaces["decoder"])
+    helpers.audit_mpk(archive, "decoder")
     with pytest.raises(RuntimeError, match="MPK input interface mismatch"):
-        compile_module.audit_single_mla_mpk(archive, **interfaces["backbone"])
+        helpers.audit_mpk(archive, "backbone")
     for processor in ("A65", "CPU"):
         _fake_mpk(tmp_path, "decoder", interfaces["decoder"], processor)
         with pytest.raises(RuntimeError, match="host=1"):
-            compile_module.audit_single_mla_mpk(archive, **interfaces["decoder"])
+            helpers.audit_mpk(archive, "decoder")
     _fake_mpk(tmp_path, "decoder", interfaces["decoder"], repeat_input=True)
     with pytest.raises(RuntimeError, match="repeats an input"):
-        compile_module.audit_single_mla_mpk(archive, **interfaces["decoder"])
+        helpers.audit_mpk(archive, "decoder")
 
 
 def test_the_compiled_build_holds_audited_components_and_its_declared_fidelity(
     compiled: Path, build_profile: str, load_script: Callable[[str], ModuleType]
 ) -> None:
     compile_module = load_script("compile")
+    helpers = load_script("utils.compile_helpers")
     metadata = _metadata()
     declared = metadata["numerical_fidelity"]
 
@@ -1122,9 +1137,7 @@ def test_the_compiled_build_holds_audited_components_and_its_declared_fidelity(
     assert sorted(output["component_id"] for output in manifest["outputs"]) == sorted(compile_module.COMPONENT_IDS)
     # Each MPK is one MLA segment with no host stage, at the tensor sizes the other component and the host expect.
     for output in manifest["outputs"]:
-        compile_module.audit_single_mla_mpk(
-            compiled / output["mpk_path"], **compile_module.COMPONENT_INTERFACES[output["component_id"]]
-        )
+        helpers.audit_mpk(compiled / output["mpk_path"], output["component_id"])
     assert (fidelity["model_id"], fidelity["build_profile_id"]) == (metadata["id"], build_profile)
     assert fidelity["selection"] == declared["selection"]
     assert fidelity["samples"] == declared["selection"]["samples"]
@@ -1161,7 +1174,7 @@ def test_compile_rejects_a_region_declaration_before_reading_data(
     declared["decoder"] = {**declared["decoder"], **decoder}
     monkeypatch.setattr(compile_module, "component_parameters", lambda _, __, component_id: declared[component_id])
     started = []
-    monkeypatch.setattr(compile_module, "run_phase", lambda name, *_, **__: started.append(name))
+    monkeypatch.setattr(compile_module, "run_in_subprocess", lambda target, **_: started.append(target.__name__))
     decoder_source = tmp_path / "decoder.onnx"
     onnx.save(_relu_graph(), decoder_source)
     source_bytes = decoder_source.read_bytes()
@@ -1185,7 +1198,7 @@ def test_compile_refuses_a_mixed_profile_whose_marked_graph_is_missing(
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     started = []
     # Graph preparation "succeeds" without writing the marked copy; the decoder must not compile unmarked.
-    monkeypatch.setattr(compile_module, "run_phase", lambda name, *_, **__: started.append(name))
+    monkeypatch.setattr(compile_module, "run_in_subprocess", lambda target, **_: started.append(target.__name__))
     dataset = tmp_path / "coco"
     dataset.mkdir()
     for index in range(55):
@@ -1201,14 +1214,14 @@ def test_compile_refuses_a_mixed_profile_whose_marked_graph_is_missing(
             tmp_path / "out",
         )
 
-    assert started == ["RF-DETR graph preparation"]
+    assert started == ["prepare_graphs"]
 
 
 def test_graph_preparation_fails_when_a_mixed_profile_marks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     compile_module = load_script("compile")
-    monkeypatch.setattr(compile_module, "reference_outputs", lambda *_: {})
+    monkeypatch.setattr(compile_module, "save_reference", lambda *_: None)
     monkeypatch.setattr(compile_module, "load_images", lambda *_: np.zeros((1, 3, 432, 432), dtype=np.float32))
     monkeypatch.setattr(compile_module, "apply_mixed_precision", lambda model, profile_id, component_id: model)
     decoder_source = tmp_path / "decoder.onnx"
@@ -1216,7 +1229,7 @@ def test_graph_preparation_fails_when_a_mixed_profile_marks_nothing(
     marked = tmp_path / "graphs" / "decoder.onnx"
 
     with pytest.raises(RuntimeError, match="marked none"):
-        compile_module._prepare_phase(
+        compile_module.prepare_graphs(
             tmp_path / "backbone.onnx",
             decoder_source,
             {"decoder": marked},

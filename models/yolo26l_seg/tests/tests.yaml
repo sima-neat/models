@@ -55,7 +55,7 @@ accuracy:
         coco_box_ap50: 0.7052
 performance:
   run_tests: false
-  skip_reason: Remeasure full-frame throughput including mask restoration before setting the target.
+  skip_reason: Remeasure full-frame throughput through the native box and mask decoder before setting the target.
   expected:
     w16a16:
       throughput_fps: 46.2

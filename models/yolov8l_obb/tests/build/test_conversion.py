@@ -19,6 +19,11 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("convert")
 
 
+@pytest.fixture
+def convert_helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
 class Reference:
     """Stands in for the torch tensors Ultralytics returns: compare_heads only calls numpy()."""
 
@@ -48,7 +53,7 @@ def _heads():
 
 
 @pytest.mark.parametrize("case", ["valid", "level_order", "angle", "shape", "nan"])
-def test_head_agreement(case, converter: ModuleType):
+def test_head_agreement(case, converter: ModuleType, convert_helpers: ModuleType):
     expected, actual = _heads()
     error, match = ValueError, "Unexpected or non-finite"
     if case == "level_order":
@@ -65,14 +70,14 @@ def test_head_agreement(case, converter: ModuleType):
         actual[8][0, 0, 0, 0] = np.nan
     else:
         actual = [value + 1e-5 for value in actual]
-        converter.compare_heads(expected, actual)
+        convert_helpers.compare_heads(expected, actual, rtol=converter.RTOL, atol=converter.ATOL)
         return
     with pytest.raises(error, match=match):
-        converter.compare_heads(expected, actual)
+        convert_helpers.compare_heads(expected, actual, rtol=converter.RTOL, atol=converter.ATOL)
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
+def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType, convert_helpers: ModuleType):
     helper = onnx.helper
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
@@ -95,10 +100,10 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path)
+        convert_helpers.validate_export(path, converter.INTERFACE)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            convert_helpers.validate_export(path, converter.INTERFACE)
 
 
 def test_converted_graph_is_cut_at_the_nine_raw_heads(converted: Path, load_script: Callable[[str], ModuleType]):

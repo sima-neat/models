@@ -12,15 +12,14 @@ It writes build/segformer_b0_ade_512/onnx/model.onnx and prints
 The converted graph carries no precision marks: quantize.py marks a copy for the w8a8_mixed build at compile time.
 """
 
+import shutil
 import tempfile
 from pathlib import Path
 
 import numpy as np
-import onnx
-import onnxruntime as ort
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
-from onnxsim import simplify
+from utils.convert_helpers import compare_logits, fold_constants, open_session, validate_export
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -28,75 +27,36 @@ FILES = ("config.json", "model.safetensors")
 EXPORTER = "4.57.1"
 IMAGE_SIZE = 512
 CLASS_COUNT = 150
-# The decode head predicts at a quarter of the input resolution; the CPU upsamples the logits.
+# The decode head predicts at a quarter of the input resolution. The CPU upsamples the logits.
 INTERFACE = {
     "pixel_values": [1, 3, IMAGE_SIZE, IMAGE_SIZE],
     "logits": [1, CLASS_COUNT, IMAGE_SIZE // 4, IMAGE_SIZE // 4],
 }
+# Random inputs, how far each logit may be from PyTorch's, and the share of pixels that must keep their class.
 SEEDS = range(123, 133)
+RTOL, ATOL = 1e-3, 1e-3
+MIN_CLASS_AGREEMENT = 0.999
 
 
 def convert(source, output_dir):
     import torch
-    import transformers
-    from transformers import SegformerForSemanticSegmentation
 
-    if transformers.__version__ != EXPORTER:
-        raise RuntimeError(f"Expected transformers {EXPORTER}, found {transformers.__version__}")
-
-    torch.set_num_threads(4)
     output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
-
-    reference = SegformerForSemanticSegmentation.from_pretrained(source.parent, local_files_only=True).eval()
-    if reference.config.num_labels != CLASS_COUNT:
-        raise ValueError(f"Expected {CLASS_COUNT} ADE20K classes, the checkpoint has {reference.config.num_labels}")
-
-    class Logits(torch.nn.Module):
-        def __init__(self, model):
-            super().__init__()
-            self.model = model
-
-        def forward(self, pixel_values):
-            return self.model(pixel_values=pixel_values).logits
+    output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
+    reference = load_model(source.parent)
 
     with tempfile.TemporaryDirectory(prefix="segformer-") as temporary:
         exported = Path(temporary) / "model.onnx"
-        # A new module starts in training mode, and the export restores that mode to everything inside it.
-        torch.onnx.export(
-            Logits(reference).eval(),
-            (torch.zeros(INTERFACE["pixel_values"]),),
-            str(exported),
-            input_names=["pixel_values"],
-            output_names=["logits"],
-            opset_version=onnx_opset_version(),
-            do_constant_folding=True,
-            dynamo=False,
-        )
-        fold_constants(exported)
-        validate_export(exported)
-        exported.replace(output)
+        export_model(reference, exported)
+        fold_constants(exported, "pixel_values", INTERFACE["pixel_values"])
+        validate_export(exported, INTERFACE)
+        compare_outputs(reference, exported)
+        shutil.move(exported, output_graph)
 
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
+    print(f"Synthetic-input PyTorch/ONNX logits check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
 
-    for seed in SEEDS:
-        # Normalized images lie in about [-2.1, 2.6]; the samples cover that range.
-        sample = np.random.RandomState(seed).uniform(-2.1, 2.6, INTERFACE["pixel_values"]).astype(np.float32)
-        with torch.inference_mode():
-            expected = reference(pixel_values=torch.from_numpy(sample)).logits.numpy()
-        compare_logits(expected, session.run(["logits"], {"pixel_values": sample})[0])
-
-    print(f"Synthetic-input PyTorch/ONNX logits check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output}")
-
-    return output
-
-
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
+    return output_graph
 
 
 def validate_source(source):
@@ -105,48 +65,65 @@ def validate_source(source):
         raise ValueError(f"the source must be SegFormer's {', '.join(FILES)}, opened at config.json")
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
+def load_model(directory):
+    """Load the checkpoint files in directory with the pinned transformers, offline."""
+    import transformers
+    from transformers import SegformerForSemanticSegmentation
 
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError("Expected input pixel_values and output logits")
+    if transformers.__version__ != EXPORTER:
+        raise RuntimeError(f"Expected transformers {EXPORTER}, found {transformers.__version__}")
 
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
+    model = SegformerForSemanticSegmentation.from_pretrained(directory, local_files_only=True).eval()
+    if model.config.num_labels != CLASS_COUNT:
+        raise ValueError(f"Expected {CLASS_COUNT} ADE20K classes, the checkpoint has {model.config.num_labels}")
 
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
+    return model
 
 
-def fold_constants(path):
-    model, valid = simplify(
-        onnx.load(path),
-        # Its optimizer would fuse each token Linear into a 2D Gemm, whose bias the compiler mis-types.
-        perform_optimization=False,
-        overwrite_input_shapes={"pixel_values": INTERFACE["pixel_values"]},
-        dynamic_input_shape=False,
+def export_model(model, path):
+    """Export the network with the logits as its only output."""
+    import torch
+
+    class Logits(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = model
+
+        def forward(self, pixel_values):
+            return self.model(pixel_values=pixel_values).logits
+
+    # A new module starts in training mode, and the export restores that mode to everything inside it.
+    torch.onnx.export(
+        Logits().eval(),
+        (torch.zeros(INTERFACE["pixel_values"]),),
+        str(path),
+        input_names=["pixel_values"],
+        output_names=["logits"],
+        opset_version=onnx_opset_version(),
+        do_constant_folding=True,
+        dynamo=False,
     )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded SegFormer export")
-
-    onnx.save(model, path)
 
 
-def compare_logits(expected, actual):
-    """The ONNX logits must match PyTorch's and pick the same class at nearly every pixel."""
-    if actual.shape != expected.shape or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite logits: {actual.shape} vs {expected.shape}")
+def compare_outputs(reference, graph):
+    """Compare the ONNX logits with PyTorch's on each seeded sample."""
+    import torch
 
-    np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-3)
-    agreement = float(np.mean(actual.argmax(1) == expected.argmax(1)))
-    if agreement < 0.999:
-        raise ValueError(f"ONNX and PyTorch agree on only {agreement:.4%} of pixel classes")
+    session = open_session(graph)
+    for seed in SEEDS:
+        # Normalized images lie in about [-2.1, 2.6]. The samples cover that range.
+        sample = np.random.RandomState(seed).uniform(-2.1, 2.6, INTERFACE["pixel_values"]).astype(np.float32)
+        with torch.inference_mode():
+            expected = reference(pixel_values=torch.from_numpy(sample)).logits.numpy()
+
+        (actual,) = session.run(["logits"], {"pixel_values": sample})
+        compare_logits(expected, actual, rtol=RTOL, atol=ATOL, min_class_agreement=MIN_CLASS_AGREEMENT)
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

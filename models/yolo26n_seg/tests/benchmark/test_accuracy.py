@@ -160,6 +160,16 @@ def test_cli_prints_detections_above_the_display_score(
     assert capsys.readouterr().out == "class=79 score=0.003 box=[2.0, 4.0, 1398.0, 796.0] mask_pixels=552816\n" * 3
 
 
+@pytest.mark.parametrize("bad_limit", [0, -1, True])
+def test_constructor_rejects_invalid_frame_limits(
+    inference: ModuleType, model_package_dir: Path, bad_limit: int
+) -> None:
+    with pytest.raises(ValueError, match="max_frame_width"):
+        inference.Yolo26nSeg(model_package_dir, max_frame_width=bad_limit)
+    with pytest.raises(ValueError, match="max_frame_height"):
+        inference.Yolo26nSeg(model_package_dir, max_frame_height=bad_limit)
+
+
 @pytest.mark.parametrize(("rows", "columns"), [((2, 6), (3, 8)), ((3, 7), (6, 9))])
 def test_run_lengths_encode_column_major_with_background_first(
     accuracy_script: ModuleType, rows: tuple[int, int], columns: tuple[int, int]

@@ -1,15 +1,16 @@
 """Select and preprocess RF-DETR images, and select the decoder's top proposals.
 
 compile.py imports the calibration and fidelity image selection, the preprocessing, prepare_calibration_data and
-select_top_proposals, the host step between the backbone and the decoder. The host tests compare proposal
-selection with inference.py, so this module loads without the Model Compiler.
+select_top_proposals, the host step between the backbone and the decoder. Everything here takes and returns plain
+NumPy arrays, and compile.py wraps them for the Model Compiler. The host tests compare proposal selection with
+inference.py, so this module loads on any host.
 """
 
 from __future__ import annotations
 
 import io
 import random
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -21,27 +22,21 @@ IMAGE_SIZE = 312
 QUERY_COUNT = 100
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".webp")
 # A COCO root can hold val2017/ beside cal2017/. Calibration and fidelity then draw only from cal2017/ and its
-# subfolders, so no scored val2017 image calibrates or measures the model; a dataset without cal2017/ supplies all
+# subfolders, so no scored val2017 image calibrates or measures the model. A dataset without cal2017/ supplies all
 # of its images.
 CALIBRATION_SPLIT = "cal2017"
 MEAN = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
 STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
 
 
-def prepare_calibration_data(inputs: dict[str, np.ndarray]) -> Iterable[dict]:
-    """Return one component's calibration batches, by input name, as Model Compiler calibration data.
+def prepare_calibration_data(inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Return one component's calibration batches by input name, in the layout the compiler takes them in.
 
     The backbone calibrates on load_images of the calibration images. The decoder calibrates on the features and
     top proposals the quantized backbone produces for the same images, which compile.py computes. Each rank-four
-    batch becomes NHWC, the layout the compiler takes calibration data in, while the ONNX inputs are NCHW.
+    batch becomes NHWC, while the ONNX inputs are NCHW.
     """
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
-
-    batches = {InputName(name): to_afe_layout(batch) for name, batch in inputs.items()}
-
-    return convert_data_generator_to_iterable(DataGenerator(batches))
+    return {name: to_afe_layout(batch) for name, batch in inputs.items()}
 
 
 def to_afe_layout(array: np.ndarray) -> np.ndarray:

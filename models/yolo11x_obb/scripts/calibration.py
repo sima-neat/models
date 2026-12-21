@@ -1,17 +1,18 @@
 """Tile DOTA images as Ultralytics' DOTA split does, letterbox each tile as YOLO11 inference does, and select the
 INT8 calibration tiles.
 
-compile.py imports prepare_calibration_data for a build profile that declares calibration_samples. accuracy.py
-imports decode_image, so this module loads on a host or DevKit without the Model Compiler.
+compile.py calls prepare_calibration_data for a build profile that declares calibration_samples and wraps the
+returned array for the Model Compiler. accuracy.py and baseline_accuracy.py read their images with decode_image.
 """
 
 from __future__ import annotations
 
 import math
 import tarfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
+import cv2
 import numpy as np
 
 IMAGE_SIZE = 1024
@@ -22,33 +23,19 @@ TILE_STEP = IMAGE_SIZE - 200
 CALIBRATION_LIST = "cal.txt"
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str) -> Iterable[dict]:
-    """Return the busiest tile of each of the first sample_count cal.txt images as Model Compiler calibration data
-    for the named input.
-
-    The batch is NHWC, while the ONNX input is NCHW: the compiler takes calibration data channels-last and its
-    importer reads the graph with layout="NCHW".
-    """
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
-
-    samples = calibration_tiles(dataset, sample_count)
-    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): samples}))
-
-
-def calibration_tiles(dataset: Path, count: int) -> np.ndarray:
-    """Return one tile from each of the first count cal.txt images as an NHWC float32 batch.
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return one tile from each of the first sample_count cal.txt images as an NHWC float32 batch, in list order.
 
     Each image gives its window with the most labelled object centres, so calibration sees objects rather than
-    empty ground or water.
+    empty ground or water. The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
     """
-    names = calibration_names(dataset, count)
+    names = calibration_names(dataset, sample_count)
     stems = {PurePosixPath(name).stem for name in names}
     files = _dataset_files(
         dataset,
         lambda name: name.startswith(("cal/images/", "cal/labelTxt/")) and PurePosixPath(name).stem in stems,
     )
+
     tiles = []
     for name in names:
         image = decode_image(files[f"cal/images/{name}"])
@@ -56,6 +43,7 @@ def calibration_tiles(dataset: Path, count: int) -> np.ndarray:
         labels = files[f"cal/labelTxt/{PurePosixPath(name).stem}.txt"]
         x0, y0, x1, y1 = busiest_window(width, height, label_centres(labels))
         tiles.append(preprocess_tile(image[y0:y1, x0:x1]))
+
     return np.stack(tiles)
 
 
@@ -95,8 +83,6 @@ def _dataset_files(dataset: Path, wanted: Callable[[str], bool]) -> dict[str, by
 
 def decode_image(content: bytes) -> np.ndarray:
     """Decode an encoded image to RGB, ignoring EXIF orientation as the DOTA annotations do."""
-    import cv2
-
     image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if image is None:
         raise ValueError("could not decode image")
@@ -142,19 +128,17 @@ def preprocess_tile(tile: np.ndarray) -> np.ndarray:
 
 def letterbox(image: np.ndarray) -> np.ndarray:
     """Scale an RGB image to fit IMAGE_SIZE, up or down, and pad it to a centered square."""
-    import cv2
-
     height, width = image.shape[:2]
-    _, resized, (left, top, right, bottom) = letterbox_geometry(width, height)
+    resized, (left, top, right, bottom) = letterbox_geometry(width, height)
     if resized != (width, height):
         image = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)
     return cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))
 
 
-def letterbox_geometry(width: int, height: int) -> tuple[float, tuple[int, int], tuple[int, int, int, int]]:
-    """Return Ultralytics' LetterBox gain, resized (width, height) and (left, top, right, bottom) padding."""
+def letterbox_geometry(width: int, height: int) -> tuple[tuple[int, int], tuple[int, int, int, int]]:
+    """Return Ultralytics' LetterBox resized (width, height) and (left, top, right, bottom) padding."""
     gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
     resized = (round(width * gain), round(height * gain))
     pad_x, pad_y = (IMAGE_SIZE - resized[0]) / 2, (IMAGE_SIZE - resized[1]) / 2
     # The 0.1 offsets put an odd padding pixel on the right or bottom, as Ultralytics does.
-    return gain, resized, (round(pad_x - 0.1), round(pad_y - 0.1), round(pad_x + 0.1), round(pad_y + 0.1))
+    return resized, (round(pad_x - 0.1), round(pad_y - 0.1), round(pad_x + 0.1), round(pad_y + 0.1))

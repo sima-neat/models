@@ -32,31 +32,37 @@ evaluation (https://cocodataset.org/#detection-eval):
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import io
-import json
 import multiprocessing
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import model_report
 import numpy as np
 import PIL
 from faster_coco_eval import COCO, COCOeval_faster
 from faster_coco_eval.core import mask as mask_util
+from inference import RfDetrSegSmall, SegPredictions
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from PIL import Image, UnidentifiedImageError
+from utils.accuracy_helpers import (
+    RunnerQueue,
+    coco_results,
+    coco_stats,
+    log_progress,
+    parse_args,
+    parse_mpks,
+    prefetched,
+    read_rgb,
+    save_report,
+)
 
 # Host scoring can load without the DevKit runtime.
 try:
     import pyneat
-    from inference import RfDetrSegSmall, SegPredictions
 except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise
@@ -84,42 +90,122 @@ METRICS = {
     "bbox": {"coco_box_map": "AP_all", "coco_box_ap50": "AP_50"},
 }
 MAX_DETECTIONS = [1, 10, 100]
-# Images decode on worker threads while the MPKs run; Pillow releases the GIL while decoding.
-WORKERS = 4
-PREFETCH = 8
 # Images each runner keeps in flight, as in performance.py.
 QUEUE_DEPTH = 4
 # Decode and encode the masks in parallel while the next images run on the board.
 DECODERS = 8
 
 
-def read_rgb(path: Path, record: dict) -> np.ndarray:
-    """Decode an original image to RGB with Pillow without applying EXIF orientation, matching COCO's annotations."""
-    try:
-        with Image.open(path) as source:
-            image = np.asarray(source.convert("RGB"))
-    except (OSError, UnidentifiedImageError) as error:
-        raise SystemExit(f"could not read image: {path} ({error})") from None
+def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[COCO, list[int], int]:
+    """Return the ground truth, the sampled image IDs, and the available count."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        ground_truth = COCO(str(dataset_dir / ANNOTATIONS))
 
-    if image.shape[:2] != (record["height"], record["width"]):
-        raise SystemExit(
-            f"{path} is {image.shape[1]}x{image.shape[0]}, but its annotations say {record['width']}x{record['height']}"
-        )
+    available = sorted(ground_truth.getImgIds())
+    image_ids = subset.sample(available, limit)
 
-    return image
+    return ground_truth, image_ids, len(available)
 
 
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
+def predict(model: RfDetrSegSmall, image_dir: Path, records: list[dict]) -> tuple[list[dict], float]:
+    """Queue images through the class's backbone and decoder, decode them in worker processes, collect public
+    predictions in dataset order and time the loop.
 
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
+    Each step of infer() runs on the class's configured models, but on local queued runners, so the backbone works
+    on the next images while the decoder works on the current one. Decoded results are collected in the order the
+    decoder returns them. The timed loop includes image loading, runner builds, inference, decoding and worker
+    startup. It excludes shutdown.
+    """
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
 
-        while pending:
-            yield pending.popleft().result()
+    decoding: deque = deque()
+    detections: list[dict] = []
+    count = 0
+
+    def load_image(record: dict) -> np.ndarray:
+        path = image_dir / record["file_name"]
+        return read_rgb(path, record)
+
+    def start_decoder() -> None:
+        """Pass the oldest backbone result to the decoder, making room in its queue first."""
+        record, sample = backbone.pull()
+        inputs = model.decoder_inputs(sample.tensors)
+        if decoder.full:
+            start_decoding()
+        decoder.push(inputs, record)
+
+    def start_decoding() -> None:
+        """Send the oldest decoder result to a worker process, and bound the results waiting for one."""
+        record, sample = decoder.pull()
+        # Copies, because the runner reuses its output buffers while a decoder process may still read them.
+        outputs = tuple(tensor.to_numpy(copy=True) for tensor in sample.tensors)
+        decoding.append(decoders.submit(decoded_detections, outputs, record, model.top_k, model.score_threshold))
+        if len(decoding) >= 2 * DECODERS:
+            collect_detections()
+
+    def collect_detections() -> None:
+        """Wait for the oldest worker result and keep its COCO results."""
+        nonlocal count
+        detections.extend(decoding.popleft().result())
+        count += 1
+        log_progress(count, len(records), started)
+
+    spawn = multiprocessing.get_context("spawn")
+    started = time.monotonic()
+    with (
+        ProcessPoolExecutor(DECODERS, mp_context=spawn) as decoders,
+        RunnerQueue("backbone", model.backbone, options, model.INFERENCE_TIMEOUT_MS) as backbone,
+        RunnerQueue("decoder", model.decoder, options, model.INFERENCE_TIMEOUT_MS) as decoder,
+    ):
+        with contextlib.closing(prefetched(load_image, records)) as images:
+            for record, image in zip(records, images, strict=True):
+                inputs = [model.frame_tensor(image)]
+                if backbone.full:
+                    start_decoder()
+                backbone.push(inputs, record)
+
+        backbone.close_input()
+        while backbone.in_flight:
+            start_decoder()
+
+        decoder.close_input()
+        while decoder.in_flight:
+            start_decoding()
+
+        while decoding:
+            collect_detections()
+
+        elapsed = time.monotonic() - started
+
+    if not detections:
+        raise SystemExit("the model produced no detections")
+
+    return detections, elapsed
+
+
+def decoded_detections(
+    outputs: tuple[np.ndarray, np.ndarray, np.ndarray], record: dict, top_k: int, score_threshold: float
+) -> list[dict]:
+    """Decode one image's copied decoder outputs with RfDetrSegSmall.decode and return its COCO results.
+
+    Runs in a decoder process, with the limits of the configured model, so infer() and this script share one decode.
+    """
+    dets, labels, masks = outputs
+    # The MPK returns mask logits channels-last: [1, height, width, query].
+    if masks.shape[:1] != (1,):
+        raise ValueError(f"unexpected mask logits: {masks.shape}")
+
+    predictions = RfDetrSegSmall.decode(
+        dets,
+        labels,
+        masks[0],
+        record["width"],
+        record["height"],
+        top_k=top_k,
+        score_threshold=score_threshold,
+    )
+    return coco_detections(predictions, record["id"])
 
 
 def coco_detections(predictions: SegPredictions, image_id: int) -> list[dict]:
@@ -149,181 +235,6 @@ def coco_detections(predictions: SegPredictions, image_id: int) -> list[dict]:
     ]
 
 
-def decoded_detections(
-    outputs: tuple[np.ndarray, np.ndarray, np.ndarray], record: dict, top_k: int, score_threshold: float
-) -> list[dict]:
-    """Decode one image's copied decoder outputs with RfDetrSegSmall.decode and return its COCO results.
-
-    Runs in a decoder process, with the limits of the configured model, so infer() and this script share one decode.
-    """
-    dets, labels, masks = outputs
-    # The MPK returns mask logits channels-last: [1, height, width, query].
-    if masks.shape[:1] != (1,):
-        raise ValueError(f"unexpected mask logits: {masks.shape}")
-
-    predictions = RfDetrSegSmall.decode(
-        dets,
-        labels,
-        masks[0],
-        record["width"],
-        record["height"],
-        top_k=top_k,
-        score_threshold=score_threshold,
-    )
-    return coco_detections(predictions, record["id"])
-
-
-def coco_results(detections: list[dict], iou_type: str) -> list[dict]:
-    """Return copies of the results with only the box or only the mask.
-
-    COCO.loadRes takes each result's area from its box when it has one, which would sort masks into the
-    small, medium and large ranges by box size.
-    """
-    dropped = "segmentation" if iou_type == "bbox" else "bbox"
-    return [{key: value for key, value in result.items() if key != dropped} for result in detections]
-
-
-def coco_stats(scorer: COCOeval_faster, metrics: dict[str, str]) -> dict[str, float]:
-    """Return every declared metric by its COCOeval label; COCOeval reports -1 for an empty object-size range."""
-    if list(scorer.params.maxDets) != MAX_DETECTIONS:
-        raise ValueError(f"expected COCOeval maxDets {MAX_DETECTIONS}, got {scorer.params.maxDets}")
-
-    labelled = scorer.stats_as_dict
-    stats = {name: float(labelled[label]) for name, label in metrics.items()}
-
-    empty = [name for name, value in stats.items() if value < 0]
-    if empty:
-        raise SystemExit(f"no ground-truth objects to score for: {', '.join(empty)}")
-
-    return stats
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for backbone and decoder")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
-    if not args.dataset_id or not dataset_dir:
-        parser.error("--dataset must be <id>=<extracted directory>")
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(values) != 2 or not mpks.get("backbone") or not mpks.get("decoder"):
-        raise SystemExit("--mpk must name exactly backbone=<path> and decoder=<path>")
-
-    return {name: Path(path) for name, path in mpks.items()}
-
-
-def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[COCO, list[int], int]:
-    """Return the ground truth, the sampled image IDs, and the available count."""
-    with contextlib.redirect_stdout(io.StringIO()):
-        ground_truth = COCO(str(dataset_dir / ANNOTATIONS))
-
-    available = sorted(ground_truth.getImgIds())
-    image_ids = subset.sample(available, limit)
-
-    return ground_truth, image_ids, len(available)
-
-
-def predict(model: RfDetrSegSmall, image_dir: Path, records: list[dict]) -> tuple[list[dict], float]:
-    """Queue images through the class's backbone and decoder, decode them in worker processes, collect public
-    predictions in dataset order and time the loop.
-
-    Each step of infer() runs on the class's configured models, but on local queued runners, so the backbone works
-    on the next images while the decoder works on the current one. A runner returns results in push order, so each
-    result belongs to the oldest image it holds, and decoded results are collected in the same order. The timed loop
-    includes image loading, runner builds, inference, decoding and worker startup. It excludes shutdown.
-    """
-
-    def load_image(record: dict) -> np.ndarray:
-        path = image_dir / record["file_name"]
-        return read_rgb(path, record)
-
-    def push(name: str, inputs: list, record: dict) -> None:
-        if name not in runners:
-            runners[name] = components[name].build(inputs, run_options=options)
-            built.callback(runners[name].close)
-
-        if len(in_flight[name]) == QUEUE_DEPTH:
-            collect(name)
-
-        if not runners[name].push(inputs):
-            raise RuntimeError(f"the {name} rejected image {record['id']}")
-        # Keep the inputs until their result arrives: the runner may still read them.
-        in_flight[name].append((record, inputs))
-
-    def collect(name: str) -> None:
-        record, _ = in_flight[name].popleft()
-        sample = runners[name].pull(model.INFERENCE_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(f"no {name} result for image {record['id']} within {model.INFERENCE_TIMEOUT_MS} ms")
-
-        if name == "backbone":
-            push("decoder", model.decoder_inputs(sample.tensors), record)
-            return
-
-        # Copies, because the runner reuses its output buffers while a decoder process may still read them.
-        outputs = tuple(tensor.to_numpy(copy=True) for tensor in sample.tensors)
-        decoding.append(decoders.submit(decoded_detections, outputs, record, model.top_k, model.score_threshold))
-        if len(decoding) >= 2 * DECODERS:
-            collect_decoded()
-
-    def collect_decoded() -> None:
-        nonlocal count
-        detections.extend(decoding.popleft().result())
-        count += 1
-        if count == 1 or count % 250 == 0 or count == total:
-            ms_per_image = (time.monotonic() - started) * 1000 / count
-            log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
-
-    def finish(name: str) -> None:
-        """Close input and collect the remaining results for this component."""
-        if name not in runners:
-            return
-
-        runners[name].close_input()
-        while in_flight[name]:
-            collect(name)
-
-    options = pyneat.RunOptions()
-    options.queue_depth = QUEUE_DEPTH
-
-    components = {"backbone": model.backbone, "decoder": model.decoder}
-    runners = {}
-    in_flight = {"backbone": deque(), "decoder": deque()}
-    decoding: deque = deque()
-    detections: list[dict] = []
-    count = 0
-    total = len(records)
-
-    started = time.monotonic()
-    with contextlib.ExitStack() as built:
-        spawn = multiprocessing.get_context("spawn")
-        decoders = built.enter_context(ProcessPoolExecutor(DECODERS, mp_context=spawn))
-        with contextlib.closing(prefetched(load_image, records)) as images:
-            for record, image in zip(records, images, strict=True):
-                push("backbone", [model.frame_tensor(image)], record)
-
-        finish("backbone")
-        finish("decoder")
-        while decoding:
-            collect_decoded()
-        elapsed = time.monotonic() - started
-
-    if not detections:
-        raise SystemExit("the model produced no detections")
-
-    return detections, elapsed
-
-
 def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -> tuple[dict[str, float], float]:
     """Score COCO mask and box results on all sampled images, including those with no detection."""
     started = time.monotonic()
@@ -338,37 +249,15 @@ def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -
         scorer.evaluate()
         scorer.accumulate()
         scorer.summarize()
-        stats.update(coco_stats(scorer, metrics))
+        stats.update(coco_stats(scorer, metrics, MAX_DETECTIONS))
 
     scoring_seconds = time.monotonic() - started
 
     return stats, scoring_seconds
 
 
-def save_report(
-    args: argparse.Namespace, stats: dict[str, float], evaluated: int, available: int, details: dict
-) -> None:
-    """Save model-report.json and print the rounded metrics as the last line on stdout."""
-    report = model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": stats,
-                "split": IMAGES,
-                "evaluated_samples": evaluated,
-                "available_samples": available,
-                "details": details,
-            }
-        }
-    )
-    report.save(args.output)
-
-    measured = report.document["datasets"][args.dataset_id]["metrics"]
-    rounded = {name: round(value, 4) for name, value in measured.items()}
-    print(json.dumps(rounded))
-
-
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    args = parse_args(argv, __doc__)
     mpks = parse_mpks(args.mpk)
 
     log(f"COCO image decoding with Pillow {PIL.__version__}, NumPy {np.__version__}")
@@ -386,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
         "inference_seconds": round(inference_seconds, 1),
         "scoring_seconds": round(scoring_seconds, 1),
     }
-    save_report(args, stats, len(image_ids), available, details)
+    save_report(args, IMAGES, stats, len(image_ids), available, details)
 
     return 0
 

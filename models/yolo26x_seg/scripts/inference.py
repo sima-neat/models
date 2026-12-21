@@ -56,6 +56,10 @@ class Yolo26xSeg:
             max_frame_width: Widest RGB frame, in pixels, that infer() accepts.
             max_frame_height: Tallest RGB frame, in pixels, that infer() accepts.
         """
+        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
         mpk = self._find_mpk(Path(model_package_dir))
 
         self.max_frame_width = max_frame_width
@@ -125,7 +129,7 @@ class Yolo26xSeg:
 
     @staticmethod
     def frame_tensor(frame_rgb: np.ndarray) -> Any:
-        """Copy the RGB frame into the tensor that inference and the accuracy queue both take."""
+        """Copy the RGB frame into the tensor that inference and both benchmarks take."""
         # A cast would turn a float frame scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB frame, got {frame_rgb.dtype} {list(frame_rgb.shape)}")

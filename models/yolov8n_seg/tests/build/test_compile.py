@@ -19,7 +19,7 @@ def test_w8a8_quantizes_the_seeded_cal2017_images_at_the_model_input(
     numbered_coco: Path, tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    # The compiler's data wrappers pass the {input name: batch} mapping through; the build stops at quantize.
+    # The compiler's data wrappers pass the {input name: batch} mapping through, and the build stops at quantize.
     sys.modules["afe.apis.defines"].InputName.side_effect = str
     sys.modules["sima_utils.data.data_generator"].DataGenerator.side_effect = dict
     sys.modules["afe.core.utils"].convert_data_generator_to_iterable.side_effect = dict
@@ -33,7 +33,7 @@ def test_w8a8_quantizes_the_seeded_cal2017_images_at_the_model_input(
     assert list(batches) == ["images"]
     images = batches["images"]
     assert images.shape == (20, 640, 640, 3) and images.dtype == np.float32
-    # The seeded draw leaves out 2; a fixed prefix would give 0 to 19, and no val2017 number (21 to 24) appears.
+    # The seeded draw leaves out 2. A fixed prefix would give 0 to 19, and no val2017 number (21 to 24) appears.
     centres = [14, 12, 7, 9, 16, 13, 15, 0, 20, 17, 4, 18, 6, 19, 8, 11, 3, 5, 10, 1]
     assert np.rint(images[:, 320, 320, 2] * 255).astype(int).tolist() == centres
     # Letterboxing scales each 6x4 image to 640x427: fill rows 105 and 533 border sample 14, red first as RGB.
@@ -209,4 +209,4 @@ def test_compiled_build_holds_one_audited_mpk(
     archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
 
     assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
-    load_script("compile").audit_mpk(archives[0])
+    load_script("utils.compile_helpers").audit_mpk(archives[0])

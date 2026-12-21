@@ -42,6 +42,8 @@ class RfDetrSegSmall:
     # Same as surgery.IMAGE_SIZE, surgery.QUERY_COUNT, surgery.CLASS_COUNT and surgery.MASK_SIZE.
     IMAGE_SIZE = 384
     MAX_SOURCE_SIDE = 4096  # Neat's largest source image. infer() shrinks a larger one first.
+    # Antialiased bilinear downsampling stays fast up to a 4x horizontal reduction. Wider inputs block-average first.
+    MAX_ANTIALIASED_WIDTH = 4 * IMAGE_SIZE
     # The decoder always takes this many proposals, whatever the detection limit.
     QUERY_COUNT = 100
     CLASSES = 91
@@ -77,16 +79,16 @@ class RfDetrSegSmall:
         self._validate_limits(top_k=top_k, score_threshold=score_threshold)
         backbone, decoder = self._find_mpks(Path(model_package_dir))
 
-        self.max_frame_width = min(max_frame_width, self.MAX_SOURCE_SIDE)
-        self.max_frame_height = min(max_frame_height, self.MAX_SOURCE_SIDE)
+        self.max_frame_width = max_frame_width
+        self.max_frame_height = max_frame_height
         self.top_k = top_k
         self.score_threshold = score_threshold
 
         options = pyneat.ModelOptions()
 
         options.preprocess.kind = pyneat.InputKind.Image
-        options.preprocess.input_max_width = self.max_frame_width
-        options.preprocess.input_max_height = self.max_frame_height
+        options.preprocess.input_max_width = min(max_frame_width, self.MAX_SOURCE_SIDE, self.MAX_ANTIALIASED_WIDTH)
+        options.preprocess.input_max_height = min(max_frame_height, self.MAX_SOURCE_SIDE)
         # RF-DETR Seg's transform stretches to the input size with an antialiased bilinear filter.
         options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
         options.preprocess.resize.enable = pyneat.AutoFlag.On
@@ -148,6 +150,24 @@ class RfDetrSegSmall:
             self.close()
             raise
 
+    def box_predictions(
+        self, outputs: list[Any], width: int, height: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Decode one image's boxes, scores, category IDs and query indices without resizing masks."""
+        if len(outputs) != 3:
+            raise RuntimeError(f"RF-DETR Seg Small decoder expected 3 outputs, got {len(outputs)}")
+
+        dets, labels, _ = (output.to_numpy(copy=False) for output in outputs)
+
+        return self.decode_boxes(
+            dets,
+            labels,
+            width,
+            height,
+            top_k=self.top_k,
+            score_threshold=self.score_threshold,
+        )
+
     def predictions(self, outputs: list[Any], width: int, height: int) -> SegPredictions:
         """Decode one image's decoder outputs into the predictions infer() returns, with this model's limits."""
         if len(outputs) != 3:
@@ -175,16 +195,17 @@ class RfDetrSegSmall:
             raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image.dtype} {list(image.shape)}")
 
         height, width = image.shape[:2]
-        # Averaging whole blocks of pixels keeps the view and stays close to resizing the original once.
-        factor = math.ceil(max(width, height) / self.MAX_SOURCE_SIDE)
-        if factor > 1:
-            width, height = max(width // factor, 1), max(height // factor, 1)
-            image = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
-
         if width > self.max_frame_width or height > self.max_frame_height:
             raise ValueError(
                 f"image {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
             )
+
+        # Averaging whole blocks of pixels keeps the view and stays close to resizing the original once.
+        factor_h = math.ceil(height / self.MAX_SOURCE_SIDE)
+        factor_w = max(factor_h, math.ceil(width / min(self.MAX_SOURCE_SIDE, self.MAX_ANTIALIASED_WIDTH)))
+        if factor_w > 1 or factor_h > 1:
+            width, height = max(width // factor_w, 1), max(height // factor_h, 1)
+            image = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
 
         # PyNeat rejects a read-only image and a zero stride, and np.ascontiguousarray keeps both.
         if not image.flags.writeable or image.strides != (width * 3, 3, 1):
@@ -235,6 +256,81 @@ class RfDetrSegSmall:
         return np.take_along_axis(boxes, order[..., None], axis=1)
 
     @classmethod
+    def decode_boxes(
+        cls,
+        dets: np.ndarray,
+        labels: np.ndarray,
+        width: int,
+        height: int,
+        *,
+        top_k: int = RANKED_PAIRS,
+        score_threshold: float = 0.001,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Decode boxes, scores, category IDs and query indices from decoder outputs, without resizing masks."""
+        cls._validate_dimensions(width=width, height=height)
+        cls._validate_limits(top_k=top_k, score_threshold=score_threshold)
+
+        if dets.dtype != np.float32 or labels.dtype != np.float32:
+            raise ValueError(f"expected float32 box and label outputs, got dets={dets.dtype}, labels={labels.dtype}")
+
+        if dets.shape != (1, cls.QUERY_COUNT, 4) or labels.shape != (1, cls.QUERY_COUNT, cls.CLASSES):
+            raise ValueError(f"unexpected decoder outputs: dets={dets.shape}, labels={labels.shape}")
+
+        if not (np.isfinite(dets).all() and np.isfinite(labels).all()):
+            raise ValueError("MPK output contains non-finite values")
+
+        logits = np.clip(labels[0], -80, 80)
+        scores = (1.0 / (1.0 + np.exp(-logits))).ravel()
+
+        # RF-DETR ranks all pairs before dropping unused categories. Only valid detections count toward top_k.
+        order = np.argsort(-scores, kind="stable")[: cls.RANKED_PAIRS]
+
+        valid_categories = ~np.isin(order % cls.CLASSES, cls.UNUSED_CATEGORIES)
+        above_threshold = scores[order] >= score_threshold
+        order = order[valid_categories & above_threshold][:top_k]
+
+        queries = order // cls.CLASSES
+        cx, cy, w, h = dets[0, queries].T
+        x1 = np.clip((cx - w / 2) * width, 0, width)
+        y1 = np.clip((cy - h / 2) * height, 0, height)
+        x2 = np.clip((cx + w / 2) * width, 0, width)
+        y2 = np.clip((cy + h / 2) * height, 0, height)
+
+        boxes = np.stack([x1, y1, x2, y2], axis=1)
+
+        return (
+            _owned(boxes, np.float32),
+            _owned(scores[order], np.float32),
+            _owned(order % cls.CLASSES, np.int64),
+            queries,
+        )
+
+    @classmethod
+    def restore_masks(cls, masks: np.ndarray, queries: np.ndarray, width: int, height: int) -> np.ndarray:
+        """Resize the selected queries' mask logits to source resolution and threshold them to boolean masks."""
+        cls._validate_dimensions(width=width, height=height)
+
+        if masks.dtype != np.float32:
+            raise ValueError(f"expected float32 mask logits, got masks={masks.dtype}")
+
+        if masks.shape != (cls.MASK_SIZE, cls.MASK_SIZE, cls.QUERY_COUNT):
+            raise ValueError(f"unexpected mask logits: {masks.shape}")
+
+        if not np.isfinite(masks).all():
+            raise ValueError("MPK output contains non-finite values")
+
+        unique_queries, inverse = np.unique(queries, return_inverse=True)
+        unique_masks = np.empty((len(unique_queries), height, width), dtype=bool)
+        for start in range(0, len(unique_queries), cls.MASK_CHUNK):
+            chunk = unique_queries[start : start + cls.MASK_CHUNK]
+            chunk_logits = np.ascontiguousarray(masks[:, :, chunk])
+            # cv2.resize matches upstream's bilinear F.interpolate (align_corners=False) and drops a single channel.
+            resized = cv2.resize(chunk_logits, (width, height), interpolation=cv2.INTER_LINEAR)
+            unique_masks[start : start + len(chunk)] = resized.reshape(height, width, len(chunk)).transpose(2, 0, 1) > 0
+
+        return _owned(unique_masks[inverse], bool)
+
+    @classmethod
     def decode(
         cls,
         dets: np.ndarray,
@@ -263,57 +359,12 @@ class RfDetrSegSmall:
         Raises:
             ValueError: If limits, dimensions, output shapes, data types or values are invalid.
         """
-        cls._validate_dimensions(width=width, height=height)
-        cls._validate_limits(top_k=top_k, score_threshold=score_threshold)
-
-        if dets.dtype != np.float32 or labels.dtype != np.float32 or masks.dtype != np.float32:
-            raise ValueError(
-                f"expected float32 decoder outputs, got dets={dets.dtype}, labels={labels.dtype}, masks={masks.dtype}"
-            )
-
-        if dets.shape != (1, cls.QUERY_COUNT, 4) or labels.shape != (1, cls.QUERY_COUNT, cls.CLASSES):
-            raise ValueError(f"unexpected decoder outputs: dets={dets.shape}, labels={labels.shape}")
-
-        if masks.shape != (cls.MASK_SIZE, cls.MASK_SIZE, cls.QUERY_COUNT):
-            raise ValueError(f"unexpected mask logits: {masks.shape}")
-
-        if not (np.isfinite(dets).all() and np.isfinite(labels).all() and np.isfinite(masks).all()):
-            raise ValueError("MPK output contains non-finite values")
-
-        logits = np.clip(labels[0], -80, 80)
-        scores = (1.0 / (1.0 + np.exp(-logits))).ravel()
-
-        # RF-DETR ranks all pairs before dropping unused categories. Only valid detections count toward top_k.
-        order = np.argsort(-scores, kind="stable")[: cls.RANKED_PAIRS]
-
-        valid_categories = ~np.isin(order % cls.CLASSES, cls.UNUSED_CATEGORIES)
-        above_threshold = scores[order] >= score_threshold
-        order = order[valid_categories & above_threshold][:top_k]
-
-        queries = order // cls.CLASSES
-        cx, cy, w, h = dets[0, queries].T
-        x1 = np.clip((cx - w / 2) * width, 0, width)
-        y1 = np.clip((cy - h / 2) * height, 0, height)
-        x2 = np.clip((cx + w / 2) * width, 0, width)
-        y2 = np.clip((cy + h / 2) * height, 0, height)
-
-        instance_masks = np.empty((len(queries), height, width), dtype=bool)
-        for start in range(0, len(queries), cls.MASK_CHUNK):
-            chunk = queries[start : start + cls.MASK_CHUNK]
-            chunk_logits = np.ascontiguousarray(masks[:, :, chunk])
-            # cv2.resize matches upstream's bilinear F.interpolate (align_corners=False) and drops a single channel.
-            resized = cv2.resize(chunk_logits, (width, height), interpolation=cv2.INTER_LINEAR)
-            chunk_masks = resized.reshape(height, width, len(chunk)).transpose(2, 0, 1) > 0
-            instance_masks[start : start + len(chunk)] = chunk_masks
-
-        boxes = np.stack([x1, y1, x2, y2], axis=1)
-
-        return SegPredictions(
-            boxes=_owned(boxes, np.float32),
-            scores=_owned(scores[order], np.float32),
-            category_ids=_owned(order % cls.CLASSES, np.int64),
-            masks=_owned(instance_masks, bool),
+        boxes, scores, category_ids, queries = cls.decode_boxes(
+            dets, labels, width, height, top_k=top_k, score_threshold=score_threshold
         )
+        instance_masks = cls.restore_masks(masks, queries, width, height)
+
+        return SegPredictions(boxes=boxes, scores=scores, category_ids=category_ids, masks=instance_masks)
 
     @staticmethod
     def _validate_dimensions(**dimensions: int) -> None:

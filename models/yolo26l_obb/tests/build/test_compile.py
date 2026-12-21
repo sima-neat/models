@@ -8,6 +8,7 @@ import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import MagicMock
 
 import numpy as np
 import onnx
@@ -21,11 +22,11 @@ def test_letterbox_geometry_matches_ultralytics_rounding(load_script: Callable[[
     calibration = load_script("calibration")
 
     # An edge tile narrower than the input is padded, not scaled.
-    assert calibration.letterbox_geometry(824, 1024) == (1.0, (824, 1024), (100, 0, 100, 0))
+    assert calibration.letterbox_geometry(824, 1024) == ((824, 1024), (100, 0, 100, 0))
     # A whole image smaller than the input scales up.
-    assert calibration.letterbox_geometry(800, 600) == (1.28, (1024, 768), (0, 128, 0, 128))
+    assert calibration.letterbox_geometry(800, 600) == ((1024, 768), (0, 128, 0, 128))
     # An odd padding puts the extra row at the bottom.
-    assert calibration.letterbox_geometry(1024, 1023) == (1.0, (1024, 1023), (0, 0, 0, 1))
+    assert calibration.letterbox_geometry(1024, 1023) == ((1024, 1023), (0, 0, 0, 1))
 
 
 def _ultralytics_windows(width: int, height: int) -> list[tuple[int, int, int, int]]:
@@ -64,7 +65,8 @@ def test_tile_windows_follow_the_ultralytics_dota_split(load_script: Callable[[s
     # The coverage filter never drops a window, so tile_windows leaves it out.
     rng = np.random.default_rng(0)
     for width, height in [*rng.integers(200, 8000, (300, 2)), (1024, 1024), (1025, 300), (300, 1848)]:
-        assert calibration.tile_windows(int(width), int(height)) == _ultralytics_windows(int(width), int(height))
+        expected = _ultralytics_windows(int(width), int(height))
+        assert calibration.tile_windows(int(width), int(height)) == expected
 
 
 LABELS = b"""imagesource:GoogleEarth
@@ -120,8 +122,13 @@ def test_calibration_names_are_the_first_listed_images(
         calibration.calibration_names(empty, 1)
 
 
-def test_calibration_tiles_crop_the_busiest_window(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
+def test_calibration_crops_the_busiest_window_without_the_compiler(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
     cv2 = pytest.importorskip("cv2")
+    # A None entry makes any import of a compiler package fail.
+    for name in ("afe", "sima_utils"):
+        monkeypatch.setitem(sys.modules, name, None)
     calibration = load_script("calibration")
     # The right window of a 2000x1000 image is red and holds two of the three objects.
     image = np.zeros((1000, 2000, 3), np.uint8)
@@ -130,7 +137,7 @@ def test_calibration_tiles_crop_the_busiest_window(tmp_path: Path, load_script: 
     archive = tmp_path / "dota.tgz"
     _cal_archive(archive, {"P0001.png": content.tobytes()}, {"P0001.txt": LABELS}, ["P0001.png"])
 
-    (tile,) = calibration.calibration_tiles(archive, 1)
+    (tile,) = calibration.prepare_calibration_data(archive, 1)
 
     assert tile.shape == (1024, 1024, 3) and tile.dtype == np.float32
     # The 1024x1000 crop is padded by 12 rows above and turns red, in RGB order, from its column 200.
@@ -221,47 +228,38 @@ def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str
         quantize.quantization_config({"precision": "w4a8"})
 
 
-def test_calibration_data_feeds_the_busiest_tiles_to_the_onnx_input(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    calibration = load_script("calibration")
-    samples = np.zeros((2, 1024, 1024, 3), np.float32)
-    requested = []
-    monkeypatch.setattr(calibration, "calibration_tiles", lambda dataset, count: requested.append(count) or samples)
-
-    calibration.prepare_calibration_data(Path("dota.tgz"), 2, "images")
-
-    defines = sys.modules["afe.apis.defines"]
-    generator = sys.modules["sima_utils.data.data_generator"].DataGenerator
-    defines.InputName.assert_called_once_with("images")
-    ((feeds,), _) = generator.call_args
-    assert requested == [2]
-    assert list(feeds) == [defines.InputName.return_value] and feeds[defines.InputName.return_value] is samples
-
-
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a16", "w8a8"])
-def test_only_the_int8_build_quantizes_with_calibration_data(
+def test_only_the_int8_build_quantizes_the_calibration_tiles_at_the_model_input(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_script: Callable[[str], ModuleType],
     profile_id: str,
 ) -> None:
     recipe = load_script("compile")
+    # The stand-in data wrappers pass the {input name: batch} mapping through, and no MPK is written.
+    for name, stand_in in {
+        "load_model": MagicMock(),
+        "onnx_source": MagicMock(),
+        "InputName": str,
+        "DataGenerator": dict,
+        "convert_data_generator_to_iterable": dict,
+    }.items():
+        monkeypatch.setattr(recipe, name, stand_in)
+    dataset = tmp_path / "dota.tgz"
+    tiles = np.zeros((20, 2, 2, 3), np.float32)
     requested = []
-    monkeypatch.setattr(
-        recipe, "prepare_calibration_data", lambda dataset, count, name: requested.append((count, name)) or "data"
-    )
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda *args: requested.append(args) or tiles)
 
     with pytest.raises(RuntimeError, match="expected one MPK"):
-        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile_id, tmp_path / "dota.tgz")
+        recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile_id, dataset)
 
-    quantize = recipe.load_model.return_value.quantize.call_args.kwargs
+    calibration_data = recipe.load_model.return_value.quantize.call_args.kwargs["calibration_data"]
     if profile_id == "w8a8":
-        assert requested == [(20, "images")]
-        assert quantize["calibration_data"] == "data"
+        assert requested == [(dataset, 20)]
+        assert list(calibration_data) == ["images"] and calibration_data["images"] is tiles
     else:
         assert requested == []
-        assert quantize["calibration_data"] is None
+        assert calibration_data is None
 
 
 def test_the_int8_build_requires_a_calibration_dataset(
@@ -279,4 +277,4 @@ def test_compiled_build_holds_one_audited_mpk(
     archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
 
     assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
-    load_script("compile").audit_mpk(archives[0])
+    load_script("utils.compile_helpers").audit_mpk(archives[0])

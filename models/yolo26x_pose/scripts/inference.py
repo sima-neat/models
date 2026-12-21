@@ -5,9 +5,10 @@ Activate the PyNeat environment and unzip the model package into pose/. Then run
     python inference.py --model-package-dir pose --input people.jpg
 
 Each line lists a person scoring at least 0.25, its box corners, and its 17 keypoints in COCO order, as x, y in
-whole image pixels and a visibility score from 0 to 1.
+image pixels and a visibility score from 0 to 1.
 
-Neat letterboxes the image, runs the network and decodes the people.
+Neat runs the network and decodes the people. INT8 builds letterbox the frame in Neat; BF16 builds letterbox to
+640x640 on the CPU before Neat normalization.
 """
 
 # Copied from models/yolo26n_pose/scripts/inference.py
@@ -32,15 +33,18 @@ except ModuleNotFoundError as error:
 
 # The CLI prints only confident people. infer() returns every kept person, as COCO scoring needs.
 DISPLAY_SCORE = 0.25
+FILL = 114
 
 
 class Yolo26xPose:
     """Runs YOLO26x-pose person and keypoint detection on a Modalix DevKit.
 
     Attributes:
-        model: Configured pyneat.Model with Neat letterbox preprocessing and YoloV26Pose box and keypoint decode.
+        model: Configured pyneat.Model with Neat preprocessing and YoloV26Pose box and keypoint decode.
+        uses_cpu_letterbox: True for BF16 builds, which letterbox to 640x640 on the CPU before Neat normalization.
     """
 
+    INPUT_SIZE = 640
     KEYPOINTS = 17
     # Ultralytics' validation settings. The low threshold keeps low-confidence people for COCO precision-recall curves.
     TOP_K = 300
@@ -56,16 +60,24 @@ class Yolo26xPose:
             max_frame_width: Widest RGB frame, in pixels, that infer() accepts.
             max_frame_height: Tallest RGB frame, in pixels, that infer() accepts.
         """
+        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
         mpk = self._find_mpk(Path(model_package_dir))
 
         self.max_frame_width = max_frame_width
         self.max_frame_height = max_frame_height
 
+        probe = pyneat.Model(str(mpk))
+        self.uses_cpu_letterbox = probe.preprocess_requirements().output_dtype == "EVXX_BFLOAT16"
+        del probe
+
         options = pyneat.ModelOptions()
 
         options.preprocess.kind = pyneat.InputKind.Image
-        options.preprocess.input_max_width = max_frame_width
-        options.preprocess.input_max_height = max_frame_height
+        options.preprocess.input_max_width = self.INPUT_SIZE if self.uses_cpu_letterbox else max_frame_width
+        options.preprocess.input_max_height = self.INPUT_SIZE if self.uses_cpu_letterbox else max_frame_height
         options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
         options.preprocess.resize.enable = pyneat.AutoFlag.On
         # The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
@@ -120,12 +132,14 @@ class Yolo26xPose:
 
         return self.people(outputs, width, height)
 
-    @staticmethod
-    def frame_tensor(frame_rgb: np.ndarray) -> Any:
+    def frame_tensor(self, frame_rgb: np.ndarray) -> Any:
         """Copy the RGB frame into the tensor that inference and both benchmarks take."""
         # A cast would turn a float frame scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB frame, got {frame_rgb.dtype} {list(frame_rgb.shape)}")
+
+        if self.uses_cpu_letterbox and frame_rgb.shape[:2] != (self.INPUT_SIZE, self.INPUT_SIZE):
+            frame_rgb = _letterbox(frame_rgb, self.INPUT_SIZE)
 
         # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
         if not frame_rgb.flags.writeable or frame_rgb.strides != (frame_rgb.shape[1] * 3, 3, 1):
@@ -136,19 +150,19 @@ class Yolo26xPose:
             image_format=pyneat.PixelFormat.RGB,
         )
 
-    @classmethod
-    def people(cls, outputs: list[Any], width: int, height: int) -> PosePredictions:
+    def people(self, outputs: list[Any], width: int, height: int) -> PosePredictions:
         """Read Neat's native pose decode of a width x height frame into owned arrays."""
         # Rounding a box can move its far corner one pixel past the frame. Neat already clips the keypoints.
-        decoded = pyneat.decode_pose(outputs, clamp_to=(width, height), strict=True)
+        clamp_to = (self.INPUT_SIZE, self.INPUT_SIZE) if self.uses_cpu_letterbox else (width, height)
+        decoded = pyneat.decode_pose(outputs, clamp_to=clamp_to, strict=True)
         if len(decoded) != 1:
             raise RuntimeError(f"expected one pose result, got {len(decoded)}")
 
         boxes = decoded[0].boxes.to_numpy(copy=True)
         keypoints = decoded[0].keypoints.to_numpy(copy=True)
-        if boxes.ndim != 2 or boxes.shape[1] != 6 or keypoints.shape != (len(boxes), cls.KEYPOINTS, 3):
+        if boxes.ndim != 2 or boxes.shape[1] != 6 or keypoints.shape != (len(boxes), self.KEYPOINTS, 3):
             raise RuntimeError(
-                f"expected [N, 6] boxes with [N, {cls.KEYPOINTS}, 3] keypoints, got {boxes.shape}, {keypoints.shape}"
+                f"expected [N, 6] boxes with [N, {self.KEYPOINTS}, 3] keypoints, got {boxes.shape}, {keypoints.shape}"
             )
 
         if not (np.isfinite(boxes).all() and np.isfinite(keypoints).all()):
@@ -156,6 +170,13 @@ class Yolo26xPose:
 
         if boxes[:, 5].any():
             raise RuntimeError("YOLO26x-pose returned a class other than person")
+
+        if self.uses_cpu_letterbox and (width, height) != (self.INPUT_SIZE, self.INPUT_SIZE):
+            gain, _, (left, top, _, _) = _letterbox_geometry(width, height, self.INPUT_SIZE)
+            boxes[:, [0, 2]] = np.clip((boxes[:, [0, 2]] - left) / gain, 0, width)
+            boxes[:, [1, 3]] = np.clip((boxes[:, [1, 3]] - top) / gain, 0, height)
+            keypoints[:, :, 0] = np.clip((keypoints[:, :, 0] - left) / gain, 0, width)
+            keypoints[:, :, 1] = np.clip((keypoints[:, :, 1] - top) / gain, 0, height)
 
         return PosePredictions(boxes=boxes[:, :4], scores=boxes[:, 4], keypoints=keypoints)
 
@@ -183,15 +204,34 @@ class PosePredictions:
     """People in one frame, best score first, in owned float32 arrays.
 
     Attributes:
-        boxes: (N, 4) x1, y1, x2, y2 in whole frame pixels, inside the frame.
+        boxes: (N, 4) x1, y1, x2, y2 in frame pixels, inside the frame.
         scores: (N,) person confidence from 0 to 1.
-        keypoints: (N, 17, 3) in COCO keypoint order: x and y in whole frame pixels, inside the frame, then a
+        keypoints: (N, 17, 3) in COCO keypoint order: x and y in frame pixels, inside the frame, then a
             visibility score from 0 to 1.
     """
 
     boxes: np.ndarray
     scores: np.ndarray
     keypoints: np.ndarray
+
+
+def _letterbox_geometry(width: int, height: int, size: int) -> tuple[float, tuple[int, int], tuple[int, int, int, int]]:
+    """Return scale, resized (width, height) and (left, top, right, bottom) padding for a centered square."""
+    gain = min(size / height, size / width)
+    resized = (max(1, round(width * gain)), max(1, round(height * gain)))
+    pad_x, pad_y = (size - resized[0]) / 2, (size - resized[1]) / 2
+    # The 0.1 offsets put an odd padding pixel on the right or bottom, as Ultralytics does.
+    padding = (round(pad_x - 0.1), round(pad_y - 0.1), round(pad_x + 0.1), round(pad_y + 0.1))
+    return gain, resized, padding
+
+
+def _letterbox(image: np.ndarray, size: int) -> np.ndarray:
+    """Scale an RGB image to fit size and center it on a gray square."""
+    height, width = image.shape[:2]
+    _, resized, (left, top, right, bottom) = _letterbox_geometry(width, height, size)
+    if resized != (width, height):
+        image = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)
+    return cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))
 
 
 def _read_rgb(path: Path) -> np.ndarray:

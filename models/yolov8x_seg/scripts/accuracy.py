@@ -27,22 +27,18 @@ the COCO detection evaluation (https://cocodataset.org/#detection-eval):
   boxes and probabilities cropped at 160x160 can change AP and AR.
 """
 
-# Copied from models/yolov8x_seg/scripts/accuracy.py
+# Copied from models/yolov8n_seg/scripts/accuracy.py
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import io
-import json
 import multiprocessing
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import model_report
 import numpy as np
 from calibration import decode_image
 from faster_coco_eval import COCO, COCOeval_faster
@@ -51,6 +47,16 @@ from inference import Yolov8xSeg
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
+from utils.accuracy_helpers import (
+    RunnerQueue,
+    coco_stats,
+    log_progress,
+    parse_args,
+    parse_mpks,
+    prefetched,
+    run_lengths,
+    save_report,
+)
 
 # Host scoring and the FP32 baseline load without the DevKit runtime.
 try:
@@ -84,41 +90,14 @@ METRICS = {
     "bbox": {"coco_box_map": "AP_all", "coco_box_ap50": "AP_50"},
 }
 MAX_DETECTIONS = [1, 10, 100]
-# Decode images on worker threads while Neat processes the queued frames.
-WORKERS = 4
-PREFETCH = 8
 # Restoring and encoding up to 300 masks per image is Python work, so it runs in processes beside inference.
 MASK_WORKERS = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
 QUEUE_DEPTH = 4
-PULL_TIMEOUT_MS = 120_000
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args(argv)
-
-    if "=" not in args.dataset:
-        parser.error("--dataset must be <id>=<extracted directory>")
-
-    args.dataset_id, dataset_dir = args.dataset.split("=", 1)
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
 
 
 def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int, np.ndarray]:
+    """Return the ground truth, the sampled image IDs, the number they are drawn from and the category IDs by class."""
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset / ANNOTATIONS))
 
@@ -136,28 +115,65 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int
     return ground_truth, image_ids, len(available), categories
 
 
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
+def predict(
+    model: Yolov8xSeg, image_dir: Path, records: list[dict], categories: np.ndarray
+) -> tuple[list[dict], float]:
+    """Return every detection as a COCO result, in dataset order, and the seconds the loop took.
 
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
+    The timed loop includes image loading, runner startup, inference, decoding, mask restoration and the worker
+    processes' startup and shutdown.
+    """
 
-        while pending:
-            yield pending.popleft().result()
+    def load_image(record: dict) -> np.ndarray:
+        image = decode_image((image_dir / record["file_name"]).read_bytes())
 
+        # The model maps detections onto the decoded image, and COCO scores them against the annotated size.
+        annotated = (record["height"], record["width"])
+        if image.shape[:2] != annotated:
+            raise ValueError(f"{record['file_name']} decodes to {image.shape[:2]}, annotated as {annotated}")
 
-def run_lengths(region: np.ndarray, top: int, left: int, height: int, width: int) -> list[int]:
-    """Uncompressed COCO RLE counts (column-major, background first) of an image that is zero outside region."""
-    padded = np.zeros(region.shape[1] * height + 2, dtype=bool)
-    padded[1:-1].reshape(region.shape[1], height)[:, top : top + region.shape[0]] = region.T
-    changes = np.flatnonzero(padded[1:] != padded[:-1]) + left * height
-    # A run that reaches the last pixel already ends at width * height.
-    if not changes.size or changes[-1] < width * height:
-        changes = np.append(changes, width * height)
-    return np.diff(changes, prepend=0).tolist()
+        return image
+
+    def collect() -> None:
+        """Decode the oldest queued result and send its masks to a worker process."""
+        record, sample = queue.pull()
+        boxes, input_masks = model.detections(sample.tensors, record["width"], record["height"])
+        restoring.append(workers.submit(coco_results, boxes, input_masks, record, categories))
+        if len(restoring) > 2 * MASK_WORKERS:
+            image_results.append(restoring.popleft().result())
+
+        log_progress(len(image_results) + len(restoring), len(records), started)
+
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    image_results = []
+    restoring = deque()
+    started = time.monotonic()
+    with RunnerQueue(model.model, options) as queue:
+        spawn = multiprocessing.get_context("spawn")
+        images = prefetched(load_image, records)
+        with ProcessPoolExecutor(MASK_WORKERS, mp_context=spawn) as workers, contextlib.closing(images):
+            for record, image in zip(records, images, strict=True):
+                tensor = model.frame_tensor(image)
+                if queue.full:
+                    collect()
+                queue.push(tensor, record)
+
+            queue.close_input()
+            while queue.in_flight:
+                collect()
+
+            while restoring:
+                image_results.append(restoring.popleft().result())
+
+        elapsed = time.monotonic() - started
+
+    detections = [result for results in image_results for result in results]
+    if not detections:
+        raise SystemExit("the model produced no detections")
+
+    return detections, elapsed
 
 
 def coco_results(boxes: np.ndarray, input_masks: np.ndarray, record: dict, categories: np.ndarray) -> list[dict]:
@@ -184,104 +200,6 @@ def coco_results(boxes: np.ndarray, input_masks: np.ndarray, record: dict, categ
     ]
 
 
-def predict(
-    model: Yolov8xSeg, image_dir: Path, records: list[dict], categories: np.ndarray
-) -> tuple[list[dict], float]:
-    """Queue frames on the model's configured runner, restore masks in worker processes and time the loop.
-
-    The runner returns results in push order, so each result belongs to the oldest frame in flight. COCO results
-    are collected in the same order. The timed loop includes image loading, runner startup, inference, mask
-    restoration and the worker processes' startup and shutdown.
-    """
-
-    def load_image(record: dict) -> np.ndarray:
-        image = decode_image((image_dir / record["file_name"]).read_bytes())
-
-        # The model maps detections onto the decoded image, and COCO scores them against the annotated size.
-        annotated = (record["height"], record["width"])
-        if image.shape[:2] != annotated:
-            raise ValueError(f"{record['file_name']} decodes to {image.shape[:2]}, annotated as {annotated}")
-
-        return image
-
-    def collect() -> None:
-        # Keep the frame tensor until its result arrives: the runner may still read it.
-        record, _ = in_flight.popleft()
-        sample = runner.pull(PULL_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(f"no result for image {record['id']} within {PULL_TIMEOUT_MS} ms")
-
-        boxes, input_masks = model.detections(sample.tensors, record["width"], record["height"])
-        restoring.append(workers.submit(coco_results, boxes, input_masks, record, categories))
-        if len(restoring) > 2 * MASK_WORKERS:
-            image_results.append(restoring.popleft().result())
-
-        count = len(image_results) + len(restoring)
-        if count == 1 or count % 250 == 0 or count == total:
-            ms_per_image = (time.monotonic() - started) * 1000 / count
-            log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
-
-    options = pyneat.RunOptions()
-    options.queue_depth = QUEUE_DEPTH
-
-    image_results: list[list[dict]] = []
-    in_flight = deque()
-    restoring = deque()
-    total = len(records)
-    runner = None
-
-    started = time.monotonic()
-    try:
-        spawn = multiprocessing.get_context("spawn")
-        images = prefetched(load_image, records)
-        with ProcessPoolExecutor(MASK_WORKERS, mp_context=spawn) as workers, contextlib.closing(images):
-            for record, image in zip(records, images, strict=True):
-                tensor = model.frame_tensor(image)
-                if runner is None:
-                    runner = model.model.build([tensor], run_options=options)
-
-                if len(in_flight) == QUEUE_DEPTH:
-                    collect()
-
-                if not runner.push([tensor]):
-                    raise RuntimeError(f"the runner rejected image {record['id']}")
-                in_flight.append((record, tensor))
-
-            if runner is not None:
-                runner.close_input()
-                while in_flight:
-                    collect()
-
-            while restoring:
-                image_results.append(restoring.popleft().result())
-
-        elapsed = time.monotonic() - started
-    finally:
-        if runner is not None:
-            runner.close()
-
-    detections = [result for results in image_results for result in results]
-    if not detections:
-        raise SystemExit("the model produced no detections")
-
-    return detections, elapsed
-
-
-def coco_stats(scorer: COCOeval_faster, metrics: dict[str, str]) -> dict[str, float]:
-    """Return every declared metric by its COCOeval label; COCOeval reports -1 for an empty object-size range."""
-    if list(scorer.params.maxDets) != MAX_DETECTIONS:
-        raise ValueError(f"expected COCOeval maxDets {MAX_DETECTIONS}, got {scorer.params.maxDets}")
-
-    labelled = scorer.stats_as_dict
-    stats = {name: float(labelled[label]) for name, label in metrics.items()}
-
-    empty = [name for name, value in stats.items() if value < 0]
-    if empty:
-        raise SystemExit(f"no ground-truth objects to score for: {', '.join(empty)}")
-
-    return stats
-
-
 def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -> tuple[dict[str, float], float]:
     """Score masks and boxes from one result set on the sampled images, as Ultralytics does."""
     started = time.monotonic()
@@ -295,37 +213,15 @@ def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -
         scorer.evaluate()
         scorer.accumulate()
         scorer.summarize()
-        stats.update(coco_stats(scorer, metrics))
+        stats.update(coco_stats(scorer, metrics, MAX_DETECTIONS))
 
     scoring_seconds = time.monotonic() - started
 
     return stats, scoring_seconds
 
 
-def save_report(
-    args: argparse.Namespace, stats: dict[str, float], evaluated: int, available: int, details: dict
-) -> None:
-    """Save model-report.json and print the rounded metrics as the last line on stdout."""
-    report = model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": stats,
-                "split": IMAGES,
-                "evaluated_samples": evaluated,
-                "available_samples": available,
-                "details": details,
-            }
-        }
-    )
-    report.save(args.output)
-
-    measured = report.document["datasets"][args.dataset_id]["metrics"]
-    rounded = {name: round(value, 4) for name, value in measured.items()}
-    print(json.dumps(rounded))
-
-
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    args = parse_args(argv, __doc__)
     mpk = parse_mpks(args.mpk)
 
     ground_truth, image_ids, available, categories = load_dataset(args.dataset_dir, args.limit)
@@ -336,12 +232,16 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    details = {
-        "detections": len(detections),
-        "inference_seconds": round(inference_seconds, 1),
-        "scoring_seconds": round(scoring_seconds, 1),
-    }
-    save_report(args, stats, len(image_ids), available, details)
+    save_report(
+        args,
+        stats,
+        split=IMAGES,
+        evaluated_samples=len(image_ids),
+        available_samples=available,
+        detections=len(detections),
+        inference_seconds=inference_seconds,
+        scoring_seconds=scoring_seconds,
+    )
 
     return 0
 

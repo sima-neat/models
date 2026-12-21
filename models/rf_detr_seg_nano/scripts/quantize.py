@@ -15,14 +15,11 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections import defaultdict
-from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import onnx
 from model_utils.compile import component_parameters
-from onnx import helper
 from surgery import (
     BACKBONE_BLOCKS,
     BOXES,
@@ -30,11 +27,9 @@ from surgery import (
     FEATURES,
     GLOBAL_ATTENTION_BLOCKS,
     SCORES,
-    _index,
-    _producer,
-    _require,
-    _sole_reader,
 )
+from utils.compile_helpers import backbone_blocks, insert_precision_hints, precision_marks, readers, upstream_nodes
+from utils.surgery_helpers import index_graph, require
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
@@ -43,7 +38,7 @@ MODEL_DIR = Path(__file__).resolve().parents[1]
 COMPONENT_IDS = ("backbone", "decoder")
 # Backbone regions a mixed build profile can run BF16 in an otherwise INT8 backbone.
 BACKBONE_BF16_REGIONS = ("residual", "attention_global", "projector", "head", "outputs")
-# The decoder's transformer computes the boxes and class logits; the mask head and mask product that only
+# The decoder's transformer computes the boxes and class logits, while the mask head and mask product that only
 # the masks need stay INT8.
 DECODER_BF16_REGIONS = ("transformer", "outputs")
 COMPONENT_BF16_REGIONS = {"backbone": BACKBONE_BF16_REGIONS, "decoder": DECODER_BF16_REGIONS}
@@ -116,8 +111,8 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str, component_id:
 
     marked = copy.deepcopy(model)
     find_regions = {"backbone": _backbone_region_operations, "decoder": _decoder_region_operations}[component_id]
-    marks = _precision_marks(marked, _promoted(find_regions(marked), regions))
-    _insert_precision_hints(marked, marks)
+    marks = precision_marks(marked, _promoted(find_regions(marked), regions), LAYOUT_OPS)
+    insert_precision_hints(marked, marks)
     onnx.checker.check_model(marked)
 
     bf16_marks = list(marks.values()).count("bfloat16")
@@ -153,124 +148,46 @@ def component_bf16_regions(profile_id: str, profile_parameters: dict[str, dict[s
     return regions
 
 
-def _readers(users: defaultdict[str, list[onnx.NodeProto | None]], value: str) -> list[onnx.NodeProto | None]:
-    """Return the operations that read value, looking through layout operations; None is a graph output."""
-    readers = []
-    for user in users[value]:
-        if user is not None and user.op_type in LAYOUT_OPS:
-            for output in user.output:
-                readers.extend(_readers(users, output))
-        else:
-            readers.append(user)
-
-    return readers
-
-
-def _upstream(
-    producers: dict[str, onnx.NodeProto], values: list[str], stops: Collection[str] = ()
-) -> list[onnx.NodeProto]:
-    """Return the operations that compute values from the graph inputs, constants and stops."""
-    upstream, pending = {}, list(values)
-    while pending:
-        value = pending.pop()
-        node = producers.get(value)
-        if value in stops or node is None or node.name in upstream:
-            continue
-        upstream[node.name] = node
-        pending.extend(node.input)
-
-    return list(upstream.values())
-
-
-def _backbone_blocks(model: onnx.ModelProto) -> list[dict[str, Any]]:
-    """Find each encoder block's attention, normalizations, LayerScales and residual Adds by structure."""
-    graph = _index(onnx.shape_inference.infer_shapes(model))
-    blocks = []
-    for softmax in model.graph.node:
-        if softmax.op_type != "Softmax" or "/backbone/" not in softmax.name:
-            continue
-
-        qk = _producer(graph.producers, softmax.input[0], "MatMul")
-        pv = _sole_reader(graph.users, softmax, "MatMul")
-
-        # Q = Transpose(Reshape(Add(bias, MatMul(norm1(x), weight)))).
-        q_heads = _producer(graph.producers, _producer(graph.producers, qk.input[0], "Transpose").input[0], "Reshape")
-        q_bias = _producer(graph.producers, q_heads.input[0], "Add")
-        q_projection = _producer(
-            graph.producers, next(name for name in q_bias.input if name not in graph.constants), "MatMul"
-        )
-        norm1 = _producer(graph.producers, q_projection.input[0], "LayerNormalization")
-
-        (dense,) = _readers(graph.users, pv.output[0])
-        _require(dense is not None and dense.op_type == "MatMul", f"attention output projection after {pv.name}")
-        (scale1,) = _readers(graph.users, _sole_reader(graph.users, dense, "Add").output[0])
-        _require(scale1 is not None and scale1.op_type == "Mul", f"LayerScale after {dense.name}")
-        residual1 = _sole_reader(graph.users, scale1, "Add")
-
-        # The attention residual feeds the MLP's normalization and its residual Add.
-        following = {node.op_type: node for node in graph.users[residual1.output[0]] if node is not None}
-        _require(
-            len(graph.users[residual1.output[0]]) == 2 and sorted(following) == ["Add", "LayerNormalization"],
-            f"MLP normalization and residual after {residual1.name}",
-        )
-        residual2 = following["Add"]
-        scale2 = _producer(
-            graph.producers, next(name for name in residual2.input if name != residual1.output[0]), "Mul"
-        )
-
-        blocks.append(
-            {
-                "windows": graph.shapes[qk.input[0]][0],
-                "attention": [qk, softmax, pv],
-                "residual": [norm1, scale1, residual1, following["LayerNormalization"], scale2, residual2],
-            }
-        )
-
-    _require(len(blocks) == BACKBONE_BLOCKS, f"expected {BACKBONE_BLOCKS} backbone blocks, found {len(blocks)}")
-
-    return blocks
-
-
 def _backbone_region_operations(model: onnx.ModelProto) -> dict[str, list[onnx.NodeProto]]:
     """Find the operations of each backbone BF16 region by structure."""
-    graph = _index(model)
-    blocks = _backbone_blocks(model)
+    graph = index_graph(model)
+    blocks = backbone_blocks(model, BACKBONE_BLOCKS, LAYOUT_OPS)
     residual = [node for block in blocks for node in block["residual"]]
     norms = {node.name for node in residual if node.op_type == "LayerNormalization"}
 
-    # Each feature tap normalizes a block's output for the projector; the projector region starts after them.
+    # Each feature tap normalizes a block's output for the projector, and the projector region starts after them.
     taps = [
         reader
         for block in blocks
         for reader in graph.users[block["residual"][-1].output[0]]
         if reader is not None and reader.op_type == "LayerNormalization" and reader.name not in norms
     ]
-    _require(len(taps) == FEATURE_TAPS, f"expected {FEATURE_TAPS} feature taps, found {len(taps)}")
+    require(len(taps) == FEATURE_TAPS, f"expected {FEATURE_TAPS} feature taps, found {len(taps)}")
 
     attention = [node for block in blocks if block["windows"] == 1 for node in block["attention"]]
-    _require(len(attention) == 3 * GLOBAL_ATTENTION_BLOCKS, f"expected {GLOBAL_ATTENTION_BLOCKS} global blocks")
+    require(len(attention) == 3 * GLOBAL_ATTENTION_BLOCKS, f"expected {GLOBAL_ATTENTION_BLOCKS} global blocks")
 
     return {
         "residual": residual,
         "attention_global": attention,
-        "projector": _upstream(graph.producers, [FEATURES], {tap.output[0] for tap in taps}),
-        "head": _upstream(graph.producers, [SCORES, BOXES], {FEATURES}),
+        "projector": upstream_nodes(graph.producers, [FEATURES], {tap.output[0] for tap in taps}),
+        "head": upstream_nodes(graph.producers, [SCORES, BOXES], {FEATURES}),
         # The operations whose results leave the backbone, and the layout operations after them.
-        "outputs": [node for node in model.graph.node if None in _readers(graph.users, node.output[0])],
+        "outputs": [node for node in model.graph.node if None in readers(graph.users, node.output[0], LAYOUT_OPS)],
     }
 
 
 def _decoder_region_operations(model: onnx.ModelProto) -> dict[str, list[onnx.NodeProto]]:
     """Find the operations of each decoder BF16 region by structure."""
-    graph = _index(model)
-    transformer = _upstream(graph.producers, ["dets", "labels"])
+    graph = index_graph(model)
+    transformer = upstream_nodes(graph.producers, ["dets", "labels"])
     softmaxes = sum(node.op_type == "Softmax" for node in transformer)
-    _require(softmaxes == DECODER_SOFTMAXES, f"expected {DECODER_SOFTMAXES} decoder softmaxes, found {softmaxes}")
+    require(softmaxes == DECODER_SOFTMAXES, f"expected {DECODER_SOFTMAXES} decoder softmaxes, found {softmaxes}")
 
     return {
         "transformer": transformer,
         # The operations whose results leave the decoder, and the layout operations after them.
-        "outputs": [node for node in model.graph.node if None in _readers(graph.users, node.output[0])],
+        "outputs": [node for node in model.graph.node if None in readers(graph.users, node.output[0], LAYOUT_OPS)],
     }
 
 
@@ -284,45 +201,3 @@ def _promoted(region_operations: dict[str, list[onnx.NodeProto]], regions: list[
     outputs = {node.name for node in region_operations["outputs"]}
 
     return promoted | outputs if "outputs" in regions else promoted - outputs
-
-
-def _precision_marks(model: onnx.ModelProto, promoted: set[str]) -> dict[str, str]:
-    """Mark the promoted operations bfloat16 and the operations that first read their results int8.
-
-    AFE gives an AnnotatePrecision's precision to the operation producing its input, and each later
-    operation takes the precision its inputs share, so an INT8 mark on each first reader ends a region.
-    """
-    users = _index(model).users
-    marks = dict.fromkeys(promoted, "bfloat16")
-    for node in model.graph.node:
-        if node.name in promoted:
-            for reader in _readers(users, node.output[0]):
-                if reader is not None and reader.name not in promoted:
-                    marks[reader.name] = "int8"
-
-    return marks
-
-
-def _insert_precision_hints(model: onnx.ModelProto, marks: dict[str, str]) -> None:
-    """Follow each marked operation with an AnnotatePrecision of its mark; readers keep the value names."""
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            _require(len(node.output) == 1, f"one output to annotate at {node.name}")
-            value = node.output[0]
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision=marks[node.name],
-                )
-            )
-
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))

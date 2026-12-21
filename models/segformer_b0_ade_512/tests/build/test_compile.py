@@ -65,11 +65,11 @@ def test_calibration_draws_a_seeded_sample_from_cal2017_only(
     files["val2017/x.jpg"] = _jpeg(64, 48)
     archive = _write_archive(tmp_path / "coco.tgz", files)
 
-    samples = calibration.calibration_samples(archive, 4)
+    samples = calibration.prepare_calibration_data(archive, 4)
 
     assert samples.shape == (4, 512, 512, 3)
     with pytest.raises(ValueError, match="cannot select 7 calibration images from 6"):
-        calibration.calibration_samples(archive, 7)
+        calibration.prepare_calibration_data(archive, 7)
 
 
 def test_fidelity_selection_is_the_declared_seeded_val2017_sample(
@@ -117,7 +117,7 @@ def test_each_declared_build_profile_has_its_quantization(
         }
         assert "calibration_samples" not in parameters
     else:
-        # Both W8A8 profiles share one configuration; only the mixed one marks regions.
+        # Both W8A8 profiles share one configuration, and only the mixed one marks regions.
         assert config == {
             "calibration_method": ("histogram_mse", 2048),
             "activation_quantization_scheme": ("int", {"asymmetric": True, "per_channel": False, "bits": 8}),
@@ -207,7 +207,7 @@ def test_marked_precision_check_names_each_operation_off_its_mark(
     monkeypatch.setattr(recipe, "QuantizationPrecision", _Precision)
     int8, bf16 = _Precision.INT_8, _Precision.BFLOAT_16
     # A marked LayerNorm lowered as its normalization, which takes its INT8 input's precision, and its BF16 scale and
-    # shift, which AFE names no source for; AFE then ran the Linear layer reading it BF16 despite its INT8 mark, and the
+    # shift, which AFE names no source for. AFE then ran the Linear layer reading it BF16 despite its INT8 mark, and the
     # softmax INT8 despite its BF16 mark. The softmax's reader has no precision of its own (AFE's EmptyValue).
     nodes = [
         _quantized_node("conv", "ConvAddActivationOp", int8, ["/model/embed/Conv"]),
@@ -223,7 +223,7 @@ def test_marked_precision_check_names_each_operation_off_its_mark(
     marks = {"/model/embed/LayerNormalization": "bfloat16", "/model/query/Add": "int8", "/model/Softmax": "bfloat16"}
 
     with pytest.raises(RuntimeError, match="marked precision") as failed:
-        recipe._check_precision(quantized, marks, ["attention_core", "norms", "gelu"])
+        recipe.require_mixed_precision(quantized, marks, ["attention_core", "norms", "gelu"])
 
     assert str(failed.value).splitlines()[1:] == [
         "query (ConvAddActivationOp): bfloat16, expected ['int8'] from ['/model/query/MatMul', '/model/query/Add']",
@@ -232,21 +232,23 @@ def test_marked_precision_check_names_each_operation_off_its_mark(
 
 
 def test_logits_come_back_in_onnx_order(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-    logits = np.random.RandomState(0).normal(size=recipe.LOGITS_SHAPE)
+    helpers = load_script("utils.compile_helpers")
+    logits = np.random.RandomState(0).normal(size=helpers.LOGITS_SHAPE)
 
-    np.testing.assert_array_equal(recipe._logits([logits.transpose(0, 2, 3, 1)]), logits)
-    np.testing.assert_array_equal(recipe._logits([logits]), logits)
+    np.testing.assert_array_equal(helpers.logits_to_nchw([logits.transpose(0, 2, 3, 1)]), logits)
+    np.testing.assert_array_equal(helpers.logits_to_nchw([logits]), logits)
     with pytest.raises(RuntimeError, match="unexpected logits shape"):
-        recipe._logits([logits[:, :, :64]])
+        helpers.logits_to_nchw([logits[:, :, :64]])
 
 
 def test_fidelity_compares_the_quantized_logits_with_the_onnx_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
+    helpers = load_script("utils.compile_helpers")
     fidelity = recipe.load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]
-    images = {"val2017/a.jpg": 1.0, "val2017/b.jpg": 2.0}
+    values = [1.0, 2.0]
+    images = [np.full((512, 512, 3), value, np.float32) for value in values]
     onnx_inputs = []
 
     class Session:
@@ -255,7 +257,7 @@ def test_fidelity_compares_the_quantized_logits_with_the_onnx_source(
 
         def run(self, outputs: None, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
             onnx_inputs.append(feeds["pixel_values"].shape)
-            return [np.full(recipe.LOGITS_SHAPE, feeds["pixel_values"][0, 0, 0, 0], np.float32)]
+            return [np.full(helpers.LOGITS_SHAPE, feeds["pixel_values"][0, 0, 0, 0], np.float32)]
 
     def channels_last_logits(value: float) -> np.ndarray:
         logits = np.full((1, 128, 128, 150), value, np.float32)
@@ -264,10 +266,8 @@ def test_fidelity_compares_the_quantized_logits_with_the_onnx_source(
 
     candidate = MagicMock()
     # The compiler returns the logits channels-last. Each image's last class comes back 1 too high.
-    candidate.execute.side_effect = [[channels_last_logits(value)] for value in images.values()]
-    monkeypatch.setattr(recipe, "fidelity_names", lambda dataset, seed, offset, samples: list(images))
-    monkeypatch.setattr(recipe, "read_images", lambda dataset, names: dict(images))
-    monkeypatch.setattr(recipe, "preprocess_image", lambda value: np.full((512, 512, 3), value, np.float32))
+    candidate.execute.side_effect = [[channels_last_logits(value)] for value in values]
+    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset, selection: images)
     monkeypatch.setattr(recipe, "ort", MagicMock(InferenceSession=Session))
 
     report = recipe.measure_fidelity(tmp_path / "model.onnx", candidate, tmp_path / "val", fidelity, "w8a8")
@@ -278,13 +278,6 @@ def test_fidelity_compares_the_quantized_logits_with_the_onnx_source(
     assert metric["name"] == "logits"
     assert metric["max_absolute_error"] == 1.0
     assert metric["mean_absolute_error"] == pytest.approx(1 / 150)
-
-
-def test_mpk_interface_is_the_float32_onnx_interface(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
-
-    assert recipe.INPUT_BYTES == {"pixel_values": 3 * 512 * 512 * 4}
-    assert recipe.OUTPUT_BYTES == [150 * 128 * 128 * 4]
 
 
 @pytest.mark.parametrize(
@@ -443,8 +436,10 @@ def block_precision(load_script: Callable[[str], ModuleType], monkeypatch: pytes
     return quantize
 
 
-def test_each_region_finds_its_operations_in_a_block(block_precision: ModuleType) -> None:
-    graph = block_precision._index(_segformer_block_graph())
+def test_each_region_finds_its_operations_in_a_block(
+    load_script: Callable[[str], ModuleType], block_precision: ModuleType
+) -> None:
+    graph = load_script("utils.compile_helpers").index_graph(_segformer_block_graph())
     found = {
         region: sorted(node.name for node in find(graph)) for region, find in block_precision.REGION_OPERATIONS.items()
     }
@@ -486,7 +481,7 @@ def test_attention_and_norm_marks_end_at_their_first_int8_readers(block_precisio
 def test_gelu_marks_end_at_the_second_linear_layer(block_precision: ModuleType) -> None:
     marks = block_precision.precision_marks(_segformer_block_graph(), ["gelu"])
 
-    # The depthwise convolution and both Linear layers of the Mix-FFN stay INT8; no mark splits the GELU pattern.
+    # The depthwise convolution and both Linear layers of the Mix-FFN stay INT8, and no mark splits the GELU pattern.
     assert [name for name, precision in marks.items() if precision == "bfloat16"] == [
         "/block.0.0/mlp/intermediate_act_fn/Mul_1"
     ]
@@ -556,9 +551,14 @@ def test_compile_model_quantizes_and_compiles_the_profile_graph(
     checked = []
     monkeypatch.setattr(recipe, "onnx_source", importer)
     monkeypatch.setattr(recipe, "load_model", lambda imported, target: Loaded())
-    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count, name: (name, path, count))
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count: (path, count))
+    monkeypatch.setattr(recipe, "InputName", str)
+    monkeypatch.setattr(recipe, "DataGenerator", dict)
+    monkeypatch.setattr(recipe, "convert_data_generator_to_iterable", lambda generator: generator)
     monkeypatch.setattr(recipe, "audit_mpk", lambda archive: None)
-    monkeypatch.setattr(recipe, "_check_precision", lambda quantized, marks, regions: checked.append((marks, regions)))
+    monkeypatch.setattr(
+        recipe, "require_mixed_precision", lambda quantized, marks, regions: checked.append((marks, regions))
+    )
 
     archive, _ = recipe.compile_model(source, tmp_path / "build", profile_id, dataset)
 
@@ -567,7 +567,7 @@ def test_compile_model_quantizes_and_compiles_the_profile_graph(
     assert seen["importer"] == {"shape_dict": {"pixel_values": (1, 3, 512, 512)}, "layout": "NCHW"}
     parameters = block_precision.component_parameters(recipe.MODEL_DIR, profile_id, "model")
     assert seen["quantize"]["quantization_config"] == block_precision.quantization_config(parameters)
-    assert seen["quantize"]["calibration_data"] == (None if dataset is None else ("pixel_values", dataset, 20))
+    assert seen["quantize"]["calibration_data"] == (None if dataset is None else {"pixel_values": (dataset, 20)})
     # Only the mixed profile compiles a marked copy and checks the precision AFE applied against its marks.
     assert source.read_bytes() == published
     if profile_id == "w8a8_mixed":

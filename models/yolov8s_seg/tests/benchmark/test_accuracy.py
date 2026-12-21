@@ -16,8 +16,8 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
     assert accuracy["datasets"]["coco-2017-val"]["evaluated_samples"] == 5000
 
 
-# YOLOv8s-seg's tests cover the mask geometry and queued scoring that this model shares with it, and YOLOv8n-seg's
-# the baseline decoder.
+# YOLO26n-seg's tests cover the mask geometry and queued scoring that this model shares with it, and YOLOv8n-seg's
+# cover the baseline decoder.
 
 
 def test_cli_prints_confident_detections_with_masks_in_image_pixels(

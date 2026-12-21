@@ -26,9 +26,7 @@ output directory.
 
 from __future__ import annotations
 
-import json
 import logging
-import math
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -40,32 +38,32 @@ import onnxruntime as ort
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
 from afe.core.configs import QuantizationPrecision
+from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from calibration import IMAGE_SIZE, INPUT, fidelity_names, prepare_calibration_data, preprocess_image
-from model_inputs.images import read_images
+from calibration import INPUT, fidelity_samples, prepare_calibration_data
 from model_registry.model import load_model as load_metadata
 from model_utils.compile import (
     compiler_log_level,
     component_parameters,
     find_one_mpk,
     parse_arguments,
-    read_mpk_manifest,
     temporary_build_dir,
 )
 from model_utils.fidelity import fidelity_report
-from onnx import helper
 from quantize import apply_mixed_precision, quantization_config
+from sima_utils.data.data_generator import DataGenerator
+from utils.compile_helpers import (
+    INPUT_SHAPE,
+    annotated_precisions,
+    audit_mpk,
+    logits_to_nchw,
+    save_fidelity_report,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "segformer_b0_ade_512"
 COMPONENT_ID = "model"
-INPUT_SHAPE = (1, 3, IMAGE_SIZE, IMAGE_SIZE)
-CLASS_COUNT = 150
-LOGITS_SHAPE = (1, CLASS_COUNT, IMAGE_SIZE // 4, IMAGE_SIZE // 4)
-# MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
-INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
-OUTPUT_BYTES = [math.prod(LOGITS_SHAPE) * 4]
-# In the mixed build, four patch-embedding LayerNorms normalize INT8 inputs; the other 20 normalize BF16 inputs.
+# In the mixed build, four patch-embedding LayerNorms normalize INT8 inputs, while the other 20 normalize BF16 inputs.
 # AFE lowers all 24 marked LayerNorms' scale and shift as BF16 convolutions.
 # Unfused GELUs are identified by their Erf operation.
 REGION_BF16_OPERATIONS = {
@@ -87,7 +85,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
         if dataset is None:
             raise ValueError(f"{profile_id} requires --dataset: a dataset-registry archive or an equivalent directory")
 
-        calibration_data = prepare_calibration_data(dataset, int(parameters["calibration_samples"]), INPUT)
+        samples = prepare_calibration_data(dataset, int(parameters["calibration_samples"]))
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
 
     component_dir = output_dir / COMPONENT_ID
     component_dir.mkdir(parents=True, exist_ok=False)
@@ -111,7 +110,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
             log_level=compiler_log_level(),
         )
         if marks:
-            _check_precision(quantized, marks, parameters["bf16_regions"])
+            require_mixed_precision(quantized, marks, parameters["bf16_regions"])
 
         quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
 
@@ -123,40 +122,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
     return archive, quantized
 
 
-def main() -> int:
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    # force replaces any handler an import installed first, which would otherwise drop these lines from the job log.
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-
-    fidelity = load_metadata(MODEL_DIR)["numerical_fidelity"]
-    (model,) = arguments.models
-    archive, quantized = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
-    print(f"Compiled MPK: {archive}", flush=True)
-
-    logging.info("Measuring numerical fidelity on %d images", fidelity["selection"]["samples"])
-    report = measure_fidelity(model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile)
-    (arguments.output_dir / "fidelity.json").write_text(
-        json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    logging.info("Fidelity: %s", report["metrics"][0])
-
-    return 0
-
-
-def annotated_precisions(graph: onnx.ModelProto) -> dict[str, str]:
-    """The precision each AnnotatePrecision node in graph gives the operation that produces its input, by name."""
-    producers = {value: node.name for node in graph.graph.node for value in node.output}
-
-    return {
-        producers[node.input[0]]: helper.get_attribute_value(attribute).decode()
-        for node in graph.graph.node
-        if node.op_type == "AnnotatePrecision"
-        for attribute in node.attribute
-        if attribute.name == "precision"
-    }
-
-
-def _check_precision(quantized: Any, marks: dict[str, str], regions: list[str]) -> None:
+def require_mixed_precision(quantized: Any, marks: dict[str, str], regions: list[str]) -> None:
     """Verify source precision marks and the BF16 operation counts after AFE lowering."""
     bf16, mismatches = Counter(), []
     for node in quantized._net.iter_nodes_recursive():
@@ -169,7 +135,7 @@ def _check_precision(quantized: Any, marks: dict[str, str], regions: list[str]) 
         if precision == QuantizationPrecision.BFLOAT_16:
             bf16[kind] += 1
 
-        # LayerNorm's mark applies to its affine convolution; its normalization is checked by count.
+        # LayerNorm's mark applies to its affine convolution, and its normalization is checked by count.
         if kind == "LayerNormOp":
             continue
 
@@ -200,61 +166,23 @@ def _require_bf16_regions(bf16: Counter[str], regions: list[str]) -> None:
         raise RuntimeError(f"expected BF16 operations by region {expected}, found {found}")
 
 
-def audit_mpk(archive: Path) -> None:
-    """Require the whole network on one MLA segment, with no host code, and the declared interface."""
-    names, manifest = read_mpk_manifest(archive)
-    elfs = [name for name in names if name.endswith(".elf")]
-    shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
-    plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
-    mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
-    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU", "CPU"}]
-    if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins:
-        raise RuntimeError(
-            f"invalid MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, host={len(host_plugins)}, "
-            f"shared_objects={shared_objects}"
-        )
-
-    inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
-    if inputs != INPUT_BYTES:
-        raise RuntimeError(f"MPK input interface mismatch: {inputs}")
-
-    outputs = [node.get("size") for node in (plugins[-1] if plugins else {}).get("output_nodes", [])]
-    if outputs != OUTPUT_BYTES:
-        raise RuntimeError(f"MPK output interface mismatch: {outputs}")
-
-
-def _logits(outputs: Any) -> np.ndarray:
-    """The quantized graph's logits in the ONNX NCHW order; the SDK returns them channels-last."""
-    logits = np.asarray(outputs[0], dtype=np.float64)
-    if logits.shape == (1, *LOGITS_SHAPE[2:], CLASS_COUNT):
-        logits = logits.transpose(0, 3, 1, 2)
-
-    if logits.shape != LOGITS_SHAPE:
-        raise RuntimeError(f"unexpected logits shape {logits.shape}")
-
-    return logits
-
-
 def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict[str, Any], profile_id: str) -> dict:
     """Compare the quantized graph's logits and per-pixel classes with the ONNX source on val2017 images."""
-    selection = config["selection"]
-    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
-    images = read_images(dataset, names)
+    samples = fidelity_samples(dataset, config["selection"])
 
     reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
     compared = []
     agreeing = pixels = 0
 
-    for name in names:
-        sample = preprocess_image(images[name])
+    for sample in samples:
         expected = reference.run(None, {INPUT: sample.transpose(2, 0, 1)[None]})[0]
-        actual = _logits(candidate.execute(inputs={InputName(INPUT): sample[None]}, use_jax=True))
+        actual = logits_to_nchw(candidate.execute(inputs={InputName(INPUT): sample[None]}, use_jax=True))
         compared.append({"logits": (expected, actual)})
         agreeing += int(np.sum(actual.argmax(1) == expected.argmax(1)))
         pixels += expected.shape[2] * expected.shape[3]
 
     # The fidelity schema holds only the numerical metrics, so the class agreement goes to the log.
-    logging.info("Per-pixel class agreement with the ONNX source: %.4f over %d images", agreeing / pixels, len(names))
+    logging.info("Per-pixel class agreement with the ONNX source: %.4f over %d images", agreeing / pixels, len(samples))
 
     return fidelity_report(
         MODEL_ID,
@@ -264,6 +192,24 @@ def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict[s
         reference="ONNX source (ONNX Runtime)",
         candidate="Quantized AFE graph (JAX execute)",
     )
+
+
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    # force replaces any handler an import installed first, which would otherwise drop these lines from the job log.
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
+
+    fidelity = load_metadata(MODEL_DIR)["numerical_fidelity"]
+    (model,) = arguments.models
+    archive, quantized = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    print(f"Compiled MPK: {archive}", flush=True)
+
+    logging.info("Measuring numerical fidelity on %d images", fidelity["selection"]["samples"])
+    report = measure_fidelity(model, quantized, arguments.fidelity_dataset, fidelity, arguments.build_profile)
+    save_fidelity_report(report, arguments.output_dir)
+    logging.info("Fidelity: %s", report["metrics"][0])
+
+    return 0
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ SEGMENTER = "RfDetrSegSmall"
 
 
 class Clock:
-    """Seconds that advance by one with each decoder output and one with its masks, so the timed spans are exact."""
+    """Seconds that advance by one with each decoder output, so the timed spans are exact."""
 
     def __init__(self) -> None:
         self.seconds = 0.0
@@ -58,6 +58,8 @@ class FakeRunner:
         self.pushed = self.pulled = 0
 
     def run(self, inputs: list[Any], timeout_ms: int) -> list[Any]:
+        if self.name == "decoder":
+            self.pipeline.clock.seconds += 1
         return list(inputs)
 
     def push(self, inputs: list[Any]) -> bool:
@@ -98,19 +100,21 @@ class FakeModel:
     def __init__(self, name: str, pipeline: SimpleNamespace) -> None:
         self.name, self.pipeline = name, pipeline
 
-    def build(self, inputs: list[Any], *, run_options: Any) -> FakeRunner:
-        runner = FakeRunner(self.name, run_options.queue_depth, self.pipeline)
+    def build(self, inputs: list[Any], *, run_options: Any | None = None) -> FakeRunner:
+        depth = run_options.queue_depth if run_options is not None else 1
+        runner = FakeRunner(self.name, depth, self.pipeline)
         self.pipeline.runners[self.name] = runner
         return runner
 
 
 class FakeSegmenter:
-    """The class's operations. A frame takes two seconds: one in the decoder and one to decode its masks."""
+    """The class's operations. Each decoder pass advances the clock by one second; box decoding runs, masks do not."""
 
     def __init__(self, pipeline: SimpleNamespace) -> None:
         self.clock = pipeline.clock
         self.backbone, self.decoder = FakeModel("backbone", pipeline), FakeModel("decoder", pipeline)
-        self.decoded: list[tuple[int, int]] = []
+        self.boxes_decoded: list[tuple[int, int]] = []
+        self.masks_decoded: list[tuple[int, int]] = []
 
     def __enter__(self) -> FakeSegmenter:
         return self
@@ -124,12 +128,13 @@ class FakeSegmenter:
     def decoder_inputs(self, outputs: list[Any]) -> list[Any]:
         return outputs
 
+    def box_predictions(self, outputs: list[Any], width: int, height: int) -> None:
+        self.boxes_decoded.append((width, height))
+
     def predictions(self, outputs: list[Any], width: int, height: int) -> None:
-        self.clock.seconds += 1
-        self.decoded.append((width, height))
+        self.masks_decoded.append((width, height))
 
     def infer(self, frame: np.ndarray, *, timeout_ms: int) -> None:
-        self.clock.seconds += 1
         self.predictions([frame], frame.shape[1], frame.shape[0])
 
 
@@ -166,7 +171,9 @@ def test_failed_prediction_stops_before_timing(
     segmenter = MagicMock()
     segmenter.return_value.__enter__.return_value.infer.side_effect = RuntimeError("decoder timed out")
     monkeypatch.setattr(performance, SEGMENTER, segmenter)
-    monkeypatch.setattr(performance, "load_inputs", lambda dataset: (Path("frame.jpg"), np.zeros((720, 1280, 3))))
+    monkeypatch.setattr(
+        performance, "load_inputs", lambda dataset, images: (Path("frame.jpg"), np.zeros((720, 1280, 3)))
+    )
     monkeypatch.setattr(performance, "benchmark", MagicMock())
     args = ["--dataset", f"coco={tmp_path}", "--output", str(tmp_path)]
     for role in ("backbone", "decoder"):
@@ -180,18 +187,80 @@ def test_failed_prediction_stops_before_timing(
     performance.benchmark.assert_not_called()
 
 
-def test_timed_passes_cover_mask_decoding_exclude_warmup_and_drain_every_frame(pipeline: SimpleNamespace) -> None:
+def test_timed_passes_decode_boxes_skip_mask_resize_exclude_warmup_and_drain_every_frame(
+    pipeline: SimpleNamespace,
+) -> None:
     latencies, throughput = pipeline.performance.benchmark(pipeline.segmenter, np.zeros((720, 1280, 3), np.uint8))
 
-    # Two warm-up frames, then two seconds per frame until three frames and four seconds have passed.
-    assert latencies == [2.0] * 3
-    assert (throughput.frames, throughput.seconds) == (3, 6.0)
-    # Telemetry starts at the second decoded frame of the throughput pass and stops with the measured span.
-    assert throughput.telemetry == (14.0, 20.0)
+    # Two warm-up frames, then one second per frame until at least three frames and four seconds have passed.
+    assert latencies == [1.0] * 4
+    assert (throughput.frames, throughput.seconds) == (4, 4.0)
+    # Telemetry starts at the second completed frame of the throughput pass and stops with the measured span.
+    assert throughput.telemetry == (8.0, 12.0)
     backbone, decoder = pipeline.runners["backbone"], pipeline.runners["decoder"]
     assert backbone.pushed == backbone.pulled == decoder.pushed == decoder.pulled
-    # Five frames of the latency pass, then each frame of the throughput pass, in the 720p frame's pixels.
-    assert pipeline.segmenter.decoded == [(1280, 720)] * (5 + decoder.pulled)
+    # Every latency frame (2 warm-up + 4 measured) and every throughput frame runs box decoding without mask resizing.
+    assert pipeline.segmenter.boxes_decoded == [(1280, 720)] * (6 + decoder.pulled)
+    assert pipeline.segmenter.masks_decoded == []
+
+
+def test_component_benchmarks_use_real_inputs_preserving_decoder_layout(
+    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("cv2")
+    performance = load_script("performance")
+    helpers = load_script("utils.performance_helpers")
+
+    class FakeTensor:
+        def __init__(self, array: np.ndarray, layout: str) -> None:
+            self.array, self.layout = array, layout
+
+        def to_numpy(self, *, copy: bool = True) -> np.ndarray:
+            return self.array.copy() if copy else self.array
+
+    captured_from_numpy: list[tuple[np.ndarray, bool, str]] = []
+
+    def fake_from_numpy(array: np.ndarray, *, copy: bool, layout: str) -> FakeTensor:
+        captured_from_numpy.append((array, copy, layout))
+        return FakeTensor(array, layout)
+
+    monkeypatch.setattr(helpers, "pyneat", SimpleNamespace(Tensor=SimpleNamespace(from_numpy=fake_from_numpy)))
+    runner = MagicMock()
+    runner.run.return_value = ["raw_features", "raw_scores", "raw_boxes"]
+    backbone_model = MagicMock()
+    backbone_model.build.return_value = runner
+    frame_tensor = FakeTensor(np.zeros((720, 640, 3), np.uint8), "HWC")
+    raw_decoder = [
+        FakeTensor(np.ones((1, 20, 20, 256), np.float32), "NHWC"),
+        FakeTensor(np.ones((1, 100, 4), np.float32), "NWC"),
+    ]
+    segmenter = SimpleNamespace(
+        backbone=backbone_model,
+        frame_tensor=lambda frame: frame_tensor,
+        decoder_inputs=lambda outputs: raw_decoder,
+    )
+
+    inputs = helpers.component_inputs(segmenter, np.zeros((720, 1280, 3), np.uint8), timeout_ms=1000)
+
+    runner.close.assert_called_once_with()
+    assert inputs["backbone"] == [frame_tensor]
+    assert [tensor.layout for tensor in inputs["decoder"]] == ["NHWC", "NWC"]
+    assert [(copy, layout) for _, copy, layout in captured_from_numpy] == [(True, "NHWC"), (True, "NWC")]
+
+    recorded: list[Any] = []
+    model = MagicMock()
+    model.benchmark.side_effect = lambda options: recorded.append(options) or SimpleNamespace(fps=50.0, latency_ms=20.0)
+    monkeypatch.setattr(performance, "pyneat", SimpleNamespace(BenchmarkOptions=SimpleNamespace))
+    monkeypatch.setattr(
+        performance.model_report,
+        "from_performance",
+        lambda bench, models, workload: SimpleNamespace(workload=workload),
+    )
+
+    report = performance.measure_component("decoder", model, inputs["decoder"])
+
+    assert recorded[0].inputs == inputs["decoder"]
+    assert "real inputs from the 1280x720 frame" in report.workload
 
 
 def test_stalled_decoder_fails_instead_of_reporting_a_rate(pipeline: SimpleNamespace) -> None:

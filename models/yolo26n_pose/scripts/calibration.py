@@ -1,7 +1,7 @@
 """Letterbox images the way Ultralytics YOLO26 inference does, and select the INT8 calibration images.
 
-compile.py imports prepare_calibration_data for a build profile that declares calibration_samples. accuracy.py
-imports decode_image, so this module loads on a host or DevKit without the Model Compiler.
+compile.py passes prepare_calibration_data's images to the Model Compiler for a build profile that declares
+calibration_samples. accuracy.py imports decode_image, so this module loads on a host or DevKit without the compiler.
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import random
 import tarfile
-from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 import cv2
@@ -26,23 +25,12 @@ KEYPOINT_ANNOTATIONS = "person_keypoints_cal2017.json"
 CALIBRATION_SEED = 20260930
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str) -> Iterable[dict]:
-    """Return the seeded keypoint-labelled cal2017 images as Model Compiler calibration data for the named input.
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return the seeded keypoint-labelled cal2017 images as one NHWC float32 batch.
 
-    The batch is NHWC, while the ONNX input is NCHW: the compiler takes calibration data channels-last and its
-    importer reads the graph with layout="NCHW".
+    The ONNX input is NCHW. The compiler takes calibration data channels-last.
     """
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
-
-    samples = calibration_images(dataset, sample_count)
-    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): samples}))
-
-
-def calibration_images(dataset: Path, count: int) -> np.ndarray:
-    """Return the selected calibration images as one NHWC float32 batch."""
-    names = calibration_names(dataset, count)
+    names = calibration_names(dataset, sample_count)
     images = read_images(dataset, names)
 
     return np.stack([preprocess_image(images[name]) for name in names])
@@ -107,20 +95,16 @@ def decode_image(content: bytes) -> np.ndarray:
 
 
 def letterbox(image: np.ndarray) -> np.ndarray:
-    """Scale an RGB image to fit IMAGE_SIZE, up or down, and pad it to a centered square."""
+    """Scale an RGB image to fit IMAGE_SIZE, up or down, and pad it to a centered square, as Ultralytics' LetterBox."""
     height, width = image.shape[:2]
-    _, resized, (left, top, right, bottom) = letterbox_geometry(width, height)
-    if resized != (width, height):
-        image = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)
-
-    return cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))
-
-
-def letterbox_geometry(width: int, height: int) -> tuple[float, tuple[int, int], tuple[int, int, int, int]]:
-    """Return Ultralytics' LetterBox gain, resized (width, height) and (left, top, right, bottom) padding."""
     gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
-    resized = (round(width * gain), round(height * gain))
-    pad_x, pad_y = (IMAGE_SIZE - resized[0]) / 2, (IMAGE_SIZE - resized[1]) / 2
+    resized_width, resized_height = round(width * gain), round(height * gain)
+    if (resized_width, resized_height) != (width, height):
+        image = cv2.resize(image, (resized_width, resized_height), interpolation=cv2.INTER_LINEAR)
 
     # The 0.1 offsets put an odd padding pixel on the right or bottom, as Ultralytics does.
-    return gain, resized, (round(pad_x - 0.1), round(pad_y - 0.1), round(pad_x + 0.1), round(pad_y + 0.1))
+    pad_x, pad_y = (IMAGE_SIZE - resized_width) / 2, (IMAGE_SIZE - resized_height) / 2
+    left, right = round(pad_x - 0.1), round(pad_x + 0.1)
+    top, bottom = round(pad_y - 0.1), round(pad_y + 0.1)
+
+    return cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))

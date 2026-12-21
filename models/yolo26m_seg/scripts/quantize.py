@@ -1,4 +1,4 @@
-"""Provide compile.py with YOLO26m-seg quantization settings: one precision per build and no mixed-precision regions."""
+"""Provide compile.py with YOLO26m-seg's quantization settings."""
 
 from __future__ import annotations
 

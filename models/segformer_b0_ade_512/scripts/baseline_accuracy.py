@@ -1,13 +1,16 @@
 r"""Score SegFormer-B0's converted FP32 ONNX on ADE20K val with accuracy.py's images and mIoU.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/segformer_b0_ade_512/scripts/requirements-accuracy.txt
+Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
+sets up. --model-dir is the directory that step 4 of docs/getting-started.md writes. $dataset is a directory with
+images/validation/ and annotations/validation/.
 
     python models/segformer_b0_ade_512/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset ade20k-val=/path/to/ade20k --output results
+        --model-dir build/segformer_b0_ade_512/onnx \
+        --dataset "ade20k-val=$dataset" \
+        --output build/segformer_b0_ade_512/baseline
 
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
+It writes reference.json and reference-metrics.yaml to build/segformer_b0_ade_512/baseline.
+
 Use accuracy.py's image selection, label maps, nearest-neighbor alignment to each label grid, confusion matrix and
 mIoU. Host operations stand in for two Neat steps:
 - Preprocessing: calibration.py stretches each image to 512x512 with Pillow's bilinear filter and normalizes it with
@@ -31,6 +34,7 @@ import numpy as np
 import onnxruntime as ort
 from calibration import IMAGE_SIZE, preprocess_image
 from model_report import log, onnx_baseline
+from utils.accuracy_helpers import log_progress, prefetched
 
 INPUT = "pixel_values"
 CLASS_COUNT = accuracy.CLASS_COUNT
@@ -114,11 +118,10 @@ def predict(session: ort.InferenceSession, root: Path, images: Sequence[Path]) -
         return image.transpose(2, 0, 1)[None]
 
     counts = np.zeros((CLASS_COUNT, CLASS_COUNT), np.int64)
-    total = len(images)
     started = time.monotonic()
 
     with (
-        contextlib.closing(accuracy.prefetched(load_image, images)) as pixel_values,
+        contextlib.closing(prefetched(load_image, images)) as pixel_values,
         ThreadPoolExecutor(SCORERS) as scorers,
     ):
         pending: deque = deque()
@@ -130,9 +133,7 @@ def predict(session: ort.InferenceSession, root: Path, images: Sequence[Path]) -
             while len(pending) > 2 * SCORERS:
                 counts += pending.popleft().result()
 
-            if count == 1 or count % 250 == 0 or count == total:
-                ms_per_image = (time.monotonic() - started) * 1000 / count
-                log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
+            log_progress(count, len(images), started)
 
         while pending:
             counts += pending.popleft().result()

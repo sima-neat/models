@@ -33,7 +33,7 @@ def test_w8a8_quantizes_the_seeded_keypoint_labelled_cal2017_images_at_the_model
         info = tarfile.TarInfo("mini/annotations/person_keypoints_cal2017.json")
         info.size = len(content)
         stream.addfile(info, io.BytesIO(content))
-    # The compiler's data wrappers pass the {input name: batch} mapping through; the build stops at quantize.
+    # The compiler's data wrappers pass the {input name: batch} mapping through, and the build stops at quantize.
     sys.modules["afe.apis.defines"].InputName.side_effect = str
     sys.modules["sima_utils.data.data_generator"].DataGenerator.side_effect = dict
     sys.modules["afe.core.utils"].convert_data_generator_to_iterable.side_effect = dict
@@ -47,7 +47,7 @@ def test_w8a8_quantizes_the_seeded_keypoint_labelled_cal2017_images_at_the_model
     assert list(batches) == ["images"]
     images = batches["images"]
     assert images.shape == (20, 640, 640, 3) and images.dtype == np.float32
-    # A seeded order of the 20 labelled cal2017 images; no val2017 number (21 to 24) appears.
+    # A seeded order of the 20 labelled cal2017 images, with no val2017 number (21 to 24).
     centres = [15, 12, 7, 9, 13, 16, 0, 20, 17, 4, 18, 6, 19, 8, 11, 3, 5, 10, 1, 2]
     assert np.rint(images[:, 320, 320, 2] * 255).astype(int).tolist() == centres
     # Letterboxing scales each 6x4 image to 640x427: fill rows 105 and 533 border the first sample, red first as RGB.
@@ -181,4 +181,4 @@ def test_compiled_build_holds_one_audited_mpk(
     archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
 
     assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
-    load_script("compile").audit_mpk(archives[0])
+    load_script("utils.compile_helpers").audit_mpk(archives[0])

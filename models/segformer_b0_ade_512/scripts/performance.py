@@ -16,49 +16,18 @@ profile, replace w8a8_mixed in the paths.
 
 from __future__ import annotations
 
-import argparse
-import random
 from pathlib import Path
 
 import model_report
 import numpy as np
 import pyneat
 from inference import SegformerB0Ade512
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
+from utils.performance_helpers import load_inputs, parse_args
 
 DATASET = "ade20k-val"
 IMAGES = "images/validation"
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", type=Path, required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
-    parser.add_argument("--output", required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", type=Path, help="package resource directory (license only)")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
-    if not args.dataset_id or not dataset_dir:
-        parser.error("--dataset must be <id>=<extracted directory>")
-
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def load_inputs(dataset_dir: Path) -> tuple[Path, np.ndarray]:
-    root = dataset_dir / DATASET if (dataset_dir / DATASET).is_dir() else dataset_dir
-    images = sorted((root / IMAGES).glob("*.jpg"))
-    if not images:
-        raise SystemExit(f"{root} has no images under {IMAGES}/")
-
-    # A fixed seed keeps the measured frame identical across builds.
-    image = random.Random(0).choice(images)
-    frame = letterbox_to_720p(read_rgb(image))
-
-    return image, frame
 
 
 def benchmark(segmenter: SegformerB0Ade512, frame: np.ndarray, dataset_id: str, image: Path) -> model_report.Report:
@@ -84,8 +53,8 @@ def benchmark(segmenter: SegformerB0Ade512, frame: np.ndarray, dataset_id: str, 
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    image, frame = load_inputs(args.dataset_dir)
+    args = parse_args(argv, __doc__, DATASET)
+    image, frame = load_inputs(args.dataset_dir, DATASET, IMAGES)
 
     with model_package("segformer_b0_ade_512", {"model": args.mpk}) as model_package_dir:
         with SegformerB0Ade512(model_package_dir) as segmenter:

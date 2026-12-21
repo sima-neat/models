@@ -1,21 +1,22 @@
 """SegFormer preprocessing and COCO image selection, shared by compile.py, its fidelity check and the FP32 baseline.
 
-compile.py calibrates on prepare_calibration_data. The module imports AFE only inside that function, so the FP32
-baseline and host tests import the preprocessing without the Model Compiler.
+compile.py wraps the arrays prepare_calibration_data returns for the Model Compiler, and compares the quantized graph
+with the ONNX on fidelity_samples.
 """
 
 from __future__ import annotations
 
 import io
 import random
-from collections.abc import Iterable
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import numpy as np
 from model_inputs.images import image_names, read_images
 from PIL import Image
 
-# The converted graph's one input, NCHW in ONNX; AFE receives it NHWC.
+# The converted graph's one input is NCHW in ONNX, while AFE receives it NHWC.
 INPUT = "pixel_values"
 # SegformerImageProcessor: a bilinear stretch to 512x512, then ImageNet normalization, in HWC order.
 IMAGE_SIZE = 512
@@ -29,27 +30,24 @@ VALIDATION_SPLIT = "val2017"
 CALIBRATION_SEED = 20261029
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str) -> Iterable[dict]:
-    """Return the seeded cal2017 images as AFE calibration data for the named input."""
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return the seeded cal2017 images as one NHWC float32 batch, in sampling order.
 
-    samples = calibration_samples(dataset, sample_count)
+    The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
+    """
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
 
-    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): samples}))
+    return np.stack([preprocess_image(images[name]) for name in names])
 
 
-def calibration_samples(dataset: Path, count: int) -> np.ndarray:
-    """A seeded sample of cal2017 images, preprocessed and stacked in NHWC order."""
+def calibration_names(dataset: Path, count: int) -> list[str]:
+    """Return a seeded sample of the dataset's cal2017 images, in sampling order."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if count < 1 or len(names) < count:
         raise ValueError(f"cannot select {count} calibration images from {len(names)} {CALIBRATION_SPLIT} images")
 
-    selected = random.Random(CALIBRATION_SEED).sample(names, count)
-    images = read_images(dataset, selected)
-
-    return np.stack([preprocess_image(images[name]) for name in selected])
+    return random.Random(CALIBRATION_SEED).sample(names, count)
 
 
 def split_names(dataset: Path, split: str) -> list[str]:
@@ -67,6 +65,14 @@ def preprocess_image(content: bytes) -> np.ndarray:
     image = image.resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BILINEAR)
 
     return (np.asarray(image, dtype=np.float32) * RESCALE - MEAN) / STD
+
+
+def fidelity_samples(dataset: Path, selection: Mapping[str, Any]) -> list[np.ndarray]:
+    """The preprocessed val2017 images that model.yaml's numerical_fidelity selection declares, HWC float32."""
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+
+    return [preprocess_image(images[name]) for name in names]
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:

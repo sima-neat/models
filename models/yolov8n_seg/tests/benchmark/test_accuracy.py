@@ -16,7 +16,7 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
     assert accuracy["datasets"]["coco-2017-val"]["evaluated_samples"] == 5000
 
 
-# YOLO26n Seg covers the shared mask geometry and queued scoring.
+# YOLO26n-seg's tests cover the shared mask geometry and queued scoring.
 
 
 def test_cli_prints_confident_detections_with_masks_in_image_pixels(
