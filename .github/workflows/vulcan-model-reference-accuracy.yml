@@ -34,7 +34,6 @@ jobs:
     uses: sima-neat/.github/.github/workflows/vulcan-resolve-config.yml@main
     with:
       vulcan_env: ${{ inputs.environment }}
-    secrets: inherit
 
   reference:
     needs: config
@@ -69,7 +68,7 @@ jobs:
         run: scripts/prepare_reference_accuracy.sh
       - name: Assume the dataset reader role
         id: reader
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           aws-region: ${{ needs.config.outputs.dataset_aws_region }}
           role-to-assume: ${{ needs.config.outputs.dataset_reader_role_arn }}
