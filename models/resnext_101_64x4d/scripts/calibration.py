@@ -1,8 +1,8 @@
 """ResNeXt-101 64x4d preprocessing and ImageNet sample selection, shared by compile.py and accuracy.py.
 
 compile.py imports prepare_calibration_data for the INT8 calibration and fidelity_samples for the numerical
-fidelity comparison. accuracy.py imports the validation labels on a DevKit, so the module loads without the Model
-Compiler or model_registry: those imports stay inside the functions that use them.
+fidelity comparison. Both return plain NumPy arrays. accuracy.py imports the validation labels on a DevKit, which has
+no model_registry, so that import stays inside fidelity_samples.
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 import io
 import json
 import random
-from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -28,6 +27,7 @@ STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 # imagenet-2012/cal holds cal2012/<image> and imagenet-2012/val holds val2012/<image>, each with
 # annotations/labels_<split>.json, whose category IDs are the ImageNet class indices.
 IMAGE_SUFFIXES = (".jpeg",)
+# Calibration and fidelity draw only from cal2012, so no scored val2012 image calibrates the model.
 CALIBRATION_SPLIT = "cal2012"
 CALIBRATION_SEED = 42
 VALIDATION_SPLIT = "val2012"
@@ -35,22 +35,24 @@ CLASSES = 1000
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str) -> Iterable[dict]:
-    """The seeded calibration images as AFE calibration data for the graph's one input."""
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return the seeded cal2012 images as one preprocessed NHWC float32 batch.
 
-    return convert_data_generator_to_iterable(DataGenerator({input_name: calibration_samples(dataset, sample_count)}))
+    The ONNX input is NCHW. The compiler takes calibration data channels-last.
+    """
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+
+    return np.stack([preprocess_image(images[name]) for name in names])
 
 
-def calibration_samples(dataset: Path, count: int) -> np.ndarray:
-    """A seeded sample of the calibration images, preprocessed and stacked in NHWC order."""
+def calibration_names(dataset: Path, count: int) -> list[str]:
+    """Return a seeded sample of the dataset's cal2012 images, in sampling order."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if count > len(names):
         raise ValueError(f"calibration requires {count} images, but {dataset} has {len(names)}")
-    selected = random.Random(CALIBRATION_SEED).sample(names, count)
-    images = read_images(dataset, selected)
-    return np.stack([preprocess_image(images[name]) for name in selected])
+
+    return random.Random(CALIBRATION_SEED).sample(names, count)
 
 
 def split_names(dataset: Path, split: str) -> list[str]:

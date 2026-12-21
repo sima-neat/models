@@ -17,18 +17,19 @@ It writes build/dinov3_convnext_base/onnx/model.onnx and prints
     timm check passed on 4 synthetic inputs, least cosine similarity <cosine>: .../dinov3_convnext_base/onnx/model.onnx
 """
 
-import json
 import shutil
 import tempfile
 from pathlib import Path
 
-import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import HIDDEN_SIZE, INPUT, INTERFACE, OUTPUTS, SEEDS, prepare_model, synthetic
+from surgery import HIDDEN_SIZE, INPUT, INTERFACE, OUTPUTS, prepare_model, synthetic
+from utils.convert_helpers import compare_graph_with_timm, validate_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 ARCHITECTURE = "convnext_base"
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json", "LICENSE.md"])
+# Standard-normal inputs the export is compared with timm on.
+SEEDS = range(123, 127)
 # The least cosine similarity of each output with timm's exact network on the synthetic inputs, just under the
 # 0.999981 the tanh GELU measures.
 MIN_COSINE = 0.99997
@@ -37,25 +38,35 @@ MIN_COSINE = 0.99997
 def convert(source, output_dir):
     import torch
 
-    validate_config(source.parent)
+    validate_config(source.parent, ARCHITECTURE, HIDDEN_SIZE)
     output_dir.mkdir(parents=True, exist_ok=False)
     output_graph = output_dir / "model.onnx"
+
     torch.set_num_threads(4)
+
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_DIR.name}-") as temporary:
-        reference = embeddings(load_timm_network(source))
+        reference = embeddings(load_model(source))
+
         graph = prepare_model(source, Path(temporary))
-        similarity = compare_graph_with_timm(reference, graph)
+        similarity = compare_graph_with_timm(
+            reference,
+            graph,
+            seeds=SEEDS,
+            min_cosine=MIN_COSINE,
+            input_name=INPUT,
+            outputs=OUTPUTS,
+            interface=INTERFACE,
+            synthetic=synthetic,
+        )
+
+        # Only a graph that passed the check reaches the output directory.
         shutil.move(graph, output_graph)
+
     print(
         f"timm check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {similarity:.6f}: {output_graph}"
     )
+
     return output_graph
-
-
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -64,14 +75,7 @@ def validate_source(source):
         raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
 
 
-def validate_config(directory):
-    config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
-    declared = (config.get("architecture"), config.get("num_classes"), config.get("num_features"))
-    if declared != (ARCHITECTURE, 0, HIDDEN_SIZE):
-        raise ValueError(f"config.json declares {declared}, expected {(ARCHITECTURE, 0, HIDDEN_SIZE)}")
-
-
-def load_timm_network(source):
+def load_model(source):
     """timm's convnext_base without a classifier, with the checkpoint's weights."""
     import timm
     from safetensors.torch import load_file
@@ -99,41 +103,10 @@ def embeddings(model):
     return Embeddings().eval()
 
 
-def cosine(expected, actual):
-    expected, actual = (np.asarray(value, np.float64).ravel() for value in (expected, actual))
-    return float(expected @ actual / (np.linalg.norm(expected) * np.linalg.norm(actual)))
-
-
-def compare_outputs(name, expected, actual):
-    """Return the output's cosine similarity with timm's, failing on a shape change, NaN or a low cosine."""
-    if expected.shape != actual.shape or list(actual.shape) != INTERFACE[name]:
-        raise ValueError(f"Unexpected shape for {name}: {actual.shape}")
-    if not np.isfinite(actual).all():
-        raise ValueError(f"Non-finite {name}")
-    similarity = cosine(expected, actual)
-    if similarity < MIN_COSINE:
-        raise ValueError(f"{name} has cosine similarity {similarity:.6f} with timm's network (least {MIN_COSINE})")
-    return similarity
-
-
-def compare_graph_with_timm(reference, graph):
-    """Run timm's network and the graph on each seeded input; return the least cosine similarity of an output."""
-    import onnxruntime as ort
-    import torch
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
-    similarities = []
-    for seed in SEEDS:
-        sample = synthetic(seed)
-        with torch.inference_mode():
-            expected = [value.numpy() for value in reference(torch.from_numpy(sample))]
-        actual = session.run(list(OUTPUTS), {INPUT: sample})
-        similarities += [
-            compare_outputs(name, want, got) for name, want, got in zip(OUTPUTS, expected, actual, strict=True)
-        ]
-    return min(similarities)
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

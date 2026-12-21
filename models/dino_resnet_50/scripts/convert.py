@@ -21,13 +21,15 @@ import shutil
 import tempfile
 from pathlib import Path
 
-import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import INPUT, INTERFACE, OUTPUTS, SEEDS, prepare_model, synthetic
+from surgery import INPUT, INTERFACE, OUTPUTS, prepare_model, synthetic
+from utils.convert_helpers import compare_graph_with_torchvision
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 SOURCE = ("file", "dino_resnet50_pretrain.pth")
-# The export computes what torchvision's network computes; float32 rounding alone keeps the cosine far above this.
+# Standard-normal inputs the export is compared with torchvision on.
+SEEDS = range(123, 127)
+# The export computes what torchvision's network computes, so float32 rounding alone keeps the cosine far above this.
 MIN_COSINE = 0.99999
 
 
@@ -36,29 +38,49 @@ def convert(source, output_dir):
 
     output_dir.mkdir(parents=True, exist_ok=False)
     output_graph = output_dir / "model.onnx"
+
     torch.set_num_threads(4)
+
     with tempfile.TemporaryDirectory(prefix=f"{MODEL_DIR.name}-") as temporary:
-        reference = embeddings(load_torchvision_network(source))
+        reference = embeddings(load_model(source))
+
         graph = prepare_model(source, Path(temporary))
-        similarity = compare_graph_with_torchvision(reference, graph)
+        similarity = compare_graph_with_torchvision(
+            reference,
+            graph,
+            seeds=SEEDS,
+            min_cosine=MIN_COSINE,
+            input_name=INPUT,
+            outputs=OUTPUTS,
+            interface=INTERFACE,
+            synthetic=synthetic,
+        )
+
+        # Only a graph that passed the check reaches the output directory.
         shutil.move(graph, output_graph)
+
     print(
         f"torchvision check passed on {len(SEEDS)} synthetic inputs, least cosine similarity {similarity:.6f}: "
         f"{output_graph}"
     )
+
     return output_graph
-
-
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
     declared = (source.get("type"), Path(str(source.get("uri", ""))).name)
     if declared != SOURCE:
         raise ValueError(f"Expected the single checkpoint {SOURCE}, model.yaml declares {declared}")
+
+
+def load_model(source):
+    """torchvision's resnet50 without its classifier, with the checkpoint's weights."""
+    import torch
+
+    model = backbone()
+    # strict=True raises on any missing or unexpected weight, and the checkpoint has no classifier.
+    model.load_state_dict(torch.load(source, map_location="cpu", weights_only=True), strict=True)
+    return model.eval()
 
 
 def backbone():
@@ -69,16 +91,6 @@ def backbone():
     model = torchvision.models.resnet50(weights=None)
     model.fc = torch.nn.Identity()
     return model
-
-
-def load_torchvision_network(source):
-    """torchvision's resnet50 without its classifier, with the checkpoint's weights."""
-    import torch
-
-    model = backbone()
-    # strict=True raises on any missing or unexpected weight; the checkpoint has no classifier.
-    model.load_state_dict(torch.load(source, map_location="cpu", weights_only=True), strict=True)
-    return model.eval()
 
 
 def embeddings(model):
@@ -99,43 +111,10 @@ def embeddings(model):
     return Embeddings().eval()
 
 
-def cosine(expected, actual):
-    expected, actual = (np.asarray(value, np.float64).ravel() for value in (expected, actual))
-    return float(expected @ actual / (np.linalg.norm(expected) * np.linalg.norm(actual)))
-
-
-def compare_outputs(name, expected, actual):
-    """Return the output's cosine similarity with torchvision's, failing on a shape change, NaN or a low cosine."""
-    if expected.shape != actual.shape or list(actual.shape) != INTERFACE[name]:
-        raise ValueError(f"Unexpected shape for {name}: {actual.shape}")
-    if not np.isfinite(actual).all():
-        raise ValueError(f"Non-finite {name}")
-    similarity = cosine(expected, actual)
-    if similarity < MIN_COSINE:
-        raise ValueError(
-            f"{name} has cosine similarity {similarity:.6f} with torchvision's network (least {MIN_COSINE})"
-        )
-    return similarity
-
-
-def compare_graph_with_torchvision(reference, graph):
-    """Run torchvision's network and the graph on each seeded input; return the least cosine similarity of an output."""
-    import onnxruntime as ort
-    import torch
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
-    similarities = []
-    for seed in SEEDS:
-        sample = synthetic(seed)
-        with torch.inference_mode():
-            expected = [value.numpy() for value in reference(torch.from_numpy(sample))]
-        actual = session.run(list(OUTPUTS), {INPUT: sample})
-        similarities += [
-            compare_outputs(name, want, got) for name, want, got in zip(OUTPUTS, expected, actual, strict=True)
-        ]
-    return min(similarities)
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

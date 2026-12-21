@@ -1,6 +1,6 @@
 """Classify one image into the 1,000 ImageNet classes with VGG-11 on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into vgg_11/. Then run
+Activate the PyNeat environment, install Pillow, and unzip the model package into vgg_11/. Then run
 
     python inference.py --model-package-dir vgg_11 --input frame.jpg
 
@@ -12,60 +12,42 @@ The command prints the highest-scoring ImageNet class index and its raw logit.
 from __future__ import annotations
 
 import argparse
-import math
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 import pyneat
+from PIL import Image, UnidentifiedImageError
 
 
 class Vgg11:
     """Runs VGG-11 ImageNet classification on a Modalix DevKit.
 
     Attributes:
-        model: Configured pyneat.Model that resizes, crops and normalizes an RGB image before classifying it.
+        model: Configured pyneat.Model that normalizes and classifies the uint8 224x224x3 crop prepare_image() returns.
     """
 
-    SHORTER_SIDE = 256
-    MAX_SOURCE_SIDE = 4096  # Neat's limit for a crop. infer() shrinks larger images first.
+    # ImageNet evaluation preprocessing, as calibration.py applies it: bilinear resize of the shorter side to 256, then
+    # a centered 224x224 crop. Neat applies the ImageNet mean and standard deviation.
+    SHORTEST_EDGE = 256
+    CROP = 224
 
     NUM_CLASSES = 1000
     INFERENCE_TIMEOUT_MS = 120_000
 
-    def __init__(
-        self,
-        model_package_dir: str | Path,
-        *,
-        max_frame_width: int = 1280,
-        max_frame_height: int = 720,
-    ) -> None:
+    def __init__(self, model_package_dir: str | Path) -> None:
         """Checks the package and configures the model without running it.
 
         Args:
             model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB image, in pixels, that infer() accepts.
-            max_frame_height: Tallest RGB image, in pixels, that infer() accepts.
         """
-        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
-
         mpk = self._find_mpk(Path(model_package_dir))
-
-        self.max_frame_width = min(max_frame_width, self.MAX_SOURCE_SIDE)
-        self.max_frame_height = min(max_frame_height, self.MAX_SOURCE_SIDE)
 
         options = pyneat.ModelOptions()
 
         options.preprocess.kind = pyneat.InputKind.Image
-        options.preprocess.input_max_width = self.max_frame_width
-        options.preprocess.input_max_height = self.max_frame_height
-        options.preprocess.resize.mode = pyneat.ResizeMode.Crop
-        options.preprocess.resize.enable = pyneat.AutoFlag.On
-        options.preprocess.resize.shorter_side = self.SHORTER_SIDE
-        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
+        options.preprocess.input_max_width = self.CROP
+        options.preprocess.input_max_height = self.CROP
         options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
         self.model = pyneat.Model(str(mpk), options)
@@ -87,18 +69,18 @@ class Vgg11:
         """Runs one synchronous classification pass on an RGB image.
 
         Args:
-            image: HWC uint8 RGB image that fits the configured width and height.
+            image: HWC uint8 RGB image of any size.
             timeout_ms: Per-call inference timeout in milliseconds.
 
         Returns:
             Owned float32 array of shape [1000] holding raw class logits in sorted ImageNet-1k WordNet order.
         """
-        tensor = self.frame_tensor(image)
+        tensors = self.image_inputs(image)
         if self._runner is None:
-            self._runner = self.model.build([tensor])
+            self._runner = self.model.build(tensors)
 
         try:
-            outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
+            outputs = self._runner.run(tensors, timeout_ms=timeout_ms)
         except Exception:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
             self.close()
@@ -106,29 +88,45 @@ class Vgg11:
 
         return self.logits(outputs)
 
-    def frame_tensor(self, image: np.ndarray) -> Any:
-        """Copy an HWC uint8 RGB image into the tensor that inference and both benchmarks take."""
-        # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
-        if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3 or 0 in image.shape:
-            raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image.dtype} {list(image.shape)}")
+    @classmethod
+    def image_inputs(cls, image: np.ndarray) -> list[Any]:
+        """Resize and crop one RGB image on the CPU, the input infer() gives the model."""
+        cropped = cls.prepare_image(image)
+
+        return [pyneat.Tensor.from_numpy(cropped, copy=True, image_format=pyneat.PixelFormat.RGB)]
+
+    @classmethod
+    def prepare_image(cls, image: np.ndarray) -> np.ndarray:
+        """Bilinear resize of the shorter side to 256, then a center crop to 224. Neat normalizes the result.
+
+        Args:
+            image: Nonempty HWC uint8 RGB image.
+
+        Returns:
+            Owned uint8 [224, 224, 3] RGB image.
+        """
+        # Pillow's bilinear filter antialiases when it shrinks, matching calibration.py.
+        image = np.asarray(image)
+        if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
+            raise ValueError(f"expected a nonempty HWC uint8 RGB image, got {image.dtype} {image.shape}")
 
         height, width = image.shape[:2]
-        # Averaging whole pixel blocks keeps the view, which cutting the image would shift.
-        factor = math.ceil(max(width, height) / self.MAX_SOURCE_SIDE)
-        if factor > 1:
-            width, height = max(1, width // factor), max(1, height // factor)
-            image = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+        # The longer side is truncated, as int() does in calibration.py.
+        if width <= height:
+            size = (cls.SHORTEST_EDGE, int(cls.SHORTEST_EDGE * height / width))
+        else:
+            size = (int(cls.SHORTEST_EDGE * width / height), cls.SHORTEST_EDGE)
 
-        if width > self.max_frame_width or height > self.max_frame_height:
-            raise ValueError(
-                f"image {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
-            )
+        resized = Image.fromarray(np.ascontiguousarray(image)).resize(size, Image.Resampling.BILINEAR)
 
-        # PyNeat rejects a read-only image and a zero stride, and np.ascontiguousarray keeps both.
-        if not image.flags.writeable or image.strides != (width * 3, 3, 1):
-            image = image.copy(order="C")
+        # The crop offset rounds half to even, as round() does in calibration.py, so an odd margin of 117 pixels
+        # starts the crop at 58 and one of 119 at 60.
+        left = round((resized.width - cls.CROP) / 2)
+        top = round((resized.height - cls.CROP) / 2)
+        cropped = resized.crop((left, top, left + cls.CROP, top + cls.CROP))
 
-        return pyneat.Tensor.from_numpy(image, copy=True, image_format=pyneat.PixelFormat.RGB)
+        # A copy, because PyNeat rejects the read-only view of a Pillow image.
+        return np.array(cropped)
 
     @classmethod
     def logits(cls, outputs: list[Any]) -> np.ndarray:
@@ -170,12 +168,12 @@ class Vgg11:
 
 
 def _read_rgb(path: Path) -> np.ndarray:
-    """The image as HWC uint8 RGB, without applying its EXIF orientation."""
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    """The image as HWC uint8 RGB, decoded with Pillow without applying its EXIF orientation."""
+    try:
+        with Image.open(path) as source:
+            return np.asarray(source.convert("RGB"))
+    except (OSError, UnidentifiedImageError) as error:
+        raise SystemExit(f"could not read image: {path} ({error})") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,15 +187,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.input.is_dir():
         parser.error(f"expected one image file, got directory: {args.input}")
 
-    image = _read_rgb(args.input)
-    height, width = image.shape[:2]
-
     try:
-        classifier = Vgg11(args.model_package_dir, max_frame_width=width, max_frame_height=height)
+        classifier = Vgg11(args.model_package_dir)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
     with classifier:
+        image = _read_rgb(args.input)
         scores = classifier.infer(image)
         top_class = int(np.argmax(scores))
         print(f"class={top_class} logit={scores[top_class]:.3f}")

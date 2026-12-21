@@ -5,17 +5,17 @@ script in it with --conversion default:
 
     scripts/run_model_conversion.sh models/vgg_19_bn default build/vgg_19_bn/onnx
 
-It writes build/vgg_19_bn/onnx/model.onnx and prints
-"PyTorch/ONNX check passed on 4 synthetic inputs: <path>".
+It compares the graph with PyTorch, writes build/vgg_19_bn/onnx/model.onnx and prints
+"PyTorch/ONNX check passed on 4 synthetic inputs: <path>". The graph compiles as exported, without graph surgery.
 """
 
-import json
+import shutil
+import tempfile
 from pathlib import Path
 
-import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
+from utils import convert_helpers as helpers
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 ARCHITECTURE = "vgg19_bn"
@@ -23,58 +23,33 @@ CLASS_COUNT = 1000
 INTERFACE = {"pixel_values": [1, 3, 224, 224], "logits": [1, CLASS_COUNT]}
 OUTPUTS = ("logits",)
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json"])
+# Standard-normal inputs, and how far each logit may be from PyTorch on them.
 SEEDS = range(123, 127)
+RTOL, ATOL = 1e-3, 1e-3
 
 
 def convert(source, output_dir):
-    import onnxruntime as ort
-    import timm
     import torch
-    from safetensors.torch import load_file
 
     output_dir.mkdir(parents=True, exist_ok=False)
-    output = output_dir / "model.onnx"
+    output_graph = output_dir / "model.onnx"
+
     torch.set_num_threads(4)
-    validate_config(source.parent)
-    model = timm.create_model(ARCHITECTURE, pretrained=False, num_classes=CLASS_COUNT)
-    # strict=True raises on any missing or unexpected weight.
-    model.load_state_dict(load_file(source), strict=True)
-    model = model.cpu().float().eval()
+    model = load_model(source)
 
-    def synthetic(seed):
-        values = np.random.RandomState(seed).standard_normal(INTERFACE["pixel_values"]).astype(np.float32)
-        return torch.from_numpy(values)
+    with tempfile.TemporaryDirectory(prefix="vgg_19_bn-") as temporary:
+        exported = Path(temporary) / "export.onnx"
+        export_model(model, exported)
+        helpers.fold_constants(exported, "pixel_values", INTERFACE["pixel_values"])
+        helpers.validate_export(exported, INTERFACE, OUTPUTS)
+        compare_outputs(model, exported)
 
-    with torch.inference_mode():
-        torch.onnx.export(
-            model,
-            (synthetic(SEEDS[0]),),
-            str(output),
-            input_names=["pixel_values"],
-            output_names=list(OUTPUTS),
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(output)
-    validate_export(output)
+        # Only a graph that passed every check reaches the output directory.
+        shutil.move(exported, output_graph)
 
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(output), sess_options=options, providers=["CPUExecutionProvider"])
-    for seed in SEEDS:
-        sample = synthetic(seed)
-        with torch.inference_mode():
-            expected = model(sample).numpy()
-        (actual,) = session.run(list(OUTPUTS), {"pixel_values": sample.numpy()})
-        compare_outputs(expected, actual)
-    print(f"PyTorch/ONNX check passed on {len(SEEDS)} synthetic inputs: {output}")
-    return output
+    print(f"PyTorch/ONNX check passed on {len(SEEDS)} synthetic inputs: {output_graph}")
 
-
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
+    return output_graph
 
 
 def validate_source(source):
@@ -83,49 +58,43 @@ def validate_source(source):
         raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
 
 
-def validate_config(directory):
-    config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
-    declared = (config.get("architecture"), config.get("num_classes"))
-    if declared != (ARCHITECTURE, CLASS_COUNT):
-        raise ValueError(f"config.json declares {declared}, expected {(ARCHITECTURE, CLASS_COUNT)}")
+def load_model(source):
+    import timm
+    from safetensors.torch import load_file
+
+    helpers.validate_config(source.parent, ARCHITECTURE, CLASS_COUNT)
+    model = timm.create_model(ARCHITECTURE, pretrained=False, num_classes=CLASS_COUNT)
+    # strict=True raises on any missing or unexpected weight.
+    model.load_state_dict(load_file(source), strict=True)
+
+    return model.cpu().float().eval()
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    inputs, outputs = [value.name for value in model.graph.input], [value.name for value in model.graph.output]
-    if inputs != ["pixel_values"] or outputs != list(OUTPUTS):
-        raise ValueError(f"Expected the input pixel_values and the output logits, found {inputs} and {outputs}")
-    for value in [*model.graph.input, *model.graph.output]:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
+def export_model(model, path):
+    import torch
+
+    sample = helpers.synthetic_input(SEEDS[0], INTERFACE["pixel_values"])
+    with torch.inference_mode():
+        torch.onnx.export(
+            model,
+            (torch.from_numpy(sample),),
+            str(path),
+            input_names=["pixel_values"],
+            output_names=list(OUTPUTS),
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
 
 
-def compare_outputs(expected, actual):
-    if expected.shape != actual.shape or list(expected.shape) != INTERFACE["logits"]:
-        raise ValueError("Unexpected shape for logits")
-    if not np.isfinite(expected).all() or not np.isfinite(actual).all():
-        raise ValueError("Non-finite logits")
-    np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-3, err_msg="logits")
+def compare_outputs(model, path):
+    """Run the seeded inputs through the timm model and the exported graph and require matching logits."""
+    helpers.compare_with_pytorch(model, path, SEEDS, INTERFACE, OUTPUTS, rtol=RTOL, atol=ATOL)
 
 
-def fold_constants(path):
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={"pixel_values": INTERFACE["pixel_values"]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded export")
-    onnx.save(model, path)
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

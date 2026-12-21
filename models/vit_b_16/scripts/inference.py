@@ -64,7 +64,7 @@ class VitB16:
         # The checkpoint's processor resizes to the input size without keeping the aspect ratio.
         options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
         options.preprocess.resize.enable = pyneat.AutoFlag.On
-        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
+        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
         # Neat scales pixels to [0, 1] before it applies these.
         options.preprocess.normalize.mean = [0.5, 0.5, 0.5]
         options.preprocess.normalize.stddev = [0.5, 0.5, 0.5]

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -268,7 +267,7 @@ def test_a_failed_audit_publishes_no_mpk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "audit_single_mla_mpk", MagicMock(side_effect=RuntimeError("invalid MPK")))
+    monkeypatch.setattr(recipe, "audit_mpk", MagicMock(side_effect=RuntimeError("invalid MPK")))
     compile = recipe.AfeModel.load.return_value.compile
     compile.side_effect = lambda output_path, log_level: (Path(output_path) / "vit_b_16_w16a16_mpk.tar.gz").touch()
 
@@ -289,13 +288,7 @@ def test_compiled_mpk_has_the_declared_interface_and_fidelity(
 
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
 
-    # One MLA segment returns 1000 float32 logits: INT8 activations end in a dequantize, BF16 ones in a cast.
-    recipe.audit_single_mla_mpk(
-        archive,
-        input_bytes={parameters["input_name"]: math.prod(parameters["input_shape"]) * 4},
-        output_bytes=[1000 * 4],
-        output_kernel="dequantization_transform" if parameters["precision"] == "w8a8" else "cast_transform",
-    )
+    recipe.audit_mpk(archive, parameters)
     assert fidelity["build_profile_id"] == build_profile
     assert (fidelity["status"], fidelity["selection"], fidelity["samples"]) == (
         declared["status"],

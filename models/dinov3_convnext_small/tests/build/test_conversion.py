@@ -22,6 +22,11 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
 
 
 @pytest.fixture
+def convert_helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
+@pytest.fixture
 def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("surgery")
 
@@ -59,10 +64,10 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, surgery: ModuleType) ->
     path = tmp_path / "model.onnx"
     onnx.save(interface_fixture(surgery, case), path)
     if case == "valid":
-        surgery.validate_export(path)
+        surgery.graph.validate_export(path, surgery.INPUT, surgery.OUTPUTS, surgery.INTERFACE)
     else:
         with pytest.raises(ValueError):
-            surgery.validate_export(path)
+            surgery.graph.validate_export(path, surgery.INPUT, surgery.OUTPUTS, surgery.INTERFACE)
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType) -> None:
@@ -74,7 +79,7 @@ def test_source_must_be_the_hugging_face_file_set(converter: ModuleType) -> None
 
 @pytest.mark.parametrize("case", ["valid", "architecture", "classifier", "features"])
 def test_config_must_name_the_architecture_without_a_classifier(
-    tmp_path: Path, case: str, converter: ModuleType
+    tmp_path: Path, case: str, converter: ModuleType, convert_helpers: ModuleType
 ) -> None:
     config = {"architecture": converter.ARCHITECTURE, "num_classes": 0, "num_features": converter.HIDDEN_SIZE}
     if case == "architecture":
@@ -85,14 +90,16 @@ def test_config_must_name_the_architecture_without_a_classifier(
         config["num_features"] = 2 * converter.HIDDEN_SIZE
     (tmp_path / "config.json").write_text(json.dumps(config))
     if case == "valid":
-        converter.validate_config(tmp_path)
+        convert_helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.HIDDEN_SIZE)
     else:
         with pytest.raises(ValueError, match="config.json declares"):
-            converter.validate_config(tmp_path)
+            convert_helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.HIDDEN_SIZE)
 
 
 @pytest.mark.parametrize("case", ["valid", "shape", "nan", "low cosine"])
-def test_output_comparison_rejects_shape_nan_and_a_low_cosine(case: str, converter: ModuleType) -> None:
+def test_output_comparison_rejects_shape_nan_and_a_low_cosine(
+    case: str, converter: ModuleType, convert_helpers: ModuleType
+) -> None:
     expected = np.random.default_rng(0).normal(size=converter.INTERFACE["class_embedding"])
     actual, message = {
         "valid": (2 * expected, None),
@@ -101,10 +108,14 @@ def test_output_comparison_rejects_shape_nan_and_a_low_cosine(case: str, convert
         "low cosine": (expected + np.random.default_rng(1).normal(size=expected.shape), "cosine similarity"),
     }[case]
     if message is None:
-        assert converter.compare_outputs("class_embedding", expected, actual) == pytest.approx(1.0)
+        assert convert_helpers.compare_outputs(
+            "class_embedding", expected, actual, interface=converter.INTERFACE, min_cosine=converter.MIN_COSINE
+        ) == pytest.approx(1.0)
     else:
         with pytest.raises(ValueError, match=message):
-            converter.compare_outputs("class_embedding", expected, actual)
+            convert_helpers.compare_outputs(
+                "class_embedding", expected, actual, interface=converter.INTERFACE, min_cosine=converter.MIN_COSINE
+            )
 
 
 def test_converted_graph_has_the_embedding_interface_and_tanh_gelus(converted: Path, surgery: ModuleType) -> None:

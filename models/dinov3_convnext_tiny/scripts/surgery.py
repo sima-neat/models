@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
+from utils import surgery_helpers as graph
 
 DEPTHS = (3, 3, 9, 3)
 WIDTHS = (96, 192, 384, 768)
@@ -35,7 +35,8 @@ EPSILON = 1e-6
 # x * sigmoid(GELU_SCALE (x + GELU_CUBIC x^3)).
 GELU_SCALE = 2 * math.sqrt(2 / math.pi)
 GELU_CUBIC = 0.044715
-SEEDS = range(123, 127)
+# The seed of the input torch traces the export with.
+EXPORT_SEED = 123
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
@@ -44,20 +45,29 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     import torch
 
     network = load_network(source)
-    graph = output_dir / "model.onnx"
+    output = output_dir / "model.onnx"
     with torch.inference_mode():
         torch.onnx.export(
             network,
-            (torch.from_numpy(synthetic(SEEDS.start)),),
-            str(graph),
+            (torch.from_numpy(synthetic(EXPORT_SEED)),),
+            str(output),
             input_names=[INPUT],
             output_names=list(OUTPUTS),
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(graph)
-    validate_export(graph)
-    return graph
+    graph.fold_constants(output, INPUT, INTERFACE[INPUT])
+    graph.validate_export(output, INPUT, OUTPUTS, INTERFACE)
+    return output
+
+
+def load_network(checkpoint: Path) -> Any:
+    from safetensors.torch import load_file
+
+    network = build_network()
+    # strict=True raises on any missing or unexpected weight.
+    network.load_state_dict(load_file(checkpoint), strict=True)
+    return network.eval()
 
 
 def build_network() -> Any:
@@ -80,7 +90,7 @@ def build_network() -> Any:
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             x = self.fc1(x)
             # In this order the compiler fuses x * x * (GELU_CUBIC * GELU_SCALE) + GELU_SCALE into one multiply-add.
-            # Spelled x * sigmoid(x * (a + b * x * x)) instead, it quantizes to one operation more; on the board
+            # Spelled x * sigmoid(x * (a + b * x * x)) instead, it quantizes to one operation more. On the board
             # the ConvNeXt Tiny w16a16 MLA stage took 3116 us with either spelling, measured alternately in one
             # session, so the shorter form stays.
             return self.fc2(x * torch.sigmoid(x * (x * x * (GELU_CUBIC * GELU_SCALE) + GELU_SCALE)))
@@ -133,45 +143,6 @@ def build_network() -> Any:
             return class_embedding, self.head.norm(features).flatten(2).transpose(1, 2)
 
     return ConvNeXt()
-
-
-def load_network(checkpoint: Path) -> Any:
-    from safetensors.torch import load_file
-
-    network = build_network()
-    # strict=True raises on any missing or unexpected weight.
-    network.load_state_dict(load_file(checkpoint), strict=True)
-    return network.eval()
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected the input {INPUT} and the outputs {OUTPUTS}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}: {shape}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("The export must be one self-contained ONNX file")
-
-
-def fold_constants(path: Path) -> None:
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={INPUT: INTERFACE[INPUT]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded export")
-    onnx.save(model, path)
 
 
 def synthetic(seed: int) -> np.ndarray:

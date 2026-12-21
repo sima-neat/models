@@ -1,17 +1,20 @@
-r"""Score DINO ResNet-50's converted FP32 ONNX on ImageNet val with accuracy.py's k-NN protocol.
+r"""Score DINO ResNet-50's converted FP32 graph on ImageNet-2012 val2012 with accuracy.py's k-NN protocol.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/dino_resnet_50/scripts/requirements-accuracy.txt
+Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
+sets up with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of
+docs/getting-started.md writes. $dataset is a directory with val2012/ and annotations/labels_val2012.json.
 
     python models/dino_resnet_50/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset imagenet-2012-val=/path/to/imagenet --output results
+        --model-dir build/dino_resnet_50/onnx \
+        --dataset "imagenet-2012-val=$dataset" \
+        --output build/dino_resnet_50/baseline
 
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's seeded sample of whole classes and its leave-one-out k-NN on the class embeddings. On the host,
-calibration.py's Pillow transform stands in for Neat's preprocessing. It rounds the resized image to whole pixel values,
-which Neat does not, and it resizes an image over 4096 pixels in one step, which infer() halves first. ONNX Runtime
-reads the image in NCHW layout.
+It writes reference.json and reference-metrics.yaml to build/dino_resnet_50/baseline. Add --validate-only to
+embed one image and write nothing.
+
+It scores accuracy.py's seeded sample of whole classes with leave-one-out k-NN on the class embeddings. On the host,
+calibration.py follows the upstream model's antialiased Pillow bilinear resize, while inference.py on the DevKit uses
+Neat's ResizeInterpolation.Bilinear. ONNX Runtime reads the image in NCHW layout.
 """
 
 # Copied from models/dinov3_vit_s_16/scripts/baseline_accuracy.py

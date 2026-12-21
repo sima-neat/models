@@ -356,7 +356,7 @@ def test_export_must_keep_the_embedding_interface(tmp_path: Path, load_script: C
         ),
         path,
     )
-    surgery.validate_export(path)
+    surgery.graph.validate_export(path, surgery.INPUT, surgery.OUTPUTS, surgery.INTERFACE)
     values[2].type.tensor_type.shape.dim[1].dim_value = 50
     onnx.save(
         helper.make_model(
@@ -366,7 +366,7 @@ def test_export_must_keep_the_embedding_interface(tmp_path: Path, load_script: C
         path,
     )
     with pytest.raises(ValueError, match="patch_embeddings"):
-        surgery.validate_export(path)
+        surgery.graph.validate_export(path, surgery.INPUT, surgery.OUTPUTS, surgery.INTERFACE)
 
 
 def test_build_holds_one_audited_mpk_that_follows_the_reference(

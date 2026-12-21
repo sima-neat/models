@@ -169,7 +169,9 @@ def test_weights_must_be_dinov3_vit_h_plus_16(
     surgery = load_script("surgery")
     # Two small weights stand in for the encoder's, so the test needs no 3.4 GB checkpoint; timm computes the rotary
     # embedding, which the checkpoint does not hold.
-    monkeypatch.setattr(surgery, "weight_shapes", lambda: {"norm.weight": [3], surgery.ROTARY_EMBEDDING: [2, 4]})
+    monkeypatch.setattr(
+        surgery.graph, "weight_shapes", lambda **_: {"norm.weight": [3], surgery.ROTARY_EMBEDDING: [2, 4]}
+    )
     monkeypatch.setattr(surgery, "rotary_embedding", lambda: torch.ones(2, 4))
     weights = {"norm.weight": torch.zeros(3)}
     save_file(weights, tmp_path / "model.safetensors")
@@ -206,25 +208,33 @@ def test_the_export_interface(tmp_path: Path, load_script: Callable[[str], Modul
     path = tmp_path / "model.onnx"
     onnx.save(_export_like_model(surgery, case), path)
     if case == "valid":
-        surgery.validate_export(path)
+        surgery.graph.validate_export(path, surgery.INTERFACE)
     else:
         with pytest.raises(ValueError):
-            surgery.validate_export(path)
+            surgery.graph.validate_export(path, surgery.INTERFACE)
 
 
 def test_the_export_must_keep_the_references_embeddings(load_script: Callable[[str], ModuleType]) -> None:
-    surgery = load_script("surgery")
+    converter = load_script("convert")
+    convert_helpers = load_script("utils.convert_helpers")
     rng = np.random.default_rng(0)
-    expected = [rng.normal(size=shape).astype(np.float32) for shape in surgery.OUTPUTS.values()]
+    expected = [rng.normal(size=shape).astype(np.float32) for shape in converter.OUTPUTS.values()]
 
-    surgery.compare_embeddings(expected, [value * 1.01 + 1e-4 for value in expected])
+    convert_helpers.compare_embeddings(
+        expected,
+        [value * 1.01 + 1e-4 for value in expected],
+        outputs=converter.OUTPUTS,
+        min_cosine=converter.MIN_COSINE,
+    )
     for broken in (
         [expected[0], -expected[1]],
         [expected[0], expected[1][:, 1:]],
         [np.full_like(expected[0], np.nan), expected[1]],
     ):
         with pytest.raises(ValueError):
-            surgery.compare_embeddings(expected, broken)
+            convert_helpers.compare_embeddings(
+                expected, broken, outputs=converter.OUTPUTS, min_cosine=converter.MIN_COSINE
+            )
 
 
 def test_compile_reads_each_declared_build_profile(load_script: Callable[[str], ModuleType]) -> None:

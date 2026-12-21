@@ -30,22 +30,19 @@ TOLERANCE = 1e-5
 def convert(source, output_dir):
     output_dir.mkdir(parents=True, exist_ok=False)
     output_graph = output_dir / "model.onnx"
+
     with tempfile.TemporaryDirectory(prefix="vit_b_16-") as temporary:
         # The conversion output is the official graph with fused projections, which is the graph compile.py compiles.
         fused_graph = prepare_model(source, Path(temporary))
         largest_difference = compare_with_official(source, fused_graph)
         shutil.move(fused_graph, output_graph)
+
     print(
         f"Seeded ONNX Runtime logits check against the official ONNX passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
         f"largest difference {largest_difference:.2e}: {output_graph}"
     )
+
     return output_graph
-
-
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -59,13 +56,21 @@ def compare_with_official(official, graph):
     import onnxruntime as ort
 
     sessions = [ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]) for path in (official, graph)]
+
     largest_difference = 0.0
     for seed in SEEDS:
         pixels = np.random.default_rng(seed).uniform(-1, 1, INPUT_SHAPE).astype(np.float32)
         expected, actual = (session.run([OUTPUT], {INPUT: pixels})[0] for session in sessions)
         np.testing.assert_allclose(actual, expected, rtol=TOLERANCE, atol=TOLERANCE, err_msg=f"seed {seed}")
         largest_difference = max(largest_difference, float(np.max(np.abs(actual - expected))))
+
     return largest_difference
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

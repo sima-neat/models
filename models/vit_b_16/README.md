@@ -16,7 +16,7 @@ One 224×224×3 (height, width, channel) RGB image, with values from −1 to 1.
 
 Preprocessing:
 
-1. Resize to 224×224 with antialiased bilinear resampling, without keeping the aspect ratio.
+1. Resize to 224×224 with bilinear resampling, without keeping the aspect ratio.
 2. Divide by 255.
 3. Subtract (0.5, 0.5, 0.5) from the red, green, and blue channels.
 4. Divide them by (0.5, 0.5, 0.5).
@@ -27,8 +27,8 @@ One output, `logits`, with one score for each of the 1,000 classes.
 
 Postprocessing:
 
-1. Apply a softmax to `logits` to get class probabilities.
-2. Take the highest probability as the class, or the five highest as the top-5 classes.
+1. Rank the logits from highest to lowest. The first class is the prediction and the first five are the top-5.
+2. Apply softmax only if you need class probabilities.
 
 Class index i is the i-th ImageNet-1k WordNet ID in sorted order, which is the standard ImageNet-1k class order.
 

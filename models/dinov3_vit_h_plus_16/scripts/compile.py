@@ -27,7 +27,6 @@ exists, so give each build its own --output-dir.
 
 from __future__ import annotations
 
-import math
 import os
 import shutil
 from pathlib import Path
@@ -41,12 +40,12 @@ from model_utils.compile import (
     component_parameters,
     find_one_mpk,
     parse_arguments,
-    read_mpk_manifest,
     temporary_build_dir,
 )
 from model_utils.fidelity import compare_with_onnx, write_fidelity_report
 from quantize import quantization_config
 from surgery import INPUTS, OUTPUTS
+from utils.compile_helpers import audit_mpk
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = MODEL_DIR.name
@@ -83,14 +82,14 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, fidelity_data
     write_fidelity_report(MODEL_DIR, profile_id, compared, output_dir, reference=REFERENCE)
 
     # The compiler verifies the compiled model in its MLA simulator. With several threads the simulator ended in a
-    # segmentation fault on the w16a16 build, which failed the compile; with one thread it completed.
+    # segmentation fault on the w16a16 build, which failed the compile. With one thread it completed.
     os.environ["SIMA_MLA_SIM_PARALLEL"] = "1"
     with temporary_build_dir() as build_dir:
         try:
             quantized.compile(
                 output_path=str(build_dir),
                 log_level=compiler_log_level(),
-                # Not the compiler's default (False); no build of this recipe was measured without it.
+                # Not the compiler's default (False). No build of this recipe was measured without it.
                 layer_norm_use_fp32_intermediates=True,
             )
         except SystemExit as error:
@@ -113,25 +112,6 @@ def main() -> int:
     archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.fidelity_dataset)
     print(f"Compiled MPK: {archive}", flush=True)
     return 0
-
-
-def audit_mpk(archive: Path) -> None:
-    """Require one MLA plugin, no CPU plugins and the image input."""
-    names, manifest = read_mpk_manifest(archive)
-    elfs = [name for name in names if name.endswith(".elf")]
-    shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
-    plugins = manifest.get("plugins", [])
-    mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
-    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU", "CPU"}]
-    if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins:
-        raise RuntimeError(
-            f"invalid MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, host={len(host_plugins)}, "
-            f"shared_objects={shared_objects}"
-        )
-    public_inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
-    expected = {name: math.prod(shape) * 4 for name, shape in INPUTS.items()}
-    if public_inputs != expected:
-        raise RuntimeError(f"MPK input interface mismatch: {public_inputs}")
 
 
 if __name__ == "__main__":

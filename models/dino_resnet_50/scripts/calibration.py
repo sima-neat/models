@@ -17,8 +17,8 @@ from PIL import Image
 
 # An antialiased bilinear resize straight to the 224x224 input, pixels scaled to 0..1, then ImageNet's mean and std,
 # here in HWC order: the normalization facebookresearch/dino trains and evaluates with. DINO's eval_knn.py resizes to
-# 256 and center-crops 224; a re-ID crop is stretched to the input instead, so this package stretches. PIL's bilinear
-# resize filters over each output pixel's whole footprint when it shrinks; on 20 imagenet-2012 cal images it differs
+# 256 and center-crops 224. A re-ID crop is stretched to the input instead, so this package stretches. PIL's bilinear
+# resize filters over each output pixel's whole footprint when it shrinks. On 20 imagenet-2012 cal images it differs
 # from torchvision's antialiased v2.Resize by at most one gray level.
 SIZE = 224
 RESCALE = np.float32(1 / 255)

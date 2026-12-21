@@ -33,10 +33,14 @@ def test_output_agreement(case, converter: ModuleType):
         actual[0, 7] = 3.9
     else:
         actual += 1e-5
-        converter.compare_outputs(expected, actual)
+        converter.helpers.require_matching_logits(
+            expected, actual, converter.INTERFACE["logits"], rtol=converter.RTOL, atol=converter.ATOL
+        )
         return
     with pytest.raises((ValueError, AssertionError)):
-        converter.compare_outputs(expected, actual)
+        converter.helpers.require_matching_logits(
+            expected, actual, converter.INTERFACE["logits"], rtol=converter.RTOL, atol=converter.ATOL
+        )
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "name", "dtype", "shape"])
@@ -58,10 +62,10 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path)
+        converter.helpers.validate_export(path, converter.INTERFACE, converter.OUTPUTS)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            converter.helpers.validate_export(path, converter.INTERFACE, converter.OUTPUTS)
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):
@@ -80,11 +84,11 @@ def test_config_must_name_the_architecture_and_imagenet_classes(tmp_path, archit
         json.dumps({"architecture": architecture, "num_classes": classes}), encoding="utf-8"
     )
     if (architecture, classes) == ("densenet121", 1000):
-        converter.validate_config(tmp_path)
+        converter.helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.CLASS_COUNT)
     else:
         with pytest.raises(ValueError, match="expected"):
-            converter.validate_config(tmp_path)
+            converter.helpers.validate_config(tmp_path, converter.ARCHITECTURE, converter.CLASS_COUNT)
 
 
 def test_converted_onnx_keeps_the_interface(converted: Path, converter: ModuleType):
-    converter.validate_export(converted)
+    converter.helpers.validate_export(converted, converter.INTERFACE, converter.OUTPUTS)

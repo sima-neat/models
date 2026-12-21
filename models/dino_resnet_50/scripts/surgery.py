@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
+from utils import surgery_helpers as graph
 
 HIDDEN_SIZE = 2048
 PATCHES = 49
@@ -24,7 +24,8 @@ INPUT = "pixel_values"
 OUTPUTS = ("class_embedding", "patch_embeddings")
 INTERFACE = {INPUT: [1, 3, 224, 224], OUTPUTS[0]: [1, HIDDEN_SIZE], OUTPUTS[1]: [1, PATCHES, HIDDEN_SIZE]}
 
-SEEDS = range(123, 127)
+# The seed of the input torch traces the export with.
+EXPORT_SEED = 123
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
@@ -33,20 +34,29 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     import torch
 
     network = load_network(source)
-    graph = output_dir / "model.onnx"
+    output = output_dir / "model.onnx"
     with torch.inference_mode():
         torch.onnx.export(
             network,
-            (torch.from_numpy(synthetic(SEEDS.start)),),
-            str(graph),
+            (torch.from_numpy(synthetic(EXPORT_SEED)),),
+            str(output),
             input_names=[INPUT],
             output_names=list(OUTPUTS),
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    fold_constants(graph)
-    validate_export(graph)
-    return graph
+    graph.fold_constants(output, INPUT, INTERFACE[INPUT])
+    graph.validate_export(output, INPUT, OUTPUTS, INTERFACE)
+    return output
+
+
+def load_network(checkpoint: Path) -> Any:
+    import torch
+
+    network = build_network()
+    # strict=True raises on any missing or unexpected weight, and the checkpoint has no classifier.
+    network.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)
+    return network.eval()
 
 
 def build_network() -> Any:
@@ -66,45 +76,6 @@ def build_network() -> Any:
             return self.avgpool(features).flatten(1), features.flatten(2).transpose(1, 2)
 
     return ResNet50Embeddings()
-
-
-def load_network(checkpoint: Path) -> Any:
-    import torch
-
-    network = build_network()
-    # strict=True raises on any missing or unexpected weight; the checkpoint has no classifier.
-    network.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)
-    return network.eval()
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected the input {INPUT} and the outputs {OUTPUTS}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}: {shape}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("The export must be one self-contained ONNX file")
-
-
-def fold_constants(path: Path) -> None:
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={INPUT: INTERFACE[INPUT]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded export")
-    onnx.save(model, path)
 
 
 def synthetic(seed: int) -> np.ndarray:

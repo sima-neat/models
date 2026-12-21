@@ -16,9 +16,9 @@ from model_inputs.images import image_names, read_images
 from PIL import Image
 
 # Meta's transform for the LVD-1689M weights, make_transform in the DINOv3 README: an antialiased bilinear resize
-# straight to a square input (256x256 by default; this package's input is 224x224), pixels scaled to 0..1, then
+# straight to a square input (256x256 by default, 224x224 in this package), pixels scaled to 0..1, then
 # ImageNet's mean and std, here in HWC order. PIL's bilinear resize filters over each output pixel's whole footprint
-# when it shrinks; on 20 imagenet-2012 cal images it differs from torchvision's antialiased v2.Resize by at most one
+# when it shrinks. On 20 imagenet-2012 cal images it differs from torchvision's antialiased v2.Resize by at most one
 # gray level.
 SIZE = 224
 RESCALE = np.float32(1 / 255)

@@ -18,15 +18,15 @@ on W, and returns the same class_embedding and patch_embeddings. Each rewrite is
 - the MLP is timm's SwiGLU, SiLU(gate projection) * value projection, as two convolutions and a SiLU.
 
 convert.py calls prepare_model on timm's official checkpoint, compares the graph with timm's
-DINOv3 with compare_embeddings, and publishes it as the graph compile.py compiles.
+DINOv3, and publishes it as the graph compile.py compiles.
 """
 
 import tempfile
 from pathlib import Path
 
 import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
+from utils import surgery_helpers as graph
 
 IMAGE_SIZE = 224
 PATCH_SIZE = 16
@@ -46,12 +46,10 @@ ROTARY_TEMPERATURE = 100
 INPUTS = {"pixel_values": [1, 3, IMAGE_SIZE, IMAGE_SIZE]}
 OUTPUTS = {"class_embedding": [1, HIDDEN_SIZE], "patch_embeddings": [1, PATCHES, HIDDEN_SIZE]}
 INTERFACE = {**INPUTS, **OUTPUTS}
-SEEDS = range(123, 127)
+# The seed of the input torch traces the export with.
+EXPORT_SEED = 123
 # The graph's weights, above protobuf's 2 GB limit, as the one external data file of model.onnx.
 WEIGHTS_FILE = "model.onnx.data"
-# The export's least cosine with timm's DINOv3 per output on the seeded inputs; float32 rounding alone separates
-# them, and both outputs measured 1.0000000.
-MIN_COSINE = 0.99999
 
 
 def prepare_model(source, output_dir):
@@ -71,7 +69,7 @@ def prepare_model(source, output_dir):
         with torch.inference_mode():
             torch.onnx.export(
                 encoder,
-                (torch.from_numpy(synthetic_pixels(SEEDS.start)),),
+                (torch.from_numpy(synthetic_pixels(EXPORT_SEED)),),
                 str(exported),
                 input_names=list(INPUTS),
                 output_names=list(OUTPUTS),
@@ -80,42 +78,36 @@ def prepare_model(source, output_dir):
                 dynamo=False,
             )
         del encoder
-        save_export(exported, output)
-    validate_export(output)
+        graph.save_export(exported, output, WEIGHTS_FILE)
+    graph.validate_export(output, INTERFACE)
     return output
 
 
-def weight_shapes():
-    """The shape of every load_weights entry: timm's DINOv3 ViT-H+/16 state dict and the rotary embedding."""
-    shapes = {
-        "cls_token": [1, 1, HIDDEN_SIZE],
-        "reg_token": [1, REGISTERS, HIDDEN_SIZE],
-        "patch_embed.proj.weight": [HIDDEN_SIZE, 3, PATCH_SIZE, PATCH_SIZE],
-        "patch_embed.proj.bias": [HIDDEN_SIZE],
-        "norm.weight": [HIDDEN_SIZE],
-        "norm.bias": [HIDDEN_SIZE],
-        ROTARY_EMBEDDING: [PATCHES, 2 * HEAD_SIZE],
-    }
-    for index in range(DEPTH):
-        block = {
-            "norm1.weight": [HIDDEN_SIZE],
-            "norm1.bias": [HIDDEN_SIZE],
-            "attn.qkv.weight": [3 * HIDDEN_SIZE, HIDDEN_SIZE],
-            "attn.proj.weight": [HIDDEN_SIZE, HIDDEN_SIZE],
-            "attn.proj.bias": [HIDDEN_SIZE],
-            "gamma_1": [HIDDEN_SIZE],
-            "gamma_2": [HIDDEN_SIZE],
-            "norm2.weight": [HIDDEN_SIZE],
-            "norm2.bias": [HIDDEN_SIZE],
-            "mlp.fc1_g.weight": [MLP_SIZE, HIDDEN_SIZE],
-            "mlp.fc1_g.bias": [MLP_SIZE],
-            "mlp.fc1_x.weight": [MLP_SIZE, HIDDEN_SIZE],
-            "mlp.fc1_x.bias": [MLP_SIZE],
-            "mlp.fc2.weight": [HIDDEN_SIZE, MLP_SIZE],
-            "mlp.fc2.bias": [HIDDEN_SIZE],
-        }
-        shapes.update({f"blocks.{index}.{name}": shape for name, shape in block.items()})
-    return shapes
+def load_weights(checkpoint):
+    """timm's state dict from the official checkpoint, with the rotary embedding as its own entry, in float64."""
+    import torch
+    from safetensors.torch import load_file
+
+    weights = {**load_file(checkpoint), ROTARY_EMBEDDING: rotary_embedding()}
+    expected = graph.weight_shapes(
+        hidden_size=HIDDEN_SIZE,
+        mlp_size=MLP_SIZE,
+        depth=DEPTH,
+        patch_size=PATCH_SIZE,
+        patches=PATCHES,
+        registers=REGISTERS,
+        head_size=HEAD_SIZE,
+        rotary_embedding=ROTARY_EMBEDDING,
+    )
+    differing = sorted(
+        name for name in {*weights, *expected} if name not in weights or list(weights[name].shape) != expected.get(name)
+    )
+    if differing:
+        raise ValueError(f"the checkpoint is not timm's DINOv3 ViT-H+/16; it differs at {differing[:4]}")
+    # Convert in place so the 3.4 GB float32 tensors do not live alongside the 6.8 GB float64 copy.
+    for name in list(weights):
+        weights[name] = weights[name].to(torch.float64)
+    return weights
 
 
 def rotary_embedding():
@@ -128,32 +120,6 @@ def rotary_embedding():
     rotary = RotaryEmbeddingDinoV3(HEAD_SIZE, temperature=ROTARY_TEMPERATURE, feat_shape=[grid, grid])
     with torch.inference_mode():
         return rotary.get_embed()
-
-
-def load_weights(checkpoint):
-    """timm's state dict from the official checkpoint, with the rotary embedding as its own entry, in float64."""
-    import torch
-    from safetensors.torch import load_file
-
-    weights = {**load_file(checkpoint), ROTARY_EMBEDDING: rotary_embedding()}
-    expected = weight_shapes()
-    differing = sorted(
-        name for name in {*weights, *expected} if name not in weights or list(weights[name].shape) != expected.get(name)
-    )
-    if differing:
-        raise ValueError(f"the checkpoint is not timm's DINOv3 ViT-H+/16; it differs at {differing[:4]}")
-    # Convert in place so the 3.4 GB float32 tensors do not live alongside the 6.8 GB float64 copy.
-    for name in list(weights):
-        weights[name] = weights[name].to(torch.float64)
-    return weights
-
-
-def rotate_half(heads):
-    """timm's DINOv3 rotate_half, [-x2, x1] on the two halves of each head's channels, on [1, HEAD_SIZE, heads, T]."""
-    import torch
-
-    half = HEAD_SIZE // 2
-    return torch.cat([-heads[:, half:], heads[:, :half]], dim=1)
 
 
 def build_encoder(weights):
@@ -182,7 +148,7 @@ def build_encoder(weights):
             return normalized.permute(0, 3, 1, 2)
 
     def split_heads(tensor):
-        # [1, heads * 64, 1, T] -> [1, 64, heads, T]; channel h * 64 + d is head h, as timm splits heads.
+        # [1, heads * 64, 1, T] -> [1, 64, heads, T], where channel h * 64 + d is head h, as timm splits heads.
         return torch.cat(torch.split(tensor, HEAD_SIZE, dim=1), dim=2)
 
     class Block(nn.Module):
@@ -214,7 +180,7 @@ def build_encoder(weights):
             query, key, value = (split_heads(projection(hidden)) for projection in (self.query, self.key, self.value))
             query = query * self.cosine + rotate_half(query) * self.sine
             key = key * self.cosine + rotate_half(key) * self.sine
-            # n batch, h head, w query token; scores: c channel, q key token; context: c key token, q value channel.
+            # n batch, h head, w query token. Scores: c channel, q key token. Context: c key token, q value channel.
             probabilities = torch.softmax(torch.einsum("nchw,nchq->nqhw", query, key), dim=1)
             context = torch.einsum("nchw,nqhc->nqhw", probabilities, value)
             return self.output(torch.cat(torch.split(context, 1, dim=2), dim=1))
@@ -249,51 +215,12 @@ def build_encoder(weights):
     return Encoder(weights).eval()
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    # From the path, the checker finds the external data beside the file.
-    onnx.checker.check_model(path)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected inputs and outputs {list(INTERFACE)}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    dynamic = sorted({node.op_type for node in model.graph.node if node.op_type in {"Shape", "Size", "If", "Loop"}})
-    if dynamic:
-        raise ValueError(f"The folded export still computes shapes or control flow: {dynamic}")
+def rotate_half(heads):
+    """timm's DINOv3 rotate_half, [-x2, x1] on the two halves of each head's channels, on [1, HEAD_SIZE, heads, T]."""
+    import torch
 
-
-def save_export(exported, path):
-    """Save exported to path, with the weights, above protobuf's 2 GB limit, in one external data file beside it.
-
-    torch has folded the constants. onnxsim in the conversion environment cannot read a model above 2 GB; on ViT-S+/16
-    it only turns torch's Constant nodes into initializers and drops its Identity nodes, and changes no output.
-    """
-    onnx.save(
-        onnx.load(exported), path, save_as_external_data=True, all_tensors_to_one_file=True, location=WEIGHTS_FILE
-    )
-
-
-def cosine(expected, actual):
-    expected, actual = np.asarray(expected, np.float64).ravel(), np.asarray(actual, np.float64).ravel()
-    return float(expected @ actual / (np.linalg.norm(expected) * np.linalg.norm(actual)))
-
-
-def compare_embeddings(expected, actual):
-    """Each output must have timm's shape, be finite and keep at least MIN_COSINE with timm's output. Returns the
-    least cosine similarity of an output."""
-    similarities = []
-    for name, want, got in zip(OUTPUTS, expected, actual, strict=True):
-        if got.shape != want.shape or not np.isfinite(got).all():
-            raise ValueError(f"{name} has shape {got.shape} or non-finite values; timm gives {want.shape}")
-        similarities.append(cosine(want, got))
-        if similarities[-1] < MIN_COSINE:
-            raise ValueError(f"{name} keeps cosine {similarities[-1]:.7f} with timm, below {MIN_COSINE}")
-    return min(similarities)
+    half = HEAD_SIZE // 2
+    return torch.cat([-heads[:, half:], heads[:, :half]], dim=1)
 
 
 def synthetic_pixels(seed):

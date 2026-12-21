@@ -28,26 +28,26 @@ exists in the output directory, including one a failed run left, so give each bu
 from __future__ import annotations
 
 import logging
-import math
 import shutil
 from pathlib import Path
 
-from afe.apis.defines import gen2_target
+from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
 from afe.apis.model import Model as AfeModel
+from afe.core.utils import convert_data_generator_to_iterable
 from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from calibration import fidelity_samples, prepare_calibration_data
 from model_utils.compile import (
-    audit_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
     parse_arguments,
     temporary_build_dir,
 )
-from model_utils.fidelity import compare_with_onnx, write_fidelity_report
 from quantize import quantization_config
+from sima_utils.data.data_generator import DataGenerator
+from utils.compile_helpers import audit_mpk, measure_fidelity
 
 LOG = logging.getLogger("vgg_19_bn.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -55,9 +55,11 @@ MODEL_ID = "vgg_19_bn"
 COMPONENT_ID = "model"
 
 
-def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: Path | None) -> tuple[AfeModel, str]:
-    """Quantize and compile the converted graph for one build profile, and return the reloaded quantized model
-    with its input name for the fidelity comparison."""
+def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, AfeModel]:
+    """Quantize and compile the converted graph for one build profile.
+
+    Returns the audited MPK and the quantized model it was compiled from, which main() compares with the ONNX.
+    """
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     # Resolved first, so an unsupported precision stops before any output exists.
     config = quantization_config(parameters)
@@ -71,13 +73,15 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
     if "calibration_samples" in parameters:
         if dataset is None:
             raise ValueError(f"{profile_id} requires --dataset: a dataset-registry archive or an equivalent directory")
+
         sample_count = int(parameters["calibration_samples"])
         LOG.info("Loading %d representative calibration samples", sample_count)
-        calibration_data = prepare_calibration_data(dataset, sample_count, input_name)
+        images = prepare_calibration_data(dataset, sample_count)
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(input_name): images}))
 
     component_dir.mkdir(parents=True, exist_ok=False)
-    # The saved .sima stays in component_dir, beside the MPK as before. The compiler writes its MPK into build_dir,
-    # which is removed on any exit, so only an audited MPK reaches component_dir.
+    # The compiler writes its MPK into build_dir, which is removed on any exit, so only an audited MPK reaches
+    # component_dir. The saved .sima stays there beside it.
     with temporary_build_dir() as build_dir:
         importer = onnx_source(str(source), {input_name: input_shape}, {input_name: ScalarType.float32})
         loaded = load_model(importer, target=gen2_target)
@@ -89,36 +93,34 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
             model_name=model_name,
             log_level=compiler_log_level(),
         )
+
         # Compilation and fidelity use the saved and reloaded model. The cycle stays until a compile shows it changes
         # neither the MPK nor the fidelity.
         quantized.save(model_name=model_name, output_directory=str(component_dir))
         saved = AfeModel.load(model_name=f"{model_name}.sima", network_directory=str(component_dir))
         saved.compile(output_path=str(build_dir), log_level=compiler_log_level())
 
-        archive = find_one_mpk(build_dir)
-        # The whole classifier runs on one MLA segment between EV74 conversions, and returns 1000 float32 logits: INT8
-        # activations end in a dequantize, BF16 activations in a cast.
-        audit_single_mla_mpk(
-            archive,
-            input_bytes={input_name: math.prod(input_shape) * 4},
-            output_bytes=[1000 * 4],
-            output_kernel="dequantization_transform" if parameters["precision"] == "w8a8" else "cast_transform",
-        )
-        published = Path(shutil.copy2(archive, component_dir / archive.name))
-    print(f"Compiled MPK: {published}", flush=True)
-    return saved, input_name
+        compiled = find_one_mpk(build_dir)
+        audit_mpk(compiled, parameters)
+        archive = component_dir / compiled.name
+        shutil.copy2(compiled, archive)
+
+    return archive, saved
 
 
 def main() -> int:
     arguments = parse_arguments(__doc__, MODEL_DIR)
     # The compiler's imports already give the root logger a handler, which a plain basicConfig would keep.
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    (model,) = arguments.models
+    (source,) = arguments.models
+    profile_id, output_dir = arguments.build_profile, arguments.output_dir
 
-    component_dir = arguments.output_dir / COMPONENT_ID
-    candidate, input_name = compile_model(model, component_dir, arguments.build_profile, arguments.dataset)
-    compared = compare_with_onnx(model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"])
-    write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
+    archive, quantized = compile_model(source, output_dir / COMPONENT_ID, profile_id, arguments.dataset)
+    print(f"Compiled MPK: {archive}", flush=True)
+
+    samples = fidelity_samples(arguments.fidelity_dataset)
+    measure_fidelity(source, quantized, profile_id, samples, output_dir)
+
     return 0
 
 

@@ -66,7 +66,7 @@ class DinoResnet50:
         # The same stretch as calibration.py. DINO's k-NN evaluation center-crops instead.
         options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
         options.preprocess.resize.enable = pyneat.AutoFlag.On
-        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
+        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
         options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
         self.model = pyneat.Model(str(mpk), options)

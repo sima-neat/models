@@ -63,10 +63,10 @@ class Dinov3ConvnextTiny:
         options.preprocess.kind = pyneat.InputKind.Image
         options.preprocess.input_max_width = self.max_frame_width
         options.preprocess.input_max_height = self.max_frame_height
-        # Meta's transform for these weights stretches to the input size with an antialiased bilinear filter.
+        # Stretch straight to 224x224 with bilinear interpolation.
         options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
         options.preprocess.resize.enable = pyneat.AutoFlag.On
-        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
+        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
         options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
         self.model = pyneat.Model(str(mpk), options)

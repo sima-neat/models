@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import math
 import sys
 import tarfile
 from collections.abc import Callable
@@ -68,7 +67,7 @@ def test_preprocessing_rounds_the_crop_offset_like_torchvision(load_script: Call
     np.testing.assert_allclose(result[0, CENTRE], (np.asarray([1, 0, 0]) - MEAN) / STD, atol=1e-5)
 
 
-def test_calibration_data_is_a_seeded_sample_of_cal2012_for_the_input(
+def test_calibration_data_is_a_seeded_sample_of_cal2012(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     calibration = load_script("calibration")
@@ -81,15 +80,13 @@ def test_calibration_data_is_a_seeded_sample_of_cal2012_for_the_input(
             member.size = len(content)
             tar.addfile(member, io.BytesIO(content))
 
-    calibration.prepare_calibration_data(archive, 4, "pixel_values")
+    samples = calibration.prepare_calibration_data(archive, 4)
 
-    ((feeds,), _) = sys.modules["sima_utils.data.data_generator"].DataGenerator.call_args
-    assert list(feeds) == ["pixel_values"]
-    assert feeds["pixel_values"].shape == (4, 224, 224, 3)
+    assert (samples.shape, samples.dtype) == ((4, 224, 224, 3), np.float32)
     # The seed-42 draw of four from six; a fixed prefix would return 0, 1, 2, 3.
-    assert _image_indices(feeds["pixel_values"]) == [5, 0, 4, 2]
+    assert _image_indices(samples) == [5, 0, 4, 2]
     with pytest.raises(ValueError, match="calibration requires 7 images, but .* has 6"):
-        calibration.prepare_calibration_data(archive, 7, "pixel_values")
+        calibration.prepare_calibration_data(archive, 7)
 
 
 def test_fidelity_samples_are_the_declared_seeded_selection(
@@ -192,7 +189,7 @@ def test_a_failed_audit_publishes_no_mpk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "audit_single_mla_mpk", MagicMock(side_effect=RuntimeError("invalid MPK")))
+    monkeypatch.setattr(recipe, "audit_mpk", MagicMock(side_effect=RuntimeError("invalid MPK")))
     compile = recipe.AfeModel.load.return_value.compile
     compile.side_effect = lambda output_path, log_level: (
         Path(output_path) / "wide_resnet_50_2_w16a16_mpk.tar.gz"
@@ -215,13 +212,7 @@ def test_compiled_mpk_has_the_declared_interface_and_fidelity(
 
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
 
-    # One MLA segment returns 1000 float32 logits: INT8 activations end in a dequantize, BF16 ones in a cast.
-    recipe.audit_single_mla_mpk(
-        archive,
-        input_bytes={parameters["input_name"]: math.prod(parameters["input_shape"]) * 4},
-        output_bytes=[1000 * 4],
-        output_kernel="dequantization_transform" if parameters["precision"] == "w8a8" else "cast_transform",
-    )
+    recipe.audit_mpk(archive, parameters)
     assert fidelity["build_profile_id"] == build_profile
     assert (fidelity["status"], fidelity["selection"], fidelity["samples"]) == (
         declared["status"],
