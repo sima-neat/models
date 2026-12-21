@@ -1,24 +1,20 @@
-"""Run RF-DETR Seg Nano instance segmentation on a DevKit.
+"""Run RF-DETR Seg Nano instance segmentation on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into rf_detr_seg/. Then run
-
-    python inference.py --model-package-dir rf_detr_seg --input frame.jpg
-
-Each detection lists the COCO category ID, confidence score, box corners in image pixels and foreground mask pixels.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 from __future__ import annotations
 
 import argparse
 import math
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
-# The FP32 baseline uses the proposal selection and mask decoding on hosts without PyNeat.
+# The FP32 baseline uses proposal selection and mask decoding on hosts without PyNeat.
 try:
     import pyneat
 except ModuleNotFoundError as error:
@@ -28,14 +24,7 @@ except ModuleNotFoundError as error:
 
 
 class RfDetrSegNano:
-    """Runs a backbone and mask decoder to segment objects in RGB images.
-
-    Attributes:
-        backbone: Configured pyneat.Model that resizes and normalizes an RGB image before the backbone runs.
-        decoder: Configured pyneat.Model taking backbone features and top proposals to output boxes, logits and masks.
-        top_k: Maximum valid detections returned per image, from 1 to RANKED_PAIRS.
-        score_threshold: Minimum confidence score kept, from 0 to 1.
-    """
+    """Runs RF-DETR Seg Nano backbone and mask decoder to segment objects in RGB images."""
 
     # Same as surgery.IMAGE_SIZE, surgery.QUERY_COUNT, surgery.CLASS_COUNT and surgery.MASK_SIZE.
     IMAGE_SIZE = 312
@@ -64,15 +53,6 @@ class RfDetrSegNano:
         # Keep low-confidence detections for COCO recall.
         score_threshold: float = 0.001,
     ) -> None:
-        """Configures both components from an extracted model package.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB image, in pixels, that infer() accepts.
-            max_frame_height: Tallest RGB image, in pixels, that infer() accepts.
-            top_k: Maximum valid detections returned per image, from 1 to RANKED_PAIRS.
-            score_threshold: Minimum confidence score kept, from 0 to 1.
-        """
         self._validate_dimensions(max_frame_width=max_frame_width, max_frame_height=max_frame_height)
         self._validate_limits(top_k=top_k, score_threshold=score_threshold)
         backbone, decoder = self._find_mpks(Path(model_package_dir))
@@ -106,7 +86,6 @@ class RfDetrSegNano:
         self.close()
 
     def close(self) -> None:
-        """Closes explicit runners while keeping self.backbone and self.decoder alive."""
         decoder, backbone = self._decoder_runner, self._backbone_runner
         self._decoder_runner = self._backbone_runner = None
 
@@ -118,15 +97,7 @@ class RfDetrSegNano:
                 backbone.close()
 
     def infer(self, image: np.ndarray, *, timeout_ms: int = INFERENCE_TIMEOUT_MS) -> SegPredictions:
-        """Runs one synchronous instance segmentation pass through backbone, CPU proposal selection, and decoder.
-
-        Args:
-            image: HWC uint8 RGB image that fits the maximum frame size.
-            timeout_ms: Per-component inference timeout in milliseconds.
-
-        Returns:
-            Owned SegPredictions with boxes and masks in source image pixels, sorted by descending score.
-        """
+        """Segment objects in an HWC uint8 RGB image, returning owned boxes and masks in image pixels."""
         tensor = self.frame_tensor(image)
         height, width = image.shape[:2]
 
@@ -167,7 +138,7 @@ class RfDetrSegNano:
         )
 
     def predictions(self, outputs: list[Any], width: int, height: int) -> SegPredictions:
-        """Decode one image's decoder outputs into the predictions infer() returns, with this model's limits."""
+        """Decode one image's decoder outputs into owned SegPredictions with this model's limits."""
         if len(outputs) != 3:
             raise RuntimeError(f"RF-DETR Seg Nano decoder expected 3 outputs, got {len(outputs)}")
 
@@ -187,7 +158,6 @@ class RfDetrSegNano:
         )
 
     def frame_tensor(self, image: np.ndarray) -> Any:
-        """Copy an HWC uint8 RGB image to the memory the backbone reads."""
         # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3 or 0 in image.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image.dtype} {list(image.shape)}")
@@ -218,7 +188,7 @@ class RfDetrSegNano:
 
     @classmethod
     def decoder_inputs(cls, outputs: list[Any]) -> list[Any]:
-        """Copy backbone features and selected proposals to the decoder's EV74 memory."""
+        """Copy backbone features and selected proposals to the decoder input tensors."""
         if len(outputs) != 3:
             raise RuntimeError(f"RF-DETR Seg Nano backbone expected 3 outputs, got {len(outputs)}")
 
@@ -233,7 +203,7 @@ class RfDetrSegNano:
 
     @staticmethod
     def select_top_proposals(scores: np.ndarray, boxes: np.ndarray, count: int = QUERY_COUNT) -> np.ndarray:
-        """Match calibration.select_top_proposals, breaking ties by the lower proposal index."""
+        """Select the highest-scoring proposals, breaking ties by lower proposal index."""
         if scores.dtype != np.float32 or boxes.dtype != np.float32:
             raise ValueError(f"expected float32 proposal outputs, got {scores.dtype} and {boxes.dtype}")
 
@@ -297,9 +267,9 @@ class RfDetrSegNano:
         boxes = np.stack([x1, y1, x2, y2], axis=1)
 
         return (
-            _owned(boxes, np.float32),
-            _owned(scores[order], np.float32),
-            _owned(order % cls.CLASSES, np.int64),
+            np.array(boxes, dtype=np.float32, order="C", copy=True),
+            np.array(scores[order], dtype=np.float32, order="C", copy=True),
+            np.array(order % cls.CLASSES, dtype=np.int64, order="C", copy=True),
             queries,
         )
 
@@ -326,7 +296,7 @@ class RfDetrSegNano:
             resized = cv2.resize(chunk_logits, (width, height), interpolation=cv2.INTER_LINEAR)
             unique_masks[start : start + len(chunk)] = resized.reshape(height, width, len(chunk)).transpose(2, 0, 1) > 0
 
-        return _owned(unique_masks[inverse], bool)
+        return np.array(unique_masks[inverse], dtype=bool, order="C", copy=True)
 
     @classmethod
     def decode(
@@ -340,23 +310,7 @@ class RfDetrSegNano:
         top_k: int = RANKED_PAIRS,
         score_threshold: float = 0.001,
     ) -> SegPredictions:
-        """Decodes decoder outputs into owned boxes, scores, category IDs and source-resolution masks.
-
-        Args:
-            dets: Float32 normalized [cx, cy, w, h] array of shape (1, QUERY_COUNT, 4).
-            labels: Float32 class logits of shape (1, QUERY_COUNT, CLASSES).
-            masks: Float32 mask logits of shape (MASK_SIZE, MASK_SIZE, QUERY_COUNT).
-            width: Source frame width in pixels.
-            height: Source frame height in pixels.
-            top_k: Maximum valid detections from the RANKED_PAIRS highest-scoring box-class pairs.
-            score_threshold: Minimum sigmoid score to keep.
-
-        Returns:
-            Owned SegPredictions with read-only arrays in source frame pixel coordinates.
-
-        Raises:
-            ValueError: If limits, dimensions, output shapes, data types or values are invalid.
-        """
+        """Decode decoder outputs into owned boxes, scores, COCO category IDs, and source-resolution boolean masks."""
         boxes, scores, category_ids, queries = cls.decode_boxes(
             dets, labels, width, height, top_k=top_k, score_threshold=score_threshold
         )
@@ -367,117 +321,41 @@ class RfDetrSegNano:
     @staticmethod
     def _validate_dimensions(**dimensions: int) -> None:
         for name, value in dimensions.items():
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            if value < 1:
                 raise ValueError(f"{name} must be a positive integer, got {value!r}")
 
     @classmethod
     def _validate_limits(cls, *, top_k: int, score_threshold: float) -> None:
-        if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= cls.RANKED_PAIRS:
-            raise ValueError(f"top_k must be an integer from 1 to {cls.RANKED_PAIRS}, got {top_k!r}")
+        if not 1 <= top_k <= cls.RANKED_PAIRS:
+            raise ValueError(f"top_k must be from 1 to {cls.RANKED_PAIRS}, got {top_k!r}")
 
-        if isinstance(score_threshold, bool) or not 0 <= score_threshold <= 1:
+        if not 0 <= score_threshold <= 1:
             raise ValueError(f"score_threshold must be between 0 and 1, got {score_threshold!r}")
 
     @staticmethod
     def _find_mpks(model_package_dir: Path) -> tuple[Path, Path]:
-        """Find the backbone and decoder MPKs of one build, rejecting any other MPK in the package."""
         if not model_package_dir.is_dir():
-            raise NotADirectoryError(
-                f"expected the directory created by unzipping the model package: {model_package_dir}"
-            )
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        mpks: dict[str, Path] = {}
-        builds = set()
-        for path in sorted(model_package_dir.glob("*_mpk.tar.gz")):
-            build, _, role = path.name.removesuffix("_mpk.tar.gz").rpartition("_")
-
-            if (
-                not path.is_file()
-                or role not in ("backbone", "decoder")
-                or not path.match(f"rf_detr_seg_nano_?*_{role}_mpk.tar.gz")
-            ):
-                raise ValueError(f"not an RF-DETR Seg Nano backbone or decoder MPK: {path}")
-
-            if role in mpks:
-                raise ValueError(f"more than one {role} MPK: {mpks[role]} and {path}")
-
-            mpks[role] = path
-            builds.add(build)
-
+        mpks: list[Path] = []
         for role in ("backbone", "decoder"):
-            if role not in mpks:
-                raise FileNotFoundError(
-                    f"no {role} MPK named rf_detr_seg_nano_<build>_{role}_mpk.tar.gz in {model_package_dir}"
-                )
+            matches = [path for path in sorted(model_package_dir.glob(f"*_{role}_mpk.tar.gz")) if path.is_file()]
+            if len(matches) != 1:
+                raise ValueError(f"expected one *_{role}_mpk.tar.gz in {model_package_dir}, found {len(matches)}")
+            mpks.append(matches[0])
 
-        if len(builds) > 1:
-            raise ValueError(
-                f"the backbone and decoder MPKs come from different builds: {mpks['backbone']}, {mpks['decoder']}"
-            )
-
-        return mpks["backbone"], mpks["decoder"]
+        return mpks[0], mpks[1]
 
 
 @dataclass(frozen=True, eq=False)
 class SegPredictions:
-    """Instances in one frame, descending by score. Every array is owned and read-only.
-
-    Attributes:
-        boxes: Float32 array of shape (N, 4) with [x1, y1, x2, y2] in source frame pixels, clipped to the frame.
-        scores: Float32 array of shape (N,) with class confidence scores in [0, 1].
-        category_ids: Int64 array of shape (N,) with sparse COCO category IDs from 1 to 90.
-        masks: Bool array of shape (N, height, width) with per-instance masks at source frame resolution.
-    """
+    """Owned instance detections sorted by descending score: float32 boxes (N, 4), scores (N,), int64 category_ids
+    (N,), and bool masks (N, height, width) in source image pixels."""
 
     boxes: np.ndarray
     scores: np.ndarray
     category_ids: np.ndarray
     masks: np.ndarray
-
-    def __post_init__(self) -> None:
-        if self.masks.ndim != 3:
-            raise ValueError(f"masks: expected (N, height, width), got {self.masks.shape}")
-
-        count = len(self.scores)
-        expected = {
-            "boxes": ((count, 4), np.float32),
-            "scores": ((count,), np.float32),
-            "category_ids": ((count,), np.int64),
-            "masks": ((count, *self.masks.shape[1:]), np.bool_),
-        }
-        for field in fields(self):
-            array = getattr(self, field.name)
-            shape, dtype = expected[field.name]
-            if array.shape != shape or array.dtype != dtype or array.flags.writeable:
-                raise ValueError(
-                    f"{field.name}: expected read-only {np.dtype(dtype)} {shape}, "
-                    f"got {array.dtype} {array.shape} (writeable={array.flags.writeable})"
-                )
-
-
-def _owned(values: np.ndarray, dtype: Any) -> np.ndarray:
-    array = np.array(values, dtype=dtype, order="C", copy=True)
-    array.setflags(write=False)
-    return array
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-
-def _print_predictions(predictions: SegPredictions) -> None:
-    for box, score, category_id, mask in zip(
-        predictions.boxes, predictions.scores, predictions.category_ids, predictions.masks, strict=True
-    ):
-        x1, y1, x2, y2 = box
-        print(
-            f"class={int(category_id)} score={float(score):.3f} "
-            f"box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}] mask_pixels={int(mask.sum())}"
-        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -488,14 +366,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, required=True, help="image to segment objects in")
     args = parser.parse_args(argv)
 
-    # Catch a zipped package before decoding the image.
-    if not args.model_package_dir.is_dir():
-        parser.error(f"expected the directory created by unzipping the model package: {args.model_package_dir}")
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
 
-    image = _read_rgb(args.input)
-
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     # Size the backbone's input buffer to this image.
     height, width = image.shape[:2]
+
     try:
         segmenter = RfDetrSegNano(args.model_package_dir, max_frame_width=width, max_frame_height=height)
     except (OSError, ValueError) as error:
@@ -503,7 +381,15 @@ def main(argv: list[str] | None = None) -> int:
 
     with segmenter:
         predictions = segmenter.infer(image)
-        _print_predictions(predictions)
+
+    for box, score, category_id, mask in zip(
+        predictions.boxes, predictions.scores, predictions.category_ids, predictions.masks, strict=True
+    ):
+        x1, y1, x2, y2 = box
+        print(
+            f"class={int(category_id)} score={float(score):.3f} "
+            f"box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}] mask_pixels={int(mask.sum())}"
+        )
 
     return 0
 

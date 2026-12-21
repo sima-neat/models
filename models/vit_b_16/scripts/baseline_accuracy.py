@@ -1,16 +1,6 @@
-r"""Score ViT-B/16's converted FP32 graph on ImageNet-2012 val2012 top-1 and top-5 accuracy.
+"""Score ViT-B/16's converted FP32 graph on ImageNet-2012 val2012 top-1 and top-5 accuracy.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
-up with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of docs/getting-started.md
-writes. $dataset is a directory with val2012/ and annotations/labels_val2012.json.
-
-    python models/vit_b_16/scripts/baseline_accuracy.py \
-        --model-dir build/vit_b_16/onnx \
-        --dataset "imagenet-2012-val=$dataset" \
-        --output build/vit_b_16/baseline
-
-It writes reference.json and reference-metrics.yaml to build/vit_b_16/baseline. Add --validate-only to run one image and
-write nothing.
+See docs/local-accuracy-development.md for host setup and commands.
 
 It scores the images accuracy.py scores and ranks the classes the same way. On the host, calibration.py follows the
 upstream model's antialiased Pillow bilinear resize, while inference.py on the DevKit uses Neat's
@@ -25,7 +15,7 @@ import accuracy
 import numpy as np
 from calibration import SIZE, preprocess_image
 from model_report import imagenet_baseline, onnx_baseline
-from utils.accuracy_helpers import prefetched
+from model_report.accuracy import prefetched
 
 CONDITIONS = f"resize to {SIZE}x{SIZE} without crop, Pillow bilinear, mean and std 0.5"
 

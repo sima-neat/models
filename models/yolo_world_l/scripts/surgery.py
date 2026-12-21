@@ -1,18 +1,11 @@
-"""Export fixed-input text and detector graphs from the original YOLO-World checkpoint.
-
-Source-equivalent rewrites: fused evaluation BN; bounded, masked maximum of
-sigmoids in the neck; shared text normalization; raw DFL heads and sigmoid
-probabilities for Neat's GroupedByRoleProbability YOLOv8 decoder.
-
-clip.py and detector.py hold the rewritten PyTorch modules. convert.py calls prepare_model and then checks the graphs
-with load_checkpoint, graph_modules and example_inputs. The other scripts read the interface constants.
-"""
+"""Export fixed-input YOLO-World text, detector and calibration graphs with fused BN and raw DFL heads for convert.py."""
 
 from pathlib import Path
 
 import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import finalize_graph, fold_constants
 from onnx import numpy_helper
 
 SLOTS = 80
@@ -31,8 +24,6 @@ TOKENIZER_FILE = "tokenizer.json"
 
 
 def prepare_model(source: Path, directory: Path, seed: int) -> dict[str, Path]:
-    """Export each graph on its seeded inputs and the token embedding table into directory, and return their paths keyed
-    by file name."""
     from clip import token_table
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -53,7 +44,6 @@ def prepare_model(source: Path, directory: Path, seed: int) -> dict[str, Path]:
 
 
 def load_checkpoint(source):
-    """Return the tensors of the original YOLO-World checkpoint."""
     import torch
 
     state = torch.load(source, map_location="cpu", weights_only=False)["state_dict"]
@@ -64,7 +54,6 @@ def load_checkpoint(source):
 
 
 def example_inputs(table, seed):
-    """The seeded inputs each graph is exported with and compared on, keyed by graph file."""
     rng = np.random.default_rng(seed)
     embeddings = rng.normal(size=(1, SLOTS, 512)).astype(np.float32)
     embeddings /= np.linalg.norm(embeddings, axis=-1, keepdims=True)
@@ -94,7 +83,6 @@ def example_inputs(table, seed):
 
 
 def graph_modules(state):
-    """The PyTorch module behind each graph and the names of its outputs, keyed by graph file."""
     from clip import TextEncoder
     from detector import OUTPUTS, Detector
 
@@ -108,9 +96,7 @@ def graph_modules(state):
 
 
 def export(module, inputs, outputs, output):
-    """Export the module with its constants folded and its clamps bounded, and check the written graph."""
     import torch
-    from onnxsim import simplify
 
     example = tuple(torch.from_numpy(value) for value in inputs.values())
 
@@ -126,18 +112,14 @@ def export(module, inputs, outputs, output):
             do_constant_folding=True,
         )
 
-    graph, valid = simplify(onnx.load(output))
-    if not valid:
-        raise RuntimeError("ONNX simplification failed")
-
-    graph = finite_clip_bounds(graph)
-    graph = onnx.shape_inference.infer_shapes(graph, strict_mode=True)
-    onnx.checker.check_model(graph, full_check=True)
+    fold_constants(output, perform_optimization=True)
+    graph = finite_clip_bounds(onnx.load(output))
+    graph = finalize_graph(graph, forbidden_ops=())
     onnx.save(graph, output)
 
 
 def finite_clip_bounds(model):
-    """BF16 compilation requires finite clamp bounds; normalized input norms cannot reach this maximum."""
+    """Bound open-ended Clip max inputs with BF16_MAX because BF16 compilation requires finite clamp bounds."""
     for node in model.graph.node:
         if node.op_type == "Clip" and (len(node.input) == 2 or not node.input[2]):
             name = node.name + "/finite_max"

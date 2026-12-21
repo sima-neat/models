@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted DETR ResNet-101 ONNX, which convert.py rewrote for the MLA, into one Modalix MPK.
+"""Compile the converted DETR ResNet-101 ONNX into one Modalix MPK.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the coco-2017-cal archive that step
-3 fetches, or a directory with at least 20 .jpg, .jpeg or .webp images in a cal2017/ folder.
-
-    python models/detr_resnet_101/scripts/compile.py \
-        --model build/detr_resnet_101/onnx/model.onnx \
-        --build-profile w8a8_mixed \
-        --dataset "$calibration" \
-        --output-dir build/detr_resnet_101/w8a8_mixed
-
-w8a8_mixed calibrates on 20 seeded cal2017 images, marks its BF16 regions on a copy of the graph, and stops unless the
-attention quantized BF16. It writes
-
-    build/detr_resnet_101/w8a8_mixed/model/detr_resnet_101_w8a8_mixed_mpk.tar.gz
-
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk. w16a16 reads no
-calibration images: leave out --dataset. Use a new --output-dir for each build.
+See docs/getting-started.md for environment setup and compile commands.
 """
 
 from __future__ import annotations
@@ -33,6 +17,7 @@ from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import prepare_calibration_data
 from model_utils.compile import (
+    audit_float32_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
@@ -47,8 +32,7 @@ from quantize import (
     require_mixed_precision,
 )
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INPUT, INPUT_SHAPE
-from utils.compile_helpers import audit_mpk
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "detr_resnet_101"
@@ -56,7 +40,6 @@ COMPONENT_ID = "model"
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
-    """Quantize and compile the converted graph for one build profile and return its audited MPK."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     quantization = quantization_config(parameters)
     regions = bf16_regions(profile_id, parameters)
@@ -106,7 +89,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
         )
 
         compiled = find_one_mpk(build_dir / "mpk")
-        audit_mpk(compiled)
+        audit_float32_single_mla_mpk(compiled, {INPUT: INPUT_SHAPE}, [OUTPUT_SHAPES[name] for name in OUTPUTS])
         archive = component_dir / compiled.name
         shutil.copyfile(compiled, archive)
 

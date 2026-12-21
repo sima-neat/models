@@ -188,10 +188,9 @@ class _Build:
         monkeypatch.setattr(recipe, "quantization_config", lambda parameters: f"{parameters['precision']} config")
         monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset: f"samples of {dataset.name}")
         monkeypatch.setattr(
-            recipe, "compare_with_onnx", lambda *args: self.steps.append(("fidelity", args[2:])) or "compared"
-        )
-        monkeypatch.setattr(
-            recipe, "write_fidelity_report", lambda *args, **kwargs: self.steps.append(("report", args[2]))
+            recipe,
+            "measure_fidelity",
+            lambda *args, **kwargs: self.steps.append(("fidelity", (args[4], args[5], args[6], kwargs["reference"]))),
         )
         monkeypatch.setattr(recipe, "audit_mpk", lambda archive: self.steps.append(("audit", archive.name)))
 
@@ -208,7 +207,7 @@ def test_a_build_quantizes_without_calibration_data_and_checks_fidelity_before_c
 
     archive = recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile, tmp_path / "cal")
 
-    assert [step for step, _ in build.steps] == ["import", "quantize", "fidelity", "report", "compile", "audit"]
+    assert [step for step, _ in build.steps] == ["import", "quantize", "fidelity", "compile", "audit"]
     arguments = dict(build.steps)
     assert arguments["import"] == {"shape_dict": {"pixel_values": (1, 3, 224, 224)}, "layout": "NCHW"}
     assert (arguments["quantize"]["calibration_data"], arguments["quantize"]["quantization_config"]) == (
@@ -216,8 +215,7 @@ def test_a_build_quantizes_without_calibration_data_and_checks_fidelity_before_c
         f"{profile} config",
     )
     assert arguments["quantize"]["model_name"] == f"dinov3_convnext_base_{profile}"
-    assert arguments["fidelity"] == ("samples of cal", "pixel_values", list(recipe.OUTPUTS))
-    assert arguments["report"] == "compared"
+    assert arguments["fidelity"] == ("samples of cal", "pixel_values", list(recipe.OUTPUTS), recipe.REFERENCE)
     compile_arguments = dict(arguments["compile"])
     # The compiler writes into a temporary directory, removed afterwards; only the audited archive is copied out.
     build_dir = Path(compile_arguments.pop("output_path"))
@@ -324,7 +322,7 @@ def test_the_rebuilt_network_equals_timms_convnext_with_tanh_gelus(load_script: 
                 value.uniform_(0.5, 1.5)
     rebuilt = surgery.build_network()
     rebuilt.load_state_dict(model.state_dict(), strict=True)
-    pixels = torch.from_numpy(surgery.synthetic(123))
+    pixels = torch.from_numpy(surgery.synthetic_input(123, surgery.INTERFACE[surgery.INPUT]))
 
     with torch.inference_mode():
         class_embedding, patch_embeddings = rebuilt.eval()(pixels)
@@ -356,7 +354,9 @@ def test_export_must_keep_the_embedding_interface(tmp_path: Path, load_script: C
         ),
         path,
     )
-    surgery.graph.validate_export(path, surgery.INPUT, surgery.OUTPUTS, surgery.INTERFACE)
+    inputs = {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]}
+    outputs = {name: surgery.INTERFACE[name] for name in surgery.OUTPUTS}
+    surgery.validate_export(path, inputs, outputs)
     values[2].type.tensor_type.shape.dim[1].dim_value = 50
     onnx.save(
         helper.make_model(
@@ -366,7 +366,7 @@ def test_export_must_keep_the_embedding_interface(tmp_path: Path, load_script: C
         path,
     )
     with pytest.raises(ValueError, match="patch_embeddings"):
-        surgery.graph.validate_export(path, surgery.INPUT, surgery.OUTPUTS, surgery.INTERFACE)
+        surgery.validate_export(path, inputs, outputs)
 
 
 def test_build_holds_one_audited_mpk_that_follows_the_reference(

@@ -1,51 +1,10 @@
-"""Provide convert.py with export validation, ONNX Runtime sessions and raw-head checks."""
+"""Provide convert.py with raw-head comparison against Ultralytics."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
-from model_registry.dependencies import require_onnx_opset_version
-from surgery import INPUT, INPUT_SHAPE, SOURCE_OUTPUT_SHAPES
-
-# The export's interface, before surgery.py cuts it at the raw heads.
-INTERFACE = {INPUT: INPUT_SHAPE, **SOURCE_OUTPUT_SHAPES}
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-
-    values = [*model.graph.input, *model.graph.output]
-    names = [value.name for value in values]
-    if names != list(INTERFACE):
-        raise ValueError(f"Expected the export's input and output {list(INTERFACE)}, got {names}")
-
-    for value in values:
-        tensor = value.type.tensor_type
-        dtype = onnx.TensorProto.DataType.Name(tensor.elem_type)
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if dtype != "FLOAT" or shape != INTERFACE[value.name]:
-            raise ValueError(f"Expected FLOAT {INTERFACE[value.name]} for {value.name}, got {dtype} {shape}")
-
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
-def open_session(graph: Path) -> Any:
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-
-    return ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
-
-
-def synthetic_input(seed: int) -> np.ndarray:
-    return np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
 
 
 def compare_heads(expected: dict[str, Any], actual: list[np.ndarray], *, rtol: float, atol: float) -> None:

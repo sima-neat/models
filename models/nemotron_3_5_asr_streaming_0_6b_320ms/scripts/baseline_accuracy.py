@@ -1,26 +1,8 @@
-r"""Score the FP32 graphs of Nemotron 3.5 ASR Streaming 0.6B (320 ms chunks) on FLEURS English test and LibriSpeech
-test-other on the host, the way accuracy.py scores the package.
+"""Score Nemotron 3.5 ASR Streaming (320 ms)'s FP32 ONNX graphs on FLEURS English test and LibriSpeech test-other.
 
-The script reads the FP32 encoder, predictor and joiner graphs and the runtime files convert.py writes in
---model-dir. inference.py's Nemotron_3_5_AsrStreaming_0_6b_320ms then runs unchanged except where the tensors go:
-ONNX Runtime runs the FP32 encoder in place of the compiled package, and the predictor and joiner run unquantized.
-The windows, log-mel frontend, greedy decoding, fresh states per recording, recording selection, clock and scorer are
-the ones accuracy.py uses, so the scores differ from the DevKit's only by the BF16 encoder and the INT8 CPU graphs.
-
-A dataset that declares samples in model.yaml is capped at that many seeded recordings, and one without is scored
-whole: all 647 FLEURS recordings and 1,000 of the 2,939 LibriSpeech recordings.
-
-Set fleurs and librispeech to the extracted fleurs-en-us-test and librispeech-val directories. From the repository
-root, with convert.py's output in converted/:
-
-    python -m pip install -e . \
-        -r models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/requirements-accuracy.txt
-    python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/baseline_accuracy.py --model-dir converted \
-        --dataset "fleurs-en-us-test=$fleurs" --dataset "librispeech-val=$librispeech" --output results
-
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package. It writes results/reference.json and
-results/reference-metrics.yaml, with aggregate scores and no transcripts. --validate-only transcribes the first
-selected recording of each dataset and writes nothing.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's selection, timing, and scorer plus
+Nemotron_3_5_AsrStreaming_0_6b_320ms's windowing, log-mel frontend, and greedy decoding; replaces Neat and the INT8 CPU
+graphs with FP32 ONNX Runtime on model.onnx, predictor.onnx, and joiner.onnx.
 """
 
 from __future__ import annotations

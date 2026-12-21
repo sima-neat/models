@@ -1,23 +1,6 @@
-r"""Export Nemotron 3.5 ASR Streaming's cached encoder, predictor and joiner for 80 ms chunks from the pinned
-checkpoint with surgery.py, with the files the application reads beside them.
+"""Export Nemotron 3.5 ASR Streaming 80 ms cached encoder, predictor, joiner and runtime assets with surgery.py.
 
-1. Upstream keeps the encoder's streaming memory in Python cache objects, so surgery.py rewrites the model in
-   PyTorch, exports the graphs and writes runtime_config.json.
-2. Checks the encoder graph against upstream's streaming encoder on seeded features.
-3. Writes upstream's tokenizer and processor configuration unchanged, and the mel filters and analysis window the
-   upstream feature extractor builds with librosa.
-4. Moves the declared conversion outputs, with model.onnx.ext, which holds the encoder's weights, from a temporary
-   directory into --output-dir only once every check passed.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/nemotron_3_5_asr_streaming_0_6b_80ms default \
-        build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx
-
-It writes build/nemotron_3_5_asr_streaming_0_6b_80ms/onnx/model.onnx with the other declared outputs and prints
-
-    Upstream parity check passed: largest encoded error of consecutive chunks <error>, <error>: .../model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import tempfile

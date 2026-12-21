@@ -1,34 +1,6 @@
-"""Export Fluid Speech Pro in clean mode from the pinned NeMo checkpoint with surgery.py: its encoder for one audio
-window, its predictor and its joiner, with the files the application reads beside them.
+"""Export Fluid Speech Pro clean mode from its pinned NeMo checkpoint with surgery.py and verify parity.
 
-The NeMo checkpoint holds Parakeet TDT 0.6B v3, the frame cleaner block that upstream's fluid_speech.py runs
-between the encoder's subsampling and its first Conformer block, and clean mode's low-rank adapter. Conversion:
-
-1. Renames the Parakeet tensors as transformers' NeMo converter does into a directory ParakeetForTDT loads, with
-   the frame cleaner's tensors and kernel size beside them, because transformers has no such block.
-2. Folds clean mode into the weights as fluid_speech.py does when clean mode is on: scale * B @ A, with scale
-   alpha / rank from the checkpoint's fluid_speech configuration, into each adapted weight of every Conformer block,
-   weight_ih_l0 @ decoder_input into the predictor LSTM's first input bias, and joint_hidden into the bias of the
-   projection after the predictor. The sums run in float64, where fluid_speech.py sums in float32, and are stored as
-   float32: on the pinned checkpoint the folded weights differ from upstream's by at most 2.4e-7. Every other tensor
-   value is unchanged.
-3. surgery.py's prepare_model rewrites the model in PyTorch and exports the graphs, and compare_outputs checks
-   them against the upstream model on seeded inputs.
-4. Writes upstream's tokenizer and processor configuration unchanged, and the mel filters and analysis window the
-   upstream feature extractor computes at load time, so the application needs no librosa. NeMo's own copies of the
-   two arrays must equal them.
-5. Moves the declared conversion outputs, with model.onnx.ext, which holds the encoder's weights, from a temporary
-   directory into --output-dir only once every check passed.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/fluid_speech_pro_clean default build/fluid_speech_pro_clean/onnx
-
-It writes build/fluid_speech_pro_clean/onnx/model.onnx with the other declared outputs and prints
-
-    Upstream log-mel check passed with seeds 440-442, and upstream PyTorch/ONNX check passed with largest encoder
-    difference <difference>: .../build/fluid_speech_pro_clean/onnx/model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import json

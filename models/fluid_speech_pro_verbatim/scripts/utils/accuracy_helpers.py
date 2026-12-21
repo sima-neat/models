@@ -1,4 +1,4 @@
-"""Support accuracy.py for Fluid Speech Pro Verbatim: CLI argument parsing, --mpk validation and report saving.
+"""Support accuracy.py for Fluid Speech Pro Verbatim: multi-dataset CLI parsing and report saving.
 
 Dataset selection, transcription and error-rate evaluation stay in accuracy.py.
 """
@@ -37,7 +37,6 @@ def parse_args(description: str | None, datasets: Collection[str], argv: list[st
 
 
 def parse_datasets(values: list[str], allowed: Collection[str], parser: argparse.ArgumentParser) -> dict[str, Path]:
-    """Each --dataset as <name>=<directory>, for the names model.yaml declares, each at most once."""
     datasets: dict[str, Path] = {}
     for value in values:
         name, separator, directory = value.partition("=")
@@ -50,15 +49,7 @@ def parse_datasets(values: list[str], allowed: Collection[str], parser: argparse
     return datasets
 
 
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
-
-
 def save_report(output: Path, results: dict[str, dict[str, Any]]) -> None:
-    """Write model-report.json from each dataset's report entry, and print the measured rates."""
     report = model_report.from_accuracy(results)
     report.save(output)
 

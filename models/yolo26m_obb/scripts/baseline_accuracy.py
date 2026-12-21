@@ -1,22 +1,8 @@
-r"""Score YOLO26m-obb's nine converted FP32 heads on DOTA-v1.0 val.
+"""Score YOLO26m-obb's nine converted FP32 heads on DOTA-v1.0 val. See docs/local-accuracy-development.md.
 
-Run it on a host from the repository root. --model-dir is the directory that step 4 of docs/getting-started.md writes.
-$dataset is a directory with val/images/ and val/labelTxt/.
-
-    python -m pip install -e '.[dev]' -r models/yolo26m_obb/scripts/requirements-accuracy.txt
-
-    python models/yolo26m_obb/scripts/baseline_accuracy.py \
-        --model-dir build/yolo26m_obb/onnx \
-        --dataset "dota-v1-0-val=$dataset" \
-        --output build/yolo26m_obb/baseline
-
-It writes reference.json and reference-metrics.yaml to build/yolo26m_obb/baseline. For CUDA, use onnxruntime-gpu in
-place of the CPU onnxruntime package.
-
-The image draw, the windows, their merge and the DOTA Task 1 scorer are accuracy.py's. ONNX Runtime runs each window in
-FP32, and generic host code stands in for Neat's letterbox and YoloV26Obb box decoder with inference.py's settings.
-OpenCV can round resized pixels differently from Neat, and the host decoder scores and places boxes in FP64, where Neat
-uses mostly FP32.
+Shares accuracy.py's image draw, tiling, window merge, and DOTA Task 1 scorer. ONNX Runtime runs each window in
+FP32, and host code replaces Neat's letterbox and YoloV26Obb decoder using inference.py's settings. OpenCV resize
+rounding and FP64 scoring can differ slightly from Neat's FP32 path.
 """
 
 from __future__ import annotations
@@ -32,7 +18,8 @@ import surgery
 from calibration import IMAGE_SIZE, TILE_STEP, decode_image, tile_windows
 from inference import OrientedDetections, Yolo26mObb
 from model_report import obb_baseline, onnx_baseline, preproc
-from utils.accuracy_helpers import MERGE_IOU, log_progress, prefetched, window_image
+from model_report.accuracy import prefetched
+from utils.accuracy_helpers import MERGE_IOU, log_progress, window_image
 
 SELECTION = obb_baseline.Selection(Yolo26mObb.TOP_K, Yolo26mObb.SCORE_THRESHOLD)
 CONDITIONS = (
@@ -43,13 +30,13 @@ CONDITIONS = (
 
 
 def decode(heads: list[np.ndarray]) -> np.ndarray:
-    """Return one window's [x, y, w, h, angle, score, class] rows in model input pixels, as Neat's decoder does."""
+    """Return one window's [x, y, w, h, angle, score, class] rows in model input pixels."""
     # bbox_0..2, class_logit_0..2, then angle_0..2, from stride 8 to 32.
     return obb_baseline.decode_ltrb_obb(heads, surgery.STRIDES, SELECTION)
 
 
 def detect(session: ort.InferenceSession, tile: np.ndarray) -> np.ndarray:
-    """Return one window's [x, y, w, h, angle, score, class] rows in tile pixels, as the model's infer() does."""
+    """Return one window's [x, y, w, h, angle, score, class] rows in tile pixels."""
     height, width = tile.shape[:2]
     pixels = preproc.letterbox(tile, IMAGE_SIZE).astype(np.float32) / np.float32(255)
     batch = np.ascontiguousarray(pixels.transpose(2, 0, 1)[None])
@@ -64,8 +51,6 @@ def detect(session: ort.InferenceSession, tile: np.ndarray) -> np.ndarray:
 
 
 def predict(session: ort.InferenceSession, image_dir: Path, names: list[str]) -> dict[str, OrientedDetections]:
-    """Return each image's merged detections in sample order, from the windows accuracy.py runs."""
-
     def load_image(name: str) -> np.ndarray:
         return decode_image((image_dir / name).read_bytes())
 
@@ -73,7 +58,7 @@ def predict(session: ort.InferenceSession, image_dir: Path, names: list[str]) ->
     tiles = 0
 
     started = time.monotonic()
-    with contextlib.closing(prefetched(load_image, names)) as images:
+    with contextlib.closing(prefetched(load_image, names, prefetch=accuracy.PREFETCH)) as images:
         for name, image in zip(names, images, strict=True):
             height, width = image.shape[:2]
             window_rows = []

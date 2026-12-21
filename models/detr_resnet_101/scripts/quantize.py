@@ -1,14 +1,4 @@
-"""How DETR ResNet-101 is quantized: the AFE configuration for each precision, the BF16 regions a W8A8 build marks,
-and the post-quantization check that verifies AFE kept the attention BF16.
-
-compile.py imports this module, and no other stage does. w8a8_mixed marks a copy of the converted graph; the
-converted graph stays unmarked.
-
-The backbone stays INT8 and the transformer and heads run BF16. BF16 heads alone lost 3 to 4 COCO mAP points to
-w16a16; keeping the attention, LayerNorms and residual sums, and feed-forward networks BF16 too recovers most of them
-(model.yaml). Each region is found by structure and must have its expected number of operations, so a changed export
-cannot silently mark the wrong operations.
-"""
+"""Provide compile.py with DETR ResNet-101's quantization settings, BF16 marks, and precision checks."""
 
 from __future__ import annotations
 
@@ -37,6 +27,7 @@ if TYPE_CHECKING:
 MODEL_DIR = Path(__file__).resolve().parents[1]
 COMPONENT_ID = "model"
 # The operations a W8A8 build can run BF16, by region, and how many each region has.
+# BF16 heads alone lost 3 to 4 COCO mAP points to w16a16, so w8a8_mixed keeps the transformer and heads BF16.
 BF16_REGIONS = {
     # 17 blocks of scores, scale, softmax, weighted values, head merge (Concat) and output projection. 50 Q, K and V
     # Linear layers (MatMul, Add) and their head splits (Reshape, Transpose), with the first cross-attention's queries
@@ -59,7 +50,6 @@ ATTENTION_BF16_OPERATIONS = {"SoftmaxOp": 17, "SliceConcatOp": 67}
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for a precision. Only INT8 activations need calibration."""
     from afe.apis.defines import (
         BiasCorrectionType,
         HistogramMSEMethod,
@@ -90,8 +80,7 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
 
 
 def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.ModelProto:
-    """Return the graph a build profile compiles: a copy with its declared BF16 regions marked, or the converted graph
-    unchanged when the profile declares none."""
+    """Return a copy with the profile's declared BF16 regions marked, or model unchanged when it declares none."""
     regions = bf16_regions(profile_id, component_parameters(MODEL_DIR, profile_id, COMPONENT_ID))
     if not regions:
         return model
@@ -109,10 +98,6 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
 
 
 def bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
-    """Return the regions the build profile runs BF16, checking that its ID marks it mixed.
-
-    compile.py calls it before reading any data, and apply_mixed_precision before marking.
-    """
     regions = list(parameters.get("bf16_regions", []))
     if regions and (parameters["precision"] != "w8a8" or len(set(regions)) != len(regions)):
         raise ValueError(f"bf16_regions must name distinct regions of a W8A8 build: {regions}")
@@ -128,12 +113,7 @@ def bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
 
 
 def precision_marks(model: onnx.ModelProto, regions: list[str]) -> dict[str, str]:
-    """Return the precision to annotate after each operation, by name: bfloat16 for the regions' operations and int8
-    for the operations that first read their results.
-
-    AFE gives an annotation's precision to the operation producing its input, and each later operation takes the
-    precision its inputs share, so an int8 mark on each first reader ends a region.
-    """
+    """Map operation names to bfloat16 for selected regions and int8 for their first readers to end each region."""
     unknown = sorted(set(regions) - set(BF16_REGIONS))
     graph.require(not unknown, f"unknown BF16 regions {unknown}; choose from {list(BF16_REGIONS)}")
 
@@ -169,7 +149,7 @@ def _region_operations(lookup: graph.GraphIndex, region: str) -> list[onnx.NodeP
 
 
 def operation_counts(quantized: Any) -> tuple[Counter[str], Counter[str]]:
-    """Count the quantized operations by type: all of them, and those that run BF16."""
+    """Return (all_operation_counts, bf16_operation_counts) over the quantized AFE network."""
     from afe.core.configs import QuantizationPrecision
 
     # The quantized model keeps its network private, and AFE renames every node, so count by operation.
@@ -188,7 +168,6 @@ def operation_counts(quantized: Any) -> tuple[Counter[str], Counter[str]]:
 
 
 def require_mixed_precision(bf16: Counter[str], regions: list[str]) -> None:
-    """Fail when AFE ignored a BF16 annotation, which would silently requantize the attention to INT8."""
     logging.info("BF16 operations: %s", dict(sorted(bf16.items())))
     expected = {kind: count if "attention" in regions else 0 for kind, count in ATTENTION_BF16_OPERATIONS.items()}
     found = {kind: bf16[kind] for kind in ATTENTION_BF16_OPERATIONS}

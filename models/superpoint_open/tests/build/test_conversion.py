@@ -124,10 +124,10 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) 
     onnx.save(model, path)
 
     if case == "valid":
-        converter.validate_export(path, converter.INTERFACE)
+        converter.validate_export(path, {converter.INPUT: converter.INPUT_SHAPE}, converter.SOURCE_OUTPUT_SHAPES)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path, converter.INTERFACE)
+            converter.validate_export(path, {converter.INPUT: converter.INPUT_SHAPE}, converter.SOURCE_OUTPUT_SHAPES)
 
 
 def _upstream_member(path: str) -> dict[str, str]:

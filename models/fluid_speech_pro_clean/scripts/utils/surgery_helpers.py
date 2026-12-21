@@ -77,14 +77,14 @@ def append_part(
 
 
 def validate_graph(path: Path, inputs: dict[str, list[int]], outputs: dict[str, list[int]]) -> None:
-    """Check one written graph: its opset, its input and output names in order with their static shapes, and
-    ONNX's own checks."""
+    """Check opset, exact input/output names and static shapes, and ONNX validity."""
     import onnx
+    from model_utils.onnx_graph import shapes
 
     model = onnx.load(path, load_external_data=False)
     require_onnx_opset_version(model)
     for kind, values, expected in (("inputs", model.graph.input, inputs), ("outputs", model.graph.output, outputs)):
-        found = {value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim] for value in values}
+        found = shapes(values)
         require(
             list(found.items()) == list(expected.items()), f"{path.name} has the {kind} {found}, expected {expected}"
         )

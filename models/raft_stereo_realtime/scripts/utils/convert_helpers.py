@@ -1,9 +1,6 @@
-"""Generate synthetic stereo pairs, normalize inputs, run ONNX Runtime, and check parity for convert.py."""
+"""Generate synthetic stereo pairs, normalize inputs, and check disparity parity for convert.py."""
 
 from __future__ import annotations
-
-from pathlib import Path
-from typing import Any
 
 import numpy as np
 
@@ -32,19 +29,10 @@ def normalize(left: np.ndarray, right: np.ndarray, mean: np.ndarray, std: np.nda
     return frame.transpose(2, 0, 1)[None].copy()
 
 
-def open_session(graph: Path) -> Any:
-    """Open a four-thread CPU ONNX Runtime session for graph."""
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    return ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
-
-
 def compare_disparity(expected: np.ndarray, actual: np.ndarray, tolerance_pixels: float) -> float:
     """Return the largest difference between the static graph's disparity and the iterative network's, in pixels."""
     if actual.shape != expected.shape:
-        raise ValueError(f"Unexpected disparity shape {actual.shape}; expected {expected.shape}")
+        raise ValueError(f"Unexpected disparity shape {actual.shape}, expected {expected.shape}")
     if not np.isfinite(actual).all():
         raise ValueError("The exported disparity holds non-finite values")
     difference = float(np.max(np.abs(actual - expected)))

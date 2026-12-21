@@ -1,13 +1,4 @@
-"""Calibrate with a deterministic sample from the pinned COCO calibration archive.
-
-Only cal2017 images are eligible, using the same selection seed as YOLOv8n.
-Every image receives the complete 80-class COCO prompt bank and an all-active
-mask; the image/prompt pairing therefore includes every COCO category.
-
-compile.py encodes COCO_PROMPTS with the quantized text encoder. prompt_batches prepares that encoder's inputs, and
-prepare_calibration_data pairs the resulting vectors with the images. compile.py then wraps the arrays for the Model
-Compiler. The FP32 baseline and host tests import the preprocessing and tokenizer without it.
-"""
+"""Provide compile.py and baseline_accuracy.py with YOLO-World COCO calibration, preprocessing and prompt batching."""
 
 import logging
 import random

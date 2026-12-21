@@ -1,26 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile a converted Depth Anything V2 Small ONNX, which convert.py folded, into a Modalix MPK and measure its
-numerical fidelity.
+"""Compile a converted Depth Anything V2 Small ONNX into a Modalix MPK and measure its numerical fidelity.
 
-Run from the repository root after installing the tools in the Model Compiler environment
-(step 5 of docs/getting-started.md). Both active profiles compile model.onnx without calibration.
-Set $fidelity to the NYU Depth V2 validation archive or a directory with at least five rgb_*.jpg
-images in test/. The fidelity check uses five images from a seeded shuffle.
-
-    python models/depth_anything_v2_small/scripts/compile.py \
-        --model build/depth_anything_v2_small/onnx/model.onnx \
-        --model build/depth_anything_v2_small/onnx/model_batched.onnx \
-        --build-profile w8a16 \
-        --fidelity-dataset "$fidelity" \
-        --output-dir build/depth_anything_v2_small/w8a16
-
-The compiler writes
-
-    build/depth_anything_v2_small/w8a16/model/depth_anything_v2_small_w8a16_mpk.tar.gz
-    build/depth_anything_v2_small/w8a16/fidelity.json
-
-Pass the model folder to inference.py and the MPK to the benchmarks. To compile w16a16,
-change the build profile and output directory.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
@@ -45,7 +26,7 @@ from model_utils.compile import (
     parse_arguments,
     temporary_build_dir,
 )
-from model_utils.fidelity import compare_with_onnx, write_fidelity_report
+from model_utils.fidelity import measure_fidelity
 from quantize import apply_mixed_precision, bf16_regions, quantization_config, require_mixed_precision
 from quantize import regions as region_operations
 from sima_utils.data.data_generator import DataGenerator
@@ -58,7 +39,7 @@ COMPONENT_ID = "model"
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
-    """Quantize and compile one converted graph for a build profile; return its audited MPK and quantized model.
+    """Quantize and compile one converted graph for a build profile, returning its audited MPK and quantized model.
 
     A mixed build compiles only after its quantized operations kept their marked precisions, and only an MPK that
     passes the audit reaches the output directory.
@@ -140,8 +121,16 @@ def main() -> int:
 
     selection = load_metadata(MODEL_DIR)["numerical_fidelity"]["selection"]
     samples = fidelity_samples(arguments.fidelity_dataset, selection)
-    compared = compare_with_onnx(graph, candidate, samples, parameters["input_name"], ["predicted_depth"])
-    write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
+    measure_fidelity(
+        MODEL_DIR,
+        graph,
+        candidate,
+        arguments.build_profile,
+        samples,
+        parameters["input_name"],
+        ["predicted_depth"],
+        arguments.output_dir,
+    )
 
     return 0
 

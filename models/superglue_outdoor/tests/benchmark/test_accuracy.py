@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+import model_report
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
@@ -306,9 +307,11 @@ def test_accuracy_scores_a_seeded_sample_of_the_usable_pairs(tmp_path, monkeypat
     monkeypatch.setattr(script, "load_dataset", lambda directory: dataset)
     reports = []
     monkeypatch.setattr(
-        load_script("utils.accuracy_helpers").model_report,
+        model_report,
         "from_accuracy",
-        lambda datasets: reports.append(datasets) or SimpleNamespace(save=lambda output: None),
+        lambda datasets: (
+            reports.append(datasets) or SimpleNamespace(save=lambda output: None, document={"datasets": datasets})
+        ),
     )
     archive = tmp_path / "model.tar.gz"
     archive.touch()

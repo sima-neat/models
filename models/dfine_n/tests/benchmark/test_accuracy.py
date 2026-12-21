@@ -17,7 +17,6 @@ import pytest
 from model_registry.model_tests import measured_shortfalls
 
 MPKS = ("dfine_n_w16a16_backbone_mpk.tar.gz", "dfine_n_w16a16_decoder_mpk.tar.gz")
-OTHER_DECODER = "dfine_n_w8a8_mixed_w16a16_decoder_mpk.tar.gz"
 COCO_CATEGORY_IDS = [
     *range(1, 12),
     *range(13, 26),
@@ -195,12 +194,9 @@ def test_decoder_inputs_forward_attention_memory_and_copy_the_selected_queries(l
     assert content.semantic.preprocess == references.semantic.preprocess == outputs[1].semantic.preprocess
 
 
-def decoder_outputs(boxes: np.ndarray, logits: np.ndarray) -> list[FakeTensor]:
-    return [FakeTensor(boxes), FakeTensor(logits)]
-
-
 def test_decode_ranks_query_class_pairs_scales_clips_and_maps_category_ids(load_script) -> None:
-    detector = load_script("inference").DfineN
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
     boxes = np.zeros((1, 300, 4), np.float32)
     logits = np.full((1, 300, 80), -20.0, np.float32)
     # Query 0: a centered box with two confident classes. Query 1: a box crossing the right edge.
@@ -209,7 +205,7 @@ def test_decode_ranks_query_class_pairs_scales_clips_and_maps_category_ids(load_
     boxes[0, 1] = [0.9, 0.5, 0.4, 0.2]
     logits[0, 1, 79] = 0.0
 
-    detections = detector.decode_boxes(decoder_outputs(boxes, logits), 640, 480)
+    detections = baseline.decode_boxes([boxes, logits], 640, 480)
 
     assert detections.dtype == np.float32
     assert detections.shape[1] == 6 and len(detections) <= 300
@@ -223,13 +219,14 @@ def test_decode_ranks_query_class_pairs_scales_clips_and_maps_category_ids(load_
 
 
 def test_decode_keeps_the_best_300_pairs_and_drops_empty_boxes(load_script) -> None:
-    detector = load_script("inference").DfineN
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
     rng = np.random.default_rng(3)
     boxes = rng.random((1, 300, 4), dtype=np.float32) * 0.5 + 0.25
     logits = rng.random((1, 300, 80), dtype=np.float32) * 10 - 5
     boxes[0, 5, 2:] = 0  # An empty box never scores.
 
-    detections = detector.decode_boxes(decoder_outputs(boxes, logits), 100, 100)
+    detections = baseline.decode_boxes([boxes, logits], 100, 100)
 
     scores = (1 / (1 + np.exp(-logits[0]))).ravel()
     order = np.argsort(-scores, kind="stable")[:300]
@@ -237,12 +234,6 @@ def test_decode_keeps_the_best_300_pairs_and_drops_empty_boxes(load_script) -> N
     assert len(detections) == np.count_nonzero(kept) < 300
     np.testing.assert_allclose(detections[:, 4], scores[order][kept], rtol=1e-6)
     assert (detections[:, 2] > detections[:, 0]).all() and (detections[:, 3] > detections[:, 1]).all()
-
-
-def test_package_rejects_components_from_different_builds(load_script, tmp_path) -> None:
-    detector = load_script("inference").DfineN
-    with pytest.raises(ValueError, match="different builds"):
-        detector._find_mpks(write_package(tmp_path / "package", MPKS[0], OTHER_DECODER))
 
 
 def test_cli_prints_detections_with_buffers_sized_to_the_image(load_script, runtime, package, tmp_path, capsys):

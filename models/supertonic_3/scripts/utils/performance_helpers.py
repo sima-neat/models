@@ -33,7 +33,6 @@ def build_runner(model: pyneat.Model, seeds: list[pyneat.Tensor], queue_depth: i
 
 
 def find_runtime_data(mpks: dict[str, Path], resources: Path) -> Path:
-    """Find supertonic_runtime_data.npz in resources or beside the compiled MPKs."""
     roots = [resources]
     for component, path in mpks.items():
         roots.append(path.parent)
@@ -137,7 +136,6 @@ def run_together(*stages: Callable[[], None], stop: threading.Event, runners: tu
 
 
 def core_report(latencies: list[float], throughput: Throughput) -> pyneat.BenchmarkReport:
-    """Fill Core's BenchmarkReport fields from the measured latency list and throughput span."""
     benchmark_report = pyneat.BenchmarkReport()
     benchmark_report.latency_ms = float(np.mean(latencies) * 1000)
     benchmark_report.latency_p50_ms = percentile_ms(latencies, 50)
@@ -149,14 +147,6 @@ def core_report(latencies: list[float], throughput: Throughput) -> pyneat.Benchm
     benchmark_report.throughput_samples = throughput.sentences
 
     return benchmark_report
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(mpks) != len(values) or list(mpks) != ["vector_estimator", "vocoder"]:
-        raise SystemExit("--mpk must name vector_estimator=<path> then vocoder=<path>")
-
-    return {name: Path(path) for name, path in mpks.items()}
 
 
 def parse_args(description: str | None, argv: list[str] | None = None) -> argparse.Namespace:

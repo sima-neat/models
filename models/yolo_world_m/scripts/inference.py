@@ -1,11 +1,6 @@
-"""Detect the objects you name in an image with YOLO-Worldv2-M on a DevKit.
+"""Detect named objects in an image with YOLO-Worldv2-M on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the package into yolo_world/.
-Install tokenizers from this model's requirements-performance.txt as shown for YOLO-World in docs/getting-started.md.
-
-    python inference.py --model-package-dir yolo_world --input frame.jpg --prompts '["cat", "dog"]'
-
-Each detection lists the matching prompt, confidence score and box corners in image pixels.
+See docs/getting-started.md for environment setup, tokenizers installation, and package extraction.
 """
 
 # Copied from models/yolo_world_s/scripts/inference.py
@@ -27,16 +22,9 @@ from tokenizers import Tokenizer
 
 
 class YoloWorldM:
-    """Detects named objects using a CLIP text encoder and a YOLO-Worldv2-M detector.
+    """Detects named objects with a CLIP text encoder and a YOLO-Worldv2-M detector.
 
-    Call encode_prompts() once, then pass the embeddings to infer() for each image.
-
-    Attributes:
-        text_encoder: Configured pyneat.Model for the BF16 CLIP text encoder.
-        detector: Configured pyneat.Model for the detector with native YOLOv8 BoxDecode.
-        top_k: Maximum detections returned per image.
-        score_threshold: Minimum confidence score kept.
-        iou_threshold: NMS IoU threshold applied per class.
+    Call encode_prompts() once, then pass the prompt embeddings to infer() for each image.
     """
 
     IMAGE_SIZE = 640
@@ -54,18 +42,9 @@ class YoloWorldM:
         score_threshold: float = 0.001,
         iou_threshold: float = 0.7,
     ) -> None:
-        """Checks the package and configures both components without running them.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            top_k: Maximum detections returned per image. The default keeps low-confidence detections for COCO
-                precision-recall curves.
-            score_threshold: Minimum confidence score kept.
-            iou_threshold: Boxes of the same name overlapping a better one by more than this IoU are removed.
-        """
         max_top_k = 65_536
-        if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= max_top_k:
-            raise ValueError(f"top_k must be an integer from 1 to {max_top_k}, got {top_k!r}")
+        if not 1 <= top_k <= max_top_k:
+            raise ValueError(f"top_k must be from 1 to {max_top_k}, got {top_k!r}")
 
         if not 0 <= score_threshold <= 1:
             raise ValueError(f"score_threshold must be between 0 and 1, got {score_threshold!r}")
@@ -115,7 +94,6 @@ class YoloWorldM:
         self.close()
 
     def close(self) -> None:
-        """Release the detector runner and keep both configured models available for benchmarking."""
         runner, self._detector_runner = self._detector_runner, None
         if runner is not None:
             runner.close()
@@ -123,16 +101,9 @@ class YoloWorldM:
     def infer(
         self, image: np.ndarray, prompt_embeddings: PromptEmbeddings, *, timeout_ms: int = INFERENCE_TIMEOUT_MS
     ) -> np.ndarray:
-        """Detects the prepared names in one RGB image.
+        """Detect prepared prompts in an HWC uint8 RGB image, returning owned float32 [N, 6] rows.
 
-        Args:
-            image: HWC uint8 RGB image of any size.
-            prompt_embeddings: Names prepared once by encode_prompts().
-            timeout_ms: Inference timeout in milliseconds.
-
-        Returns:
-            Owned float32 array of shape [N, 6] with rows [x1, y1, x2, y2, score, class_index] in source-image
-            pixels, best score first. class_index is the position of the name in prompt_embeddings.names.
+        Each row holds [x1, y1, x2, y2, score, class_index] in source-image pixels, indexing prompt_embeddings.names.
         """
         prepared, geometry = self.prepare_image(image)
         tensors = self.detector_inputs(prepared, prompt_embeddings)
@@ -141,7 +112,7 @@ class YoloWorldM:
 
         try:
             outputs = self._detector_runner.run(tensors, timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A runner that failed or timed out may still hold the request, so the next call builds a fresh one.
             self.close()
             raise
@@ -149,14 +120,7 @@ class YoloWorldM:
         return self.detections(outputs, geometry, prompt_embeddings)
 
     def encode_prompts(self, names: Sequence[str]) -> PromptEmbeddings:
-        """Encodes 1 to 80 names for the detector. Prepare them once, then pass the result to every image.
-
-        Args:
-            names: Distinct, nonempty names, each within CLIP's 77-token context.
-
-        Returns:
-            Read-only prompt embeddings in the order of names.
-        """
+        """Encode 1 to 80 distinct prompt names into owned float32 CLIP vectors and an active-slot mask."""
         names = self._validate_names(names)
         token_ids = [self._token_ids(name) for name in names]
 
@@ -177,9 +141,6 @@ class YoloWorldM:
             if runner is not None:
                 runner.close()
 
-        vectors.flags.writeable = False
-        mask.flags.writeable = False
-
         return PromptEmbeddings(names, vectors, mask)
 
     def text_inputs(self, name: str) -> list[Any]:
@@ -188,12 +149,7 @@ class YoloWorldM:
 
     @classmethod
     def prepare_image(cls, image: np.ndarray) -> tuple[np.ndarray, tuple[float, int, int, int, int]]:
-        """calibration.preprocess_image after decoding: letterbox to 640x640 with gray padding, then RGB / 255.
-
-        Returns:
-            Float32 [640, 640, 3] detector image, and the (gain, left, top, width, height) that maps its boxes back
-            to the source image.
-        """
+        """Letterbox an HWC uint8 RGB image to float32 [640, 640, 3] in [0, 1] and return (gain, left, top, w, h)."""
         if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
             raise ValueError(f"expected a nonempty HWC uint8 RGB image, got {image.dtype} {image.shape}")
 
@@ -241,7 +197,7 @@ class YoloWorldM:
             raise RuntimeError("YOLO-World returned non-finite detections")
 
         labels = boxes[:, 5]
-        if ((labels < 0) | (labels >= cls.PROMPT_SLOTS) | (labels != np.floor(labels))).any():
+        if ((labels < 0) | (labels >= cls.PROMPT_SLOTS)).any():
             raise RuntimeError("YOLO-World returned an invalid class index")
 
         # A row for an unused slot names nothing the caller asked for.
@@ -257,43 +213,20 @@ class YoloWorldM:
 
     @staticmethod
     def _find_mpks(model_package_dir: Path) -> dict[str, Path]:
-        """The text encoder and detector MPKs of one build at the package root, left compressed."""
-        if model_package_dir.suffix.lower() == ".zip":
-            raise ValueError(f"unzip the downloaded package and pass the directory it creates, not {model_package_dir}")
-
         if not model_package_dir.is_dir():
-            raise NotADirectoryError(f"model package directory not found: {model_package_dir}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        roles = ("text_encoder", "detector")
         archives: dict[str, Path] = {}
-        builds = set()
-
-        for archive in sorted(model_package_dir.glob("*_mpk.tar.gz")):
-            stem = archive.name.removesuffix("_mpk.tar.gz")
-            role = next((role for role in roles if stem.endswith(f"_{role}")), None)
-            if role is None or not archive.is_file() or not archive.match(f"yolo_world_m_?*_{role}_mpk.tar.gz"):
-                raise ValueError(f"not a yolo_world_m text_encoder or detector MPK: {archive}")
-
-            if role in archives:
-                raise ValueError(f"{role}: found both {archives[role]} and {archive}")
-
-            archives[role] = archive
-            builds.add(stem.removesuffix(f"_{role}"))
-
-        missing = [role for role in roles if role not in archives]
-        if missing:
-            raise FileNotFoundError(
-                f"{model_package_dir} holds no {' or '.join(missing)} MPK (*_{missing[0]}_mpk.tar.gz)"
-            )
-
-        if len(builds) > 1:
-            raise ValueError(f"the MPKs in {model_package_dir} come from different builds: {sorted(builds)}")
+        for role in ("text_encoder", "detector"):
+            matches = [path for path in sorted(model_package_dir.glob(f"*_{role}_mpk.tar.gz")) if path.is_file()]
+            if len(matches) != 1:
+                raise ValueError(f"expected one *_{role}_mpk.tar.gz in {model_package_dir}, found {len(matches)}")
+            archives[role] = matches[0]
 
         return archives
 
     @classmethod
     def _load_tokenizer(cls, path: Path) -> Any:
-        """CLIP's tokenizer, right-padded with end-of-text to 77 tokens and never truncated."""
         if not path.is_file():
             raise FileNotFoundError(f"missing CLIP tokenizer: {path}")
 
@@ -318,13 +251,11 @@ class YoloWorldM:
 
     @staticmethod
     def _input_names(archive: Path) -> list[str]:
-        """The MPK's input names in the order its input specs use."""
         with tarfile.open(archive, "r:gz") as source:
             (manifest,) = [name for name in source.getnames() if name.endswith("_mpk.json")]
             return [node["name"] for node in json.load(source.extractfile(manifest))["input_nodes"]]
 
     def _token_ids(self, name: str) -> np.ndarray:
-        """The 77 int64 token IDs of one name, or ValueError when the name does not fit CLIP's context."""
         ids = np.asarray(self._tokenizer.encode(name).ids, np.int64)
         if len(ids) != self.CONTEXT_TOKENS:
             raise ValueError(f"prompt {name!r} exceeds CLIP's {self.CONTEXT_TOKENS}-token context")
@@ -379,7 +310,6 @@ class YoloWorldM:
 
     @classmethod
     def _validate_names(cls, names: Sequence[str]) -> tuple[str, ...]:
-        """Return the names as a tuple, or raise ValueError unless there are 1 to 80 distinct, nonempty names."""
         if isinstance(names, str):
             raise ValueError("pass a list of names, not one string")
 
@@ -398,38 +328,33 @@ class YoloWorldM:
 
 @dataclass(frozen=True, eq=False)
 class PromptEmbeddings:
-    """Prepared names the detector reads and never changes.
-
-    Attributes:
-        names: The names in slot order; a detection's class index is its position here.
-        vectors: Read-only float32 [80, 512] unit-length CLIP vectors, zero in unused slots.
-        mask: Read-only float32 [80], one for each used slot and zero after the last name.
-    """
+    """Prepared prompt names, float32 [80, 512] unit CLIP vectors, and float32 [80] active-slot mask."""
 
     names: tuple[str, ...]
     vectors: np.ndarray
     mask: np.ndarray
 
 
-def _prompt_names(text: str) -> list[str]:
-    try:
-        names = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise argparse.ArgumentTypeError(f"not valid JSON ({error})") from None
+def main(argv: list[str] | None = None) -> int:
+    def prompt_names(text: str) -> list[str]:
+        try:
+            names = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise argparse.ArgumentTypeError(f"not valid JSON ({error})") from None
 
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        raise argparse.ArgumentTypeError('expected a JSON array of strings, such as \'["person", "traffic light"]\'')
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise argparse.ArgumentTypeError(
+                'expected a JSON array of strings, such as \'["person", "traffic light"]\''
+            )
 
-    return names
+        return names
 
-
-def _parse_args(argv: list[str] | None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--model-package-dir", type=Path, required=True, help="directory created by unzipping the model package"
     )
     parser.add_argument(
-        "--prompts", type=_prompt_names, required=True, help='JSON array of 1 to 80 names, e.g. \'["person", "dog"]\''
+        "--prompts", type=prompt_names, required=True, help='JSON array of 1 to 80 names, e.g. \'["person", "dog"]\''
     )
     parser.add_argument("--input", type=Path, required=True, help="image to detect the named objects in")
     args = parser.parse_args(argv)
@@ -438,31 +363,7 @@ def _parse_args(argv: list[str] | None) -> tuple[argparse.ArgumentParser, argpar
         parser.error(f"expected one image file, got directory: {args.input}")
 
     try:
-        args.prompts = YoloWorldM._validate_names(args.prompts)
-    except ValueError as error:
-        parser.error(str(error))
-
-    return parser, args
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-
-def _print_detections(boxes: np.ndarray, names: tuple[str, ...]) -> None:
-    for x1, y1, x2, y2, score, index in boxes:
-        name = names[int(index)]
-        print(f"class={int(index)} name={name} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}]")
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser, args = _parse_args(argv)
-
-    try:
+        names = YoloWorldM._validate_names(args.prompts)
         detector = YoloWorldM(args.model_package_dir)
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -470,13 +371,20 @@ def main(argv: list[str] | None = None) -> int:
     with detector:
         # A prompt longer than CLIP's context fails here, before any image is read.
         try:
-            prompt_embeddings = detector.encode_prompts(args.prompts)
+            prompt_embeddings = detector.encode_prompts(names)
         except ValueError as error:
             parser.error(str(error))
 
-        image = _read_rgb(args.input)
+        bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if bgr is None:
+            raise SystemExit(f"could not read image: {args.input}")
+
+        image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         boxes = detector.infer(image, prompt_embeddings)
-        _print_detections(boxes, prompt_embeddings.names)
+
+    for x1, y1, x2, y2, score, index in boxes:
+        name = prompt_embeddings.names[int(index)]
+        print(f"class={int(index)} name={name} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}]")
 
     return 0
 

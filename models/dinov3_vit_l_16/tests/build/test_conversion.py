@@ -62,4 +62,4 @@ def test_converted_graph_is_surgerys_export_with_the_package_interface(
     model = onnx.load(converted, load_external_data=False)
 
     assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
-    surgery.graph.validate_export(converted, surgery.INTERFACE)
+    surgery.validate_export(converted, surgery.INPUTS, surgery.OUTPUTS, forbidden_ops=("Shape", "Size", "If", "Loop"))

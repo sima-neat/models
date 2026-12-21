@@ -1,9 +1,4 @@
-"""Tile DOTA images as Ultralytics' DOTA split does, letterbox each tile as YOLO11 inference does, and select the
-INT8 calibration tiles.
-
-compile.py calls prepare_calibration_data for a build profile that declares calibration_samples and wraps the
-returned array for the Model Compiler. accuracy.py and baseline_accuracy.py read their images with decode_image.
-"""
+"""Provide compile.py with letterboxed DOTA calibration tiles and accuracy scripts with decode_image."""
 
 from __future__ import annotations
 
@@ -24,11 +19,7 @@ CALIBRATION_LIST = "cal.txt"
 
 
 def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
-    """Return one tile from each of the first sample_count cal.txt images as an NHWC float32 batch, in list order.
-
-    Each image gives its window with the most labelled object centres, so calibration sees objects rather than
-    empty ground or water. The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
-    """
+    """Return one busiest tile per cal.txt image as an NHWC float32 batch (the ONNX input is NCHW)."""
     names = calibration_names(dataset, sample_count)
     stems = {PurePosixPath(name).stem for name in names}
     files = _dataset_files(
@@ -48,24 +39,22 @@ def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
 
 
 def calibration_names(dataset: Path, count: int) -> list[str]:
-    """Return the first count image names of cal.txt."""
     listing = _dataset_files(dataset, lambda name: name == CALIBRATION_LIST)
     if CALIBRATION_LIST not in listing:
         raise ValueError(f"the calibration dataset has no {CALIBRATION_LIST}")
+
     names = listing[CALIBRATION_LIST].decode().split()
     if count < 1 or len(names) < count:
         raise ValueError(f"cannot select {count} calibration images from {len(names)} listed images")
+
     return names[:count]
 
 
 def _dataset_files(dataset: Path, wanted: Callable[[str], bool]) -> dict[str, bytes]:
-    """Return the files wanted() accepts by their path below the dataset root.
-
-    The root is the given directory, or the single top-level directory of the dataset-registry tarball.
-    """
     if dataset.is_dir():
         paths = (path for path in sorted(dataset.rglob("*")) if path.is_file())
         return {name: path.read_bytes() for path in paths if wanted(name := path.relative_to(dataset).as_posix())}
+
     if tarfile.is_tarfile(dataset):
         files = {}
         with tarfile.open(dataset) as archive:
@@ -78,6 +67,7 @@ def _dataset_files(dataset: Path, wanted: Callable[[str], bool]) -> dict[str, by
                         raise ValueError(f"could not read {member.name} from the dataset")
                     files[name] = stream.read()
         return files
+
     raise ValueError(f"unsupported calibration dataset input: {dataset}")
 
 
@@ -86,17 +76,16 @@ def decode_image(content: bytes) -> np.ndarray:
     image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if image is None:
         raise ValueError("could not decode image")
+
     return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def label_centres(content: bytes) -> np.ndarray:
-    """Return the centre of every object in a DOTA label file: the mean of its four corners."""
     rows = [line.split()[:8] for line in content.decode().splitlines() if len(line.split()) >= 9]
     return np.asarray(rows, dtype=np.float64).reshape(-1, 4, 2).mean(axis=1)
 
 
 def busiest_window(width: int, height: int, centres: np.ndarray) -> tuple[int, int, int, int]:
-    """Return the first window that holds the most object centres."""
     windows = tile_windows(width, height)
     x, y = centres.T
     counts = [np.count_nonzero((x >= x0) & (x < x1) & (y >= y0) & (y < y1)) for x0, y0, x1, y1 in windows]
@@ -104,17 +93,13 @@ def busiest_window(width: int, height: int, centres: np.ndarray) -> tuple[int, i
 
 
 def tile_windows(width: int, height: int) -> list[tuple[int, int, int, int]]:
-    """Return the (x0, y0, x1, y1) windows of Ultralytics' DOTA split for one image, in its order.
-
-    A side up to IMAGE_SIZE gets one window from 0, which the tile crop ends at the image edge. A longer side gets
-    windows every TILE_STEP pixels, the last moved back to end at the edge. Every window of an image then covers
-    the same share of it, so Ultralytics' coverage filter keeps them all.
-    """
+    """Return the (x0, y0, x1, y1) windows of Ultralytics' DOTA split for one image, in its order."""
 
     def starts(size: int) -> list[int]:
         if size <= IMAGE_SIZE:
             return [0]
         values = [TILE_STEP * index for index in range(math.ceil((size - IMAGE_SIZE) / TILE_STEP + 1))]
+        # Move the final window back to end at the edge so every window covers the same share of the image.
         values[-1] = min(values[-1], size - IMAGE_SIZE)
         return values
 
@@ -127,11 +112,11 @@ def preprocess_tile(tile: np.ndarray) -> np.ndarray:
 
 
 def letterbox(image: np.ndarray) -> np.ndarray:
-    """Scale an RGB image to fit IMAGE_SIZE, up or down, and pad it to a centered square."""
     height, width = image.shape[:2]
     resized, (left, top, right, bottom) = letterbox_geometry(width, height)
     if resized != (width, height):
         image = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)
+
     return cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))
 
 
@@ -140,5 +125,6 @@ def letterbox_geometry(width: int, height: int) -> tuple[tuple[int, int], tuple[
     gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
     resized = (round(width * gain), round(height * gain))
     pad_x, pad_y = (IMAGE_SIZE - resized[0]) / 2, (IMAGE_SIZE - resized[1]) / 2
+
     # The 0.1 offsets put an odd padding pixel on the right or bottom, as Ultralytics does.
     return resized, (round(pad_x - 0.1), round(pad_y - 0.1), round(pad_x + 0.1), round(pad_y + 0.1))

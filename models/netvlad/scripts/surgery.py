@@ -1,13 +1,4 @@
-"""Rebuild NetVLAD for the MLA from Patch-NetVLAD's checkpoint and export it.
-
-The rebuilt network keeps Patch-NetVLAD's VGG16 conv5_3 encoder, NetVLAD pooling and WPCA projection, and makes two
-exact rewrites the Model Compiler needs: it aggregates the soft-assigned residuals with one MatMul instead of a loop
-over the 64 clusters, and it scales the WPCA bias by the VLAD's norm instead of normalizing all 32768 values.
-
-convert.py calls prepare_model on the fetched checkpoint and checks the exported graph against Patch-NetVLAD's
-forward. compile.py compiles the published graph and imports the interface constants from here; quantize.py marks
-a mixed build's encoder.
-"""
+"""Rebuild NetVLAD with MatMul pooling and scaled WPCA bias for the MLA and export ONNX for convert.py."""
 
 from __future__ import annotations
 
@@ -15,8 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
 from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants
 
 IMAGE_HEIGHT, IMAGE_WIDTH = 480, 640
 FEATURE_DIM = 512
@@ -32,7 +23,6 @@ NORM_EPS = 1e-12
 
 
 def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
-    """Export the rebuilt network as output_dir/model.onnx with its static values folded; return its path."""
     import torch
 
     output = output_dir / "model.onnx"
@@ -46,28 +36,12 @@ def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
         opset_version=onnx_opset_version(),
         dynamo=False,
     )
-    fold_constants(output)
+    fold_constants(output, {"image": INTERFACE["image"]})
 
     return output
 
 
-def fold_constants(path: Path) -> None:
-    """Fold the static values torch exports."""
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={"image": INTERFACE["image"]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded NetVLAD export")
-    onnx.save(model, path)
-
-
 def build_encoder() -> Any:
-    """VGG16's features up to conv5_3, laid out as torchvision's so the checkpoint's encoder.N names load."""
     import torch
 
     layers = []
@@ -83,7 +57,6 @@ def build_encoder() -> Any:
 
 
 def load_netvlad(checkpoint: Path) -> tuple[Any, dict[str, np.ndarray]]:
-    """The checkpoint's encoder as a module, and its NetVLAD and WPCA tensors as float32 arrays."""
     import torch
 
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
@@ -98,7 +71,6 @@ def load_netvlad(checkpoint: Path) -> tuple[Any, dict[str, np.ndarray]]:
 
 
 def build_netvlad(encoder: Any, pooling: dict[str, np.ndarray]) -> Any:
-    """Patch-NetVLAD's network with the residuals aggregated by one MatMul and the final normalization folded."""
     import torch
     import torch.nn.functional as F
 

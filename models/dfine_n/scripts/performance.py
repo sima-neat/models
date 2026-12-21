@@ -1,21 +1,6 @@
-r"""Benchmark D-FINE Nano with Neat Core and save its report.
+"""Benchmark D-FINE Nano end-to-end and per component with Neat Core on a COCO image.
 
-The script times one COCO image in a 720p frame, from RGB pixels to final boxes: Neat's preprocessing and the backbone,
-the top 300 queries on the CPU, the decoder with Neat's DetrFocal box decoder, and CPU box scaling and category
-mapping. Latency times infer() on one frame at a time. Throughput runs the stages on different frames at the same time.
-The script then measures each component alone on real inputs from the same frame.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/dfine_n.
-
-    ~/pyneat/bin/python models/dfine_n/scripts/performance.py \
-        --mpk backbone=build/dfine_n/w8a8_mixed_w16a16/backbone/dfine_n_w8a8_mixed_w16a16_backbone_mpk.tar.gz \
-        --mpk decoder=build/dfine_n/w8a8_mixed_w16a16/decoder/dfine_n_w8a8_mixed_w16a16_decoder_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json for the whole model and
-backbone-benchmark-report.json and decoder-benchmark-report.json beside it. For another build profile, replace
-w8a8_mixed_w16a16 in the paths.
+See docs/getting-started.md for DevKit setup and benchmark commands.
 """
 
 from __future__ import annotations
@@ -28,21 +13,20 @@ import model_report
 import numpy as np
 import pyneat
 from inference import DfineN
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
 from model_inputs.package import model_package
+from model_report.performance import parse_mpks, parse_multi_performance_args
 from utils.performance_helpers import (
     Throughput,
     component_inputs,
     core_report,
     drain,
-    load_inputs,
-    parse_args,
-    parse_mpks,
     push,
     queued_runners,
     run_together,
 )
 
+COMPONENTS = ("backbone", "decoder")
 IMAGE_SIZE = 640
 QUERY_COUNT = DfineN.QUERY_COUNT
 WARMUP_FRAMES = 100
@@ -57,7 +41,6 @@ IMAGES = "val2017"
 
 
 def benchmark(detector: DfineN, frame: np.ndarray) -> tuple[list[float], Throughput]:
-    """Time one prediction at a time for latency, then overlap complete predictions for throughput."""
     with detector:
         latencies = measure_latency(detector, frame)
 
@@ -197,10 +180,10 @@ def save_report(
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
+    args = parse_multi_performance_args(__doc__, argv)
     args.output.mkdir(parents=True, exist_ok=True)
-    mpks = parse_mpks(args.mpk)
-    image, frame = load_inputs(args.dataset_dir, IMAGES)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
+    image, frame = load_frame(args.dataset_dir, IMAGES)
 
     with model_package("dfine_n", mpks) as model_package_dir:
         # Check a prediction, then start the benchmark with fresh runners.

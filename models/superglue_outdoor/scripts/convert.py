@@ -1,18 +1,6 @@
-"""Export SuperGlue outdoor's matcher from the pinned checkpoint with surgery.py, and check the ONNX against
-transformers' SuperGlue layers.
+"""Export SuperGlue outdoor's matcher with surgery.py and verify match parity against transformers.
 
-surgery.py rebuilds the matcher for the MLA in PyTorch and exports it. The export is written to a temporary directory
-and moved into --output-dir only once its matches followed transformers' layers.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/superglue_outdoor default build/superglue_outdoor/onnx
-
-It writes build/superglue_outdoor/onnx/model.onnx and ends with
-
-    Seeded-pair transformers/ONNX match check passed with seeds 123-128, largest coupling error <error>:
-    .../build/superglue_outdoor/onnx/model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import shutil
@@ -21,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
 from surgery import INPUTS, OUTPUT, load_superglue, prepare_model
 from utils.convert_helpers import (
     compare_matches,
@@ -28,7 +17,6 @@ from utils.convert_helpers import (
     reference_matcher,
     synthetic_pair,
     to_inputs,
-    validate_export,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -46,7 +34,7 @@ def convert(checkpoint, output_dir):
 
     with tempfile.TemporaryDirectory(prefix="superglue_outdoor-") as temporary:
         graph = prepare_model(checkpoint, Path(temporary))
-        validate_export(graph, INTERFACE)
+        validate_export(graph, INPUTS, OUTPUT)
         max_error = compare_outputs(load_superglue(checkpoint), graph)
         shutil.move(graph, output_graph)
 
@@ -67,13 +55,10 @@ def validate_source(source):
 def compare_outputs(superglue, graph):
     """Run transformers' layers and the exported graph on each seeded pair, require the same matches after Sinkhorn
     and match extraction, and return the largest coupling error."""
-    import onnxruntime as ort
     import torch
 
     reference = reference_matcher(superglue)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    session = open_session(graph)
     errors = []
 
     for seed in SEEDS:

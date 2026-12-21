@@ -1,19 +1,15 @@
-"""RF-DETR Medium's performance support: the command line, queued runners, stage threads and Core's report."""
+"""RF-DETR Medium's performance support: queued runners, stage threads and Core's report."""
 
 from __future__ import annotations
 
-import argparse
-import random
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import pyneat
 from inference import RfDetrMedium
-from model_inputs.frame import letterbox_to_720p, read_rgb
 
 
 @dataclass(frozen=True)
@@ -28,42 +24,6 @@ class Throughput:
     @property
     def fps(self) -> float:
         return self.frames / self.seconds
-
-
-def parse_args(argv: list[str] | None, description: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
-    if not args.dataset_id or not dataset_dir:
-        parser.error("--dataset must be <id>=<extracted directory>")
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(values) != 2 or not mpks.get("backbone") or not mpks.get("decoder"):
-        raise SystemExit("--mpk must name exactly backbone=<path> and decoder=<path>")
-
-    return {name: Path(path) for name, path in mpks.items()}
-
-
-def load_inputs(dataset_dir: Path, images_dir: str = "val2017") -> tuple[Path, np.ndarray]:
-    """Choose a reproducible image and letterbox it into a 720p frame."""
-    images = sorted((dataset_dir / images_dir).glob("*.jpg"))
-    if not images:
-        raise SystemExit(f"{dataset_dir} has no images under {images_dir}/")
-
-    image = random.Random(0).choice(images)
-    frame = letterbox_to_720p(read_rgb(image))
-
-    return image, frame
 
 
 @contextmanager
@@ -162,7 +122,6 @@ def run_together(*stages: Callable[[], None], runners: tuple[pyneat.ModelRunner,
 
 
 def core_report(latencies: list[float], throughput: Throughput) -> pyneat.BenchmarkReport:
-    """Core's report format, filled from the timed loops' seconds per frame and throughput."""
     p50, p95, p99 = (float(np.percentile(latencies, percent) * 1000) for percent in (50, 95, 99))
 
     report = pyneat.BenchmarkReport()

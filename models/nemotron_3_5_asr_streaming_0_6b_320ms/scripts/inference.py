@@ -1,13 +1,6 @@
-"""Transcribe a recording with Nemotron 3.5 ASR Streaming (320 ms chunks) on a DevKit.
+"""Transcribe mono 16 kHz audio with Nemotron 3.5 ASR Streaming (320 ms chunks) on a DevKit.
 
-Activate the PyNeat environment, install the packages in requirements-performance.txt, and unzip the model package
-into nemotron/. Then run
-
-    python inference.py --model-package-dir nemotron --audio recording.wav
-
-The command reads a mono 16 kHz 16-bit PCM WAV file and prints the final transcript.
-A hand-built Graph keeps the encoder's BF16 cache tensors on the device between windows.
-The INT8 predictor and joiner run on the CPU.
+A hand-built Graph keeps the encoder's BF16 cache tensors on device between windows; see docs/getting-started.md.
 """
 
 # Copied from models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/inference.py
@@ -39,27 +32,13 @@ except ModuleNotFoundError as error:
 
 
 class Nemotron_3_5_AsrStreaming_0_6b_320ms:
-    """Transcribes speech one recording at a time with Nemotron 3.5 ASR (320 ms chunks).
-
-    Use transcribe(audio) for a whole recording. To process one window at a time,
-    call new_state() once and pass each window from audio_windows(audio) to
-    infer(window, state) in order. A new recording or close() retires the previous state.
-
-    Attributes:
-        model: Configured pyneat.Model for the BF16 streaming encoder.
-        graph: Hand-built pyneat.Graph keeping BF16 cache tensors on-device zero-copy.
-    """
+    """Nemotron 3.5 ASR (320 ms). Use transcribe() for a recording, or new_state() and infer() per window."""
 
     DEFAULT_LANGUAGE = "en-US"
     SAMPLE_RATE_HZ = 16_000
     CPU_GRAPHS = ("predictor", "joiner")
 
     def __init__(self, model_package_dir: str | Path) -> None:
-        """Loads the encoder MPK and the CPU assets under model/.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-        """
         mpk, runtime_dir = self._find_package_files(Path(model_package_dir))
         self.config, self.prompts, self.filters, self.window, self.tokenizer = self._load_assets(runtime_dir)
         self.predictor, self.joiner = self._load_cpu_decoder(runtime_dir)
@@ -78,7 +57,6 @@ class Nemotron_3_5_AsrStreaming_0_6b_320ms:
         self.close()
 
     def close(self) -> None:
-        """Ends the active recording and closes the live encoder Graph Run if built."""
         self._active_state = None
         run, self.run = self.run, None
         if run is not None:
@@ -91,16 +69,7 @@ class Nemotron_3_5_AsrStreaming_0_6b_320ms:
         *,
         on_stage_end: Callable[[str], None] | None = None,
     ) -> str:
-        """Advance one recording by one window and return its cumulative transcript.
-
-        Args:
-            window: Normalized mono 16 kHz float32 samples with context and padding from audio_windows().
-            state: The active recording's new_state() result, updated in place after each step.
-            on_stage_end: Optional observer for the features and encoder boundaries.
-
-        Raises:
-            ValueError: the window does not fit the state, or the state is not the active recording.
-        """
+        """Advance the active recording by one 16 kHz mono float32 window, updating state; return cumulative text."""
         if self._active_state is None or self._active_state() is not state:
             raise ValueError("the state is not the active recording; start one with new_state()")
 
@@ -139,13 +108,7 @@ class Nemotron_3_5_AsrStreaming_0_6b_320ms:
     def transcribe(
         self, audio: np.ndarray, *, language: str = DEFAULT_LANGUAGE, on_stage_end: Callable[[str], None] | None = None
     ) -> Iterator[str]:
-        """Yield the text so far after each window of a complete recording.
-
-        Args:
-            audio: 1-D 16 kHz mono float32 waveform with full scale 1. Divide PCM16 samples by 32768.
-            language: Prompt language from processor_config.json, such as DEFAULT_LANGUAGE or 'auto'.
-            on_stage_end: Optional observer for the features and encoder boundaries.
-        """
+        """Yield cumulative transcript after each window of a 1-D 16 kHz mono float32 waveform (full scale 1.0)."""
         audio = np.asarray(audio, dtype=np.float32)
         if audio.ndim != 1 or not np.isfinite(audio).all():
             raise ValueError("expected finite mono PCM samples")
@@ -155,10 +118,7 @@ class Nemotron_3_5_AsrStreaming_0_6b_320ms:
             yield self.infer(window, state, on_stage_end=on_stage_end)
 
     def new_state(self, *, language: str = DEFAULT_LANGUAGE) -> RecordingState:
-        """Start a recording in a prompt language with empty encoder caches and a fresh decoder.
-
-        The new state becomes the active recording, and infer() rejects every earlier state.
-        """
+        """Start a recording with empty encoder caches and a fresh decoder; retires any previous state."""
         if language not in self.prompts:
             raise ValueError(f"unknown language prompt {language!r}; processor_config.json lists the prompts")
 
@@ -229,19 +189,16 @@ class Nemotron_3_5_AsrStreaming_0_6b_320ms:
 
     @staticmethod
     def bf16_bits(value: np.ndarray) -> np.ndarray:
-        """Rounds float32 values to nearest-even BF16, returned as uint16."""
         bits = np.ascontiguousarray(value, dtype=np.float32).view(np.uint32)
         return ((bits + np.uint32(0x7FFF) + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
 
     def tensor(self, value: np.ndarray) -> Any:
-        """Copy a float32 input to a device tensor with BF16 rounding."""
         tensor = pyneat.Tensor.from_numpy(self.bf16_bits(value), copy=True, memory=pyneat.TensorMemory.EV74)
         tensor.dtype = pyneat.TensorDType.BFloat16
 
         return tensor
 
     def encode(self, inputs: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
-        """Return the encoded window as float32 and the original BF16 tensors by name."""
         ordered = [inputs[port["name"]] for port in self.config["inputs"]]
 
         if self.run is None:
@@ -277,7 +234,6 @@ class Nemotron_3_5_AsrStreaming_0_6b_320ms:
         return encoded, outputs
 
     def _window_bounds(self, index: int) -> tuple[int, int]:
-        """Return the start sample and length, including overlap, for this window."""
         config, frontend = self.config, self.config["frontend"]
         hop_length, win_length = frontend["hop_length"], frontend["win_length"]
 
@@ -292,23 +248,12 @@ class Nemotron_3_5_AsrStreaming_0_6b_320ms:
 
     @classmethod
     def _find_package_files(cls, model_package_dir: Path) -> tuple[Path, Path]:
-        """Find the encoder MPK of one build and the model/ folder holding every CPU asset."""
         if not model_package_dir.is_dir():
-            raise NotADirectoryError(
-                f"expected the directory created by unzipping the model package: {model_package_dir}"
-            )
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if not mpks:
-            raise FileNotFoundError(
-                f"no MPK named nemotron_3_5_asr_streaming_0_6b_320ms_<build>_mpk.tar.gz in {model_package_dir}"
-            )
-
-        if len(mpks) > 1:
-            raise ValueError(f"expected one encoder MPK, found {', '.join(str(path) for path in mpks)}")
-
-        if not mpks[0].is_file() or not mpks[0].match("nemotron_3_5_asr_streaming_0_6b_320ms_?*_mpk.tar.gz"):
-            raise ValueError(f"not a Nemotron 3.5 ASR Streaming 320 ms MPK: {mpks[0]}")
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
         runtime_dir = model_package_dir / "model"
         names = ["runtime_config.json", "processor_config.json", "frontend.npz", "tokenizer.json"]
@@ -369,7 +314,6 @@ class Nemotron_3_5_AsrStreaming_0_6b_320ms:
         return model, graph
 
     def _shared_zero_states(self) -> tuple[dict[str, Any], list[Any]]:
-        """Allocates one zero BF16 arena and returns a view per encoder input."""
         # Each fresh state starts on its own page of the one zero allocation the fresh states share.
         alignment = 4096
         sizes = [-(-port["bytes"] // alignment) * alignment for port in self.config["inputs"]]
@@ -464,20 +408,6 @@ class _Decoder:
                 self.predict(token)
 
 
-def _read_audio(audio_path: Path) -> np.ndarray:
-    with wave.open(str(audio_path), "rb") as stream:
-        channels, width = stream.getnchannels(), stream.getsampwidth()
-        rate, frames = stream.getframerate(), stream.getnframes()
-        sample_rate = Nemotron_3_5_AsrStreaming_0_6b_320ms.SAMPLE_RATE_HZ
-        if (channels, width, rate) != (1, 2, sample_rate):
-            raise ValueError(
-                f"{audio_path}: expected mono 16-bit PCM at {sample_rate} Hz, "
-                f"got {channels} ch, {width * 8}-bit, {rate} Hz"
-            )
-
-        return np.frombuffer(stream.readframes(frames), dtype="<i2").astype(np.float32) / 32768.0
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
@@ -489,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    args.overrides = {} if args.language is None else {"language": args.language}
+    overrides = {} if args.language is None else {"language": args.language}
 
     try:
         transcriber = Nemotron_3_5_AsrStreaming_0_6b_320ms(args.model_package_dir)
@@ -500,9 +430,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.language is not None and args.language not in transcriber.prompts:
             parser.error(f"unknown language prompt {args.language!r}, see processor_config.json")
 
-        audio = _read_audio(args.audio)
+        with wave.open(str(args.audio), "rb") as stream:
+            channels, width = stream.getnchannels(), stream.getsampwidth()
+            rate, frames = stream.getframerate(), stream.getnframes()
+            sample_rate = Nemotron_3_5_AsrStreaming_0_6b_320ms.SAMPLE_RATE_HZ
+            if (channels, width, rate) != (1, 2, sample_rate):
+                raise ValueError(
+                    f"{args.audio}: expected mono 16-bit PCM at {sample_rate} Hz, "
+                    f"got {channels} ch, {width * 8}-bit, {rate} Hz"
+                )
+            audio = np.frombuffer(stream.readframes(frames), dtype="<i2").astype(np.float32) / 32768.0
+
         transcript = ""
-        for text in transcriber.transcribe(audio, **args.overrides):
+        for text in transcriber.transcribe(audio, **overrides):
             transcript = text
 
     print(transcript)

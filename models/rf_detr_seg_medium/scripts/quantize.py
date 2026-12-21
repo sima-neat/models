@@ -1,15 +1,4 @@
-"""How RF-DETR Seg Medium is quantized: the Model Compiler configuration for each component's precision, and the BF16
-regions a mixed build profile marks in an otherwise INT8 backbone or decoder.
-
-compile.py imports quantization_config for each component, and component_bf16_regions, apply_mixed_precision and
-require_mixed_precision for the components a profile marks; no other stage imports this module. It loads without the
-Model Compiler, so the build tests read it on a host.
-
-w8a16_w8a8_mixed keeps the decoder's transformer, which computes the boxes and class logits, and its outputs in BF16
-and runs the mask head and mask product INT8. It scored 0.4444 COCO val2017 mask mAP at 32.1 FPS, against
-w8a16_w16a16's 0.4516 at 12.1 FPS (tests/tests.yaml). The backbone regions serve the w8a8_mixed_w16a16 recipe
-that model.yaml keeps commented out.
-"""
+"""Provide compile.py with RF-DETR Seg Medium's quantization settings, BF16 marks, and precision checks."""
 
 from __future__ import annotations
 

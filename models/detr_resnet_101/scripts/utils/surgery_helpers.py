@@ -2,28 +2,17 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
 import onnx
-from onnx import helper, numpy_helper
-
-
-@dataclass
-class GraphIndex:
-    """Lookups over one ONNX graph, built once per rewrite."""
-
-    shapes: dict[str, list[int]]
-    constants: dict[str, np.ndarray]
-    producers: dict[str, onnx.NodeProto]
-    # A None reader marks a graph output.
-    users: defaultdict[str, list[onnx.NodeProto | None]]
+from model_utils.onnx_graph import GraphIndex, finalize_graph, index_graph, prune, shapes
+from onnx import helper
 
 
 @dataclass
 class Attention:
-    """One exported attention block: the values it reads, its output projection and its shape."""
+    """One exported attention block: Q/K/V tensors, score scale, projection weights, and replaced nodes."""
 
     # [1, heads, queries, dim], [1, heads, dim, keys] and [1, heads, keys, dim].
     q: str
@@ -44,25 +33,11 @@ class Attention:
 
 def index(model: onnx.ModelProto) -> GraphIndex:
     inferred = onnx.shape_inference.infer_shapes(model)
-    values = (*inferred.graph.input, *inferred.graph.value_info, *inferred.graph.output)
-    shapes = {value.name: shape(value) for value in values}
-    constants = {value.name: numpy_helper.to_array(value) for value in model.graph.initializer}
-    shapes.update({name: list(value.shape) for name, value in constants.items()})
+    lookup = index_graph(model)
+    lookup.shapes.update(shapes((*inferred.graph.input, *inferred.graph.value_info, *inferred.graph.output)))
+    lookup.shapes.update({name: list(value.shape) for name, value in lookup.constants.items()})
 
-    producers, users = {}, defaultdict(list)
-    for node in model.graph.node:
-        for name in node.output:
-            producers[name] = node
-        for name in node.input:
-            users[name].append(node)
-    for value in model.graph.output:
-        users[value.name].append(None)
-
-    return GraphIndex(shapes=shapes, constants=constants, producers=producers, users=users)
-
-
-def shape(value: onnx.ValueInfoProto) -> list[int]:
-    return [dimension.dim_value for dimension in value.type.tensor_type.shape.dim]
+    return lookup
 
 
 def attributes(node: onnx.NodeProto) -> dict[str, object]:
@@ -100,7 +75,6 @@ def constant_operand(lookup: GraphIndex, node: onnx.NodeProto) -> tuple[str, str
 
 
 def match_attention(lookup: GraphIndex, softmax: onnx.NodeProto) -> Attention:
-    """Return the attention block around a score softmax, rejecting any block the NCHW rewrite does not cover."""
     require(attributes(softmax).get("axis", -1) in (-1, 3), f"last-axis softmax required at {softmax.name}")
     scale = producer(lookup, softmax.input[0], "Mul")
     require(sole_reader(lookup, scale, "Softmax") is softmax, "private score scale")
@@ -175,32 +149,15 @@ def replace_uses(model: onnx.ModelProto, old: str, new: str) -> None:
 
 
 def prune_and_check(model: onnx.ModelProto) -> onnx.ModelProto:
-    """Drop nodes and initializers that no longer reach a graph output, then re-infer and check every shape."""
-    needed = {value.name for value in model.graph.output}
-    kept = []
-    for node in reversed(model.graph.node):
-        if any(name in needed for name in node.output):
-            kept.append(node)
-            needed.update(node.input)
-
-    del model.graph.node[:]
-    model.graph.node.extend(reversed(kept))
-    initializers = [value for value in model.graph.initializer if value.name in needed]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)
-
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-
-    return model
+    prune(model)
+    return finalize_graph(model, forbidden_ops=())
 
 
 def validate_interface(
     model: onnx.ModelProto, input_shapes: dict[str, list[int]], output_shapes: dict[str, list[int]]
 ) -> None:
-    inputs = {value.name: shape(value) for value in model.graph.input}
-    outputs = {value.name: shape(value) for value in model.graph.output}
+    inputs = shapes(model.graph.input)
+    outputs = shapes(model.graph.output)
     require(inputs == input_shapes, f"unexpected input interface {inputs}")
     require(outputs == output_shapes, f"unexpected output interface {outputs}")
 

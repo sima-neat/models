@@ -1,17 +1,6 @@
-"""Export Megvii's original YOLOX-X forward pass, cut it at its nine raw heads with surgery.py, and check the
-converted ONNX against PyTorch.
+"""Export Megvii's YOLOX-x from its official checkpoint and cut it at its nine raw heads.
 
-The checkpoint is a verified official release asset. Torch Hub supplies the original architecture
-at a full upstream commit; no checkpoint is downloaded by Hub.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/yolox_x default build/yolox_x/onnx
-
-It writes build/yolox_x/onnx/model.onnx and prints
-
-    PyTorch/ONNX raw-head check passed with seeds 123-132: .../build/yolox_x/onnx/model.onnx
+See docs/getting-started.md for the conversion environment and command.
 """
 
 import shutil
@@ -21,13 +10,15 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
 from surgery import HEADS, INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
-from utils.convert_helpers import compare_heads, open_session, validate_export
+from utils.convert_helpers import compare_heads
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "yolox_x.pth"
 MODEL = "yolox_x"
+# Torch Hub supplies the upstream architecture at a pinned commit without downloading weights.
 UPSTREAM = "Megvii-BaseDetection/YOLOX:419778480ab6ec0590e5d3831b3afb3b46ab2aa3"
 # Random images in [0, 255], and how far each raw head may be from PyTorch on them.
 SEEDS = range(123, 133)
@@ -46,7 +37,7 @@ def convert(source, output_dir):
     with tempfile.TemporaryDirectory(prefix=f"{MODEL}-") as temporary:
         work = Path(temporary)
         export = export_model(detector, work / "export.onnx")
-        validate_export(export)
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
 
         # compile.py compiles the graph cut at its raw heads, so that graph is the one checked and published.
         cut_graph = prepare_model(export, work / "graphs")
@@ -65,7 +56,6 @@ def validate_source(source):
 
 
 def load_model(source):
-    """Load the original YOLOX architecture from Torch Hub with the official checkpoint's weights."""
     import torch
 
     detector = torch.hub.load(
@@ -79,7 +69,6 @@ def load_model(source):
 
 
 def export_model(detector, path):
-    """Export the upstream eval forward to ONNX, with its in-graph box decode and sigmoid."""
     import torch
 
     # The default eval forward decodes xywh and applies sigmoid, exactly as upstream inference does.
@@ -101,7 +90,6 @@ def export_model(detector, path):
 
 
 def compare_outputs(detector, graph):
-    """Compare the nine raw heads of the cut graph with the official model's prediction Convs on each seed."""
     session = open_session(graph)
 
     for seed in SEEDS:
@@ -112,7 +100,6 @@ def compare_outputs(detector, graph):
 
 
 def raw_heads(detector, sample):
-    """Run the official model on sample and return the output of each prediction Conv, by surgery's output name."""
     import torch
 
     heads = {}

@@ -1,11 +1,6 @@
-"""Export SuperPoint's encoder and its two heads up to their last convolutions, the graph the MPK runs.
+"""Export SuperPoint's encoder and its two raw heads up to their last convolutions.
 
-convert.py calls prepare_model and load_superpoint; compile.py, utils/compile_helpers.py and baseline_accuracy.py
-import the graph interface constants from here.
-
-transformers' SuperPoint goes on to softmax, NMS, border removal and descriptor sampling, whose output shapes depend
-on the image. The package keeps the tensors before those steps, the 65 keypoint logits and the 256 descriptor
-channels before L2 normalization on the 80x60 grid of 8x8 cells, because the application decodes them itself.
+convert.py calls prepare_model and load_superpoint. compile.py and baseline_accuracy.py import interface constants.
 """
 
 from __future__ import annotations

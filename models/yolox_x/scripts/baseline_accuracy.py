@@ -1,20 +1,9 @@
-r"""Score YOLOX-x's nine converted FP32 heads on COCO val2017.
+"""Score YOLOX-x's nine converted FP32 heads on COCO val2017. See docs/local-accuracy-development.md.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up, with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of
-docs/getting-started.md writes. $dataset is a directory with val2017/ and annotations/instances_val2017.json.
-
-    python models/yolox_x/scripts/baseline_accuracy.py \
-        --model-dir build/yolox_x/onnx \
-        --dataset "coco-2017-val=$dataset" \
-        --output build/yolox_x/baseline
-
-It writes reference.json and reference-metrics.yaml to build/yolox_x/baseline.
-
-The image selection, category order and COCO scorer are accuracy.py's, and the BGR reader is calibration.py's.
-preproc.py and boxdecode.py stand in for Neat's letterbox and YoloX BoxDecode with inference.py's settings: BGR pixels
-from 0 to 255, objectness times the best class probability of each cell, class-wise NMS and whole-pixel boxes. OpenCV's
-resize and FP64 decoding can round differently than the DevKit.
+Shares accuracy.py's image selection, category order, and COCO scorer, and calibration.py's BGR reader. ONNX Runtime
+runs the heads in FP32, and preproc.py and boxdecode.py replace Neat's letterbox and YoloX BoxDecode with
+inference.py's settings (BGR 0..255, objectness times best class probability, class-wise NMS, whole-pixel boxes).
+OpenCV resize and FP64 decoding can round differently.
 """
 
 from __future__ import annotations

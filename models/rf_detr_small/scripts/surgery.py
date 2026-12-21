@@ -1,9 +1,4 @@
-"""Split RF-DETR Small at proposal selection and adapt both components for the MLA.
-
-convert.py calls prepare_model and checks the split graphs against the export. compile.py, quantize.py, the FP32
-baseline and the build tests read the component interface constants, so the module loads without ONNX Runtime or
-onnxsim.
-"""
+"""Split RF-DETR Small at proposal selection and rewrite both components for the MLA for convert.py."""
 
 from __future__ import annotations
 
@@ -171,7 +166,7 @@ def simplify_decoder(decoder: onnx.ModelProto) -> onnx.ModelProto:
 
 
 def optimize_decoder_attention(model: onnx.ModelProto, layers: int) -> onnx.ModelProto:
-    """Keep self-attention, head merge and projection in NCHW; leave deformable attention alone."""
+    """Keep self-attention, head merge and projection in NCHW while leaving deformable attention alone."""
     model = onnx.shape_inference.infer_shapes(model)
     index = graph.index_graph(model)
     replacements, replaced_outputs = {}, set()

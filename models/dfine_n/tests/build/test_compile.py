@@ -390,7 +390,7 @@ def test_mixed_build_marks_only_a_copy_of_the_backbone(compiler, monkeypatch, tm
         return marked
 
     outputs = [np.zeros((1, 1), np.float32), np.ones((1, 1), np.float32)]
-    monkeypatch.setattr(compiler, "session", lambda path: SimpleNamespace(run=lambda names, feed: outputs))
+    monkeypatch.setattr(compiler, "open_session", lambda path, **_: SimpleNamespace(run=lambda names, feed: outputs))
     monkeypatch.setattr(compiler, "load_images", lambda *args: np.zeros((1, 3, 2, 2), np.float32))
     monkeypatch.setattr(compiler, "decoder_feed", lambda heads: {})
     monkeypatch.setattr(compiler, "apply_mixed_precision", apply_mixed_precision)
@@ -899,14 +899,14 @@ def test_batch_preserving_integral_rejects_other_projections(surgery, case):
         surgery.batch_preserving_integral(model)
 
 
-def test_sdk_system_exit_cannot_look_like_a_successful_worker(load_script):
-    helpers = load_script("utils.compile_helpers")
+def test_sdk_system_exit_cannot_look_like_a_successful_worker():
+    from model_utils.compile import _run_subprocess_worker
 
     def sdk_failure():
         raise SystemExit()
 
     with pytest.raises(RuntimeError, match="failed"):
-        helpers.run_worker(sdk_failure, {})
+        _run_subprocess_worker(sdk_failure, {})
 
 
 @pytest.mark.parametrize("invocation", ["w16a16", "other"])

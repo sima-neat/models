@@ -1,19 +1,6 @@
-r"""Benchmark SuperGlue Outdoor on one stored pair of SuperPoint features.
+"""Benchmark a compiled SuperGlue Outdoor MPK on a prepared SuperPoint feature pair from YFCC100M val.
 
-Core times the graph that inference.py configures, from the pair's normalized keypoints, scores and descriptors to the
-couplings. The CPU's keypoint normalization, Sinkhorn iterations and mutual matching are not timed. The pair is a
-repeatable choice from annotations/pairs_val.txt whose images each have 512 points.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
-Run from /media/nvme/neat-tests/superglue_outdoor.
-
-    ~/pyneat/bin/python models/superglue_outdoor/scripts/performance.py \
-        --mpk build/superglue_outdoor/w8a8_mixed/model/superglue_outdoor_w8a8_mixed_mpk.tar.gz \
-        --dataset yfcc100m-keypoints-val=/media/nvme/datasets/yfcc100m-keypoints-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it. For another build
-profile, replace w8a8_mixed in the paths.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
@@ -22,7 +9,8 @@ import model_report
 import pyneat
 from inference import Features, SuperglueOutdoor
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
+from utils.performance_helpers import load_inputs
 
 DATASET = "yfcc100m-keypoints-val"
 IMAGES_FILE = "annotations/images.txt"
@@ -53,7 +41,10 @@ def benchmark(
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__, DATASET)
+    args = parse_performance_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=<extracted directory>, got {args.dataset}")
+
     pair, features_a, features_b = load_inputs(args.dataset_dir, IMAGES_FILE, PAIRS_FILE)
 
     with model_package("superglue_outdoor", {"model": args.mpk}) as model_package_dir:

@@ -134,7 +134,7 @@ def test_the_rebuilt_encoder_equals_timms_dinov3(load_script: Callable[[str], Mo
     # surgery.py computes the rotary embedding the checkpoint does not hold as timm's model does.
     torch.testing.assert_close(surgery.rotary_embedding(), model.rope.get_embed(), rtol=0, atol=0)
     weights = {**model.state_dict(), surgery.ROTARY_EMBEDDING: surgery.rotary_embedding()}
-    pixels = torch.from_numpy(surgery.synthetic_pixels(0))
+    pixels = torch.from_numpy(surgery.synthetic_input(0, surgery.INPUTS["pixel_values"]))
 
     with torch.inference_mode():
         tokens = model.forward_features(pixels)
@@ -214,10 +214,12 @@ def test_the_export_interface(tmp_path: Path, load_script: Callable[[str], Modul
     path = tmp_path / "model.onnx"
     onnx.save(_export_like_model(surgery, case), path)
     if case == "valid":
-        surgery.graph.validate_export(path, surgery.INTERFACE)
+        surgery.validate_export(path, surgery.INPUTS, surgery.OUTPUTS, forbidden_ops=("Shape", "Size", "If", "Loop"))
     else:
         with pytest.raises(ValueError):
-            surgery.graph.validate_export(path, surgery.INTERFACE)
+            surgery.validate_export(
+                path, surgery.INPUTS, surgery.OUTPUTS, forbidden_ops=("Shape", "Size", "If", "Loop")
+            )
 
 
 def test_the_export_must_keep_the_references_embeddings(load_script: Callable[[str], ModuleType]) -> None:
@@ -318,10 +320,9 @@ class _Build:
         monkeypatch.setattr(recipe, "quantization_config", lambda parameters: f"{parameters['precision']} config")
         monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset: f"samples of {dataset.name}")
         monkeypatch.setattr(
-            recipe, "compare_with_onnx", lambda *args: self.steps.append(("fidelity", args[2:])) or "compared"
-        )
-        monkeypatch.setattr(
-            recipe, "write_fidelity_report", lambda *args, **kwargs: self.steps.append(("report", args[2]))
+            recipe,
+            "measure_fidelity",
+            lambda *args, **kwargs: self.steps.append(("fidelity", (args[4], args[5], args[6], kwargs["reference"]))),
         )
         monkeypatch.setattr(recipe, "audit_mpk", lambda archive: self.steps.append(("audit", archive.name)))
 
@@ -338,7 +339,7 @@ def test_bf16_builds_quantize_without_calibration_data_and_check_fidelity_before
 
     archive = recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", profile, tmp_path / "cal")
 
-    assert [step for step, _ in build.steps] == ["import", "quantize", "fidelity", "report", "compile", "audit"]
+    assert [step for step, _ in build.steps] == ["import", "quantize", "fidelity", "compile", "audit"]
     arguments = dict(build.steps)
     assert arguments["import"] == {
         "shape_dict": {"pixel_values": (1, 3, 224, 224)},
@@ -350,8 +351,7 @@ def test_bf16_builds_quantize_without_calibration_data_and_check_fidelity_before
         f"{profile} config",
     )
     assert arguments["quantize"]["model_name"] == f"dinov3_vit_s_plus_16_{profile}"
-    assert arguments["fidelity"] == ("samples of cal", "pixel_values", list(recipe.OUTPUTS))
-    assert arguments["report"] == "compared"
+    assert arguments["fidelity"] == ("samples of cal", "pixel_values", list(recipe.OUTPUTS), recipe.REFERENCE)
     compile_arguments = dict(arguments["compile"])
     # The compiler writes into a temporary directory, removed afterwards; only the audited archive is copied out.
     build_dir = Path(compile_arguments.pop("output_path"))

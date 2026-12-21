@@ -1,13 +1,4 @@
-"""How NetVLAD is quantized: the Model Compiler configuration for each precision, the INT8 encoder a W8A8 build marks,
-and the post-quantization check that verifies AFE kept those encoder convolutions in INT8.
-
-compile.py imports this module, and no other stage does. Every build calibrates: AFE has no BF16 Sqrt, so even with
-BF16 activations the VLAD norm's Sqrt runs as an INT8 lookup table whose input range Histogram MSE measures.
-
-w8a8_mixed quantizes with the W8A16 configuration, and apply_mixed_precision marks a copy of the converted graph so
-that the VGG16 encoder runs W8A8 up to conv5_3 while conv5_3 and the pooling keep BF16 activations (its
-bf16_regions: [pooling]). INT8 activations from conv5_3 on drop the descriptor to 0.41 cosine with float.
-"""
+"""Provide compile.py with NetVLAD's AFE quantization configurations and W8A8 mixed-precision encoder marks."""
 
 from __future__ import annotations
 
@@ -34,13 +25,13 @@ ENCODER_CONVOLUTIONS = sum(item != "M" for item in ENCODER_CONFIG)
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for a precision. Every build calibrates with Histogram MSE."""
     from afe.apis.defines import HistogramMSEMethod, QuantizationParams, bfloat16_scheme, quantization_scheme
 
     precision = parameters["precision"]
     if precision not in ("w8a8", "w8a16", "w16a16"):
         raise ValueError(f"unsupported precision: {precision}")
 
+    # AFE has no BF16 Sqrt, so even BF16-activation builds calibrate the VLAD norm's INT8 Sqrt lookup table.
     calibration_bins = int(parameters["calibration_bins"])
     if precision in ("w8a8", "w8a16"):
         # The W8A8 build quantizes as W8A16 too, and its INT8 marks make the encoder W8A8 (bf16_regions). A BF16 mark
@@ -62,8 +53,6 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
 
 
 def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.ModelProto:
-    """Return the NetVLAD graph a build profile compiles: the input itself, or a copy with its encoder marked INT8 up
-    to conv5_3."""
     if not bf16_regions(profile_id, component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)):
         return model
 
@@ -75,10 +64,7 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
 
 
 def bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
-    """The regions a W8A8 build runs above W8A8, checking that the build profile's ID marks it mixed.
-
-    W8A8 needs the pooling in BF16: with INT8 activations from conv5_3 on, the descriptor keeps 0.41 cosine.
-    """
+    # W8A8 needs the pooling in BF16 because INT8 activations from conv5_3 on drop the descriptor to 0.41 cosine.
     regions = parameters.get("bf16_regions", [])
     if (parameters["precision"] == "w8a8") != (regions == ["pooling"]):
         raise ValueError(f"a W8A8 build, and only a W8A8 build, runs bf16_regions: [pooling]; found {regions}")
@@ -105,7 +91,6 @@ def encoder_marks(model: onnx.ModelProto) -> dict[str, str]:
 
 
 def require_mixed_precision(quantized: Any) -> None:
-    """Fail unless AFE ran exactly the encoder's convolutions before conv5_3 in INT8, as the marks ask."""
     from afe.core.configs import QuantizationPrecision
 
     # The quantized model keeps its network private, and AFE renames every node, so count by operation.

@@ -1,29 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted ViT-B/16 ONNX, whose attention projections convert.py fused, into a Modalix MPK and measure
-its numerical fidelity.
+"""Compile the converted ViT-B/16 ONNX into a Modalix MPK and measure its numerical fidelity.
 
-Run it from the repository root in a Model Compiler environment with this checkout installed (step 5 of
-docs/getting-started.md), on the ONNX that step 4 converts. Every build keeps BF16 activations, which need no
-calibration, so no build takes --dataset. $fidelity is the imagenet-2012 cal archive (dataset-registry resolve
-imagenet-2012 --variant cal, as in step 3), or a directory with at least 5 .jpeg images under cal2012/. Fidelity
-compares the quantized graph with the converted ONNX, run in ONNX Runtime, on the first 5 images of a seed-42 shuffle of
-cal2012/.
-
-    python models/vit_b_16/scripts/compile.py \
-        --model build/vit_b_16/onnx/model.onnx \
-        --build-profile w8a16 \
-        --fidelity-dataset "$fidelity" \
-        --output-dir build/vit_b_16/w8a16
-
-It writes these files under build/vit_b_16/w8a16:
-
-    model/vit_b_16_w8a16.sima         the quantized model, reloaded for the compile and fidelity
-    model/vit_b_16_w8a16_mpk.tar.gz   the audited MPK
-    fidelity.json                     the fidelity report, written after the compile
-
-Pass the model folder to inference.py as the model package, and its MPK to the benchmarks as --mpk. w16a16 takes the
-same datasets. The script stops when model/ already exists in the output directory, including one a failed run left, so
-give each build its own --output-dir.
+See docs/getting-started.md for environment setup and commands.
 """
 
 from __future__ import annotations
@@ -39,25 +17,25 @@ from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from calibration import fidelity_samples
 from model_utils.compile import (
+    audit_float32_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
     parse_arguments,
     temporary_build_dir,
 )
+from model_utils.fidelity import measure_fidelity
 from quantize import quantization_config
-from utils.compile_helpers import audit_mpk, measure_fidelity
+from surgery import OUTPUT
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "vit_b_16"
 COMPONENT_ID = "model"
+CLASSES = 1000
 
 
 def compile_model(source: Path, component_dir: Path, profile_id: str) -> tuple[Path, AfeModel]:
-    """Quantize and compile the converted graph for one build profile.
-
-    Returns the audited MPK and the quantized model it was compiled from, which main() compares with the ONNX.
-    """
+    """Quantize and compile the graph, returning the audited MPK and reloaded model."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     # Resolved first, so an unsupported precision stops before any output exists.
     config = quantization_config(parameters)
@@ -89,7 +67,10 @@ def compile_model(source: Path, component_dir: Path, profile_id: str) -> tuple[P
         saved.compile(output_path=str(build_dir), log_level=compiler_log_level())
 
         compiled = find_one_mpk(build_dir)
-        audit_mpk(compiled, parameters)
+        # Both profiles keep BF16 activations and end in a cast to float32 logits.
+        audit_float32_single_mla_mpk(
+            compiled, {input_name: input_shape}, [(1, CLASSES)], output_kernel="cast_transform"
+        )
         archive = component_dir / compiled.name
         shutil.copy2(compiled, archive)
 
@@ -106,8 +87,9 @@ def main() -> int:
     archive, quantized = compile_model(source, output_dir / COMPONENT_ID, profile_id)
     print(f"Compiled MPK: {archive}", flush=True)
 
+    input_name = str(component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)["input_name"])
     samples = fidelity_samples(arguments.fidelity_dataset)
-    measure_fidelity(source, quantized, profile_id, samples, output_dir)
+    measure_fidelity(MODEL_DIR, source, quantized, profile_id, samples, input_name, [OUTPUT], output_dir)
 
     return 0
 

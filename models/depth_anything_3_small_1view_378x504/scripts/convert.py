@@ -1,18 +1,6 @@
-r"""Export the unmodified DA3-Small forward pass to ONNX at the shipped input shape, rewrite it for MLA with
-surgery.py, and check the rewritten ONNX against the export and PyTorch.
+"""Export DA3-Small 378x504 to ONNX, rewrite it for MLA with surgery.py, and verify parity against PyTorch.
 
-Only static constant folding runs on the export; surgery.py owns all MLA-specific rewrites.
-The Cartesian-product symbolic fills an unsupported PyTorch-to-ONNX export operator.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/depth_anything_3_small_1view_378x504 default \
-        build/depth_anything_3_small_1view_378x504/onnx
-
-It writes build/depth_anything_3_small_1view_378x504/onnx/model.onnx and prints
-
-    Seeded-input PyTorch/ONNX depth and confidence check passed on 4 samples: .../model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 # Copied from models/depth_anything_3_small_1view_280x504/scripts/convert.py
@@ -25,23 +13,21 @@ import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import fold_constants, validate_export
 from preprocess import HEIGHT, MEAN, STD, WIDTH
-from surgery import INPUTS, OUTPUT_SHAPES, OUTPUTS, prepare_model
+from surgery import INPUT_SHAPES, INPUTS, OUTPUT_SHAPES, OUTPUTS, prepare_model
 from utils.convert_helpers import (
     cartesian_product,
-    fold_constants,
     onnx_outputs,
     pytorch_outputs,
     sample_inputs,
     validate_config,
-    validate_export,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 PRESET = "da3-small"
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json"])
 MISSING_KEYS = {f"head.scratch.output_conv2_aux.{level}.2.{name}" for level in (1, 2, 3) for name in ("weight", "bias")}
-INTERFACE = {"image": [1, 3, HEIGHT, WIDTH], "depth": [1, 1, HEIGHT, WIDTH], "depth_conf": [1, 1, HEIGHT, WIDTH]}
 # Random images in [0, 1], and how far each depth and confidence value may be from its reference.
 SEEDS = range(123, 126)
 RTOL, ATOL = 1e-3, 1e-3
@@ -63,7 +49,7 @@ def convert(source: Path, output_dir: Path) -> Path:
         export = Path(temporary) / "export.onnx"
         export_model(upstream, samples[0], export)
         fold_constants(export)
-        validate_export(export, INTERFACE)
+        validate_export(export, INPUT_SHAPES, OUTPUT_SHAPES)
 
         # The conversion output is the export rewritten for MLA, which is the graph compile.py compiles.
         rewritten_graph = prepare_model(export, Path(temporary) / "graphs")

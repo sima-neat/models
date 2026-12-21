@@ -1,13 +1,6 @@
-r"""Benchmark YOLO26n's compiled MPK with Neat's YOLO26 box decoder on a COCO image and save its report.
+"""Benchmark YOLO26n's compiled MPK with Neat's YoloV26 box decoder on a COCO image.
 
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolo26n.
-
-    ~/pyneat/bin/python models/yolo26n/scripts/performance.py \
-        --mpk build/yolo26n/w8a8/model/yolo26n_w8a8_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
@@ -16,9 +9,9 @@ import model_report
 import numpy as np
 import pyneat
 from inference import Yolo26n
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
 
 IMAGES = "val2017"
 
@@ -46,8 +39,8 @@ def benchmark(yolo: Yolo26n, frame: np.ndarray, image_name: str) -> model_report
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(__doc__, argv)
-    image, frame = load_inputs(args.dataset_dir, IMAGES)
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, IMAGES)
 
     with model_package("yolo26n", {"model": args.mpk}) as model_package_dir:
         with Yolo26n(model_package_dir) as yolo:

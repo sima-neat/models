@@ -1,22 +1,17 @@
-"""Provide accuracy.py with dataset/pair parsing, intrinsics mapping, CLI parsing, worker scoring and report saving.
+"""Provide accuracy.py with dataset/pair parsing, intrinsics mapping and worker scoring.
 
 baseline_accuracy.py loads this module through accuracy.py on a host, so it imports no PyNeat.
 """
 
 from __future__ import annotations
 
-import argparse
-import json
-import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-import model_report
 import numpy as np
-from model_report import log
 
 
 @dataclass(frozen=True)
@@ -198,59 +193,3 @@ def scored(score: Callable, items: Iterable[tuple], workers: int) -> Iterator:
 
         while pending:
             yield pending.popleft().result()
-
-
-def log_progress(count: int, total: int, started: float) -> None:
-    if count == 1 or count % 500 == 0 or count == total:
-        ms_per_pair = (time.monotonic() - started) * 1_000 / count
-        log(f"{count}/{total} pairs, {ms_per_pair:.0f} ms/pair")
-
-
-def parse_args(argv: list[str] | None, description: str, dataset: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help=f"{dataset}=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, directory = args.dataset.partition("=")
-    if args.dataset_id != dataset or not directory:
-        parser.error(f"--dataset must be {dataset}=<extracted directory>, got {args.dataset}")
-
-    args.dataset_dir = Path(directory)
-
-    return args
-
-
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
-
-
-def save_report(
-    args: argparse.Namespace,
-    metrics: dict[str, float],
-    *,
-    split: str,
-    evaluated_samples: int,
-    available_samples: int,
-    details: dict,
-) -> None:
-    """Save model-report.json and print the rounded metrics as the last line on stdout."""
-    report = model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": metrics,
-                "split": split,
-                "evaluated_samples": evaluated_samples,
-                "available_samples": available_samples,
-                "details": details,
-            }
-        }
-    )
-    report.save(args.output)
-
-    print(json.dumps({name: round(value, 4) for name, value in metrics.items()}))

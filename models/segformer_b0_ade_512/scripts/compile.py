@@ -1,27 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted SegFormer-B0 ONNX into one Modalix MPK and measure its numerical fidelity.
+"""Compile the converted SegFormer-B0 ONNX into one Modalix MPK and measure its numerical fidelity.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the coco-2017-cal archive that step
-3 fetches, or a directory with at least 20 .jpg, .jpeg or .webp images in a cal2017/ folder. $validation is the
-coco-2017-val archive that step 3 fetches, or a directory with at least 5 such images in a val2017/ folder. Calibration
-draws 20 seeded cal2017 images, and fidelity compares images 0 to 4 of a seeded shuffle of val2017.
-
-    python models/segformer_b0_ade_512/scripts/compile.py \
-        --model build/segformer_b0_ade_512/onnx/model.onnx \
-        --build-profile w8a8_mixed \
-        --dataset "$calibration" \
-        --fidelity-dataset "$validation" \
-        --output-dir build/segformer_b0_ade_512/w8a8_mixed
-
-w8a8_mixed marks its BF16 regions on a copy of the graph and stops unless they quantized BF16. It writes
-
-    build/segformer_b0_ade_512/w8a8_mixed/model/segformer_b0_ade_512_w8a8_mixed_mpk.tar.gz
-    build/segformer_b0_ade_512/w8a8_mixed/fidelity.json
-
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk. w8a8 calibrates the same
-way without marks. w16a16 reads no calibration images: leave out --dataset, keep --fidelity-dataset and use a fresh
-output directory.
+See docs/getting-started.md for environment setup and compile commands.
 """
 
 from __future__ import annotations
@@ -65,7 +45,7 @@ COMPONENT_ID = "model"
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
-    """Quantize and compile the converted graph for one build profile; return its audited MPK and quantized model."""
+    """Quantize and compile one build profile and return its audited MPK and quantized model."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     # Checks the profile's bf16_regions before it returns the source unmarked.
     marked = apply_mixed_precision(onnx.load(source), profile_id)

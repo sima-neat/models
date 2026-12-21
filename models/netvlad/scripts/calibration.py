@@ -1,8 +1,4 @@
-"""Resize and normalize images the way Patch-NetVLAD extracts features, and select the compile-time images.
-
-compile.py calls prepare_calibration_data for every build and wraps the returned array for the Model Compiler, and
-compares fidelity on fidelity_samples. baseline_accuracy.py prepares its images with preprocess_image.
-"""
+"""NetVLAD image preprocessing and Pittsburgh sample selection for compile.py and baseline_accuracy.py."""
 
 from __future__ import annotations
 
@@ -40,14 +36,12 @@ def fidelity_samples(dataset: Path, selection: dict[str, Any]) -> dict[str, np.n
 
 
 def calibration_names(dataset: Path, selection: dict[str, Any], sample_count: int) -> tuple[str, ...]:
-    """The first images of the fidelity seed's shuffle, which the fidelity comparison must start after."""
     if int(selection["offset"]) < sample_count:
         raise ValueError("the fidelity selection must begin after the calibration images")
     return select_images(dataset, int(selection["seed"]), 0, sample_count)
 
 
 def select_images(dataset: Path, seed: int, start: int, count: int) -> tuple[str, ...]:
-    """Return images start to start + count of a seeded shuffle of the dataset's Pittsburgh images."""
     names = [name for name in image_names(dataset, (".jpg",)) if name.startswith(IMAGE_ROOT)]
     if start < 0 or count < 1:
         raise ValueError("an image selection needs a non-negative start and a positive count")
@@ -58,7 +52,7 @@ def select_images(dataset: Path, seed: int, start: int, count: int) -> tuple[str
 
 
 def load_images(dataset: Path, names: Sequence[str]) -> np.ndarray:
-    """Return the selected images, preprocessed, as one NHWC float32 batch."""
+    """Return the selected images preprocessed as one NHWC float32 batch."""
     if not names:
         raise ValueError("at least one image must be selected")
     images = read_images(dataset, names)

@@ -1,14 +1,6 @@
-"""Export YOLO26x-pose from its Ultralytics checkpoint, cut it at its raw heads with surgery.py, and check the
-converted ONNX against PyTorch.
+"""Export YOLO26x-pose from Ultralytics, cut it at its raw heads with surgery.py, and check against PyTorch.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/yolo26x_pose default build/yolo26x_pose/onnx
-
-It writes build/yolo26x_pose/onnx/model.onnx and prints
-
-    Synthetic-input PyTorch/ONNX head check passed with seeds 123-132: .../build/yolo26x_pose/onnx/model.onnx
+See docs/getting-started.md for environment setup and commands.
 """
 
 import os
@@ -19,15 +11,14 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import fold_constants, open_session, validate_export
 from surgery import IMAGE_SIZE, INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
-from utils.convert_helpers import compare_heads, fold_constants, open_session, validate_export
+from utils.convert_helpers import compare_heads
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "yolo26x-pose.pt"
 EXPORTER = "8.4.0"
-# The export's interface, before surgery.py cuts it at the raw heads.
-INTERFACE = {INPUT: INPUT_SHAPE, **SOURCE_OUTPUT_SHAPES}
 # Ten random images. Every raw head value of the cut graph must match PyTorch's within these tolerances.
 SEEDS = range(123, 133)
 RTOL, ATOL = 1e-3, 1e-3
@@ -43,7 +34,7 @@ def convert(source, output_dir):
     with tempfile.TemporaryDirectory(prefix="yolo26x-pose-") as temporary:
         estimator = load_model(source, Path(temporary))
         export = export_model(estimator)
-        validate_export(export, INTERFACE)
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
 
         # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
         cut_graph = prepare_model(export, Path(temporary) / "graphs")
@@ -62,7 +53,6 @@ def validate_source(source):
 
 
 def load_model(source, directory):
-    """Load a private copy of the checkpoint in directory with the pinned Ultralytics, offline."""
     # Ultralytics must not install packages or reach the network, and keeps its settings here.
     os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": str(directory)})
     import ultralytics
@@ -79,7 +69,6 @@ def load_model(source, directory):
 
 
 def export_model(estimator):
-    """Export the estimator to ONNX beside its checkpoint and fold its constants."""
     export = Path(
         estimator.export(
             format="onnx",
@@ -94,13 +83,12 @@ def export_model(estimator):
         )
     )
 
-    fold_constants(export, INPUT, INPUT_SHAPE)
+    fold_constants(export, {INPUT: INPUT_SHAPE})
 
     return export
 
 
 def compare_outputs(estimator, graph):
-    """Compare the nine raw heads of the cut graph with Ultralytics' one-to-one outputs on each seed."""
     import torch
 
     reference = estimator.model.cpu().eval()

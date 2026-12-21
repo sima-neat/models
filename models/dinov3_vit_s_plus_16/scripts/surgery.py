@@ -1,28 +1,7 @@
-"""Rebuild DINOv3 ViT-S+/16 for the MLA from timm's weights and export it.
+"""Rebuild DINOv3 ViT-S+/16 as 4D convolutions with folded scales and SwiGLU MLPs and export ONNX for convert.py."""
 
-The rebuilt encoder runs timm's DINOv3 on the 5 prefix tokens (the class token and 4 registers) and the 196 patch
-tokens of a 224x224 image as 4D, batch-one operations on a [1, HIDDEN_SIZE, 1, 201] tensor, channels on C and tokens
-on W, and returns the same class_embedding and patch_embeddings. Each rewrite is exact:
-
-- each Linear runs as a 1x1 convolution, the query, key and value projections as three;
-- the rotary encoding q * cos + rotate_half(q) * sin runs on each head's channels, rotate_half as two channel slices
-  and a negation; the prefix tokens, which timm leaves unrotated, take cosine 1 and sine 0. Folding rotate_half into
-  the projections as extra output channels is exact too, but the wider convolutions made the ViT-S/16 w16a16 MLA
-  stage 10% slower (3327 against 3017 us), and one fused query-key-value convolution split three ways 13 us slower;
-- the attention scale 1/8, a power of two, folds into the query weights, and each LayerScale into the convolution
-  before it. Each LayerNorm keeps its own scale and shift: folded into the INT8 weights of the convolution after it,
-  they would scale its input channels, which per-output-channel weight scales cannot absorb (the ViT-S/16 w8a16 class
-  embedding keeps cosine 0.976 with timm's DINOv3 folded, 0.997 kept);
-- attention runs for all heads at once as two Einsums and one Softmax over keys on axis 1 of the scores, a
-  [1, 201 keys, HEADS, 201 queries] tensor;
-- the MLP is timm's SwiGLU, SiLU(gate projection) * value projection, as two convolutions and a SiLU.
-
-convert.py calls prepare_model on timm's official checkpoint, compares the graph with timm's
-DINOv3, and publishes it as the graph compile.py compiles.
-"""
-
-import numpy as np
 from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants, synthetic_input, validate_export
 from utils import surgery_helpers as graph
 
 IMAGE_SIZE = 224
@@ -48,7 +27,6 @@ EXPORT_SEED = 123
 
 
 def prepare_model(source, output_dir):
-    """Export the encoder rebuilt from timm's checkpoint at source to output_dir / model.onnx and return its path."""
     import torch
 
     output = output_dir / "model.onnx"
@@ -57,7 +35,7 @@ def prepare_model(source, output_dir):
     with torch.inference_mode():
         torch.onnx.export(
             encoder,
-            (torch.from_numpy(synthetic_pixels(EXPORT_SEED)),),
+            (torch.from_numpy(synthetic_input(EXPORT_SEED, INPUTS["pixel_values"])),),
             str(output),
             input_names=list(INPUTS),
             output_names=list(OUTPUTS),
@@ -65,8 +43,8 @@ def prepare_model(source, output_dir):
             do_constant_folding=True,
             dynamo=False,
         )
-    graph.fold_constants(output)
-    graph.validate_export(output, INTERFACE)
+    fold_constants(output)
+    validate_export(output, INPUTS, OUTPUTS, forbidden_ops=("Shape", "Size", "If", "Loop"))
     return output
 
 
@@ -119,7 +97,8 @@ def build_encoder(weights):
         return layer
 
     class Norm(nn.Module):
-        """timm's LayerNorm over each token's channels, with its own scale and shift."""
+        # Keep each LayerNorm's scale and shift here instead of folding into the next INT8 conv
+        # (folding dropped ViT-S/16 w8a16 cosine from 0.997 to 0.976).
 
         def __init__(self, prefix):
             super().__init__()
@@ -201,12 +180,8 @@ def build_encoder(weights):
 
 
 def rotate_half(heads):
-    """timm's DINOv3 rotate_half, [-x2, x1] on the two halves of each head's channels, on [1, HEAD_SIZE, heads, T]."""
+    """Return timm's rotate_half, [-x2, x1], along axis 1 of [1, HEAD_SIZE, heads, T]."""
     import torch
 
     half = HEAD_SIZE // 2
     return torch.cat([-heads[:, half:], heads[:, :half]], dim=1)
-
-
-def synthetic_pixels(seed):
-    return np.random.RandomState(seed).standard_normal(INPUTS["pixel_values"]).astype(np.float32)

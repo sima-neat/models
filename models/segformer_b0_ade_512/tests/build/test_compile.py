@@ -19,6 +19,7 @@ import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
+from model_utils.onnx_graph import index_graph
 from onnx import TensorProto, helper, numpy_helper
 from PIL import Image
 
@@ -437,10 +438,8 @@ def block_precision(load_script: Callable[[str], ModuleType], monkeypatch: pytes
     return quantize
 
 
-def test_each_region_finds_its_operations_in_a_block(
-    load_script: Callable[[str], ModuleType], block_precision: ModuleType
-) -> None:
-    graph = load_script("utils.compile_helpers").index_graph(_segformer_block_graph())
+def test_each_region_finds_its_operations_in_a_block(block_precision: ModuleType) -> None:
+    graph = index_graph(_segformer_block_graph())
     found = {
         region: sorted(node.name for node in find(graph)) for region, find in block_precision.REGION_OPERATIONS.items()
     }

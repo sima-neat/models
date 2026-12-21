@@ -1,19 +1,6 @@
-"""Export YOLO-World's text encoder and detector graphs from the original checkpoint with surgery.py, check them
-against PyTorch, and publish them with the tokenizer and token embedding table the build reads.
+"""Export YOLO-World M's text encoder, detector and calibration graphs with surgery.py and check ONNX against PyTorch.
 
-surgery.py applies the fixed prompt mask, the inference adapters and the decoder cut in PyTorch, so it also exports the
-graphs. The detector's precision marks depend on the build profile, so quantize.py adds them to a copy at compile
-time.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/yolo_world_m default build/yolo_world_m/onnx
-
-It writes the five conversion outputs into build/yolo_world_m/onnx and prints the passed check with the path of
-the first, build/yolo_world_m/onnx/text_encoder.onnx:
-
-    Seeded-input PyTorch/ONNX Runtime check of the text encoder, detector and calibration graphs passed: <path>
+See docs/getting-started.md for environment setup and conversion commands.
 """
 
 import shutil
@@ -22,8 +9,9 @@ from pathlib import Path
 
 from model_registry.conversion import conversion_outputs
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import validate_export
 from surgery import TOKENIZER_FILE, example_inputs, graph_modules, load_checkpoint, prepare_model
-from utils.convert_helpers import INTERFACES, compare_with_pytorch, validate_export
+from utils.convert_helpers import INTERFACES, compare_with_pytorch
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -47,8 +35,8 @@ def convert(source, output_dir):
         work = Path(temporary)
         # The text encoder, detector and text calibration graphs, and the token embedding table.
         converted = prepare_model(source, work, SEED)
-        for name in INTERFACES:
-            validate_export(converted[name])
+        for name, (inputs, outputs) in INTERFACES.items():
+            validate_export(converted[name], inputs, outputs)
 
         compare_outputs(source, converted)
 
@@ -71,10 +59,7 @@ def validate_source(source):
 
 
 def compare_outputs(source, graphs):
-    """Compare each exported graph with its PyTorch module, built again from the checkpoint, on the export's inputs.
-
-    The modules are surgery.py's rewritten ones, so this checks the export and not the rewrites.
-    """
+    """Compare each exported graph with surgery.py's rewritten PyTorch module (checks export, not rewrites)."""
     from clip import token_table
 
     state = load_checkpoint(source)

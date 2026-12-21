@@ -1,22 +1,17 @@
-"""SegFormer-B0's compile support: ONNX graph lookups and precision-hint insertion for quantize.py,
-and MPK auditing, logits layout normalization and fidelity JSON writing for compile.py.
-
-Only compile.py and quantize.py import this module. It never imports the Model Compiler.
-"""
+"""Provide compile.py and quantize.py with SegFormer-B0 graph lookups, precision hints, MPK audit and fidelity I/O."""
 
 from __future__ import annotations
 
 import json
 import math
-from collections import defaultdict
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import onnx
 from model_utils.compile import read_mpk_manifest
-from onnx import helper, numpy_helper
+from model_utils.onnx_graph import GraphIndex
+from onnx import helper
 
 INPUT = "pixel_values"
 IMAGE_SIZE = 512
@@ -28,35 +23,9 @@ INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
 OUTPUT_BYTES = [math.prod(LOGITS_SHAPE) * 4]
 
 
-@dataclass
-class GraphIndex:
-    """Lookups over one ONNX graph, built once when locating precision regions."""
-
-    constants: dict[str, np.ndarray]
-    producers: dict[str, onnx.NodeProto]
-    # A None reader marks a graph output.
-    users: defaultdict[str, list[onnx.NodeProto | None]]
-
-
 def require_graph(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(f"Unsupported SegFormer graph: {message}")
-
-
-def index_graph(model: onnx.ModelProto) -> GraphIndex:
-    constants = {value.name: numpy_helper.to_array(value) for value in model.graph.initializer}
-    producers, users = {}, defaultdict(list)
-
-    for node in model.graph.node:
-        for name in node.output:
-            producers[name] = node
-        for name in node.input:
-            users[name].append(node)
-
-    for value in model.graph.output:
-        users[value.name].append(None)
-
-    return GraphIndex(constants=constants, producers=producers, users=users)
 
 
 def producer(graph: GraphIndex, value: str, kind: str) -> onnx.NodeProto:

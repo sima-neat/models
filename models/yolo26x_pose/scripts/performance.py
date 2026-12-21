@@ -1,16 +1,6 @@
-r"""Benchmark YOLO26x-pose with Neat's YOLO26 pose decoder on a COCO person image and save its report.
+"""Benchmark YOLO26x-pose on one 720p COCO person frame on a Modalix DevKit.
 
-One sample is the seeded image's 1280x720 RGB frame. INT8 builds letterbox the frame in Neat; BF16 builds letterbox
-it to 640x640 on the CPU before Neat normalization.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolo26x_pose.
-
-    ~/pyneat/bin/python models/yolo26x_pose/scripts/performance.py \
-        --mpk build/yolo26x_pose/w8a8/model/yolo26x_pose_w8a8_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+See docs/getting-started.md for setup and commands.
 """
 
 # Copied from models/yolo26n_pose/scripts/performance.py
@@ -23,7 +13,8 @@ import pyneat
 from inference import Yolo26xPose
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
+from utils.performance_helpers import load_inputs
 
 ANNOTATIONS = "annotations/person_keypoints_val2017.json"
 IMAGES = "val2017"
@@ -62,7 +53,7 @@ def benchmark(pose: Yolo26xPose, frame: np.ndarray, image_name: str) -> model_re
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
+    args = parse_performance_args(__doc__, argv)
     image, frame = load_inputs(args.dataset_dir, ANNOTATIONS, IMAGES)
 
     with model_package("yolo26x_pose", {"model": args.mpk}) as model_package_dir:

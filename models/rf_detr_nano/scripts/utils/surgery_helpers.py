@@ -1,8 +1,4 @@
-"""Graph lookups, pattern matching, checks and ONNX edits for RF-DETR Nano's surgery.py.
-
-quantize.py finds its BF16 regions with the same lookups. The module loads without ONNX Runtime or onnxsim. Every
-matcher raises when the graph differs from the export it was written for.
-"""
+"""Provide surgery.py and quantize.py with RF-DETR Nano's ONNX graph lookups, matchers and edits."""
 
 from __future__ import annotations
 
@@ -13,19 +9,17 @@ from dataclasses import dataclass
 
 import numpy as np
 import onnx
+from model_utils.onnx_graph import GraphIndex as BaseGraphIndex
+from model_utils.onnx_graph import finalize_graph
+from model_utils.onnx_graph import index_graph as index_onnx_graph
+from model_utils.onnx_graph import prune as prune_graph
+from model_utils.onnx_graph import rename_value as rename_node_value
+from model_utils.onnx_graph import shapes as value_shapes
 from onnx import helper, numpy_helper
 
 
-@dataclass
-class GraphIndex:
-    """Lookups over one ONNX graph, built once per rewrite."""
-
-    shapes: dict[str, list[int]]
-    types: dict[str, int]
-    constants: dict[str, np.ndarray]
-    producers: dict[str, onnx.NodeProto]
-    # A None reader marks a graph output.
-    users: defaultdict[str, list[onnx.NodeProto | None]]
+class GraphIndex(BaseGraphIndex):
+    """ONNX graph index with RF-DETR error messages and scalar constant lookup."""
 
     def producer(self, value: str, kind: str) -> onnx.NodeProto:
         node = self.producers.get(value)
@@ -76,36 +70,22 @@ def attributes(node: onnx.NodeProto) -> dict[str, object]:
     return {attribute.name: helper.get_attribute_value(attribute) for attribute in node.attribute}
 
 
-def value_shape(value: onnx.ValueInfoProto) -> list[int]:
-    return [dimension.dim_value for dimension in value.type.tensor_type.shape.dim]
-
-
 def index_graph(model: onnx.ModelProto) -> GraphIndex:
-    values = (*model.graph.input, *model.graph.value_info, *model.graph.output)
-    shapes = {value.name: value_shape(value) for value in values}
-    types = {value.name: value.type.tensor_type.elem_type for value in (*model.graph.input, *model.graph.value_info)}
-    constants = {value.name: numpy_helper.to_array(value) for value in model.graph.initializer}
+    base = index_onnx_graph(model)
+    base.shapes.update({name: list(value.shape) for name, value in base.constants.items()})
 
-    producers, users = {}, defaultdict(list)
-    for node in model.graph.node:
-        for name in node.output:
-            producers[name] = node
-        for name in node.input:
-            users[name].append(node)
-        if node.op_type == "Constant" and "value" in attributes(node):
-            constants[node.output[0]] = numpy_helper.to_array(attributes(node)["value"])
-
-    shapes.update({name: list(value.shape) for name, value in constants.items()})
-    # Public intermediate outputs must never disappear or change interpretation.
-    for value in model.graph.output:
-        users[value.name].append(None)
-
-    return GraphIndex(shapes=shapes, types=types, constants=constants, producers=producers, users=users)
+    return GraphIndex(
+        shapes=base.shapes,
+        types=base.types,
+        constants=base.constants,
+        producers=base.producers,
+        users=base.users,
+    )
 
 
 def validate_interface(model: onnx.ModelProto, inputs: dict[str, list[int]], outputs: dict[str, list[int]]) -> None:
-    actual_inputs = {value.name: value_shape(value) for value in model.graph.input}
-    actual_outputs = {value.name: value_shape(value) for value in model.graph.output}
+    actual_inputs = value_shapes(model.graph.input)
+    actual_outputs = value_shapes(model.graph.output)
 
     if actual_inputs != inputs:
         raise ValueError(f"unexpected RF-DETR input interface: {actual_inputs}, expected {inputs}")
@@ -125,13 +105,7 @@ def require_unused_names(index: GraphIndex, prefix: str) -> None:
 
 
 def rename_value(model: onnx.ModelProto, old: str, new: str) -> None:
-    """Edit the model: rename a value wherever it is produced, read or declared."""
-    for node in model.graph.node:
-        for values in (node.input, node.output):
-            for position, value in enumerate(values):
-                if value == old:
-                    values[position] = new
-
+    rename_node_value(model, old, new)
     for value in (*model.graph.input, *model.graph.output, *model.graph.value_info):
         if value.name == old:
             value.name = new
@@ -191,25 +165,8 @@ def scale_initializers(model: onnx.ModelProto, names: Iterable[str], factor: np.
 
 
 def prune(model: onnx.ModelProto) -> onnx.ModelProto:
-    """Drop what no longer reaches a graph output, infer every shape again, and return the checked model."""
-    needed = {value.name for value in model.graph.output}
-    kept = []
-    for node in reversed(model.graph.node):
-        if any(name in needed for name in node.output):
-            kept.append(node)
-            needed.update(node.input)
-
-    del model.graph.node[:]
-    model.graph.node.extend(reversed(kept))
-    initializers = [value for value in model.graph.initializer if value.name in needed]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)
-
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-
-    return model
+    prune_graph(model)
+    return finalize_graph(model, forbidden_ops=())
 
 
 def bypass(

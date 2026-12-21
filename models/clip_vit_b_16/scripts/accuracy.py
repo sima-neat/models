@@ -1,21 +1,9 @@
-r"""Measure CLIP ViT-B/16's zero-shot ImageNet top-1 and top-5 from ClipVitB16's public predictions.
+"""Measure CLIP ViT-B/16 zero-shot ImageNet top-1 and top-5 accuracy with its MPKs on a Modalix DevKit.
 
-Run from /media/nvme/neat-tests/clip_vit_b_16 on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/clip_vit_b_16/scripts/accuracy.py \
-        --mpk image_encoder=build/clip_vit_b_16/w8a16/image_encoder/clip_vit_b_16_w8a16_image_encoder_mpk.tar.gz \
-        --mpk text_encoder=build/clip_vit_b_16/w8a16/text_encoder/clip_vit_b_16_w8a16_text_encoder_mpk.tar.gz \
-        --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
-
-Protocol, from OpenAI CLIP's notebooks/Prompt_Engineering_for_ImageNet.ipynb (commit d05afc4): every ImageNet 2012
-validation image or a seeded sample of them, scored against all 1,000 classes. At startup, the text encoder encodes the
-notebook's 80 prompt templates for each class, and each class embedding is the normalized mean of its normalized prompt
-embeddings. Each image gets the prediction infer() gives: Pillow decoding, bicubic resize of the shorter side to 224,
-center crop, CLIP normalization, the image encoder and cosine similarity to every class embedding. Top-1 and top-5 count
-the label among the highest-similarity classes, ties broken by class index.
+See docs/getting-started.md for setup and commands. Protocol (OpenAI CLIP commit d05afc4): ImageNet-2012 val2012
+images (or a seeded subset) scored against all 1,000 classes. The text encoder encodes 80 prompt templates per
+class into normalized class means, then each image uses Pillow RGB decode, bicubic shorter-side 224 resize,
+center crop, CLIP normalization, and cosine similarity ranking (ties broken by class index).
 """
 
 from __future__ import annotations
@@ -30,17 +18,16 @@ from calibration import CLASS_NAMES, TEMPLATES, VALIDATION_SPLIT, validation_lab
 from model_inputs import subset
 from model_inputs.package import model_package, runtime_directory
 from model_report import log
-from PIL import Image
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
-    decode_rgb,
-    load_verified_npz,
     log_progress,
-    parse_args,
+    parse_accuracy_args,
     parse_mpks,
     prefetched,
-    save_report,
+    save_accuracy_report,
 )
+from PIL import Image
+from utils.accuracy_helpers import decode_rgb, load_verified_npz
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -63,7 +50,6 @@ QUEUE_DEPTH = 4
 
 
 def load_dataset(dataset: Path, limit: int | None) -> tuple[dict[str, int], list[str], int]:
-    """Each validation image's class index, the seeded sample of image names, and the population size."""
     labels = validation_labels(dataset)
     available = sorted(labels)
 
@@ -75,7 +61,6 @@ def load_text_probe(path: Path = TEXT_PROBE) -> dict[str, np.ndarray]:
 
 
 def check_text_encoder(model: ClipVitB16, probe: dict[str, np.ndarray]) -> None:
-    """Encode each probe prompt; stop unless every embedding is within MIN_TEXT_COSINE of its FP32 end-of-text row."""
     prompts = probe["prompts"].tolist()
     embeddings = model.encode_text(prompts)
     expected = normalize(probe["text_embeds"])
@@ -91,7 +76,6 @@ def check_text_encoder(model: ClipVitB16, probe: dict[str, np.ndarray]) -> None:
 
 
 def encode_classes(model: ClipVitB16, class_names: Sequence[str] = CLASS_NAMES) -> np.ndarray:
-    """One unit-length embedding per class: the normalized mean of its normalized prompt embeddings."""
     classes = []
     started = time.monotonic()
 
@@ -122,10 +106,6 @@ def normalize(values: np.ndarray) -> np.ndarray:
 def predict(
     model: ClipVitB16, class_embeddings: np.ndarray, dataset: Path, names: list[str], labels: dict[str, int]
 ) -> tuple[int, int, float]:
-    """Count top-1 and top-5 hits in dataset order and time the loop, including image loading.
-
-    Images queue on the class's configured image encoder, at most QUEUE_DEPTH at a time.
-    """
     if not names:
         raise ValueError("no validation images to score")
 
@@ -134,7 +114,6 @@ def predict(
         return model.image_inputs(image)
 
     def collect() -> None:
-        """Count the hits of the oldest queued image."""
         nonlocal top1, top5, count
         name, sample = queue.pull()
         embedding = model._normalized(model._output(sample.tensors, "image encoder"), "image encoder")
@@ -146,14 +125,14 @@ def predict(
         top1 += int(ranked[0] == labels[name])
         top5 += int(labels[name] in ranked)
         count += 1
-        log_progress(count, len(names), started)
+        log_progress(count, len(names), started, every=500)
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
 
     top1 = top5 = count = 0
     started = time.monotonic()
-    with RunnerQueue(model.image_encoder, options, model.INFERENCE_TIMEOUT_MS) as queue:
+    with RunnerQueue(model.image_encoder, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as queue:
         with closing(prefetched(load_inputs, names)) as images:
             for name, inputs in zip(names, images, strict=True):
                 if queue.full:
@@ -170,7 +149,7 @@ def predict(
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(__doc__, argv)
+    args = parse_accuracy_args(__doc__, argv)
     mpks = parse_mpks(args.mpk, COMPONENTS)
     labels, names, available = load_dataset(args.dataset_dir, args.limit)
 
@@ -188,15 +167,19 @@ def main(argv: list[str] | None = None) -> int:
         top1, top5, inference_seconds = predict(model, class_embeddings, args.dataset_dir, names, labels)
 
     metrics = {"top1_accuracy": top1 / len(names), "top5_accuracy": top5 / len(names)}
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         metrics,
         split=VALIDATION_SPLIT,
-        evaluated=len(names),
-        available=available,
-        inference_seconds=inference_seconds,
-        classes=len(CLASS_NAMES),
-        templates_per_class=len(TEMPLATES),
+        evaluated_samples=len(names),
+        available_samples=available,
+        details={
+            "inference_seconds": round(inference_seconds, 1),
+            "classes": len(CLASS_NAMES),
+            "templates_per_class": len(TEMPLATES),
+            "text_reference": "compiled text encoder",
+        },
     )
 
     return 0

@@ -1,13 +1,6 @@
-"""Fuse the attention projections of the official ViT-B/16 ONNX with surgery.py, and check the fused graph against
-the official ONNX in ONNX Runtime.
+"""Fuse the official ViT-B/16 ONNX attention projections with surgery.py and verify logits in ONNX Runtime.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/vit_b_16 default build/vit_b_16/onnx
-
-It writes build/vit_b_16/onnx/model.onnx and prints "Seeded ONNX Runtime logits check against the official ONNX
-passed with seeds 1-5, largest difference <difference>: <path>".
+See docs/getting-started.md for environment setup and commands.
 """
 
 import shutil
@@ -16,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session
 from surgery import INPUT, OUTPUT, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -52,10 +46,8 @@ def validate_source(source):
 
 
 def compare_with_official(official, graph):
-    """Compare the logits of the fused graph with the official ONNX on each seed and return the largest difference."""
-    import onnxruntime as ort
-
-    sessions = [ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]) for path in (official, graph)]
+    """Compare fused logits with the official ONNX across SEEDS and return the largest difference."""
+    sessions = [open_session(path) for path in (official, graph)]
 
     largest_difference = 0.0
     for seed in SEEDS:

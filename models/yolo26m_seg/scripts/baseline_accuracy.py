@@ -1,15 +1,6 @@
-r"""Score YOLO26m-seg's ten converted FP32 heads and mask prototypes on COCO val2017.
+"""Score YOLO26m-seg's ten converted FP32 heads and mask prototypes on COCO val2017.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up. --model-dir is the directory that step 4 of docs/getting-started.md writes. $dataset is a directory with
-val2017/ and annotations/instances_val2017.json.
-
-    python models/yolo26m_seg/scripts/baseline_accuracy.py \
-        --model-dir build/yolo26m_seg/onnx \
-        --dataset "coco-2017-val=$dataset" \
-        --output build/yolo26m_seg/baseline
-
-It writes reference.json and reference-metrics.yaml to build/yolo26m_seg/baseline.
+See docs/local-accuracy-development.md for host baseline setup and commands.
 
 The image selection, RGB reader, COCO results and scorer are accuracy.py's, and the mask restoration is inference.py's.
 ONNX Runtime runs the graph instead of the MPK. OpenCV and NumPy stand in for Neat's letterbox and YoloV26Seg BoxDecode

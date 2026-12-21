@@ -7,9 +7,9 @@ from collections import defaultdict
 from pathlib import Path
 
 import onnx
-from calibration import HEIGHT, WIDTH
 from model_utils.compile import read_mpk_manifest
 from onnx import helper
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPE
 
 
 def audit_mpk(archive: Path) -> None:
@@ -21,10 +21,10 @@ def audit_mpk(archive: Path) -> None:
         raise RuntimeError(f"expected one MLA segment and I/O transforms, found {processors}")
     if len([name for name in names if name.endswith(".elf")]) != 1 or any(".so" in name for name in names):
         raise RuntimeError("expected one ELF without host-compute libraries")
-    input_bytes = math.prod((1, 3, HEIGHT, WIDTH)) * 4
-    if [(value["name"], value["size"]) for value in manifest["input_nodes"]] != [("pixel_values", input_bytes)]:
+    input_bytes = math.prod(INPUT_SHAPE) * 4
+    if [(value["name"], value["size"]) for value in manifest["input_nodes"]] != [(INPUT, input_bytes)]:
         raise RuntimeError("unexpected MPK image input")
-    if [value["size"] for value in plugins[-1]["output_nodes"]] != [HEIGHT * WIDTH * 4]:
+    if [value["size"] for value in plugins[-1]["output_nodes"]] != [math.prod(OUTPUT_SHAPE) * 4]:
         raise RuntimeError("expected one float32 depth map")
 
 

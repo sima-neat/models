@@ -1,20 +1,6 @@
-"""Rebuild DINOv3 ViT-B/16 from the pinned timm checkpoint with surgery.py, check the graph against timm's own forward
-pass at 1x3x224x224, and publish it as model.onnx.
+"""Export DINOv3 ViT-B/16 from its pinned timm checkpoint with surgery.py and check it against timm.
 
-surgery.py rebuilds the encoder from the checkpoint, with timm's rotary sines and cosines of the 14x14 patch grid of a
-224x224 image, and exports the graph. This script then runs timm's DINOv3, with exact GELU, returning the final-norm
-class token and the 196 patch tokens without the 4 register tokens, as Meta's DINOv3 returns them, and the graph in
-ONNX Runtime on seeded inputs, and requires each output to keep MIN_COSINE with timm's. Only then is model.onnx
-moved into --output-dir.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this script
-in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/dinov3_vit_b_16 default build/dinov3_vit_b_16/onnx
-
-It writes build/dinov3_vit_b_16/onnx/model.onnx and prints
-
-    timm check passed on 4 synthetic inputs, least cosine similarity <cosine>: .../dinov3_vit_b_16/onnx/model.onnx
+See docs/getting-started.md for conversion setup and commands.
 """
 
 import shutil
@@ -22,15 +8,7 @@ import tempfile
 from pathlib import Path
 
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import (
-    HIDDEN_SIZE,
-    IMAGE_SIZE,
-    INPUTS,
-    OUTPUTS,
-    REGISTERS,
-    prepare_model,
-    synthetic_pixels,
-)
+from surgery import HIDDEN_SIZE, IMAGE_SIZE, INPUTS, OUTPUTS, REGISTERS, prepare_model
 from utils.convert_helpers import compare_graph_with_timm, validate_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -63,7 +41,6 @@ def convert(checkpoint, output_dir):
             min_cosine=MIN_COSINE,
             inputs=INPUTS,
             outputs=OUTPUTS,
-            synthetic_pixels=synthetic_pixels,
         )
 
         # Only a graph that passed the check reaches the output directory.
@@ -99,7 +76,6 @@ def load_model(checkpoint):
 
 
 def embedding_model(dinov3):
-    """timm's DINOv3 returning the package outputs: the final-norm class token and the patch tokens."""
     from torch import nn
 
     prefix = dinov3.num_prefix_tokens

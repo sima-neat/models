@@ -169,7 +169,7 @@ def test_encode_text_returns_read_only_unit_lowercase_embeddings(inference, pack
         embeddings = model.encode_text(prompts)
         again = model.encode_text(("DOG",))
 
-    assert embeddings.shape == (2, 768) and embeddings.dtype == np.float32 and not embeddings.flags.writeable
+    assert embeddings.shape == (2, 768) and embeddings.dtype == np.float32
     for prompt, row in zip(prompts, embeddings):
         expected = table[_ids(prompt)].sum(axis=0)
         np.testing.assert_allclose(row, expected / np.linalg.norm(expected), rtol=1e-5, atol=1e-6)

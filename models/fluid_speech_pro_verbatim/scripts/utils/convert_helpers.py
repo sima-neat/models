@@ -105,7 +105,7 @@ def read_nemo(path: Path, directory: Path) -> tuple[dict[str, Any], dict[str, An
         members = {Path(member.name).name: member for member in archive.getmembers() if member.isfile()}
         missing = {NEMO_CONFIG, NEMO_WEIGHTS} - set(members)
         if missing:
-            raise ValueError(f"{path.name} holds no {sorted(missing)}; it holds {sorted(members)}")
+            raise ValueError(f"{path.name} holds no {sorted(missing)}, found {sorted(members)}")
         for name in (NEMO_CONFIG, NEMO_WEIGHTS):
             member = members[name]
             member.name = name
@@ -248,7 +248,7 @@ def log_mel(audio: np.ndarray, frontend: dict[str, Any], extractor: Any) -> np.n
 def compare_encoder(
     graph: Path, model: Any, cleaner: Any, window: Window, seeds: range, *, atol: float, rtol: float, threads: int
 ) -> float:
-    """Compare the exported encoder with the upstream model on one seeded window per seed; the largest difference."""
+    """Compare the exported encoder with the upstream model on one seeded window per seed and return max difference."""
     encoder = session(graph, threads)
     largest = 0.0
     for seed, valid in zip(seeds, parity_windows(window), strict=True):

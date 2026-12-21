@@ -1,19 +1,6 @@
-"""Export LightGlue's matcher from the pinned Hugging Face checkpoint with surgery.py, and check the ONNX against
-transformers' LightGlue.
+"""Export LightGlue's matcher with surgery.py and verify soft assignment parity against transformers.
 
-surgery.py rebuilds the matcher for the MLA in PyTorch and exports it. The checkpoint holds the matcher only.
-config.json must declare the architecture surgery.py writes out. The export is written to a temporary directory and
-moved into --output-dir only once it matched transformers' matcher.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/lightglue_sima default build/lightglue_sima/onnx
-
-It writes build/lightglue_sima/onnx/model.onnx and ends with
-
-    Seeded-pair transformers/ONNX assignment and match check passed with seeds 123-127, largest assignment
-    error <error>: .../build/lightglue_sima/onnx/model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import shutil
@@ -23,8 +10,9 @@ from pathlib import Path
 import numpy as np
 from calibration import IMAGE_HEIGHT, IMAGE_WIDTH, KEYPOINTS
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
 from surgery import INPUTS, OUTPUT, assignment_matrix, load_lightglue, prepare_model
-from utils.convert_helpers import compare_assignment, onnx_inputs, sample_pair, validate_config, validate_export
+from utils.convert_helpers import compare_assignment, onnx_inputs, sample_pair, validate_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -43,7 +31,7 @@ ARCHITECTURE = {
     "filter_threshold": 0.1,
 }
 
-INTERFACE = {**INPUTS, **OUTPUT}
+FORBIDDEN_OPS = {"Shape", "Size", "If", "Loop"}
 # Synthetic pairs, and how far each exported assignment, a probability, may be from transformers' on them.
 SEEDS = range(123, 128)
 ATOL = 1e-3
@@ -56,7 +44,7 @@ def convert(checkpoint, output_dir):
 
     with tempfile.TemporaryDirectory(prefix="lightglue_sima-") as temporary:
         graph = prepare_model(checkpoint, Path(temporary))
-        validate_export(graph, INTERFACE)
+        validate_export(graph, INPUTS, OUTPUT, forbidden_ops=FORBIDDEN_OPS)
         max_error = compare_outputs(load_lightglue(checkpoint), graph)
         shutil.move(graph, output_graph)
 
@@ -77,7 +65,6 @@ def validate_source(source):
 def compare_outputs(lightglue, graph):
     """Run transformers' matcher and the exported graph on each seeded pair, require the same assignment and matches,
     and return the largest assignment error."""
-    import onnxruntime as ort
     import torch
 
     # transformers' own matcher keeps its log assignment in the last match assignment layer's output.
@@ -85,7 +72,7 @@ def compare_outputs(lightglue, graph):
     lightglue.match_assignment_layers[-1].register_forward_hook(
         lambda module, inputs, scores: captured.update(scores=scores)
     )
-    session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
+    session = open_session(graph)
     errors = []
 
     for seed in SEEDS:

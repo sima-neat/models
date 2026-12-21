@@ -1,25 +1,8 @@
-r"""Score DA3-Small 378x504's relative depth on the 654 NYU Depth V2 test images with its MPK, aligned per image.
+"""Score DA3-Small 378x504's relative depth on the 654 NYU Depth V2 test images on a DevKit.
 
-Run from /media/nvme/neat-tests/depth_anything_3_small_1view_378x504 on a DevKit set up as in step 8 of
-docs/getting-started.md.
-
-    build=build/depth_anything_3_small_1view_378x504/w8a16
-    ~/pyneat/bin/python models/depth_anything_3_small_1view_378x504/scripts/accuracy.py \
-        --mpk model=$build/model/depth_anything_3_small_1view_378x504_w8a16_mpk.tar.gz \
-        --dataset nyu-depth-v2-default=/media/nvme/datasets/nyu-depth-v2-default \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
-
-The registered archive stores the official test set across val, cal and test; train is excluded. Ground truth is
-millimeter PNG. Neat resizes each image to cover 504x378, crops its center and normalizes it, as infer() does, and the
-score uses the depth map infer() returns. Only valid Eigen-crop pixels kept by the cover resize and center crop are
-scored, using the containing network pixel, after a least-squares scale and shift in inverse depth per image. This
-crop-specific relative-depth protocol is not a metric-depth score and not directly comparable to full-image published
-results.
-
-Sources: the Eigen crop and AbsRel and delta1 follow Eigen et al. 2014 (https://arxiv.org/abs/1406.2283), and the
-least-squares scale and shift in inverse depth follows MiDaS (https://arxiv.org/abs/1907.01341).
+See docs/getting-started.md for DevKit setup. Scores valid Eigen-crop pixels kept by the 504x378 cover resize and
+center crop across val, cal, and test (train excluded) after per-image least-squares scale-and-shift alignment in
+inverse depth (Eigen et al. 2014; MiDaS).
 """
 
 # Copied from models/depth_anything_3_small_1view_280x504/scripts/accuracy.py
@@ -36,8 +19,15 @@ import cv2
 import numpy as np
 from model_inputs import subset
 from model_inputs.package import model_package
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpk,
+    prefetched,
+    save_accuracy_report,
+)
 from preprocess import HEIGHT, WIDTH, cover_geometry, decode_image
-from utils.accuracy_helpers import RunnerQueue, log_progress, parse_args, prefetched, save_report
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -108,35 +98,27 @@ def depth_output(outputs: list[np.ndarray]) -> np.ndarray:
 
 
 def read_sample(frame: Path) -> tuple[np.ndarray, np.ndarray]:
-    """One test image as HWC uint8 RGB and its ground truth in meters."""
+    """Return HWC uint8 RGB image and ground-truth depth in meters."""
     return decode_image(frame.read_bytes()), read_ground_truth(frame)
 
 
 def mean_scores(predictions: Iterable[tuple[np.ndarray, np.ndarray]], total: int) -> dict[str, float]:
-    """Score each (depth, ground truth) pair in order: mean AbsRel and delta1."""
     rows = []
     started = time.monotonic()
     for count, (depth, truth) in enumerate(predictions, start=1):
         rows.append(score(depth, truth))
-        log_progress(count, total, started)
+        log_progress(count, total, started, every=100)
     return {name: float(np.mean([row[name] for row in rows])) for name in ("abs_rel", "delta1")}
 
 
 def predict(model: DepthAnything3Small1view378x504, images: list[Path]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """Queue images on the model's configured runner and yield each depth map with its ground truth in image order.
-
-    The runner returns results in push order, so each result belongs to the oldest image in flight. Close the
-    generator to release the runner when scoring stops early.
-    """
-
     def load_sample(frame: Path) -> tuple[Any, np.ndarray]:
         image, truth = read_sample(frame)
         return model.frame_tensor(image), truth
 
     def collect() -> tuple[np.ndarray, np.ndarray]:
-        """Return the oldest queued image's depth map with its ground truth."""
-        tensors, truth = queue.pull()
-        return model.prediction(tensors).depth, truth
+        (_, truth), sample = queue.pull()
+        return model.prediction(sample.tensors).depth, truth
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
@@ -146,7 +128,7 @@ def predict(model: DepthAnything3Small1view378x504, images: list[Path]) -> Itera
             for frame, (tensor, truth) in zip(images, samples, strict=True):
                 if queue.full:
                     yield collect()
-                queue.push(tensor, frame.name, truth)
+                queue.push(tensor, (frame.name, truth))
 
         queue.close_input()
         while queue.in_flight:
@@ -154,25 +136,28 @@ def predict(model: DepthAnything3Small1view378x504, images: list[Path]) -> Itera
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__, DATASET)
+    args = parse_accuracy_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must name {DATASET}")
 
+    mpk = parse_mpk(args.mpk)
     available = frames(args.dataset_dir)
     images = subset.sample(available, args.limit)
 
     with (
-        model_package("depth_anything_3_small_1view_378x504", {"model": args.mpk}) as model_package_dir,
+        model_package("depth_anything_3_small_1view_378x504", {"model": mpk}) as model_package_dir,
         DepthAnything3Small1view378x504(model_package_dir) as model,
         contextlib.closing(predict(model, images)) as predictions,
     ):
         metrics = mean_scores(predictions, len(images))
 
-    save_report(
+    save_accuracy_report(
         args.output,
         args.dataset_id,
         metrics,
         split="+".join(SPLITS),
-        evaluated=len(images),
-        available=len(available),
+        evaluated_samples=len(images),
+        available_samples=len(available),
         details={
             "alignment": "per-image least-squares scale and shift in inverse depth",
             "crop": "Eigen crop intersected with the retained network field of view",

@@ -1,25 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile SuperGlue outdoor's converted matcher ONNX into one Modalix MPK.
+"""Compile SuperGlue outdoor's converted matcher ONNX into one Modalix MPK and verify match agreement with FP32.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the yfcc100m-keypoints-cal archive
-that step 3 fetches, or its extracted directory with annotations/images.txt, annotations/pairs_cal.txt and the cal/
-features, holding at least 20 pairs whose images both have 512 keypoints.
-
-    python models/superglue_outdoor/scripts/compile.py \
-        --model build/superglue_outdoor/onnx/model.onnx \
-        --build-profile w8a8_mixed \
-        --dataset "$calibration" \
-        --output-dir build/superglue_outdoor/w8a8_mixed
-
-w8a8_mixed calibrates on the first 20 pairs of a seeded shuffle, marks its BF16 regions on a copy of the graph, and
-stops unless its 36 attention softmaxes quantized BF16. Every build stops before the MLA compile unless its best matches
-on one synthetic pair, not drawn from the dataset, agree with FP32's. It writes
-
-    build/superglue_outdoor/w8a8_mixed/model/superglue_outdoor_w8a8_mixed_mpk.tar.gz
-
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk. w16a16 reads no
-calibration pairs: leave out --dataset and use a fresh output directory.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
@@ -119,9 +101,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
 def check_quantized_matches(source: Path, quantized: Any, minimum: float = MIN_MATCH_AGREEMENT["w16a16"]) -> float:
     """Require the quantized matcher's couplings to be finite and to keep FP32's best match for re-observed keypoints.
 
-    Runs the quantized model through the Model Compiler's own execution and the source ONNX through ONNX Runtime
-    on the synthetic pair; returns the share of re-observed image-0 keypoints whose best image-1 keypoint
-    agrees.
+    Runs the quantized model through the Model Compiler's execution and the source ONNX through ONNX Runtime
+    on the synthetic pair, returning the share of re-observed image-0 keypoints whose best image-1 keypoint agrees.
     """
     pair = synthetic_pair()
     expected = onnx_reference_couplings(source, pair.inputs)

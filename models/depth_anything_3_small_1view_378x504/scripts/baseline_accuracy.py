@@ -1,19 +1,8 @@
-r"""Score DA3-Small 378x504's converted FP32 graph on the 654 NYU Depth V2 test images, as accuracy.py scores the MPK.
+"""Score DA3-Small 378x504's converted FP32 ONNX graph on the 654 NYU Depth V2 test images.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/depth_anything_3_small_1view_378x504/scripts/requirements-accuracy.txt
-
-    python models/depth_anything_3_small_1view_378x504/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset nyu-depth-v2-default=/path/to/nyu-depth-v2-default --output results
-
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's frame listing across the archive's val, cal and test directories, its millimeter-PNG ground truth,
-and its scorer: valid Eigen-crop pixels inside the retained field of view, a per-image least-squares scale and shift in
-inverse depth, and AbsRel and delta1 averaged over the images. Pillow's antialiased bilinear resize stands in for
-Neat's, but rounds the resized image to whole pixel values, which Neat does not. Then the image moves from HWC to the
-graph's NCHW layout. The baseline runs model.onnx, the graph the builds compile, in FP32. It reads the registered JPEG
-archive. Scores on NYU's original lossless PNG and float32 depth can differ.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's frame listing, ground-truth reader, and
+MiDaS scorer; replaces Neat with Pillow antialiased bilinear cover-resize, center crop, and FP32 ONNX Runtime on
+model.onnx.
 """
 
 # Copied from models/depth_anything_3_small_1view_280x504/scripts/baseline_accuracy.py
@@ -29,17 +18,17 @@ import numpy as np
 import onnxruntime as ort
 from model_inputs import subset
 from model_report import onnx_baseline, preproc
+from model_report.accuracy import prefetched
 from PIL import Image
 from preprocess import HEIGHT, MEAN, STD, WIDTH, cover_geometry
 from surgery import INPUTS, OUTPUTS
-from utils.accuracy_helpers import prefetched
 
 # The archive spreads NYU's official test split across its val, cal and test directories.
 SPLIT = "test"
 
 
 def preprocess_image(image_rgb: np.ndarray) -> np.ndarray:
-    """Resize an HWC uint8 RGB image to cover the model input, crop its center and normalize it, as HWC float32."""
+    """Cover-resize, center-crop, and normalize an HWC uint8 RGB image to HWC float32."""
     height, width = image_rgb.shape[:2]
     _, resized, (left, top) = cover_geometry(width, height)
     scaled = Image.fromarray(image_rgb).resize(resized, Image.Resampling.BILINEAR)
@@ -49,8 +38,6 @@ def preprocess_image(image_rgb: np.ndarray) -> np.ndarray:
 
 
 def predict(session: ort.InferenceSession, images: list[Path]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """Yield each image's relative depth with its ground truth in selection order."""
-
     def load_sample(image: Path) -> tuple[np.ndarray, np.ndarray]:
         rgb, truth = accuracy.read_sample(image)
         pixels = preprocess_image(rgb).transpose(2, 0, 1)[None]

@@ -1,26 +1,19 @@
-"""Provide accuracy.py with dataset/pair parsing, pixel unmapping, CLI parsing, runner queue, scoring and reporting.
+"""Provide accuracy.py with dataset/pair parsing, pixel unmapping and worker scoring.
 
 baseline_accuracy.py loads this module through accuracy.py on a host, so it imports no PyNeat.
 """
 
 from __future__ import annotations
 
-import argparse
-import json
-import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-import model_report
 import numpy as np
 from calibration import IMAGE_HEIGHT, IMAGE_WIDTH, Pair, pairs_file
-from model_report import log
 
-PULL_TIMEOUT_MS = 120_000
 # A pairs line: both image names, both rotations, both 3x3 intrinsics and the 4x4 pose from image 0 to image 1.
 PAIR_FIELDS = 38
 
@@ -80,56 +73,6 @@ def original_pixels(keypoints: np.ndarray, image: Image) -> np.ndarray:
     return np.stack([x * image.width / width, y * image.height / height], 1)
 
 
-class RunnerQueue:
-    """Queues pairs on the matcher's runner and returns each output with the pair it belongs to.
-
-    The runner returns outputs in push order, so each output belongs to the oldest pair in flight. The first push
-    builds the runner, and leaving the `with` block closes it.
-    """
-
-    def __init__(self, model: Any, options: Any) -> None:
-        self.model = model
-        self.options = options
-        self.in_flight: deque[tuple[tuple, list]] = deque()
-        self._runner: Any | None = None
-
-    def __enter__(self) -> RunnerQueue:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        if self._runner is not None:
-            self._runner.close()
-
-    @property
-    def full(self) -> bool:
-        return len(self.in_flight) == self.options.queue_depth
-
-    def push(self, tensors: list, record: tuple) -> None:
-        """Queue one pair's input tensors. record is (pair, keypoints)."""
-        if self._runner is None:
-            self._runner = self.model.build(tensors, run_options=self.options)
-
-        if not self._runner.push(tensors):
-            pair = record[0]
-            raise RuntimeError(f"the runner rejected pair {pair.name0} {pair.name1}")
-        self.in_flight.append((record, tensors))
-
-    def pull(self) -> tuple[tuple, Any]:
-        """Return the oldest pair's record and output."""
-        # Keep the input tensors until their output arrives. The runner may still read them.
-        sample = self._runner.pull(PULL_TIMEOUT_MS)
-        record, _ = self.in_flight.popleft()
-        if sample is None or not sample.tensors:
-            pair = record[0]
-            raise RuntimeError(f"no output for pair {pair.name0} {pair.name1} within {PULL_TIMEOUT_MS} ms")
-
-        return record, sample
-
-    def close_input(self) -> None:
-        if self._runner is not None:
-            self._runner.close_input()
-
-
 def scored(score: Callable, items: Iterable[tuple], workers: int) -> Iterator:
     """Yield score(*item) in item order. Worker threads score earlier items while the caller produces the next one."""
     with ThreadPoolExecutor(workers) as scorers:
@@ -143,59 +86,3 @@ def scored(score: Callable, items: Iterable[tuple], workers: int) -> Iterator:
 
         while pending:
             yield pending.popleft().result()
-
-
-def log_progress(count: int, total: int, started: float) -> None:
-    if count == 1 or count % 500 == 0 or count == total:
-        ms_per_pair = (time.monotonic() - started) * 1000 / count
-        log(f"{count}/{total} pairs, {ms_per_pair:.0f} ms/pair")
-
-
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
-
-
-def parse_args(argv: list[str] | None, description: str, dataset_help: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help=dataset_help)
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, directory = args.dataset.partition("=")
-    if not args.dataset_id or not directory:
-        parser.error("--dataset must be <id>=<extracted directory>")
-
-    args.dataset_dir = Path(directory)
-
-    return args
-
-
-def save_report(
-    args: argparse.Namespace,
-    metrics: dict[str, float],
-    *,
-    split: str,
-    evaluated_samples: int,
-    available_samples: int,
-    details: dict,
-) -> None:
-    """Save model-report.json and print the rounded metrics as the last line on stdout."""
-    report = model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": metrics,
-                "split": split,
-                "evaluated_samples": evaluated_samples,
-                "available_samples": available_samples,
-                "details": details,
-            }
-        }
-    )
-    report.save(args.output)
-
-    print(json.dumps({name: round(value, 4) for name, value in metrics.items()}))

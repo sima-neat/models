@@ -1,8 +1,7 @@
-"""EdgeTAM's performance support: CLI parsing, seeded input/click selection, throughput threads and report saving."""
+"""EdgeTAM's performance support: seeded input/click selection, throughput threads and report saving."""
 
 from __future__ import annotations
 
-import argparse
 import random
 import threading
 from collections.abc import Callable
@@ -110,27 +109,3 @@ def save_report(
         components=components,
     )
     report.save(output)
-
-
-def parse_args(argv: list[str] | None, description: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
-    parser.add_argument("--dataset", required=True, help="davis-2017-val=<extracted davis directory>")
-    parser.add_argument("--output", required=True, help="directory for model-report.json")
-    # The benchmark runner passes the package's resources, here only the license. The benchmark reads none of them.
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args(argv)
-    dataset_id, _, directory = args.dataset.partition("=")
-    if dataset_id != "davis-2017-val" or not directory:
-        parser.error("--dataset must be davis-2017-val=<extracted directory>")
-
-    args.dataset_id = dataset_id
-    args.dataset_dir = Path(directory)
-    return args
-
-
-def parse_mpks(values: list[str], components: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(mpks) != len(values) or set(mpks) != set(components) or not all(mpks.values()):
-        raise SystemExit(f"--mpk must name exactly <component>=<path> for {', '.join(components)}")
-    return {name: Path(mpks[name]) for name in components}

@@ -74,11 +74,14 @@ def test_head_agreement(case, converter: ModuleType, convert_helpers: ModuleType
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType, convert_helpers: ModuleType):
+def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType, load_script: Callable[[str], ModuleType]):
+    surgery = load_script("surgery")
+    inputs = {surgery.INPUT: surgery.INPUT_SHAPE}
+    outputs = surgery.SOURCE_OUTPUT_SHAPES
     helper = onnx.helper
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-        for name, shape in converter.INTERFACE.items()
+        for name, shape in {**inputs, **outputs}.items()
     ]
     if case == "order":
         values.reverse()
@@ -97,10 +100,10 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType, convert_hel
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        convert_helpers.validate_export(path, converter.INTERFACE)
+        converter.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            convert_helpers.validate_export(path, converter.INTERFACE)
+            converter.validate_export(path, inputs, outputs)
 
 
 def test_converted_graph_is_cut_at_the_nine_raw_heads(converted: Path, load_script: Callable[[str], ModuleType]):

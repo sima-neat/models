@@ -1,16 +1,6 @@
-r"""Benchmark one compiled DINOv3 ConvNeXt Base MPK with Neat Core on an ImageNet image and save its report.
+"""Benchmark one compiled DINOv3 ConvNeXt Base MPK with Neat Core on an ImageNet image and save its report.
 
-Core times one seeded ImageNet validation image in a 1280x720 frame, from RGB pixels to the class and patch embeddings.
-Neat resizes and normalizes the frame inside the measurement.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/dinov3_convnext_base.
-
-    ~/pyneat/bin/python models/dinov3_convnext_base/scripts/performance.py \
-        --mpk build/dinov3_convnext_base/w16a16/model/dinov3_convnext_base_w16a16_mpk.tar.gz \
-        --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 # Copied from models/dinov3_vit_s_16/scripts/performance.py
@@ -21,15 +11,14 @@ import model_report
 import numpy as np
 import pyneat
 from inference import Dinov3ConvnextBase
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
 
 VALIDATION_SPLIT = "val2012"
 
 
 def benchmark(embedder: Dinov3ConvnextBase, frame: np.ndarray, image_name: str) -> model_report.Report:
-    """Measure the configured model on the frame after the prediction's runner closes."""
     options = pyneat.BenchmarkOptions()
     options.num_samples = 1_000
     options.min_duration_ms = 60_000
@@ -51,8 +40,8 @@ def benchmark(embedder: Dinov3ConvnextBase, frame: np.ndarray, image_name: str) 
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
-    image, frame = load_inputs(args.dataset_dir, VALIDATION_SPLIT)
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, VALIDATION_SPLIT, pattern="*.JPEG")
 
     with model_package("dinov3_convnext_base", {"model": args.mpk}) as model_package_dir:
         with Dinov3ConvnextBase(model_package_dir) as embedder:

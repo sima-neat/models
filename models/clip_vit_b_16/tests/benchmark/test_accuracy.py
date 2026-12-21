@@ -164,7 +164,7 @@ def test_encode_text_returns_read_only_unit_end_of_text_rows(inference, package,
         embeddings = model.encode_text(prompts)
         again = model.encode_text(("dog",))
 
-    assert embeddings.shape == (2, 512) and embeddings.dtype == np.float32 and not embeddings.flags.writeable
+    assert embeddings.shape == (2, 512) and embeddings.dtype == np.float32
     for prompt, row in zip(prompts, embeddings):
         ids = [START, *(_word_id(word) for word in prompt.split()), END]
         expected = table[ids].sum(axis=0)

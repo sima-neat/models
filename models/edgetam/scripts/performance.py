@@ -1,28 +1,6 @@
-r"""Benchmark EdgeTAM with Neat Core as it tracks one object through a video, and save its report.
+"""Benchmark EdgeTAM's four compiled MPKs tracking one object on a 720p DAVIS frame with Neat Core.
 
-The timed unit is one tracked frame: Neat's preprocessing and the image encoder, the memory attention over the memory
-bank, the mask decoder, the mask choice and upsampling on the CPU, the memory encoder, and resizing the mask to the
-frame on the CPU. The input is the first frame of one seeded DAVIS 2017 val sequence, letterboxed into a 720p frame.
-Edgetam clicks an annotated object and tracks one frame, then the timed passes track repeats of that frame.
-
-Latency runs one frame at a time and prints the image encoder's and the tracking's shares. In the throughput pass the
-image encoder works ahead on the next frames, while the other three components run in order, because each frame's
-memory attention needs the previous frame's memory. Each component is then measured alone with Core's benchmark, the
-image encoder on the same 720p frame and the others on Core's synthetic inputs.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/edgetam.
-
-    build=build/edgetam/w16a16_w8a16_w16a16_w8a8
-    ~/pyneat/bin/python models/edgetam/scripts/performance.py \
-        --mpk image_encoder=$build/image_encoder/edgetam_w16a16_w8a16_w16a16_w8a8_image_encoder_mpk.tar.gz \
-        --mpk memory_attention=$build/memory_attention/edgetam_w16a16_w8a16_w16a16_w8a8_memory_attention_mpk.tar.gz \
-        --mpk mask_decoder=$build/mask_decoder/edgetam_w16a16_w8a16_w16a16_w8a8_mask_decoder_mpk.tar.gz \
-        --mpk memory_encoder=$build/memory_encoder/edgetam_w16a16_w8a16_w16a16_w8a8_memory_encoder_mpk.tar.gz \
-        --dataset davis-2017-val=/media/nvme/datasets/davis-2017-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json for the whole model and one
-<component>-benchmark-report.json per component beside it.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
@@ -37,16 +15,16 @@ import pyneat
 from inference import Edgetam, TrackingState
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
+from model_report.performance import parse_mpks, parse_multi_performance_args
 from utils.performance_helpers import (
     Throughput,
     object_click,
-    parse_args,
-    parse_mpks,
     run_together,
     sample_image,
     save_report,
 )
 
+DATASET = "davis-2017-val"
 COMPONENTS = list(Edgetam.COMPONENTS)
 IMAGE_SIZE = Edgetam.IMAGE_SIZE
 MEMORY_SLOTS, OBJECT_POINTERS = Edgetam.MEMORY_SLOTS, Edgetam.OBJECT_POINTERS
@@ -63,7 +41,6 @@ SPLIT = "val"
 
 
 def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
-    """The seeded first frame, letterboxed into the 720p benchmark frame."""
     image = sample_image(dataset, SPLIT)
     return image, letterbox_to_720p(read_rgb(image))
 
@@ -164,7 +141,6 @@ def measure_throughput(
 
 
 def track_encoded(model: Edgetam, encoded: list[pyneat.Tensor], state: TrackingState) -> np.ndarray:
-    """Finish one tracked frame as infer() does after the image encoder: its mask logits at the frame's size."""
     return model.restore_masks(model.segment(encoded, state), FRAME_WIDTH, FRAME_HEIGHT)
 
 
@@ -193,7 +169,10 @@ def measure_component(name: str, model: pyneat.Model, frame: pyneat.Tensor | Non
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
+    args = parse_multi_performance_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=<extracted directory>")
+
     mpks = parse_mpks(args.mpk, COMPONENTS)
     image, frame_rgb = load_inputs(args.dataset_dir)
     click = object_click(image)
@@ -227,7 +206,7 @@ def main(argv: list[str] | None = None) -> None:
             "frames ahead. Not timed: CPU image decoding, 720p letterboxing, copying the frame into its tensor and "
             "the first frame's click"
         )
-        save_report(Path(args.output), latencies, throughput, models, components, workload=workload)
+        save_report(args.output, latencies, throughput, models, components, workload=workload)
 
     shares = ", ".join(f"{step} {milliseconds:.2f} ms" for step, milliseconds in steps_ms.items())
     print(

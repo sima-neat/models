@@ -375,11 +375,13 @@ def _interface_model(exporter: ModuleType, case: str) -> onnx.ModelProto:
 def test_fixed_onnx_interface(tmp_path, case, exporter: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(_interface_model(exporter, case), path)
+    inputs = {name: exporter.INTERFACE[name] for name in exporter.INPUTS}
+    outputs = {name: exporter.INTERFACE[name] for name in exporter.OUTPUTS}
     if case == "valid":
-        exporter.validate_export(path)
+        exporter.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            exporter.validate_export(path)
+            exporter.validate_export(path, inputs, outputs)
 
 
 @pytest.mark.parametrize("model_type", ["siglip", "siglip2"])
@@ -408,33 +410,3 @@ def test_each_encoder_compiles_with_fp32_layernorm_intermediates_and_is_audited(
     options = quantized.compile.call_args.kwargs
     assert options["layer_norm_use_fp32_intermediates"] is True
     assert set(options) == {"output_path", "log_level", "layer_norm_use_fp32_intermediates"}
-
-
-def test_sdk_system_exit_cannot_look_like_a_successful_worker(load_script: Callable[[str], ModuleType]) -> None:
-    helpers = load_script("utils.compile_helpers")
-
-    def sdk_failure() -> None:
-        raise SystemExit()
-
-    with pytest.raises(RuntimeError, match="stopped in AFE"):
-        helpers.run_worker(sdk_failure, {})
-
-
-def test_run_in_subprocess_raises_on_nonzero_exit(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    helpers = load_script("utils.compile_helpers")
-
-    class _Process:
-        exitcode = 1
-
-        def start(self) -> None:
-            pass
-
-        def join(self) -> None:
-            pass
-
-    monkeypatch.setattr(helpers.multiprocessing, "get_context", lambda name: MagicMock(Process=lambda **kw: _Process()))
-
-    with pytest.raises(RuntimeError, match="failed with exit code 1"):
-        helpers.run_in_subprocess(lambda: None)

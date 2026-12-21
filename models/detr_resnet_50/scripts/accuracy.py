@@ -1,13 +1,6 @@
-r"""Score one compiled DETR ResNet-50 MPK on COCO val2017 and save its accuracy report.
+"""Score one compiled DETR ResNet-50 MPK on COCO val2017 and save its accuracy report.
 
-Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/detr_resnet_50:
-
-    ~/pyneat/bin/python models/detr_resnet_50/scripts/accuracy.py \
-        --mpk model=build/detr_resnet_50/w8a8_mixed/model/detr_resnet_50_w8a8_mixed_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json.
+See docs/getting-started.md for DevKit setup and accuracy commands.
 
 Evaluation protocol, after DETR's COCO evaluation (https://github.com/facebookresearch/detr) and the COCO detection
 evaluation (https://cocodataset.org/#detection-eval):
@@ -35,17 +28,16 @@ from faster_coco_eval import COCO, COCOeval_faster
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from PIL import Image, features
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
-    coco_rows,
-    coco_stats,
     log_progress,
-    parse_args,
-    parse_mpks,
+    parse_accuracy_args,
+    parse_mpk,
     prefetched,
-    save_report,
+    save_accuracy_report,
 )
+from PIL import Image, features
+from utils.accuracy_helpers import coco_rows, coco_stats
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -79,7 +71,6 @@ QUEUE_DEPTH = 4
 
 
 def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[COCO, list[int], int]:
-    """Return the ground truth, the sampled image IDs, and the available count."""
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset_dir / ANNOTATIONS))
 
@@ -100,7 +91,6 @@ def predict(model: DetrResnet50, image_dir: Path, records: list[dict]) -> tuple[
         return read_rgb(path, record)
 
     def collect() -> None:
-        """Decode the oldest queued result into COCO rows."""
         record, sample = queue.pull()
         boxes = model.detections(sample.tensors)
         rows.append(coco_rows(boxes, record["id"]))
@@ -166,8 +156,8 @@ def evaluate(ground_truth: COCO, detections: np.ndarray, image_ids: list[int]) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     image_decoder = f"Pillow {Image.__version__}, libjpeg {features.version('jpg')}"
     log(f"COCO image decoding with {image_decoder}, NumPy {np.__version__}")
@@ -180,15 +170,18 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         stats,
         split=IMAGES,
         evaluated_samples=len(image_ids),
         available_samples=available,
-        detections=len(detections),
-        inference_seconds=inference_seconds,
-        scoring_seconds=scoring_seconds,
+        details={
+            "detections": len(detections),
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
     )
 
     return 0

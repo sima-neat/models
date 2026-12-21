@@ -1,30 +1,6 @@
-"""Export Fluid Speech Pro in verbatim mode from the pinned NeMo checkpoint with surgery.py: its encoder for one
-audio window, its predictor and its joiner, with the files the application reads beside them.
+"""Export Fluid Speech Pro verbatim mode from its pinned NeMo checkpoint with surgery.py and verify parity.
 
-The NeMo checkpoint holds Parakeet TDT 0.6B v3, the frame cleaner block that upstream's fluid_speech.py runs
-between the encoder's subsampling and its first Conformer block, and clean mode's low-rank adapter. Conversion:
-
-1. Renames the Parakeet tensors as transformers' NeMo converter does into a directory ParakeetForTDT loads, with
-   the frame cleaner's tensors and kernel size beside them, because transformers has no such block.
-2. Leaves clean mode's adapter out, as fluid_speech.py does when clean mode is off, and keeps every other tensor
-   value unchanged.
-3. surgery.py's prepare_model rewrites the model in PyTorch and exports the graphs, and compare_outputs checks
-   them against the upstream model on seeded inputs.
-4. Writes upstream's tokenizer and processor configuration unchanged, and the mel filters and analysis window the
-   upstream feature extractor computes at load time, so the application needs no librosa. NeMo's own copies of the
-   two arrays must equal them.
-5. Moves the declared conversion outputs, with model.onnx.ext, which holds the encoder's weights, from a temporary
-   directory into --output-dir only once every check passed.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/fluid_speech_pro_verbatim default build/fluid_speech_pro_verbatim/onnx
-
-It writes build/fluid_speech_pro_verbatim/onnx/model.onnx with the other declared outputs and prints
-
-    Upstream log-mel check passed with seeds 440-442, and upstream PyTorch/ONNX check passed with largest encoder
-    difference <difference>: .../build/fluid_speech_pro_verbatim/onnx/model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import json

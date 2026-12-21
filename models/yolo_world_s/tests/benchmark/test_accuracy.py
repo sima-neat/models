@@ -222,15 +222,6 @@ def test_infer_returns_source_boxes_for_used_slots(inference, package, pyneat) -
     np.testing.assert_array_equal(vectors, prepared.vectors)
 
 
-def test_mismatched_builds_are_rejected(inference, package, pyneat) -> None:
-    package.detector.rename(package.root / "yolo_world_s_other_detector_mpk.tar.gz")
-
-    with pytest.raises(ValueError, match="different builds"):
-        inference.YoloWorldS(package.root)
-
-    pyneat.Model.assert_not_called()
-
-
 def test_cli_prints_named_detections_with_default_settings(inference, package, tmp_path, capsys) -> None:
     cv2 = pytest.importorskip("cv2")
     image = tmp_path / "a.png"

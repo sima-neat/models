@@ -1,21 +1,19 @@
-"""Run EdgeTAM's compilation workers, profile checks, precision-annotation plumbing, MPK audit and output saving."""
+"""Profile checks, precision-annotation plumbing, MPK audit and output saving for EdgeTAM's compile.py."""
 
 from __future__ import annotations
 
 import json
-import multiprocessing
 import shutil
 from collections import Counter, defaultdict
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import onnx
-from calibration import calibration_sets
 from model_registry.fetch import sha256_file
 from model_registry.model import load_model as load_metadata
 from model_utils.compile import find_one_mpk, read_mpk_manifest
+from model_utils.onnx_graph import open_session
 from surgery import COMPONENTS, INTERFACES
 
 # The terminal EV74 plugin only converts the MLA result to the float32 interface.
@@ -60,6 +58,8 @@ def save_calibration_sets(
     The sets wait on disk and go out of scope here, so this process holds no calibration data while a component
     builds.
     """
+    from calibration import calibration_sets
+
     paths = {}
     for component, calibration in calibration_sets(graphs, dataset, clips, sample_counts, check_frames).items():
         paths[component] = build_dir / f"{component}-calibration.pkl"
@@ -130,32 +130,9 @@ def annotated_precisions(graph: onnx.ModelProto) -> Counter[str]:
     )
 
 
-def run_in_subprocess(target: Callable[..., None], component: str, **arguments: Any) -> None:
-    """Run target(component, **arguments) in its own process, so the compiler's memory returns to the system after it.
-
-    A process that raises or is killed, as one out of memory is, exits with a nonzero code, which fails the build.
-    """
-    process = multiprocessing.get_context("spawn").Process(target=run_worker, args=(target, component, arguments))
-    process.start()
-    process.join()
-
-    if process.exitcode != 0:
-        raise RuntimeError(f"{target.__name__} failed for {component} with exit code {process.exitcode}")
-
-
-def run_worker(target: Callable[..., None], component: str, arguments: dict[str, Any]) -> None:
-    # The Model Compiler can report a failure as SystemExit(None), which would end this process with code 0.
-    try:
-        target(component, **arguments)
-    except BaseException as error:
-        raise RuntimeError(f"{target.__name__} failed for {component}; the log above names the cause") from error
-
-
 def reference_outputs(graph: Path, names: list[str], inputs: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     """The converted FP32 graph's outputs in ONNX Runtime, each stacked over the inputs."""
-    import onnxruntime as ort
-
-    session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
+    session = open_session(graph)
     results = [session.run(names, feeds) for feeds in inputs]
 
     return {name: np.stack(values) for name, values in zip(names, zip(*results), strict=True)}

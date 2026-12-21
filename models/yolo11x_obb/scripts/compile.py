@@ -1,20 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted YOLO11x-obb ONNX, which convert.py cut at its raw heads, into one Modalix MPK.
+"""Compile the converted YOLO11x-obb ONNX into one Modalix MPK.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md). --model is the ONNX that step 4 writes. $calibration is the dota-v1-0-cal archive from step 3,
-or a directory with cal.txt, cal/images/ and cal/labelTxt/ that lists at least 20 images.
-
-    python models/yolo11x_obb/scripts/compile.py \
-        --model build/yolo11x_obb/onnx/model.onnx \
-        --build-profile w8a8 \
-        --dataset "$calibration" \
-        --output-dir build/yolo11x_obb/w8a8
-
-The w8a8 build calibrates on the busiest tile of each of the first 20 cal.txt images and saves its MPK as
-build/yolo11x_obb/w8a8/model/yolo11x_obb_w8a8_mpk.tar.gz. inference.py takes that model/ folder as its model package,
-and the benchmarks take the MPK as --mpk. w16a16 reads no calibration images: leave out --dataset. Use a new
---output-dir for each build.
+See docs/getting-started.md for environment setup and commands.
 """
 
 from __future__ import annotations
@@ -29,6 +16,7 @@ from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import prepare_calibration_data
 from model_utils.compile import (
+    audit_float32_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
@@ -37,8 +25,7 @@ from model_utils.compile import (
 )
 from quantize import quantization_config
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INPUT, INPUT_SHAPE
-from utils.compile_helpers import audit_mpk
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "yolo11x_obb"
@@ -46,7 +33,6 @@ COMPONENT_ID = "model"
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
-    """Quantize and compile the converted YOLO11x-obb graph for one build profile and return its audited MPK."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
 
     calibration_data = None
@@ -78,7 +64,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
         quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
 
         compiled = find_one_mpk(build_dir / "mpk")
-        audit_mpk(compiled)
+        audit_float32_single_mla_mpk(compiled, {INPUT: INPUT_SHAPE}, list(OUTPUT_SHAPES.values()))
         archive = component_dir / compiled.name
         shutil.copyfile(compiled, archive)
 

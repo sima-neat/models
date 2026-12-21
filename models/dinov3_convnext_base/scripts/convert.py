@@ -1,20 +1,6 @@
-"""Rebuild DINOv3 ConvNeXt Base from its pinned timm checkpoint with surgery.py, and check the exported graph
-against timm's network.
+"""Export DINOv3 ConvNeXt Base from its pinned timm checkpoint with surgery.py and check it against timm.
 
-surgery.py writes timm's convnext_base in plain PyTorch with tanh-form GELUs and exports it at 1x3x224x224. Its
-outputs are those of Meta's DINOv3 ConvNeXt: the final LayerNorm of the 7x7 feature map averaged over its positions
-(class_embedding, timm's pooled embedding) and the same LayerNorm at each of the 49 positions (patch_embeddings). This
-script runs timm's network with its exact GELU on the same seeded inputs, and moves model.onnx into --output-dir only
-once each output keeps the cosine similarity MIN_COSINE with it.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this script
-in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/dinov3_convnext_base default build/dinov3_convnext_base/onnx
-
-It writes build/dinov3_convnext_base/onnx/model.onnx and prints
-
-    timm check passed on 4 synthetic inputs, least cosine similarity <cosine>: .../dinov3_convnext_base/onnx/model.onnx
+See docs/getting-started.md for conversion setup and commands.
 """
 
 import shutil
@@ -22,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import HIDDEN_SIZE, INPUT, INTERFACE, OUTPUTS, prepare_model, synthetic
+from surgery import HIDDEN_SIZE, INPUT, INTERFACE, OUTPUTS, prepare_model
 from utils.convert_helpers import compare_graph_with_timm, validate_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -56,7 +42,6 @@ def convert(source, output_dir):
             input_name=INPUT,
             outputs=OUTPUTS,
             interface=INTERFACE,
-            synthetic=synthetic,
         )
 
         # Only a graph that passed the check reaches the output directory.
@@ -76,7 +61,6 @@ def validate_source(source):
 
 
 def load_model(source):
-    """timm's convnext_base without a classifier, with the checkpoint's weights."""
     import timm
     from safetensors.torch import load_file
 
@@ -87,7 +71,6 @@ def load_model(source):
 
 
 def embeddings(model):
-    """timm's network returning the class embedding, which is its pooled output, and the patch embeddings."""
     import torch
 
     class Embeddings(torch.nn.Module):

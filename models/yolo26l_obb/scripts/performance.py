@@ -1,17 +1,6 @@
-r"""Benchmark YOLO26l-obb's compiled MPK on one DOTA image and save its report.
+"""Benchmark YOLO26l-obb on one 720p DOTA frame on a Modalix DevKit.
 
-One sample is the seeded image in one 1280x720 RGB frame, letterboxed to the 1024x1024 model input (through Neat on
-INT8 builds and on the CPU before Neat normalization on BF16 builds), run through the MPK and decoded into rotated
-boxes. The DOTA evaluation in accuracy.py cuts full-size images into windows instead.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolo26l_obb.
-
-    ~/pyneat/bin/python models/yolo26l_obb/scripts/performance.py \
-        --mpk build/yolo26l_obb/w8a8/model/yolo26l_obb_w8a8_mpk.tar.gz \
-        --dataset dota-v1-0-val=/media/nvme/datasets/dota-v1-0-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+See docs/getting-started.md for setup and commands.
 """
 
 # Copied from models/yolo26n_obb/scripts/performance.py
@@ -22,9 +11,9 @@ import model_report
 import numpy as np
 import pyneat
 from inference import Yolo26lObb
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
 
 IMAGES = "val/images"
 
@@ -66,8 +55,8 @@ def benchmark(detector: Yolo26lObb, frame: np.ndarray, image_name: str) -> model
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
-    image, frame = load_inputs(args.dataset_dir, IMAGES)
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, IMAGES)
 
     with model_package("yolo26l_obb", {"model": args.mpk}) as model_package_dir:
         with Yolo26lObb(model_package_dir, max_frame_width=FRAME_WIDTH, max_frame_height=FRAME_HEIGHT) as detector:

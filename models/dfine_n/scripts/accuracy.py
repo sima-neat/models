@@ -1,17 +1,9 @@
-r"""Measure D-FINE Nano COCO bounding-box AP and AR with both MPKs on a Modalix board.
+"""Measure D-FINE Nano COCO bounding-box AP and AR with both MPKs on a Modalix board.
 
-Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/dfine_n:
-
-    ~/pyneat/bin/python models/dfine_n/scripts/accuracy.py \
-        --mpk backbone=build/dfine_n/w8a8_mixed_w16a16/backbone/dfine_n_w8a8_mixed_w16a16_backbone_mpk.tar.gz \
-        --mpk decoder=build/dfine_n/w8a8_mixed_w16a16/decoder/dfine_n_w8a8_mixed_w16a16_decoder_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json.
+See docs/getting-started.md for DevKit setup and accuracy commands.
 
 Score COCO 2017 validation images, or a seeded sample with --limit. Neat stretches the original RGB pixels to
-640×640 and scales them to [0, 1]. The CPU selects 300 proposals, and Neat's DetrFocal box decoder keeps the
+640x640 and scales them to [0, 1]. The CPU selects 300 proposals, and Neat's DetrFocal box decoder keeps the
 300 highest-scoring query-class pairs without NMS. COCO counts images with no detections and reports box AP and
 recall at 1, 10 and 100 detections.
 
@@ -30,17 +22,15 @@ from faster_coco_eval import COCO, COCOeval_faster
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
-    coco_rows,
-    coco_stats,
     log_progress,
-    parse_args,
+    parse_accuracy_args,
     parse_mpks,
     prefetched,
-    read_rgb,
-    save_report,
+    save_accuracy_report,
 )
+from utils.accuracy_helpers import coco_rows, coco_stats, read_rgb
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -50,6 +40,7 @@ except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise
 
+COMPONENTS = ("backbone", "decoder")
 IMAGES = "val2017"
 ANNOTATIONS = "annotations/instances_val2017.json"
 # Frames each runner keeps in flight, as in performance.py.
@@ -74,7 +65,6 @@ MAX_DETECTIONS = [1, 10, 100]
 
 
 def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[COCO, list[int], int]:
-    """Return the ground truth, the sampled image IDs, and the available count."""
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset_dir / ANNOTATIONS))
 
@@ -111,7 +101,6 @@ def predict(model: DfineN, image_dir: Path, records: list[dict]) -> tuple[np.nda
         return read_rgb(path, record)
 
     def start_decoder() -> None:
-        """Pass the oldest backbone result to the decoder."""
         record, sample = backbone.pull()
         decoder.push(model.decoder_inputs(sample.tensors), record)
         # Each decoder input retains a backbone buffer. Free one before the next backbone push or pull.
@@ -119,7 +108,6 @@ def predict(model: DfineN, image_dir: Path, records: list[dict]) -> tuple[np.nda
             collect_boxes()
 
     def collect_boxes() -> None:
-        """Decode the oldest decoder result into COCO rows."""
         record, sample = decoder.pull()
         boxes = model.detections(sample.tensors, record["width"], record["height"])
         rows.append(coco_rows(boxes, record["id"]))
@@ -127,8 +115,8 @@ def predict(model: DfineN, image_dir: Path, records: list[dict]) -> tuple[np.nda
 
     started = time.monotonic()
     with (
-        RunnerQueue("backbone", model.backbone, options) as backbone,
-        RunnerQueue("decoder", model.decoder, options) as decoder,
+        RunnerQueue(model.backbone, options) as backbone,
+        RunnerQueue(model.decoder, options) as decoder,
     ):
         with contextlib.closing(prefetched(load_image, records)) as images:
             for record, image in zip(records, images, strict=True):
@@ -171,8 +159,11 @@ def evaluate(ground_truth: COCO, detections: np.ndarray, image_ids: list[int]) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpks = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    if args.dataset_id != "coco-2017-val":
+        raise SystemExit("--dataset must be coco-2017-val=<extracted directory>")
+
+    mpks = parse_mpks(args.mpk, COMPONENTS)
 
     ground_truth, image_ids, available = load_dataset(args.dataset_dir, args.limit)
     records, width, height = load_inputs(ground_truth, image_ids)
@@ -185,7 +176,23 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    save_report(args, IMAGES, stats, len(image_ids), available, len(detections), inference_seconds, scoring_seconds)
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        stats,
+        split=IMAGES,
+        evaluated_samples=len(image_ids),
+        available_samples=available,
+        details={
+            "detections": len(detections),
+            "preprocessing": "original RGB -> native stretch to 640x640, RGB/255",
+            "postprocessing": (
+                "Neat DetrFocal box decode on a 65536x65536 canvas, CPU scaling and COCO category mapping"
+            ),
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
+    )
 
     return 0
 

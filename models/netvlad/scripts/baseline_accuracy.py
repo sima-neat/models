@@ -1,20 +1,8 @@
-r"""Score NetVLAD's converted FP32 graph on Pittsburgh 30k test Recall@1/5/10, as Patch-NetVLAD evaluates.
+"""Score NetVLAD's converted FP32 graph on Pittsburgh 30k test Recall@1/5/10, as Patch-NetVLAD evaluates.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
-up, with models/netvlad/scripts/requirements-accuracy.txt installed. --model-dir is the directory that step 4 of
-docs/getting-started.md writes. $dataset is a directory with pitts30k_test.tsv and images/.
-
-    python models/netvlad/scripts/baseline_accuracy.py \
-        --model-dir build/netvlad/onnx \
-        --dataset "pitts30k-val=$dataset" \
-        --output build/netvlad/baseline
-
-It writes reference.json and reference-metrics.yaml to build/netvlad/baseline.
-
-Use accuracy.py's listing, query selection, 25 m positives, L2 nearest neighbours and Recall@N. Every selected query
-is matched against the whole database. Pillow decodes each image to RGB as on the DevKit. calibration.preprocess_image,
-Patch-NetVLAD's Pillow bilinear resize to 640x480 and ImageNet normalization, stands in for Neat's stretch resize and
-normalization, so resampled pixels can differ from the DevKit's.
+See docs/local-accuracy-development.md for host setup and commands. Shares accuracy.py's listing, query
+selection, 25 m positives, L2 nearest neighbours, and Recall@N. Replaces Neat with calibration.py's Pillow
+640x480 bilinear resize, ImageNet normalization, and NCHW ONNX Runtime inference on the host.
 """
 
 from __future__ import annotations
@@ -33,8 +21,6 @@ INPUT, OUTPUT = INTERFACE
 
 
 def describe(session: ort.InferenceSession, dataset: Path, names: list[str], label: str) -> np.ndarray:
-    """Return the descriptors of the named images in order."""
-
     def load_image(name: str) -> np.ndarray:
         image = preprocess_image((dataset / accuracy.IMAGES / name).read_bytes())
         channels = image.transpose(2, 0, 1)

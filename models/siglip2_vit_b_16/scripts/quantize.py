@@ -1,9 +1,4 @@
-"""How SigLIP 2 ViT-B/16 is quantized: the AFE configuration of each encoder for the precision its build profile
-declares.
-
-compile.py imports this module, and no other stage does. Both precisions keep BF16 activations, which need no
-calibration; w8a16 adds INT8 weights and scales activations per token. Full INT8 is omitted (see model.yaml).
-"""
+"""Provide compile.py with SigLIP 2 ViT-B/16's AFE quantization configurations."""
 
 from __future__ import annotations
 
@@ -14,7 +9,6 @@ if TYPE_CHECKING:
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for one encoder."""
     from afe.apis.defines import (
         QuantizationParams,
         RequantizationMode,

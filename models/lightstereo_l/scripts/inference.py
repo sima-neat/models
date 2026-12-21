@@ -1,13 +1,6 @@
-"""Estimate the left view's disparity from one rectified stereo pair with LightStereo-L on a DevKit.
+"""Estimate left-view disparity from a rectified stereo pair with LightStereo-L on a DevKit.
 
-LightStereo's license does not permit downloading its package, so compile the model with compile.py. Copy the
-model/ folder it writes, build/lightstereo_l/w8a8_mixed/model/, to the DevKit as lightstereo/. Activate the PyNeat
-environment and run this command with a rectified left and right view of the same size.
-
-    python inference.py --model-package-dir lightstereo --input left.png right.png --output disparity.npy
-
-The command saves the left view's disparity as a 540x960 float32 map, in pixels of a 960-pixel-wide view, and prints
-its path and median disparity. For views W pixels wide, multiply the disparity by W / 960.
+See docs/getting-started.md for environment setup and package preparation.
 """
 
 # Copied from models/lightstereo_s/scripts/inference.py
@@ -24,18 +17,7 @@ import pyneat
 
 
 class LightstereoL:
-    """Estimates the left view's disparity from a rectified RGB stereo pair on a Modalix DevKit.
-
-    The model takes both views side by side, [left | right], as one 1920x540 frame. The CPU joins the views. Neat
-    stretches the joined frame to that size, which scales each view to 960x540, and applies ImageNet normalization. The
-    graph pads each view to 544x960 itself and returns the 540x960 left view's disparity. Enlarging views narrower than
-    960 pixels blends the two pixel columns where they meet.
-
-    Attributes:
-        model: Configured pyneat.Model with Neat stretch preprocessing and ImageNet normalization.
-        max_view_width: Widest view, in pixels, that infer() accepts.
-        max_view_height: Tallest view, in pixels, that infer() accepts.
-    """
+    """Left-view stereo disparity on a Modalix DevKit from a side-by-side [left | right] RGB frame."""
 
     GRID_HEIGHT, GRID_WIDTH = 540, 960
     # Neat resizes frames up to 4096x4096, and the joined frame is two views wide.
@@ -48,19 +30,12 @@ class LightstereoL:
         max_view_width: int = 1280,
         max_view_height: int = 720,
     ) -> None:
-        """Loads the model package and configures Neat preprocessing for one side-by-side pair.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_view_width: Widest view, in pixels, that infer() accepts, up to 2048.
-            max_view_height: Tallest view, in pixels, that infer() accepts, up to 4096.
-        """
         for name, value, limit in (
             ("max_view_width", max_view_width, self.MAX_VIEW_WIDTH),
             ("max_view_height", max_view_height, self.MAX_VIEW_HEIGHT),
         ):
-            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= limit:
-                raise ValueError(f"{name} must be an integer from 1 to {limit}, got {value!r}")
+            if not 1 <= value <= limit:
+                raise ValueError(f"{name} must be from 1 to {limit}, got {value!r}")
 
         mpk = self._find_mpk(Path(model_package_dir))
 
@@ -86,31 +61,19 @@ class LightstereoL:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, left_rgb: np.ndarray, right_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> np.ndarray:
-        """Runs one synchronous disparity pass on a rectified stereo pair.
-
-        Args:
-            left_rgb: HWC uint8 RGB left view that fits max_view_width x max_view_height.
-            right_rgb: HWC uint8 RGB right view with the same shape as left_rgb.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned float32 array of shape [540, 960]: the left view's disparity in pixels of the 960-pixel-wide model
-            grid. The scene point at left grid pixel (y, x) appears at right grid pixel (y, x - disparity[y, x]).
-            For views W pixels wide, multiply by W / 960 to get disparity in view pixels.
-        """
+        """Run one pass on HWC uint8 RGB stereo views and return float32 [540, 960] disparity in 960-wide pixels."""
         tensor = self.stereo_tensor(left_rgb, right_rgb)
         if self._runner is None:
             self._runner = self.model.build([tensor])
 
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
             self.close()
             raise
@@ -118,7 +81,6 @@ class LightstereoL:
         return self.disparity_map(outputs)
 
     def stereo_tensor(self, left_rgb: np.ndarray, right_rgb: np.ndarray) -> Any:
-        """Join the views as one [left | right] RGB frame and copy it into the tensor every caller runs."""
         for name, view in (("left_rgb", left_rgb), ("right_rgb", right_rgb)):
             # A cast would turn a float view scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
             if view.dtype != np.uint8 or view.ndim != 3 or view.shape[2] != 3 or 0 in view.shape:
@@ -139,8 +101,6 @@ class LightstereoL:
         return pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     def disparity_map(self, outputs: list[Any]) -> np.ndarray:
-        """Copy the model's disparity into an owned float32 [540, 960] array, rejecting other sizes or nonfinite
-        values."""
         if len(outputs) != 1:
             raise RuntimeError(f"LightStereo-L expected one disparity tensor, got {len(outputs)}")
 
@@ -154,28 +114,14 @@ class LightstereoL:
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        model_id = "lightstereo_l"
         if not model_package_dir.is_dir():
-            hint = "; unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) != 1 or not mpks[0].match(f"{model_id}_?*_mpk.tar.gz") or not mpks[0].is_file():
-            found = ", ".join(path.name for path in mpks) or "none"
-            raise ValueError(
-                f"expected one {model_id} model MPK named {model_id}_<build>_mpk.tar.gz "
-                f"in {model_package_dir}, found {found}"
-            )
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
         return mpks[0]
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -196,7 +142,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.output.suffix != ".npy" or args.output.is_dir():
         parser.error(f"--output must name a .npy file, got {args.output}")
 
-    left, right = (_read_rgb(path) for path in args.input)
+    views = []
+    for path in args.input:
+        bgr = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if bgr is None:
+            raise SystemExit(f"could not read image: {path}")
+        views.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+
+    left, right = views
     height, width = left.shape[:2]
     if right.shape != left.shape:
         parser.error(f"the views must have one size, got {width}x{height} and {right.shape[1]}x{right.shape[0]}")

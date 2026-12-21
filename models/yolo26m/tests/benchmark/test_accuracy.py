@@ -118,7 +118,7 @@ def test_predict_stops_on_a_lost_result(
         accuracy.predict(model, package.parent / "val2017", records, np.arange(80))
 
 
-@pytest.mark.parametrize("invalid_class", [80, -1, 0.5])
+@pytest.mark.parametrize("invalid_class", [80, -1])
 def test_infer_returns_owned_boxes_and_rejects_an_invalid_class(
     invalid_class: float, load_script: Callable[[str], ModuleType], runners: Callable, package: Path
 ) -> None:
@@ -129,7 +129,7 @@ def test_infer_returns_owned_boxes_and_rejects_an_invalid_class(
     with load_script("inference").Yolo26m(package) as model:
         boxes = model.infer(frame)
         buffer.fill(0)  # The runner writes its next result into the same buffer.
-        buffer[0, 5] = invalid_class  # Past the last COCO class index, negative, or fractional.
+        buffer[0, 5] = invalid_class  # Past the last COCO class index or negative.
         with pytest.raises(RuntimeError):
             model.infer(frame)
 

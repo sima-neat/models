@@ -1,28 +1,20 @@
-"""RF-DETR Large's compile and quantization support: compilation subprocesses, graph selection, component handoff,
-ONNX Runtime fidelity reference, MPK interface checks, published outputs, and mixed-precision graph annotation.
-
-compile.py and quantize.py import this module. It handles ONNX graphs, arrays and files, and never imports the
-Model Compiler: compile.py wraps the inputs, runs the quantized models and audits the MPKs via audit_mpk.
-"""
+"""Provide compile.py and quantize.py with RF-DETR Large handoff, fidelity reference, precision hints and packaging."""
 
 from __future__ import annotations
 
 import json
-import logging
-import math
-import multiprocessing
 import shutil
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import onnx
-from calibration import select_top_proposals, to_afe_layout
 from model_registry.fetch import sha256_file
-from model_utils.compile import audit_single_mla_mpk, find_one_mpk
+from model_utils.compile import find_one_mpk
+from model_utils.onnx_graph import open_session
 from onnx import helper
 from surgery import (
     BACKBONE_BLOCKS,
@@ -31,9 +23,7 @@ from surgery import (
     FEATURES,
     GLOBAL_ATTENTION_BLOCKS,
     INPUT,
-    INPUT_SHAPE,
     MODEL_ID,
-    OUTPUT_SHAPES,
     OUTPUTS,
     PROPOSALS,
     SCORES,
@@ -48,52 +38,6 @@ BACKBONE_OUTPUTS = "backbone_outputs.npz"
 FEATURE_TAPS = 4
 # Operations that only move values. AFE gives most of them the precision their inputs share, but runs a Concat INT8.
 LAYOUT_OPS = {"Reshape", "Transpose", "Slice", "Split", "Concat", "Tile"}
-
-
-def float32_bytes(shape: list[int]) -> int:
-    return math.prod(shape) * 4
-
-
-# The one-MLA audit's contract for each component. MPK manifests record each public tensor's size in bytes.
-COMPONENT_INTERFACES = {
-    "backbone": {
-        "input_bytes": {INPUT: float32_bytes(INPUT_SHAPE)},
-        "output_bytes": [float32_bytes(BOUNDARY_SHAPES[name]) for name in (FEATURES, SCORES, BOXES)],
-        "output_kernel": "pass_through",
-    },
-    "decoder": {
-        "input_bytes": {name: float32_bytes(BOUNDARY_SHAPES[name]) for name in (FEATURES, PROPOSALS)},
-        "output_bytes": [float32_bytes(OUTPUT_SHAPES[name]) for name in OUTPUTS],
-        "output_kernel": "pass_through",
-    },
-}
-
-
-def audit_mpk(archive: Path, component_id: str) -> None:
-    """Require one MLA segment with no host fallback and the component's float32 pass_through interface."""
-    audit_single_mla_mpk(archive, **COMPONENT_INTERFACES[component_id])
-
-
-def run_in_subprocess(target: Callable[..., None], **arguments: Any) -> None:
-    """Run one compilation step in a fresh process, so the compiler frees its memory before the next step."""
-    name = target.__name__
-    logging.info("Starting %s", name)
-    process = multiprocessing.get_context("spawn").Process(name=name, target=run_worker, args=(target, arguments))
-    process.start()
-    process.join()
-
-    if process.exitcode != 0:
-        raise RuntimeError(f"{name} failed with exit code {process.exitcode}")
-    logging.info("Completed %s", name)
-
-
-def run_worker(target: Callable[..., None], arguments: dict[str, Any]) -> None:
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    try:
-        target(**arguments)
-    except SystemExit as error:
-        # AFE reports a failed quantization or compilation by raising SystemExit(), which exits with code 0.
-        raise RuntimeError(f"{target.__name__} stopped in AFE; the AFE log above names the cause") from error
 
 
 def component_name(profile_id: str, component_id: str) -> str:
@@ -151,10 +95,10 @@ def features_to_nchw(features: np.ndarray) -> np.ndarray:
 
 def reference_outputs(backbone: Path, decoder: Path, images: np.ndarray) -> dict[str, np.ndarray]:
     """Run the converted backbone and decoder ONNX on the fidelity images, selecting the top proposals between them."""
-    import onnxruntime as ort
+    from calibration import select_top_proposals
 
-    backbone_session = ort.InferenceSession(str(backbone), providers=["CPUExecutionProvider"])
-    decoder_session = ort.InferenceSession(str(decoder), providers=["CPUExecutionProvider"])
+    backbone_session = open_session(backbone)
+    decoder_session = open_session(decoder)
 
     outputs = {name: [] for name in OUTPUTS}
     for image in images:
@@ -198,6 +142,8 @@ def fidelity_samples(
     backbone_outputs: BackboneOutputs, reference: dict[str, np.ndarray]
 ) -> Iterator[tuple[dict[str, np.ndarray], dict[str, np.ndarray]]]:
     """Pair each fidelity image's decoder inputs from the quantized backbone with the converted ONNX's outputs."""
+    from calibration import select_top_proposals, to_afe_layout
+
     for index, (features, scores, boxes) in enumerate(
         zip(
             backbone_outputs.evaluation_features,
@@ -274,7 +220,7 @@ def save_outputs(build_dir: Path, output_dir: Path, profile_id: str, graph_hashe
 
 
 def readers(users: defaultdict[str, list[onnx.NodeProto | None]], value: str) -> list[onnx.NodeProto | None]:
-    """Return the operations that read value, looking through layout operations; None is a graph output."""
+    """Return the operations that read value, looking through layout operations (None is a graph output)."""
     found = []
     for user in users[value]:
         if user is not None and user.op_type in LAYOUT_OPS:
@@ -394,7 +340,7 @@ def precision_marks(model: onnx.ModelProto, promoted: set[str]) -> dict[str, str
 
 
 def insert_precision_hints(model: onnx.ModelProto, marks: dict[str, str]) -> None:
-    """Follow each marked operation with an AnnotatePrecision of its mark; readers keep the value names."""
+    """Follow each marked operation with an AnnotatePrecision of its mark while readers keep the value names."""
     nodes = []
     for node in model.graph.node:
         nodes.append(node)

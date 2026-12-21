@@ -1,30 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile LightGlue's converted matcher ONNX into a Modalix MPK and measure its numerical fidelity.
+"""Compile LightGlue's converted matcher ONNX into a Modalix MPK and measure its numerical fidelity.
 
-The converted ONNX is static: two images' 512 keypoint encodings and descriptors in, their soft assignment out. Run it
-from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the yfcc100m-keypoints-cal archive
-that step 3 fetches, or its extracted directory with annotations/images.txt, annotations/pairs_cal.txt and the cal/
-features. It is both datasets, and needs at least 37 pairs whose images both have 512 keypoints: the build shuffles
-those pairs with seed 42, calibrates on pairs 0 to 19, and compares the quantized graph's assignment with the ONNX's on
-pairs 32 to 36.
-
-    python models/lightglue_superpoint/scripts/compile.py \
-        --model build/lightglue_superpoint/onnx/model.onnx \
-        --build-profile w8a8_mixed \
-        --dataset "$calibration" \
-        --fidelity-dataset "$calibration" \
-        --output-dir build/lightglue_superpoint/w8a8_mixed
-
-w8a8_mixed marks its BF16 regions on a copy of the graph and stops unless its 36 attention softmaxes quantized BF16.
-Every build stops before the MLA compile when its matches overlap the ONNX's too little. It writes
-
-    build/lightglue_superpoint/w8a8_mixed/model/lightglue_superpoint_w8a8_mixed_mpk.tar.gz
-    build/lightglue_superpoint/w8a8_mixed/fidelity.json
-
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk. w8a8 calibrates the same
-way without marks. w16a16 reads no calibration pairs: leave out --dataset, keep --fidelity-dataset and use a fresh
-output directory.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
@@ -150,7 +127,7 @@ def _metadata() -> dict[str, Any]:
 
 
 def _bf16_activations(precision: str) -> bool:
-    """w16a16 and w8a16 keep activations in BF16, which need no calibrated ranges; w8a8's INT8 activations do."""
+    """w16a16 and w8a16 keep activations in BF16 without calibrated ranges, while w8a8 calibrates INT8 activations."""
     return precision in ("w16a16", "w8a16")
 
 

@@ -1,26 +1,8 @@
-r"""Score the FP32 graphs of Nemotron 3.5 ASR Streaming 0.6B (80 ms chunks) on FLEURS English test on the host, the
-way accuracy.py scores the package.
+"""Score Nemotron 3.5 ASR Streaming (80 ms)'s FP32 ONNX graphs on FLEURS English test on a host.
 
-The script reads the FP32 encoder, predictor and joiner graphs and the runtime files convert.py writes in
---model-dir. inference.py's Nemotron_3_5_AsrStreaming_0_6b_80ms then runs unchanged except where the tensors go: ONNX
-Runtime runs the FP32 encoder in place of the BF16 MPK, and the predictor and joiner run unquantized in place of INT8.
-The windows, log-mel frontend, greedy decoding, language prompt, fresh states per recording, recording selection,
-clock and scorer are the ones accuracy.py uses, so the scores differ from the DevKit's only by the BF16 encoder and
-the INT8 CPU graphs.
-
-The recordings are the seeded sample that the dataset's samples in model.yaml sets, 200 of the 647 FLEURS recordings.
-
-Set fleurs to the extracted fleurs-en-us-test directory. From the repository root, with convert.py's output in
-converted/:
-
-    python -m pip install -e . \
-        -r models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/requirements-accuracy.txt
-    python models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/baseline_accuracy.py --model-dir converted \
-        --dataset "fleurs-en-us-test=$fleurs" --output results
-
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package. It writes results/reference.json and
-results/reference-metrics.yaml, with aggregate scores and no transcripts. --validate-only transcribes the first
-selected recording and writes nothing.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's selection, timing, and scorer plus
+Nemotron_3_5_AsrStreaming_0_6b_80ms's windowing, log-mel frontend, and greedy decoding; replaces Neat and the INT8 CPU
+graphs with FP32 ONNX Runtime on model.onnx, predictor.onnx, and joiner.onnx.
 """
 
 from __future__ import annotations

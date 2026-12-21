@@ -1,9 +1,4 @@
-"""DINOv3 ConvNeXt Small preprocessing and the seeded selection of imagenet-2012 cal images.
-
-compile.py imports fidelity_samples for the numerical fidelity comparison. accuracy.py imports preprocess_image on a
-DevKit, so the module loads without the Model Compiler or model_registry: model_registry is imported inside
-fidelity_samples.
-"""
+"""DINOv3 ConvNeXt Small image preprocessing and ImageNet fidelity sample selection for compile.py and accuracy.py."""
 
 from __future__ import annotations
 
@@ -38,7 +33,6 @@ def preprocess_image(content: bytes) -> np.ndarray:
 
 
 def select_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
-    """samples imagenet-2012 cal images from offset in a seeded order, as model.yaml's numerical_fidelity selects."""
     names = image_names(dataset, IMAGE_SUFFIXES)
     names = [name for name in names if PurePosixPath(name).parent.name == CALIBRATION_SPLIT]
     if offset + samples > len(names):
@@ -50,13 +44,12 @@ def select_names(dataset: Path, seed: int, offset: int, samples: int) -> list[st
 
 
 def load_images(dataset: Path, names: list[str]) -> np.ndarray:
-    """The named images, preprocessed and stacked in NHWC order."""
+    """Return the named images preprocessed and stacked in NHWC float32 order."""
     images = read_images(dataset, names)
     return np.stack([preprocess_image(images[name]) for name in names])
 
 
 def fidelity_samples(dataset: Path) -> np.ndarray:
-    """The preprocessed cal images model.yaml declares for the fidelity comparison."""
     from model_registry.model import load_model
 
     selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]

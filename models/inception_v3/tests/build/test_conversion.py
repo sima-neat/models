@@ -61,11 +61,13 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
+    inputs = {"pixel_values": converter.INTERFACE["pixel_values"]}
+    outputs = {name: converter.INTERFACE[name] for name in converter.OUTPUTS}
     if case == "valid":
-        converter.helpers.validate_export(path, converter.INTERFACE, converter.OUTPUTS)
+        converter.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            converter.helpers.validate_export(path, converter.INTERFACE, converter.OUTPUTS)
+            converter.validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType):
@@ -91,4 +93,8 @@ def test_config_must_name_the_architecture_and_imagenet_classes(tmp_path, archit
 
 
 def test_converted_onnx_keeps_the_interface(converted: Path, converter: ModuleType):
-    converter.helpers.validate_export(converted, converter.INTERFACE, converter.OUTPUTS)
+    converter.validate_export(
+        converted,
+        {"pixel_values": converter.INTERFACE["pixel_values"]},
+        {name: converter.INTERFACE[name] for name in converter.OUTPUTS},
+    )

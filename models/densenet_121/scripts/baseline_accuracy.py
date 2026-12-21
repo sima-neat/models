@@ -1,16 +1,6 @@
-r"""Score DenseNet-121's converted FP32 graph on ImageNet-2012 val2012 top-1 and top-5 accuracy.
+"""Score DenseNet-121's converted FP32 graph on ImageNet-2012 val2012 top-1 and top-5 accuracy.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
-up with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of docs/getting-started.md
-writes. $dataset is a directory with val2012/ and annotations/labels_val2012.json.
-
-    python models/densenet_121/scripts/baseline_accuracy.py \
-        --model-dir build/densenet_121/onnx \
-        --dataset "imagenet-2012-val=$dataset" \
-        --output build/densenet_121/baseline
-
-It writes reference.json and reference-metrics.yaml to build/densenet_121/baseline. Add --validate-only to run one image
-and write nothing.
+See docs/local-accuracy-development.md for host setup and commands.
 
 It scores the images accuracy.py scores, with the same Pillow resize and crop, and ranks the classes the same way. The
 host normalizes the crop as Neat does on the DevKit.
@@ -25,8 +15,8 @@ import accuracy
 import numpy as np
 from calibration import CROP, MEAN, SHORTEST_EDGE, STD
 from model_report import imagenet_baseline, onnx_baseline, preproc
+from model_report.accuracy import prefetched
 from PIL import Image
-from utils.accuracy_helpers import prefetched
 
 CONDITIONS = f"shorter side {SHORTEST_EDGE}, center crop {CROP}x{CROP}, Pillow bicubic, ImageNet normalization"
 

@@ -1,21 +1,7 @@
-r"""Measure Nemotron 3.5 ASR Streaming's word and character error rates on FLEURS English test with its MPK on a
-Modalix board.
+"""Score Nemotron 3.5 ASR Streaming (80 ms) on FLEURS English test on a DevKit.
 
-Run from /media/nvme/neat-tests/nemotron_3_5_asr_streaming_0_6b_80ms on a DevKit set up as in step 8 of
-docs/getting-started.md.
-
-    build=build/nemotron_3_5_asr_streaming_0_6b_80ms/w8a16
-    ~/pyneat/bin/python models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/accuracy.py \
-        --mpk model=$build/model/nemotron_3_5_asr_streaming_0_6b_80ms_w8a16_mpk.tar.gz \
-        --dataset fleurs-en-us-test=/media/nvme/datasets/fleurs-en-us-test \
-        --limit 200 \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. --limit 200 is the dataset's samples in model.yaml, which CI passes.
-
-Each recording of the test split is transcribed in filename order with the en-US prompt, from fresh encoder states, and
-scored against FLEURS's raw transcriptions with model_report.speech_error_rates: word and character error rates with the
-shared English normalization, and the word error rate as written.
+See docs/getting-started.md for DevKit setup. Transcribes recordings in filename order with the en-US prompt from fresh
+encoder states and reports normalized English WER/CER and raw WER via model_report.speech_error_rates.
 """
 
 from __future__ import annotations
@@ -27,7 +13,7 @@ from inference import Nemotron_3_5_AsrStreaming_0_6b_80ms
 from model_inputs import fleurs
 from model_inputs.package import model_package, runtime_directory
 from model_report import speech_accuracy, speech_error_rates, speech_timing
-from utils.accuracy_helpers import parse_args, parse_mpks, save_report
+from model_report.accuracy import parse_accuracy_args, parse_mpk, save_accuracy_report
 
 DATASET = "fleurs-en-us-test"
 # The prompt each FLEURS en-US recording starts with, one of processor_config.json's prompt_dictionary.
@@ -37,7 +23,6 @@ TRANSCRIPT_LANGUAGE = "en"
 
 
 def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[list[fleurs.Recording], int]:
-    """The seeded sample of test recordings to score, and how many the split holds."""
     available = fleurs.recordings(dataset_dir)
     recordings = fleurs.sample(available, limit)
 
@@ -47,7 +32,6 @@ def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[list[fleurs.Reco
 def predict(
     transcriber: Nemotron_3_5_AsrStreaming_0_6b_80ms, dataset_dir: Path, recordings: list[fleurs.Recording]
 ) -> tuple[list[str], float]:
-    """Transcribe the recordings one at a time, in order, each from fresh encoder states."""
     audio = (fleurs.read_audio(dataset_dir, recording) for recording in recordings)
     transcribe = functools.partial(transcriber.transcribe, language=PROMPT_LANGUAGE)
 
@@ -57,14 +41,16 @@ def predict(
 
 
 def evaluate(recordings: list[fleurs.Recording], transcripts: list[str]) -> dict[str, float]:
-    """Word and character error rates against FLEURS's raw transcriptions, with the shared English normalization."""
     references = [recording.transcription for recording in recordings]
     return speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGE)
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(__doc__, DATASET, argv)
-    mpk = parse_mpks(args.mpk).resolve(strict=True)
+    args = parse_accuracy_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=<extracted directory>")
+
+    mpk = parse_mpk(args.mpk).resolve(strict=True)
     runtime_dir = runtime_directory(
         mpk, args.resources, component="model", folder="model", marker="runtime_config.json"
     )
@@ -82,7 +68,15 @@ def main(argv: list[str] | None = None) -> int:
     metrics = evaluate(recordings, transcripts)
 
     details = {"language": PROMPT_LANGUAGE, "inference_seconds": round(inference_seconds, 1)}
-    save_report(args.output, DATASET, fleurs.SPLIT, metrics, len(recordings), available, details)
+    save_accuracy_report(
+        args.output,
+        DATASET,
+        metrics,
+        split=fleurs.SPLIT,
+        evaluated_samples=len(recordings),
+        available_samples=available,
+        details=details,
+    )
 
     return 0
 

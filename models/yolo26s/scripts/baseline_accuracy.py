@@ -1,19 +1,8 @@
-r"""Score YOLO26s's six converted FP32 heads on COCO val2017.
+"""Score YOLO26s's six converted FP32 heads on COCO val2017. See docs/local-accuracy-development.md.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up. --model-dir is the directory that step 4 of docs/getting-started.md writes. $dataset is a directory with
-val2017/ and annotations/instances_val2017.json.
-
-    python models/yolo26s/scripts/baseline_accuracy.py \
-        --model-dir build/yolo26s/onnx \
-        --dataset "coco-2017-val=$dataset" \
-        --output build/yolo26s/baseline
-
-It writes reference.json and reference-metrics.yaml to build/yolo26s/baseline.
-
-The image selection, RGB reader, category order and COCO scorer are accuracy.py's. preproc.py and boxdecode.py stand in
-for Neat's letterbox and YoloV26 BoxDecode with inference.py's defaults: the best class of each cell, no NMS and
-whole-pixel boxes. OpenCV's resize and FP64 decoding can round differently than the DevKit.
+Shares accuracy.py's image selection, RGB reader, category order, and COCO scorer. ONNX Runtime runs the heads in FP32,
+and preproc.py and boxdecode.py replace Neat's letterbox and YoloV26 BoxDecode with inference.py's defaults (best class
+per cell, no NMS, whole-pixel boxes). OpenCV resize and FP64 decoding can round differently.
 """
 
 from __future__ import annotations

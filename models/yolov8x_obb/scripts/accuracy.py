@@ -1,27 +1,16 @@
-r"""Measure YOLOv8x-obb DOTA-v1.0 oriented-box mAP with its MPK on a Modalix board.
+"""Measure YOLOv8x-obb DOTA-v1.0 oriented-box mAP on a Modalix board. See docs/getting-started.md for setup.
 
-Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/yolov8x_obb:
-
-    ~/pyneat/bin/python models/yolov8x_obb/scripts/accuracy.py \
-        --mpk model=build/yolov8x_obb/w8a8/model/yolov8x_obb_w8a8_mpk.tar.gz \
-        --dataset dota-v1-0-val=/media/nvme/datasets/dota-v1-0-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json.
-
-Evaluation protocol, after Ultralytics oriented-box detection (https://docs.ultralytics.com/tasks/obb/) and DOTA
-Task 1 as the DOTA devkit scores it (https://github.com/CAPTAIN-WHU/DOTA_devkit):
-
+Evaluation protocol, after Ultralytics OBB (https://docs.ultralytics.com/tasks/obb/) and DOTA Task 1
+(https://github.com/CAPTAIN-WHU/DOTA_devkit):
 - Split: DOTA-v1.0 val, one whole image per sample, drawn by `subset.sample` when `--limit` is set.
-- Transforms: decode to RGB ignoring EXIF orientation, as the labels do. Each image is cut into Ultralytics'
-  1024x1024 windows overlapping by 200 pixels. Each window is letterboxed to 1024x1024 with fill 114 (through Neat on
-  INT8 builds and on the CPU on BF16 builds) and scaled to [0, 1] by Neat.
-- Decoding: Neat decodes each window's DFL heads. It keeps the best class of each cell when it scores above 0.01, runs
-  Fast-NMS on probabilistic IoU at 0.7 within each class, then keeps the best 300. The boxes are mapped to original
-  image pixels, and the windows are merged class by class with Fast-NMS on probabilistic IoU at 0.3.
-- Metrics: per-class VOC 2007 11-point AP on polygon IoU, ignoring difficult objects, averaged over the classes with
-  labelled objects. dota_obb_map50 is DOTA Task 1 mAP at IoU 0.5.
-- Deviations: Ultralytics' validation keeps every class of a cell that scores above 0.01, not only the best one.
+- Transforms: decode to RGB ignoring EXIF orientation, cut into Ultralytics' 1024x1024 windows overlapping by
+  200 pixels, letterbox with fill 114 (in Neat on INT8, on CPU on BF16), and scale to [0, 1] in Neat.
+- Decoding: Neat decodes each window's DFL heads, keeps the best class per cell scoring above 0.01, runs
+  class-wise Fast-NMS on probabilistic IoU at 0.7, keeps the best 300, maps boxes to image pixels, and merges
+  windows class by class with Fast-NMS on probabilistic IoU at 0.3.
+- Metrics: per-class VOC 2007 11-point AP on polygon IoU, ignoring difficult objects, averaged over labelled
+  classes. dota_obb_map50 is DOTA Task 1 mAP at IoU 0.5.
+- Deviations: Ultralytics' validation keeps every class per cell scoring above 0.01, not only the best one.
   dota_obb_map averages the same AP over IoU 0.50 to 0.95, which DOTA Task 1 does not report.
 """
 
@@ -36,17 +25,13 @@ from calibration import IMAGE_SIZE, decode_image, tile_windows
 from inference import CLASSES, OrientedDetections, Yolov8xObb
 from model_inputs import subset
 from model_inputs.package import model_package
+from model_report.accuracy import RunnerQueue, parse_accuracy_args, parse_mpk, prefetched, save_accuracy_report
 from utils.accuracy_helpers import (
-    RunnerQueue,
     Window,
     best_overlaps,
     ground_truth,
     log_progress,
     merge,
-    parse_args,
-    parse_mpks,
-    prefetched,
-    save_report,
     window_image,
 )
 
@@ -66,10 +51,11 @@ IOU_THRESHOLDS = np.linspace(0.5, 0.95, 10)
 METRICS = ("dota_obb_map50", "dota_obb_map")
 # Windows in flight at once, the depth YOLO26n's accuracy.py uses.
 QUEUE_DEPTH = 4
+# A decoded DOTA image can exceed 150 MB, which bounds the prefetch.
+PREFETCH = 4
 
 
 def load_dataset(dataset: Path, limit: int | None) -> tuple[list[str], int]:
-    """Return the val image names to score, in sample order, and the number available."""
     available = sorted(path.name for path in (dataset / IMAGES).glob("*.jpg"))
     if len(available) != VAL_IMAGES:
         raise SystemExit(f"expected {VAL_IMAGES} DOTA-v1.0 val images, found {len(available)}")
@@ -78,16 +64,12 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[list[str], int]:
 
 
 def predict(model: Yolov8xObb, image_dir: Path, names: list[str]) -> tuple[dict[str, OrientedDetections], int, float]:
-    """Return each image's merged detections in sample order, the number of windows, and the seconds the loop took.
-
-    The timed loop includes image loading, runner startup, inference, decoding and the merge.
-    """
+    """Return merged detections per image in sample order, window count, and end-to-end loop seconds."""
 
     def load_image(name: str) -> np.ndarray:
         return decode_image((image_dir / name).read_bytes())
 
     def collect() -> None:
-        """Move the oldest queued window's boxes into its image, and merge the image after its last window."""
         nonlocal tiles
         window, sample = queue.pull()
         found = model.detections(sample.tensors, width=window.size[0], height=window.size[1])
@@ -112,7 +94,7 @@ def predict(model: Yolov8xObb, image_dir: Path, names: list[str]) -> tuple[dict[
 
     started = time.monotonic()
     with RunnerQueue(model.model, options) as queue:
-        with contextlib.closing(prefetched(load_image, names)) as images:
+        with contextlib.closing(prefetched(load_image, names, prefetch=PREFETCH)) as images:
             for name, image in zip(names, images, strict=True):
                 height, width = image.shape[:2]
                 windows = tile_windows(width, height)
@@ -137,7 +119,7 @@ def predict(model: Yolov8xObb, image_dir: Path, names: list[str]) -> tuple[dict[
 
 
 def merge_windows(window_rows: list[np.ndarray]) -> OrientedDetections:
-    """Merge one image's [x, y, w, h, angle, score, class] rows, one array per window, all in image pixels."""
+    """Merge one image's [x, y, w, h, angle, score, class] rows across windows in image pixels."""
     merged = merge(np.concatenate(window_rows))
     boxes = merged[:, :5]
 
@@ -149,7 +131,6 @@ def merge_windows(window_rows: list[np.ndarray]) -> OrientedDetections:
 def evaluate(
     detections: dict[str, OrientedDetections], label_dir: Path
 ) -> tuple[dict[str, float], dict[str, float], float]:
-    """Return the metrics and each class's AP50 over every sampled image, and the seconds scoring took."""
     started = time.monotonic()
     metrics, class_ap50 = score(detections, label_dir)
     scoring_seconds = time.monotonic() - started
@@ -158,7 +139,6 @@ def evaluate(
 
 
 def score(detections: dict[str, OrientedDetections], label_dir: Path) -> tuple[dict[str, float], dict[str, float]]:
-    """Return dota_obb_map50 and dota_obb_map over the classes with labelled objects, and each class's AP50."""
     found = {label: [] for label in range(len(CLASSES))}
     difficult_flags = []
     positives = np.zeros(len(CLASSES), dtype=np.int64)
@@ -199,15 +179,12 @@ def score(detections: dict[str, OrientedDetections], label_dir: Path) -> tuple[d
 
 
 def class_ap(best: np.ndarray, truth: np.ndarray, truth_difficult: np.ndarray, positives: int, threshold: float):
-    """DOTA Task 1 AP of one class at one IoU threshold from its detections in descending score order.
-
-    A detection is correct when its best truth is above threshold, not difficult and not already found. It is
-    ignored when that truth is difficult, and wrong otherwise.
-    """
+    """DOTA Task 1 AP for one class at one IoU threshold from detections in descending score order."""
     above = best > threshold
     difficult = np.zeros_like(above)
     difficult[above] = truth_difficult[truth[above]]
 
+    # Matches to difficult truths are ignored as neither hits nor false positives.
     counted = np.flatnonzero(above & ~difficult)
     correct = np.zeros_like(above)
     correct[counted[np.unique(truth[counted], return_index=True)[1]]] = True
@@ -218,14 +195,14 @@ def class_ap(best: np.ndarray, truth: np.ndarray, truth_difficult: np.ndarray, p
 
 
 def voc07_ap(recall: np.ndarray, precision: np.ndarray) -> float:
-    """VOC 2007 11-point AP, as DOTA Task 1 scores: the mean best precision at recall 0, 0.1, ..., 1 or more."""
+    """VOC 2007 11-point AP: mean best precision at recall 0.0, 0.1, ..., 1.0."""
     points = [precision[recall >= t].max() if (recall >= t).any() else 0.0 for t in np.arange(0.0, 1.1, 0.1)]
     return float(np.mean(points))
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     names, available = load_dataset(args.dataset_dir, args.limit)
 
@@ -237,17 +214,20 @@ def main(argv: list[str] | None = None) -> int:
 
     metrics, class_ap50, scoring_seconds = evaluate(detections, args.dataset_dir / LABELS)
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         metrics,
         split="val",
         evaluated_samples=len(names),
         available_samples=available,
-        tiles=tiles,
-        detections=sum(len(predicted.scores) for predicted in detections.values()),
-        class_ap50=class_ap50,
-        inference_seconds=inference_seconds,
-        scoring_seconds=scoring_seconds,
+        details={
+            "tiles": tiles,
+            "detections": sum(len(predicted.scores) for predicted in detections.values()),
+            "class_ap50": class_ap50,
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
     )
 
     return 0

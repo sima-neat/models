@@ -11,6 +11,7 @@ import pytest
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
+from model_utils.onnx_graph import validate_export
 
 OPSET = onnx_opset_version()
 ROOT = Path(__file__).resolve().parents[4]
@@ -46,7 +47,8 @@ def test_output_agreement(case, converter: ModuleType, helpers: ModuleType):
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, helpers: ModuleType):
+def test_fixed_onnx_interface(tmp_path, case, helpers: ModuleType, load_script: Callable[[str], ModuleType]):
+    surgery = load_script("surgery")
     helper = onnx.helper
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in helpers.INTERFACE.items()
@@ -76,10 +78,10 @@ def test_fixed_onnx_interface(tmp_path, case, helpers: ModuleType):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        helpers.validate_export(path)
+        validate_export(path, {surgery.INPUT: surgery.INPUT_SHAPE}, surgery.OUTPUT_SHAPES)
     else:
         with pytest.raises(ValueError):
-            helpers.validate_export(path)
+            validate_export(path, {surgery.INPUT: surgery.INPUT_SHAPE}, surgery.OUTPUT_SHAPES)
 
 
 def _shapes(values) -> list[tuple[str, list[int]]]:

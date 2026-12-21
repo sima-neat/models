@@ -31,7 +31,7 @@ from surgery import (
 def compare_encoder(
     graph: Path, model: Any, window: Window, seeds: range, *, atol: float, rtol: float, threads: int
 ) -> float:
-    """Compare the exported encoder with the upstream model on one seeded window per seed; the largest difference."""
+    """Compare the exported encoder with the upstream model on one seeded window per seed and return max difference."""
     import torch
 
     encoder = session(graph, threads)

@@ -1,15 +1,6 @@
-"""Fold the official Depth Anything V2 Small ONNX with surgery.py, also with batched attention projections, and check
-both graphs against the official ONNX in ONNX Runtime.
+"""Fold the official Depth Anything V2 Small ONNX with surgery.py and verify parity in ONNX Runtime.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/depth_anything_v2_small default build/depth_anything_v2_small/onnx
-
-It writes build/depth_anything_v2_small/onnx/model.onnx and model_batched.onnx and prints
-
-    Seeded ONNX Runtime depth check against the official ONNX passed with seeds 1-5, largest differences
-    model.onnx ..., model_batched.onnx ...: .../model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import shutil
@@ -19,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session
 from surgery import INPUT, INPUT_SHAPE, OUTPUT, prepare_model
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -57,9 +49,7 @@ def validate_source(source):
 
 def compare_with_official(official, graph):
     """Compare the depth of a rewritten graph with the official ONNX on each seed and return the largest difference."""
-    import onnxruntime as ort
-
-    sessions = [ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]) for path in (official, graph)]
+    sessions = [open_session(path) for path in (official, graph)]
     largest_difference = 0.0
     for seed in SEEDS:
         pixels = np.random.default_rng(seed).normal(size=INPUT_SHAPE).astype(np.float32)

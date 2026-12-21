@@ -1,20 +1,7 @@
-r"""Score LightGlue's converted FP32 ONNX on yfcc100m-keypoints val with accuracy.py's pose scorer.
+"""Score LightGlue SuperPoint's converted FP32 ONNX graph on yfcc100m-keypoints val.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
-up, with models/lightglue_superpoint/scripts/requirements-accuracy.txt installed. --model-dir is the directory that step
-4 of docs/getting-started.md writes. $dataset is a directory with annotations/images.txt, annotations/pairs_val.txt and
-the val/ features.
-
-    python models/lightglue_superpoint/scripts/baseline_accuracy.py \
-        --model-dir build/lightglue_superpoint/onnx \
-        --dataset "yfcc100m-keypoints-val=$dataset" \
-        --output build/lightglue_superpoint/baseline
-
-It writes reference.json and reference-metrics.yaml to build/lightglue_superpoint/baseline.
-
-Use accuracy.py's usable pairs, seeded draw and pose AUC, the stored SuperPoint keypoints and descriptors, and
-calibration.py's input encoding and mutual matching, which infer() applies on the DevKit. Only the execution differs:
-ONNX Runtime takes the inputs channels-first and returns the assignment transposed.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's usable pairs, pose AUC scorer, and
+calibration.py's input encoding and mutual matching; replaces Neat with channels-first FP32 ONNX Runtime on model.onnx.
 """
 
 from __future__ import annotations
@@ -42,8 +29,6 @@ def open_matcher(graph: Path) -> ort.InferenceSession:
 
 
 def matcher(session: ort.InferenceSession) -> accuracy.MatchIndices:
-    """Match one pair of stored features, the callable accuracy.evaluate scores."""
-
     def match_indices(image0: accuracy.ImageFeatures, image1: accuracy.ImageFeatures) -> np.ndarray:
         inputs = calibration.matcher_inputs(image0, image1)
         # The ONNX takes channels-first tensors and writes assignment[i, j] at [0, j, 0, i].

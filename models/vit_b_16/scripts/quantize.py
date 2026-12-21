@@ -1,8 +1,4 @@
-"""The Model Compiler's quantization settings for each ViT-B/16 precision.
-
-compile.py imports quantization_config and passes it to quantize(). Both precisions keep BF16 activations, which need
-no calibration. AFE is imported inside the function, so the module loads on a host without the Model Compiler.
-"""
+"""Provide compile.py with ViT-B/16's Model Compiler quantization settings."""
 
 from __future__ import annotations
 
@@ -13,7 +9,7 @@ if TYPE_CHECKING:
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for one component."""
+    # Deferred so host tests can import this module without the Model Compiler.
     from afe.apis.defines import QuantizationParams, SkipCalibration, bfloat16_scheme, quantization_scheme
 
     precision = parameters.get("precision")

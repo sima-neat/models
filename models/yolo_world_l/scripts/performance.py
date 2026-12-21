@@ -1,22 +1,6 @@
-r"""Benchmark YOLO-World L's BF16 text encoder and its detector separately with Neat and save one report.
+"""Benchmark YOLO-World L's BF16 text encoder and detector separately with Neat Core.
 
-An application encodes its prompts once, so the two get separate measurements. The text encoder runs one tokenized
-prompt. The detector runs a COCO image with the 80 COCO names already encoded, through Neat's YOLOv8 box decoder.
-Neat's image preprocessing takes only models with one input, and the detector also takes the prompt vectors and mask,
-so its image is letterboxed and scaled on the CPU before the timing.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
-Run from /media/nvme/neat-tests/yolo_world_l.
-
-    build=build/yolo_world_l/w16a16_w8a8_mixed
-    ~/pyneat/bin/python models/yolo_world_l/scripts/performance.py \
-        --mpk text_encoder=$build/text_encoder/yolo_world_l_w16a16_w8a8_mixed_text_encoder_mpk.tar.gz \
-        --mpk detector=$build/detector/yolo_world_l_w16a16_w8a8_mixed_detector_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with each component's measurement, text_encoder-benchmark-report.json
-and detector-benchmark-report.json, beside it.
+See docs/getting-started.md for DevKit setup and benchmark commands.
 """
 
 # Copied from models/yolo_world_s/scripts/performance.py
@@ -27,10 +11,12 @@ import model_report
 import numpy as np
 import pyneat
 from inference import PromptEmbeddings, YoloWorldL
+from model_report.performance import parse_mpks, parse_multi_performance_args
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args, parse_mpks, prompt_runtime_dirs
+from utils.performance_helpers import load_inputs, prompt_runtime_dirs
 
+COMPONENTS = ("text_encoder", "detector")
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
 TEXT_PROMPT = "person"
@@ -84,8 +70,11 @@ def benchmark_detector(
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
-    mpks = parse_mpks(args.mpk)
+    args = parse_multi_performance_args(__doc__, argv)
+    if args.dataset_id != "coco-2017-val":
+        raise SystemExit("expected coco-2017-val")
+
+    mpks = parse_mpks(args.mpk, COMPONENTS)
 
     names, image_path, frame = load_inputs(args.dataset_dir, ANNOTATIONS, IMAGES, YoloWorldL.PROMPT_SLOTS)
     runtime_dirs = prompt_runtime_dirs(mpks, args.resources)

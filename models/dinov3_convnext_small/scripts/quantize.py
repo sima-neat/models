@@ -1,9 +1,4 @@
-"""How DINOv3 ConvNeXt Small is quantized: the Model Compiler configuration for each declared precision.
-
-compile.py imports quantization_config for its one component; no other stage imports this module. Every build keeps
-BF16 activations, which take no calibrated ranges, and no build marks mixed-precision regions. AFE is imported inside
-the function, so the module loads on a host without the Model Compiler.
-"""
+"""Provide compile.py with DINOv3 ConvNeXt Small's AFE quantization configurations."""
 
 from __future__ import annotations
 
@@ -14,7 +9,6 @@ if TYPE_CHECKING:
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for one component. BF16 activations need no calibrated ranges."""
     from afe.apis.defines import QuantizationParams, SkipCalibration, bfloat16_scheme, quantization_scheme
 
     precision = parameters["precision"]

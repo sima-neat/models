@@ -19,7 +19,6 @@ def weight_shapes(
     head_size: int,
     rotary_embedding: str,
 ) -> dict[str, list[int]]:
-    """The expected shape of every load_weights entry: timm's DINOv3 ViT-H+/16 state dict and the rotary embedding."""
     shapes = {
         "cls_token": [1, 1, hidden_size],
         "reg_token": [1, registers, hidden_size],
@@ -53,18 +52,14 @@ def weight_shapes(
 
 
 def save_export(exported: Path, path: Path, weights_file: str) -> None:
-    """Save exported to path, with the weights, above protobuf's 2 GB limit, in one external data file beside it.
-
-    torch has folded the constants. onnxsim in the conversion environment cannot read a model above 2 GB; on ViT-S+/16
-    it only turns torch's Constant nodes into initializers and drops its Identity nodes, and changes no output.
-    """
+    # Weights exceed protobuf's 2 GB limit and onnxsim cannot read models above 2 GB, so torch already folded
+    # constants and we repack the external tensors into one file beside path.
     onnx.save(
         onnx.load(exported), path, save_as_external_data=True, all_tensors_to_one_file=True, location=weights_file
     )
 
 
 def validate_export(path: Path, interface: dict[str, list[int]]) -> None:
-    """Check the exported ONNX opset, input/output shapes and dtypes, and absence of dynamic shape ops."""
     model = onnx.load(path, load_external_data=False)
     # From the path, the checker finds the external data beside the file.
     onnx.checker.check_model(path)

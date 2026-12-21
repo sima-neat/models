@@ -101,10 +101,10 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) 
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        converter.validate_export(path, converter.INTERFACE)
+        converter.validate_export(path, converter.INPUTS, converter.OUTPUT)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path, converter.INTERFACE)
+            converter.validate_export(path, converter.INPUTS, converter.OUTPUT)
 
 
 def test_initializer_sharing_merges_identical_weights(load_script: Callable[[str], ModuleType]) -> None:
@@ -159,4 +159,4 @@ def test_converted_graph_is_the_static_matcher_surgery_exports(
     assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT.items())
     # validate_export also requires float32 values and every weight inside the file.
     converter = load_script("convert")
-    converter.validate_export(converted, converter.INTERFACE)
+    converter.validate_export(converted, converter.INPUTS, converter.OUTPUT)

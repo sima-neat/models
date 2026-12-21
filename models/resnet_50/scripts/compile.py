@@ -1,32 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the pinned ResNet-50 ONNX source into a Modalix MPK and measure its numerical fidelity.
+"""Compile the pinned ResNet-50 ONNX source into a Modalix MPK and measure its numerical fidelity.
 
-The source is compiler-ready, so the model has no conversion. Run it from the repository root in a Model Compiler
-environment with this checkout installed (step 5 of docs/getting-started.md). Fetch the verified ONNX file with
-model-registry and jq. Use the same ImageNet calibration set for both arguments. It can be an archive or a directory
-with at least 20 .jpeg images in cal2012/. Calibration draws 20 images and fidelity draws 5. Both use seed 42 and
-the two draws can overlap.
-
-    source="$(model-registry fetch models/resnet_50 --json | jq -r .path)"
-    calibration="$(model-registry fetch-calibration models/resnet_50 \
-        --build-profile w8a8 --component model --json | jq -r .path)"
-
-    python models/resnet_50/scripts/compile.py \
-        --model "$source" \
-        --build-profile w8a8 \
-        --dataset "$calibration" \
-        --fidelity-dataset "$calibration" \
-        --output-dir build/resnet_50/w8a8
-
-It writes these files under build/resnet_50/w8a8:
-
-    model/resnet_50_w8a8.sima         the quantized model, reloaded for the compile and fidelity
-    model/resnet_50_w8a8_mpk.tar.gz   the audited MPK
-    fidelity.json                     the fidelity report, written after the compile
-
-Pass the model folder to inference.py as the model package, and its MPK to the benchmarks as --mpk. For w16a16 and
-w8a16, leave out --dataset: they read no calibration images, so a directory then needs only 5. The script stops when
-model/ already exists in the output directory, including one a failed run left, so give each build its own --output-dir.
+See docs/getting-started.md for environment setup and commands.
 """
 
 from __future__ import annotations
@@ -43,27 +18,27 @@ from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
 from calibration import fidelity_samples, prepare_calibration_data
 from model_utils.compile import (
+    audit_float32_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
     parse_arguments,
     temporary_build_dir,
 )
+from model_utils.fidelity import measure_fidelity
 from quantize import quantization_config
 from sima_utils.data.data_generator import DataGenerator
-from utils.compile_helpers import audit_mpk, measure_fidelity
 
 LOG = logging.getLogger("resnet_50.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "resnet_50"
 COMPONENT_ID = "model"
+CLASSES = 1000
+OUTPUT = "logits"
 
 
 def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, AfeModel]:
-    """Quantize and compile the pinned graph for one build profile.
-
-    Returns the audited MPK and the quantized model it was compiled from, which main() compares with the ONNX.
-    """
+    """Quantize and compile the graph, returning the audited MPK and reloaded model."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     # Resolved first, so an unsupported precision stops before any output exists.
     config = quantization_config(parameters)
@@ -105,7 +80,9 @@ def compile_model(source: Path, component_dir: Path, profile_id: str, dataset: P
         saved.compile(output_path=str(build_dir), log_level=compiler_log_level())
 
         compiled = find_one_mpk(build_dir)
-        audit_mpk(compiled, parameters)
+        # INT8 activations end in a dequantize and BF16 activations in a cast, so every build returns float32 logits.
+        output_kernel = "dequantization_transform" if parameters["precision"] == "w8a8" else "cast_transform"
+        audit_float32_single_mla_mpk(compiled, {input_name: input_shape}, [(1, CLASSES)], output_kernel=output_kernel)
         archive = component_dir / compiled.name
         shutil.copy2(compiled, archive)
 
@@ -121,8 +98,9 @@ def main() -> int:
     archive, quantized = compile_model(source, output_dir / COMPONENT_ID, profile_id, arguments.dataset)
     print(f"Compiled MPK: {archive}", flush=True)
 
+    input_name = str(component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)["input_name"])
     samples = fidelity_samples(arguments.fidelity_dataset)
-    measure_fidelity(source, quantized, profile_id, samples, output_dir)
+    measure_fidelity(MODEL_DIR, source, quantized, profile_id, samples, input_name, [OUTPUT], output_dir)
 
     return 0
 

@@ -1,14 +1,6 @@
-"""Build LightStereo-S for the MLA from the pinned OpenStereo checkpoint and export it to ONNX.
+"""Rebuild LightStereo-S for the MLA (correlation, padding, instance norm, regression, upsampling) and export to ONNX.
 
-The network keeps OpenStereo's module names, so the weights load strictly. Its export path replaces five operations
-the MLA cannot run with exact rewrites: the correlation cost volume, the edge padding of the backbone's last
-convolution, instance normalization, disparity regression and the context upsampling. The export takes one 540x1920
-side-by-side frame, [left | right], repeats each view's top row four times as OpenStereo's RightTopPad pads Scene Flow
-views to 544x960, runs the two views through the network, and crops the disparity back to the 540x960 left view.
-
-convert.py calls prepare_model, which exports the graph, and compares it with the network built with OpenStereo's own
-operations on seeded synthetic pairs. compile.py compiles the published graph and imports only its interface from
-here, and quantize.py marks the read-out a mixed build runs BF16.
+convert.py calls prepare_model and verifies parity against OpenStereo. compile.py imports the interface.
 """
 
 from __future__ import annotations
@@ -17,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants, validate_export
 from scene_flow import HEIGHT, INPUT, WIDTH
-from utils import surgery_helpers as graph
 
 # cfgs/lightstereo/lightstereo_s_sceneflow.yaml pads each view to 544x960 above its first row (RightTopPad).
 PADDED_HEIGHT = 544
@@ -45,7 +37,7 @@ FORBIDDEN_OPS = {
 
 
 def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
-    """Export the rewritten network from the OpenStereo checkpoint to output_dir/model.onnx; return its path."""
+    """Export the rewritten network from the OpenStereo checkpoint to output_dir/model.onnx and return its path."""
     import torch
 
     torch.set_num_threads(4)
@@ -61,16 +53,15 @@ def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    graph.fold_constants(output_path, INPUT, INTERFACE[INPUT])
-    graph.validate_export(output_path, INTERFACE, FORBIDDEN_OPS)
+    fold_constants(output_path, {INPUT: INTERFACE[INPUT]})
+    validate_export(output_path, {INPUT: INTERFACE[INPUT]}, {OUTPUT: INTERFACE[OUTPUT]}, forbidden_ops=FORBIDDEN_OPS)
     return output_path
 
 
 def build_network(export: bool) -> Any:
     """Build LightStereo-S with OpenStereo's module names and timm's MobileNetV2 names, so its weights load strictly.
 
-    With ``export`` the forward pass uses the exact rewrites; without it, OpenStereo's own operations, as the
-    reference. torch is imported here so the tests can load this script without it.
+    With ``export`` the forward pass uses the exact rewrites, otherwise OpenStereo's own operations as reference.
     """
     from collections import OrderedDict
     from functools import partial

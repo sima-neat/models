@@ -1,8 +1,4 @@
-"""Split D-FINE Nano at proposal selection and adapt the decoder for compilation.
-
-convert.py checks the split graphs against the original export. compile.py reads
-the component interfaces below. quantize.py owns mixed-precision settings.
-"""
+"""Split D-FINE Nano at proposal selection and rewrite the decoder for compilation for convert.py."""
 
 from __future__ import annotations
 

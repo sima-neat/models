@@ -1,34 +1,8 @@
 #!/usr/bin/env python3
-r"""Compile the converted RF-DETR Seg Medium backbone and decoder ONNX into one Modalix MPK each, and measure the
-quantized pipeline's fidelity.
+"""Compile the converted RF-DETR Seg Medium backbone and decoder into Modalix MPKs and measure numerical fidelity.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the two graphs the conversion wrote (step 4). $calibration is the coco-2017-cal archive
-that step 3 fetches, or a directory. The build draws from its .jpg, .jpeg and .webp images under cal2017/, at any
-depth, or from all of them when it has no cal2017/, and needs at least 55 of those. Pass it as both datasets: the
-build shuffles those image names with seed 42, calibrates on positions 0 to 19 and compares fidelity on positions 50
-to 54, and stops if the two paths differ.
-
-    python models/rf_detr_seg_medium/scripts/compile.py \
-        --model build/rf_detr_seg_medium/onnx/backbone.onnx \
-        --model build/rf_detr_seg_medium/onnx/decoder.onnx \
-        --build-profile w8a16_w16a16 \
-        --dataset "$calibration" \
-        --fidelity-dataset "$calibration" \
-        --output-dir build/rf_detr_seg_medium/w8a16_w16a16
-
-Each step runs in its own process. The W8A16 backbone compiles without calibration, then runs the 20 calibration
-images; the decoder calibrates on its features and the top 200 proposals the host selects from them. The run writes,
-under build/rf_detr_seg_medium/w8a16_w16a16:
-
-    backbone/rf_detr_seg_medium_w8a16_w16a16_backbone_mpk.tar.gz
-    decoder/rf_detr_seg_medium_w8a16_w16a16_decoder_mpk.tar.gz
-    fidelity.json
-    compile-outputs.json
-
-Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
-and the benchmarks take each MPK as an --mpk. w8a16_w8a8_mixed instead compiles a W8A8 decoder from a copy with BF16
-regions marked by quantize.apply_mixed_precision.
+See docs/getting-started.md for environment setup and compile commands, and "Prepare a local build for inference" in
+docs/local-development.md to assemble the package.
 """
 
 from __future__ import annotations
@@ -53,20 +27,21 @@ from calibration import (
 )
 from model_registry.model import load_model as load_metadata
 from model_utils.compile import (
+    audit_float32_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
     parse_arguments,
+    run_in_subprocess,
     temporary_build_dir,
 )
 from model_utils.fidelity import write_fidelity_report
 from quantize import apply_mixed_precision, component_bf16_regions, quantization_config, require_mixed_precision
 from sima_utils.data.data_generator import DataGenerator
-from surgery import BOUNDARY_SHAPES, FEATURES, INPUT, INPUT_SHAPE, OUTPUTS, PROPOSALS
+from surgery import BOUNDARY_SHAPES, BOXES, FEATURES, INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, PROPOSALS, SCORES
 from utils.compile_helpers import (
     BACKBONE_OUTPUTS,
     BackboneOutputs,
-    audit_mpk,
     component_name,
     features_to_nchw,
     fidelity_samples,
@@ -74,7 +49,6 @@ from utils.compile_helpers import (
     marked_graph_paths,
     masks_to_nchw,
     pipeline_description,
-    run_in_subprocess,
     save_marked_graph,
     save_outputs,
     save_reference,
@@ -84,6 +58,13 @@ from utils.compile_helpers import (
 MODEL_DIR = Path(__file__).resolve().parents[1]
 # Precisions with BF16 activations. Their layer norms keep FP32 intermediates, as every measured build did.
 A16_PRECISIONS = ("w8a16", "w16a16")
+COMPONENT_SHAPES = {
+    "backbone": ({INPUT: INPUT_SHAPE}, [BOUNDARY_SHAPES[name] for name in (FEATURES, SCORES, BOXES)]),
+    "decoder": (
+        {name: BOUNDARY_SHAPES[name] for name in (FEATURES, PROPOSALS)},
+        [OUTPUT_SHAPES[name] for name in OUTPUTS],
+    ),
+}
 COMPONENT_IDS = ("backbone", "decoder")
 
 
@@ -287,7 +268,7 @@ def compile_component(quantized: Any, build_dir: Path, component_id: str, precis
     )
 
     archive = find_one_mpk(build_dir)
-    audit_mpk(archive, component_id)
+    audit_float32_single_mla_mpk(archive, *COMPONENT_SHAPES[component_id])
 
     return archive
 

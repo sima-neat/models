@@ -1,16 +1,6 @@
-r"""Benchmark YOLOv8m-seg's compiled MPK with Neat's YoloV8Seg decoder on a COCO image and save its report.
+"""Benchmark YOLOv8m-seg's compiled MPK with Neat's YoloV8Seg decoder on a COCO image.
 
-Core times Neat's letterbox, the MPK and the decoder, which returns boxes and 160x160 masks. It does not time the CPU
-step that infer() adds, restoring each mask to frame pixels.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolov8m_seg.
-
-    ~/pyneat/bin/python models/yolov8m_seg/scripts/performance.py \
-        --mpk build/yolov8m_seg/w8a8/model/yolov8m_seg_w8a8_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+See docs/getting-started.md for DevKit setup and benchmark commands.
 """
 
 # Copied from models/yolov8n_seg/scripts/performance.py
@@ -21,9 +11,9 @@ import model_report
 import numpy as np
 import pyneat
 from inference import Yolov8mSeg
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
 
 IMAGES = "val2017"
 
@@ -54,8 +44,8 @@ def benchmark(segmenter: Yolov8mSeg, frame: np.ndarray, image_name: str) -> mode
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
-    image, frame = load_inputs(args.dataset_dir, IMAGES)
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, IMAGES)
 
     with model_package("yolov8m_seg", {"model": args.mpk}) as model_package_dir:
         with Yolov8mSeg(model_package_dir) as segmenter:

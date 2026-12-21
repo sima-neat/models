@@ -1,11 +1,6 @@
-r"""Count matches between two images with SuperPoint Open and LightGlue SiMa on a Modalix DevKit.
+"""Match SuperPoint Open keypoints between two images with LightGlue SiMa on a DevKit.
 
-Keep both scripts at models/<id>/scripts/inference.py. From the directory above models/, run
-
-    python -m models.lightglue_sima.scripts.inference \
-        --model-package-dir ./superpoint_open ./lightglue_sima --input image_a.jpg image_b.jpg
-
-Unzip each package into its own folder. Both images must yield 512 keypoints.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 from __future__ import annotations
@@ -75,7 +70,6 @@ class LightglueSima:
     )
 
     def __init__(self, model_package_dir: str | Path) -> None:
-        """Load the matcher from the directory created by unzipping the LightGlue SiMa package."""
         mpk = self._find_mpk(Path(model_package_dir))
         options = pyneat.ModelOptions()
         options.preprocess.kind = pyneat.InputKind.Tensor
@@ -93,34 +87,23 @@ class LightglueSima:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, features_a: _Features, features_b: _Features, *, timeout_ms: int = 120_000) -> Matches:
-        """Match one pair of images synchronously.
-
-        Args:
-            features_a: SuperPoint Open features with the LightGlueV1 profile. Supply image_size
-                (640, 480), keypoints [512, 2] in (x, y) pixels of that grid and aligned float32
-                unit descriptors [512, 256]. Keypoint scores are unused.
-            features_b: The same fields for the second image.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned matches that survive later calls and close().
-        """
+        """Match two sets of 512 SuperPoint Open features (640x480, LightGlueV1 profile) and return mutual matches."""
         tensors = self.input_tensors(features_a, features_b)
         if self._runner is None:
             self._runner = self.model.build(tensors)
 
         try:
             outputs = self._runner.run(tensors, timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
             self.close()
             raise
+
         if len(outputs) != 1:
             raise RuntimeError(f"expected one LightGlue assignment tensor, got {len(outputs)}")
 
@@ -128,7 +111,6 @@ class LightglueSima:
 
     @classmethod
     def input_tensors(cls, features_a: _Features, features_b: _Features) -> list[pyneat.Tensor]:
-        """Encode both images and copy the four inputs into EV74 memory in model order."""
         center = np.asarray(cls.IMAGE_SIZE) / 2
         scale = max(center)
         tensors = []
@@ -193,7 +175,6 @@ class LightglueSima:
 
         indices = np.stack([rows[keep], best_b[keep]], axis=1)
         scores = scores[keep]
-        indices.flags.writeable = scores.flags.writeable = False
 
         return Matches(indices, scores)
 
@@ -203,11 +184,10 @@ class LightglueSima:
             raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) == 1 and mpks[0].is_file() and mpks[0].match("lightglue_sima_?*_mpk.tar.gz"):
-            return mpks[0]
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
-        found = ", ".join(path.name for path in mpks) or "none"
-        raise ValueError(f"expected one lightglue_sima model MPK in {model_package_dir}, found {found}")
+        return mpks[0]
 
 
 class _Features(Protocol):
@@ -232,38 +212,39 @@ class Features:
 
 @dataclass(frozen=True, eq=False)
 class Matches:
-    """Read-only mutual matches, possibly empty.
-
-    Attributes:
-        indices: Integer [M, 2] zero-based keypoint indices in images A and B respectively.
-        scores: Float32 [M] assignment scores in the same order.
-    """
+    """Mutual matches: int [M, 2] keypoint index pairs in images A and B, and float32 [M] scores."""
 
     indices: np.ndarray
     scores: np.ndarray
 
 
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
-        "--model-package-dir", type=Path, required=True, nargs=2, metavar=("SUPERPOINT_OPEN", "LIGHTGLUE_SIMA")
+        "--model-package-dir",
+        type=Path,
+        required=True,
+        nargs=2,
+        metavar=("SUPERPOINT_OPEN", "LIGHTGLUE_SIMA"),
+        help="directories of the extracted SuperPoint Open and LightGlue SiMa packages",
     )
-    parser.add_argument("--input", type=Path, required=True, nargs=2, metavar=("A", "B"))
+    parser.add_argument(
+        "--input", type=Path, required=True, nargs=2, metavar=("A", "B"), help="two image files to match"
+    )
     args = parser.parse_args(argv)
 
     if SuperpointOpen is None:
         parser.error("the two-image example requires OpenCV and models.superpoint_open.scripts.inference")
 
     extractor_dir, matcher_dir = args.model_package_dir
-    image_a, image_b = map(_read_rgb, args.input)
+    images = []
+    for path in args.input:
+        bgr = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if bgr is None:
+            raise SystemExit(f"could not read image: {path}")
+        images.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+
+    image_a, image_b = images
     # One extractor takes both images, so its limits cover the larger width and the larger height.
     max_frame_width = max(image_a.shape[1], image_b.shape[1])
     max_frame_height = max(image_a.shape[0], image_b.shape[0])

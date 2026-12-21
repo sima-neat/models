@@ -1,15 +1,6 @@
-r"""Measure YOLO-World S COCO bounding-box AP and AR with its text encoder and detector MPKs on a Modalix board.
+"""Measure YOLO-World S COCO bounding-box AP and AR with its text encoder and detector MPKs on a Modalix board.
 
-Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/yolo_world_s:
-
-    build=build/yolo_world_s/w16a16_w8a8_mixed
-    ~/pyneat/bin/python models/yolo_world_s/scripts/accuracy.py \
-        --mpk text_encoder=$build/text_encoder/yolo_world_s_w16a16_w8a8_mixed_text_encoder_mpk.tar.gz \
-        --mpk detector=$build/detector/yolo_world_s_w16a16_w8a8_mixed_detector_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json.
+See docs/getting-started.md for DevKit setup and accuracy commands.
 
 Protocol, after Ultralytics' COCO validation of YOLO-Worldv2 (https://docs.ultralytics.com/models/yolo-world/):
 
@@ -35,20 +26,17 @@ import cv2
 import numpy as np
 from faster_coco_eval import COCO, COCOeval_faster
 from model_inputs import subset
-from model_inputs.package import model_package
-from model_report import log
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
-    coco_rows,
-    coco_stats,
     log_progress,
-    parse_args,
+    parse_accuracy_args,
     parse_mpks,
     prefetched,
-    prompt_runtime_dirs,
-    save_prompt_embeddings,
-    save_report,
+    save_accuracy_report,
 )
+from model_inputs.package import model_package
+from model_report import log
+from utils.accuracy_helpers import coco_rows, coco_stats, prompt_runtime_dirs, save_prompt_embeddings
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -58,6 +46,7 @@ except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise
 
+COMPONENTS = ("text_encoder", "detector")
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
 COCO_CLASS_COUNT = 80
@@ -117,8 +106,7 @@ def predict(
         return model.prepare_image(decode_rgb(path.read_bytes()))
 
     def collect() -> None:
-        """Decode the oldest queued result into COCO rows."""
-        name, (record, geometry), sample = queue.pull()
+        (name, record, geometry), sample = queue.pull()
         try:
             boxes = model.detections(sample.tensors, geometry, prompt_embeddings)
         except Exception:
@@ -133,7 +121,7 @@ def predict(
 
     rows = []
     started = time.monotonic()
-    with RunnerQueue(model.detector, options, model.INFERENCE_TIMEOUT_MS) as queue:
+    with RunnerQueue(model.detector, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as queue:
         with contextlib.closing(prefetched(prepare_image, records)) as prepared_images:
             for count, (record, (image, geometry)) in enumerate(zip(records, prepared_images, strict=True), start=1):
                 inputs = model.detector_inputs(image, prompt_embeddings)
@@ -141,7 +129,7 @@ def predict(
                     collect()
 
                 name = f"image {count}/{len(records)}: {record['file_name']} (COCO id {record['id']})"
-                queue.push(inputs, name, (record, geometry))
+                queue.push(inputs, (name, record, geometry))
 
         queue.close_input()
         while queue.in_flight:
@@ -183,8 +171,8 @@ def evaluate(ground_truth: COCO, detections: np.ndarray, image_ids: list[int]) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpks = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
 
     log(f"OpenCV {cv2.__version__}, NumPy {np.__version__}")
     ground_truth, image_ids, available, prompt_names, categories = load_dataset(args.dataset_dir, args.limit)
@@ -203,15 +191,18 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         stats,
         split=IMAGES,
         evaluated_samples=len(image_ids),
         available_samples=available,
-        detections=len(detections),
-        inference_seconds=inference_seconds,
-        scoring_seconds=scoring_seconds,
+        details={
+            "detections": len(detections),
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
     )
 
     return 0

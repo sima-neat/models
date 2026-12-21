@@ -1,23 +1,6 @@
-"""Export Parakeet TDT 0.6B v3's encoder for one fixed audio window, its predictor and its joiner from the pinned
-checkpoint with surgery.py, with the files the application reads beside them.
+"""Export Parakeet TDT 0.6B v3's encoder, predictor, joiner and runtime assets with surgery.py and verify parity.
 
-1. surgery.py rewrites the encoder in PyTorch, exports the graphs and writes runtime_config.json.
-2. Checks the graphs against the upstream model on seeded inputs.
-3. Writes upstream's tokenizer and processor configuration unchanged, and the mel filters and analysis window the
-   upstream feature extractor computes at load time with librosa, and checks that those arrays reproduce the
-   extractor on seeded recordings.
-4. Moves the declared conversion outputs, with model.onnx.ext, which holds the encoder's weights, from a temporary
-   directory into --output-dir only once every check passed.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/parakeet_tdt_0_6b_v3 default build/parakeet_tdt_0_6b_v3/onnx
-
-It writes build/parakeet_tdt_0_6b_v3/onnx/model.onnx with the other declared outputs and prints
-
-    Upstream PyTorch/ONNX check and upstream log-mel check passed with seeds 440-442, largest encoder difference
-    <difference>: .../build/parakeet_tdt_0_6b_v3/onnx/model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import tempfile

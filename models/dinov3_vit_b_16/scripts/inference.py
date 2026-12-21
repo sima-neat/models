@@ -1,10 +1,6 @@
 """Extract image and patch embeddings from one image with DINOv3 ViT-B/16 on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into dinov3/. Then run
-
-    python inference.py --model-package-dir dinov3 --input frame.jpg
-
-The command prints the shapes and L2 norm of the class embedding and patch embeddings.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/dinov3_vit_s_16/scripts/inference.py
@@ -23,11 +19,7 @@ import pyneat
 
 
 class Dinov3VitB16:
-    """Extracts DINOv3 ViT-B/16 class and 14x14 patch embeddings on a Modalix DevKit.
-
-    Attributes:
-        model: Configured pyneat.Model that resizes and normalizes an RGB image before embedding it.
-    """
+    """Extracts DINOv3 ViT-B/16 class and 14x14 patch embeddings on a Modalix DevKit."""
 
     MAX_SOURCE_SIDE = 4096  # Neat's largest source image. infer() shrinks a larger one first.
 
@@ -42,16 +34,8 @@ class Dinov3VitB16:
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
     ) -> None:
-        """Checks the package and configures the model without running it.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB image, in pixels, that infer() accepts.
-            max_frame_height: Tallest RGB image, in pixels, that infer() accepts.
-        """
-        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if max_frame_width < 1 or max_frame_height < 1:
+            raise ValueError(f"max frame size must be positive, got {max_frame_width}x{max_frame_height}")
 
         mpk = self._find_mpk(Path(model_package_dir))
 
@@ -63,7 +47,6 @@ class Dinov3VitB16:
         options.preprocess.kind = pyneat.InputKind.Image
         options.preprocess.input_max_width = self.max_frame_width
         options.preprocess.input_max_height = self.max_frame_height
-        # Stretch straight to 224x224 with bilinear interpolation.
         options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
         options.preprocess.resize.enable = pyneat.AutoFlag.On
         options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
@@ -79,21 +62,12 @@ class Dinov3VitB16:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, image: np.ndarray, *, timeout_ms: int = INFERENCE_TIMEOUT_MS) -> Embeddings:
-        """Runs one synchronous embedding pass on an RGB image.
-
-        Args:
-            image: HWC uint8 RGB image that fits the maximum frame size.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned, read-only Embeddings with class_embedding [768] and patch_embeddings [196, 768].
-        """
+        """Return owned float32 class_embedding [768] and patch_embeddings [196, 768] for an HWC uint8 RGB image."""
         tensor = self.frame_tensor(image)
         if self._runner is None:
             self._runner = self.model.build([tensor])
@@ -106,7 +80,6 @@ class Dinov3VitB16:
             raise
 
     def frame_tensor(self, image: np.ndarray) -> Any:
-        """Copy an HWC uint8 RGB image into the tensor that inference and both benchmarks take."""
         # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3 or 0 in image.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image.dtype} {list(image.shape)}")
@@ -131,7 +104,6 @@ class Dinov3VitB16:
 
     @classmethod
     def embeddings(cls, outputs: list[Any]) -> Embeddings:
-        """Read DINOv3's class and patch embedding tensors into owned, read-only float32 arrays."""
         if len(outputs) != 2:
             raise RuntimeError(f"DINOv3 ViT-B/16 expected class and patch embedding tensors, got {len(outputs)}")
 
@@ -160,50 +132,25 @@ class Dinov3VitB16:
         if not np.isfinite(patch_embeddings).all() or not patch_embeddings.any():
             raise RuntimeError("DINOv3 ViT-B/16 returned invalid patch_embeddings")
 
-        class_embedding.setflags(write=False)
-        patch_embeddings.setflags(write=False)
-
         return Embeddings(class_embedding=class_embedding, patch_embeddings=patch_embeddings)
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        """Find the single DINOv3 ViT-B/16 archive in the extracted package."""
-        model_id = "dinov3_vit_b_16"
         if not model_package_dir.is_dir():
-            hint = ". Unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) != 1 or not mpks[0].match(f"{model_id}_?*_mpk.tar.gz") or not mpks[0].is_file():
+        if len(mpks) != 1 or not mpks[0].is_file():
             found = ", ".join(path.name for path in mpks) or "none"
-            raise ValueError(
-                f"expected one {model_id} model MPK named {model_id}_<build>_mpk.tar.gz "
-                f"in {model_package_dir}, found {found}"
-            )
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {found}")
 
         return mpks[0]
 
 
 @dataclass(frozen=True, eq=False)
 class Embeddings:
-    """Owned, read-only float32 embeddings, valid after the model closes.
-
-    Attributes:
-        class_embedding: [768] vector describing the whole image.
-        patch_embeddings: [196, 768] vectors, one per 16x16 patch in row-major 14x14 order.
-    """
-
     class_embedding: np.ndarray
     patch_embeddings: np.ndarray
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    """The image as HWC uint8 RGB, without applying its EXIF orientation."""
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -217,7 +164,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.input.is_dir():
         parser.error(f"expected one image file, got directory: {args.input}")
 
-    image = _read_rgb(args.input)
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = image.shape[:2]
 
     try:

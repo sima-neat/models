@@ -1,10 +1,4 @@
-"""Select and preprocess D-FINE images, and select the decoder's top proposals.
-
-compile.py imports the calibration and fidelity image selection, the preprocessing, prepare_calibration_data and
-decoder_inputs, the host step between the backbone and the decoder. Everything here takes and returns plain NumPy
-arrays, and compile.py wraps them for the Model Compiler. The benchmark tests compare inference.py's copy of the host
-step with this one, so this module loads on any host.
-"""
+"""Provide compile.py with D-FINE Nano image selection, preprocessing and Top300 proposal selection."""
 
 from __future__ import annotations
 

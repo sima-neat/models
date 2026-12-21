@@ -454,11 +454,13 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, load_script: Callable[[
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
+    inputs = {"image": converter.INTERFACE["image"]}
+    outputs = {"descriptor": converter.INTERFACE["descriptor"]}
     if case == "valid":
-        converter.validate_export(path)
+        converter.validate_export(path, inputs, outputs, forbidden_ops=("Constant", "Shape"))
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            converter.validate_export(path, inputs, outputs, forbidden_ops=("Constant", "Shape"))
 
 
 def test_encoder_keeps_torchvision_vgg16_layer_indices(builder: ModuleType) -> None:

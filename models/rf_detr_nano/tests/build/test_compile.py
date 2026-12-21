@@ -17,6 +17,7 @@ import pytest
 from model_registry.dependencies import onnx_opset_version
 from model_registry.errors import ValidationError
 from model_registry.model import load_model as load_metadata
+from model_utils.compile import _run_subprocess_worker, audit_float32_single_mla_mpk, run_in_subprocess
 from PIL import Image
 
 OPSET = onnx_opset_version()
@@ -705,31 +706,27 @@ def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
         quantize.require_mixed_precision(quantized(node(add, bf16), node(softmax, bf16)), ["residual"])
 
 
-def test_an_afe_system_exit_fails_the_step(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    helpers = load_script("utils.compile_helpers")
-    monkeypatch.setattr(helpers.logging, "basicConfig", lambda **_: None)
-
+def test_an_afe_system_exit_fails_the_step() -> None:
     def quantize() -> None:
         raise SystemExit()
 
-    with pytest.raises(RuntimeError, match="quantize stopped in AFE"):
-        helpers.run_worker(quantize, {})
+    with pytest.raises(RuntimeError, match="quantize failed"):
+        _run_subprocess_worker(quantize, {})
 
 
-def test_run_in_subprocess_raises_on_nonzero_exit(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    helpers = load_script("utils.compile_helpers")
+def test_run_in_subprocess_raises_on_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import model_utils.compile as compile_utils
+
     failed = SimpleNamespace(start=lambda: None, join=lambda: None, exitcode=1)
-    monkeypatch.setattr(helpers.multiprocessing, "get_context", lambda _: SimpleNamespace(Process=lambda **_: failed))
+    monkeypatch.setattr(
+        compile_utils.multiprocessing, "get_context", lambda _: SimpleNamespace(Process=lambda **_: failed)
+    )
 
     def failing_step() -> None:
         pass
 
     with pytest.raises(RuntimeError, match="failing_step failed with exit code 1"):
-        helpers.run_in_subprocess(failing_step)
+        run_in_subprocess(failing_step)
 
 
 def _afe_stand_in(name: str) -> MagicMock:
@@ -794,13 +791,14 @@ def test_mixed_precision_marks_a_copy_and_reads_the_profile(
 
 
 def _fake_mpk(
-    directory: Path, name: str, interface: dict, host_processor: str | None = None, repeat_input: bool = False
+    directory: Path,
+    name: str,
+    shapes: tuple[dict[str, list[int]], list[list[int]]],
+    host_processor: str | None = None,
+    repeat_input: bool = False,
 ) -> None:
-    """Write an MPK whose manifest has the component interface the one-MLA audit accepts.
-
-    host_processor adds a host plugin before the MLA one, and repeat_input lists the first input twice.
-    """
-    input_nodes = [{"name": tensor, "size": size} for tensor, size in interface["input_bytes"].items()]
+    input_shapes, output_shapes = shapes
+    input_nodes = [{"name": tensor, "size": int(np.prod(shape)) * 4} for tensor, shape in input_shapes.items()]
     manifest = {
         "input_nodes": input_nodes + input_nodes[:1] if repeat_input else input_nodes,
         "plugins": [
@@ -808,7 +806,7 @@ def _fake_mpk(
                 "processor": "MLA",
                 "sequence": 1,
                 "config_params": {"kernel": "pass_through"},
-                "output_nodes": [{"size": size} for size in interface["output_bytes"]],
+                "output_nodes": [{"size": int(np.prod(shape)) * 4} for shape in output_shapes],
             }
         ],
     }
@@ -1007,27 +1005,27 @@ def test_compile_records_the_graph_and_precision_of_each_component(
 def test_the_mpk_audit_rejects_a_host_stage_a_repeated_input_or_another_interface(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    helpers = load_script("utils.compile_helpers")
-    interfaces = helpers.COMPONENT_INTERFACES
+    compile_module = load_script("compile")
+    shapes = compile_module.COMPONENT_SHAPES
     archive = tmp_path / "decoder_mpk.tar.gz"
-    _fake_mpk(tmp_path, "decoder", interfaces["decoder"])
+    _fake_mpk(tmp_path, "decoder", shapes["decoder"])
 
-    helpers.audit_mpk(archive, "decoder")
+    audit_float32_single_mla_mpk(archive, *shapes["decoder"])
     with pytest.raises(RuntimeError, match="MPK input interface mismatch"):
-        helpers.audit_mpk(archive, "backbone")
+        audit_float32_single_mla_mpk(archive, *shapes["backbone"])
     for processor in ("A65", "CPU"):
-        _fake_mpk(tmp_path, "decoder", interfaces["decoder"], processor)
+        _fake_mpk(tmp_path, "decoder", shapes["decoder"], processor)
         with pytest.raises(RuntimeError, match="host=1"):
-            helpers.audit_mpk(archive, "decoder")
-    _fake_mpk(tmp_path, "decoder", interfaces["decoder"], repeat_input=True)
+            audit_float32_single_mla_mpk(archive, *shapes["decoder"])
+    _fake_mpk(tmp_path, "decoder", shapes["decoder"], repeat_input=True)
     with pytest.raises(RuntimeError, match="repeats an input"):
-        helpers.audit_mpk(archive, "decoder")
+        audit_float32_single_mla_mpk(archive, *shapes["decoder"])
 
 
 def test_the_compiled_build_holds_audited_components_and_its_declared_fidelity(
     compiled: Path, build_profile: str, load_script: Callable[[str], ModuleType]
 ) -> None:
-    helpers = load_script("utils.compile_helpers")
+    compile_module = load_script("compile")
     metadata = _metadata()
     declared = metadata["numerical_fidelity"]
 
@@ -1035,10 +1033,12 @@ def test_the_compiled_build_holds_audited_components_and_its_declared_fidelity(
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
 
     assert manifest["model_id"] == metadata["id"]
-    assert sorted(output["component_id"] for output in manifest["outputs"]) == sorted(helpers.COMPONENT_IDS)
+    assert sorted(output["component_id"] for output in manifest["outputs"]) == sorted(compile_module.COMPONENT_IDS)
     # Each MPK is one MLA segment with no host stage, at the tensor sizes the other component and the host expect.
     for output in manifest["outputs"]:
-        helpers.audit_mpk(compiled / output["mpk_path"], output["component_id"])
+        audit_float32_single_mla_mpk(
+            compiled / output["mpk_path"], *compile_module.COMPONENT_SHAPES[output["component_id"]]
+        )
     assert (fidelity["model_id"], fidelity["build_profile_id"]) == (metadata["id"], build_profile)
     assert fidelity["selection"] == declared["selection"]
     assert fidelity["samples"] == declared["selection"]["samples"]

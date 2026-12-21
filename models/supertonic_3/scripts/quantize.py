@@ -1,8 +1,4 @@
-"""How Supertonic 3 is quantized: the Model Compiler's configuration for each component's precision.
-
-compile.py imports it, and no other stage does. The vector estimator builds at w8a16 and the vocoder at w16a16; no
-build profile marks a region at another precision.
-"""
+"""Provide compile.py with Supertonic 3's per-component quantization settings (W8A16 estimator, W16A16 vocoder)."""
 
 from __future__ import annotations
 

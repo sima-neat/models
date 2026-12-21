@@ -1,22 +1,8 @@
-r"""Score EdgeTAM's four converted FP32 graphs on DAVIS 2017 val with accuracy.py's tracking protocol and scorer.
+"""Score EdgeTAM's four converted FP32 ONNX graphs on DAVIS 2017 val.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
-up, with models/edgetam/scripts/requirements-accuracy.txt and opencv-python-headless installed. --model-dir is the
-directory that step 4 of docs/getting-started.md writes. $dataset is the extracted davis directory with val.txt, the
-val/<sequence>/ frames and the annotations/<sequence>/ masks.
-
-    python models/edgetam/scripts/baseline_accuracy.py \
-        --model-dir build/edgetam/onnx \
-        --dataset "davis-2017-val=$dataset" \
-        --output build/edgetam/baseline
-
-It writes reference.json and reference-metrics.yaml to build/edgetam/baseline.
-
-Use accuracy.py's sequence draw, frame reader, label map and J&F scorer, and the steps of Edgetam.infer: one image
-encoder run per frame; each object's memory started from its ground-truth mask and its first object pointer from the
-mask decoder prompted with the mask's box; then memory attention, mask decoder and memory encoder per object on later
-frames, with calibration.py's mask choice and memory bank. OpenCV's bilinear stretch and NumPy's ImageNet
-normalization stand in for Neat's preprocessing, so resize rounding can differ from the DevKit.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's sequence draw, frame reader, label map,
+and J&F scorer plus calibration.py's mask choice and memory bank; replaces Neat with OpenCV bilinear stretch, NumPy
+ImageNet normalization, and FP32 ONNX Runtime.
 """
 
 from __future__ import annotations

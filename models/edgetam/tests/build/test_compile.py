@@ -6,7 +6,6 @@ import gc
 import hashlib
 import io
 import json
-import os
 import re
 import shutil
 import sys
@@ -271,7 +270,7 @@ def _stand_in_builds(compiler: ModuleType, monkeypatch: pytest.MonkeyPatch, writ
     """Replace each component's process with one that writes its MPK, and record the order they run in."""
     built = []
 
-    def build(target: Any, component: str, *, compiled_graph: Path, graph: Path, build_dir: Path, **_: Any) -> None:
+    def build(target: Any, *, component: str, compiled_graph: Path, graph: Path, build_dir: Path, **_: Any) -> None:
         assert target is compiler.compile_component
         built.append(component)
         if write_marked and compiled_graph != graph:
@@ -326,7 +325,11 @@ def test_compile_fails_when_the_marked_graph_is_missing(
 
 
 def test_saving_calibration_sets_keeps_none_in_memory(
-    compiler: ModuleType, helpers: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    compiler: ModuleType,
+    helpers: ModuleType,
+    calibration: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     alive = []
 
@@ -335,7 +338,7 @@ def test_saving_calibration_sets_keeps_none_in_memory(
         alive.extend(weakref.ref(calibration) for calibration in sets.values())
         return sets
 
-    monkeypatch.setattr(helpers, "calibration_sets", calibration_sets)
+    monkeypatch.setattr(calibration, "calibration_sets", calibration_sets)
 
     paths = helpers.save_calibration_sets({}, tmp_path / "davis.tar", 12, {}, 8, tmp_path)
     gc.collect()
@@ -647,18 +650,20 @@ def test_compiled_build_holds_one_audited_mpk_per_component_in_run_order(compile
         compiler.audit_mpk(compiled / output["mpk_path"], output["component_id"])
 
 
-def test_a_killed_build_process_fails_the_build(helpers: ModuleType) -> None:
-    with pytest.raises(RuntimeError, match="exit code 9"):
-        helpers.run_in_subprocess(os._exit, 9)
+def test_a_killed_build_process_fails_the_build(compiler: ModuleType) -> None:
+    with pytest.raises(RuntimeError, match="exit code 1"):
+        compiler.run_in_subprocess(sys.exit)
 
 
 @pytest.mark.parametrize("code", [None, 0, 1])
-def test_a_compiler_exit_fails_the_component_that_raised_it(helpers: ModuleType, code: int | None) -> None:
+def test_a_compiler_exit_fails_the_component_that_raised_it(code: int | None) -> None:
+    from model_utils.compile import _run_subprocess_worker
+
     def compile_component(component: str) -> None:
         raise SystemExit(code)
 
-    with pytest.raises(RuntimeError, match="compile_component failed for mask_decoder"):
-        helpers.run_worker(compile_component, "mask_decoder", {})
+    with pytest.raises(RuntimeError, match="compile_component failed"):
+        _run_subprocess_worker(compile_component, {"component": "mask_decoder"})
 
 
 def test_object_gate_is_a_step_except_just_above_zero(load_script: Callable[[str], ModuleType]) -> None:

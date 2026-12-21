@@ -1,23 +1,10 @@
-r"""Score SegFormer-B0's converted FP32 ONNX on ADE20K val with accuracy.py's images and mIoU.
+"""Score SegFormer-B0's converted FP32 ONNX on ADE20K val with accuracy.py's images and mIoU.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up. --model-dir is the directory that step 4 of docs/getting-started.md writes. $dataset is a directory with
-images/validation/ and annotations/validation/.
+See docs/local-accuracy-development.md for host baseline setup and commands.
 
-    python models/segformer_b0_ade_512/scripts/baseline_accuracy.py \
-        --model-dir build/segformer_b0_ade_512/onnx \
-        --dataset "ade20k-val=$dataset" \
-        --output build/segformer_b0_ade_512/baseline
-
-It writes reference.json and reference-metrics.yaml to build/segformer_b0_ade_512/baseline.
-
-Use accuracy.py's image selection, label maps, nearest-neighbor alignment to each label grid, confusion matrix and
-mIoU. Host operations stand in for two Neat steps:
-- Preprocessing: calibration.py stretches each image to 512x512 with Pillow's bilinear filter and normalizes it with
-  ImageNet statistics, in place of Neat's stretch and ImageNet preset.
-- Decoding: the 128x128 class logits are interpolated bilinearly (align_corners=False) to the 1280x720 class map
-  SegformerB0Ade512 returns before argmax, in place of Neat's native semantic segmentation decode.
-Resize and interpolation rounding can differ from the DevKit.
+Shared with accuracy.py: image selection, label maps, nearest-neighbor alignment to each label grid, confusion matrix
+and mIoU. Host replacements: calibration.py stretches images to 512x512 with Pillow bilinear and ImageNet statistics,
+and 128x128 logits interpolate bilinearly (align_corners=False) to 1280x720 before argmax in place of Neat decode.
 """
 
 from __future__ import annotations
@@ -34,7 +21,7 @@ import numpy as np
 import onnxruntime as ort
 from calibration import IMAGE_SIZE, preprocess_image
 from model_report import log, onnx_baseline
-from utils.accuracy_helpers import log_progress, prefetched
+from model_report.accuracy import log_progress, prefetched
 
 INPUT = "pixel_values"
 CLASS_COUNT = accuracy.CLASS_COUNT
@@ -110,8 +97,6 @@ def score_image(root: Path, image: Path, logits: np.ndarray) -> np.ndarray:
 
 
 def predict(session: ort.InferenceSession, root: Path, images: Sequence[Path]) -> np.ndarray:
-    """Run the converted ONNX and sum each image's confusion counts, scored on the scorer threads."""
-
     def load_image(path: Path) -> np.ndarray:
         # The ONNX reads the NCHW layout of the image the MPK reads as HWC.
         image = preprocess_image(path.read_bytes())

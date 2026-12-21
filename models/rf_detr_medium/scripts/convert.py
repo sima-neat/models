@@ -1,14 +1,6 @@
-"""Export RF-DETR Medium from its Hugging Face checkpoint, check the ONNX against PyTorch, and split it into the
-backbone and decoder graphs with surgery.py.
+"""Export RF-DETR Medium from its Hugging Face checkpoint, split it with surgery.py, and check ONNX against PyTorch.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/rf_detr_medium default build/rf_detr_medium/onnx
-
-It writes build/rf_detr_medium/onnx/backbone.onnx and decoder.onnx and prints
-
-    Synthetic-input PyTorch/ONNX check and split check passed: .../backbone.onnx, .../decoder.onnx
+See docs/getting-started.md for environment setup and conversion commands.
 """
 
 import shutil
@@ -20,14 +12,13 @@ from pathlib import Path
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import IMAGE_SIZE, INPUT, OUTPUTS, PROPOSAL_COUNT, prepare_model
+from model_utils.onnx_graph import fold_constants, validate_export
+from surgery import IMAGE_SIZE, INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, PROPOSAL_COUNT, prepare_model
 from utils.convert_helpers import (
     compare_split_with_export,
     compare_with_pytorch,
-    fold_constants,
     synthetic_image,
     validate_config,
-    validate_export,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -61,8 +52,8 @@ def convert(source, output_dir):
     with tempfile.TemporaryDirectory(prefix="rf_detr_medium-") as temporary:
         export = Path(temporary) / "export.onnx"
         export_model(with_fixed_position_encoding(reference), samples[0], export)
-        fold_constants(export)
-        validate_export(export)
+        fold_constants(export, {INPUT: INPUT_SHAPE})
+        validate_export(export, {INPUT: INPUT_SHAPE}, OUTPUT_SHAPES)
         sample = compare_with_pytorch(
             reference,
             export,

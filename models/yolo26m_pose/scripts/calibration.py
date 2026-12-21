@@ -1,8 +1,4 @@
-"""Letterbox images the way Ultralytics YOLO26 inference does, and select the INT8 calibration images.
-
-compile.py passes prepare_calibration_data's images to the Model Compiler for a build profile that declares
-calibration_samples. accuracy.py imports decode_image, so this module loads on a host or DevKit without the compiler.
-"""
+"""Provide compile.py with letterboxed COCO keypoint calibration images and accuracy.py with decode_image."""
 
 from __future__ import annotations
 
@@ -26,10 +22,7 @@ CALIBRATION_SEED = 20260930
 
 
 def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
-    """Return the seeded keypoint-labelled cal2017 images as one NHWC float32 batch.
-
-    The ONNX input is NCHW. The compiler takes calibration data channels-last.
-    """
+    """Return the seeded keypoint-labelled cal2017 images as an NHWC float32 batch (the ONNX input is NCHW)."""
     names = calibration_names(dataset, sample_count)
     images = read_images(dataset, names)
 
@@ -37,7 +30,6 @@ def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
 
 
 def calibration_names(dataset: Path, count: int) -> list[str]:
-    """Return a seeded sample of the dataset's keypoint-labelled cal2017 images, in sampling order."""
     labelled = keypoint_image_files(dataset)
     names = [
         name
@@ -53,7 +45,6 @@ def calibration_names(dataset: Path, count: int) -> list[str]:
 
 
 def keypoint_image_files(dataset: Path) -> set[str]:
-    """Return the file names of the images with at least one person whose keypoints are labelled."""
     annotations = _keypoint_annotations(dataset)
     labelled = {annotation["image_id"] for annotation in annotations["annotations"] if annotation["num_keypoints"] > 0}
     return {image["file_name"] for image in annotations["images"] if image["id"] in labelled}
@@ -95,7 +86,6 @@ def decode_image(content: bytes) -> np.ndarray:
 
 
 def letterbox(image: np.ndarray) -> np.ndarray:
-    """Scale an RGB image to fit IMAGE_SIZE, up or down, and pad it to a centered square, as Ultralytics' LetterBox."""
     height, width = image.shape[:2]
     gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
     resized_width, resized_height = round(width * gain), round(height * gain)

@@ -1,27 +1,17 @@
-r"""Measure YOLO26m COCO bounding-box AP and AR with its MPK on a Modalix board.
+"""Measure YOLO26m COCO bounding-box AP and AR on a Modalix board. See docs/getting-started.md for setup.
 
-Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/yolo26m:
-
-    ~/pyneat/bin/python models/yolo26m/scripts/accuracy.py \
-        --mpk model=build/yolo26m/w8a8/model/yolo26m_w8a8_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json.
-
-Evaluation protocol, after Ultralytics validation (https://docs.ultralytics.com/modes/val/) and the
-COCO detection evaluation (https://cocodataset.org/#detection-eval):
-
+Evaluation protocol, after Ultralytics validation (https://docs.ultralytics.com/modes/val/) and COCO detection
+evaluation (https://cocodataset.org/#detection-eval):
 - Split: COCO 2017 val, one image per sample, drawn by `subset.sample` when `--limit` is set.
-- Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. Neat letterboxes each
-  frame to the 640x640 input and scales pixels to [0, 1].
-- Decoding: Neat's YoloV26 box decoder selects the highest-scoring class per cell, then keeps up
-  to 300 detections scoring at least 0.001. Boxes use original image pixels.
-- Metrics: COCOeval bbox AP and AR at maxDets 1, 10 and 100, over every sampled image, including
-  images without a detection.
-- Deviations: Ultralytics validates rectangular batches padded to a stride multiple. Here every
-  frame fills the square 640x640 input that `infer()` uses. Ultralytics ranks cell-class pairs,
-  so one cell can carry several labels. Keeping one label per cell can change AP and AR.
+- Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. Neat letterboxes each frame to 640x640
+  and scales pixels to [0, 1].
+- Decoding: Neat's YoloV26 box decoder selects the highest-scoring class per cell and keeps up to 300 detections
+  scoring at least 0.001, in original image pixels.
+- Metrics: COCOeval bbox AP and AR at maxDets 1, 10, and 100 over every sampled image, including images without a
+  detection.
+- Deviations: Ultralytics validates rectangular batches padded to a stride multiple. Here every frame fills the square
+  640x640 input that `infer()` uses. Ultralytics ranks cell-class pairs, so one cell can carry several labels. Keeping
+  one label per cell can change AP and AR.
 """
 
 # Copied from models/yolo26n/scripts/accuracy.py
@@ -39,16 +29,15 @@ from faster_coco_eval import COCO, COCOeval_faster
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
-    coco_rows,
-    coco_stats,
     log_progress,
-    parse_args,
-    parse_mpks,
+    parse_accuracy_args,
+    parse_mpk,
     prefetched,
-    save_report,
+    save_accuracy_report,
 )
+from utils.accuracy_helpers import coco_rows, coco_stats
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -99,17 +88,13 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int
 
 
 def predict(model: Yolo26m, image_dir: Path, records: list[dict], categories: np.ndarray) -> tuple[np.ndarray, float]:
-    """Return COCO rows in dataset order and the seconds the loop took.
-
-    The timed loop includes image loading, runner startup, inference and decoding.
-    """
+    """Return COCO rows in dataset order and end-to-end loop seconds."""
 
     def load_image(record: dict) -> np.ndarray:
         path = image_dir / record["file_name"]
         return decode_image(path.read_bytes())
 
     def collect() -> None:
-        """Decode the oldest queued result into COCO rows."""
         record, sample = queue.pull()
         boxes = model.detections(sample.tensors)
         rows.append(coco_rows(boxes, record["id"], categories))
@@ -159,8 +144,8 @@ def evaluate(ground_truth: COCO, detections: np.ndarray, image_ids: list[int]) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(__doc__, argv)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     ground_truth, image_ids, available, categories = load_dataset(args.dataset_dir, args.limit)
     records = ground_truth.loadImgs(image_ids)
@@ -170,15 +155,18 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         stats,
         split=IMAGES,
         evaluated_samples=len(image_ids),
         available_samples=available,
-        detections=len(detections),
-        inference_seconds=inference_seconds,
-        scoring_seconds=scoring_seconds,
+        details={
+            "detections": len(detections),
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
     )
 
     return 0

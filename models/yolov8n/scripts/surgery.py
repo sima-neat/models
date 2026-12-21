@@ -1,15 +1,11 @@
-"""Cut YOLOv8n at its raw Detect heads, before the in-graph DFL, box decode and class sigmoid.
-
-convert.py calls prepare_model on the checked export. compile.py and baseline_accuracy.py read the interface
-constants. Neat's YoloV8 box decoder replaces the steps the cut removes.
-"""
+"""Cut YOLOv8n at its raw Detect heads for convert.py, before in-graph DFL, box decode and class sigmoid."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import onnx
-from utils import surgery_helpers as graph
+from model_utils.onnx_graph import finalize_graph, fold_constants, prune, rename_value, shapes
 
 IMAGE_SIZE = 640
 CLASS_COUNT = 80
@@ -37,38 +33,42 @@ OUTPUTS = list(OUTPUT_SHAPES)
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Write the checked export, cut at its six raw heads and folded, to output_dir and return its path."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
     model = onnx.load(source)
     onnx.checker.check_model(model)
-    graph.require(graph.shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {graph.shapes(model.graph.input)}")
-    graph.require(
-        graph.shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {graph.shapes(model.graph.output)}"
-    )
+    _require(shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {shapes(model.graph.input)}")
+    _require(shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {shapes(model.graph.output)}")
 
     cut_at_raw_heads(model)
     del model.graph.value_info[:]
-    model = graph.fold_constants(model, {INPUT: INPUT_SHAPE})
-
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
 
     path = output_dir / "yolov8n_heads.onnx"
+    if any(node.op_type in {"Constant", "Shape"} for node in model.graph.node):
+        # Compiler-specific constant folding runs after the cut, so onnxsim loads only when folding is needed.
+        onnx.save(model, path)
+        fold_constants(path, {INPUT: INPUT_SHAPE})
+        model = onnx.load(path)
+
+    model = finalize_graph(model)
     onnx.save(model, path)
 
     return path
 
 
 def cut_at_raw_heads(model: onnx.ModelProto) -> None:
-    """Make the six head convolutions the model's only outputs, named and ordered as OUTPUT_SHAPES."""
     producers = {name: node for node in model.graph.node for name in node.output}
     for name, head in HEADS.items():
-        graph.require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
-        graph.rename_value(model, head, name)
+        _require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
+        rename_value(model, head, name)
 
     del model.graph.output[:]
     model.graph.output.extend(
         onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in OUTPUT_SHAPES.items()
     )
-    graph.prune(model)
+    prune(model)
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported YOLOv8n graph: {message}")

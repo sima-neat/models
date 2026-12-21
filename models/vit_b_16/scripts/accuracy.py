@@ -1,13 +1,6 @@
-r"""Measure ViT-B/16 ImageNet top-1 and top-5 accuracy with its MPK on a Modalix board.
+"""Measure ViT-B/16 ImageNet top-1 and top-5 accuracy with its MPK on a Modalix board.
 
-Run from /media/nvme/neat-tests/vit_b_16 on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/vit_b_16/scripts/accuracy.py \
-        --mpk model=build/vit_b_16/w8a16/model/vit_b_16_w8a16_mpk.tar.gz \
-        --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
+See docs/getting-started.md for DevKit setup and commands.
 
 Evaluation protocol, from the checkpoint's preprocessor_config.json (a 224x224 bilinear resize, rescale by 1/255, mean
 and standard deviation 0.5) and Google's ViT-B/16 -224 evaluation at 224x224, the conditions of the reference score in
@@ -33,15 +26,15 @@ import numpy as np
 from calibration import VALIDATION_SPLIT, validation_labels
 from model_inputs import subset
 from model_inputs.package import model_package
-from model_report import log
-from PIL import Image
-from utils.accuracy_helpers import (
-    parse_args,
-    parse_mpks,
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpk,
     prefetched,
-    queued_logits,
-    save_report,
+    save_accuracy_report,
 )
+from PIL import Image
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -66,11 +59,20 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[dict[str, int], list
 def predict(
     model: VitB16, dataset: Path, names: Sequence[str], labels: dict[str, int]
 ) -> tuple[dict[str, float], float]:
-    """Classify images in dataset order and accumulate top-1 and top-5 accuracy."""
-
     def load_tensor(name: str) -> pyneat.Tensor:
         with Image.open(dataset / name) as source:
             return model.frame_tensor(np.asarray(source.convert("RGB")))
+
+    def collect() -> None:
+        nonlocal count, top1, top5
+        name, sample = queue.pull()
+        logits = model.logits(sample.tensors)
+        ranked = np.argsort(-logits, kind="stable")[:5]
+        label = labels[name]
+        count += 1
+        top1 += int(ranked[0] == label)
+        top5 += int(label in ranked)
+        log_progress(count, total, started, every=500)
 
     top1 = 0
     top5 = 0
@@ -83,21 +85,18 @@ def predict(
     options.queue_depth = QUEUE_DEPTH
 
     started = time.monotonic()
-    with (
-        closing(prefetched(load_tensor, names)) as inputs,
-        closing(queued_logits(model, names, inputs, options)) as results,
-    ):
-        for count, (name, logits) in enumerate(results, start=1):
-            ranked = np.argsort(-logits, kind="stable")[:5]
-            label = labels[name]
-            top1 += int(ranked[0] == label)
-            top5 += int(label in ranked)
+    with RunnerQueue(model.model, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as queue:
+        with closing(prefetched(load_tensor, names)) as inputs:
+            for name, tensor in zip(names, inputs, strict=True):
+                if queue.full:
+                    collect()
+                queue.push(tensor, name)
 
-            elapsed = time.monotonic() - started
-            if count == 1 or count % 500 == 0 or count == total:
-                ms_per_image = elapsed * 1000 / count
-                log(f"{count}/{total} images, {ms_per_image:.0f} ms/image")
+        queue.close_input()
+        while queue.in_flight:
+            collect()
 
+    elapsed = time.monotonic() - started
     if count != total:
         raise RuntimeError(f"scored {count} of {total} images")
 
@@ -110,8 +109,8 @@ def predict(
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     labels, names, available = load_dataset(args.dataset_dir, args.limit)
 
@@ -125,7 +124,15 @@ def main(argv: list[str] | None = None) -> int:
     ):
         metrics, inference_seconds = predict(model, args.dataset_dir, names, labels)
 
-    save_report(args, VALIDATION_SPLIT, metrics, len(names), available, inference_seconds)
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        metrics,
+        split=VALIDATION_SPLIT,
+        evaluated_samples=len(names),
+        available_samples=available,
+        details={"inference_seconds": round(inference_seconds, 1)},
+    )
 
     return 0
 

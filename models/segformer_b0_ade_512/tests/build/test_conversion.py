@@ -9,6 +9,7 @@ import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
+from model_utils.onnx_graph import validate_export
 
 OPSET = onnx_opset_version()
 ROOT = Path(__file__).resolve().parents[4]
@@ -60,7 +61,7 @@ def test_logits_agreement(case, converter: ModuleType, helpers: ModuleType):
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType, helpers: ModuleType):
+def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType):
     helper = onnx.helper
     values = [
         helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
@@ -84,11 +85,13 @@ def test_fixed_onnx_interface(tmp_path, case, converter: ModuleType, helpers: Mo
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
+    inputs = {"pixel_values": converter.INTERFACE["pixel_values"]}
+    outputs = {"logits": converter.INTERFACE["logits"]}
     if case == "valid":
-        helpers.validate_export(path, converter.INTERFACE)
+        validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            helpers.validate_export(path, converter.INTERFACE)
+            validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_pinned_checkpoint(converter: ModuleType):

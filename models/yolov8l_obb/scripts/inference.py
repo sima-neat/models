@@ -1,15 +1,6 @@
-"""Find objects as rotated boxes in one aerial image with YOLOv8l-obb on a Modalix DevKit.
+"""Detect rotated DOTA objects in one aerial image with YOLOv8l-obb on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into obb/. Then run
-
-    python inference.py --model-package-dir obb --input aerial.jpg
-
-Each line lists a detection scoring at least 0.25: its DOTA class name, score, rotated box as centre x, centre y,
-width, height in image pixels and angle in radians, and its four corners.
-
-The script letterboxes the whole image to 1024x1024 (through Neat on INT8 builds and on the CPU before Neat
-normalization on BF16 builds), runs the network and decodes its rotated boxes. Small objects in a much larger image
-shrink with it. For those, cut the image into overlapping windows as accuracy.py does.
+See docs/getting-started.md for setup and package commands.
 """
 
 # Copied from models/yolov8n_obb/scripts/inference.py
@@ -44,15 +35,7 @@ DISPLAY_SCORE = 0.25
 
 
 class Yolov8lObb:
-    """Runs YOLOv8l-obb rotated-box detection on aerial images on a Modalix DevKit.
-
-    infer() runs one frame through preprocessing, the network and Neat's box decode.
-
-    Attributes:
-        model: Configured pyneat.Model with Neat preprocessing and YoloV8Obb box decode. It takes one RGB frame from
-            frame_tensor().
-        uses_cpu_letterbox: Whether this build letterboxes frames on the CPU before Neat normalization.
-    """
+    """YOLOv8l-obb rotated-box detector on a Modalix DevKit."""
 
     INPUT_SIZE = IMAGE_SIZE
     # Ultralytics' OBB validation settings, which keep the low scores that DOTA's precision-recall curves need. The
@@ -68,16 +51,8 @@ class Yolov8lObb:
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
     ) -> None:
-        """Loads the model package and configures Neat preprocessing and box decode.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB frame, in pixels, that infer() accepts.
-            max_frame_height: Tallest RGB frame, in pixels, that infer() accepts.
-        """
-        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if max_frame_width < 1 or max_frame_height < 1:
+            raise ValueError(f"max frame size must be positive, got {max_frame_width}x{max_frame_height}")
 
         mpk = self._find_mpk(Path(model_package_dir))
 
@@ -113,26 +88,12 @@ class Yolov8lObb:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> OrientedDetections:
-        """Runs one synchronous detection pass on an RGB frame, letterboxing it and decoding its rotated boxes.
-
-        Args:
-            frame_rgb: HWC uint8 RGB image no larger than the configured frame capacity. On INT8 builds, Neat decodes
-                rotated boxes only when its letterbox scales both sides alike, so pad a frame such as 1366x768 to a
-                square first.
-            timeout_ms: Inference timeout in milliseconds.
-
-        Returns:
-            The objects in the frame, in frame pixels and in Neat's order.
-        """
-        if timeout_ms <= 0:
-            raise ValueError(f"timeout_ms must be positive, got {timeout_ms}")
-
+        """Run one HWC uint8 RGB frame and return rotated boxes (N, 5) and corners (N, 4, 2) in frame pixels."""
         tensor = self.frame_tensor(frame_rgb)
         # Neat sizes its preprocessing buffers to the frame capacity set in the constructor.
         height, width = frame_rgb.shape[:2]
@@ -146,19 +107,17 @@ class Yolov8lObb:
 
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-        except Exception:
-            # A failed or timed-out run can leave its frame in the runner, so the next call builds a fresh one.
+        except BaseException:
+            # A failed or interrupted run can leave its frame in the runner, so the next call builds a fresh one.
             self.close()
             raise
 
         return self.detections(outputs, width=width, height=height)
 
     def frame_tensor(self, frame_rgb: np.ndarray) -> Any:
-        """Copy the RGB frame into the tensor that inference and the benchmark both take.
+        if frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or frame_rgb.dtype != np.uint8 or not frame_rgb.size:
+            raise ValueError(f"expected a non-empty HWC uint8 RGB image, got {frame_rgb.dtype} {frame_rgb.shape}")
 
-        On BF16 builds, frames not already 1024x1024 are letterboxed on the CPU before Neat normalizes them.
-        """
-        _validate_image(frame_rgb)
         if self.uses_cpu_letterbox and frame_rgb.shape[:2] != (self.INPUT_SIZE, self.INPUT_SIZE):
             frame_rgb = _letterbox(frame_rgb, self.INPUT_SIZE)
 
@@ -174,7 +133,6 @@ class Yolov8lObb:
         width: int | None = None,
         height: int | None = None,
     ) -> OrientedDetections:
-        """Read Neat's native box decode result into owned arrays, mapping canvas boxes back to image pixels on BF16."""
         decoded = pyneat.decode_obb(outputs)
         if len(decoded) != 1:
             raise RuntimeError(f"expected one oriented-box tensor, got {len(decoded)}")
@@ -186,6 +144,7 @@ class Yolov8lObb:
         if ((class_ids < 0) | (class_ids >= len(CLASSES))).any():
             raise RuntimeError("YOLOv8l-obb returned an invalid class index")
 
+        boxes = np.array(geometry, dtype=np.float64, order="C", copy=True)
         if (
             self.uses_cpu_letterbox
             and width is not None
@@ -193,16 +152,20 @@ class Yolov8lObb:
             and (width, height) != (self.INPUT_SIZE, self.INPUT_SIZE)
         ):
             gain, _, (left, top, _, _) = _letterbox_geometry(width, height, self.INPUT_SIZE)
-            geometry = np.array(geometry, dtype=np.float64, copy=True)
-            geometry[:, 0] = (geometry[:, 0] - left) / gain
-            geometry[:, 1] = (geometry[:, 1] - top) / gain
-            geometry[:, 2:4] /= gain
+            boxes[:, 0] = (boxes[:, 0] - left) / gain
+            boxes[:, 1] = (boxes[:, 1] - top) / gain
+            boxes[:, 2:4] /= gain
 
-        return self._oriented_detections(geometry, scores, class_ids)
+        return OrientedDetections(
+            boxes=boxes,
+            corners=self.corners(boxes),
+            scores=np.array(scores, dtype=np.float64, order="C", copy=True),
+            class_ids=np.array(class_ids, dtype=np.int64, order="C", copy=True),
+        )
 
     @staticmethod
     def corners(boxes: np.ndarray) -> np.ndarray:
-        """Ultralytics' xywhr2xyxyxyxy: the four corners of each rotated box, shape (n, 4, 2)."""
+        """Return the four corners of each rotated box in Ultralytics xyxyxyxy order, shape (N, 4, 2)."""
         cos, sin = np.cos(boxes[:, 4]), np.sin(boxes[:, 4])
         along = np.stack([boxes[:, 2] / 2 * cos, boxes[:, 2] / 2 * sin], axis=1)[:, None]
         across = np.stack([-boxes[:, 3] / 2 * sin, boxes[:, 3] / 2 * cos], axis=1)[:, None]
@@ -210,57 +173,27 @@ class Yolov8lObb:
         signs_across = np.array([1, -1, -1, 1])[None, :, None]
         return boxes[:, None, :2] + signs_along * along + signs_across * across
 
-    @classmethod
-    def _oriented_detections(cls, boxes: np.ndarray, scores: np.ndarray, class_ids: np.ndarray) -> OrientedDetections:
-        boxes = _owned(boxes, np.float64)
-
-        return OrientedDetections(
-            boxes=boxes,
-            corners=_owned(cls.corners(boxes), np.float64),
-            scores=_owned(scores, np.float64),
-            class_ids=_owned(class_ids, np.int64),
-        )
-
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        """Find the single YOLOv8l-obb archive in the extracted package."""
         if not model_package_dir.is_dir():
-            hint = ". Unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) == 1:
-            mpk = mpks[0]
-            # Build names contain no underscores, so the rest of the name after the model ID is the build.
-            build = mpk.name.removesuffix("_mpk.tar.gz").removeprefix("yolov8l_obb_")
-            if mpk.name.startswith("yolov8l_obb_") and build and "_" not in build and mpk.is_file():
-                return mpk
+        mpks = sorted(path for path in model_package_dir.glob("*_mpk.tar.gz") if path.is_file())
+        if len(mpks) != 1:
+            found = ", ".join(path.name for path in mpks) or "none"
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {found}")
 
-        found = ", ".join(path.name for path in mpks) or "none"
-        raise ValueError(f"expected one yolov8l_obb_<build>_mpk.tar.gz in {model_package_dir}, found {found}")
+        return mpks[0]
 
 
 @dataclass(frozen=True, eq=False)
 class OrientedDetections:
-    """Rotated boxes in one image. Every array is owned and read-only.
-
-    Attributes:
-        boxes: float64 (N, 5) centre x, centre y, width, height in image pixels, then the angle in radians. Boxes
-            are not clipped to the image.
-        corners: float64 (N, 4, 2) the x, y image-pixel corners of each box, in Ultralytics' xyxyxyxy order.
-        scores: float64 (N,) class confidence from 0 to 1.
-        class_ids: int64 (N,) zero-based index into CLASSES, the DOTA-v1.0 class names.
-    """
+    """Rotated boxes (N, 5) [cx, cy, w, h, angle], corners (N, 4, 2) in image pixels, scores, and CLASSES indices."""
 
     boxes: np.ndarray
     corners: np.ndarray
     scores: np.ndarray
     class_ids: np.ndarray
-
-
-def _validate_image(image: np.ndarray) -> None:
-    if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
-        raise ValueError(f"expected a non-empty HWC uint8 RGB image, got {image.dtype} {image.shape}")
 
 
 def _letterbox_geometry(width: int, height: int, size: int) -> tuple[float, tuple[int, int], tuple[int, int, int, int]]:
@@ -280,27 +213,8 @@ def _letterbox(image: np.ndarray, size: int) -> np.ndarray:
     return cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))
 
 
-def _owned(values: np.ndarray, dtype: type) -> np.ndarray:
-    array = np.array(values, dtype=dtype, order="C", copy=True)
-    array.setflags(write=False)
-    return array
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    # DOTA annotations ignore EXIF orientation, so the boxes match the stored pixel grid.
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-
 def _even_scale(image: np.ndarray) -> np.ndarray:
-    """Pad an image with gray to a square when the letterbox would round its shorter side.
-
-    Neat decodes rotated boxes only when both sides have the same scale. The padding goes on the right or bottom, so
-    the boxes stay in image pixels.
-    """
+    # Neat decodes rotated boxes only when both sides scale alike. Padding right or bottom preserves coordinates.
     height, width = image.shape[:2]
     side = max(height, width)
     if min(height, width) * IMAGE_SIZE % side == 0:
@@ -314,10 +228,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--model-package-dir", type=Path, required=True, help="directory created by unzipping the model package"
     )
-    parser.add_argument("--input", type=Path, required=True, help="one image file")
+    parser.add_argument("--input", type=Path, required=True, help="aerial image file")
     args = parser.parse_args(argv)
 
-    image = _even_scale(_read_rgb(args.input))
+    # DOTA annotations ignore EXIF orientation, so the boxes match the stored pixel grid.
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = _even_scale(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
     height, width = image.shape[:2]
 
     try:

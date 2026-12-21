@@ -114,4 +114,4 @@ def test_converted_graph_is_the_static_matcher_surgery_exports(
     assert list(shapes(model.graph.output).items()) == list(surgery.OUTPUT.items())
     # validate_export also requires float32 values, every weight inside the file, and no shape computation.
     converter = load_script("convert")
-    converter.validate_export(converted, converter.INTERFACE)
+    converter.validate_export(converted, converter.INPUTS, converter.OUTPUT, forbidden_ops=converter.FORBIDDEN_OPS)

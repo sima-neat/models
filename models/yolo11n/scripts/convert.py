@@ -1,14 +1,6 @@
-"""Export YOLO11n from its Ultralytics checkpoint, cut it at its raw heads with surgery.py, and check the
-converted ONNX against PyTorch.
+"""Export YOLO11n from its Ultralytics checkpoint and cut it at its raw Detect heads.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/yolo11n default build/yolo11n/onnx
-
-It writes build/yolo11n/onnx/model.onnx and prints
-
-    Synthetic-input PyTorch/ONNX head check passed with seeds 123-132: .../build/yolo11n/onnx/model.onnx
+See docs/getting-started.md for the conversion environment and command.
 """
 
 import os
@@ -16,10 +8,12 @@ import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
+import numpy as np
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import IMAGE_SIZE, INPUT, OUTPUTS, prepare_model
-from utils.convert_helpers import compare_heads, open_session, synthetic_input, validate_export
+from model_utils.onnx_graph import open_session, validate_export
+from surgery import IMAGE_SIZE, INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
+from utils.convert_helpers import compare_heads
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -42,7 +36,7 @@ def convert(source, output_dir):
         detector = load_model(source, work)
 
         export = export_model(detector)
-        validate_export(export)
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
 
         # compile.py compiles the graph cut at its raw heads, so that graph is the one checked and published.
         cut_graph = prepare_model(export, work / "graphs")
@@ -61,7 +55,6 @@ def validate_source(source):
 
 
 def load_model(source, directory):
-    """Load a private copy of the checkpoint in directory with the pinned Ultralytics, offline."""
     # Ultralytics must not install packages or reach the network, and keeps its settings here.
     os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": str(directory)})
     import ultralytics
@@ -78,7 +71,6 @@ def load_model(source, directory):
 
 
 def export_model(detector):
-    """Export the detector to ONNX beside its checkpoint, with its in-graph DFL, box decode and class sigmoid."""
     export = detector.export(
         format="onnx",
         imgsz=IMAGE_SIZE,
@@ -95,7 +87,6 @@ def export_model(detector):
 
 
 def compare_outputs(detector, graph):
-    """Compare the six raw heads of the cut graph with Ultralytics' raw boxes and scores on each seed."""
     import torch
 
     reference = detector.model.cpu().eval()
@@ -104,7 +95,7 @@ def compare_outputs(detector, graph):
     session = open_session(graph)
 
     for seed in SEEDS:
-        sample = synthetic_input(seed)
+        sample = np.random.RandomState(seed).uniform(0, 1, INPUT_SHAPE).astype(np.float32)
         with torch.inference_mode():
             expected = reference(torch.from_numpy(sample))[1]
 

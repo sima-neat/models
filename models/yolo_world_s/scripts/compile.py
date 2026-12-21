@@ -1,36 +1,8 @@
 #!/usr/bin/env python3
-r"""Compile the converted YOLO-World S graphs into two Modalix MPKs: a BF16 CLIP text encoder and a mostly INT8 image
-detector.
+"""Compile the converted YOLO-World S text encoder and detector into Modalix MPKs.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on every file step 4 wrote. $calibration is the coco-2017-cal archive from step 3, or a
-directory with at least 20 .jpg, .jpeg or .webp images in a cal2017/ folder.
-
-    python models/yolo_world_s/scripts/compile.py \
-        --model build/yolo_world_s/onnx/text_encoder.onnx \
-        --model build/yolo_world_s/onnx/detector.onnx \
-        --model build/yolo_world_s/onnx/text_calibration.onnx \
-        --model build/yolo_world_s/onnx/tokenizer.json \
-        --model build/yolo_world_s/onnx/token_embedding_table.npy \
-        --build-profile w16a16_w8a8_mixed \
-        --dataset "$calibration" \
-        --output-dir build/yolo_world_s/w16a16_w8a8_mixed
-
-The text encoder needs no calibration. The detector calibrates on 20 cal2017 images drawn with a fixed seed, each paired
-with all 80 COCO prompts, and compiles from a copy marked with the profile's BF16 region; the run fails if a marked
-operation lost its precision, or if an MPK leaves one MLA segment or its converted graph's float32 inputs and outputs.
-The model declares no numerical fidelity, so the run draws no fidelity images. It writes,
-under build/yolo_world_s/w16a16_w8a8_mixed:
-
-    text_encoder/yolo_world_s_w16a16_w8a8_mixed_text_encoder_mpk.tar.gz
-    detector/yolo_world_s_w16a16_w8a8_mixed_detector_mpk.tar.gz
-    prompt_assets/token_embedding_table.npy
-    prompt_assets/tokenizer.json
-    compile-outputs.json
-
-It also caches the 80 prompt embeddings as a .npy file under $YOLO_WORLD_PROMPT_CACHE, or ~/.cache/yolo-world/prompts
-when that is unset. Prepare a local build for inference in docs/local-development.md lays these files out as the package
-inference.py reads. The benchmarks take each MPK as an --mpk. Use a new --output-dir for each build.
+See docs/getting-started.md for environment setup and compile commands, and "Prepare a local build for inference" in
+docs/local-development.md to assemble the package.
 """
 
 import logging

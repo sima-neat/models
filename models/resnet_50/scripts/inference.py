@@ -1,10 +1,6 @@
 """Classify one image into the 1,000 ImageNet classes with ResNet-50 on a Modalix DevKit.
 
-Activate the PyNeat environment, install Pillow, and unzip the model package into resnet_50/. Then run
-
-    python inference.py --model-package-dir resnet_50 --input frame.jpg
-
-The command prints the highest-scoring ImageNet class index and its raw logit.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 from __future__ import annotations
@@ -19,11 +15,7 @@ from PIL import Image, UnidentifiedImageError
 
 
 class Resnet50:
-    """Runs ResNet-50 ImageNet classification on a Modalix DevKit.
-
-    Attributes:
-        model: Configured pyneat.Model that normalizes and classifies the uint8 224x224x3 crop prepare_image() returns.
-    """
+    """Runs ResNet-50 ImageNet classification on a Modalix DevKit."""
 
     # ImageNet evaluation preprocessing, as calibration.py applies it: bicubic resize of the shorter side to 256, then
     # a centered 224x224 crop. Neat applies the ImageNet mean and standard deviation.
@@ -34,11 +26,6 @@ class Resnet50:
     INFERENCE_TIMEOUT_MS = 120_000
 
     def __init__(self, model_package_dir: str | Path) -> None:
-        """Checks the package and configures the model without running it.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-        """
         mpk = self._find_mpk(Path(model_package_dir))
 
         options = pyneat.ModelOptions()
@@ -58,28 +45,19 @@ class Resnet50:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, image: np.ndarray, *, timeout_ms: int = INFERENCE_TIMEOUT_MS) -> np.ndarray:
-        """Runs one synchronous classification pass on an RGB image.
-
-        Args:
-            image: HWC uint8 RGB image of any size.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned float32 array of shape [1000] holding raw class logits in sorted ImageNet-1k WordNet order.
-        """
+        """Classify an HWC uint8 RGB image and return owned float32 [1000] ImageNet-1k logits."""
         tensors = self.image_inputs(image)
         if self._runner is None:
             self._runner = self.model.build(tensors)
 
         try:
             outputs = self._runner.run(tensors, timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
             self.close()
             raise
@@ -88,21 +66,12 @@ class Resnet50:
 
     @classmethod
     def image_inputs(cls, image: np.ndarray) -> list[Any]:
-        """Resize and crop one RGB image on the CPU, the input infer() gives the model."""
         cropped = cls.prepare_image(image)
 
         return [pyneat.Tensor.from_numpy(cropped, copy=True, image_format=pyneat.PixelFormat.RGB)]
 
     @classmethod
     def prepare_image(cls, image: np.ndarray) -> np.ndarray:
-        """Bicubic resize of the shorter side to 256, then a center crop to 224. Neat normalizes the result.
-
-        Args:
-            image: Nonempty HWC uint8 RGB image.
-
-        Returns:
-            Owned uint8 [224, 224, 3] RGB image.
-        """
         # Pillow's bicubic filter antialiases when it shrinks, which OpenCV's does not.
         image = np.asarray(image)
         if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
@@ -126,7 +95,6 @@ class Resnet50:
 
     @classmethod
     def logits(cls, outputs: list[Any]) -> np.ndarray:
-        """Read ResNet-50's logits tensor into an owned float32 [1000] array."""
         if len(outputs) != 1:
             raise RuntimeError(f"ResNet-50 expected one logits tensor, got {len(outputs)}")
 
@@ -142,30 +110,15 @@ class Resnet50:
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        """Find the single ResNet-50 archive in the extracted package."""
-        model_id = "resnet_50"
         if not model_package_dir.is_dir():
-            hint = ". Unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) != 1 or not mpks[0].match(f"{model_id}_?*_mpk.tar.gz") or not mpks[0].is_file():
+        mpks = sorted(path for path in model_package_dir.glob("*_mpk.tar.gz") if path.is_file())
+        if len(mpks) != 1:
             found = ", ".join(path.name for path in mpks) or "none"
-            raise ValueError(
-                f"expected one {model_id} model MPK named {model_id}_<build>_mpk.tar.gz "
-                f"in {model_package_dir}, found {found}"
-            )
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {found}")
 
         return mpks[0]
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    """The image as HWC uint8 RGB, decoded with Pillow without applying its EXIF orientation."""
-    try:
-        with Image.open(path) as source:
-            return np.asarray(source.convert("RGB"))
-    except (OSError, UnidentifiedImageError) as error:
-        raise SystemExit(f"could not read image: {path} ({error})") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -184,8 +137,13 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
+    try:
+        with Image.open(args.input) as source:
+            image = np.asarray(source.convert("RGB"))
+    except (OSError, UnidentifiedImageError) as error:
+        raise SystemExit(f"could not read image: {args.input} ({error})") from None
+
     with classifier:
-        image = _read_rgb(args.input)
         scores = classifier.infer(image)
         top_class = int(np.argmax(scores))
         print(f"class={top_class} logit={scores[top_class]:.3f}")

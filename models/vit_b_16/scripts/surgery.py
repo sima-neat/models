@@ -1,8 +1,4 @@
-"""Fuse each ViT-B/16 block's query, key and value projections into one, with the attention scale in its weights.
-
-convert.py imports prepare_model and the graph's input and output names, and writes the fused graph as the
-conversion output that compile.py compiles.
-"""
+"""Fuse ViT-B/16 Q/K/V projections and fold attention scales into query weights for convert.py."""
 
 from __future__ import annotations
 
@@ -10,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import onnx
+from model_utils.onnx_graph import finalize_graph, prune, shapes
 from onnx import numpy_helper
 from utils import surgery_helpers as graph
 
@@ -24,25 +21,21 @@ PROJECTIONS = ("query", "key", "value")
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Fuse Q/K/V projections and fold attention scales across all 12 encoder blocks, returning the rewritten graph."""
     output_dir.mkdir(parents=True, exist_ok=True)
     model = onnx.load(source)
     onnx.checker.check_model(model)
-    graph.require([value.name for value in model.graph.input] == [INPUT], f"inputs {graph.shapes(model.graph.input)}")
-    graph.require(
-        [value.name for value in model.graph.output] == [OUTPUT], f"outputs {graph.shapes(model.graph.output)}"
-    )
+    graph.require([value.name for value in model.graph.input] == [INPUT], f"inputs {shapes(model.graph.input)}")
+    graph.require([value.name for value in model.graph.output] == [OUTPUT], f"outputs {shapes(model.graph.output)}")
 
     # No onnxsim fold first: the attention blocks hold no shape arithmetic, and the Model Compiler's onnxsim 0.4 folds
     # only with its optimizer on, which also rewrites the projections matched here. The compiler takes the export's
     # remaining batch-size arithmetic as it is.
     for layer in range(LAYERS):
         fuse_attention_projections(model, layer)
-    graph.prune_initializers(model)
+    prune(model)
 
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
+    # Keep Constant and Shape nodes from the official export's batch-size arithmetic.
+    model = finalize_graph(model, forbidden_ops=())
 
     path = output_dir / "vit_b_16_fused_qkv.onnx"
     onnx.save(model, path)
@@ -51,7 +44,6 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
 
 
 def fuse_attention_projections(model: onnx.ModelProto, layer: int) -> None:
-    """Replace the block's three projections and two scale multiplies with one projection and a Split."""
     prefix = f"/vit/encoder/layer.{layer}/attention/attention"
     indexed = graph.index(model)
 

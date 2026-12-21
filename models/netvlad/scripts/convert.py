@@ -1,20 +1,6 @@
-"""Rebuild NetVLAD from Patch-NetVLAD's pitts_WPCA4096 checkpoint with surgery.py, export it, and check the
-exported ONNX against Patch-NetVLAD's forward on seeded images.
+"""Export NetVLAD from Patch-NetVLAD's checkpoint with surgery.py and check it against Patch-NetVLAD's forward.
 
-surgery.py rebuilds the network in PyTorch with the rewrites the Model Compiler needs and exports model.onnx into a
-temporary directory. This script compares that graph's descriptors with Patch-NetVLAD's own forward, its VGG16
-encoder in PyTorch and its NetVLAD pooling and WPCA projection cluster by cluster in float64, and moves model.onnx
-into --output-dir only once the check passed.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/netvlad default build/netvlad/onnx
-
-It writes build/netvlad/onnx/model.onnx and ends with
-
-    NetVLAD reference check passed with seeds 123-127, lowest descriptor cosine similarity <cosine>:
-    .../build/netvlad/onnx/model.onnx
+See docs/getting-started.md for conversion setup and commands.
 """
 
 from __future__ import annotations
@@ -27,8 +13,9 @@ from typing import Any
 
 import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, synthetic_input, validate_export
 from surgery import INTERFACE, load_netvlad, prepare_model
-from utils.convert_helpers import compare_descriptors, reference_descriptor, validate_export, validate_state
+from utils.convert_helpers import compare_descriptors, reference_descriptor, validate_state
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -59,7 +46,12 @@ def convert(checkpoint: Path, output_dir: Path) -> Path:
 
     with tempfile.TemporaryDirectory(prefix="netvlad-") as temporary:
         graph = prepare_model(checkpoint, Path(temporary))
-        validate_export(graph)
+        validate_export(
+            graph,
+            {"image": INTERFACE["image"]},
+            {"descriptor": INTERFACE["descriptor"]},
+            forbidden_ops=("Constant", "Shape"),
+        )
         min_cosine = compare_outputs(reference, graph)
         shutil.move(graph, output_graph)
 
@@ -101,17 +93,11 @@ def load_reference(checkpoint: Path) -> Callable[[np.ndarray], np.ndarray]:
 
 
 def compare_outputs(reference: Callable[[np.ndarray], np.ndarray], graph: Path) -> float:
-    """Require the graph's descriptor of each seeded image to match the reference, and return the lowest cosine
-    similarity."""
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    session = open_session(graph)
     cosines = []
 
     for seed in SEEDS:
-        image = np.random.RandomState(seed).normal(0, 1, INTERFACE["image"]).astype(np.float32)
+        image = synthetic_input(seed, INTERFACE["image"])
         actual = session.run(["descriptor"], {"image": image})[0]
         cosines.append(compare_descriptors(reference(image), actual, min_cosine=MIN_COSINE, atol=ATOL))
 

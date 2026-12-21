@@ -1,9 +1,4 @@
-"""How Nemotron 3.5 ASR Streaming 80 ms is quantized: the Model Compiler's configuration for the cached encoder, and
-ONNX Runtime's INT8 weights for the predictor and joiner, which run on the CPU.
-
-compile.py imports it, and no other stage does. The encoder keeps BF16 activations, so it needs no calibration data,
-and no build profile marks a region at another precision.
-"""
+"""Provide compile.py with Nemotron 3.5 ASR Streaming 80 ms encoder quantization and CPU INT8 decoder quantization."""
 
 from __future__ import annotations
 

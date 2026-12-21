@@ -1,15 +1,11 @@
-"""Cut YOLO26x-obb at its raw one-to-one OBB heads, before the in-graph rotated-box decode and TopK.
-
-convert.py calls prepare_model on the checked export. compile.py and baseline_accuracy.py read the interface
-constants. Neat's YoloV26Obb box decoder replaces the steps the cut removes.
-"""
+"""Cut YOLO26x-obb at its raw one-to-one OBB heads for convert.py, before the in-graph rotated-box decode and TopK."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import onnx
-from utils import surgery_helpers as graph
+from model_utils.onnx_graph import finalize_graph, prune, rename_value, shapes
 
 IMAGE_SIZE = 1024
 CLASS_COUNT = 15
@@ -41,18 +37,15 @@ OUTPUTS = list(OUTPUT_SHAPES)
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Write the checked export, cut at its nine raw heads, to output_dir and return its path."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
     model = onnx.load(source)
     onnx.checker.check_model(model)
-    graph.require(graph.shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {graph.shapes(model.graph.input)}")
-    graph.require(
-        graph.shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {graph.shapes(model.graph.output)}"
-    )
+    _require(shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {shapes(model.graph.input)}")
+    _require(shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {shapes(model.graph.output)}")
 
     cut_at_raw_heads(model)
-    model = graph.finalize_graph(model)
+    model = finalize_graph(model)
 
     path = output_dir / "yolo26x_obb_heads.onnx"
     onnx.save(model, path)
@@ -61,14 +54,18 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
 
 
 def cut_at_raw_heads(model: onnx.ModelProto) -> None:
-    """Make the nine head convolutions the model's only outputs, named and ordered as OUTPUT_SHAPES."""
     producers = {name: node for node in model.graph.node for name in node.output}
     for name, head in HEADS.items():
-        graph.require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
-        graph.rename_value(model, head, name)
+        _require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
+        rename_value(model, head, name)
 
     del model.graph.output[:]
     model.graph.output.extend(
         onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in OUTPUT_SHAPES.items()
     )
-    graph.prune(model)
+    prune(model)
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported YOLO26x-obb graph: {message}")

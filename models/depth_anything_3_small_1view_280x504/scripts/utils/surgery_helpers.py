@@ -6,6 +6,8 @@ from collections import defaultdict
 
 import numpy as np
 import onnx
+from model_utils.onnx_graph import finalize_graph, prune
+from model_utils.onnx_graph import shapes as value_shapes
 from onnx import helper, numpy_helper
 
 
@@ -23,15 +25,14 @@ def attributes(node):
 
 
 def validate_interface(model, input_shapes, output_shapes):
-    """Require the graph's inputs and outputs to match the declared static shapes."""
-    inputs = {value.name: shape(value) for value in model.graph.input}
-    outputs = {value.name: shape(value) for value in model.graph.output}
+    inputs = value_shapes(model.graph.input)
+    outputs = value_shapes(model.graph.output)
     require(inputs == input_shapes and outputs == output_shapes, f"interface {inputs} -> {outputs}")
 
 
 def index(model):
     """The graph's shapes and constants by tensor name, the node producing each tensor and the nodes reading it."""
-    shapes = {value.name: shape(value) for value in (*model.graph.input, *model.graph.value_info, *model.graph.output)}
+    shapes = value_shapes((*model.graph.input, *model.graph.value_info, *model.graph.output))
     constants = {value.name: numpy_helper.to_array(value) for value in model.graph.initializer}
     shapes.update({name: list(value.shape) for name, value in constants.items()})
     producers, users = {}, defaultdict(list)
@@ -158,7 +159,7 @@ def replace_nodes(model, added, removed):
 
 
 def bypass(model, node, producers, users, outputs) -> bool:
-    """Remove a node whose output equals its first input; a graph output keeps its name."""
+    """Remove a node whose output equals its first input, keeping graph output names."""
     source, result = node.input[0], node.output[0]
     if result in outputs:
         producer = producers.get(source)
@@ -196,25 +197,7 @@ def remove_identity_nodes(model, shapes, floats) -> None:
             return
 
 
-def prune(model):
-    """Drop nodes and initializers that no longer reach a graph output."""
-    needed = {value.name for value in model.graph.output}
-    kept = []
-    for node in reversed(model.graph.node):
-        if any(name in needed for name in node.output):
-            kept.append(node)
-            needed.update(node.input)
-    del model.graph.node[:]
-    model.graph.node.extend(reversed(kept))
-    initializers = [value for value in model.graph.initializer if value.name in needed]
-    del model.graph.initializer[:]
-    model.graph.initializer.extend(initializers)
-
-
 def finish(model):
     """Drop what a rewrite left unused, infer the shapes again, and return the checked model."""
     prune(model)
-    del model.graph.value_info[:]
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-    return model
+    return finalize_graph(model, forbidden_ops=())

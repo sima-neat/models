@@ -1,13 +1,4 @@
-"""How D-FINE Nano is quantized: each build profile's component precisions, the Model Compiler configuration for
-each precision, the BF16 regions a mixed build profile marks in an otherwise INT8 backbone, and the post-quantization
-check that verifies the quantized backbone kept mixed convolutions.
-
-compile.py imports profile_parameters, quantization_config, apply_mixed_precision and require_mixed_precision; no
-other stage imports this module. It loads without the Model Compiler, so the build tests read it on a host.
-
-Only W8A8 backbones calibrate. BF16-activation components, including every decoder, skip calibration: the W16A16
-decoder keeps no INT8 lookup after surgery, so its BF16 activations need no ranges.
-"""
+"""Provide compile.py with D-FINE Nano's quantization settings, mixed-precision backbone marks, and precision checks."""
 
 from __future__ import annotations
 
@@ -142,8 +133,8 @@ def region_precision_map(model, regions):
 
     ``backbone`` is the HGNet feature extractor, not the encoder neck/projections.
     ``nonconv`` keeps other floating operations BF16, matching the INC screening
-    domain. ``outputs`` also promotes numerical producers behind terminal views;
-    marking only a terminal Concat does not establish its inputs' precision.
+    domain. ``outputs`` also promotes numerical producers behind terminal views,
+    since marking only a terminal Concat does not establish its inputs' precision.
     """
     validate_bf16_regions(regions)
     names = [node.name for node in model.graph.node]

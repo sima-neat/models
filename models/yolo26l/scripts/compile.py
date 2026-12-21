@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted YOLO26l ONNX, which convert.py cut at its raw heads, into one Modalix MPK.
+"""Compile the converted YOLO26l ONNX into one Modalix MPK.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md). --model is the ONNX that step 4 writes.
-
-    python models/yolo26l/scripts/compile.py \
-        --model build/yolo26l/onnx/model.onnx \
-        --build-profile w16a16 \
-        --output-dir build/yolo26l/w16a16
-
-The build saves its MPK as build/yolo26l/w16a16/model/yolo26l_w16a16_mpk.tar.gz. inference.py takes that model/ folder
-as its model package, and the benchmarks take the MPK as --mpk. w8a16 takes the same arguments. Use a new --output-dir
-for each build.
+See docs/getting-started.md for the Model Compiler environment and compile command.
 """
 
 from __future__ import annotations
@@ -26,6 +16,7 @@ from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import prepare_calibration_data
 from model_utils.compile import (
+    audit_float32_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
@@ -34,8 +25,7 @@ from model_utils.compile import (
 )
 from quantize import quantization_config
 from sima_utils.data.data_generator import DataGenerator
-from surgery import INPUT, INPUT_SHAPE
-from utils.compile_helpers import audit_mpk
+from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "yolo26l"
@@ -43,7 +33,6 @@ COMPONENT_ID = "model"
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
-    """Quantize and compile the converted YOLO26l graph for one build profile and return its audited MPK."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
 
     calibration_data = None
@@ -75,7 +64,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
         quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
 
         compiled = find_one_mpk(build_dir / "mpk")
-        audit_mpk(compiled)
+        audit_float32_single_mla_mpk(compiled, {INPUT: INPUT_SHAPE}, [OUTPUT_SHAPES[name] for name in OUTPUTS])
         archive = component_dir / compiled.name
         shutil.copyfile(compiled, archive)
 

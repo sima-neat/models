@@ -1,8 +1,6 @@
-"""Low-level ONNX graph edits, constant folding and seeded input helpers for EdgeTAM's surgery.py."""
+"""ONNX graph edits and seeded input helpers for EdgeTAM's surgery.py."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import onnx
@@ -43,18 +41,6 @@ def apply_seeded_inputs(
         return
 
     raise ValueError(f"unsupported EdgeTAM component for seeded inputs: {component!r}")
-
-
-def fold_constants(path: Path, component: str) -> None:
-    """Fold constant subgraphs with onnxsim without graph optimizations that alter attention heads."""
-    import onnxsim
-
-    # Fold only: onnxsim's graph optimizations turn MatMul+Add into Reshape+Gemm+Reshape, which the compiler
-    # mishandles before an attention's head split.
-    simplified, valid = onnxsim.simplify(onnx.load(path), perform_optimization=False)
-    if not valid:
-        raise RuntimeError(f"onnxsim could not validate the simplified {component}")
-    onnx.save(simplified, path)
 
 
 def append_add_initializer(

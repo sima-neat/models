@@ -18,13 +18,12 @@ def test_performance_measures_a_seeded_ade20k_image(
     cv2 = pytest.importorskip("cv2")
     monkeypatch.setitem(sys.modules, "pyneat", MagicMock())
     performance = load_script("performance")
-    helpers = load_script("utils.performance_helpers")
     image_dir = tmp_path / "ade20k-val/images/validation"
     image_dir.mkdir(parents=True)
     for index in range(1, 12):
         assert cv2.imwrite(str(image_dir / f"ADE_val_{index:08d}.jpg"), np.full((480, 640, 3), index * 10, np.uint8))
 
-    image, frame = helpers.load_inputs(tmp_path, performance.DATASET, performance.IMAGES)
+    image, frame = performance.load_input(tmp_path)
 
     # A fixed seed, not the first file, picks the image every build measures.
     assert image.name == "ADE_val_00000007.jpg"

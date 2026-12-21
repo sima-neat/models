@@ -1,11 +1,6 @@
-"""Rewrite Nemotron 3.5 ASR Streaming into one fixed-shape cached encoder call and export it with its CPU decoder
-graphs.
+"""Rewrite Nemotron 3.5 ASR Streaming 80 ms into a fixed-shape cached encoder and export it with CPU decoder graphs.
 
-convert.py calls prepare_model on the fetched Hugging Face checkpoint directory. prepare_model loads the checkpoint
-through transformers and exports three graphs for 80 ms chunks: the encoder for one chunk of audio, which takes and
-returns its streaming memory as tensors, and the predictor and the joiner, which the application runs on the CPU.
-It also writes runtime_config.json, which holds every size of the encoder call. convert.py then checks the encoder
-graph against upstream's streaming encoder. compile.py compiles the published graphs and imports only names from here.
+convert.py calls prepare_model and verifies chunk parity. compile.py imports names from here.
 """
 
 from __future__ import annotations

@@ -1,21 +1,18 @@
-"""Provide compile.py with SigLIP 2 ViT-B/16's compilation workers, FP32 reference, MPK audit and output packaging."""
+"""Provide compile.py with SigLIP 2 ViT-B/16's FP32 reference, dual-encoder fidelity, MPK audit, and packaging."""
 
 from __future__ import annotations
 
 import json
-import logging
 import math
-import multiprocessing
 import shutil
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from calibration import load_images
 from model_registry.fetch import sha256_file
 from model_utils.compile import read_mpk_manifest
+from model_utils.onnx_graph import open_session
 from surgery import COMPONENT_GRAPHS, FIDELITY_PROMPTS, RUNTIME_FILES
 
 FIDELITY_REPORT = "fidelity.json"
@@ -24,7 +21,6 @@ REFERENCE_OUTPUTS = "reference_outputs.npz"
 
 
 def precision_label(component_parameters: dict[str, dict[str, Any]]) -> str:
-    """Return the shared precision name of both encoders, or fail if the profile mixes precisions."""
     precisions = {parameters["precision"].upper() for parameters in component_parameters.values()}
     if len(precisions) != 1:
         raise ValueError("both encoders of a build profile use one precision")
@@ -33,12 +29,11 @@ def precision_label(component_parameters: dict[str, dict[str, Any]]) -> str:
 
 
 def component_name(model_id: str, profile_id: str, component_id: str) -> str:
-    """Name a component's quantized model and its build directory."""
     return f"{model_id}_{profile_id}_{component_id}"
 
 
 def afe_layout(array: np.ndarray) -> np.ndarray:
-    """AFE takes images in NHWC order and other tensors as they are."""
+    """Convert 4D NCHW image arrays to NHWC for AFE and leave other tensors unchanged."""
     return np.ascontiguousarray(array.transpose(0, 2, 3, 1) if array.ndim == 4 else array)
 
 
@@ -50,32 +45,11 @@ def select_output(outputs: dict[tuple[int, ...], np.ndarray], component_id: str,
     return outputs[shape]
 
 
-def run_in_subprocess(target: Callable[..., None], **arguments: Any) -> None:
-    """Run a module-level function in its own process, which releases its memory when it ends."""
-    logging.info("Starting %s", target.__name__)
-    process = multiprocessing.get_context("spawn").Process(
-        name=target.__name__, target=run_worker, args=(target, arguments)
-    )
-    process.start()
-    process.join()
-    if process.exitcode != 0:
-        raise RuntimeError(f"{target.__name__} failed with exit code {process.exitcode}")
-    logging.info("Completed %s", target.__name__)
-
-
-def run_worker(target: Callable[..., None], arguments: dict[str, Any]) -> None:
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    try:
-        target(**arguments)
-    except SystemExit as error:
-        # AFE reports a failed quantization or compilation by raising SystemExit(), which exits with code 0.
-        raise RuntimeError(f"{target.__name__} stopped in AFE; the AFE log above names the cause") from error
-
-
 def save_reference(
     graphs: dict[str, Path], prompts_file: Path, fidelity_dataset: Path, fidelity_names: list[str], work: Path
 ) -> None:
-    """Save the converted encoders' FP32 outputs on the fidelity images and prompts."""
+    from calibration import load_images
+
     with np.load(prompts_file, allow_pickle=False) as saved:
         prompts = saved["prompts"]
     if prompts.shape != (FIDELITY_PROMPTS, *COMPONENT_GRAPHS["text_encoder"]["inputs"]["token_embeds"][1:]):
@@ -86,11 +60,8 @@ def save_reference(
 
 
 def reference_outputs(graphs: dict[str, Path], images: np.ndarray, prompts: np.ndarray) -> dict[str, np.ndarray]:
-    """The converted encoders' FP32 outputs: each image's embedding and each prompt's pooled embedding."""
-    import onnxruntime as ort
-
-    image_encoder = ort.InferenceSession(str(graphs["image_encoder"]), providers=["CPUExecutionProvider"])
-    text_encoder = ort.InferenceSession(str(graphs["text_encoder"]), providers=["CPUExecutionProvider"])
+    image_encoder = open_session(graphs["image_encoder"])
+    text_encoder = open_session(graphs["text_encoder"])
 
     image_rows, text_rows = [], []
     for image in images:
@@ -150,14 +121,12 @@ class OutputError:
 
 
 def write_output_error(work: Path, error: OutputError) -> None:
-    """Save one output's fidelity summary for the parent process to combine into fidelity.json."""
     (work / f"{error.name}.json").write_text(json.dumps(error.summary()), encoding="utf-8")
 
 
 def write_fidelity_report(
     work: Path, model_id: str, profile_id: str, config: dict[str, Any], *, reference: str, candidate: str
 ) -> None:
-    """Write fidelity.json from the metrics each encoder's process saved, in the order model.yaml lists the outputs."""
     report = {
         "schema_version": 1,
         "model_id": model_id,
@@ -225,13 +194,11 @@ def save_outputs(
 
 
 def ship_application_files(converted: dict[str, Path], component_dir: Path) -> None:
-    """Ship the converted tokenizer and token embedding table unchanged beside the text encoder MPK."""
     for name in RUNTIME_FILES:
         shutil.copyfile(converted[name], component_dir / name)
 
 
 def audit_mpk(archive: Path, component_id: str) -> dict[str, Any]:
-    """Require one MLA plugin, no CPU plugins and the component's input."""
     names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]

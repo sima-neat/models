@@ -1,10 +1,4 @@
-"""SuperGlue Outdoor's calibration inputs from the yfcc100m-keypoints cal pairs, for compile.py.
-
-The dataset holds each image's SuperPoint keypoints, best first, in pixels of SuperPoint's 640x480 input, their scores
-and their unit-length 256-d descriptors. The matcher takes exactly 512 real keypoints per image, so calibration uses
-only the pairs whose images both have 512. Keypoints are normalized as accuracy.py normalizes them: centred on the
-image and divided by 0.7 times its longer side.
-"""
+"""Select and normalize SuperGlue Outdoor's yfcc100m-keypoints calibration pairs for compile.py."""
 
 from __future__ import annotations
 

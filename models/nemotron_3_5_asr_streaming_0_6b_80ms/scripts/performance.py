@@ -1,31 +1,10 @@
-r"""Measure how fast Nemotron 3.5 ASR Streaming transcribes FLEURS English test speech on a DevKit.
+"""Benchmark Nemotron 3.5 ASR Streaming (80 ms) transcription speed on FLEURS English test on a DevKit.
 
-model_inputs.fleurs selects the first test recordings that hold 30 s of speech, and model_report.speech_performance
-times them: RTFx, the seconds of audio transcribed per second, and the latency of one chunk with the share of its
-features, encoder call and decoding. A chunk is timed from its samples in memory to the text so far, with all its CPU
-work: the log-mel features, the masks, copying the tensors, updating the caches, the token decoding and the text.
-Reading the WAV files, loading the package and the warm-up passes are not timed.
-
-inference.py runs the encoder as a streaming Graph that feeds each chunk's cache tensors to the next. Core records no
-execution plan for that Graph, and its Model.benchmark runs another route, so the report says so in place of the plan
-and the MLA stats.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
-Run from /media/nvme/neat-tests/nemotron_3_5_asr_streaming_0_6b_80ms.
-
-    build=build/nemotron_3_5_asr_streaming_0_6b_80ms/w8a16
-    ~/pyneat/bin/python models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/performance.py \
-        --mpk $build/model/nemotron_3_5_asr_streaming_0_6b_80ms_w8a16_mpk.tar.gz \
-        --dataset fleurs-en-us-test=/media/nvme/datasets/fleurs-en-us-test \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json and the per-recording timings in
-asr-timings.json beside it.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
 
-import argparse
 import functools
 import json
 from pathlib import Path
@@ -36,6 +15,7 @@ from inference import Nemotron_3_5_AsrStreaming_0_6b_80ms
 from model_inputs import fleurs
 from model_inputs.package import model_package, runtime_directory
 from model_report import speech_performance, speech_timing
+from model_report.performance import parse_performance_args
 
 DATASET = "fleurs-en-us-test"
 # The prompt each recording starts with, as in accuracy.py.
@@ -50,25 +30,7 @@ EXECUTION_PLAN_UNAVAILABLE = "Core cannot export a Model execution plan for this
 MLA_STATS_UNAVAILABLE = "unavailable: Model.benchmark does not run this encoder's BF16 streaming Graph"
 
 
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", required=True, help="compiled model archive")
-    parser.add_argument("--resources", type=Path, help="package resources; defaults to the encoder's directory")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=extracted-dataset")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    args = parser.parse_args(argv)
-
-    dataset_id, separator, dataset_dir = args.dataset.partition("=")
-    if dataset_id != DATASET or not separator:
-        parser.error(f"--dataset must be {DATASET}=directory")
-
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
 def load_inputs(dataset_dir: Path) -> tuple[list[fleurs.Recording], list[np.ndarray]]:
-    """The measured recordings and their audio, read before timing starts."""
     recordings = fleurs.performance_recordings(dataset_dir)
     audio = [fleurs.read_audio(dataset_dir, recording) for recording in recordings]
 
@@ -78,7 +40,6 @@ def load_inputs(dataset_dir: Path) -> tuple[list[fleurs.Recording], list[np.ndar
 def benchmark(
     transcriber: Nemotron_3_5_AsrStreaming_0_6b_80ms, recordings: list[fleurs.Recording], audio: list[np.ndarray]
 ) -> model_report.Report:
-    """Time the recordings one at a time, each from fresh encoder states, and build the report."""
     transcribe = functools.partial(transcriber.transcribe, language=PROMPT_LANGUAGE)
     measured = speech_performance.measure_transcription(
         speech_timing.timed_transcribe(transcribe),
@@ -102,7 +63,6 @@ def benchmark(
 
 
 def pipeline_description(config: dict) -> str:
-    """What the package runs on each recording, with the chunk runtime_config.json gives, and what is not timed."""
     return (
         f"The first {DATASET} recordings in filename order through the log-mel frontend, the BF16 encoder in "
         f"{config['chunk_ms']} ms cached chunks with the {PROMPT_LANGUAGE} language prompt, and the INT8 "
@@ -112,8 +72,11 @@ def pipeline_description(config: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    mpk = Path(args.mpk).resolve(strict=True)
+    args = parse_performance_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=directory")
+
+    mpk = args.mpk.resolve(strict=True)
     runtime_dir = runtime_directory(
         mpk, args.resources, component="model", folder="model", marker="runtime_config.json"
     )

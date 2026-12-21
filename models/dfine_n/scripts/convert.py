@@ -1,14 +1,6 @@
-"""Export the pinned D-FINE Nano checkpoint to static, raw-box/raw-logit ONNX, check it against PyTorch, and split it
-into the backbone and decoder graphs with surgery.py.
+"""Export D-FINE Nano from its Hugging Face checkpoint, split it with surgery.py, and check ONNX against PyTorch.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/dfine_n default build/dfine_n/onnx
-
-It writes build/dfine_n/onnx/backbone.onnx and decoder.onnx and prints
-
-    Synthetic-input PyTorch/ONNX check and split check passed: .../backbone.onnx, .../decoder.onnx
+See docs/getting-started.md for environment setup and conversion commands.
 """
 
 import shutil

@@ -1,19 +1,4 @@
-"""Rewrite the converted DETR ResNet-101 graph into equivalent forms the MLA compiles efficiently.
-
-Three exact rewrites run on the folded export, each guarded by the number of matches it expects:
-
-- every frozen batch norm (a Mul and an Add by per-channel constants) folds into the convolution before it;
-- every attention mask, which is all zeros for an unpadded input, is dropped from its scores;
-- every attention block keeps its scores, softmax and output projection in an NCHW layout: Q, K and V become
-  [1, D, H, T], the scores an einsum over D, the softmax runs over the key axis as channels, and the output
-  projection becomes a 1x1 convolution on the head-packed values.
-
-The graph then ends the box head before its final Sigmoid, so the package returns box logits for Neat's DETR
-box decoder, which applies that sigmoid itself.
-
-convert.py calls prepare_model and checks the rewritten graph. compile.py, calibration.py and baseline_accuracy.py read
-the interface constants. utils/surgery_helpers.py holds the graph lookups, which quantize.py uses too.
-"""
+"""Fold DETR ResNet-101 batch norms, drop zero masks, rewrite attention to NCHW, and cut box sigmoid for convert.py."""
 
 from __future__ import annotations
 
@@ -48,7 +33,6 @@ OUTPUTS = list(OUTPUT_SHAPES)
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Rewrite the folded export for the MLA, end it at the box logits, and return the path written."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
     model = onnx.load(source)
@@ -69,7 +53,7 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
 
 
 def fold_frozen_batch_norms(model: onnx.ModelProto, expected: int) -> onnx.ModelProto:
-    """Conv(x, W, b) * s + t is Conv(x, W * s, b * s + t) for per-output-channel constants s and t."""
+    """Fold Conv(x, W, b) * s + t into Conv(x, W * s, b * s + t) for per-output-channel constants s and t."""
     lookup = graph.index(model)
     folded = 0
     for conv in list(model.graph.node):
@@ -111,7 +95,6 @@ def fold_frozen_batch_norms(model: onnx.ModelProto, expected: int) -> onnx.Model
 
 
 def remove_zero_masks(model: onnx.ModelProto, expected: int) -> onnx.ModelProto:
-    """Adding an all-zero mask to the attention scores changes nothing, so the softmax reads the scores directly."""
     lookup = graph.index(model)
     removed = 0
     for node in list(model.graph.node):
@@ -153,7 +136,6 @@ def optimize_attention(model: onnx.ModelProto, expected: int) -> onnx.ModelProto
 def nchw_attention(
     model: onnx.ModelProto, lookup: graph.GraphIndex, attention: graph.Attention, prefix: str
 ) -> list[onnx.NodeProto]:
-    """Return the nodes that compute the attention in NCHW, and add their constants to the model."""
     heads, queries, dim = attention.heads, attention.queries, attention.dim
     nodes = []
 
@@ -208,7 +190,7 @@ def nchw_attention(
 
 
 def cut_box_sigmoid(model: onnx.ModelProto) -> onnx.ModelProto:
-    """End the box head at the logits its final Sigmoid reads, and publish them as box_logits."""
+    """End the box head at box_logits before its final Sigmoid, which Neat's DETR decoder applies."""
     lookup = graph.index(model)
     sigmoid = graph.producer(lookup, "pred_boxes", "Sigmoid")
     logits = sigmoid.input[0]

@@ -1,20 +1,8 @@
-r"""Score DINOv3 ConvNeXt Large's converted FP32 graph on ImageNet-2012 val2012 with accuracy.py's k-NN protocol.
+"""Score DINOv3 ConvNeXt Large's converted FP32 graph on ImageNet-2012 val2012 with accuracy.py's k-NN protocol.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of
-docs/getting-started.md writes. $dataset is a directory with val2012/ and annotations/labels_val2012.json.
-
-    python models/dinov3_convnext_large/scripts/baseline_accuracy.py \
-        --model-dir build/dinov3_convnext_large/onnx \
-        --dataset "imagenet-2012-val=$dataset" \
-        --output build/dinov3_convnext_large/baseline
-
-It writes reference.json and reference-metrics.yaml to build/dinov3_convnext_large/baseline. Add --validate-only to
-embed one image and write nothing.
-
-It scores accuracy.py's seeded sample of whole classes with leave-one-out k-NN on the class embeddings. On the host,
-calibration.py follows the upstream model's antialiased Pillow bilinear resize, while inference.py on the DevKit uses
-Neat's ResizeInterpolation.Bilinear. ONNX Runtime reads the image in NCHW layout.
+See docs/local-accuracy-development.md for host setup and commands. Shares accuracy.py's seeded class sample
+and leave-one-out k-NN scorer. Replaces Neat with calibration.py's antialiased Pillow bilinear resize and NCHW
+ONNX Runtime inference on the host.
 """
 
 # Copied from models/dinov3_vit_s_16/scripts/baseline_accuracy.py
@@ -32,8 +20,6 @@ OUTPUT = "class_embedding"
 
 
 def class_embedding(session: ort.InferenceSession) -> accuracy.Embed:
-    """The class embedding of one preprocessed HWC image, as Dinov3ConvnextLarge.embeddings reads it."""
-
     def embed(image: np.ndarray) -> np.ndarray:
         (embedding,) = session.run([OUTPUT], {INPUT: image.transpose(2, 0, 1)[None]})
 

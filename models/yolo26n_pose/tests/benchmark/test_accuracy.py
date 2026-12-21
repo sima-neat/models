@@ -103,8 +103,8 @@ def test_queued_accuracy_predicts_each_image_as_synchronous_infer(
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
-        ("rejected push", "the runner rejected image 1"),
-        ("no result", "no result for image 1"),
+        ("rejected push", r"the runner rejected .*'id': 1"),
+        ("no result", r"no result for .*'id': 1"),
         ("other image size", "decodes to .16, 16., annotated as .16, 20."),
     ],
 )

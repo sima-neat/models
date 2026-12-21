@@ -1,10 +1,4 @@
-"""How RAFT-Stereo realtime is quantized: the AFE configuration for each precision.
-
-compile.py imports this module, and no other stage does. The configuration is AFE's default_quantization builder
-chain, which reaches requantization, channel equalization, smooth quantization and per-token options the plain
-QuantizationParams fields do not; it stays in that form until a compile shows the plain fields build the same model.
-AFE is imported inside quantization_config, so the module loads on a host without the Model Compiler.
-"""
+"""Provide compile.py with RAFT-Stereo realtime quantization settings via AFE's default_quantization builder chain."""
 
 from __future__ import annotations
 

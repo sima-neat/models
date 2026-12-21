@@ -1,27 +1,16 @@
-r"""Measure YOLO26m-pose COCO keypoint and person-box AP and AR with its MPK on a Modalix board.
+"""Measure YOLO26m-pose COCO keypoint and person-box AP and AR on a Modalix board. See docs/getting-started.md.
 
-Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/yolo26m_pose:
-
-    ~/pyneat/bin/python models/yolo26m_pose/scripts/accuracy.py \
-        --mpk model=build/yolo26m_pose/w8a8/model/yolo26m_pose_w8a8_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json.
-
-Evaluation protocol, after Ultralytics pose validation (https://docs.ultralytics.com/tasks/pose/) and the COCO
-keypoint evaluation (https://cocodataset.org/#keypoints-eval):
-
-- Split: COCO 2017 val images with at least one person whose keypoints are labelled, one image per sample, drawn by
-  `subset.sample` when `--limit` is set.
-- Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. INT8 builds letterbox each frame to
-  640x640 with fill 114 in Neat; BF16 builds letterbox on the CPU before Neat scales pixels to [0, 1].
-- Decoding: Neat's YoloV26Pose decoder keeps up to 300 people scoring at least 0.001, Ultralytics' validation
-  limits, with no NMS. Boxes and keypoints are whole original-image pixels, clipped to the image.
-- Metrics: COCOeval keypoint AP and AR by OKS with 20 people per image, and person-box AP, over every sampled image,
-  including images without a detection.
-- Deviations: Ultralytics validates rectangular batches padded to a stride multiple and scores fractional
-  coordinates. Here every frame fills the square 640x640 input that `infer()` uses, and coordinates are rounded.
+Evaluation protocol, after Ultralytics pose (https://docs.ultralytics.com/tasks/pose/) and COCO keypoints
+(https://cocodataset.org/#keypoints-eval):
+- Split: COCO 2017 val images with at least one person whose keypoints are labelled, drawn by `subset.sample` when
+  `--limit` is set.
+- Transforms: decode to RGB ignoring EXIF orientation. INT8 builds letterbox to 640x640 with fill 114 in Neat, while
+  BF16 builds letterbox on CPU before Neat scales pixels to [0, 1].
+- Decoding: Neat's YoloV26Pose decoder keeps up to 300 people scoring at least 0.001 without NMS, in whole
+  original-image pixels clipped to the image.
+- Metrics: COCOeval keypoint AP and AR by OKS with 20 people per image, and person-box AP, over every sampled image.
+- Deviations: Ultralytics validates rectangular batches padded to a stride multiple and scores fractional coordinates.
+  Here every frame fills the square 640x640 input that `infer()` uses, and coordinates are rounded.
 """
 
 # Copied from models/yolo26n_pose/scripts/accuracy.py
@@ -40,7 +29,14 @@ from inference import PosePredictions, Yolo26mPose
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from utils.accuracy_helpers import RunnerQueue, log_progress, parse_args, parse_mpks, prefetched, save_report
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpk,
+    prefetched,
+    save_accuracy_report,
+)
 
 # Host scoring and the FP32 baseline load without the DevKit runtime.
 try:
@@ -75,7 +71,6 @@ QUEUE_DEPTH = 4
 
 
 def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int, int]:
-    """Return the ground truth, the sampled image IDs, the number they are drawn from and the person category ID."""
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset / ANNOTATIONS))
 
@@ -90,7 +85,6 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int
 
 
 def scored_image_ids(ground_truth: COCO) -> list[int]:
-    """Return the images with at least one person whose keypoints are labelled."""
     annotations = ground_truth.dataset["annotations"]
     labelled = {annotation["image_id"] for annotation in annotations if annotation["num_keypoints"]}
     if len(labelled) != SCORED_IMAGES:
@@ -100,10 +94,7 @@ def scored_image_ids(ground_truth: COCO) -> list[int]:
 
 
 def predict(model: Yolo26mPose, image_dir: Path, records: list[dict], category: int) -> tuple[list[dict], float]:
-    """Return every person as a COCO result, in dataset order, and the seconds the loop took.
-
-    The timed loop includes image loading, runner startup, inference and decoding.
-    """
+    """Return COCO person results in dataset order and end-to-end loop seconds."""
 
     def load_image(record: dict) -> np.ndarray:
         image = decode_image((image_dir / record["file_name"]).read_bytes())
@@ -116,7 +107,6 @@ def predict(model: Yolo26mPose, image_dir: Path, records: list[dict], category: 
         return image
 
     def collect() -> None:
-        """Decode the oldest queued result into COCO results."""
         record, sample = queue.pull()
         people = model.people(sample.tensors, record["width"], record["height"])
         image_results.append(coco_results(people, record["id"], category))
@@ -149,7 +139,7 @@ def predict(model: Yolo26mPose, image_dir: Path, records: list[dict], category: 
 
 
 def coco_results(people: PosePredictions, image_id: int, category: int) -> list[dict]:
-    """Return one COCO result per person: its box as x, y, width, height, its 17 keypoints and its score."""
+    """Return one COCO result per person with [x, y, w, h] bbox, flattened 17 keypoints, and score."""
     return [
         {
             "image_id": image_id,
@@ -163,7 +153,6 @@ def coco_results(people: PosePredictions, image_id: int, category: int) -> list[
 
 
 def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -> tuple[dict[str, float], float]:
-    """Score keypoints and person boxes from one result set on the sampled images, and time the scoring."""
     started = time.monotonic()
     with contextlib.redirect_stdout(io.StringIO()):
         results = ground_truth.loadRes(detections)
@@ -175,7 +164,6 @@ def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -
 
 
 def score(ground_truth: COCO, results: COCO, iou_type: str, image_ids: list[int]) -> dict[str, float]:
-    """Score one iouType and return its declared metrics; COCOeval reports -1 for an empty object-size range."""
     scorer = COCOeval_faster(ground_truth, results, iou_type, print_function=log)
     if list(scorer.params.maxDets) != MAX_DETECTIONS[iou_type]:
         raise ValueError(f"expected {iou_type} maxDets {MAX_DETECTIONS[iou_type]}, got {scorer.params.maxDets}")
@@ -185,6 +173,7 @@ def score(ground_truth: COCO, results: COCO, iou_type: str, image_ids: list[int]
     scorer.accumulate()
     scorer.summarize()
 
+    # COCOeval reports -1 when an object-size range has no ground-truth instances.
     labelled = scorer.stats_as_dict
     stats = {name: float(labelled[label]) for name, (kind, label) in METRICS.items() if kind == iou_type}
     empty = [name for name, value in stats.items() if value < 0]
@@ -195,8 +184,8 @@ def score(ground_truth: COCO, results: COCO, iou_type: str, image_ids: list[int]
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     ground_truth, image_ids, available, category = load_dataset(args.dataset_dir, args.limit)
     records = ground_truth.loadImgs(image_ids)
@@ -206,15 +195,18 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         stats,
         split=IMAGES,
         evaluated_samples=len(image_ids),
         available_samples=available,
-        detections=len(detections),
-        inference_seconds=inference_seconds,
-        scoring_seconds=scoring_seconds,
+        details={
+            "detections": len(detections),
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
     )
 
     return 0

@@ -1,14 +1,4 @@
-"""How RF-DETR Medium is quantized: the Model Compiler configuration for each component's precision, and the BF16
-regions a mixed build profile marks in an otherwise INT8 backbone.
-
-compile.py imports quantization_config for each component, and apply_mixed_precision and require_mixed_precision for
-the backbone; no other stage imports this module. It loads without the Model Compiler, so the build tests read it on a
-host.
-
-A fully INT8 backbone scored 0.4816 COCO val2017 mAP with 50 calibration samples, 12.0% below the published 0.547
-(model.yaml). w8a8_mixed_w16a16 keeps the backbone's residual stream, global attention, projector, proposal head and
-outputs in BF16 and scored 0.5081 (tests/tests.yaml).
-"""
+"""Provide compile.py with RF-DETR Medium's quantization settings, mixed-precision BF16 marks, and precision checks."""
 
 from __future__ import annotations
 

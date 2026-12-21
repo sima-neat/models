@@ -1,21 +1,6 @@
-r"""Benchmark RF-DETR Large with Neat Core and save its report.
+"""Benchmark RF-DETR Large end-to-end and per component with Neat Core on a COCO image.
 
-The script times one COCO image in a 720p frame, from RGB pixels to final boxes: Neat's preprocessing and the backbone,
-the top 300 proposals on the CPU, the decoder with Neat's DetrFocal box decoder, and CPU box scaling and category
-filtering. Latency times infer() on one frame at a time. Throughput runs the stages on different frames at the same
-time. The script then measures each component alone on real inputs from the same frame.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/rf_detr_large.
-
-    ~/pyneat/bin/python models/rf_detr_large/scripts/performance.py \
-        --mpk backbone=build/rf_detr_large/w8a16_w16a16/backbone/rf_detr_large_w8a16_w16a16_backbone_mpk.tar.gz \
-        --mpk decoder=build/rf_detr_large/w8a16_w16a16/decoder/rf_detr_large_w8a16_w16a16_decoder_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json for the whole model and
-backbone-benchmark-report.json and decoder-benchmark-report.json beside it. For another build profile, replace
-w8a16_w16a16 in the paths.
+See docs/getting-started.md for DevKit setup and benchmark commands.
 """
 
 # Copied from models/rf_detr_nano/scripts/performance.py
@@ -30,21 +15,20 @@ import model_report
 import numpy as np
 import pyneat
 from inference import RfDetrLarge
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
 from model_inputs.package import model_package
+from model_report.performance import parse_mpks, parse_multi_performance_args
 from utils.performance_helpers import (
     Throughput,
     component_inputs,
     core_report,
     drain,
-    load_inputs,
-    parse_args,
-    parse_mpks,
     push,
     queued_runners,
     run_together,
 )
 
+COMPONENTS = ("backbone", "decoder")
 IMAGE_SIZE = 704
 QUERY_COUNT = RfDetrLarge.QUERY_COUNT
 # Frames each runner keeps in flight in the throughput pass.
@@ -59,7 +43,6 @@ IMAGES = "val2017"
 
 
 def benchmark(detector: RfDetrLarge, frame: np.ndarray) -> tuple[list[float], Throughput]:
-    """The whole model's latency and throughput on the frame, on runners closed before this returns."""
     with detector:
         latencies = measure_latency(detector, frame)
 
@@ -203,9 +186,9 @@ def save_report(
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
-    mpks = parse_mpks(args.mpk)
-    image, frame = load_inputs(args.dataset_dir, IMAGES)
+    args = parse_multi_performance_args(__doc__, argv)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
+    image, frame = load_frame(args.dataset_dir, IMAGES)
 
     # The package stays in place until every measurement that may read its MPKs has finished.
     with model_package("rf_detr_large", mpks) as model_package_dir:

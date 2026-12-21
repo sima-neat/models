@@ -1,32 +1,6 @@
-r"""Compile Fluid Speech Pro's converted verbatim mode encoder with BF16 activations and INT8 weights, and quantize its
-converted predictor and joiner to INT8 for the CPU.
+"""Compile Fluid Speech Pro verbatim mode's encoder to a Modalix MPK and quantize its CPU predictor and joiner to INT8.
 
-It takes one --model per conversion output: the encoder, predictor and joiner graphs, and the files the application
-reads, which the package ships unchanged. Run it from the repository root in a Model Compiler environment with this
-checkout's tools installed (step 5 of docs/getting-started.md), on the outputs the conversion wrote (step 4). The w8a16
-build reads no calibration data.
-
-    python models/fluid_speech_pro_verbatim/scripts/compile.py \
-        --model build/fluid_speech_pro_verbatim/onnx/model.onnx \
-        --model build/fluid_speech_pro_verbatim/onnx/predictor.onnx \
-        --model build/fluid_speech_pro_verbatim/onnx/joiner.onnx \
-        --model build/fluid_speech_pro_verbatim/onnx/tokenizer.json \
-        --model build/fluid_speech_pro_verbatim/onnx/processor_config.json \
-        --model build/fluid_speech_pro_verbatim/onnx/frontend.npz \
-        --model build/fluid_speech_pro_verbatim/onnx/runtime_config.json \
-        --build-profile w8a16 \
-        --output-dir build/fluid_speech_pro_verbatim/w8a16
-
-It writes compile-outputs.json under build/fluid_speech_pro_verbatim/w8a16, and in its model folder:
-
-    fluid_speech_pro_verbatim_w8a16_mpk.tar.gz
-    predictor_cpu_int8.onnx
-    joiner_cpu_int8.onnx
-    tokenizer.json, processor_config.json, frontend.npz, runtime_config.json
-    NOTICE.txt
-
-Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
-and the benchmarks take the MPK as --mpk.
+See docs/getting-started.md for setup and commands, and docs/local-development.md to assemble a local package.
 """
 
 from __future__ import annotations
@@ -113,7 +87,7 @@ def compile_encoder(graph: Path, build_dir: Path, name: str, quantization: Quant
         quantized.compile(output_path=str(build_dir), log_level=compiler_log_level(), preserve=False)
     except SystemExit as error:
         # AFE reports a failed quantization or compilation by raising SystemExit(), which exits with code 0.
-        raise RuntimeError("the encoder build stopped in AFE; the AFE log above names the cause") from error
+        raise RuntimeError("the encoder build stopped in AFE: the AFE log above names the cause") from error
 
     return find_encoder_mpk(build_dir)
 

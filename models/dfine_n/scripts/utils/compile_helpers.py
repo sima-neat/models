@@ -1,9 +1,8 @@
-"""Manage D-FINE compilation workers, intermediate tensors, precision annotation and output files."""
+"""Provide compile.py and quantize.py with D-FINE Nano handoff, MPK auditing, precision annotation and packaging."""
 
 import hashlib
 import json
 import math
-import multiprocessing
 import shutil
 
 import numpy as np
@@ -15,34 +14,6 @@ from surgery import BACKBONE_OUTPUTS, DECODER_INPUTS, INPUT_SHAPE, MODEL_ID, OUT
 COMPONENTS = ("backbone", "decoder")
 SHAPES = {"backbone": {"input": INPUT_SHAPE}, "decoder": DECODER_INPUTS}
 OUTPUT_SHAPES = {"backbone": tuple(BACKBONE_OUTPUTS.values()), "decoder": tuple(OUTPUTS.values())}
-
-
-def run_in_subprocess(target, **arguments):
-    """Release compiler and JAX memory when the child process exits."""
-    process = multiprocessing.get_context("spawn").Process(
-        name=target.__name__, target=run_worker, args=(target, arguments)
-    )
-    process.start()
-    process.join()
-    if process.exitcode != 0:
-        raise RuntimeError(f"{target.__name__} failed with exit code {process.exitcode}; see its compiler log")
-
-
-def run_worker(target, arguments):
-    # AFE can use SystemExit(None) on failure, which must not produce a successful worker.
-    try:
-        target(**arguments)
-    except BaseException as error:
-        raise RuntimeError(f"{target.__name__} failed; see its compiler log") from error
-
-
-def session(path):
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    options.inter_op_num_threads = 1
-    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
 def save_samples(path, names, samples):

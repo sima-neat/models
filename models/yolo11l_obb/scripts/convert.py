@@ -1,14 +1,6 @@
-"""Export YOLO11l-obb from its Ultralytics checkpoint, cut it at its raw heads with surgery.py, and check the
-converted ONNX against PyTorch.
+"""Export YOLO11l-obb from Ultralytics, cut it at its raw heads with surgery.py, and check against PyTorch.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/yolo11l_obb default build/yolo11l_obb/onnx
-
-It writes build/yolo11l_obb/onnx/model.onnx and prints
-
-    Synthetic-input PyTorch/ONNX head check passed with seeds 123-132: .../build/yolo11l_obb/onnx/model.onnx
+See docs/getting-started.md for environment setup and commands.
 """
 
 import os
@@ -19,15 +11,14 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import fold_constants, open_session, validate_export
 from surgery import IMAGE_SIZE, INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
-from utils.convert_helpers import compare_heads, fold_constants, open_session, validate_export
+from utils.convert_helpers import compare_heads
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "yolo11l-obb.pt"
 EXPORTER = "8.4.0"
-# The export's interface, before surgery.py cuts it at the raw heads.
-INTERFACE = {INPUT: INPUT_SHAPE, **SOURCE_OUTPUT_SHAPES}
 # Random images in [0, 1], and how far each raw head may be from PyTorch on them.
 SEEDS = range(123, 133)
 RTOL, ATOL = 1e-3, 1e-3
@@ -45,8 +36,8 @@ def convert(source, output_dir):
         detector = load_model(source, work)
 
         export = export_model(detector)
-        fold_constants(export, INPUT, INPUT_SHAPE)
-        validate_export(export, INTERFACE)
+        fold_constants(export, {INPUT: INPUT_SHAPE})
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
 
         # compile.py compiles the graph cut at its raw heads, so that graph is the one checked and published.
         cut_graph = prepare_model(export, work / "graphs")
@@ -65,7 +56,6 @@ def validate_source(source):
 
 
 def load_model(source, directory):
-    """Load a private copy of the checkpoint in directory with the pinned Ultralytics, offline."""
     # Ultralytics must not install packages or reach the network, and keeps its settings here.
     os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": str(directory)})
     import ultralytics
@@ -82,7 +72,6 @@ def load_model(source, directory):
 
 
 def export_model(detector):
-    """Export the detector to ONNX beside its checkpoint, with its in-graph DFL, sigmoids and rotated-box decode."""
     export = detector.export(
         format="onnx",
         imgsz=IMAGE_SIZE,
@@ -99,7 +88,6 @@ def export_model(detector):
 
 
 def compare_outputs(detector, graph):
-    """Compare the nine raw heads of the cut graph with Ultralytics' box and class logits and angles on each seed."""
     import torch
 
     reference = detector.model.cpu().eval()

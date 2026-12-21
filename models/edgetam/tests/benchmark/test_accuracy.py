@@ -113,14 +113,6 @@ def _components(calls: list[tuple[str, list[np.ndarray]]]) -> list[str]:
     return [component for component, _ in calls]
 
 
-def test_package_components_must_come_from_one_build(inference: ModuleType, tmp_path: Path) -> None:
-    # A memory encoder from another build would write memories the other three components cannot read.
-    package = write_package(tmp_path / "package", *MPKS[:3], "edgetam_w8a8_memory_encoder_mpk.tar.gz")
-
-    with pytest.raises(ValueError, match="different builds"):
-        inference.Edgetam._find_mpks(package)
-
-
 def test_a_click_prompts_the_first_frame_and_later_frames_attend_to_the_bank(
     inference: ModuleType, runtime: dict[str, Any], package: Path
 ) -> None:

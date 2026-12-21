@@ -1,9 +1,4 @@
-"""How EdgeTAM is quantized: the AFE configuration for each component's precision, the GELUs a W16A16 image encoder
-runs as INT8 lookup tables, and the post-quantization check that verifies AFE kept those GELUs in INT8.
-
-compile.py imports this module, and no other stage does. apply_mixed_precision marks a copy of the converted image
-encoder, while the converted graph stays unmarked for the checks against FP32.
-"""
+"""Provide compile.py with EdgeTAM's quantization settings, W16A16 image-encoder INT8 GELU marks, and checks."""
 
 from __future__ import annotations
 
@@ -105,7 +100,7 @@ def gelu_marks(model: onnx.ModelProto, component: str) -> dict[str, str]:
 
 
 def require_int8_gelus(quantized: Any, component: str) -> None:
-    """Fail unless every listed GELU runs in INT8; ignored annotations would silently build the BF16 erf."""
+    """Fail unless every listed GELU runs in INT8 so ignored annotations cannot silently build the BF16 erf."""
     from afe.core.configs import QuantizationPrecision
 
     gelus = sum(

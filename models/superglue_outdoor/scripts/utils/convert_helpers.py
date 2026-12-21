@@ -1,34 +1,11 @@
-"""Give convert.py its synthetic keypoint pairs, transformers' reference matcher and the match comparison.
-
-The exported couplings are compared after the Sinkhorn iterations and match extraction that the application runs, as
-SuperGlue's log_optimal_transport computes them, because a coupling error matters only when it changes a match.
-"""
+"""Provide convert.py with SuperGlue synthetic keypoint pairs, reference matcher and Sinkhorn match comparison."""
 
 import numpy as np
-import onnx
-from model_registry.dependencies import require_onnx_opset_version
 from surgery import CONFIG, DESCRIPTOR_SIZE, INPUTS, KEYPOINTS, SINKHORN_ITERATIONS
 
 
-def validate_export(path, interface):
-    """Require a valid, self-contained float32 ONNX graph at the pinned opset matching interface."""
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(interface):
-        raise ValueError(f"Expected inputs and outputs {list(interface)}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != interface[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
 def reference_matcher(model):
-    """transformers' matcher layers run on one image pair, returning [1, N+1, N+1] couplings; the parity reference."""
+    """transformers' matcher layers run on one image pair, returning [1, N+1, N+1] couplings as parity reference."""
     import torch
 
     class Reference(torch.nn.Module):

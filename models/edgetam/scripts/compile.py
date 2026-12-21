@@ -1,34 +1,7 @@
 #!/usr/bin/env python3
-r"""Quantize EdgeTAM's four converted per-frame graphs and compile each into a Modalix MPK.
+"""Quantize EdgeTAM's four converted per-frame graphs and compile each into a Modalix MPK.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the four graphs the conversion wrote (step 4). Pass them in conversion.outputs order.
-$calibration is the davis-2017-cal archive that step 3 fetches, or its extracted davis directory with cal.txt, the
-cal/<sequence>/ frames and the annotations/<sequence>/ masks.
-
-    python models/edgetam/scripts/compile.py \
-        --model build/edgetam/onnx/image_encoder.onnx \
-        --model build/edgetam/onnx/memory_attention.onnx \
-        --model build/edgetam/onnx/mask_decoder.onnx \
-        --model build/edgetam/onnx/memory_encoder.onnx \
-        --build-profile w16a16_w8a16_w16a16_w8a8 \
-        --dataset "$calibration" \
-        --output-dir build/edgetam/w16a16_w8a16_w16a16_w8a8
-
-calibration.py tracks one object through each of 12 seeded cal sequences with the FP32 graphs. Every component
-calibrates on 20 of its inputs from the first 11 clips, and the run prints each quantized component's agreement with
-FP32 on 8 frames of the 12th. A W16A16 image encoder runs its GELUs as INT8 lookup tables, marked by
-quantize.apply_mixed_precision on a copy of its graph. Each component quantizes and compiles in its own process. Once
-all four have passed their checks, the run writes, under build/edgetam/w16a16_w8a16_w16a16_w8a8:
-
-    image_encoder/edgetam_w16a16_w8a16_w16a16_w8a8_image_encoder_mpk.tar.gz
-    memory_attention/edgetam_w16a16_w8a16_w16a16_w8a8_memory_attention_mpk.tar.gz
-    mask_decoder/edgetam_w16a16_w8a16_w16a16_w8a8_mask_decoder_mpk.tar.gz
-    memory_encoder/edgetam_w16a16_w8a16_w16a16_w8a8_memory_encoder_mpk.tar.gz
-    compile-outputs.json
-
-Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
-and the benchmarks take each MPK as an --mpk.
+See docs/getting-started.md for setup and commands, and docs/local-development.md to assemble a local package.
 """
 
 from __future__ import annotations
@@ -44,7 +17,13 @@ from afe.apis.loaded_net import load_model
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import CalibrationSet, channels_last, prepare_calibration_data
-from model_utils.compile import compiler_log_level, find_one_mpk, parse_arguments, temporary_build_dir
+from model_utils.compile import (
+    compiler_log_level,
+    find_one_mpk,
+    parse_arguments,
+    run_in_subprocess,
+    temporary_build_dir,
+)
 from quantize import apply_mixed_precision, int8_gelus, quantization_config, require_int8_gelus
 from sima_utils.data.data_generator import DataGenerator
 from surgery import COMPONENTS, INTERFACES
@@ -56,7 +35,6 @@ from utils.compile_helpers import (
     cosine,
     profile_parameters,
     reference_outputs,
-    run_in_subprocess,
     save_calibration_sets,
     save_outputs,
 )
@@ -70,8 +48,7 @@ CHECK_FRAMES = 8
 
 
 def compile_model(graphs: dict[str, Path], output_dir: Path, profile_id: str, dataset: Path | None) -> dict[str, Path]:
-    """Track the calibration clips, then quantize, check and compile each component in its own process, in
-    COMPONENTS order; return each component's audited MPK."""
+    """Track calibration clips, quantize, check and compile each component in its own process, and return its MPK."""
     parameters = profile_parameters(MODEL_DIR, profile_id)
     check_profile_id(profile_id, parameters)
     if dataset is None:
@@ -97,7 +74,7 @@ def compile_model(graphs: dict[str, Path], output_dir: Path, profile_id: str, da
         for component in COMPONENTS:
             run_in_subprocess(
                 compile_component,
-                component,
+                component=component,
                 graph=graphs[component],
                 compiled_graph=compiled_graphs[component],
                 profile_id=profile_id,
@@ -181,7 +158,7 @@ def quantize_component(
 
 
 def compare_with_fp32(quantized: Any, component: str, graph: Path, checks: list[dict[str, np.ndarray]]) -> None:
-    """Print each quantized output's cosine with the FP32 graph's on the check clip; fail when one is not finite.
+    """Print each quantized output's cosine with the FP32 graph on the check clip, failing when any is non-finite.
 
     The cosine is a diagnostic of one component on FP32 inputs. accuracy.py measures what the build profile's
     components do together.

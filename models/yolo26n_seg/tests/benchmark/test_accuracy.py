@@ -160,7 +160,7 @@ def test_cli_prints_detections_above_the_display_score(
     assert capsys.readouterr().out == "class=79 score=0.003 box=[2.0, 4.0, 1398.0, 796.0] mask_pixels=552816\n" * 3
 
 
-@pytest.mark.parametrize("bad_limit", [0, -1, True])
+@pytest.mark.parametrize("bad_limit", [0, -1])
 def test_constructor_rejects_invalid_frame_limits(
     inference: ModuleType, model_package_dir: Path, bad_limit: int
 ) -> None:

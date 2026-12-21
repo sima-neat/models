@@ -1,14 +1,7 @@
 """Export YOLOv8n-seg from its Ultralytics checkpoint, cut it at its raw heads and prototypes with surgery.py, and
 check the converted ONNX against PyTorch.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/yolov8n_seg default build/yolov8n_seg/onnx
-
-It writes build/yolov8n_seg/onnx/model.onnx and prints
-
-    Synthetic-input PyTorch/ONNX head check passed with seeds 123-132: .../build/yolov8n_seg/onnx/model.onnx
+See docs/getting-started.md for environment setup and conversion commands.
 """
 
 import os
@@ -19,15 +12,14 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
 from surgery import IMAGE_SIZE, INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
-from utils.convert_helpers import compare_heads, open_session, validate_export
+from utils.convert_helpers import compare_heads
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "yolov8n-seg.pt"
 EXPORTER = "8.4.0"
-# The export's interface, before surgery.py cuts it at the raw heads and prototypes.
-INTERFACE = {INPUT: INPUT_SHAPE, **SOURCE_OUTPUT_SHAPES}
 # Random images in [0, 1], and how far each raw head and the prototypes may be from PyTorch on them.
 SEEDS = range(123, 133)
 RTOL, ATOL = 1e-3, 1e-3
@@ -45,7 +37,7 @@ def convert(source, output_dir):
         segmenter = load_model(source, work)
 
         export = export_model(segmenter)
-        validate_export(export, INTERFACE)
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
 
         # compile.py compiles the graph cut at its raw heads and prototypes, so that graph is checked and published.
         cut_graph = prepare_model(export, work / "graphs")
@@ -64,7 +56,6 @@ def validate_source(source):
 
 
 def load_model(source, directory):
-    """Load a private copy of the checkpoint in directory with the pinned Ultralytics, offline."""
     # Ultralytics must not install packages or reach the network, and keeps its settings here.
     os.environ.update({"YOLO_AUTOINSTALL": "False", "YOLO_OFFLINE": "True", "YOLO_CONFIG_DIR": str(directory)})
     import ultralytics
@@ -81,7 +72,6 @@ def load_model(source, directory):
 
 
 def export_model(segmenter):
-    """Export the segmenter to ONNX beside its checkpoint, with its in-graph DFL and box decode."""
     export = segmenter.export(
         format="onnx",
         imgsz=IMAGE_SIZE,
@@ -98,7 +88,6 @@ def export_model(segmenter):
 
 
 def compare_outputs(segmenter, graph):
-    """Compare the cut graph's nine raw heads and prototypes with Ultralytics' raw outputs on each seed."""
     import torch
 
     reference = segmenter.model.cpu().eval()

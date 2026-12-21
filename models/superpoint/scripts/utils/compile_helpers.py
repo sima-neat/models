@@ -9,6 +9,7 @@ import numpy as np
 import onnx
 from keypoints import decode, sample_descriptors
 from model_utils.compile import read_mpk_manifest
+from model_utils.onnx_graph import shapes as value_shapes
 from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES
 
 GATE_KEYPOINTS = 500
@@ -24,10 +25,7 @@ OUTPUT_KERNELS = {"pass_through", "cast_transform"}
 def validate_source(path: Path) -> None:
     """Require the converted interface: one grayscale image in, the two raw heads out."""
     graph = onnx.load(str(path), load_external_data=False).graph
-    shapes = {
-        value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim]
-        for value in [*graph.input, *graph.output]
-    }
+    shapes = value_shapes((*graph.input, *graph.output))
 
     if shapes != {INPUT: INPUT_SHAPE, **OUTPUT_SHAPES}:
         raise ValueError(f"Unsupported SuperPoint graph: {shapes}")

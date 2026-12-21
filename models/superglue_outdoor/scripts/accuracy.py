@@ -1,24 +1,9 @@
-r"""Measure SuperGlue Outdoor's relative pose accuracy on the YFCC100M test pairs with its MPK on a Modalix board.
+"""Score SuperGlue Outdoor's relative pose accuracy on YFCC100M val pairs on a DevKit.
 
-Run from /media/nvme/neat-tests/superglue_outdoor on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/superglue_outdoor/scripts/accuracy.py \
-        --mpk model=build/superglue_outdoor/w8a8_mixed/model/superglue_outdoor_w8a8_mixed_mpk.tar.gz \
-        --dataset yfcc100m-keypoints-val=/media/nvme/datasets/yfcc100m-keypoints-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
-
-This is the outdoor evaluation of SuperGlue's README (match_pairs.py --eval) on 4000 image pairs of four YFCC100M
-scenes. yfcc100m-keypoints val holds, for every image of yfcc100m val, the best 512 keypoints, scores and descriptors
-of Magic Leap's SuperPoint FP32 ONNX on the image rotated by its pair's quarter turns and stretched to 640 x 480, and
-yfcc100m's ground-truth intrinsics and relative poses. Only the matcher under test is compiled. The dataset decodes
-SuperPoint as transformers does, with NMS radius 4, a 4-pixel border and keypoint threshold 0.0005, ten times below
-the 0.005 default of transformers and match_pairs.py (sima-neat/dataset#36). For each pair the script runs the MPK,
-extracts mutual matches after the Sinkhorn iterations, estimates the relative pose from them and scores it as
-match_pairs.py does: the area under the pose-error curve at 5, 10 and 20 degrees, match precision and matching score.
-A pair whose image has fewer than 512 keypoints is skipped, as the README tells applications to do. The sampling unit
-is a usable pair, and --limit scores a seeded sample of them.
+See docs/getting-started.md for DevKit setup. Follows SuperGlue match_pairs.py --eval on 4,000 YFCC100M pairs using
+stored 512-keypoint SuperPoint FP32 features (640x480), Sinkhorn mutual matching, essential-matrix RANSAC (1 px
+threshold), and epipolar error < 5e-4; skips pairs with < 512 keypoints and reports pose_auc_{5,10,20},
+match_precision, and matching_score.
 """
 
 from __future__ import annotations
@@ -39,17 +24,14 @@ import numpy as np
 from inference import Features, Matches, SuperglueOutdoor
 from model_inputs import subset
 from model_inputs.package import model_package
+from model_report.accuracy import log_progress, parse_accuracy_args, parse_mpk, save_accuracy_report
 from utils.accuracy_helpers import (
     Dataset,
     Images,
     Pairs,
-    log_progress,
-    parse_args,
-    parse_mpks,
     parse_pair_ground_truth,
     read_images,
     read_pairs,
-    save_report,
     scored,
 )
 
@@ -73,7 +55,6 @@ Infer = Callable[[Features, Features], Matches]
 
 
 def image_features(images: Images, image: int) -> Features:
-    """One stored image's unpadded keypoints, scores and descriptors as matcher Features."""
     count = images.counts[image]
 
     return Features(
@@ -103,7 +84,6 @@ def load_dataset(directory: Path) -> Dataset:
 
 
 def usable_pairs(dataset: Dataset) -> list[int]:
-    """The pairs the evaluation scores: those whose images both have KEYPOINTS keypoints."""
     return [pair for pair in range(PAIRS) if dataset.pairs.usable[pair]]
 
 
@@ -181,7 +161,6 @@ def pose_auc(errors: Sequence[float], thresholds: Sequence[float] = AUC_DEGREES)
 
 
 def score_pair(matches: Matches, dataset: Dataset, pair: int) -> dict[str, float]:
-    """Score the public matches and their estimated pose as match_pairs.py does."""
     image0, image1 = dataset.pairs.images[pair]
     K0, K1 = dataset.pairs.intrinsics[pair]
     T_0to1 = dataset.pairs.poses[pair]
@@ -221,7 +200,7 @@ def evaluate(dataset: Dataset, pairs: Sequence[int], infer: Infer) -> tuple[dict
     started = time.monotonic()
     for count, row in enumerate(pair_scores(dataset, pairs, infer), start=1):
         rows.append(row)
-        log_progress(count, len(pairs), started)
+        log_progress(count, len(pairs), started, every=500, unit="pairs")
 
     if not rows:
         raise ValueError(f"cannot score pose AUC without usable pairs in {DATASET}")
@@ -235,8 +214,11 @@ def evaluate(dataset: Dataset, pairs: Sequence[int], infer: Infer) -> tuple[dict
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__, DATASET)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=<extracted directory>, got {args.dataset}")
+
+    mpk = parse_mpk(args.mpk)
     dataset = load_dataset(args.dataset_dir)
     usable = usable_pairs(dataset)
     pairs = subset.sample(usable, args.limit)
@@ -255,8 +237,9 @@ def main(argv: list[str] | None = None) -> int:
         "matches_per_pair": totals["matches"],
         "seconds": round(elapsed, 1),
     }
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         metrics,
         split=SPLIT,
         evaluated_samples=len(pairs),

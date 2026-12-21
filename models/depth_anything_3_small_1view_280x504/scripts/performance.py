@@ -1,18 +1,6 @@
-r"""Benchmark one compiled DA3-Small MPK with Neat Core on an NYU test image and save its report.
+"""Benchmark a compiled DA3-Small 280x504 MPK on a 720p NYU Depth V2 frame with Neat Core.
 
-Core times one seeded test image in a 1280x720 frame, from RGB pixels to the depth and confidence maps. Neat resizes,
-crops and normalizes the frame inside the measurement.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md.
-Run from /media/nvme/neat-tests/depth_anything_3_small_1view_280x504.
-
-    build=build/depth_anything_3_small_1view_280x504/w8a16
-    ~/pyneat/bin/python models/depth_anything_3_small_1view_280x504/scripts/performance.py \
-        --mpk $build/model/depth_anything_3_small_1view_280x504_w8a16_mpk.tar.gz \
-        --dataset nyu-depth-v2-default=/media/nvme/datasets/nyu-depth-v2-default \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
@@ -23,14 +11,14 @@ import pyneat
 from inference import DepthAnything3Small1view280x504
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
+from utils.performance_helpers import load_inputs
 
 DATASET = "nyu-depth-v2-default"
 SPLITS = ("val", "cal", "test")
 
 
 def benchmark(model: DepthAnything3Small1view280x504, frame: np.ndarray, sample: str) -> model_report.Report:
-    """Measure the configured model on the frame after its runner has closed."""
     benchmark_options = pyneat.BenchmarkOptions()
     benchmark_options.num_samples = 1_000
     benchmark_options.min_duration_ms = 60_000
@@ -50,7 +38,10 @@ def benchmark(model: DepthAnything3Small1view280x504, frame: np.ndarray, sample:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__, DATASET)
+    args = parse_performance_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must name {DATASET}")
+
     image, frame = load_inputs(args.dataset_dir, SPLITS)
 
     with model_package("depth_anything_3_small_1view_280x504", {"model": args.mpk}) as model_package_dir:

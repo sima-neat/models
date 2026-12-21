@@ -1,12 +1,6 @@
 """Estimate relative inverse depth from one image with Depth Anything V2 Small on a DevKit.
 
-Activate the PyNeat environment, unzip the model package into da2/, and run this command with an image named
-frame.jpg.
-
-    python inference.py --model-package-dir da2 --input frame.jpg --output depth.npy
-
-The command saves the 518x686 relative inverse depth of the resized image as a float32 array, larger for nearer
-points, and prints its path and range.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/depth_anything_3_small_1view_280x504/scripts/inference.py
@@ -23,17 +17,7 @@ import pyneat
 
 
 class DepthAnythingV2Small:
-    """Estimates single-view relative inverse depth on a Modalix DevKit.
-
-    Neat stretches the image to 686x518 with bicubic resampling and applies ImageNet normalization, as the authors'
-    inference does for NYU's 640x480 frames. Source pixel (x, y) of a W x H image falls on grid pixel
-    (x * 686 / W, y * 518 / H).
-
-    Attributes:
-        model: Configured pyneat.Model with Neat stretch preprocessing and ImageNet normalization.
-        max_frame_width: Widest image, in pixels, that infer() accepts.
-        max_frame_height: Tallest image, in pixels, that infer() accepts.
-    """
+    """Single-view relative inverse depth on a Modalix DevKit (686x518 bicubic stretch)."""
 
     GRID_HEIGHT, GRID_WIDTH = 518, 686
     # Neat resizes images up to this wide and tall.
@@ -46,16 +30,9 @@ class DepthAnythingV2Small:
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
     ) -> None:
-        """Loads the model package and configures Neat preprocessing.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB image, in pixels, that infer() accepts, up to 4096.
-            max_frame_height: Tallest RGB image, in pixels, that infer() accepts, up to 4096.
-        """
         for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= self.MAX_SOURCE_SIDE:
-                raise ValueError(f"{name} must be an integer from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
+            if not 1 <= value <= self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
 
         mpk = self._find_mpk(Path(model_package_dir))
 
@@ -81,29 +58,19 @@ class DepthAnythingV2Small:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, image_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> np.ndarray:
-        """Runs one synchronous depth pass on an RGB image.
-
-        Args:
-            image_rgb: HWC uint8 RGB image that fits max_frame_width x max_frame_height.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned float32 array of shape [518, 686]: relative inverse depth, larger for nearer points. It matches true
-            inverse depth only after a per-image scale and shift.
-        """
+        """Run one pass on an HWC uint8 RGB image and return float32 [518, 686] relative inverse depth."""
         tensor = self.frame_tensor(image_rgb)
         if self._runner is None:
             self._runner = self.model.build([tensor])
 
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
             self.close()
             raise
@@ -111,7 +78,6 @@ class DepthAnythingV2Small:
         return self.inverse_depth(outputs)
 
     def frame_tensor(self, image_rgb: np.ndarray) -> Any:
-        """Copy an HWC uint8 RGB image into the tensor that inference and both benchmarks take."""
         # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if image_rgb.dtype != np.uint8 or image_rgb.ndim != 3 or image_rgb.shape[2] != 3 or 0 in image_rgb.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image_rgb.dtype} {list(image_rgb.shape)}")
@@ -130,8 +96,6 @@ class DepthAnythingV2Small:
         return pyneat.Tensor.from_numpy(image_rgb, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     def inverse_depth(self, outputs: list[Any]) -> np.ndarray:
-        """Copy the model's predicted_depth into an owned float32 [518, 686] array, rejecting other sizes or nonfinite
-        values."""
         if len(outputs) != 1:
             raise RuntimeError(f"Depth Anything V2 expected one predicted_depth tensor, got {len(outputs)}")
 
@@ -145,28 +109,14 @@ class DepthAnythingV2Small:
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        model_id = "depth_anything_v2_small"
         if not model_package_dir.is_dir():
-            hint = "; unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) != 1 or not mpks[0].match(f"{model_id}_?*_mpk.tar.gz") or not mpks[0].is_file():
-            found = ", ".join(path.name for path in mpks) or "none"
-            raise ValueError(
-                f"expected one {model_id} model MPK named {model_id}_<build>_mpk.tar.gz "
-                f"in {model_package_dir}, found {found}"
-            )
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
         return mpks[0]
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -184,7 +134,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.output.suffix != ".npy" or args.output.is_dir():
         parser.error(f"--output must name a .npy file, got {args.output}")
 
-    image = _read_rgb(args.input)
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = image.shape[:2]
 
     try:

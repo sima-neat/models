@@ -1,24 +1,8 @@
-r"""Measure LightGlue's relative pose AUC on yfcc100m-superpoint-open val with its MPK on a Modalix board.
+"""Score LightGlue SiMa's relative pose AUC on yfcc100m-superpoint-open val on a DevKit.
 
-Run from /media/nvme/neat-tests/lightglue_sima on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/lightglue_sima/scripts/accuracy.py \
-        --mpk model=build/lightglue_sima/w8a8_mixed/model/lightglue_sima_w8a8_mixed_mpk.tar.gz \
-        --dataset yfcc100m-superpoint-open-val=/media/nvme/datasets/yfcc100m-superpoint-open-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
-
-Each val pair's SuperPoint Open keypoints get the matches infer() returns. The relative pose comes from the matched
-keypoints, in each image's original pixels: RANSAC on the essential matrix with a 1-pixel threshold, then the
-decomposition that keeps the most matches in front of both cameras. A pair's pose error is the larger of the rotation
-and translation angle errors, infinite without a pose, and pose_auc_N is the area under the recall of the pose error up
-to N degrees, as SuperGlue's paper evaluates YFCC100M. The sampling unit is a usable pair, and --limit scores a seeded
-sample of them. The matcher takes 512 real keypoints per image, so a pair with an image of fewer would be left out.
-Every val image has 512, so all 4,000 pairs count.
-
-Source: SuperGlue's match_pairs.py --eval and utils.py, github.com/magicleap/SuperGluePretrainedNetwork.
-baseline_accuracy.py scores the FP32 ONNX with this script's evaluate(), one pair at a time.
+See docs/getting-started.md for DevKit setup. Estimates relative pose from matched SuperPoint Open keypoints (512 per
+image) with essential-matrix RANSAC (1 px threshold) and reports pose_auc_5, pose_auc_10, and pose_auc_20 over all
+4,000 usable val pairs (SuperGlue match_pairs.py protocol).
 """
 
 from __future__ import annotations
@@ -33,17 +17,19 @@ import numpy as np
 from calibration import IMAGE_HEIGHT, IMAGE_WIDTH, Pair, dataset_root, features, split_of, usable_pairs
 from model_inputs import subset
 from model_inputs.package import model_package
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpk,
+    save_accuracy_report,
+)
 from utils.accuracy_helpers import (
     GroundTruth,
     Image,
-    RunnerQueue,
-    log_progress,
     original_pixels,
-    parse_args,
-    parse_mpks,
     read_ground_truth,
     read_images,
-    save_report,
     scored,
 )
 
@@ -155,20 +141,13 @@ def pair_error(
 
 
 def matched_pairs(root: Path, pairs: Sequence[Pair], match_indices: MatchIndices) -> Iterator[MatchedPair]:
-    """Each pair matched by match_indices, one pair at a time, in pair order."""
     for pair in pairs:
         image0, image1 = features(root, pair.name0), features(root, pair.name1)
         yield pair, (image0[0], image1[0]), match_indices(image0, image1)
 
 
 def predict(matcher: LightglueSima, root: Path, pairs: Sequence[Pair], queue: RunnerQueue) -> Iterator[MatchedPair]:
-    """Queue the pairs on the matcher's configured model and yield each pair's matches in pair order.
-
-    The caller closes the queue after scoring, outside the prediction timer.
-    """
-
     def collect() -> MatchedPair:
-        """Extract the oldest pair's matches from its assignment."""
         (pair, keypoints), sample = queue.pull()
         if len(sample.tensors) != 1:
             raise RuntimeError(f"expected one LightGlue assignment tensor, got {len(sample.tensors)}")
@@ -193,8 +172,6 @@ def predict(matcher: LightglueSima, root: Path, pairs: Sequence[Pair], queue: Ru
 
 
 def pair_errors(root: Path, matched: Iterable[MatchedPair]) -> Iterator[tuple[float, int]]:
-    """Each matched pair's pose error and match count, in pair order. The scorer threads work on earlier pairs while
-    the next pair is matched."""
     images, truths = read_images(root), read_ground_truth(root)
     items = ((images, pair, truths[pair], keypoints, indices) for pair, keypoints, indices in matched)
 
@@ -202,14 +179,13 @@ def pair_errors(root: Path, matched: Iterable[MatchedPair]) -> Iterator[tuple[fl
 
 
 def score(root: Path, pairs: Sequence[Pair], matched: Iterable[MatchedPair]) -> tuple[dict[str, float], float]:
-    """The pairs' pose AUC metrics and mean match count, from each pair's matches in pair order."""
     errors, match_counts = [], []
     started = time.monotonic()
 
     for count, (error, matches) in enumerate(pair_errors(root, matched), start=1):
         errors.append(error)
         match_counts.append(matches)
-        log_progress(count, len(pairs), started)
+        log_progress(count, len(pairs), started, every=500, unit="pairs")
 
     if not errors:
         raise ValueError(f"cannot score pose AUC without usable pairs in {root}")
@@ -223,12 +199,10 @@ def score(root: Path, pairs: Sequence[Pair], matched: Iterable[MatchedPair]) -> 
 
 
 def evaluate(root: Path, pairs: Sequence[Pair], match_indices: MatchIndices) -> tuple[dict[str, float], float]:
-    """The pairs' pose AUC metrics and mean match count, matching one pair at a time with match_indices."""
     return score(root, pairs, matched_pairs(root, pairs, match_indices))
 
 
 def load_dataset(directory: Path, limit: int | None) -> tuple[Path, list[Pair], int]:
-    """Sample only pairs that have the required keypoint count in both images."""
     root = dataset_root(directory)
     usable = usable_pairs(root)
     pairs = subset.sample(usable, limit)
@@ -237,8 +211,8 @@ def load_dataset(directory: Path, limit: int | None) -> tuple[Path, list[Pair], 
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__, "yfcc100m-superpoint-open-val=<extracted directory>")
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
     root, pairs, available = load_dataset(args.dataset_dir, args.limit)
 
     options = pyneat.RunOptions()
@@ -253,8 +227,9 @@ def main(argv: list[str] | None = None) -> int:
         metrics, mean_matches = score(root, pairs, predict(matcher, root, pairs, queue))
         elapsed = time.monotonic() - started
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         metrics,
         split=split_of(root),
         evaluated_samples=len(pairs),

@@ -1,10 +1,11 @@
-"""Check the D-FINE checkpoint, ONNX export and split graphs against the original model."""
+"""Provide convert.py with D-FINE Nano's config, export and PyTorch/split ONNX Runtime checks."""
 
 import json
 
 import numpy as np
 import onnx
-from model_registry.dependencies import require_onnx_opset_version
+from model_utils.onnx_graph import open_session
+from model_utils.onnx_graph import validate_export as validate_onnx_export
 from surgery import CLASSES, DECODER_INPUTS, IMAGE_SIZE, INPUT_SHAPE, MODEL_ID, OUTPUTS, QUERY_COUNT
 
 INTERFACE = {"input": INPUT_SHAPE, **OUTPUTS}
@@ -51,23 +52,10 @@ def validate_config(directory):
 
 
 def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
+    model = validate_onnx_export(path, {"input": INPUT_SHAPE}, OUTPUTS)
     metadata = {item.key: item.value for item in model.metadata_props}
     if any(metadata.get(key) != value for key, value in METADATA.items()):
         raise ValueError(f"Unexpected D-FINE semantic identity: {metadata}")
-    require_onnx_opset_version(model)
-    if [v.name for v in model.graph.input] != ["input"] or [v.name for v in model.graph.output] != list(OUTPUTS):
-        raise ValueError("Expected input, pred_boxes and pred_logits in that order")
-    for value in [*model.graph.input, *model.graph.output]:
-        tensor = value.type.tensor_type
-        if (
-            tensor.elem_type != onnx.TensorProto.FLOAT
-            or tuple(d.dim_value for d in tensor.shape.dim) != INTERFACE[value.name]
-        ):
-            raise ValueError(f"Unexpected dtype or static shape for {value.name}")
-    if any(t.data_location == onnx.TensorProto.EXTERNAL for t in model.graph.initializer):
-        raise ValueError("Expected a self-contained ONNX file")
 
 
 def compare_with_pytorch(reference, export, samples, *, rtol, atol):
@@ -76,10 +64,13 @@ def compare_with_pytorch(reference, export, samples, *, rtol, atol):
     Queries are paired through the proposals each side selected, so a rounding-level tie that swaps
     two proposals does not pair a query with another query's box.
     """
+    import onnxruntime as ort
     import torch
 
     diagnostic_model, selection = selection_model(export)
-    export_session = session(diagnostic_model)
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 4
+    export_session = ort.InferenceSession(diagnostic_model, sess_options=options, providers=["CPUExecutionProvider"])
     captured_scores = []
     # reference.model is the detector, whose encoder scores every proposal before TopK selects.
     reference.model.model.enc_score_head.register_forward_hook(
@@ -104,7 +95,7 @@ def compare_split_with_export(export, backbone, decoder, samples, *, rtol, atol)
     The pipeline is the backbone, stable Top300 proposal selection matching calibration.decoder_inputs, and the
     decoder. The decoder's bounded reference logits are an approximation, so this check bounds its error.
     """
-    export_session, backbone_session, decoder_session = (session(str(path)) for path in (export, backbone, decoder))
+    export_session, backbone_session, decoder_session = (open_session(path) for path in (export, backbone, decoder))
     for sample in samples:
         expected = export_session.run(None, {"input": sample})
         memory, content, scores, references = backbone_session.run(None, {"input": sample})
@@ -115,7 +106,7 @@ def compare_split_with_export(export, backbone, decoder, samples, *, rtol, atol)
 
 
 def selection_model(path):
-    """Add proposal diagnostics to an in-memory copy; the published ONNX keeps two outputs."""
+    """Add proposal diagnostics to an in-memory copy while leaving the published ONNX with two outputs."""
     model = onnx.load(path)
     constants = {value.name: onnx.numpy_helper.to_array(value) for value in model.graph.initializer}
     for node in model.graph.node:
@@ -137,15 +128,6 @@ def selection_model(path):
     names = [topk.input[0], topk.output[1]]
     model.graph.output.extend(onnx.helper.make_empty_tensor_value_info(name) for name in names)
     return model.SerializeToString(), names
-
-
-def session(model):
-    """An ONNX Runtime CPU session on a graph path or serialized graph."""
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    return ort.InferenceSession(model, sess_options=options, providers=["CPUExecutionProvider"])
 
 
 def proposal_alignment(expected_scores, actual_scores, expected_indices, actual_indices, *, rtol, atol):

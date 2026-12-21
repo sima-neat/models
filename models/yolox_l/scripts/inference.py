@@ -1,10 +1,6 @@
 """Detect objects in one image with YOLOX-l on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into yolox/. Then run
-
-    python inference.py --model-package-dir yolox --input frame.jpg
-
-Each detection lists the zero-based class index, confidence score and box corners in image pixels.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/yolo26n/scripts/inference.py
@@ -28,15 +24,7 @@ except ModuleNotFoundError as error:
 
 
 class YoloxL:
-    """Runs YOLOX-l object detection on a Modalix DevKit.
-
-    Attributes:
-        model: Configured pyneat.Model with Neat letterbox preprocessing and YoloX box decode.
-        max_frame_width: Widest RGB frame, in pixels, that infer() accepts.
-        max_frame_height: Tallest RGB frame, in pixels, that infer() accepts.
-        top_k: Maximum detections returned per frame.
-        score_threshold: Minimum confidence score kept.
-    """
+    """Runs YOLOX-l object detection on a Modalix DevKit."""
 
     NUM_CLASSES = 80
     # Keep low-confidence detections for COCO precision-recall curves, as upstream YOLOX evaluation does.
@@ -54,29 +42,18 @@ class YoloxL:
         top_k: int = TOP_K,
         score_threshold: float = SCORE_THRESHOLD,
     ) -> None:
-        """Loads the model package and configures Neat preprocessing and box decode.
+        if max_frame_width < 1:
+            raise ValueError(f"max_frame_width must be a positive integer, got {max_frame_width!r}")
 
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB frame, in pixels, that infer() accepts.
-            max_frame_height: Tallest RGB frame, in pixels, that infer() accepts.
-            top_k: Maximum detections returned per frame, from 1 to 65,536.
-            score_threshold: Minimum confidence score kept, at least 0 and below 1.
-        """
-        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if max_frame_height < 1:
+            raise ValueError(f"max_frame_height must be a positive integer, got {max_frame_height!r}")
 
         # BoxDecode output capacity, independent of the default detection limit.
         max_top_k = 65_536
-        if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= max_top_k:
-            raise ValueError(f"top_k must be an integer from 1 to {max_top_k}, got {top_k!r}")
+        if not 1 <= top_k <= max_top_k:
+            raise ValueError(f"top_k must be from 1 to {max_top_k}, got {top_k!r}")
 
-        if (
-            isinstance(score_threshold, bool)
-            or not isinstance(score_threshold, (int, float))
-            or not 0 <= score_threshold < 1
-        ):
+        if not 0 <= score_threshold < 1:
             raise ValueError(f"score_threshold must be at least 0 and below 1, got {score_threshold!r}")
 
         mpk = self._find_mpk(Path(model_package_dir))
@@ -120,22 +97,15 @@ class YoloxL:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> np.ndarray:
-        """Runs one synchronous detection pass on an RGB frame.
+        """Detect objects in an HWC uint8 RGB frame, returning owned float32 [N, 6] rows.
 
-        Args:
-            frame_rgb: HWC uint8 RGB image no larger than the configured frame capacity.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned float32 array of shape [N, 6], N <= top_k, with rows [x1, y1, x2, y2, score, class_id] in
-            frame pixels. The score is objectness times the class probability. Class IDs are zero-based indices
-            in COCO category order.
+        Each row holds [x1, y1, x2, y2, score, class_id] in frame pixels, where score is objectness times class
+        probability and class_id is a zero-based COCO class index.
         """
         tensor = self.frame_tensor(frame_rgb)
         if self._runner is None:
@@ -144,13 +114,12 @@ class YoloxL:
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
             return self.detections(outputs)
-        except Exception:
+        except BaseException:
             # A failed run may leave the runner holding a frame, so the next call builds a fresh one.
             self.close()
             raise
 
     def frame_tensor(self, frame_rgb: np.ndarray) -> Any:
-        """Copy the RGB frame into the tensor that inference and both benchmarks take."""
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
             raise ValueError(f"expected an HWC uint8 RGB frame, got {frame_rgb.dtype} {frame_rgb.shape}")
 
@@ -163,15 +132,11 @@ class YoloxL:
         # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
         if not frame_rgb.flags.writeable or frame_rgb.strides != (frame_rgb.shape[1] * 3, 3, 1):
             frame_rgb = frame_rgb.copy(order="C")
-        return pyneat.Tensor.from_numpy(
-            frame_rgb,
-            copy=True,
-            image_format=pyneat.PixelFormat.RGB,
-        )
+
+        return pyneat.Tensor.from_numpy(frame_rgb, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     @classmethod
     def detections(cls, outputs: list[Any]) -> np.ndarray:
-        """Read Neat's native BoxDecode result into an owned array."""
         if not outputs:
             raise RuntimeError("YOLOX-l returned no output tensors")
 
@@ -187,36 +152,21 @@ class YoloxL:
             raise RuntimeError("YOLOX-l returned non-finite detections")
 
         labels = boxes[:, 5]
-        if ((labels < 0) | (labels >= cls.NUM_CLASSES) | (labels != np.floor(labels))).any():
+        if ((labels < 0) | (labels >= cls.NUM_CLASSES)).any():
             raise RuntimeError("YOLOX-l returned an invalid class index")
 
         return boxes
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        """Find the single YOLOX-l detector archive in the extracted package."""
         if not model_package_dir.is_dir():
-            hint = ". Unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) == 1:
-            mpk = mpks[0]
-            # YOLOX-l build names contain no underscores, so the last separator ends the model ID.
-            model_id, _, build = mpk.name.removesuffix("_mpk.tar.gz").rpartition("_")
-            if model_id == "yolox_l" and build and mpk.is_file():
-                return mpk
+        mpks = [path for path in sorted(model_package_dir.glob("*_mpk.tar.gz")) if path.is_file()]
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
-        found = ", ".join(path.name for path in mpks) or "none"
-        raise ValueError(f"expected one yolox_l model MPK in {model_package_dir}, found {found}")
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        return mpks[0]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -227,7 +177,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, required=True, help="one image file")
     args = parser.parse_args(argv)
 
-    image = _read_rgb(args.input)
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = image.shape[:2]
 
     try:

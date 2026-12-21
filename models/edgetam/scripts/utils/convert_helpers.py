@@ -3,9 +3,8 @@
 import re
 
 import numpy as np
-import onnx
 from model_registry.conversion import conversion_outputs
-from model_registry.dependencies import require_onnx_opset_version
+from model_utils.onnx_graph import open_session
 from surgery import (
     EMBEDDING,
     HIDDEN,
@@ -160,27 +159,14 @@ def renamed_key(key):
     return key
 
 
-def validate_export(path, component):
-    """Require a valid graph at the pinned opset with the component's names, order and static shapes."""
-    model = onnx.load(path)
-    onnx.checker.check_model(model, full_check=True)
-    require_onnx_opset_version(model)
-    interface = INTERFACES[component]
-    for values, expected in ((model.graph.input, interface["inputs"]), (model.graph.output, interface["outputs"])):
-        shapes = {value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim] for value in values}
-        if shapes != expected:
-            raise ValueError(f"{component} has interface {shapes}, expected {expected}")
-
-
 def largest_relative_error(path, component, reference, inputs_by_seed, max_relative_error):
     """Fail unless the graph's outputs equal the reference's on each seed's inputs, and return the largest difference.
 
     A difference is relative to its output's range. reference takes one seed's inputs and returns transformers' outputs
     in the graph's output order."""
-    import onnxruntime as ort
     import torch
 
-    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    session = open_session(path)
     names = list(INTERFACES[component]["outputs"])
     largest = 0.0
     for seed, inputs in inputs_by_seed.items():
@@ -270,19 +256,6 @@ def _memory_encoder_reference(modules, tensors, inputs):
     )
     memory, _ = modules["spatial_perceiver"](features, encoding)
     return [memory]
-
-
-def fold_constants(path):
-    """Fold constant subgraphs with onnxsim and verify the resulting image encoder graph."""
-    import onnxsim
-
-    # Fold only: onnxsim's graph optimizations turn MatMul+Add into Reshape+Gemm+Reshape, which the compiler
-    # mishandles before an attention's head split.
-    simplified, valid = onnxsim.simplify(onnx.load(path), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the simplified image encoder")
-    onnx.save(simplified, path)
-    onnx.checker.check_model(path, full_check=True)
 
 
 def seeded_image(seed, image_size, mean, std):

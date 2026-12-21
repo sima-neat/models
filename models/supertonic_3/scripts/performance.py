@@ -1,27 +1,6 @@
-r"""Benchmark Supertonic 3 with Neat Core and save its report.
+"""Benchmark Supertonic 3's compiled MPKs end-to-end and per component on a DevKit with Neat Core.
 
-The script times one 192-character sentence from its text to its waveform, as infer() returns it: the duration predictor
-and text encoder on the CPU, real masks and RoPE tables from the predicted duration, fresh seeded noise, eight denoising
-steps of the vector estimator with classifier-free guidance and the masked Euler update on the CPU between them, the
-vocoder, then the check and trim of its audio to the predicted duration. Writing a WAV file is not timed. A batch-2
-vector estimator runs both guidance branches of a step in one call, and a batch-1 one in two calls. The latency pass
-runs one sentence at a time. The throughput pass keeps up to four sentences in flight with one thread per stage: the CPU
-front end, the vector estimator with its noise and updates, and the vocoder with the trim. Throughput is finished
-waveforms per second. Each component is then measured alone with Core's benchmark on synthetic inputs.
-
-It takes no --dataset. Put the Supertone/supertonic-3 files that model.yaml lists under resources in
-package/supertonic-3/, as the unzipped model package holds them. Then run it in the DevKit shell from steps 7 and 8 of
-docs/getting-started.md, with scripts/requirements-performance.txt installed:
-
-    build=build/supertonic_3/w8a16_w16a16
-    ~/pyneat/bin/python models/supertonic_3/scripts/performance.py \
-        --mpk vector_estimator=$build/vector_estimator/supertonic_3_w8a16_w16a16_vector_estimator_mpk.tar.gz \
-        --mpk vocoder=$build/vocoder/supertonic_3_w8a16_w16a16_vocoder_mpk.tar.gz \
-        --resources package \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json for the whole model and
-vector_estimator-benchmark-report.json and vocoder-benchmark-report.json beside it.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
@@ -36,13 +15,13 @@ import model_report
 import numpy as np
 import pyneat
 from inference import PreparedSentence, Supertonic3, Voice
+from model_report.performance import parse_mpks
 from utils.performance_helpers import (
     InFlight,
     Throughput,
     build_runner,
     core_report,
     parse_args,
-    parse_mpks,
     pull,
     push,
     run_together,
@@ -118,11 +97,9 @@ class Pipeline:
             raise
 
     def front_end(self) -> PreparedSentence:
-        """Runs the real CPU duration predictor and text encoder and builds real masks and RoPE tables."""
         return self.tts.prepare_sentence(SENTENCE, self.voice, LANGUAGE)
 
     def run(self) -> np.ndarray:
-        """One sentence from its text to the trimmed waveform, through the same operations as infer()."""
         prepared = self.front_end()
         latent = self.tts.initial_latent(prepared)
 
@@ -269,7 +246,6 @@ def measure_throughput(pipeline: Pipeline) -> Throughput:
 
 
 def benchmark(tts: Supertonic3, voice: Voice) -> tuple[list[float], Throughput]:
-    """The whole model's latency and throughput on the benchmark sentence, closing runners before returning."""
     pipeline = Pipeline(tts, voice)
     try:
         latencies = measure_latency(pipeline)
@@ -317,7 +293,7 @@ def save_report(
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(__doc__, argv)
-    mpks = parse_mpks(args.mpk)
+    mpks = parse_mpks(args.mpk, ("vector_estimator", "vocoder"))
 
     # Keep the staged package available until every measurement that may read its MPKs has finished.
     with stage_package(mpks, args.resources) as model_package_dir:

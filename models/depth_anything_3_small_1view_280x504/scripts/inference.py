@@ -1,12 +1,6 @@
-"""Estimate relative depth and its confidence from one image with Depth Anything 3 Small 504x280 on a DevKit.
+"""Estimate relative depth and confidence from one image with Depth Anything 3 Small 504x280 on a DevKit.
 
-Activate the PyNeat environment, unzip the model package into da3/, and run this command with an image named
-frame.jpg.
-
-    python inference.py --model-package-dir da3 --input frame.jpg --output depth.npz
-
-The command saves the 280x504 depth and confidence maps of the image's cover-resized center crop as float32 arrays
-named depth and confidence, and prints the path and the depth range.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 from __future__ import annotations
@@ -22,17 +16,7 @@ import pyneat
 
 
 class DepthAnything3Small1view280x504:
-    """Estimates single-view relative depth and confidence on a Modalix DevKit.
-
-    Neat resizes the image to cover 504x280, keeping its aspect ratio, crops the center 504x280 and applies ImageNet
-    normalization. Both maps cover that crop. A W x H image is scaled by s = max(504 / W, 280 / H), so source pixel
-    (x, y) falls on grid pixel (x * s - (W * s - 504) / 2, y * s - (H * s - 280) / 2), to within a pixel.
-
-    Attributes:
-        model: Configured pyneat.Model with Neat center-crop preprocessing and ImageNet normalization.
-        max_frame_width: Widest image, in pixels, that infer() accepts.
-        max_frame_height: Tallest image, in pixels, that infer() accepts.
-    """
+    """Single-view relative depth and confidence on a Modalix DevKit (504x280 cover-resized center crop)."""
 
     GRID_HEIGHT, GRID_WIDTH = 280, 504
     # Neat crops from images up to this wide and tall.
@@ -45,16 +29,9 @@ class DepthAnything3Small1view280x504:
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
     ) -> None:
-        """Loads the model package and configures Neat preprocessing.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB image, in pixels, that infer() accepts, up to 4096.
-            max_frame_height: Tallest RGB image, in pixels, that infer() accepts, up to 4096.
-        """
         for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= self.MAX_SOURCE_SIDE:
-                raise ValueError(f"{name} must be an integer from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
+            if not 1 <= value <= self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
 
         mpk = self._find_mpk(Path(model_package_dir))
 
@@ -82,28 +59,19 @@ class DepthAnything3Small1view280x504:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, image_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> DepthPrediction:
-        """Runs one synchronous depth pass on an RGB image.
-
-        Args:
-            image_rgb: HWC uint8 RGB image that fits max_frame_width x max_frame_height.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned, read-only depth and confidence maps on the 280x504 grid of the image's center crop.
-        """
+        """Run one pass on an HWC uint8 RGB image and return float32 [280, 504] relative depth and confidence."""
         tensor = self.frame_tensor(image_rgb)
         if self._runner is None:
             self._runner = self.model.build([tensor])
 
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
             self.close()
             raise
@@ -111,7 +79,6 @@ class DepthAnything3Small1view280x504:
         return self.prediction(outputs)
 
     def frame_tensor(self, image_rgb: np.ndarray) -> Any:
-        """Copy an HWC uint8 RGB image into the tensor that inference and both benchmarks take."""
         # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if image_rgb.dtype != np.uint8 or image_rgb.ndim != 3 or image_rgb.shape[2] != 3 or 0 in image_rgb.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image_rgb.dtype} {list(image_rgb.shape)}")
@@ -130,8 +97,6 @@ class DepthAnything3Small1view280x504:
         return pyneat.Tensor.from_numpy(image_rgb, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     def prediction(self, outputs: list[Any]) -> DepthPrediction:
-        """Copy the depth and confidence outputs into owned, read-only [280, 504] maps, rejecting other sizes or
-        nonfinite values."""
         if len(outputs) != 2:
             raise RuntimeError(f"Depth Anything 3 expected depth and confidence tensors, got {len(outputs)}")
 
@@ -143,51 +108,29 @@ class DepthAnything3Small1view280x504:
                     f"expected a finite {self.GRID_HEIGHT}x{self.GRID_WIDTH} {name} map, got {raw.dtype} {raw.shape}"
                 )
 
-            values = np.array(raw.reshape(self.GRID_HEIGHT, self.GRID_WIDTH), dtype=np.float32)
-            values.flags.writeable = False
-            maps.append(values)
+            maps.append(np.array(raw.reshape(self.GRID_HEIGHT, self.GRID_WIDTH), dtype=np.float32))
 
         depth, confidence = maps
         return DepthPrediction(depth=depth, confidence=confidence)
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        model_id = "depth_anything_3_small_1view_280x504"
         if not model_package_dir.is_dir():
-            hint = "; unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) != 1 or not mpks[0].match(f"{model_id}_?*_mpk.tar.gz") or not mpks[0].is_file():
-            found = ", ".join(path.name for path in mpks) or "none"
-            raise ValueError(
-                f"expected one {model_id} model MPK named {model_id}_<build>_mpk.tar.gz "
-                f"in {model_package_dir}, found {found}"
-            )
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
         return mpks[0]
 
 
 @dataclass(frozen=True, eq=False)
 class DepthPrediction:
-    """Relative depth and its confidence on the 280x504 model grid, owned and read-only.
-
-    Attributes:
-        depth: float32 [280, 504] relative depth, larger for farther points. It is not in meters: inverse depth
-            matches true inverse depth only after a per-image scale and shift.
-        confidence: float32 [280, 504] confidence of each depth value, larger for more confident values.
-    """
+    """Float32 [280, 504] relative depth (larger for farther points, not meters) and confidence maps."""
 
     depth: np.ndarray
     confidence: np.ndarray
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -205,7 +148,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.output.suffix != ".npz" or args.output.is_dir():
         parser.error(f"--output must name a .npz file, got {args.output}")
 
-    image = _read_rgb(args.input)
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = image.shape[:2]
 
     try:

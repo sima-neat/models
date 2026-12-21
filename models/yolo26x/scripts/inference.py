@@ -1,10 +1,6 @@
 """Detect objects in one image with YOLO26x on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into yolo/. Then run
-
-    python inference.py --model-package-dir yolo --input frame.jpg
-
-Each detection lists the zero-based class index, confidence score and box corners in image pixels.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/yolo26n/scripts/inference.py
@@ -28,13 +24,7 @@ except ModuleNotFoundError as error:
 
 
 class Yolo26x:
-    """Runs YOLO26x object detection on a Modalix DevKit.
-
-    Attributes:
-        model: Configured pyneat.Model with Neat letterbox preprocessing and YoloV26 box decode.
-        top_k: Maximum detections returned per frame.
-        score_threshold: Minimum confidence score kept.
-    """
+    """Runs YOLO26x object detection on a Modalix DevKit."""
 
     NUM_CLASSES = 80
     # Keep low-confidence detections for COCO precision-recall curves.
@@ -50,23 +40,16 @@ class Yolo26x:
         top_k: int = TOP_K,
         score_threshold: float = SCORE_THRESHOLD,
     ) -> None:
-        """Loads the model package and configures Neat preprocessing and box decode.
+        if max_frame_width < 1:
+            raise ValueError(f"max_frame_width must be a positive integer, got {max_frame_width!r}")
 
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB frame, in pixels, that infer() accepts.
-            max_frame_height: Tallest RGB frame, in pixels, that infer() accepts.
-            top_k: Maximum detections returned per frame.
-            score_threshold: Minimum confidence score kept, from 0 to 1.
-        """
-        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if max_frame_height < 1:
+            raise ValueError(f"max_frame_height must be a positive integer, got {max_frame_height!r}")
 
         # BoxDecode output capacity, independent of the default detection limit.
         max_top_k = 65_536
-        if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= max_top_k:
-            raise ValueError(f"top_k must be an integer from 1 to {max_top_k}, got {top_k!r}")
+        if not 1 <= top_k <= max_top_k:
+            raise ValueError(f"top_k must be from 1 to {max_top_k}, got {top_k!r}")
 
         if not 0 <= score_threshold <= 1:
             raise ValueError(f"score_threshold must be between 0 and 1, got {score_threshold!r}")
@@ -102,21 +85,14 @@ class Yolo26x:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> np.ndarray:
-        """Runs one synchronous detection pass on an RGB frame.
+        """Detect objects in an HWC uint8 RGB frame, returning owned float32 [N, 6] rows.
 
-        Args:
-            frame_rgb: HWC uint8 RGB image no larger than the configured frame capacity.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned float32 array of shape [N, 6] with rows [x1, y1, x2, y2, score, class_id] in frame
-            pixels. Class IDs are zero-based indices in COCO category order.
+        Each row holds [x1, y1, x2, y2, score, class_id] in frame pixels, with zero-based COCO class indices.
         """
         tensor = self.frame_tensor(frame_rgb)
         # Neat sizes its preprocessing buffers to the frame capacity set in the constructor.
@@ -131,7 +107,7 @@ class Yolo26x:
 
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run can leave the runner unusable, so the next call builds a new one.
             self.close()
             raise
@@ -140,7 +116,6 @@ class Yolo26x:
 
     @staticmethod
     def frame_tensor(frame_rgb: np.ndarray) -> Any:
-        """Copy the RGB frame into the tensor that inference and the benchmark both take."""
         # A cast would turn a float frame scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB frame, got {frame_rgb.dtype} {list(frame_rgb.shape)}")
@@ -148,15 +123,11 @@ class Yolo26x:
         # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
         if not frame_rgb.flags.writeable or frame_rgb.strides != (frame_rgb.shape[1] * 3, 3, 1):
             frame_rgb = frame_rgb.copy(order="C")
-        return pyneat.Tensor.from_numpy(
-            frame_rgb,
-            copy=True,
-            image_format=pyneat.PixelFormat.RGB,
-        )
+
+        return pyneat.Tensor.from_numpy(frame_rgb, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     @classmethod
     def detections(cls, outputs: list[Any]) -> np.ndarray:
-        """Read Neat's native BoxDecode result into an owned array."""
         decoded = pyneat.decode_bbox(outputs, strict=True)
         if len(decoded) != 1:
             raise RuntimeError(f"expected one detection tensor, got {len(decoded)}")
@@ -169,36 +140,21 @@ class Yolo26x:
             raise RuntimeError("YOLO26x returned non-finite detections")
 
         labels = boxes[:, 5]
-        if ((labels < 0) | (labels >= cls.NUM_CLASSES) | (labels != np.floor(labels))).any():
+        if ((labels < 0) | (labels >= cls.NUM_CLASSES)).any():
             raise RuntimeError("YOLO26x returned an invalid class index")
 
         return boxes
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        """Find the single YOLO26x detector archive in the extracted package."""
         if not model_package_dir.is_dir():
-            hint = ". Unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) == 1:
-            mpk = mpks[0]
-            # YOLO26x build names contain no underscores, so the last separator ends the model ID.
-            model_id, _, build = mpk.name.removesuffix("_mpk.tar.gz").rpartition("_")
-            if model_id == "yolo26x" and build and mpk.is_file():
-                return mpk
+        mpks = [path for path in sorted(model_package_dir.glob("*_mpk.tar.gz")) if path.is_file()]
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
-        found = ", ".join(path.name for path in mpks) or "none"
-        raise ValueError(f"expected one yolo26x model MPK in {model_package_dir}, found {found}")
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        return mpks[0]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -209,7 +165,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, required=True, help="one image file")
     args = parser.parse_args(argv)
 
-    image = _read_rgb(args.input)
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = image.shape[:2]
 
     try:

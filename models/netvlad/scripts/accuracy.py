@@ -1,22 +1,9 @@
-r"""Measure NetVLAD Pittsburgh 30k test Recall@1/5/10 with its MPK on a Modalix board, as Patch-NetVLAD evaluates.
+"""Measure NetVLAD Pittsburgh 30k test Recall@1/5/10 with its MPK on a Modalix DevKit.
 
-Run from /media/nvme/neat-tests/netvlad on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/netvlad/scripts/accuracy.py \
-        --mpk model=build/netvlad/w8a8_mixed/model/netvlad_w8a8_mixed_mpk.tar.gz \
-        --dataset pitts30k-val=/media/nvme/datasets/pitts30k-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
-
-Evaluation protocol, after Patch-NetVLAD's evaluation (https://github.com/QVPR/Patch-NetVLAD):
-
-- Split: the Pittsburgh 30k test database and queries in pitts30k_test.mat order. `subset.sample` draws queries
-  when `--limit` is set, and every query is matched against the whole database.
-- Transforms: decode to RGB with Pillow. Neat stretches each image to 640x480 and applies ImageNet normalization.
-- Decoding: the MPK returns one unit-length 4,096-value descriptor per image.
-- Metrics: Recall@N, the share of queries with a database image within 25 m among their N nearest descriptors
-  in L2 distance, for N in Patch-NetVLAD's 1, 5, 10, 20, 50 and 100. The report publishes N = 1, 5 and 10.
+See docs/getting-started.md for setup and commands. Protocol (after Patch-NetVLAD): Pittsburgh 30k test
+database and queries in pitts30k_test.mat order (`subset.sample` draws queries under `--limit`, matched against
+the whole database), Pillow RGB decode, Neat 640x480 stretch and ImageNet normalization, 4,096-value descriptors,
+and L2 Recall@1/5/10/20/50/100 at 25 m tolerance (publishing 1, 5, and 10).
 """
 
 from __future__ import annotations
@@ -30,17 +17,9 @@ import numpy as np
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
+from model_report.accuracy import RunnerQueue, parse_accuracy_args, parse_mpk, prefetched, save_accuracy_report
 from PIL import Image
-from utils.accuracy_helpers import (
-    Listing,
-    RunnerQueue,
-    max_image_size,
-    parse_args,
-    parse_mpks,
-    prefetched,
-    read_listing,
-    save_report,
-)
+from utils.accuracy_helpers import Listing, max_image_size, read_listing
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -73,15 +52,11 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[Listing, list[int]]:
 
 
 def positives(database: np.ndarray, queries: np.ndarray) -> list[np.ndarray]:
-    """Database indices within POSITIVE_METERS of each query, as scikit-learn's radius_neighbors returns them."""
     return [np.flatnonzero(np.linalg.norm(database - query, axis=1) <= POSITIVE_METERS) for query in queries]
 
 
 def nearest(database: np.ndarray, queries: np.ndarray, count: int) -> np.ndarray:
-    """The count database indices closest to each query in squared L2 distance, nearest first (faiss IndexFlatL2).
-
-    The query's own squared norm is the same for every database image, so the ranking leaves it out.
-    """
+    # The query's own squared norm is constant across database images, so omit it when ranking.
     norms = np.einsum("ij,ij->i", database, database)
     ranked = []
     for start in range(0, len(queries), 512):
@@ -95,21 +70,17 @@ def nearest(database: np.ndarray, queries: np.ndarray, count: int) -> np.ndarray
 
 
 def recall_at(predictions: np.ndarray, truth: list[np.ndarray]) -> dict[int, float]:
-    """Share of queries with a true match among their first N predictions, for each N in RECALL_AT."""
     hits = [np.isin(ranked, matches) for ranked, matches in zip(predictions, truth, strict=True)]
 
     return {n: float(np.mean([found[:n].any() for found in hits])) for n in RECALL_AT}
 
 
 def describe(model: Netvlad, dataset: Path, names: Sequence[str], label: str) -> np.ndarray:
-    """Queue images on the model's configured runner and store their descriptors in dataset order."""
-
     def load_image(name: str) -> np.ndarray:
         with Image.open(dataset / IMAGES / name) as source:
             return np.array(source.convert("RGB"), dtype=np.uint8)
 
     def collect() -> None:
-        """Store the oldest image's descriptor."""
         (index, _), sample = queue.pull()
         descriptors[index] = model.descriptor(sample.tensors)
 
@@ -142,8 +113,8 @@ def describe(model: Netvlad, dataset: Path, names: Sequence[str], label: str) ->
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(__doc__, argv)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     listing, measured = load_dataset(args.dataset_dir, args.limit)
     queries = [listing.queries[index] for index in measured]
@@ -165,15 +136,18 @@ def main(argv: list[str] | None = None) -> int:
     recalls = recall_at(predictions, positives(listing.database_utm, listing.query_utm[measured]))
     elapsed = time.monotonic() - started
 
-    save_report(
-        args,
-        recalls,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        {f"recall_at_{n}": recalls[n] for n in PUBLISHED},
         split=SPLIT,
-        published=PUBLISHED,
-        evaluated=len(predictions),
-        available=len(listing.queries),
-        database_images=len(listing.database),
-        inference_seconds=elapsed,
+        evaluated_samples=len(predictions),
+        available_samples=len(listing.queries),
+        details={
+            "database_images": len(listing.database),
+            "recall_at": {str(n): round(value, 4) for n, value in recalls.items()},
+            "inference_seconds": round(elapsed, 1),
+        },
     )
 
     return 0

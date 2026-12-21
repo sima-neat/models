@@ -1,17 +1,6 @@
-r"""Benchmark SuperPoint Open's compiled MPK with Neat's SuperPoint decoder on an HPatches image and save its report.
+"""Benchmark a compiled SuperPoint Open MPK with Neat's SuperPoint decoder on a 720p HPatches frame.
 
-Core times the graph that inference.py configures: Neat resizes and scales the 720p grayscale frame, runs the MPK and
-decodes the keypoints.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/superpoint_open.
-
-    ~/pyneat/bin/python models/superpoint_open/scripts/performance.py \
-        --mpk build/superpoint_open/w8a8/model/superpoint_open_w8a8_mpk.tar.gz \
-        --dataset hpatches-val=/media/nvme/datasets/hpatches-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it. For another build
-profile, replace w8a8 in the paths.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 # Copied from models/yolo26n/scripts/performance.py
@@ -22,9 +11,9 @@ import model_report
 import numpy as np
 import pyneat
 from inference import SuperpointOpen
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
 
 SPLIT = "val"
 
@@ -53,8 +42,8 @@ def benchmark(extractor: SuperpointOpen, frame: np.ndarray, image_name: str) -> 
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(__doc__, argv)
-    image, frame = load_inputs(args.dataset_dir, SPLIT)
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, SPLIT, "*/*.ppm")
 
     with model_package("superpoint_open", {"model": args.mpk}) as model_package_dir:
         with SuperpointOpen(model_package_dir) as extractor:

@@ -1,8 +1,4 @@
-"""How Fluid Speech Pro in clean mode is quantized: the Model Compiler's configuration for the encoder, and ONNX
-Runtime's INT8 weights for the predictor and joiner, which run on the CPU.
-
-compile.py imports it, and no other stage does. No build profile marks a region at another precision.
-"""
+"""Provide compile.py with Fluid Speech Pro clean mode's encoder quantization and CPU INT8 decoder quantization."""
 
 from __future__ import annotations
 

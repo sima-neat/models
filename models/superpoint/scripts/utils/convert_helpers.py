@@ -1,35 +1,11 @@
-"""Provide convert.py with SuperPoint ONNX export validation and transformers comparison."""
+"""Provide convert.py with SuperPoint transformers keypoint and descriptor comparison."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
 from keypoints import BORDER, HEIGHT, WIDTH, decode
-from model_registry.dependencies import require_onnx_opset_version
-
-
-def validate_export(path: Path, interface: Mapping[str, list[int]]) -> None:
-    """Require one self-contained float32 ONNX graph with the declared opset, inputs and outputs."""
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(interface):
-        raise ValueError(f"Expected inputs and outputs {list(interface)}")
-
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != interface[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
 
 
 def compare_with_reference(

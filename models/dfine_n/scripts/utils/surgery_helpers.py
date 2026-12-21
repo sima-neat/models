@@ -84,8 +84,7 @@ def index(model):
 def extract(model, inputs, outputs):
     """Extract a subgraph with inferred intermediate shapes.
 
-    onnx 1.17's Extractor inferred shapes itself; later releases keep only the value_info
-    already present, so the rewrites would see no intermediate shapes.
+    onnx 1.17's Extractor inferred shapes itself, while later releases keep only existing value_info.
     """
     return onnx.utils.Extractor(onnx.shape_inference.infer_shapes(model)).extract_model(inputs, outputs)
 
@@ -198,7 +197,7 @@ def splice(model, old, new_nodes, initializers):
 
 
 def prune(model):
-    """Drop what no longer reaches an output; keep the public inputs and outputs."""
+    """Drop nodes and initializers that no longer reach an output while keeping public inputs and outputs."""
     model = extract(model, [v.name for v in model.graph.input], [v.name for v in model.graph.output])
     onnx.checker.check_model(model, full_check=True)
     return model

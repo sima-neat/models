@@ -112,10 +112,10 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) 
     onnx.save(model, path)
 
     if case == "valid":
-        converter.validate_export(path, converter.INTERFACE)
+        converter.validate_export(path, {converter.INPUT: converter.INPUT_SHAPE}, converter.OUTPUT_SHAPES)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path, converter.INTERFACE)
+            converter.validate_export(path, {converter.INPUT: converter.INPUT_SHAPE}, converter.OUTPUT_SHAPES)
 
 
 def test_source_must_be_the_pinned_checkpoint(converter: ModuleType) -> None:
@@ -150,4 +150,4 @@ def test_exported_heads_decode_to_the_transformers_keypoints(
 
 
 def test_converted_model_has_the_declared_interface(converted: Path, converter: ModuleType) -> None:
-    converter.validate_export(converted, converter.INTERFACE)
+    converter.validate_export(converted, {converter.INPUT: converter.INPUT_SHAPE}, converter.OUTPUT_SHAPES)

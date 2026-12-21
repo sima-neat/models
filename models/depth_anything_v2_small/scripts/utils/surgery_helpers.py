@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 import onnx
+from model_utils.onnx_graph import shapes as value_shapes
 from onnx import helper, numpy_helper
 
 
@@ -14,8 +15,7 @@ def require(condition: bool, message: str) -> None:
 
 
 def shapes(model: onnx.ModelProto) -> dict[str, list[int]]:
-    values = (*model.graph.input, *model.graph.value_info, *model.graph.output)
-    return {value.name: [dim.dim_value for dim in value.type.tensor_type.shape.dim] for value in values}
+    return value_shapes((*model.graph.input, *model.graph.value_info, *model.graph.output))
 
 
 def match_attention_projections(model: onnx.ModelProto):

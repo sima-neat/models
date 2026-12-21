@@ -1,17 +1,6 @@
-r"""Score ResNet-50's pinned FP32 source graph on ImageNet-2012 val2012 top-1 and top-5 accuracy.
+"""Score ResNet-50's pinned FP32 source graph on ImageNet-2012 val2012 top-1 and top-5 accuracy.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
-up with this model's requirements-accuracy.txt. --model-dir is the directory of the pinned source, which holds
-model.onnx. $dataset is a directory with val2012/ and annotations/labels_val2012.json.
-
-    source_dir="$(model-registry fetch models/resnet_50 --json | jq -r .root)"
-    python models/resnet_50/scripts/baseline_accuracy.py \
-        --model-dir "$source_dir" \
-        --dataset "imagenet-2012-val=$dataset" \
-        --output build/resnet_50/baseline
-
-It writes reference.json and reference-metrics.yaml to build/resnet_50/baseline. Add --validate-only to run one image
-and write nothing.
+See docs/local-accuracy-development.md for host setup and commands.
 
 It scores the images accuracy.py scores and ranks the classes the same way. calibration.py resizes, crops and normalizes
 them, because model_report.preproc rounds a half-pixel crop offset to the even pixel and this checkpoint's processor
@@ -26,7 +15,7 @@ import accuracy
 import numpy as np
 from calibration import CROP, SHORTEST_EDGE, preprocess_image
 from model_report import imagenet_baseline, onnx_baseline
-from utils.accuracy_helpers import prefetched
+from model_report.accuracy import prefetched
 
 CONDITIONS = f"shorter side {SHORTEST_EDGE}, center crop {CROP}x{CROP}, Pillow bicubic, ImageNet normalization"
 

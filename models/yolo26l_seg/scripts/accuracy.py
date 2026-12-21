@@ -1,13 +1,6 @@
-r"""Measure YOLO26l-seg COCO mask AP and AR and box AP with its MPK on a Modalix board.
+"""Measure YOLO26l-seg COCO mask AP and AR and box AP with its MPK on a Modalix board.
 
-Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/yolo26l_seg:
-
-    ~/pyneat/bin/python models/yolo26l_seg/scripts/accuracy.py \
-        --mpk model=build/yolo26l_seg/w16a16/model/yolo26l_seg_w16a16_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json.
+See docs/getting-started.md for DevKit setup and accuracy commands.
 
 Evaluation protocol, after Ultralytics segmentation validation (https://docs.ultralytics.com/tasks/segment/) and
 the COCO detection evaluation (https://cocodataset.org/#detection-eval):
@@ -44,16 +37,15 @@ from inference import Yolo26lSeg
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
-    coco_stats,
     log_progress,
-    parse_args,
-    parse_mpks,
+    parse_accuracy_args,
+    parse_mpk,
     prefetched,
-    run_lengths,
-    save_report,
+    save_accuracy_report,
 )
+from utils.accuracy_helpers import coco_stats, run_lengths
 
 # Host scoring and the FP32 baseline load without the DevKit runtime.
 try:
@@ -94,7 +86,6 @@ QUEUE_DEPTH = 4
 
 
 def load_dataset(dataset: Path, limit: int | None) -> tuple[COCO, list[int], int, np.ndarray]:
-    """Return the ground truth, the sampled image IDs, the number they are drawn from and the category IDs by class."""
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset / ANNOTATIONS))
 
@@ -132,7 +123,6 @@ def predict(
         return image
 
     def collect() -> None:
-        """Decode the oldest queued result and send its masks to a worker process."""
         record, sample = queue.pull()
         boxes, input_masks = model.detections(sample.tensors, record["width"], record["height"])
         restoring.append(workers.submit(coco_results, boxes, input_masks, record, categories))
@@ -218,8 +208,8 @@ def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     ground_truth, image_ids, available, categories = load_dataset(args.dataset_dir, args.limit)
     records = ground_truth.loadImgs(image_ids)
@@ -229,15 +219,18 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         stats,
         split=IMAGES,
         evaluated_samples=len(image_ids),
         available_samples=available,
-        detections=len(detections),
-        inference_seconds=inference_seconds,
-        scoring_seconds=scoring_seconds,
+        details={
+            "detections": len(detections),
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
     )
 
     return 0

@@ -1,34 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile CLIP's two converted encoders with BF16 activations and no calibration, then measure their fidelity.
+"""Compile CLIP ViT-B/16's two converted encoders into Modalix MPKs and measure their numerical fidelity.
 
-It takes one --model per conversion output: both encoder graphs, the tokenizer and token embedding table that ship
-beside the text encoder MPK, and the fidelity prompts. Run it from the repository root in a Model Compiler environment
-with this checkout's tools installed (step 5 of docs/getting-started.md), on the outputs the conversion wrote (step 4).
-$fidelity is the imagenet-2012 cal archive (dataset-registry resolve imagenet-2012 --variant cal), or a directory with
-at least 5 .jpeg images in a cal2012/ folder. Image fidelity compares images 0 to 4 of its seeded shuffle, and text
-fidelity compares all 64 prompts in prompts.npz.
-
-    python models/clip_vit_b_16/scripts/compile.py \
-        --model build/clip_vit_b_16/onnx/image_encoder.onnx \
-        --model build/clip_vit_b_16/onnx/text_encoder.onnx \
-        --model build/clip_vit_b_16/onnx/tokenizer.json \
-        --model build/clip_vit_b_16/onnx/token_embeddings.npy \
-        --model build/clip_vit_b_16/onnx/prompts.npz \
-        --build-profile w8a16 \
-        --fidelity-dataset "$fidelity" \
-        --output-dir build/clip_vit_b_16/w8a16
-
-Each encoder quantizes and compiles in its own process. The run writes, under build/clip_vit_b_16/w8a16:
-
-    image_encoder/clip_vit_b_16_w8a16_image_encoder_mpk.tar.gz
-    text_encoder/clip_vit_b_16_w8a16_text_encoder_mpk.tar.gz
-    text_encoder/tokenizer.json
-    text_encoder/token_embeddings.npy
-    fidelity.json
-    compile-outputs.json
-
-Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
-and the benchmarks take each MPK as an --mpk. w16a16 takes the same arguments and a fresh output directory.
+See docs/getting-started.md for compile setup and docs/local-development.md to assemble a local build.
 """
 
 from __future__ import annotations
@@ -49,6 +22,7 @@ from model_utils.compile import (
     component_parameters,
     find_one_mpk,
     parse_arguments,
+    run_in_subprocess,
     temporary_build_dir,
 )
 from quantize import quantization_config
@@ -60,7 +34,6 @@ from utils.compile_helpers import (
     audit_mpk,
     component_name,
     precision_label,
-    run_in_subprocess,
     save_outputs,
     save_reference,
     select_output,
@@ -141,7 +114,6 @@ def compile_image_encoder(
     fidelity_names: list[str],
     work: Path,
 ) -> None:
-    """Compile the image encoder and compare its embedding on the fidelity images."""
     name = component_name(MODEL_ID, profile_id, "image_encoder")
     encoder = quantize_component(graph, name, "image_encoder", parameters)
     compile_component(encoder, work / name, "image_encoder")
@@ -160,7 +132,6 @@ def compile_image_encoder(
 def compile_text_encoder(
     graph: Path, profile_id: str, parameters: dict[str, Any], prompts_file: Path, work: Path
 ) -> None:
-    """Compile the text encoder and compare the reference prompts' end-of-text rows."""
     name = component_name(MODEL_ID, profile_id, "text_encoder")
     encoder = quantize_component(graph, name, "text_encoder", parameters)
     compile_component(encoder, work / name, "text_encoder")
@@ -207,7 +178,7 @@ def compile_component(quantized: Any, build_dir: Path, component_id: str) -> Pat
 
 
 def execute(model: Any, input_name: str, value: np.ndarray) -> dict[tuple[int, ...], np.ndarray]:
-    """Run a quantized encoder on one sample; its outputs, keyed by their distinct shapes."""
+    """Run a quantized encoder on one sample and return its outputs keyed by their distinct shapes."""
     outputs = model.execute(inputs={InputName(input_name): afe_layout(value)}, use_jax=True)
 
     return {np.asarray(output).shape: np.asarray(output) for output in outputs}

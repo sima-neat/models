@@ -1,13 +1,4 @@
-"""How LightStereo-M is quantized: the AFE configuration for each precision, the read-out a mixed W8A8 build runs
-BF16, and the post-quantization check that verifies AFE kept both read-out softmaxes BF16.
-
-compile.py imports this module, and no other stage does. apply_mixed_precision marks a copy of the converted graph, so
-the converted graph stays unmarked for the fidelity comparison in ONNX Runtime, which cannot run the marks. The
-read-out is the two softmaxes and every operation after them: the disparity regression over the 48 bins and the
-context upsampling to full resolution. Their INT8 rounding cost LightStereo-M most of the accuracy its plain W8A8
-build lost. AFE is imported inside quantization_config and require_mixed_precision, so the module loads on a host
-without the Model Compiler.
-"""
+"""Provide compile.py with LightStereo-M quantization settings, BF16 readout marks, and mixed-precision checks."""
 
 from __future__ import annotations
 
@@ -82,7 +73,7 @@ def _bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
         raise ValueError(f"bf16_regions must name distinct regions of a W8A8 build: {regions}")
     unknown = sorted(set(regions) - set(BF16_REGIONS))
     if unknown:
-        raise ValueError(f"unknown BF16 regions {unknown}; choose from {list(BF16_REGIONS)}")
+        raise ValueError(f"unknown BF16 regions {unknown}, choose from {list(BF16_REGIONS)}")
     if bool(regions) != ("mixed" in profile_id.split("_")):
         raise ValueError(f"build profile {profile_id!r} must have the mixed token exactly when it has bf16_regions")
     return regions

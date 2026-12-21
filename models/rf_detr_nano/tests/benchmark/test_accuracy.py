@@ -17,7 +17,6 @@ CLASS = "RfDetrNano"
 # Proposals the backbone scores, before the CPU keeps the decoder's QUERY_COUNT.
 PROPOSALS = 576
 MPKS = ("rf_detr_nano_w8a8_backbone_mpk.tar.gz", "rf_detr_nano_w8a8_decoder_mpk.tar.gz")
-OTHER_DECODER = "rf_detr_nano_w16_decoder_mpk.tar.gz"
 
 
 def write_package(directory: Path, *names: str) -> Path:
@@ -59,40 +58,28 @@ def test_cpu_proposals_match_calibration(load_script: Callable[[str], ModuleType
 
 
 def test_decode_ranks_300_pairs_before_dropping_unused_categories(load_script, outputs) -> None:
-    detector = getattr(load_script("inference"), CLASS)
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
     dets, labels = outputs
 
-    kept = detector.decode_boxes(dets, labels, 100, 200, top_k=1, score_threshold=0.001)
+    kept = baseline.decode_boxes(dets, labels, 100, 200, top_k=1, score_threshold=0.001)
     labels[0, :, 12] = 4.0  # 300 unused pairs now outrank category 1.
-    crowded_out = detector.decode_boxes(dets, labels, 100, 200, top_k=300, score_threshold=0.001)
+    crowded_out = baseline.decode_boxes(dets, labels, 100, 200, top_k=300, score_threshold=0.001)
 
     np.testing.assert_allclose(kept, [[30, 80, 70, 120, 1 / (1 + np.exp(-3.0)), 1]], rtol=1e-5)
     assert crowded_out.shape == (0, 6)
 
 
 def test_decode_clips_corners_and_drops_empty_boxes_before_the_limit(load_script, outputs) -> None:
-    detector = getattr(load_script("inference"), CLASS)
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
     dets, labels = outputs
     dets[0, 0] = [0.5, 0.5, 1.5, 1.5]
     labels[0, 1, 2] = 5.0  # Higher score, zero area.
 
-    boxes = detector.decode_boxes(dets, labels, 100, 200, top_k=1, score_threshold=0.001)
+    boxes = baseline.decode_boxes(dets, labels, 100, 200, top_k=1, score_threshold=0.001)
 
     np.testing.assert_array_equal(boxes[:, :4], [[0, 0, 100, 200]])
-
-
-def test_decode_rejects_boolean_score_threshold(load_script, outputs) -> None:
-    detector = getattr(load_script("inference"), CLASS)
-    dets, labels = outputs
-
-    with pytest.raises(ValueError, match="score_threshold"):
-        detector.decode_boxes(dets, labels, 100, 200, score_threshold=True)
-
-
-def test_package_rejects_components_from_different_builds(load_script, tmp_path) -> None:
-    detector = getattr(load_script("inference"), CLASS)
-    with pytest.raises(ValueError, match="different builds"):
-        detector._find_mpks(write_package(tmp_path / "package", MPKS[0], OTHER_DECODER))
 
 
 def fake_detr_focal(outputs: list[Any]) -> list[Any]:
@@ -156,7 +143,9 @@ def test_cli_prints_the_detection_of_a_large_image(load_script, runtime, package
     assert "class=1 score=0.953 box=[420.0, 320.0, 980.0, 480.0]" in capsys.readouterr().out
 
 
-def test_image_readers_keep_the_same_rgb_pixels_and_ignore_exif_rotation(load_script, tmp_path) -> None:
+def test_image_readers_keep_the_same_rgb_pixels_and_ignore_exif_rotation(
+    load_script, runtime, package, tmp_path
+) -> None:
     pytest.importorskip("cv2")
     image = pytest.importorskip("PIL.Image")
     from model_inputs import frame
@@ -166,7 +155,8 @@ def test_image_readers_keep_the_same_rgb_pixels_and_ignore_exif_rotation(load_sc
     exif[274] = 6  # Display rotated 90 degrees clockwise. COCO uses the stored dimensions.
     image.new("RGB", (93, 42), (190, 50, 10)).save(path, exif=exif)
 
-    rgb = load_script("inference")._read_rgb(path)
+    assert load_script("inference").main(["--model-package-dir", str(package), "--input", str(path)]) == 0
+    rgb = runtime.Tensor.from_numpy.call_args_list[0].args[0]
     scored = load_script("accuracy").read_rgb(path, {"width": 93, "height": 42})
     benchmark = frame.read_rgb(path)
 

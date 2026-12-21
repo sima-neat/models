@@ -1,20 +1,8 @@
-r"""Score SuperPoint Open's converted FP32 ONNX on HPatches val with accuracy.py's pairs and scorer.
+"""Score SuperPoint Open's converted FP32 ONNX graph on HPatches val.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up. --model-dir is the directory that step 4 of docs/getting-started.md writes. $dataset is a directory with val/.
-
-    python models/superpoint_open/scripts/baseline_accuracy.py \
-        --model-dir build/superpoint_open/onnx \
-        --dataset "hpatches-val=$dataset" \
-        --output build/superpoint_open/baseline
-
-It writes reference.json and reference-metrics.yaml to build/superpoint_open/baseline.
-
-Use accuracy.py's sequence selection, RGB reader, homographies, repeatability and homography scorer. The 640x480
-grayscale input is prepared as for calibration, with OpenCV's area filter before the channels are mixed. SuperpointOpen
-mixes the channels first and Neat then resizes with its antialiased bilinear filter, so pixels differ slightly. NumPy
-stands in for Neat's MagicLeapDemoV1 decoder with Magic Leap's demo settings and SuperpointOpen's default top 1000
-keypoints. Its rounding and tie order can differ from the DevKit. Each selected sample is one sequence of five pairs.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's sequence selection, homographies, and
+repeatability/homography scorer; replaces Neat with OpenCV area preprocessing, FP32 ONNX Runtime, and NumPy
+MagicLeapDemoV1 decoding.
 """
 
 from __future__ import annotations
@@ -110,8 +98,6 @@ def decode(logits: np.ndarray, raw_descriptors: np.ndarray) -> tuple[np.ndarray,
 
 
 def features(session: ort.InferenceSession) -> Callable[[np.ndarray], tuple]:
-    """Decoded features of one RGB image, the callable accuracy.evaluate scores."""
-
     def features_of(frame_rgb: np.ndarray) -> tuple:
         image = preprocess(frame_rgb)
         logits, descriptors = session.run(OUTPUTS, {INPUT: image[None, None]})

@@ -191,8 +191,8 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
 
     def run_in_subprocess(
         target: Any,
-        component_id: str,
         *,
+        component_id: str,
         graph: Path,
         runtime_data: Path,
         work_dir: Path,
@@ -254,16 +254,16 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
 def test_a_compile_process_that_stops_early_is_a_failure(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    helpers = load_script("utils.compile_helpers")
+    recipe = load_script("compile")
 
-    helpers.run_in_subprocess(os.mkdir, str(tmp_path / "build"))
+    recipe.run_in_subprocess(os.mkdir, path=tmp_path / "build")
     assert (tmp_path / "build").is_dir()
 
-    with pytest.raises(RuntimeError, match="mkdir for .* failed with exit code 1"):
-        helpers.run_in_subprocess(os.mkdir, str(tmp_path / "build"))
+    with pytest.raises(RuntimeError, match="mkdir failed with exit code 1"):
+        recipe.run_in_subprocess(os.mkdir, path=tmp_path / "build")
     # The compiler stops with a bare SystemExit, as sys.exit() does, which alone ends a process with code 0.
-    with pytest.raises(RuntimeError, match="exit for None failed with exit code 1"):
-        helpers.run_in_subprocess(sys.exit, None)
+    with pytest.raises(RuntimeError, match="exit failed with exit code 1"):
+        recipe.run_in_subprocess(sys.exit)
 
 
 def test_runtime_inputs_are_deterministic_and_length_selected(load_script: Callable[[str], ModuleType]) -> None:

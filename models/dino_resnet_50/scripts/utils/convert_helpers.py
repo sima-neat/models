@@ -1,12 +1,13 @@
-"""ONNX Runtime session and numerical comparison helpers for DINO ResNet-50's convert.py."""
+"""ONNX Runtime numerical comparison helpers for DINO ResNet-50's convert.py."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from model_utils.onnx_graph import open_session, synthetic_input
 
 
 def cosine(expected: np.ndarray, actual: np.ndarray) -> float:
@@ -22,7 +23,6 @@ def compare_outputs(
     interface: Mapping[str, list[int]],
     min_cosine: float,
 ) -> float:
-    """Return the output's cosine similarity with torchvision's, failing on a shape change, NaN or a low cosine."""
     if expected.shape != actual.shape or list(actual.shape) != interface[name]:
         raise ValueError(f"Unexpected shape for {name}: {actual.shape}")
     if not np.isfinite(actual).all():
@@ -44,18 +44,14 @@ def compare_graph_with_torchvision(
     input_name: str,
     outputs: Sequence[str],
     interface: Mapping[str, list[int]],
-    synthetic: Callable[[int], np.ndarray],
 ) -> float:
-    """Run torchvision's network and the graph on each seeded input; return the least cosine similarity of an output."""
-    import onnxruntime as ort
+    """Run torchvision's network and the graph on each seeded input and return the least cosine similarity."""
     import torch
 
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    session = open_session(graph)
     similarities = []
     for seed in seeds:
-        sample = synthetic(seed)
+        sample = synthetic_input(seed, interface[input_name])
         with torch.inference_mode():
             expected = [value.numpy() for value in reference(torch.from_numpy(sample))]
         actual = session.run(list(outputs), {input_name: sample})

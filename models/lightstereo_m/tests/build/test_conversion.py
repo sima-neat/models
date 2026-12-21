@@ -56,8 +56,14 @@ def test_converted_graph_is_the_side_by_side_export_without_index_arithmetic(
     """The conversion stage's real output: validate_export checks the shared opset, the stereo input and disparity
     output with their shapes, the operators the rewrites remove, and that the file holds every tensor."""
     pytest.importorskip("onnx")
-    surgery = load_script("surgery")
+    from model_utils.onnx_graph import validate_export
 
-    load_script("utils.surgery_helpers").validate_export(converted, surgery.INTERFACE, surgery.FORBIDDEN_OPS)
+    surgery = load_script("surgery")
+    validate_export(
+        converted,
+        {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]},
+        {surgery.OUTPUT: surgery.INTERFACE[surgery.OUTPUT]},
+        forbidden_ops=surgery.FORBIDDEN_OPS,
+    )
 
     assert converted.name == "model.onnx"

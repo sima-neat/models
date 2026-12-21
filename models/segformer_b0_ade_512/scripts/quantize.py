@@ -1,15 +1,4 @@
-"""How SegFormer-B0 is quantized: the AFE configuration for each precision, and the BF16 regions a W8A8 build marks
-and verifies.
-
-compile.py imports this module, and no other stage does. Both W8A8 profiles share one configuration; w8a8_mixed also
-marks regions of a copy of the converted graph to run BF16, while the converted graph stays unmarked.
-
-The regions hold the operations INT8 handles worst, while every Linear layer and convolution stays INT8: the
-attention softmax over 256 keys, the residual stream's LayerNorms and sums (single channels reach up to 21 times the
-median channel's peak in stages 3 and 4), and the GELU. Each region is found by walking the graph from anchor
-operations, and the walk fails when a region does not have its expected number of operations, so a changed export
-cannot silently mark the wrong operations.
-"""
+"""Provide compile.py with SegFormer-B0's quantization settings, BF16 marks, and precision checks."""
 
 from __future__ import annotations
 
@@ -21,11 +10,10 @@ from typing import TYPE_CHECKING, Any
 
 import onnx
 from model_utils.compile import component_parameters
+from model_utils.onnx_graph import GraphIndex, index_graph
 from utils.compile_helpers import (
-    GraphIndex,
     annotate_precision,
     first_operations,
-    index_graph,
     int8_mark_target,
     producer,
     require_graph,
@@ -64,7 +52,6 @@ REGION_BF16_OPERATIONS = {
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for one component. Only INT8 activations calibrate."""
     from afe.apis.defines import (
         BiasCorrectionType,
         HistogramMSEMethod,
@@ -183,7 +170,6 @@ def precision_marks(model: onnx.ModelProto, regions: list[str]) -> dict[str, str
 
 
 def _bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
-    """Return the regions the build profile runs BF16, checking that its ID marks it mixed."""
     regions = list(parameters.get("bf16_regions", []))
     if regions and (parameters["precision"] != "w8a8" or len(set(regions)) != len(regions)):
         raise ValueError(f"bf16_regions must name distinct regions of a W8A8 build: {regions}")
@@ -243,11 +229,7 @@ def _norm_operations(graph: GraphIndex) -> list[onnx.NodeProto]:
 
 
 def _gelu_operations(graph: GraphIndex) -> list[onnx.NodeProto]:
-    """Each block's GELU, x * (1 + erf(x / sqrt(2))) / 2 exported as Div, Erf, Add, Mul, Mul, by its last multiply.
-
-    AFE fuses the five operations into one and gives the fused operation the precision annotated at its output; a
-    mark inside the pattern would stop the fusion, so only the final multiply is marked.
-    """
+    """Return each block's GELU final multiply (AFE fuses Div/Erf/Add/Mul/Mul and reads the mark at its output)."""
     operations = []
     for erf in [node for node in graph.producers.values() if node.op_type == "Erf"]:
         divide = producer(graph, erf.input[0], "Div")

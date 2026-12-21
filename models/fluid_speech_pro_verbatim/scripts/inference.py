@@ -1,13 +1,6 @@
-"""Transcribe a recording with Fluid Speech Pro Verbatim on a DevKit.
+"""Transcribe mono 16 kHz audio with Fluid Speech Pro Verbatim on a DevKit.
 
-Activate the PyNeat environment, install the packages in requirements-performance.txt, and unzip the model package
-into fluid/. Then run
-
-    python inference.py --model-package-dir fluid --audio recording.wav
-
-The command reads a mono 16 kHz 16-bit PCM WAV file and prints the final transcript.
-The encoder runs one buffered window per call through the Model API.
-The INT8 predictor and joiner run on the CPU.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/parakeet_tdt_0_6b_v3/scripts/inference.py, which runs the same window and decoder.
@@ -39,16 +32,7 @@ except ModuleNotFoundError as error:
 
 
 class FluidSpeechProVerbatim:
-    """Transcribes speech one recording at a time with Fluid Speech Pro Verbatim.
-
-    Use transcribe(audio) for a whole recording. To process one window at a time,
-    call new_state() once and pass each window from audio_windows(audio) to
-    infer(window, state) in order. The encoder keeps nothing between windows,
-    so each state holds all of its recording's history.
-
-    Attributes:
-        model: Configured pyneat.Model for the encoder.
-    """
+    """Fluid Speech Pro Verbatim ASR. Use transcribe() for a recording, or new_state() and infer() per window."""
 
     SAMPLE_RATE_HZ = 16_000
     CPU_GRAPHS = ("predictor", "joiner")
@@ -59,11 +43,6 @@ class FluidSpeechProVerbatim:
     ENCODER_TIMEOUT_MS = 60_000
 
     def __init__(self, model_package_dir: str | Path) -> None:
-        """Loads the encoder MPK and the CPU assets under model/.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-        """
         mpk, runtime_dir = self._find_package_files(Path(model_package_dir))
         self.config, self.frontend, self.tokenizer = self._load_assets(runtime_dir)
         self.predictor, self.joiner = self._load_cpu_decoder(runtime_dir)
@@ -78,7 +57,6 @@ class FluidSpeechProVerbatim:
         self.close()
 
     def close(self) -> None:
-        """Closes the encoder runner if built. The model stays configured."""
         runner, self.runner = self.runner, None
         if runner is not None:
             runner.close()
@@ -90,17 +68,7 @@ class FluidSpeechProVerbatim:
         *,
         on_stage_end: Callable[[str], None] | None = None,
     ) -> str:
-        """Advance one recording by one window and return its cumulative transcript.
-
-        Args:
-            window: Mono 16 kHz float32 samples from audio_windows(): up to 10 s of history, the 2 s chunk of new
-                audio and up to 2 s of lookahead.
-            state: The recording's new_state() result, updated in place after each step.
-            on_stage_end: Optional observer for the features and encoder boundaries.
-
-        Raises:
-            ValueError: the window does not fit the state, or an earlier step of the state failed.
-        """
+        """Advance one recording by one 16 kHz mono float32 window, updating state, and return cumulative text."""
         if state.failed:
             raise ValueError("an earlier step of this recording failed; start it again with new_state()")
 
@@ -139,12 +107,7 @@ class FluidSpeechProVerbatim:
         return self.tokenizer.decode(state.decoder.tokens, skip_special_tokens=True)
 
     def transcribe(self, audio: np.ndarray, *, on_stage_end: Callable[[str], None] | None = None) -> Iterator[str]:
-        """Yield the text so far after each window of a complete recording.
-
-        Args:
-            audio: 1-D 16 kHz mono float32 waveform with full scale 1. Divide PCM16 samples by 32768.
-            on_stage_end: Optional observer for the features and encoder boundaries.
-        """
+        """Yield cumulative transcript after each window of a 1-D 16 kHz mono float32 waveform (full scale 1.0)."""
         audio = np.asarray(audio, dtype=np.float32)
         if audio.ndim != 1 or not np.isfinite(audio).all():
             raise ValueError("expected finite mono PCM samples")
@@ -154,11 +117,11 @@ class FluidSpeechProVerbatim:
             yield self.infer(window, state, on_stage_end=on_stage_end)
 
     def new_state(self) -> RecordingState:
-        """Start a recording with a fresh decoder."""
+        """Create fresh decoder state for a new recording."""
         return RecordingState(_Decoder(self.predictor, self.joiner, self.config))
 
     def audio_windows(self, audio: np.ndarray) -> Iterator[np.ndarray]:
-        """Yield one window for infer() per 2 s chunk of one 16 kHz mono float32 recording."""
+        """Yield one buffered window per 2 s chunk of a 16 kHz mono float32 recording."""
         for index in range(math.ceil(len(audio) / self._chunk_samples())):
             start, _, end = self._window_bounds(index)
             window = audio[start:end]
@@ -168,11 +131,7 @@ class FluidSpeechProVerbatim:
 
     @classmethod
     def log_mel(cls, audio: np.ndarray, frontend: dict[str, Any]) -> np.ndarray:
-        """Normalized log-mel features of one window, as transformers' ParakeetFeatureExtractor computes them.
-
-        `frontend` holds the feature extractor's settings from processor_config.json with the `mel_filters` and
-        `window` arrays of frontend.npz. Returns (1, frames, mel bins), one frame per hop of audio.
-        """
+        """Compute normalized (1, frames, mel_bins) float32 log-mel features matching ParakeetFeatureExtractor."""
         transform, hop = frontend["n_fft"], frontend["hop_length"]
         audio = np.asarray(audio, dtype=np.float32)
         if len(audio) < 2 * hop:
@@ -193,14 +152,9 @@ class FluidSpeechProVerbatim:
         return ((features - mean) / (std + cls.NORMALIZATION_EPSILON)).astype(np.float32)[None]
 
     def encoder_tensors(self, window: np.ndarray) -> list[Any]:
-        """The tensors infer() gives the encoder for one window from audio_windows(), in the encoder's input order."""
         return self._input_tensors(self._encoder_inputs(self.log_mel(window, self.frontend)))
 
     def encode(self, inputs: dict[str, np.ndarray]) -> np.ndarray:
-        """One window through the encoder: FP32 arrays in, the (1, rows, size) FP32 `encoded` array out.
-
-        The package casts to and from BF16 itself.
-        """
         tensors = self._input_tensors(inputs)
 
         if self.runner is None:
@@ -227,7 +181,6 @@ class FluidSpeechProVerbatim:
         return self.config["chunk_seconds"] * self.config["sample_rate"]
 
     def _window_bounds(self, index: int) -> tuple[int, int, int]:
-        """First sample, first new sample, and the furthest end of window `index`."""
         rate = self.config["sample_rate"]
         target = index * self._chunk_samples()
         start = max(0, target - self.config["left_seconds"] * rate)
@@ -236,8 +189,6 @@ class FluidSpeechProVerbatim:
         return start, target, end
 
     def _encoder_inputs(self, features: np.ndarray) -> dict[str, np.ndarray]:
-        """The encoder's three inputs for one window's features: the features padded to the fixed length, and the
-        masks and attention bias that mark the padding. Matches surgery.padding_inputs."""
         config = self.config
         shapes = {port["name"]: port["shape"] for port in config["inputs"]}
         valid = min(config["mel_frames"], features.shape[1])
@@ -265,7 +216,6 @@ class FluidSpeechProVerbatim:
         ]
 
     def _encoded_rows(self, values: np.ndarray) -> np.ndarray:
-        """One encoder output as a finite float32 array of its declared shape."""
         shape = self.config["outputs"][0]["shape"]
         encoded = np.array(values, dtype=np.float32)
         if encoded.size != math.prod(shape):
@@ -278,21 +228,12 @@ class FluidSpeechProVerbatim:
 
     @classmethod
     def _find_package_files(cls, model_package_dir: Path) -> tuple[Path, Path]:
-        """Find the encoder MPK of one build and the model/ folder holding every CPU asset."""
         if not model_package_dir.is_dir():
-            raise NotADirectoryError(
-                f"expected the directory created by unzipping the model package: {model_package_dir}"
-            )
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if not mpks:
-            raise FileNotFoundError(f"no MPK named fluid_speech_pro_verbatim_<build>_mpk.tar.gz in {model_package_dir}")
-
-        if len(mpks) > 1:
-            raise ValueError(f"expected one encoder MPK, found {', '.join(str(path) for path in mpks)}")
-
-        if not mpks[0].is_file() or not mpks[0].match("fluid_speech_pro_verbatim_?*_mpk.tar.gz"):
-            raise ValueError(f"not a Fluid Speech Pro Verbatim MPK: {mpks[0]}")
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
         runtime_dir = model_package_dir / "model"
         names = ["runtime_config.json", "processor_config.json", "frontend.npz", "tokenizer.json"]
@@ -305,7 +246,6 @@ class FluidSpeechProVerbatim:
 
     @classmethod
     def _load_assets(cls, package: Path) -> tuple[dict[str, Any], dict[str, Any], Any]:
-        """The window and encoder interface, the frontend settings with their arrays, and the tokenizer."""
         config = json.loads((package / "runtime_config.json").read_text(encoding="utf-8"))
         if config["sample_rate"] != cls.SAMPLE_RATE_HZ:
             raise ValueError(f"runtime_config.json is for {config['sample_rate']} Hz audio, not {cls.SAMPLE_RATE_HZ}")
@@ -389,20 +329,6 @@ class _Decoder:
         self.skip = max(0, frame - encoded.shape[1])
 
 
-def _read_audio(audio_path: Path) -> np.ndarray:
-    with wave.open(str(audio_path), "rb") as stream:
-        channels, width = stream.getnchannels(), stream.getsampwidth()
-        rate, frames = stream.getframerate(), stream.getnframes()
-        sample_rate = FluidSpeechProVerbatim.SAMPLE_RATE_HZ
-        if (channels, width, rate) != (1, 2, sample_rate):
-            raise ValueError(
-                f"{audio_path}: expected mono 16-bit PCM at {sample_rate} Hz, "
-                f"got {channels} ch, {width * 8}-bit, {rate} Hz"
-            )
-
-        return np.frombuffer(stream.readframes(frames), dtype="<i2").astype(np.float32) / 32768.0
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
@@ -416,8 +342,18 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
+    with wave.open(str(args.audio), "rb") as stream:
+        channels, width = stream.getnchannels(), stream.getsampwidth()
+        rate, frames = stream.getframerate(), stream.getnframes()
+        sample_rate = FluidSpeechProVerbatim.SAMPLE_RATE_HZ
+        if (channels, width, rate) != (1, 2, sample_rate):
+            raise ValueError(
+                f"{args.audio}: expected mono 16-bit PCM at {sample_rate} Hz, "
+                f"got {channels} ch, {width * 8}-bit, {rate} Hz"
+            )
+        audio = np.frombuffer(stream.readframes(frames), dtype="<i2").astype(np.float32) / 32768.0
+
     with transcriber:
-        audio = _read_audio(args.audio)
         transcript = ""
         for text in transcriber.transcribe(audio):
             transcript = text

@@ -67,13 +67,6 @@ def test_queued_accuracy_scores_each_image_as_synchronous_infer(
     assert (scored["evaluated_samples"], scored["available_samples"]) == (6, 6)
 
 
-def test_classifier_rejects_the_batch_norm_package(load_script: Callable[[str], ModuleType], tmp_path: Path) -> None:
-    (tmp_path / "vgg_11_bn_w8a8_mpk.tar.gz").touch()
-
-    with pytest.raises(ValueError, match="expected one vgg_11 model MPK"):
-        load_script("inference").Vgg11(tmp_path)
-
-
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
     assert accuracy["datasets"]["imagenet-2012-val"]["evaluated_samples"] == 50000

@@ -21,7 +21,6 @@ PROPOSALS, QUERIES, MASK_SIZE = 1296, 200, 108
 QUERY = 3
 CATEGORY = 18
 MPKS = ("rf_detr_seg_medium_w8a16_w16a16_backbone_mpk.tar.gz", "rf_detr_seg_medium_w8a16_w16a16_decoder_mpk.tar.gz")
-OTHER_DECODER = "rf_detr_seg_medium_w8a16_w8a8_mixed_decoder_mpk.tar.gz"
 
 
 def write_package(directory: Path, *names: str) -> Path:
@@ -176,13 +175,6 @@ def test_decode_ranks_pairs_before_filtering_and_keeps_masks_with_their_queries(
     assert not many.masks[count - 1, :40].any() and many.masks[count - 1, 40:].all()
 
 
-def test_package_rejects_components_from_different_builds(load_script, tmp_path) -> None:
-    pytest.importorskip("cv2")
-    segmenter = getattr(load_script("inference"), CLASS)
-    with pytest.raises(ValueError, match="different builds"):
-        segmenter._find_mpks(write_package(tmp_path / "package", MPKS[0], OTHER_DECODER))
-
-
 def test_detection_limit_does_not_change_decoder_proposals(load_script, runtime, outputs, package) -> None:
     outputs[1][0, 0, 90] = -6.0
 
@@ -282,7 +274,7 @@ def test_decode_deduplicates_queries_before_resizing_masks(
             assert not result.masks[index, :40].any() and result.masks[index, 40:].all()
 
 
-def test_image_readers_ignore_exif_rotation(load_script, tmp_path) -> None:
+def test_image_readers_ignore_exif_rotation(load_script, runtime, package, tmp_path) -> None:
     pytest.importorskip("cv2")
     pil_image = pytest.importorskip("PIL.Image")
     path = tmp_path / "rotated.jpg"
@@ -290,7 +282,8 @@ def test_image_readers_ignore_exif_rotation(load_script, tmp_path) -> None:
     exif[274] = 6  # Display rotated 90 degrees clockwise. COCO uses the stored dimensions.
     pil_image.new("RGB", (93, 42), (190, 50, 10)).save(path, exif=exif)
 
-    rgb = load_script("inference")._read_rgb(path)
+    assert load_script("inference").main(["--model-package-dir", str(package), "--input", str(path)]) == 0
+    rgb = runtime.Tensor.from_numpy.call_args_list[0].args[0]
     scored = load_script("accuracy").read_rgb(path, {"width": 93, "height": 42})
 
     assert rgb.shape == scored.shape == (42, 93, 3)

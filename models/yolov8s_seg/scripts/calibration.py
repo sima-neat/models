@@ -1,7 +1,6 @@
-"""Letterbox images the way Ultralytics YOLOv8 inference does, and select the INT8 calibration images.
+"""Letterbox images for YOLOv8 and select INT8 calibration images for compile.py.
 
-compile.py calls prepare_calibration_data for a build profile that declares calibration_samples and wraps the
-returned array for the Model Compiler. accuracy.py and baseline_accuracy.py read their images with decode_image.
+accuracy.py and baseline_accuracy.py also import decode_image.
 """
 
 from __future__ import annotations
@@ -22,10 +21,7 @@ CALIBRATION_SEED = 20260930
 
 
 def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
-    """Return the seeded cal2017 images as one NHWC float32 batch, in sampling order.
-
-    The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
-    """
+    """Return seeded cal2017 images as an NHWC float32 batch (the ONNX input is NCHW, AFE takes channels-last)."""
     names = calibration_names(dataset, sample_count)
     images = read_images(dataset, names)
 
@@ -33,7 +29,6 @@ def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
 
 
 def calibration_names(dataset: Path, count: int) -> list[str]:
-    """Return a seeded sample of the dataset's cal2017 images, in sampling order."""
     names = image_names(dataset, IMAGE_SUFFIXES)
     names = [name for name in names if PurePosixPath(name).parent.name == CALIBRATION_SPLIT]
     if count < 1 or len(names) < count:
@@ -43,7 +38,7 @@ def calibration_names(dataset: Path, count: int) -> list[str]:
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
-    """Return the model input for one encoded image: letterboxed RGB scaled to [0, 1], HWC float32."""
+    """Return one letterboxed RGB image scaled to [0, 1], HWC float32."""
     return letterbox(decode_image(content)).astype(np.float32) / np.float32(255)
 
 
@@ -57,7 +52,7 @@ def decode_image(content: bytes) -> np.ndarray:
 
 
 def letterbox(image: np.ndarray) -> np.ndarray:
-    """Scale an RGB image to fit IMAGE_SIZE, up or down, and pad it to a centered square, as Ultralytics' LetterBox."""
+    """Scale an RGB image to fit IMAGE_SIZE and pad it to a centered square, matching Ultralytics LetterBox."""
     height, width = image.shape[:2]
     gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
     resized_width, resized_height = round(width * gain), round(height * gain)

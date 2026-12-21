@@ -1,22 +1,6 @@
-r"""Measure SigLIP 2 ViT-B/16's image and text encoders separately with Core, each on its own prepared input.
+"""Benchmark SigLIP 2 ViT-B/16's image and text encoders separately with Neat Core and save the report.
 
-Core times the configured graph infer() and encode_text() run. The image encoder takes the 224x224 crop of one seeded
-ImageNet validation image in a 1280x720 frame. The text encoder takes one prompt's token embeddings. The CPU prepares
-both inputs before timing. Each encoder has its own throughput, latency, telemetry and MLA statistics, with no combined
-rate.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
-Run from /media/nvme/neat-tests/siglip2_vit_b_16.
-
-    build=build/siglip2_vit_b_16/w8a16
-    ~/pyneat/bin/python models/siglip2_vit_b_16/scripts/performance.py \
-        --mpk image_encoder=$build/image_encoder/siglip2_vit_b_16_w8a16_image_encoder_mpk.tar.gz \
-        --mpk text_encoder=$build/text_encoder/siglip2_vit_b_16_w8a16_text_encoder_mpk.tar.gz \
-        --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with each encoder's measurements, image_encoder-benchmark-report.json
-and text_encoder-benchmark-report.json, beside it. For another build profile, replace w8a16 in the paths.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
@@ -25,9 +9,9 @@ import model_report
 import numpy as np
 import pyneat
 from inference import Siglip2VitB16
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, load_frame
 from model_inputs.package import model_package, runtime_directory
-from utils.performance_helpers import load_inputs, parse_args, parse_mpks
+from model_report.performance import parse_mpks, parse_multi_performance_args
 
 COMPONENTS = ("image_encoder", "text_encoder")
 VALIDATION_SPLIT = "val2012"
@@ -47,7 +31,6 @@ def benchmark(model: pyneat.Model, component: str, inputs: list[pyneat.Tensor], 
 
 
 def benchmark_encoders(siglip2: Siglip2VitB16, frame: np.ndarray, image_name: str) -> model_report.Report:
-    """Measure each encoder alone, on the input infer() and encode_text() give it."""
     image_encoder = benchmark(
         siglip2.image_encoder,
         "image_encoder",
@@ -75,9 +58,9 @@ def benchmark_encoders(siglip2: Siglip2VitB16, frame: np.ndarray, image_name: st
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(__doc__, argv)
+    args = parse_multi_performance_args(__doc__, argv)
     mpks = parse_mpks(args.mpk, COMPONENTS)
-    image_path, frame = load_inputs(args.dataset_dir, VALIDATION_SPLIT)
+    image_path, frame = load_frame(args.dataset_dir, VALIDATION_SPLIT, pattern="*.JPEG")
 
     text_assets = runtime_directory(
         mpks["text_encoder"], args.resources, component="text_encoder", folder="text_encoder", marker="tokenizer.json"

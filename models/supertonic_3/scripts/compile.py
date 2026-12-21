@@ -1,30 +1,7 @@
 #!/usr/bin/env python3
-r"""Quantize, verify, and compile Supertonic 3's converted vector estimator and vocoder.
+"""Quantize, verify, and compile Supertonic 3's vector estimator and vocoder into Modalix MPKs.
 
-It takes one --model per conversion output: the vector estimator and vocoder graphs, and the runtime tables the package
-ships beside their MPKs. Run it from the repository root in a Model Compiler environment with this checkout's tools
-installed (step 5 of docs/getting-started.md), on the outputs the conversion wrote (step 4). Neither component reads
-calibration data.
-
-    python models/supertonic_3/scripts/compile.py \
-        --model build/supertonic_3/onnx/vector_estimator.onnx \
-        --model build/supertonic_3/onnx/vocoder.onnx \
-        --model build/supertonic_3/onnx/supertonic_runtime_data.npz \
-        --build-profile w8a16_w16a16 \
-        --output-dir build/supertonic_3/w8a16_w16a16
-
-Each component compiles in its own process, after its quantized graph runs on one seeded synthetic input beside the
-float graph. The run writes, under build/supertonic_3/w8a16_w16a16:
-
-    vector_estimator/supertonic_3_w8a16_w16a16_vector_estimator_mpk.tar.gz
-    vocoder/supertonic_3_w8a16_w16a16_vocoder_mpk.tar.gz
-    supertonic_runtime_data.npz
-    compile-outputs.json
-    compile-report.json, which records that comparison and each MPK's audit
-
-Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
-and the benchmarks take each MPK as an --mpk. That guide also fetches the CPU models and voices that model.yaml lists
-under resources.
+See docs/getting-started.md for setup and commands, and docs/local-development.md to assemble a local package.
 """
 
 from __future__ import annotations
@@ -43,6 +20,7 @@ from model_utils.compile import (
     component_parameters,
     find_one_mpk,
     parse_arguments,
+    run_in_subprocess,
     temporary_build_dir,
 )
 from quantize import quantization_config
@@ -53,7 +31,6 @@ from utils.compile_helpers import (
     estimator_sample,
     output_errors,
     reference_outputs,
-    run_in_subprocess,
     save_outputs,
     to_nchw,
     to_nhwc,
@@ -84,7 +61,7 @@ def compile_model(
         for component_id in COMPONENT_IDS:
             run_in_subprocess(
                 compile_component,
-                component_id,
+                component_id=component_id,
                 graph=graphs[component_id],
                 runtime_data=runtime_data,
                 work_dir=temporary_dir / component_id,
@@ -113,6 +90,7 @@ def compile_component(
     parameters: dict[str, Any],
 ) -> None:
     """Quantize, verify and compile one converted graph into work_dir. compile_model runs it in its own process."""
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
     model_name = mpk_filename(load_metadata(MODEL_DIR), profile_id, component_id).removesuffix("_mpk.tar.gz")
     batch_size = _batch_size(parameters)
     inputs = verification_inputs(component_id, runtime_data)

@@ -10,6 +10,7 @@ from typing import Any
 
 import onnx
 from model_registry.dependencies import require_onnx_opset_version
+from model_utils.onnx_graph import shapes as value_shapes
 from onnx import compose, helper, numpy_helper
 
 
@@ -111,10 +112,10 @@ def graph_interface(path: Path) -> tuple[dict[str, tuple[int, ...]], dict[str, t
     """A written graph's input and output shapes by name, in graph order."""
     graph = onnx.load(path, load_external_data=False).graph
 
-    def shapes(values: Any) -> dict[str, tuple[int, ...]]:
-        return {value.name: tuple(dim.dim_value for dim in value.type.tensor_type.shape.dim) for value in values}
+    def as_tuples(values: Any) -> dict[str, tuple[int, ...]]:
+        return {name: tuple(dims) for name, dims in value_shapes(values).items()}
 
-    return shapes(graph.input), shapes(graph.output)
+    return as_tuples(graph.input), as_tuples(graph.output)
 
 
 def validate_graph(path: Path, inputs: dict[str, tuple[int, ...]], outputs: dict[str, tuple[int, ...]]) -> None:

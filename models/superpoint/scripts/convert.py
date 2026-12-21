@@ -1,22 +1,6 @@
-"""Export SuperPoint up to its raw heads and check ONNX plus the CPU decode against transformers.
+"""Export SuperPoint's raw heads to ONNX and verify decoded keypoints against transformers.
 
-The exported graph takes one 640x480 grayscale image in [0, 1] and returns the 65 keypoint logits and the 256
-descriptor channels before L2 normalization, both on the 80x60 grid of 8x8 cells. The application decodes them on
-the CPU, or with Neat's SuperPoint decoder; keypoints.py is the reference decode.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/superpoint default build/superpoint/onnx
-
-It writes build/superpoint/onnx/model.onnx, prints one line per seed, such as
-
-    seed 11: <count> keypoints identical to transformers, descriptors within <error>
-
-and ends with
-
-    Synthetic-input PyTorch/ONNX keypoint check passed with seeds 11-16, largest descriptor error
-    <error>: .../build/superpoint/onnx/model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
@@ -27,8 +11,9 @@ from pathlib import Path, PurePosixPath
 
 from keypoints import synthetic_image
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
 from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS, load_superpoint, prepare_model
-from utils.convert_helpers import compare_with_reference, validate_export
+from utils.convert_helpers import compare_with_reference
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -49,7 +34,7 @@ def convert(source: Path, output_dir: Path) -> Path:
 
     with tempfile.TemporaryDirectory(prefix="superpoint-") as temporary:
         heads = prepare_model(source, Path(temporary))
-        validate_export(heads, INTERFACE)
+        validate_export(heads, {INPUT: INPUT_SHAPE}, OUTPUT_SHAPES)
         max_error = compare_outputs(load_superpoint(source), heads)
         shutil.move(heads, output_graph)
 
@@ -70,9 +55,7 @@ def validate_source(source: dict) -> None:
 def compare_outputs(model, graph: Path) -> float:
     """Run the graph on each seeded image, require its decoded keypoints to match transformers' and return the
     largest descriptor error."""
-    import onnxruntime as ort
-
-    session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
+    session = open_session(graph)
     errors = []
 
     for seed in SEEDS:

@@ -1,10 +1,6 @@
-"""Find keypoints and descriptors in one image with SuperPoint Open on a Modalix DevKit.
+"""Extract keypoints and descriptors from one image with SuperPoint Open on a DevKit.
 
-Activate the PyNeat environment and unzip the model package into superpoint_open/. Then run
-
-    python inference.py --model-package-dir superpoint_open --input frame.jpg
-
-The command prints the number of detected keypoints, up to 1,000.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/yolo26n/scripts/inference.py
@@ -22,11 +18,7 @@ import pyneat
 
 
 class SuperpointOpen:
-    """Extracts SuperPoint Open features on a fixed 640x480 grid.
-
-    Attributes:
-        model: Configured pyneat.Model that resizes and scales a grayscale frame, then decodes its keypoints.
-    """
+    """SuperPoint Open keypoint and descriptor extractor on a fixed 640x480 grid."""
 
     IMAGE_SIZE = (640, 480)
     # Neat resizes frames up to this wide and tall.
@@ -41,24 +33,15 @@ class SuperpointOpen:
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
     ) -> None:
-        """Loads the model and configures Neat preprocessing and keypoint decoding.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            top_k: Maximum points per image. HPatches scores up to 1,000.
-            profile: MagicLeapDemoV1 for HPatches or the profile the matcher expects.
-            max_frame_width: Widest RGB frame, in pixels, that infer() accepts, up to 4096.
-            max_frame_height: Tallest RGB frame, in pixels, that infer() accepts, up to 4096.
-        """
-        if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
-            raise ValueError(f"top_k must be a positive integer, got {top_k!r}")
+        if top_k < 1:
+            raise ValueError(f"top_k must be positive, got {top_k!r}")
 
         if profile not in (pyneat.SuperPointProfile.MagicLeapDemoV1, pyneat.SuperPointProfile.LightGlueV1):
             raise ValueError(f"expected MagicLeapDemoV1 or LightGlueV1, got {profile!r}")
 
         for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= self.MAX_SOURCE_SIDE:
-                raise ValueError(f"{name} must be an integer from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
+            if not 1 <= value <= self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
 
         mpk = self._find_mpk(Path(model_package_dir))
         self.top_k = top_k
@@ -93,28 +76,19 @@ class SuperpointOpen:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> Features:
-        """Extract features from one HWC uint8 RGB frame.
-
-        Args:
-            frame_rgb: RGB frame that fits max_frame_width x max_frame_height.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Features whose keypoints are in pixels of the 640x480 grid, not of the frame.
-        """
+        """Extract features from an HWC uint8 RGB frame; keypoints are (x, y) pixels on the 640x480 grid."""
         tensor = self.frame_tensor(frame_rgb)
         if self._runner is None:
             self._runner = self.model.build([tensor])
 
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
             self.close()
             raise
@@ -140,13 +114,9 @@ class SuperpointOpen:
         if not np.allclose(np.linalg.norm(descriptors, axis=1), 1):
             raise RuntimeError("expected unit-length SuperPoint Open descriptors")
 
-        for array in (keypoints, scores, descriptors):
-            array.setflags(write=False)
-
         return Features(keypoints, scores, descriptors, self.IMAGE_SIZE)
 
     def frame_tensor(self, frame_rgb: np.ndarray) -> Any:
-        """Convert an RGB frame to the full-size grayscale tensor that Neat preprocesses."""
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or not frame_rgb.size:
             raise ValueError(f"expected a nonempty HWC uint8 RGB frame, got {frame_rgb.shape} {frame_rgb.dtype}")
 
@@ -163,33 +133,19 @@ class SuperpointOpen:
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        """Find the single SuperPoint Open archive in the extracted package."""
         if not model_package_dir.is_dir():
-            hint = ". Unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) == 1:
-            mpk = mpks[0]
-            # Build names contain no underscores. Match the entire model ID to distinguish SuperPoint.
-            model_id, _, build = mpk.name.removesuffix("_mpk.tar.gz").rpartition("_")
-            if model_id == "superpoint_open" and build and mpk.is_file():
-                return mpk
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
-        found = ", ".join(path.name for path in mpks) or "none"
-        raise ValueError(f"expected one superpoint_open model MPK in {model_package_dir}, found {found}")
+        return mpks[0]
 
 
 @dataclass(frozen=True, eq=False)
 class Features:
-    """Owned, read-only float32 arrays in descending score order, valid after the extractor closes.
-
-    Attributes:
-        keypoints: [N, 2] points in (x, y) model pixels. N can be zero.
-        scores: [N] confidence scores.
-        descriptors: [N, 256] unit vectors in keypoint order.
-        image_size: Model grid (width, height) in pixels.
-    """
+    """Float32 [N, 2] (x, y) keypoints, descending [N] scores, [N, 256] unit descriptors, and model (width, height)."""
 
     keypoints: np.ndarray
     scores: np.ndarray

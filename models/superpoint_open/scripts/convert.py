@@ -1,21 +1,6 @@
-"""Export the MIT-licensed SuperPoint's forward pass, cut it at its raw heads with surgery.py, and check the converted
-ONNX against upstream.
+"""Export MIT-licensed SuperPoint Open, cut it at its raw heads with surgery.py, and verify parity against upstream.
 
-The weights and the PyTorch model come from rpautrat/SuperPoint at one commit: superpoint_v6_from_tf.pth and
-superpoint_pytorch.py, which model.yaml pins as one file set. The initial export runs upstream's forward pass to its
-dense score and unit-descriptor maps, and surgery.py cuts it back to the raw heads the package ships: the 65 keypoint
-logits and 256 descriptor channels on the 80x60 grid. Upstream's own forward pass is the reference the cut ONNX is
-checked against, through keypoints.decode.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/superpoint_open default build/superpoint_open/onnx
-
-It writes build/superpoint_open/onnx/model.onnx and ends with
-
-    Synthetic-input PyTorch/ONNX keypoint check passed with seeds 11-16, largest descriptor error
-    <error>: .../build/superpoint_open/onnx/model.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
@@ -35,8 +20,9 @@ from keypoints import (
 )
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session, validate_export
 from surgery import INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
-from utils.convert_helpers import compare_with_reference, load_upstream, validate_export
+from utils.convert_helpers import compare_with_reference, load_upstream
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -71,7 +57,7 @@ def convert(source: Path, output_dir: Path) -> Path:
     with tempfile.TemporaryDirectory(prefix="superpoint_open-") as temporary:
         work = Path(temporary)
         export = export_model(upstream, model, work / "dense.onnx")
-        validate_export(export, INTERFACE)
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
 
         # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
         cut_graph = prepare_model(export, work / "graphs")
@@ -159,9 +145,7 @@ def export_model(upstream, model, export: Path) -> Path:
 
 def compare_outputs(model, graph: Path) -> float:
     """Run the cut graph on each seeded image and require its decoded keypoints to match upstream's."""
-    import onnxruntime as ort
-
-    session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
+    session = open_session(graph)
     errors = []
 
     for seed in SEEDS:

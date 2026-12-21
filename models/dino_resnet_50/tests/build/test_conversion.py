@@ -62,11 +62,13 @@ def interface_fixture(surgery: ModuleType, case: str) -> onnx.ModelProto:
 def test_fixed_onnx_interface(tmp_path: Path, case: str, surgery: ModuleType) -> None:
     path = tmp_path / "model.onnx"
     onnx.save(interface_fixture(surgery, case), path)
+    inputs = {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]}
+    outputs = {name: surgery.INTERFACE[name] for name in surgery.OUTPUTS}
     if case == "valid":
-        surgery.graph.validate_export(path, surgery.INPUT, surgery.OUTPUTS, surgery.INTERFACE)
+        surgery.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            surgery.graph.validate_export(path, surgery.INPUT, surgery.OUTPUTS, surgery.INTERFACE)
+            surgery.validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_single_dino_checkpoint(converter: ModuleType) -> None:

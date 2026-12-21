@@ -1,20 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted DA3-Small single-view ONNX into one Modalix MPK with BF16 activations, per-channel INT8
-weights and per-token dynamic quantization.
+"""Compile DA3-Small 280x504 into one Modalix MPK with BF16 activations and per-channel INT8 weights.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the ONNX the conversion wrote (step 4). The w8a16 build reads no calibration images.
-
-    python models/depth_anything_3_small_1view_280x504/scripts/compile.py \
-        --model build/depth_anything_3_small_1view_280x504/onnx/model.onnx \
-        --build-profile w8a16 \
-        --output-dir build/depth_anything_3_small_1view_280x504/w8a16
-
-It writes
-
-    build/depth_anything_3_small_1view_280x504/w8a16/model/depth_anything_3_small_1view_280x504_w8a16_mpk.tar.gz
-
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations

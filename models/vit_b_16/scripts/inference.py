@@ -1,10 +1,6 @@
 """Classify one image into the 1,000 ImageNet classes with ViT-B/16 on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into vit_b_16/. Then run
-
-    python inference.py --model-package-dir vit_b_16 --input frame.jpg
-
-The command prints the highest-scoring ImageNet class index and its raw logit.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/resnet_18/scripts/inference.py
@@ -22,11 +18,7 @@ import pyneat
 
 
 class VitB16:
-    """Runs ViT-B/16 ImageNet classification on a Modalix DevKit.
-
-    Attributes:
-        model: Configured pyneat.Model that resizes and normalizes an RGB image before classifying it.
-    """
+    """Runs ViT-B/16 ImageNet classification on a Modalix DevKit."""
 
     MAX_SOURCE_SIDE = 4096  # Neat's largest source image. infer() shrinks larger images first.
 
@@ -40,16 +32,8 @@ class VitB16:
         max_frame_width: int = 1280,
         max_frame_height: int = 720,
     ) -> None:
-        """Checks the package and configures the model without running it.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB image, in pixels, that infer() accepts.
-            max_frame_height: Tallest RGB image, in pixels, that infer() accepts.
-        """
-        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if max_frame_width < 1 or max_frame_height < 1:
+            raise ValueError(f"max frame size must be positive, got {max_frame_width}x{max_frame_height}")
 
         mpk = self._find_mpk(Path(model_package_dir))
 
@@ -80,28 +64,19 @@ class VitB16:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, image: np.ndarray, *, timeout_ms: int = INFERENCE_TIMEOUT_MS) -> np.ndarray:
-        """Runs one synchronous classification pass on an RGB image.
-
-        Args:
-            image: HWC uint8 RGB image that fits the configured width and height.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            Owned float32 array of shape [1000] holding raw class logits in sorted ImageNet-1k WordNet order.
-        """
+        """Classify an HWC uint8 RGB image and return owned float32 [1000] ImageNet-1k logits."""
         tensor = self.frame_tensor(image)
         if self._runner is None:
             self._runner = self.model.build([tensor])
 
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
             self.close()
             raise
@@ -109,7 +84,6 @@ class VitB16:
         return self.logits(outputs)
 
     def frame_tensor(self, image: np.ndarray) -> Any:
-        """Copy an HWC uint8 RGB image into the tensor that inference and both benchmarks take."""
         # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3 or 0 in image.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image.dtype} {list(image.shape)}")
@@ -134,7 +108,6 @@ class VitB16:
 
     @classmethod
     def logits(cls, outputs: list[Any]) -> np.ndarray:
-        """Read ViT-B/16's logits tensor into an owned float32 [1000] array."""
         if len(outputs) != 1:
             raise RuntimeError(f"ViT-B/16 expected one logits tensor, got {len(outputs)}")
 
@@ -150,30 +123,15 @@ class VitB16:
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        """Find the single ViT-B/16 archive in the extracted package."""
-        model_id = "vit_b_16"
         if not model_package_dir.is_dir():
-            hint = ". Unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) != 1 or not mpks[0].match(f"{model_id}_?*_mpk.tar.gz") or not mpks[0].is_file():
+        mpks = sorted(path for path in model_package_dir.glob("*_mpk.tar.gz") if path.is_file())
+        if len(mpks) != 1:
             found = ", ".join(path.name for path in mpks) or "none"
-            raise ValueError(
-                f"expected one {model_id} model MPK named {model_id}_<build>_mpk.tar.gz "
-                f"in {model_package_dir}, found {found}"
-            )
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {found}")
 
         return mpks[0]
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    """The image as HWC uint8 RGB, without applying its EXIF orientation."""
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -187,7 +145,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.input.is_dir():
         parser.error(f"expected one image file, got directory: {args.input}")
 
-    image = _read_rgb(args.input)
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = image.shape[:2]
 
     try:

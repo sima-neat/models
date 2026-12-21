@@ -1,26 +1,9 @@
-r"""Measure DINOv3 ViT-L/16 k-NN top-1 accuracy on ImageNet with its MPK on a Modalix board.
+"""Measure DINOv3 ViT-L/16 k-NN top-1 accuracy on ImageNet with its MPK on a Modalix DevKit.
 
-Run from /media/nvme/neat-tests/dinov3_vit_l_16 on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/dinov3_vit_l_16/scripts/accuracy.py \
-        --mpk model=build/dinov3_vit_l_16/w16a16/model/dinov3_vit_l_16_w16a16_mpk.tar.gz \
-        --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
-        --limit 5000 \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. --limit 5000 is the dataset's samples in model.yaml, which CI passes.
-
-The model returns embeddings, not classes. Each evaluated image takes the class its most similar other evaluated images
-vote for: leave-one-out k-NN on the class embeddings, with the 20 neighbours and the 0.07 temperature of DINO's k-NN
-evaluation (eval_knn.py in facebookresearch/dino). Because an image's neighbours are the other evaluated images, --limit
-draws a seeded sample of whole classes and scores all their validation images. At --limit 5000, that is all 50
-validation images of 100 classes, which keeps a DevKit run short. Published k-NN scores cover all 1,000 classes and take
-their neighbours from the ImageNet train set, so this score is not comparable with them.
-
-Each image is decoded to RGB with Pillow. Neat resizes it straight to 224x224 with bilinear interpolation and
-normalizes it, and the script scores the embedding infer() returns. Neat's filter keeps fractions where Pillow rounds to
-whole pixel values. Images over 4096 pixels are first halved, because Neat takes no larger source.
-baseline_accuracy.py scores the FP32 ONNX with this script's evaluate().
+See docs/getting-started.md for setup and commands. Protocol: leave-one-out k-NN on class embeddings
+(20 neighbours, temperature 0.07, after DINO's eval_knn.py) over a seeded sample of whole ImageNet-2012 val2012
+classes (50 images per class, not comparable with published 1,000-class train-set scores). Images decode to RGB
+with Pillow, halve when larger than 4096 px, and Neat bilinearly stretches to 224x224 and normalizes them.
 """
 
 # Copied from models/dinov3_vit_s_16/scripts/accuracy.py
@@ -40,17 +23,16 @@ import numpy as np
 from calibration import preprocess_image
 from model_inputs import subset
 from model_inputs.package import model_package
-from PIL import Image
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
     log_progress,
-    parse_args,
-    parse_mpks,
+    parse_accuracy_args,
+    parse_mpk,
     prefetched,
-    save_report,
-    similarities,
-    validation_labels,
+    save_accuracy_report,
 )
+from PIL import Image
+from utils.accuracy_helpers import similarities, validation_labels
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -83,7 +65,6 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[dict[str, int], list
 
 
 def evaluated_names(labels: dict[str, int], limit: int | None) -> list[str]:
-    """The sorted image names to score: all of them, or with a limit every image of a seeded sample of classes."""
     available = sorted(labels)
     if limit is None:
         return available
@@ -106,11 +87,6 @@ def evaluated_names(labels: dict[str, int], limit: int | None) -> list[str]:
 
 
 def predict(model: Dinov3VitL16, dataset: Path, names: Sequence[str]) -> tuple[np.ndarray, float]:
-    """Queue images on the model's configured runner, collect class embeddings in dataset order and time the loop.
-
-    The timed loop includes image loading, runner startup, inference and reading the embeddings.
-    """
-
     def load_tensor(name: str) -> Any:
         with Image.open(dataset / name) as source:
             image = np.asarray(source.convert("RGB"))
@@ -118,10 +94,9 @@ def predict(model: Dinov3VitL16, dataset: Path, names: Sequence[str]) -> tuple[n
         return model.frame_tensor(image)
 
     def collect() -> None:
-        """Keep the oldest queued image's class embedding."""
         _, sample = queue.pull()
         embeddings.append(model.embeddings(sample.tensors).class_embedding)
-        log_progress(len(embeddings), len(names), started)
+        log_progress(len(embeddings), len(names), started, every=500)
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
@@ -150,7 +125,6 @@ def predict(model: Dinov3VitL16, dataset: Path, names: Sequence[str]) -> tuple[n
 def score_embeddings(
     embeddings: np.ndarray, labels: dict[str, int], names: Sequence[str], inference_seconds: float
 ) -> dict[str, Any]:
-    """Score collected class embeddings with leave-one-out k-NN and format the dataset report entry."""
     started = time.monotonic()
     accuracy = knn_top1(embeddings, np.asarray([labels[name] for name in names]))
     scoring_seconds = time.monotonic() - started
@@ -172,10 +146,6 @@ def score_embeddings(
 
 
 def knn_top1(embeddings: np.ndarray, classes: np.ndarray) -> float:
-    """The share of images whose class wins the vote of their NEIGHBOURS most similar other images.
-
-    Similarity is the cosine of two embeddings, and a neighbour's vote weighs exp(similarity / TEMPERATURE).
-    """
     if len(embeddings) <= NEIGHBOURS:
         raise ValueError(f"k-NN needs more than {NEIGHBOURS} images, got {len(embeddings)}")
 
@@ -187,7 +157,6 @@ def knn_top1(embeddings: np.ndarray, classes: np.ndarray) -> float:
 
 
 def correct_in_block(unit: np.ndarray, classes: np.ndarray, start: int) -> int:
-    """How many of the BLOCK images from start take their own class from their neighbours' vote."""
     similarity = similarities(unit[start : start + BLOCK], unit, TILE)
     rows = np.arange(len(similarity))
     # An image is never its own neighbour.
@@ -202,8 +171,6 @@ def correct_in_block(unit: np.ndarray, classes: np.ndarray, start: int) -> int:
 
 
 def evaluate(dataset: Path, embed: Embed, limit: int | None = None) -> dict[str, Any]:
-    """Score an FP32 host callable on ImageNet val or its --limit sample of classes."""
-
     def load_image(name: str) -> np.ndarray:
         return preprocess_image((dataset / name).read_bytes())
 
@@ -222,7 +189,7 @@ def evaluate(dataset: Path, embed: Embed, limit: int | None = None) -> dict[str,
                 embeddings = np.empty((total, embedding.size), dtype=np.float32)
 
             embeddings[count - 1] = embedding
-            log_progress(count, total, started)
+            log_progress(count, total, started, every=500)
 
     inference_seconds = time.monotonic() - started
     if embeddings is None:
@@ -232,8 +199,8 @@ def evaluate(dataset: Path, embed: Embed, limit: int | None = None) -> dict[str,
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     labels, names = load_dataset(args.dataset_dir, args.limit)
 
@@ -249,7 +216,15 @@ def main(argv: list[str] | None = None) -> int:
         embeddings, inference_seconds = predict(model, args.dataset_dir, names)
 
     result = score_embeddings(embeddings, labels, names, inference_seconds)
-    save_report(args, result)
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        result["metrics"],
+        split=result["split"],
+        evaluated_samples=result["evaluated_samples"],
+        available_samples=result["available_samples"],
+        details=result["details"],
+    )
 
     return 0
 

@@ -1,28 +1,14 @@
-"""Build LightGlue's matcher for the MLA from the pinned checkpoint and export it.
+"""Rebuild LightGlue's matcher as 4D [1, C, 1, 512] MLA operations with folded rotary projections and export to ONNX.
 
-The rebuilt matcher runs LightGlue's nine transformer layers and its final match assignment on two images' 512
-keypoints as 4D, batch-one operations on [1, C, 1, 512] tensors, one per image, and returns the soft assignment: the
-probability that keypoint i of image 0 matches keypoint j of image 1, the exponential of the log assignment LightGlue
-extracts its matches from. Every layer runs, since early stopping and keypoint pruning are off, so the graph is
-static. Each rewrite is exact and spares the compiler data movement:
-
-- each Linear runs as a 1x1 convolution, and attention runs per head as [1, 64, heads, 512] Einsums with the softmax
-  over keys on axis 1, as SuperGlue's matcher does;
-- self attention's rotary encoding is folded into its query and key weights, and the power-of-two attention and
-  similarity scales into the weights before them;
-- the all-zero masks transformers adds are left out, since every keypoint is real.
-
-convert.py calls prepare_model on the fetched checkpoint and checks the export against transformers' own matcher.
-compile.py compiles the published ONNX and imports only its interface from here. quantize.py marks a mixed build's BF16
-regions.
+convert.py calls prepare_model and verifies parity. compile.py and quantize.py import interface constants.
 """
 
 import math
 
 import numpy as np
-import onnx
 from calibration import DESCRIPTOR_DIM, ENCODING_DIM, KEYPOINT_PROJECTION, KEYPOINTS, MATCH_THRESHOLD
 from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants
 
 # LightGlueConfig of ETH-CVG/lightglue_superpoint, whose config.json this checkpoint keeps and convert.py checks, with
 # early stopping and keypoint pruning off. config validation rejects the integer -1, so they are floats.
@@ -53,7 +39,7 @@ OUTPUT = {"assignment": [1, KEYPOINTS, 1, KEYPOINTS]}
 
 
 def prepare_model(checkpoint, output_dir):
-    """Export the rebuilt matcher of the checkpoint to model.onnx in output_dir; return its path."""
+    """Export the rebuilt matcher of the checkpoint to model.onnx in output_dir and return its path."""
     import torch
 
     torch.set_num_threads(4)
@@ -146,7 +132,7 @@ def build_matcher(lightglue):
         def __init__(self, attention):
             super().__init__()
             if not math.log2(attention.scaling).is_integer():
-                raise ValueError(f"The attention scale {attention.scaling} is no power of two; folding it is inexact")
+                raise ValueError(f"The attention scale {attention.scaling} is no power of two, folding it is inexact")
             self.query = conv(attention.q_proj, attention.scaling)
             self.key = conv(attention.k_proj)
             self.value = conv(attention.v_proj)
@@ -178,9 +164,8 @@ def build_matcher(lightglue):
             return query, key
 
     class Perceptron(nn.Module):
-        """LightGlueMLP: fc1, the layer norm over each keypoint's channels, GELU and fc2. GELU is written as
-        0.5 x (1 + erf(x / sqrt(2))) with a multiply by 1 / sqrt(2), the form the compiler matches as one GELU; torch's
-        own export divides by sqrt(2) instead."""
+        """LightGlueMLP: fc1, layer norm over each keypoint's channels, GELU and fc2. GELU is written with a multiply
+        by 1 / sqrt(2) so the compiler matches one GELU rather than torch's default division by sqrt(2)."""
 
         def __init__(self, mlp):
             super().__init__()
@@ -244,12 +229,3 @@ def build_matcher(lightglue):
 def assignment_matrix(output):
     """The ONNX's [1, j, 1, i] assignment as the matrix with image-0 keypoints as rows."""
     return np.asarray(output).reshape(KEYPOINTS, KEYPOINTS).T
-
-
-def fold_constants(path):
-    from onnxsim import simplify
-
-    model, valid = simplify(onnx.load(path), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded LightGlue export")
-    onnx.save(model, path)

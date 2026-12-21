@@ -1,15 +1,6 @@
 """Export SegFormer-B0 (ADE20K, 512x512) from its Hugging Face checkpoint and check ONNX against PyTorch.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/segformer_b0_ade_512 default build/segformer_b0_ade_512/onnx
-
-It writes build/segformer_b0_ade_512/onnx/model.onnx and prints
-
-    Synthetic-input PyTorch/ONNX logits check passed with seeds 123-132: .../build/segformer_b0_ade_512/onnx/model.onnx
-
-The converted graph carries no precision marks: quantize.py marks a copy for the w8a8_mixed build at compile time.
+See docs/getting-started.md for environment setup and conversion commands.
 """
 
 import shutil
@@ -19,7 +10,8 @@ from pathlib import Path
 import numpy as np
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
-from utils.convert_helpers import compare_logits, fold_constants, open_session, validate_export
+from model_utils.onnx_graph import fold_constants, open_session, validate_export
+from utils.convert_helpers import compare_logits
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -49,8 +41,9 @@ def convert(source, output_dir):
     with tempfile.TemporaryDirectory(prefix="segformer-") as temporary:
         exported = Path(temporary) / "model.onnx"
         export_model(reference, exported)
-        fold_constants(exported, "pixel_values", INTERFACE["pixel_values"])
-        validate_export(exported, INTERFACE)
+        # Keep perform_optimization=False: onnxsim's optimizer fuses token Linears into 2D Gemms AFE mis-types.
+        fold_constants(exported, {"pixel_values": INTERFACE["pixel_values"]})
+        validate_export(exported, {"pixel_values": INTERFACE["pixel_values"]}, {"logits": INTERFACE["logits"]})
         compare_outputs(reference, exported)
         shutil.move(exported, output_graph)
 
@@ -66,7 +59,6 @@ def validate_source(source):
 
 
 def load_model(directory):
-    """Load the checkpoint files in directory with the pinned transformers, offline."""
     import transformers
     from transformers import SegformerForSemanticSegmentation
 
@@ -81,7 +73,6 @@ def load_model(directory):
 
 
 def export_model(model, path):
-    """Export the network with the logits as its only output."""
     import torch
 
     class Logits(torch.nn.Module):
@@ -106,7 +97,6 @@ def export_model(model, path):
 
 
 def compare_outputs(reference, graph):
-    """Compare the ONNX logits with PyTorch's on each seeded sample."""
     import torch
 
     session = open_session(graph)

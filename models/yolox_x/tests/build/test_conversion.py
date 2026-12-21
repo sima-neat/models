@@ -7,6 +7,7 @@ import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model
+from model_utils.onnx_graph import validate_export
 
 OPSET = onnx_opset_version()
 
@@ -59,9 +60,10 @@ def test_source_is_the_original_megvii_checkpoint(model_dir, load_script):
 
 @pytest.mark.parametrize("case", ["valid", "opset", "shape", "dtype"])
 def test_converted_interface_is_fixed(tmp_path, case, load_script):
-    helpers = load_script("utils.convert_helpers")
+    surgery = load_script("surgery")
+    interface = {surgery.INPUT: surgery.INPUT_SHAPE, **surgery.SOURCE_OUTPUT_SHAPES}
     helper = onnx.helper
-    values = [helper.make_tensor_value_info(n, onnx.TensorProto.FLOAT, s) for n, s in helpers.INTERFACE.items()]
+    values = [helper.make_tensor_value_info(n, onnx.TensorProto.FLOAT, s) for n, s in interface.items()]
     if case == "shape":
         values[1].type.tensor_type.shape.dim[2].dim_value = 84
     if case == "dtype":
@@ -72,7 +74,7 @@ def test_converted_interface_is_fixed(tmp_path, case, load_script):
                 "Constant",
                 [],
                 ["predictions"],
-                value=onnx.numpy_helper.from_array(np.zeros(helpers.INTERFACE["predictions"], np.float32)),
+                value=onnx.numpy_helper.from_array(np.zeros(interface["predictions"], np.float32)),
             )
         ],
         "fixture",
@@ -83,10 +85,10 @@ def test_converted_interface_is_fixed(tmp_path, case, load_script):
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        helpers.validate_export(path)
+        validate_export(path, {surgery.INPUT: surgery.INPUT_SHAPE}, surgery.SOURCE_OUTPUT_SHAPES)
     else:
         with pytest.raises(ValueError):
-            helpers.validate_export(path)
+            validate_export(path, {surgery.INPUT: surgery.INPUT_SHAPE}, surgery.SOURCE_OUTPUT_SHAPES)
 
 
 def test_converted_graph_is_cut_at_the_nine_raw_heads(converted, load_script):

@@ -1,5 +1,4 @@
-"""Provide compile.py and quantize.py with NetVLAD's interface constants, precision-hint insertion, ONNX reference,
-fidelity report writer and MPK audit."""
+"""Provide compile.py and quantize.py with NetVLAD's precision-hint insertion, ONNX reference, and MPK audit."""
 
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ from typing import Any
 import numpy as np
 import onnx
 from model_utils.compile import read_mpk_manifest
+from model_utils.onnx_graph import open_session
 from surgery import DESCRIPTOR_DIM, INTERFACE
 
 INPUT, OUTPUT = list(INTERFACE)
@@ -46,7 +46,6 @@ def annotate_precision(model: onnx.ModelProto, marks: dict[str, str]) -> None:
 
 
 def annotated_precisions(graph: onnx.ModelProto) -> list[str]:
-    """The precision of each AnnotatePrecision node in graph."""
     return [
         onnx.helper.get_attribute_value(attribute).decode()
         for node in graph.graph.node
@@ -57,22 +56,17 @@ def annotated_precisions(graph: onnx.ModelProto) -> list[str]:
 
 
 def onnx_reference(model: Path) -> Callable[[np.ndarray], np.ndarray]:
-    """The converted graph's descriptor of an NCHW image, in ONNX Runtime."""
-    import onnxruntime as ort
-
-    session = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+    session = open_session(model)
     return lambda image: session.run([OUTPUT], {INPUT: image})[0][0]
 
 
 def write_fidelity_report(output_dir: Path, report: dict[str, Any]) -> None:
-    """Write fidelity.json beside the compiled MPK."""
     (output_dir / "fidelity.json").write_text(
         json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 
 def audit_mpk(archive: Path) -> None:
-    """Require the whole network on one MLA segment, with no host code, and the declared interface."""
     names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]

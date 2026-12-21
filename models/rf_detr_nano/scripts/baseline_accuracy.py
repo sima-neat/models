@@ -1,20 +1,10 @@
-r"""Score RF-DETR Nano's converted FP32 backbone and decoder on COCO val2017.
+"""Score RF-DETR Nano's converted FP32 backbone and decoder on COCO val2017.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up, with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of
-docs/getting-started.md writes. $dataset is a directory with val2017/ and annotations/instances_val2017.json.
+See docs/local-accuracy-development.md for host baseline setup and commands.
 
-    python models/rf_detr_nano/scripts/baseline_accuracy.py \
-        --model-dir build/rf_detr_nano/onnx \
-        --dataset "coco-2017-val=$dataset" \
-        --output build/rf_detr_nano/baseline
-
-It writes reference.json and reference-metrics.yaml to build/rf_detr_nano/baseline.
-
-Use accuracy.py's image selection, RGB reader and COCO scorer, and RfDetrNano's proposal selection
-and box decoding with its default limits. OpenCV's bilinear stretch and NumPy's ImageNet normalization stand in
-for Neat's preprocessing, so resize rounding can differ from the DevKit. The two sessions exchange NumPy arrays
-where infer() copies the backbone outputs to the decoder.
+Shared with accuracy.py: image selection, RGB reader, COCO scorer, and RfDetrNano's proposal selection and default
+limits. Host replacements: OpenCV bilinear stretch and NumPy ImageNet normalization stand in for Neat preprocessing,
+ONNX Runtime exchanges NumPy arrays between sessions, and host box decoding stands in for Neat's DetrFocal BoxDecode.
 """
 
 from __future__ import annotations
@@ -32,10 +22,57 @@ from model_report import detr_baseline, onnx_baseline
 CONDITIONS = "384x384 stretch, ImageNet normalization, 300 proposals, top 300 box-class pairs, threshold 0.001"
 
 
+def decode_boxes(
+    dets: np.ndarray,
+    labels: np.ndarray,
+    width: int,
+    height: int,
+    *,
+    top_k: int = RfDetrNano.RANKED_PAIRS,
+    score_threshold: float = RfDetrNano.SCORE_THRESHOLD,
+) -> np.ndarray:
+    """Decode FP32 decoder [cx, cy, w, h] boxes and class logits into float32 [N, 6] image-pixel detections."""
+    if not 1 <= top_k <= RfDetrNano.RANKED_PAIRS:
+        raise ValueError(f"top_k must be from 1 to {RfDetrNano.RANKED_PAIRS}, got {top_k!r}")
+
+    if not 0 <= score_threshold <= 1:
+        raise ValueError(f"score_threshold must be between 0 and 1, got {score_threshold!r}")
+
+    if dets.dtype != np.float32 or labels.dtype != np.float32:
+        raise ValueError(f"expected float32 decoder outputs, got {dets.dtype} and {labels.dtype}")
+
+    if dets.shape != (1, RfDetrNano.QUERY_COUNT, 4) or labels.shape != (1, RfDetrNano.QUERY_COUNT, RfDetrNano.CLASSES):
+        raise ValueError(f"unexpected decoder outputs: dets={dets.shape}, labels={labels.shape}")
+
+    if not (np.isfinite(dets).all() and np.isfinite(labels).all()):
+        raise ValueError("decoder output contains non-finite values")
+
+    logits = np.clip(labels[0], -80, 80)
+    scores = (1.0 / (1.0 + np.exp(-logits))).ravel()
+
+    # RF-DETR ranks all pairs before dropping unused categories. Only valid detections count toward top_k.
+    order = np.argsort(-scores, kind="stable")[: RfDetrNano.RANKED_PAIRS]
+
+    valid_categories = ~np.isin(order % RfDetrNano.CLASSES, RfDetrNano.UNUSED_CATEGORIES)
+    above_threshold = scores[order] >= score_threshold
+    order = order[valid_categories & above_threshold]
+
+    cx, cy, w, h = dets[0, order // RfDetrNano.CLASSES].T
+    x1 = np.clip((cx - w / 2) * width, 0, width)
+    y1 = np.clip((cy - h / 2) * height, 0, height)
+    x2 = np.clip((cx + w / 2) * width, 0, width)
+    y2 = np.clip((cy + h / 2) * height, 0, height)
+
+    non_empty = (x2 > x1) & (y2 > y1)
+    categories = (order % RfDetrNano.CLASSES).astype(np.float32)
+    boxes = np.stack([x1, y1, x2, y2, scores[order], categories], axis=1)
+
+    return boxes[non_empty][:top_k]
+
+
 def predict(
     backbone: ort.InferenceSession, decoder: ort.InferenceSession, dataset_dir: Path, records: list[dict]
 ) -> np.ndarray | list:
-    """Run the two ONNX components with the same proposal selection and box decoding as the DevKit."""
     limits = detr_baseline.model_settings(RfDetrNano)
     rows = []
 
@@ -49,7 +86,7 @@ def predict(
         proposals = RfDetrNano.select_top_proposals(scores, boxes)
         dets, labels = decoder.run(surgery.OUTPUTS, {surgery.FEATURES: features, surgery.PROPOSALS: proposals})
 
-        detections = RfDetrNano.decode_boxes(dets, labels, record["width"], record["height"], **limits)
+        detections = decode_boxes(dets, labels, record["width"], record["height"], **limits)
         rows.append(accuracy.coco_rows(detections, record["id"]))
 
     detr_baseline.predict(accuracy, dataset_dir, records, prepare, detect)

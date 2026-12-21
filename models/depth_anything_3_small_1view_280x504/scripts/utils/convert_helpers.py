@@ -1,4 +1,4 @@
-"""Validate DA3-Small conversion inputs and exports, run references, and fold constants for convert.py."""
+"""Validate DA3-Small conversion inputs, run PyTorch/ONNX references, and supply export symbolics for convert.py."""
 
 from __future__ import annotations
 
@@ -7,8 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
-from model_registry.dependencies import require_onnx_opset_version
+from model_utils.onnx_graph import open_session
 
 
 def validate_config(directory: Path, preset: str, config: Any) -> None:
@@ -58,41 +57,11 @@ def cartesian_product(graph: Any, values: Any) -> Any:
     return graph.op("Reshape", pairs, constant([-1, 2]))
 
 
-def fold_constants(path: Path) -> None:
-    """Fold static constants in an exported ONNX graph without running graph optimizations."""
-    from onnxsim import simplify
-
-    model, valid = simplify(onnx.load(path), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("ONNX constant folding failed")
-
-    onnx.save(model, path)
-
-
-def validate_export(path: Path, interface: dict[str, list[int]]) -> None:
-    """Check the exported ONNX graph against the shared opset and declared float32 interface."""
-    model = onnx.load(path)
-    onnx.checker.check_model(model, full_check=True)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(interface):
-        raise ValueError("expected image, depth and depth_conf")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [dimension.dim_value for dimension in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != interface[value.name]:
-            raise ValueError(f"unexpected input/output: {value.name}")
-
-
 def onnx_outputs(
     graph: Path, samples: list[np.ndarray], inputs: tuple[str, ...], outputs: tuple[str, ...]
 ) -> list[list[np.ndarray]]:
-    """The ONNX graph's depth and confidence maps of each sample."""
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), options, providers=["CPUExecutionProvider"])
+    """Run samples through the ONNX graph and return depth and confidence maps."""
+    session = open_session(graph)
     (name,) = inputs
 
     return [session.run(list(outputs), {name: sample}) for sample in samples]

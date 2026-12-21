@@ -1,14 +1,6 @@
-"""Export DETR ResNet-50 from its Hugging Face checkpoint, rewrite it for the MLA with surgery.py, and check the
-converted ONNX against PyTorch.
+"""Export DETR ResNet-50 from its Hugging Face checkpoint, rewrite it with surgery.py, and check ONNX against PyTorch.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/detr_resnet_50 default build/detr_resnet_50/onnx
-
-It writes build/detr_resnet_50/onnx/model.onnx and prints
-
-    Synthetic-input PyTorch/rewritten ONNX check passed for seeds [123, 124, 125]: .../model.onnx
+See docs/getting-started.md for environment setup and conversion commands.
 """
 
 import shutil
@@ -17,14 +9,13 @@ from pathlib import Path
 
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import INPUT, INPUT_HEIGHT, INPUT_WIDTH, SOURCE_OUTPUTS, prepare_model
+from model_utils.onnx_graph import fold_constants, validate_export
+from surgery import INPUT, INPUT_HEIGHT, INPUT_SHAPE, INPUT_WIDTH, SOURCE_OUTPUT_SHAPES, SOURCE_OUTPUTS, prepare_model
 from utils.convert_helpers import (
     compare_with_export,
     compare_with_pytorch,
-    fold_constants,
     synthetic_image,
     validate_config,
-    validate_export,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -59,8 +50,8 @@ def convert(source, output_dir):
     with tempfile.TemporaryDirectory(prefix="detr_resnet_50-") as temporary:
         work = Path(temporary)
         export = export_model(detector, samples[0], work / "export.onnx")
-        fold_constants(export)
-        validate_export(export)
+        fold_constants(export, {INPUT: INPUT_SHAPE})
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
 
         # compile.py compiles the graph rewritten for the MLA and ending at the box logits, so that graph is the one
         # checked and published.
@@ -81,7 +72,6 @@ def validate_source(source):
 
 
 def load_model(directory):
-    """Load the checkpoint and its image processor, requiring every weight but the unused counters to match."""
     from transformers import AutoImageProcessor, DetrForObjectDetection
 
     validate_config(directory, backbone=BACKBONE, dilation=DILATION)
@@ -102,10 +92,7 @@ def load_model(directory):
 
 
 def reference_outputs(detector, samples):
-    """Run PyTorch on each sample and return its logits and boxes.
-
-    The reference passes the all-ones mask explicitly. The export derives the same mask from the input shape.
-    """
+    """Run PyTorch with an explicit all-ones pixel mask matching what the export derives from the input shape."""
     import torch
 
     mask = torch.ones(1, INPUT_HEIGHT, INPUT_WIDTH, dtype=torch.long)
@@ -116,12 +103,9 @@ def reference_outputs(detector, samples):
 
 
 def export_model(detector, sample, path):
-    """Export the upstream forward pass to ONNX, with its class logits and normalized boxes."""
     import torch
 
     class Wrapper(torch.nn.Module):
-        """The upstream forward pass on one unpadded image, so the pixel mask covers every pixel."""
-
         def __init__(self, model):
             super().__init__()
             self.model = model

@@ -1,20 +1,8 @@
-r"""Score the Fluid Speech Pro Verbatim package's transcripts of FLEURS English test and LibriSpeech test-other.
+"""Score Fluid Speech Pro Verbatim on FLEURS English test and LibriSpeech test-other on a DevKit.
 
-Run from /media/nvme/neat-tests/fluid_speech_pro_verbatim on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/fluid_speech_pro_verbatim/scripts/accuracy.py \
-        --mpk model=build/fluid_speech_pro_verbatim/w8a16/model/fluid_speech_pro_verbatim_w8a16_mpk.tar.gz \
-        --dataset fleurs-en-us-test=/media/nvme/datasets/fleurs-en-us-test \
-        --dataset librispeech-val=/media/nvme/datasets/librispeech-val \
-        --limit 2000 \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. --limit 2000 is LibriSpeech's samples in model.yaml, which CI passes.
-
-Each recording of a split is transcribed on its own, in filename order, and scored against the dataset's own
-transcriptions with model_report.speech_error_rates: word and character error rates after the shared English
-normalization, and the word error rate as written. --limit caps each dataset at a seeded sample, and a dataset with
-fewer recordings is scored whole.
+See docs/getting-started.md for DevKit setup. Transcribes each recording independently in filename order and reports
+normalized English WER/CER and raw WER with model_report.speech_error_rates; --limit caps each dataset via seeded
+sampling.
 """
 
 from __future__ import annotations
@@ -27,7 +15,8 @@ from inference import FluidSpeechProVerbatim
 from model_inputs import fleurs, librispeech, subset
 from model_inputs.package import model_package, runtime_directory
 from model_report import speech_accuracy, speech_error_rates, speech_timing
-from utils.accuracy_helpers import parse_args, parse_mpks, save_report
+from model_report.accuracy import parse_mpk
+from utils.accuracy_helpers import parse_args, save_report
 
 # The reader of each dataset model.yaml declares, by the dataset's name.
 DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}
@@ -39,7 +28,6 @@ Recording = fleurs.Recording | librispeech.Recording
 
 
 def load_dataset(name: str, dataset_dir: Path, limit: int | None) -> tuple[list[Recording], int]:
-    """The seeded sample of the dataset's recordings to score, and how many its split holds."""
     available = DATASETS[name].recordings(dataset_dir)
     # --limit caps each dataset, and one with fewer recordings is scored whole, so FLEURS stays whole beside a
     # capped LibriSpeech.
@@ -51,7 +39,6 @@ def load_dataset(name: str, dataset_dir: Path, limit: int | None) -> tuple[list[
 def predict(
     transcriber: FluidSpeechProVerbatim, name: str, dataset_dir: Path, recordings: list[Recording]
 ) -> tuple[list[str], float]:
-    """Transcribe the recordings one at a time, in order, each with a fresh decoder."""
     audio = (DATASETS[name].read_audio(dataset_dir, recording) for recording in recordings)
 
     return speech_accuracy.transcribe_recordings(
@@ -62,8 +49,6 @@ def predict(
 def evaluate(
     name: str, recordings: list[Recording], available: int, transcripts: list[str], inference_seconds: float
 ) -> dict[str, Any]:
-    """The dataset's report entry: word and character error rates against its own transcriptions, with the shared
-    English normalization, and the counts and time behind them."""
     references = [recording.transcription for recording in recordings]
 
     return {
@@ -77,7 +62,7 @@ def evaluate(
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(__doc__, DATASETS, argv)
-    mpk = parse_mpks(args.mpk).resolve(strict=True)
+    mpk = parse_mpk(args.mpk).resolve(strict=True)
     runtime_dir = runtime_directory(
         mpk, args.resources, component="model", folder="model", marker="runtime_config.json"
     )

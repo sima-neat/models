@@ -1,19 +1,7 @@
-r"""Score Depth Anything V2 Small's converted FP32 graph on NYU Depth V2's official 654-image test split.
+"""Score Depth Anything V2 Small's converted FP32 ONNX graph on NYU Depth V2's 654-image test split.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/depth_anything_v2_small/scripts/requirements-accuracy.txt
-
-    python models/depth_anything_v2_small/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset nyu-depth-v2-val=/path/to/nyu-depth-v2-val --output results
-
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's image selection, ground-truth reader and MiDaS scorer: align_corners interpolation to 640x480,
-per-image scale and shift in inverse depth, a 10 m cap, and AbsRel and delta1 averaged over the images.
-OpenCV's bicubic resize stands in for Neat's. Both use the same coefficients, and preprocess_image clamps the
-overshoot to the pixel range as Neat does, so only the rounding of intermediate values differs. Then the image moves
-from HWC to the graph's NCHW layout. The baseline runs model.onnx, the folded graph the w16a16 and w8a16 builds
-compile, in FP32; the DevKit quantizes it.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's dataset selection, ground-truth reader,
+and MiDaS scorer; replaces Neat with OpenCV bicubic resize, pixel clamping, and FP32 ONNX Runtime on model.onnx.
 """
 
 from __future__ import annotations
@@ -28,20 +16,18 @@ import numpy as np
 import onnxruntime as ort
 from calibration import HEIGHT, MEAN, STD, VALIDATION_SPLIT, WIDTH
 from model_report import onnx_baseline, preproc
+from model_report.accuracy import prefetched
 from surgery import INPUT, OUTPUT, OUTPUT_SHAPE
-from utils.accuracy_helpers import prefetched
 
 
 def preprocess_image(image_rgb: np.ndarray) -> np.ndarray:
-    """Stretch an HWC uint8 RGB image to the model input and normalize it as Neat does, as HWC float32."""
+    """Stretch an HWC uint8 RGB image to the model input and normalize to HWC float32."""
     resized = cv2.resize(image_rgb.astype(np.float32), (WIDTH, HEIGHT), interpolation=cv2.INTER_CUBIC)
 
     return preproc.normalize(np.clip(resized, 0, 255), MEAN, STD)
 
 
 def predict(session: ort.InferenceSession, root: Path, images: list[Path]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """Yield each image's inverse depth with its ground truth in selection order."""
-
     def load_sample(image: Path) -> tuple[np.ndarray, np.ndarray]:
         rgb, depth = accuracy.read_sample(root, image)
         channels = preprocess_image(rgb).transpose(2, 0, 1)

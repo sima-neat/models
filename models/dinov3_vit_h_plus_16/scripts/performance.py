@@ -1,16 +1,7 @@
-r"""Benchmark one compiled DINOv3 ViT-H+/16 MPK with Neat Core on a fixed 720p scene and save its report.
+"""Benchmark one compiled DINOv3 ViT-H+/16 MPK with Neat Core on a fixed 720p scene and save its report.
 
-The model declares no accuracy dataset, so the script builds its own input: a seeded outdoor scene, a sky-to-field
-gradient with soft shapes and sensor noise, the same on every run. Core times the model from that scene's RGB pixels to
-the class and patch embeddings. Neat resizes and normalizes the scene inside the measurement.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/dinov3_vit_h_plus_16.
-
-    ~/pyneat/bin/python models/dinov3_vit_h_plus_16/scripts/performance.py \
-        --mpk build/dinov3_vit_h_plus_16/w16a16/model/dinov3_vit_h_plus_16_w16a16_mpk.tar.gz \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+The model declares no accuracy dataset, so the script builds a seeded outdoor 720p scene. See
+docs/getting-started.md for DevKit setup and commands.
 """
 
 # Copied from models/dinov3_vit_s_16/scripts/performance.py
@@ -27,7 +18,6 @@ from utils.performance_helpers import parse_args, scene
 
 
 def benchmark(embedder: Dinov3VitHPlus16, frame: np.ndarray) -> model_report.Report:
-    """Measure the configured model on the scene after the prediction's runner closes."""
     options = pyneat.BenchmarkOptions()
     options.num_samples = 1_000
     options.min_duration_ms = 60_000

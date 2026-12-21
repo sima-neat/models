@@ -1,30 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the LightStereo-M ONNX that convert.py exported with surgery.py into one Modalix MPK, and measure its
-disparity fidelity.
+"""Compile the converted LightStereo-M ONNX into one Modalix MPK and measure its disparity fidelity.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the scene-flow-cal .tar.gz archive
-that step 3 fetches; the script reads no extracted directory. It is both datasets: the build shuffles the cal.txt pairs
-with seed 42, calibrates on the first 16, and compares the quantized graph's disparity with the ONNX's on pairs 16 to
-20, so cal.txt must list at least 21 pairs.
-
-    python models/lightstereo_m/scripts/compile.py \
-        --model build/lightstereo_m/onnx/model.onnx \
-        --build-profile w16a16 \
-        --dataset "$calibration" \
-        --fidelity-dataset "$calibration" \
-        --output-dir build/lightstereo_m/w16a16
-
-It writes
-
-    build/lightstereo_m/w16a16/model/lightstereo_m_w16a16_mpk.tar.gz
-    build/lightstereo_m/w16a16/fidelity.json
-
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk.
-
-Fidelity runs before the MLA compile, so a quantized graph that returns non-finite disparities stops the build early. It
-is diagnostic: fidelity.json records the difference from the ONNX and scores both disparities against the pairs' true
-disparity.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations

@@ -1,19 +1,6 @@
-"""Make EdgeTAM's calibration inputs by tracking DAVIS 2017 objects through cal clips with the FP32 graphs.
+"""Build EdgeTAM's calibration and check inputs by tracking DAVIS 2017 cal clips with the FP32 graphs.
 
-Each clip is one cal sequence. Its first frame is prompted on the frame's largest annotated object, with a click, a
-click and a background click, or the object's box; every later frame is tracked. Each graph calibrates on the inputs
-this FP32 tracking gives it, so the memory attention sees real memory banks, full after 17 frames, and the mask decoder
-sees both prompted and tracked frames. The last clip only checks the quantized components, so each component's
-CalibrationSet holds samples spread over the earlier clips and frames spread over the last clip.
-
-Frames are stretched to 1024x1024 with Pillow's bicubic resize and normalized with the ImageNet mean and standard
-deviation, as EdgeTAM's video predictor loads them. The tracker below follows transformers' EdgeTAM video model:
-see surgery.py for each graph's inputs and outputs.
-
-compile.py tracks the clips in its own process, hands each component's CalibrationSet to the process that compiles
-that component, and there calls prepare_calibration_data for its arrays. Everything here is plain NumPy, and compile.py
-wraps the arrays for the Model Compiler. PyTorch and ONNX Runtime load only inside the tracker's functions, so host
-tests import this module without them.
+compile.py tracks the clips, saves each component's CalibrationSet, and wraps prepare_calibration_data for AFE.
 """
 
 from __future__ import annotations
@@ -61,7 +48,7 @@ def calibration_sets(
         inputs = [frame for clip in calibrating for frame in clip[component]]
         count = sample_counts[component]
         if count > len(inputs):
-            raise ValueError(f"{component} needs {count} calibration samples; {len(inputs)} were tracked")
+            raise ValueError(f"{component} needs {count} calibration samples, but {len(inputs)} were tracked")
         sets[component] = CalibrationSet(spread(inputs, count), spread(checking[component], check_frames))
     return sets
 
@@ -155,7 +142,7 @@ class Tracker:
         return dict(zip(names, self.sessions[component].run(names, inputs)))
 
     def bank(self) -> dict[str, np.ndarray]:
-        """The memory attention's bank: slot 0 is the prompted frame, slot k the frame k back; then the pointers."""
+        """The memory attention's bank: slot 0 is the prompted frame, slot k the frame k back, then the pointers."""
         slots = [self.memories[0], *self.memories[1:][::-1][: MEMORY_SLOTS - 1]]
         memories = np.zeros((1, MEMORY_SLOTS * MEMORY_TOKENS, slots[0].shape[-1]), np.float32)
         memory_mask = np.zeros((1, MEMORY_SLOTS), np.float32)
@@ -175,7 +162,7 @@ class Tracker:
         }
 
     def step(self, frame: np.ndarray, prompt: Prompt | None = None) -> np.ndarray:
-        """Segment one frame, prompted on the first frame and tracked on later ones, and add its memory; return the
+        """Segment one frame, prompted on the first frame and tracked on later ones, add its memory, and return the
         mask logits."""
         prompted = prompt is not None
         encoded = self.run("image_encoder", {"image": frame})
@@ -209,7 +196,7 @@ class Prompt:
             raise ValueError(f"expected up to {PROMPT_POINTS - 1} points with one type each")
 
     def inputs(self) -> dict[str, np.ndarray]:
-        """The mask decoder's prompt inputs; unused slots are padding.
+        """The mask decoder's prompt inputs, with unused slots filled as padding.
 
         Coordinates are shifted to pixel centres and normalized to [-1, 1], as the prompt encoder does.
         """
@@ -350,5 +337,5 @@ def spread(items: list, count: int) -> list:
 
 
 def channels_last(value: np.ndarray) -> np.ndarray:
-    """A 4D NCHW value as the NHWC layout AFE takes; other values unchanged."""
+    """Return a 4D NCHW value in the NHWC layout AFE takes, leaving other ranks unchanged."""
     return np.ascontiguousarray(value.transpose(0, 2, 3, 1)) if value.ndim == 4 else value

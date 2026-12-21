@@ -1,24 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted SuperPoint ONNX into one Modalix MPK, and check the quantized keypoints against FP32.
+"""Compile the converted SuperPoint ONNX into one Modalix MPK and verify quantized keypoints against FP32.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the hpatches-cal archive that step
-3 fetches, or a directory with at least 20 .ppm images under cal/<sequence>/.
-
-    python models/superpoint/scripts/compile.py \
-        --model build/superpoint/onnx/model.onnx \
-        --build-profile w8a8 \
-        --dataset "$calibration" \
-        --output-dir build/superpoint/w8a8
-
-w8a8 calibrates on 20 seeded images of the hpatches cal sequences. Every build stops before the MLA compile unless the
-quantized model finds FP32's keypoints and describes them alike on seeded synthetic scenes, not drawn from the dataset.
-It writes
-
-    build/superpoint/w8a8/model/superpoint_w8a8_mpk.tar.gz
-
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk. w16a16 and w8a16 read no
-calibration images: leave out --dataset and use a fresh output directory.
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations

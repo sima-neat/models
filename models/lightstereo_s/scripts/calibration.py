@@ -1,9 +1,4 @@
-"""Select LightStereo-S's Scene Flow calibration and fidelity pairs and read them as its side-by-side input.
-
-compile.py imports this module: calibration takes the first pairs of one seeded order of the scene-flow cal pairs,
-and the fidelity comparison a later span of the same order, so no pair does both. compile.py wraps the array
-prepare_calibration_data returns for the Model Compiler.
-"""
+"""Select LightStereo-S's Scene Flow calibration and fidelity pairs for compile.py."""
 
 from __future__ import annotations
 

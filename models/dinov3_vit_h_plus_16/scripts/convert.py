@@ -1,20 +1,6 @@
-"""Rebuild DINOv3 ViT-H+/16 from the pinned timm checkpoint with surgery.py, check the graph against timm's own forward
-pass at 1x3x224x224, and publish it as model.onnx.
+"""Export DINOv3 ViT-H+/16 from its pinned timm checkpoint with surgery.py and check it against timm.
 
-surgery.py rebuilds the encoder from the checkpoint, with timm's rotary sines and cosines of the 14x14 patch grid of a
-224x224 image, and exports the graph, with its 3.4 GB of weights in model.onnx.data beside it. This script then runs
-timm's DINOv3, returning the final-norm class token and the 196 patch tokens without the 4 register tokens, as Meta's
-DINOv3 returns them, and the graph in ONNX Runtime on seeded inputs, and requires each output to keep MIN_COSINE with
-timm's. Only then are model.onnx and model.onnx.data moved into --output-dir.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this script
-in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/dinov3_vit_h_plus_16 default build/dinov3_vit_h_plus_16/onnx
-
-It writes build/dinov3_vit_h_plus_16/onnx/model.onnx and model.onnx.data and prints
-
-    timm check passed on 4 synthetic inputs, least cosine similarity <cosine>: .../dinov3_vit_h_plus_16/onnx/model.onnx
+See docs/getting-started.md for conversion setup and commands.
 """
 
 import shutil
@@ -22,16 +8,7 @@ import tempfile
 from pathlib import Path
 
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import (
-    HIDDEN_SIZE,
-    IMAGE_SIZE,
-    INPUTS,
-    OUTPUTS,
-    REGISTERS,
-    WEIGHTS_FILE,
-    prepare_model,
-    synthetic_pixels,
-)
+from surgery import HIDDEN_SIZE, IMAGE_SIZE, INPUTS, OUTPUTS, REGISTERS, WEIGHTS_FILE, prepare_model
 from utils.convert_helpers import compare_graph_with_timm, timm_outputs, validate_config
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -55,7 +32,7 @@ def convert(checkpoint, output_dir):
 
     with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
         reference = embedding_model(load_model(checkpoint))
-        expected_outputs = timm_outputs(reference, seeds=SEEDS, synthetic_pixels=synthetic_pixels)
+        expected_outputs = timm_outputs(reference, seeds=SEEDS, input_shape=INPUTS["pixel_values"])
         # Release timm's 3.4 GB weights before surgery.py loads the checkpoint again to rebuild and export.
         del reference
 
@@ -102,7 +79,6 @@ def load_model(checkpoint):
 
 
 def embedding_model(dinov3):
-    """timm's DINOv3 returning the package outputs: the final-norm class token and the patch tokens."""
     from torch import nn
 
     class Embeddings(nn.Module):

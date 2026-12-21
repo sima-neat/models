@@ -194,7 +194,7 @@ def test_int8_build_calibrates_the_graph_input_and_returns_the_reloaded_model(
     for index in range(20):
         (dataset / "cal2012" / f"n01440764_{index}.JPEG").write_bytes(_numbered_png(index % 6))
     monkeypatch.setattr(recipe, "InputName", str)
-    monkeypatch.setattr(recipe, "audit_mpk", MagicMock())
+    monkeypatch.setattr(recipe, "audit_float32_single_mla_mpk", MagicMock())
     saved = recipe.AfeModel.load.return_value
     saved.compile.side_effect = lambda output_path, log_level: (Path(output_path) / "resnet_18_w8a8_mpk.tar.gz").touch()
 
@@ -214,7 +214,7 @@ def test_a_failed_audit_publishes_no_mpk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "audit_mpk", MagicMock(side_effect=RuntimeError("invalid MPK")))
+    monkeypatch.setattr(recipe, "audit_float32_single_mla_mpk", MagicMock(side_effect=RuntimeError("invalid MPK")))
     compile = recipe.AfeModel.load.return_value.compile
     compile.side_effect = lambda output_path, log_level: (Path(output_path) / "resnet_18_w16a16_mpk.tar.gz").touch()
 
@@ -235,7 +235,13 @@ def test_compiled_mpk_has_the_declared_interface_and_fidelity(
 
     fidelity = json.loads((compiled / "fidelity.json").read_text(encoding="utf-8"))
 
-    recipe.audit_mpk(archive, parameters)
+    output_kernel = "dequantization_transform" if parameters["precision"] == "w8a8" else "cast_transform"
+    recipe.audit_float32_single_mla_mpk(
+        archive,
+        {parameters["input_name"]: parameters["input_shape"]},
+        [(1, recipe.CLASSES)],
+        output_kernel=output_kernel,
+    )
     assert fidelity["build_profile_id"] == build_profile
     assert (fidelity["status"], fidelity["selection"], fidelity["samples"]) == (
         declared["status"],

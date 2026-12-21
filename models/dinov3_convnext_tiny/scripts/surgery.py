@@ -1,16 +1,4 @@
-"""Build DINOv3 ConvNeXt Tiny for the MLA from its timm checkpoint and export it to ONNX.
-
-The network is timm's convnext_tiny written out in plain PyTorch, with timm's module names so the checkpoint loads
-strictly, and the outputs of Meta's DINOv3 ConvNeXt that convert.py checks the export against. One change is for
-the compiler: each GELU is its tanh approximation, x * sigmoid(x * (x * x * b + a)). The Model Compiler fuses the
-exact erf GELU into one operation whose BF16 erf loses fidelity: quantized to w16a16 by Model Compiler
-3.0.0.dev0+develop.2291, the Large model's outputs keep cosine similarity 0.9951 (class) and 0.9758 (patches) with the
-exact reference on 16 of the imagenet-2012 cal images at positions 51 to 100 of the seed-42 shuffled order, and 0.9999
-and 0.9995 with the tanh form. The tanh form runs as BF16 multiplies, one multiply-add and a sigmoid. In float, on the
-seeded inputs convert.py checks, its least cosine similarity with the exact reference is 0.999979.
-
-convert.py calls prepare_model and publishes the graph it returns, which compile.py compiles.
-"""
+"""Rebuild DINOv3 ConvNeXt Tiny with tanh-form GELUs and export ONNX for convert.py."""
 
 from __future__ import annotations
 
@@ -18,9 +6,8 @@ import math
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from model_registry.dependencies import onnx_opset_version
-from utils import surgery_helpers as graph
+from model_utils.onnx_graph import fold_constants, synthetic_input, validate_export
 
 DEPTHS = (3, 3, 9, 3)
 WIDTHS = (96, 192, 384, 768)
@@ -31,8 +18,8 @@ OUTPUTS = ("class_embedding", "patch_embeddings")
 INTERFACE = {INPUT: [1, 3, 224, 224], OUTPUTS[0]: [1, HIDDEN_SIZE], OUTPUTS[1]: [1, PATCHES, HIDDEN_SIZE]}
 # timm's LayerNorm and LayerNorm2d default.
 EPSILON = 1e-6
-# GELU's tanh approximation 0.5 * x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3))), written as
-# x * sigmoid(GELU_SCALE (x + GELU_CUBIC x^3)).
+# GELU's tanh approximation, x * sigmoid(GELU_SCALE * (x + GELU_CUBIC * x^3)), avoids BF16 erf fidelity loss
+# in the compiler (0.9999/0.9995 vs 0.9951/0.9758 on ConvNeXt Large w16a16).
 GELU_SCALE = 2 * math.sqrt(2 / math.pi)
 GELU_CUBIC = 0.044715
 # The seed of the input torch traces the export with.
@@ -40,8 +27,6 @@ EXPORT_SEED = 123
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Rebuild the network from the checkpoint, export it to model.onnx in output_dir with its constants folded, and
-    check its interface. Returns the graph's path."""
     import torch
 
     network = load_network(source)
@@ -49,15 +34,15 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     with torch.inference_mode():
         torch.onnx.export(
             network,
-            (torch.from_numpy(synthetic(EXPORT_SEED)),),
+            (torch.from_numpy(synthetic_input(EXPORT_SEED, INTERFACE[INPUT])),),
             str(output),
             input_names=[INPUT],
             output_names=list(OUTPUTS),
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    graph.fold_constants(output, INPUT, INTERFACE[INPUT])
-    graph.validate_export(output, INPUT, OUTPUTS, INTERFACE)
+    fold_constants(output, {INPUT: INTERFACE[INPUT]})
+    validate_export(output, {INPUT: INTERFACE[INPUT]}, {name: INTERFACE[name] for name in OUTPUTS})
     return output
 
 
@@ -143,7 +128,3 @@ def build_network() -> Any:
             return class_embedding, self.head.norm(features).flatten(2).transpose(1, 2)
 
     return ConvNeXt()
-
-
-def synthetic(seed: int) -> np.ndarray:
-    return np.random.RandomState(seed).standard_normal(INTERFACE[INPUT]).astype(np.float32)

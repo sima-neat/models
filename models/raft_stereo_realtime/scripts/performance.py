@@ -1,17 +1,6 @@
-r"""Benchmark one compiled RAFT-Stereo realtime MPK with Neat Core on a Scene Flow test pair and save its report.
+"""Benchmark a compiled RAFT-Stereo (realtime) MPK on a 720p Scene Flow stereo pair with Neat Core.
 
-The input is one pair of the Scene Flow finalpass test list, chosen with random.Random(0), as two 1280x720 RGB views.
-The CPU joins them side by side before the measurement. Core times the joined frame through Neat's resize and
-normalization and the model, up to the disparity map.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/raft_stereo_realtime.
-
-    ~/pyneat/bin/python models/raft_stereo_realtime/scripts/performance.py \
-        --mpk build/raft_stereo_realtime/w16a16/model/raft_stereo_realtime_w16a16_mpk.tar.gz \
-        --dataset scene-flow-val=/media/nvme/datasets/scene-flow-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
@@ -22,7 +11,8 @@ import pyneat
 from inference import RaftStereoRealtime
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
+from utils.performance_helpers import load_inputs
 
 # Each line names a pair's left view, right view and left-view disparity, relative to the dataset directory.
 TEST_LIST = "sceneflow_finalpass_test.txt"
@@ -31,7 +21,6 @@ TEST_LIST = "sceneflow_finalpass_test.txt"
 def benchmark(
     stereo: RaftStereoRealtime, left_rgb: np.ndarray, right_rgb: np.ndarray, pair: str
 ) -> model_report.Report:
-    """Measure the configured model on the pair after its runner has closed."""
     options = pyneat.BenchmarkOptions()
     options.num_samples = 1_000
     options.min_duration_ms = 60_000
@@ -51,7 +40,7 @@ def benchmark(
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__)
+    args = parse_performance_args(__doc__, argv)
     left_name, left_rgb, right_rgb = load_inputs(args.dataset_dir, TEST_LIST)
 
     with model_package("raft_stereo_realtime", {"model": args.mpk}) as model_package_dir:

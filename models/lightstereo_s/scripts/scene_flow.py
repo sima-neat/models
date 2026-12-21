@@ -6,7 +6,6 @@ from __future__ import annotations
 import io
 
 import numpy as np
-from PIL import Image
 
 # Scene Flow views are 960x540, the size the model takes. The graph pads them to 544x960 itself.
 HEIGHT, WIDTH = 540, 960
@@ -23,6 +22,8 @@ Pair = tuple[str, str, str]
 
 def preprocess_image(content: bytes) -> np.ndarray:
     """Return one view as model input: RGB scaled to [0, 1] and ImageNet-normalized, HWC float32."""
+    from PIL import Image
+
     with Image.open(io.BytesIO(content)) as source:
         image = np.asarray(source.convert("RGB"), dtype=np.float32)
     if image.shape[:2] != (HEIGHT, WIDTH):

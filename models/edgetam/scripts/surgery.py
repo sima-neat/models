@@ -1,12 +1,6 @@
-"""Build EdgeTAM's four per-frame graphs for the compiler from the image encoder export and the pinned checkpoint.
+"""Build EdgeTAM's four fixed-shape per-frame graphs for the compiler from the image encoder export and checkpoint.
 
-transformers' EdgeTAM video model tracks with Python lists of earlier frames' memories. The graphs here run one frame
-with fixed shapes: image_encoder, memory_attention over a fixed memory bank, mask_decoder and memory_encoder. Every
-rewrite but the mask decoder's no-object gate keeps the tracker's numbers; each is explained where it is made.
-
-convert.py calls prepare_model on its image encoder export and the checkpoint's renamed tensors, then checks every
-graph against transformers' modules. compile.py compiles the published graphs and imports only names and interfaces
-from here; quantize.py marks a W16A16 image encoder's GELUs on a copy at compile time.
+convert.py calls prepare_model and checks each graph against transformers. compile.py imports names and interfaces.
 """
 
 import math
@@ -14,6 +8,7 @@ import math
 import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants
 from utils import surgery_helpers as graph
 
 COMPONENTS = ["image_encoder", "memory_attention", "mask_decoder", "memory_encoder"]
@@ -441,7 +436,7 @@ def build_components(state):
 
     class FuserBlock(torch.nn.Module):
         """A memory fuser block with its pointwise Linears as 1x1 convolutions on the [1, C, H, W] map, and its
-        layer scale folded into the second; the compiler rejects the Linears on the channels-last map."""
+        layer scale folded into the second, since the compiler rejects the Linears on the channels-last map."""
 
         def __init__(self, block):
             super().__init__()
@@ -523,7 +518,9 @@ def export_graph(module, component, output):
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    graph.fold_constants(output, component)
+    # Fold only: onnxsim's graph optimizations turn MatMul+Add into Reshape+Gemm+Reshape, which the compiler
+    # mishandles before an attention's head split.
+    fold_constants(output)
 
 
 def add_no_memory_embedding(source, output, no_memory):

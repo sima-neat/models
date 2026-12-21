@@ -1,23 +1,8 @@
 #!/usr/bin/env python3
-r"""Compile the D-FINE Nano backbone and decoder and compare their predictions with the converted ONNX graphs.
+"""Compile the D-FINE Nano backbone and decoder into Modalix MPKs and measure numerical fidelity.
 
-In the Model Compiler environment, install the repository tools as shown in step 5 of docs/getting-started.md.
-Use the COCO calibration archive or directory from step 3 for both datasets. The mixed profile uses the first
-20 images of a seeded shuffle for calibration and images 51–55 for the comparison.
-
-    python models/dfine_n/scripts/compile.py \
-        --model build/dfine_n/onnx/backbone.onnx \
-        --model build/dfine_n/onnx/decoder.onnx \
-        --build-profile w8a8_mixed_w16a16 \
-        --dataset "$calibration" \
-        --fidelity-dataset "$calibration" \
-        --output-dir build/dfine_n/w8a8_mixed_w16a16
-
-For w16a16, omit --dataset. Neither component needs calibration in that profile.
-
-The output directory contains an MPK in each of backbone/ and decoder/, compile-outputs.json and fidelity.json.
-Follow "Prepare a local build for inference" in docs/local-development.md to assemble the package. Quantization can
-reorder the top 300 proposals, so use COCO accuracy to judge the model and fidelity to investigate differences.
+See docs/getting-started.md for environment setup and compile commands, and "Prepare a local build for inference" in
+docs/local-development.md to assemble the package.
 """
 
 from __future__ import annotations
@@ -40,8 +25,15 @@ from calibration import (
     select_images,
 )
 from model_registry.model import load_model as load_metadata
-from model_utils.compile import compiler_log_level, find_one_mpk, parse_arguments, temporary_build_dir
+from model_utils.compile import (
+    compiler_log_level,
+    find_one_mpk,
+    parse_arguments,
+    run_in_subprocess,
+    temporary_build_dir,
+)
 from model_utils.fidelity import write_fidelity_report
+from model_utils.onnx_graph import open_session
 from quantize import (
     apply_mixed_precision,
     calibrates,
@@ -55,10 +47,8 @@ from utils.compile_helpers import (
     OUTPUT_SHAPES,
     audit_mpk,
     fidelity_samples,
-    run_in_subprocess,
     save_outputs,
     save_samples,
-    session,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -115,8 +105,8 @@ def prepare_graphs(
     backbone_source, decoder_graph, backbone_graph, dataset, evaluation_names, work, profile, parameters
 ):
     """Run the original ONNX pipeline before marking BF16 regions on a copy of the backbone."""
-    backbone = session(backbone_source)
-    decoder = session(decoder_graph)
+    backbone = open_session(backbone_source, inter_op_num_threads=1)
+    decoder = open_session(decoder_graph, inter_op_num_threads=1)
 
     def reference_predictions():
         for image in load_images(dataset, evaluation_names):
@@ -172,7 +162,7 @@ def compile_decoder(graph, profile, parameters, work):
 
 
 def quantize_component(graph, name, parameters, data):
-    """Quantize one component; data is its calibration stream, or None when it skips calibration."""
+    """Quantize one component with its calibration stream, or None when it skips calibration."""
     loaded = load_model(onnx_source(str(graph), layout="NCHW"))
     quantized = loaded.quantize(
         calibration_data=data,

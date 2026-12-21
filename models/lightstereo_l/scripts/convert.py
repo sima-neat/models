@@ -1,16 +1,6 @@
-"""Export LightStereo-L from its pinned OpenStereo checkpoint with surgery.py, and check the exported ONNX against the
-network built with OpenStereo's own operations.
+"""Export LightStereo-L with surgery.py and verify disparity parity against OpenStereo in ONNX Runtime.
 
-surgery.py rebuilds the network in PyTorch with its MLA rewrites and exports it to a temporary directory. The graph is
-moved into --output-dir only after it matched on every seeded synthetic pair.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/lightstereo_l default build/lightstereo_l/onnx
-
-It writes build/lightstereo_l/onnx/model.onnx and prints
-"Synthetic-pair PyTorch/ONNX disparity check passed with seeds 123-127 (max <error> px): <path>".
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
@@ -22,9 +12,10 @@ from typing import Any
 
 import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session
 from scene_flow import HEIGHT, INPUT, WIDTH
 from surgery import MAX_DISP, OUTPUT, TOP_PAD, load_network, prepare_model
-from utils.convert_helpers import compare_disparity, open_session, synthetic_frame
+from utils.convert_helpers import compare_disparity, synthetic_frame
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -67,8 +58,7 @@ def run_upstream(reference: Any, stereo: np.ndarray) -> np.ndarray:
 
 
 def compare_with_upstream(checkpoint: Path, graph: Path) -> list[float]:
-    """Run the network with OpenStereo's own operations and the graph on each seeded synthetic pair. Raises when they
-    differ by more than TOLERANCE_PIXELS; returns the largest disparity difference of each pair."""
+    """Compare the exported graph against OpenStereo on seeded synthetic pairs and return max pixel errors."""
     import torch
 
     torch.set_num_threads(4)

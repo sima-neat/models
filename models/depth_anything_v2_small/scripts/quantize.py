@@ -1,14 +1,4 @@
-"""How Depth Anything V2 Small is quantized: the AFE configuration for each precision, the BF16 regions a W8A8 build
-marks, and the post-quantization check that verifies AFE kept the marked precisions.
-
-compile.py imports this module, and no other stage does. The w8a8_mixed build marks a copy of the converted graph
-with batched attention projections, model_batched.onnx, so the converted graph stays unmarked for the fidelity check.
-
-The regions keep normalization, residual adds and attention BF16, while the learned projections, the MLPs and the
-depth head stay INT8. Each region is found from node names and operator types, and the search fails unless it finds
-106 normalization and residual operations and 48 attention operations, so a changed export cannot silently mark the
-wrong operations.
-"""
+"""Provide compile.py with Depth Anything V2 Small quantization settings, BF16 regions, and mixed-precision checks."""
 
 from __future__ import annotations
 
@@ -145,7 +135,7 @@ def require_mixed_precision(quantized: Any, marks: dict[str, str], region_source
     """Fail when AFE quantized a marked operation at another precision, or kept no operation of a region BF16.
 
     Each quantized operation is matched to the marks of the source operations it names. One AFE fused from sources
-    on both sides of a region boundary may take either precision; one with sources on one side must take that side's
+    on both sides of a region boundary may take either precision. One with sources on one side must take that side's
     precision. Operations without a precision of their own, such as layout operations, are not checked.
     """
     from afe.core.configs import QuantizationPrecision

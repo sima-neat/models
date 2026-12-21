@@ -63,7 +63,7 @@ def _image_names(dataset: Path) -> list[str]:
 
 
 def read_images(dataset: Path, names: Iterable[str]) -> dict[str, bytes]:
-    """Read the requested images; an archive is scanned once rather than seeked per image."""
+    """Read the requested images, scanning an archive once rather than seeking per image."""
     wanted = set(names)
     if dataset.is_dir():
         return {name: (dataset / name).read_bytes() for name in wanted}

@@ -1,9 +1,4 @@
-"""ViT-B/16 preprocessing and ImageNet sample selection, shared by compile.py and accuracy.py.
-
-compile.py imports fidelity_samples for the numerical fidelity comparison; neither build profile calibrates.
-accuracy.py imports the validation labels on a DevKit, so the module loads without model_registry: that import stays
-inside the function that uses it.
-"""
+"""ViT-B/16 preprocessing and ImageNet sample selection for compile.py and accuracy.py."""
 
 from __future__ import annotations
 
@@ -32,14 +27,13 @@ MODEL_DIR = Path(__file__).resolve().parents[1]
 
 
 def preprocess_image(content: bytes) -> np.ndarray:
-    """Decode, resize and normalize one image into a float32 HWC tensor."""
+    """Decode, resize, and normalize one image to float32 HWC."""
     with Image.open(io.BytesIO(content)) as source:
         image = source.convert("RGB").resize((SIZE, SIZE), Image.Resampling.BILINEAR)
     return (np.asarray(image, dtype=np.float32) * RESCALE - MEAN) / STD
 
 
 def split_names(dataset: Path, split: str) -> list[str]:
-    """The split's images; an archive holds them under its top-level directory."""
     names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if PurePosixPath(name).parent.name == split]
     if not names:
         raise ValueError(f"{dataset} has no images under {split}/")
@@ -47,7 +41,6 @@ def split_names(dataset: Path, split: str) -> list[str]:
 
 
 def validation_labels(dataset: Path) -> dict[str, int]:
-    """Each validation image's class index, from the extracted dataset's labels file."""
     labels = json.loads((dataset / "annotations" / f"labels_{VALIDATION_SPLIT}.json").read_text(encoding="utf-8"))
     if len(labels["categories"]) != CLASSES:
         raise ValueError(f"expected {CLASSES} validation classes, found {len(labels['categories'])}")
@@ -56,7 +49,6 @@ def validation_labels(dataset: Path) -> dict[str, int]:
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
-    """Calibration images for the fidelity comparison, selected as declared in model.yaml."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if offset + samples > len(names):
         raise ValueError(f"fidelity selection needs {offset + samples} images, but {dataset} has {len(names)}")
@@ -65,7 +57,7 @@ def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[
 
 
 def fidelity_samples(dataset: Path) -> list[np.ndarray]:
-    """The preprocessed calibration images model.yaml declares for the fidelity comparison."""
+    # Deferred so DevKit callers (accuracy.py) can import this module without model_registry.
     from model_registry.model import load_model
 
     selection = load_model(MODEL_DIR)["numerical_fidelity"]["selection"]

@@ -1,46 +1,11 @@
-"""Provide convert.py with YOLOv8x-seg ONNX export checks and ONNX Runtime head comparisons."""
+"""Provide convert.py with YOLOv8x-seg's ONNX Runtime head comparisons."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
-from model_registry.dependencies import require_onnx_opset_version
-
-
-def validate_export(path: Path, interface: Mapping[str, Sequence[int]]) -> None:
-    """Verify the exported ONNX opset, tensor names, float dtypes, static shapes and self-contained initializers."""
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-
-    values = [*model.graph.input, *model.graph.output]
-    names = [value.name for value in values]
-    if names != list(interface):
-        raise ValueError(f"Expected the export's input and outputs {list(interface)}, got {names}")
-
-    for value in values:
-        tensor = value.type.tensor_type
-        dtype = onnx.TensorProto.DataType.Name(tensor.elem_type)
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if dtype != "FLOAT" or shape != list(interface[value.name]):
-            raise ValueError(f"Expected FLOAT {list(interface[value.name])} for {value.name}, got {dtype} {shape}")
-
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
-def open_session(graph: Path, *, intra_op_num_threads: int = 4) -> Any:
-    """Open an ONNX Runtime CPU session bounded to the conversion job's thread budget."""
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = intra_op_num_threads
-
-    return ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
 
 
 def compare_heads(

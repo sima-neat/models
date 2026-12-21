@@ -1,4 +1,4 @@
-"""Check the DETR ResNet-50 checkpoint, ONNX export and rewritten graph against PyTorch."""
+"""Check the DETR ResNet-50 checkpoint, synthetic inputs and ONNX Runtime comparisons for convert.py."""
 
 from __future__ import annotations
 
@@ -7,8 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
-from model_registry.dependencies import require_onnx_opset_version
+from model_utils.onnx_graph import open_session
 from PIL import Image
 from surgery import (
     INPUT,
@@ -33,51 +32,14 @@ def validate_config(directory: Path, *, backbone: str, dilation: bool) -> None:
 
 
 def synthetic_image(processor: Any, seed: int) -> Any:
-    """Return a seeded random image, preprocessed as the model expects."""
+    """Return a seeded random RGB image preprocessed as a PyTorch pixel_values tensor."""
     image = Image.fromarray(np.random.RandomState(seed).randint(0, 256, (INPUT_HEIGHT, INPUT_WIDTH, 3), dtype=np.uint8))
     size = {"height": INPUT_HEIGHT, "width": INPUT_WIDTH}
 
     return processor(images=image, size=size, return_tensors="pt")["pixel_values"]
 
 
-def fold_constants(path: Path) -> None:
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={INPUT: INPUT_SHAPE},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded DETR export")
-
-    onnx.save(model, path)
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-
-    values = [*model.graph.input, *model.graph.output]
-    names = [value.name for value in values]
-    if names != list(INTERFACE):
-        raise ValueError(f"Expected the export's input and outputs {list(INTERFACE)}, got {names}")
-
-    for value in values:
-        tensor = value.type.tensor_type
-        dtype = onnx.TensorProto.DataType.Name(tensor.elem_type)
-        shape = [dimension.dim_value for dimension in tensor.shape.dim]
-        if dtype != "FLOAT" or shape != INTERFACE[value.name]:
-            raise ValueError(f"Expected FLOAT {INTERFACE[value.name]} for {value.name}, got {dtype} {shape}")
-
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
 def compare_with_export(export: Path, rewritten: Path, *, seed: int, tolerances: dict[str, float]) -> None:
-    """Compare the rewritten graph's logits and decoded boxes with those of the export it came from."""
     sample = np.random.default_rng(seed).standard_normal(INPUT_SHAPE, dtype=np.float32)
     expected = open_session(export).run(SOURCE_OUTPUTS, {INPUT: sample})
     actual = decoded_outputs(open_session(rewritten), sample)
@@ -91,25 +53,14 @@ def compare_with_export(export: Path, rewritten: Path, *, seed: int, tolerances:
 def compare_with_pytorch(
     expected: list[list[np.ndarray]], samples: list[Any], graph: Path, *, rtol: float, atol: float
 ) -> None:
-    """Compare the rewritten graph's logits and decoded boxes with PyTorch's on each sample."""
     session = open_session(graph)
     for sample, reference in zip(samples, expected, strict=True):
         actual = decoded_outputs(session, sample.numpy())
         compare_outputs(reference, actual, rtol=rtol, atol=atol)
 
 
-def open_session(graph: Path) -> Any:
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    # An explicit thread count keeps ONNX Runtime inside the conversion job's CPU allocation.
-    options.intra_op_num_threads = 4
-
-    return ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
-
-
 def decoded_outputs(session: Any, sample: np.ndarray) -> list[np.ndarray]:
-    """Run the rewritten graph and return its logits and its box logits after the sigmoid Neat's decoder applies."""
+    """Run the rewritten graph and return its logits and sigmoid-decoded boxes."""
     logits, box_logits = session.run(OUTPUTS, {INPUT: sample})
 
     return [logits, 1 / (1 + np.exp(-box_logits))]

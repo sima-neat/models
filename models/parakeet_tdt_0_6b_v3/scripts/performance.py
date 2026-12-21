@@ -1,30 +1,10 @@
-r"""Measure how fast the Parakeet TDT 0.6B v3 package transcribes FLEURS English test speech on a DevKit.
+"""Benchmark Parakeet TDT 0.6B v3 transcription speed and encoder MLA stats on FLEURS English test on a DevKit.
 
-model_inputs.fleurs selects the first test recordings that hold 30 s of speech, and model_report.speech_performance
-times them: RTFx, the seconds of audio transcribed per second, and the latency of one window with the share of its
-features, encoder call and decoding. A window is timed from its samples in memory to the text so far, with all its CPU
-work: the log-mel features, the padding masks, copying the tensors, the token decoding and the text. Reading the WAV
-files, loading the package and the warm-up passes are not timed.
-
-Core's MLA layer and stage stats come from a separate Model.benchmark run after the timing. It runs the transcriber's
-own encoder Model on the first recording's first window. Its latency and throughput cover the encoder alone, so the
-report leaves them out.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
-Run from /media/nvme/neat-tests/parakeet_tdt_0_6b_v3.
-
-    ~/pyneat/bin/python models/parakeet_tdt_0_6b_v3/scripts/performance.py \
-        --mpk build/parakeet_tdt_0_6b_v3/w8a16/model/parakeet_tdt_0_6b_v3_w8a16_mpk.tar.gz \
-        --dataset fleurs-en-us-test=/media/nvme/datasets/fleurs-en-us-test \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json and the per-recording timings in
-asr-timings.json beside it.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 
@@ -35,29 +15,12 @@ from inference import ParakeetTdt_0_6b_V3
 from model_inputs import fleurs
 from model_inputs.package import model_package, runtime_directory
 from model_report import speech_performance, speech_timing
+from model_report.performance import parse_performance_args
 
 DATASET = "fleurs-en-us-test"
 
 
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", required=True, help="compiled model archive")
-    parser.add_argument("--resources", type=Path, help="package resources; the runtime files sit beside the archive")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted dataset>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    args = parser.parse_args(argv)
-
-    dataset_id, separator, dataset_dir = args.dataset.partition("=")
-    if dataset_id != DATASET or not separator:
-        parser.error(f"--dataset must be {DATASET}=<directory>")
-
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
 def load_inputs(dataset_dir: Path) -> tuple[list[fleurs.Recording], list[np.ndarray]]:
-    """The measured recordings and their audio, read before timing starts."""
     recordings = fleurs.performance_recordings(dataset_dir)
     audio = [fleurs.read_audio(dataset_dir, recording) for recording in recordings]
 
@@ -65,8 +28,6 @@ def load_inputs(dataset_dir: Path) -> tuple[list[fleurs.Recording], list[np.ndar
 
 
 def measure_mla_stats(transcriber: ParakeetTdt_0_6b_V3, audio: np.ndarray) -> tuple[dict, dict]:
-    """Core's MLA layer and stage stats for the transcriber's encoder on the recording's first window, in the shape Core
-    saves them. Only these stats are kept, so Core's default sample count and duration serve."""
     options = pyneat.BenchmarkOptions()
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
@@ -86,7 +47,6 @@ def measure_mla_stats(transcriber: ParakeetTdt_0_6b_V3, audio: np.ndarray) -> tu
 def benchmark(
     transcriber: ParakeetTdt_0_6b_V3, recordings: list[fleurs.Recording], audio: list[np.ndarray]
 ) -> model_report.Report:
-    """Time the recordings one at a time, each with a fresh decoder, then collect the MLA stats and build the report."""
     measured = speech_performance.measure_transcription(
         speech_timing.timed_transcribe(transcriber.transcribe),
         audio,
@@ -108,7 +68,6 @@ def benchmark(
 
 
 def pipeline_description(config: dict) -> str:
-    """What the package runs on each recording, with the window runtime_config.json gives, and what is not timed."""
     left, chunk, right = (config[f"{part}_seconds"] for part in ("left", "chunk", "right"))
     return (
         f"The first {DATASET} recordings in filename order through the log-mel frontend, the encoder through the "
@@ -119,8 +78,11 @@ def pipeline_description(config: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    mpk = Path(args.mpk).resolve(strict=True)
+    args = parse_performance_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=<directory>")
+
+    mpk = args.mpk.resolve(strict=True)
     runtime_dir = runtime_directory(
         mpk, args.resources, component="model", folder="model", marker="runtime_config.json"
     )

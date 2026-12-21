@@ -11,7 +11,6 @@ import logging
 import os
 import shutil
 import tempfile
-from collections import defaultdict
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from math import prod
@@ -22,6 +21,7 @@ import numpy as np
 import onnx
 from model_registry.fetch import sha256_file
 from model_utils.compile import audit_single_mla_mpk, component_parameters
+from model_utils.onnx_graph import index_graph
 from onnx import helper
 from surgery import (
     CALIBRATION_PROMPT_ROWS,
@@ -69,24 +69,9 @@ def profile_parameters(model_dir: Path, profile_id: str) -> dict[str, dict[str, 
     return parameters
 
 
-def index_graph(
-    model: onnx.ModelProto,
-) -> tuple[dict[str, onnx.NodeProto], dict[str, list[onnx.NodeProto | None]]]:
-    """Map each tensor value to its producing operation and to every consumer (None for a graph output)."""
-    producers = {value: node for node in model.graph.node for value in node.output}
-    users: dict[str, list[onnx.NodeProto | None]] = defaultdict(list)
-    for node in model.graph.node:
-        for value in node.input:
-            users[value].append(node)
-    for output in model.graph.output:
-        users[output.name].append(None)
-
-    return producers, users
-
-
 def graph_ancestors(model: onnx.ModelProto, outputs: Sequence[str], stops: Collection[str]) -> set[str]:
     """Return the names of the operations that compute outputs, stopping at the values in stops."""
-    producers, _ = index_graph(model)
+    producers = index_graph(model).producers
     pending, found = list(outputs), set()
 
     while pending:
@@ -112,7 +97,7 @@ def annotate_precision(
     layout_ops: Collection[str] = LAYOUT_OPS,
 ) -> None:
     """Mark the selected operations and bf16_inputs BF16 and their first non-layout readers INT8, in place."""
-    _, users = index_graph(model)
+    users = index_graph(model).users
 
     def readers(value: str) -> list[onnx.NodeProto | None]:
         result: list[onnx.NodeProto | None] = []

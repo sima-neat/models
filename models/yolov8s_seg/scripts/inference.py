@@ -1,11 +1,6 @@
 """Segment objects in one image with YOLOv8s-seg on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into seg/. Then run
-
-    python inference.py --model-package-dir seg --input frame.jpg
-
-Each line lists a detection scoring at least 0.25: the zero-based class index, the score, the box corners in image
-pixels and the number of mask pixels.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/yolov8n_seg/scripts/inference.py
@@ -34,11 +29,7 @@ DISPLAY_SCORE = 0.25
 
 
 class Yolov8sSeg:
-    """Runs YOLOv8s-seg instance segmentation on a Modalix DevKit.
-
-    Attributes:
-        model: Configured pyneat.Model with Neat letterbox preprocessing and YoloV8Seg box decode.
-    """
+    """Runs YOLOv8s-seg instance segmentation on a Modalix DevKit."""
 
     NUM_CLASSES = 80
     IMAGE_SIZE = 640
@@ -52,16 +43,11 @@ class Yolov8sSeg:
     def __init__(
         self, model_package_dir: str | Path, *, max_frame_width: int = 1280, max_frame_height: int = 720
     ) -> None:
-        """Loads the model package and configures Neat preprocessing and box decode.
+        if max_frame_width < 1:
+            raise ValueError(f"max_frame_width must be a positive integer, got {max_frame_width!r}")
 
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB frame, in pixels, that infer() accepts.
-            max_frame_height: Tallest RGB frame, in pixels, that infer() accepts.
-        """
-        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if max_frame_height < 1:
+            raise ValueError(f"max_frame_height must be a positive integer, got {max_frame_height!r}")
 
         mpk = self._find_mpk(Path(model_package_dir))
 
@@ -93,21 +79,12 @@ class Yolov8sSeg:
         self.close()
 
     def close(self) -> None:
-        """Release the runner and keep the configured model available for benchmarking."""
         runner, self._runner = self._runner, None
         if runner is not None:
             runner.close()
 
     def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> Segmentations:
-        """Runs one synchronous pass on an RGB frame.
-
-        Args:
-            frame_rgb: HWC uint8 RGB image no larger than the configured frame capacity.
-            timeout_ms: Per-call inference timeout in milliseconds.
-
-        Returns:
-            The detections and their masks in frame pixels, best score first.
-        """
+        """Segment objects in an HWC uint8 RGB frame, returning owned boxes and frame-pixel masks best score first."""
         tensor = self.frame_tensor(frame_rgb)
         # Neat sizes its preprocessing buffers to the frame capacity set in the constructor.
         height, width = frame_rgb.shape[:2]
@@ -121,7 +98,7 @@ class Yolov8sSeg:
 
         try:
             outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run can leave the runner unusable, so the next call builds a new one.
             self.close()
             raise
@@ -133,7 +110,6 @@ class Yolov8sSeg:
 
     @staticmethod
     def frame_tensor(frame_rgb: np.ndarray) -> Any:
-        """Copy the RGB frame into the tensor that inference and both benchmarks take."""
         # A cast would turn a float frame scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
             raise ValueError(f"expected an HxWx3 uint8 RGB frame, got {frame_rgb.dtype} {list(frame_rgb.shape)}")
@@ -141,20 +117,12 @@ class Yolov8sSeg:
         # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
         if not frame_rgb.flags.writeable or frame_rgb.strides != (frame_rgb.shape[1] * 3, 3, 1):
             frame_rgb = frame_rgb.copy(order="C")
-        return pyneat.Tensor.from_numpy(
-            frame_rgb,
-            copy=True,
-            image_format=pyneat.PixelFormat.RGB,
-        )
+
+        return pyneat.Tensor.from_numpy(frame_rgb, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     @classmethod
     def detections(cls, outputs: list[Any], width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
-        """Read Neat's native BoxDecode result into owned arrays.
-
-        Returns:
-            The boxes of Segmentations for a width x height frame, and one uint8 160x160 mask per box. A mask
-            covers the letterboxed input, holds 255 times the mask probability and is zero outside the box.
-        """
+        """Return owned float32 [N, 6] frame-pixel boxes and uint8 [N, 160, 160] letterbox probability masks."""
         # Rounding a box can move its far corner one pixel past the frame.
         decoded = pyneat.decode_segmentation(outputs, clamp_to=(width, height), strict=True)
         if len(decoded) != 1:
@@ -171,7 +139,7 @@ class Yolov8sSeg:
             raise RuntimeError("YOLOv8s-seg returned non-finite detections")
 
         labels = boxes[:, 5]
-        if ((labels < 0) | (labels >= cls.NUM_CLASSES) | (labels != np.floor(labels))).any():
+        if ((labels < 0) | (labels >= cls.NUM_CLASSES)).any():
             raise RuntimeError("YOLOv8s-seg returned an invalid class index")
 
         return boxes, input_masks
@@ -213,44 +181,22 @@ class Yolov8sSeg:
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
-        """Find the single YOLOv8s-seg archive in the extracted package."""
         if not model_package_dir.is_dir():
-            hint = ". Unzip the downloaded package first" if model_package_dir.suffix.lower() == ".zip" else ""
-            raise FileNotFoundError(f"model package directory not found: {model_package_dir}{hint}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
-        if len(mpks) == 1:
-            mpk = mpks[0]
-            # Build names contain no underscores, so the last separator ends the model ID.
-            model_id, _, build = mpk.name.removesuffix("_mpk.tar.gz").rpartition("_")
-            if model_id == "yolov8s_seg" and build and mpk.is_file():
-                return mpk
+        mpks = [path for path in sorted(model_package_dir.glob("*_mpk.tar.gz")) if path.is_file()]
+        if len(mpks) != 1:
+            raise ValueError(f"expected one *_mpk.tar.gz in {model_package_dir}, found {len(mpks)}")
 
-        found = ", ".join(path.name for path in mpks) or "none"
-        raise ValueError(f"expected one yolov8s_seg_<build>_mpk.tar.gz in {model_package_dir}, found {found}")
+        return mpks[0]
 
 
 @dataclass(frozen=True, eq=False)
 class Segmentations:
-    """Detections in one frame, best score first, in owned arrays.
-
-    Attributes:
-        boxes: float32 (N, 6) rows [x1, y1, x2, y2, score, class_id]. Corners are whole frame pixels inside the
-            frame. Class IDs are zero-based indices in COCO category order.
-        masks: One bool array per box, in the same order, covering frame rows y1:y2 and columns x1:x2. Pixels
-            outside the box are unset.
-    """
+    """Owned float32 [N, 6] boxes [x1, y1, x2, y2, score, class_id] in whole frame pixels and per-box bool masks."""
 
     boxes: np.ndarray
     masks: tuple[np.ndarray, ...]
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -261,7 +207,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, required=True, help="one image file")
     args = parser.parse_args(argv)
 
-    image = _read_rgb(args.input)
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    image = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = image.shape[:2]
 
     try:

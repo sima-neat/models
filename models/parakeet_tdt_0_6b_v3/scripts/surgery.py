@@ -1,14 +1,6 @@
-"""Rewrite Parakeet TDT 0.6B v3's encoder in PyTorch for one fixed audio window, and export it with the predictor
-and the joiner.
+"""Rewrite Parakeet TDT 0.6B v3's encoder for one fixed audio window and export it with predictor and joiner.
 
-The encoder takes one window of log-mel features padded to a fixed length. Two more inputs carry the padding:
-`padding_masks` zeroes the padded frames after each subsampling convolution and before each block's depthwise
-convolution, and `attention_bias` keeps every block's attention off the padded rows. The predictor and the joiner
-are exported unchanged, as one LSTM step and one joint step.
-
-convert.py calls prepare_model on the fetched Hugging Face checkpoint directory, which exports the three graphs
-for WINDOW and writes runtime_config.json. convert.py then checks the graphs against the upstream model on seeded
-inputs. compile.py compiles the published graphs and imports only names from here.
+convert.py calls prepare_model and verifies parity. compile.py imports names and WINDOW.
 """
 
 from __future__ import annotations

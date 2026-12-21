@@ -1,23 +1,8 @@
-r"""Measure SuperPoint's keypoint repeatability and homography accuracy with its MPK on a Modalix board.
+"""Score SuperPoint's keypoint repeatability and homography accuracy on HPatches val on a DevKit.
 
-Run from /media/nvme/neat-tests/superpoint on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/superpoint/scripts/accuracy.py \
-        --mpk model=build/superpoint/w8a8/model/superpoint_w8a8_mpk.tar.gz \
-        --dataset hpatches-val=/media/nvme/datasets/hpatches-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 10 for a quick trial on a seeded subset.
-
-The HPatches evaluation (arXiv:1704.05939) pairs image 1 with images 2 to 6 using homographies H_1_k. This package
-differs from the paper's Table 4 protocol. It uses 106 validation sequences, stretches each image to 640x480 without
-preserving aspect ratio and rescales the homography. Neat's SuperPoint decoder uses the Magic Leap demo settings and
-keeps up to 1000 keypoints per image.
-
-Following SuperPoint (arXiv:1712.07629), repeatability counts projected keypoints with a neighbour within 3 pixels.
-For each reference descriptor, matching is one-way to the nearest target descriptor. OpenCV estimates a homography
-from those matches with RANSAC. A homography is correct if the projected image corners are within 3 pixels of the
-ground truth on average. Both metrics are means over the scored pairs.
+See docs/getting-started.md for DevKit setup. Evaluates 106 HPatches val sequences (image 1 vs images 2..6 stretched
+to 640x480 with rescaled homographies, Magic Leap demo decoder up to 1,000 keypoints) using 3 px repeatability and
+OpenCV RANSAC homography corner accuracy (arXiv:1704.05939, arXiv:1712.07629).
 """
 
 from __future__ import annotations
@@ -35,7 +20,8 @@ from keypoints import HEIGHT, WIDTH
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from utils.accuracy_helpers import load_sequence, parse_args, parse_mpks, prefetched, save_report
+from model_report.accuracy import parse_accuracy_args, parse_mpk, prefetched, save_accuracy_report
+from utils.accuracy_helpers import load_sequence
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -64,8 +50,6 @@ def load_dataset(dataset: Path, limit: int | None) -> list[Path]:
 
 
 def predict(extractor: Superpoint, sequences: list[Path]) -> tuple[dict[str, float], float, float]:
-    """Score each sequence as it arrives, timing loading, prediction and pair scoring together."""
-
     # One image at a time through infer(): a push/pull loop would copy its decoding and result checks here.
     def features_of(frame_rgb: np.ndarray) -> tuple:
         features = extractor.infer(frame_rgb)
@@ -91,7 +75,6 @@ def _inside(points: np.ndarray) -> np.ndarray:
 
 
 def repeatability(keypoints0: np.ndarray, keypoints1: np.ndarray, matrix: np.ndarray) -> float:
-    """Share of the keypoints both images can see that have a keypoint of the other image within the tolerance."""
     projected0 = project(keypoints0, matrix)
     projected1 = project(keypoints1, np.linalg.inv(matrix))
     seen0, seen1 = projected0[_inside(projected0)], keypoints1[_inside(projected1)]
@@ -106,7 +89,6 @@ def repeatability(keypoints0: np.ndarray, keypoints1: np.ndarray, matrix: np.nda
 
 
 def homography_correct(points0: np.ndarray, points1: np.ndarray, matrix: np.ndarray) -> bool:
-    """Estimate the homography from matched points with OpenCV's RANSAC and check where it puts the image corners."""
     if len(points0) < MIN_HOMOGRAPHY_MATCHES:
         return False
 
@@ -123,7 +105,6 @@ def homography_correct(points0: np.ndarray, points1: np.ndarray, matrix: np.ndar
 
 
 def score_pair(features0: tuple, features1: tuple, matrix: np.ndarray) -> dict[str, float]:
-    """Score the decoded features of one pair against its homography."""
     keypoints0, _, descriptors0 = features0
     keypoints1, _, descriptors1 = features1
 
@@ -141,11 +122,6 @@ def score_pair(features0: tuple, features1: tuple, matrix: np.ndarray) -> dict[s
 
 
 def evaluate(sequences: Iterator, count: int, features_of: Callable[[np.ndarray], tuple]) -> tuple[dict, float]:
-    """Score `count` sequences from load_sequence() with features_of(image) -> decoded features.
-
-    Images run one at a time on the calling thread. Each pair is scored on a CPU thread while the next image runs,
-    and the rows keep pair order. Returns the mean metrics over every pair and the mean keypoint count per image.
-    """
     rows = []
     pending = deque()
     scorer = ThreadPoolExecutor(SCORERS)
@@ -180,8 +156,8 @@ def evaluate(sequences: Iterator, count: int, features_of: Callable[[np.ndarray]
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(__doc__, argv)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
     sequences = load_dataset(args.dataset_dir, args.limit)
 
     with (
@@ -194,14 +170,14 @@ def main(argv: list[str] | None = None) -> int:
     ):
         metrics, keypoints, seconds = predict(extractor, sequences)
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         metrics,
         split=SPLIT,
         evaluated_samples=len(sequences) * len(TARGETS),
         available_samples=SEQUENCES * len(TARGETS),
-        keypoints_per_image=keypoints,
-        seconds=seconds,
+        details={"keypoints_per_image": keypoints, "seconds": round(seconds, 1)},
     )
 
     return 0

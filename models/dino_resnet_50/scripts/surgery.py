@@ -1,22 +1,12 @@
-"""Build DINO ResNet-50 for the MLA from its checkpoint and export it to ONNX.
-
-The network is torchvision's resnet50 without its classifier, with torchvision's module names so the checkpoint loads
-strictly, and the outputs convert.py checks the export against: the pooled layer4 features (class_embedding) and the
-layer4 features at each of the 7x7 positions (patch_embeddings). It is defined here a second time, as in the DINOv3
-ConvNeXt recipes, so that a change for the compiler is an edit to this module, which convert.py checks against
-torchvision's network. A ResNet needs no change, so this export computes exactly what torchvision's network computes.
-
-convert.py calls prepare_model and publishes the graph it returns, which compile.py compiles.
-"""
+"""Rebuild DINO ResNet-50 without its classifier and export its class and patch embeddings for convert.py."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from model_registry.dependencies import onnx_opset_version
-from utils import surgery_helpers as graph
+from model_utils.onnx_graph import fold_constants, synthetic_input, validate_export
 
 HIDDEN_SIZE = 2048
 PATCHES = 49
@@ -29,8 +19,6 @@ EXPORT_SEED = 123
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Rebuild the network from the checkpoint, export it to model.onnx in output_dir with its constants folded, and
-    check its interface. Returns the graph's path."""
     import torch
 
     network = load_network(source)
@@ -38,15 +26,15 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
     with torch.inference_mode():
         torch.onnx.export(
             network,
-            (torch.from_numpy(synthetic(EXPORT_SEED)),),
+            (torch.from_numpy(synthetic_input(EXPORT_SEED, INTERFACE[INPUT])),),
             str(output),
             input_names=[INPUT],
             output_names=list(OUTPUTS),
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    graph.fold_constants(output, INPUT, INTERFACE[INPUT])
-    graph.validate_export(output, INPUT, OUTPUTS, INTERFACE)
+    fold_constants(output, {INPUT: INTERFACE[INPUT]})
+    validate_export(output, {INPUT: INTERFACE[INPUT]}, {name: INTERFACE[name] for name in OUTPUTS})
     return output
 
 
@@ -60,8 +48,7 @@ def load_network(checkpoint: Path) -> Any:
 
 
 def build_network() -> Any:
-    """torchvision's resnet50 without its classifier, returning the class and patch embeddings. torch is imported
-    here so the module loads on a DevKit without it."""
+    # torch is imported inside so the module loads on a DevKit without it.
     import torch
     import torchvision
 
@@ -76,7 +63,3 @@ def build_network() -> Any:
             return self.avgpool(features).flatten(1), features.flatten(2).transpose(1, 2)
 
     return ResNet50Embeddings()
-
-
-def synthetic(seed: int) -> np.ndarray:
-    return np.random.RandomState(seed).standard_normal(INTERFACE[INPUT]).astype(np.float32)

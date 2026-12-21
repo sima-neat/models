@@ -1,30 +1,13 @@
-"""SuperGlue Outdoor's performance support: CLI parsing and reproducible feature-pair loading."""
+"""SuperGlue Outdoor's performance support: reproducible feature-pair loading."""
 
 from __future__ import annotations
 
-import argparse
 import random
 from pathlib import Path
 
 import numpy as np
 from calibration import dataset_root
 from inference import Features, SuperglueOutdoor
-
-
-def parse_args(argv: list[str] | None, description: str, dataset: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", type=Path, required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help=f"{dataset}=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    args = parser.parse_args(argv)
-
-    dataset_id, _, directory = args.dataset.partition("=")
-    if dataset_id != dataset or not directory:
-        parser.error(f"--dataset must be {dataset}=<extracted directory>, got {args.dataset}")
-
-    args.dataset_dir = Path(directory)
-
-    return args
 
 
 def _features(root: Path, name: str) -> Features:
@@ -39,7 +22,6 @@ def _features(root: Path, name: str) -> Features:
 
 
 def load_inputs(dataset: Path, images_file: str, pairs_file: str) -> tuple[tuple[str, str], Features, Features]:
-    """Pick a reproducible pair with 512 real keypoints in both images."""
     root = dataset_root(dataset)
     rows = (root / images_file).read_text(encoding="utf-8").splitlines()
     counts = {row.split()[0]: int(row.split()[4]) for row in rows}

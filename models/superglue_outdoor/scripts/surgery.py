@@ -1,15 +1,12 @@
-"""Build SuperGlue outdoor's matcher for the MLA from the pinned checkpoint and export it.
+"""Rebuild SuperGlue outdoor's matcher as 4D [1, C, 1, N] MLA operations up to Sinkhorn couplings and export to ONNX.
 
-The rebuilt matcher runs the keypoint encoder, the attentional GNN and the final projection of one image pair as
-4D, batch-one operations on [1, C, 1, N] tensors, and returns the Sinkhorn couplings: the descriptor scores bordered
-by the learned dustbin score. The application runs the Sinkhorn iterations and match extraction on the CPU.
-
-convert.py calls prepare_model on the fetched checkpoint and checks the export against transformers' own layers.
-compile.py compiles the published ONNX, and quantize.py marks a mixed build's BF16 regions.
+convert.py calls prepare_model and verifies parity. compile.py and quantize.py import interface constants.
 """
 
+import onnx
 from model_registry.dependencies import onnx_opset_version
-from utils import surgery_helpers as graph
+from model_utils.onnx_graph import fold_constants
+from utils.surgery_helpers import share_initializers
 
 # transformers' SuperGlueConfig default, which convert.py checks the exported couplings under.
 SINKHORN_ITERATIONS = 100
@@ -39,7 +36,7 @@ OUTPUT = {"couplings": [1, KEYPOINTS + 1, 1, KEYPOINTS + 1]}
 
 
 def prepare_model(checkpoint, output_dir):
-    """Export the rebuilt matcher of the checkpoint to model.onnx in output_dir; return its path."""
+    """Export the rebuilt matcher of the checkpoint to model.onnx in output_dir and return its path."""
     import torch
 
     torch.set_num_threads(4)
@@ -55,7 +52,8 @@ def prepare_model(checkpoint, output_dir):
         do_constant_folding=True,
         dynamo=False,
     )
-    graph.fold_constants(output_graph)
+    fold_constants(output_graph)
+    onnx.save(share_initializers(onnx.load(output_graph)), output_graph)
 
     return output_graph
 

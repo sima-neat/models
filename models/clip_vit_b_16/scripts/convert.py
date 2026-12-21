@@ -1,21 +1,6 @@
-"""Export CLIP ViT-B/16's image and text encoders from the pinned checkpoint with surgery.py, with the files the
-application and the compile read beside them.
+"""Export CLIP ViT-B/16's split image and text encoders, runtime tokenizer files, and fidelity prompts.
 
-surgery.py rewrites the image encoder in PyTorch, exports both encoders and splits them into one graph each. This
-script then compares each split graph with upstream CLIP on seeded images and fixed prompts. It writes upstream's
-tokenizer as it is, the token embedding table, and the 64 fidelity prompts. Every file is written to a temporary
-directory beside --output-dir, and only once every check passed are the outputs conversion.outputs in model.yaml
-declares moved into --output-dir.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/clip_vit_b_16 default build/clip_vit_b_16/onnx
-
-It writes the five conversion outputs into build/clip_vit_b_16/onnx and prints the passed check with the path of the
-first, build/clip_vit_b_16/onnx/image_encoder.onnx:
-
-    PyTorch/ONNX check of both encoders passed: <path>
+See docs/getting-started.md for conversion setup and commands.
 """
 
 from __future__ import annotations

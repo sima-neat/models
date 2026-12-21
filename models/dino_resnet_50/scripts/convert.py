@@ -1,20 +1,6 @@
-"""Rebuild DINO ResNet-50 from its pinned checkpoint with surgery.py, and check the exported graph against
-torchvision's network.
+"""Export DINO ResNet-50 from its pinned checkpoint with surgery.py and check it against torchvision.
 
-surgery.py writes torchvision's resnet50 without its classifier (fc is an identity, as facebookresearch/dino's
-eval_knn.py builds it) and exports it at 1x3x224x224, returning the global-average-pooled layer4 features
-(class_embedding, the embedding DINO's k-NN evaluation uses) and the same layer4 features at each of the 7x7 positions
-(patch_embeddings). This script runs torchvision's network with the checkpoint on the same seeded inputs, and moves
-model.onnx into --output-dir only once each output keeps the cosine similarity MIN_COSINE with it.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this script
-in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/dino_resnet_50 default build/dino_resnet_50/onnx
-
-It writes build/dino_resnet_50/onnx/model.onnx and prints
-
-    torchvision check passed on 4 synthetic inputs, least cosine similarity <cosine>: .../dino_resnet_50/onnx/model.onnx
+See docs/getting-started.md for conversion setup and commands.
 """
 
 import shutil
@@ -22,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import INPUT, INTERFACE, OUTPUTS, prepare_model, synthetic
+from surgery import INPUT, INTERFACE, OUTPUTS, prepare_model
 from utils.convert_helpers import compare_graph_with_torchvision
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -53,7 +39,6 @@ def convert(source, output_dir):
             input_name=INPUT,
             outputs=OUTPUTS,
             interface=INTERFACE,
-            synthetic=synthetic,
         )
 
         # Only a graph that passed the check reaches the output directory.
@@ -74,7 +59,6 @@ def validate_source(source):
 
 
 def load_model(source):
-    """torchvision's resnet50 without its classifier, with the checkpoint's weights."""
     import torch
 
     model = backbone()
@@ -84,7 +68,6 @@ def load_model(source):
 
 
 def backbone():
-    """torchvision's resnet50 without its classifier, as facebookresearch/dino builds it for evaluation."""
     import torch
     import torchvision
 
@@ -94,7 +77,6 @@ def backbone():
 
 
 def embeddings(model):
-    """The network returning the pooled class embedding and the per-position patch embeddings of layer4."""
     import torch
 
     class Embeddings(torch.nn.Module):

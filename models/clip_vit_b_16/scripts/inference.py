@@ -1,10 +1,6 @@
 """Score one image against text prompts with CLIP ViT-B/16 on a DevKit.
 
-Activate the PyNeat environment, install Pillow and tokenizers, and unzip the model package into clip/. Then run
-
-    python inference.py --model-package-dir clip --input frame.jpg --prompts '["a photo of a cat", "a photo of a dog"]'
-
-Each line prints one prompt and its cosine similarity to the image, best match first.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 from __future__ import annotations
@@ -31,12 +27,8 @@ except ModuleNotFoundError as error:
 class ClipVitB16:
     """Embeds RGB images and text prompts in CLIP ViT-B/16's shared space and compares them.
 
-    Call encode_text() once for the prompts, then pass the embeddings to infer() for each image. To keep image
-    embeddings, for example for search, call encode_image() and similarity() instead of infer().
-
-    Attributes:
-        image_encoder: Configured pyneat.Model for the image encoder, which returns one 512-value embedding.
-        text_encoder: Configured pyneat.Model for the text encoder, which returns one 512-value row per token.
+    Call encode_text() once for the prompts, then pass the embeddings to infer() for each image, or call
+    encode_image() and similarity() directly.
     """
 
     # The checkpoint's preprocessor_config.json: bicubic resize of the shorter side to 224, a centered 224x224 crop,
@@ -48,16 +40,9 @@ class ClipVitB16:
     CONTEXT_TOKENS = 77
     EMBEDDING_SIZE = 512
     END_OF_TEXT = 49_407
-    # Normalized float32 vectors have lengths within about 1e-6 of one. Raw encoder outputs are far from it.
-    UNIT_LENGTH_TOLERANCE = 1e-3
     INFERENCE_TIMEOUT_MS = 120_000
 
     def __init__(self, model_package_dir: str | Path) -> None:
-        """Checks the package and configures both encoders without running them.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-        """
         model_package_dir = Path(model_package_dir)
         archives = self._find_mpks(model_package_dir)
         text_assets = model_package_dir / "text_encoder"
@@ -92,7 +77,6 @@ class ClipVitB16:
         self.close()
 
     def close(self) -> None:
-        """Release both runners and keep the configured encoders available for benchmarking."""
         runners = (self._image_runner, self._text_runner)
         self._image_runner = self._text_runner = None
         for runner in runners:
@@ -100,29 +84,13 @@ class ClipVitB16:
                 runner.close()
 
     def infer(self, image: np.ndarray, text_embeddings: np.ndarray) -> np.ndarray:
-        """Scores one RGB image against prepared text embeddings.
-
-        Args:
-            image: HWC uint8 RGB image of any size.
-            text_embeddings: Float32 [N, 512] unit-length rows, such as from encode_text().
-
-        Returns:
-            Owned float32 [N] cosine similarities, from -1 to 1, in the row order of text_embeddings.
-        """
+        """Return float32 [N] cosine similarities in [-1, 1] for an HWC uint8 RGB image and [N, 512] unit texts."""
         image_embedding = self.encode_image(image)
 
         return self.similarity(image_embedding, text_embeddings)
 
     def encode_text(self, prompts: Sequence[str]) -> np.ndarray:
-        """Encodes prompts once, so every image can be compared with them.
-
-        Args:
-            prompts: Nonempty strings. The tokenizer shortens a prompt longer than 77 tokens and keeps its
-                end-of-text token.
-
-        Returns:
-            Read-only float32 [len(prompts), 512] unit-length embeddings in prompt order.
-        """
+        """Return owned float32 [len(prompts), 512] unit-length embeddings in prompt order (truncated to 77 tokens)."""
         prompts = self._validate_prompts(prompts)
 
         embeddings = np.empty((len(prompts), self.EMBEDDING_SIZE), np.float32)
@@ -134,54 +102,35 @@ class ClipVitB16:
 
             try:
                 outputs = self._text_runner.run(tensors, timeout_ms=self.INFERENCE_TIMEOUT_MS)
-            except Exception:
+            except BaseException:
                 # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
-                runner, self._text_runner = self._text_runner, None
-                runner.close()
+                self.close()
                 raise
 
             rows = self._output(outputs, "text encoder").reshape(self.CONTEXT_TOKENS, self.EMBEDDING_SIZE)
             # CLIP reads the row of the first end-of-text token, the largest ID in its vocabulary.
             embeddings[index] = self._normalized(rows[ids.argmax()], "text encoder")
 
-        embeddings.flags.writeable = False
-
         return embeddings
 
     def encode_image(self, image: np.ndarray) -> np.ndarray:
-        """Encodes one RGB image.
-
-        Args:
-            image: HWC uint8 RGB image of any size.
-
-        Returns:
-            Owned float32 [512] unit-length embedding.
-        """
+        """Return an owned float32 [512] unit-length embedding for an HWC uint8 RGB image."""
         tensors = self.image_inputs(image)
         if self._image_runner is None:
             self._image_runner = self.image_encoder.build(tensors)
 
         try:
             outputs = self._image_runner.run(tensors, timeout_ms=self.INFERENCE_TIMEOUT_MS)
-        except Exception:
+        except BaseException:
             # A failed or timed-out run may leave work on the runner, so the next call builds a fresh one.
-            runner, self._image_runner = self._image_runner, None
-            runner.close()
+            self.close()
             raise
 
         return self._normalized(self._output(outputs, "image encoder"), "image encoder")
 
     @classmethod
     def similarity(cls, image_embedding: np.ndarray, text_embeddings: np.ndarray) -> np.ndarray:
-        """Cosine similarity of one image embedding to each text embedding.
-
-        Args:
-            image_embedding: Float32 [512] unit-length vector from encode_image().
-            text_embeddings: Float32 [N, 512] unit-length rows, such as from encode_text().
-
-        Returns:
-            Owned float32 [N] similarities, from -1 to 1, in row order.
-        """
+        """Return float32 [N] cosine similarities in [-1, 1] between a [512] image and [N, 512] unit texts."""
         image_embedding = np.asarray(image_embedding, np.float32)
         text_embeddings = np.asarray(text_embeddings, np.float32)
         if image_embedding.shape != (cls.EMBEDDING_SIZE,):
@@ -192,37 +141,21 @@ class ClipVitB16:
                 f"expected text_embeddings of shape (N, {cls.EMBEDDING_SIZE}), got {text_embeddings.shape}"
             )
 
-        for name, values in (("image_embedding", image_embedding), ("text_embeddings", text_embeddings)):
-            lengths = np.linalg.norm(values, axis=-1)
-            # A NaN or infinite value fails the comparison too.
-            if not (np.abs(lengths - 1) <= cls.UNIT_LENGTH_TOLERANCE).all():
-                raise ValueError(f"{name} must hold finite unit-length vectors")
-
         return text_embeddings @ image_embedding
 
     def text_inputs(self, prompt: str) -> list[Any]:
-        """Tokenize one prompt and look up its token embeddings, the input encode_text() gives the text encoder."""
         (prompt,) = self._validate_prompts([prompt])
 
         return self._text_tensors(self._token_ids(prompt))
 
     @classmethod
     def image_inputs(cls, image: np.ndarray) -> list[Any]:
-        """Crop one RGB image on the CPU, the input encode_image() gives the image encoder."""
         cropped = cls.prepare_image(image)
 
         return [pyneat.Tensor.from_numpy(cropped, copy=True, image_format=pyneat.PixelFormat.RGB)]
 
     @classmethod
     def prepare_image(cls, image: np.ndarray) -> np.ndarray:
-        """CLIP's resize and crop: bicubic resize of the shorter side to 224, then a center crop. Neat normalizes it.
-
-        Args:
-            image: Nonempty HWC uint8 RGB image.
-
-        Returns:
-            Owned uint8 [224, 224, 3] RGB image.
-        """
         # The checkpoint's processor resizes with Pillow, whose bicubic filter antialiases when it shrinks.
         if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
             raise ValueError(f"expected a nonempty HWC uint8 RGB image, got {image.dtype} {image.shape}")
@@ -242,43 +175,21 @@ class ClipVitB16:
 
     @staticmethod
     def _find_mpks(model_package_dir: Path) -> dict[str, Path]:
-        """The image and text encoder MPKs of one build at the package root, left compressed."""
-        if model_package_dir.suffix.lower() == ".zip":
-            raise ValueError(f"unzip the downloaded package and pass the directory it creates, not {model_package_dir}")
-
         if not model_package_dir.is_dir():
-            raise NotADirectoryError(f"model package directory not found: {model_package_dir}")
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        roles = ("image_encoder", "text_encoder")
         archives: dict[str, Path] = {}
-        builds = set()
-
-        for archive in sorted(model_package_dir.glob("*_mpk.tar.gz")):
-            stem = archive.name.removesuffix("_mpk.tar.gz")
-            role = next((role for role in roles if stem.endswith(f"_{role}")), None)
-            if role is None or not archive.is_file() or not archive.match(f"clip_vit_b_16_?*_{role}_mpk.tar.gz"):
-                raise ValueError(f"not a clip_vit_b_16 image_encoder or text_encoder MPK: {archive}")
-
-            if role in archives:
-                raise ValueError(f"{role}: found both {archives[role]} and {archive}")
-
-            archives[role] = archive
-            builds.add(stem.removesuffix(f"_{role}"))
-
-        missing = [role for role in roles if role not in archives]
-        if missing:
-            raise FileNotFoundError(
-                f"{model_package_dir} holds no {' or '.join(missing)} MPK (*_{missing[0]}_mpk.tar.gz)"
-            )
-
-        if len(builds) > 1:
-            raise ValueError(f"the MPKs in {model_package_dir} come from different builds: {sorted(builds)}")
+        for role in ("image_encoder", "text_encoder"):
+            matches = sorted(model_package_dir.glob(f"*_{role}_mpk.tar.gz"))
+            if len(matches) != 1 or not matches[0].is_file():
+                found = ", ".join(path.name for path in matches) or "none"
+                raise ValueError(f"expected one *_{role}_mpk.tar.gz in {model_package_dir}, found {found}")
+            archives[role] = matches[0]
 
         return archives
 
     @classmethod
     def _load_tokenizer(cls, path: Path) -> Any:
-        """CLIP's tokenizer, truncated to 77 tokens with end-of-text kept last, and padded with end-of-text."""
         if not path.is_file():
             raise FileNotFoundError(f"missing CLIP tokenizer: {path}")
 
@@ -340,7 +251,6 @@ class ClipVitB16:
 
     @staticmethod
     def _validate_prompts(prompts: Sequence[str]) -> tuple[str, ...]:
-        """Return the prompts as a tuple, or raise ValueError unless there is at least one and each is nonempty."""
         if isinstance(prompts, str):
             raise ValueError("pass a list of prompts, not one string")
 
@@ -366,7 +276,7 @@ def _prompt_list(text: str) -> list[str]:
     return prompts
 
 
-def _parse_args(argv: list[str] | None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--model-package-dir", type=Path, required=True, help="directory created by unzipping the model package"
@@ -381,40 +291,22 @@ def _parse_args(argv: list[str] | None) -> tuple[argparse.ArgumentParser, argpar
         parser.error(f"expected one image file, got directory: {args.input}")
 
     try:
-        args.prompts = ClipVitB16._validate_prompts(args.prompts)
-    except ValueError as error:
-        parser.error(str(error))
-
-    return parser, args
-
-
-def _read_rgb(path: Path) -> np.ndarray:
-    """The image as HWC uint8 RGB, decoded with Pillow without applying its EXIF orientation."""
-    try:
-        with Image.open(path) as source:
-            return np.asarray(source.convert("RGB"))
-    except (OSError, UnidentifiedImageError) as error:
-        raise SystemExit(f"could not read image: {path} ({error})") from None
-
-
-def _print_scores(scores: np.ndarray, prompts: tuple[str, ...]) -> None:
-    for index in np.argsort(-scores, kind="stable"):
-        print(f"score={scores[index]:.4f} prompt={prompts[index]}")
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser, args = _parse_args(argv)
-
-    try:
+        prompts = ClipVitB16._validate_prompts(args.prompts)
         model = ClipVitB16(args.model_package_dir)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
     with model:
-        image = _read_rgb(args.input)
-        text_embeddings = model.encode_text(args.prompts)
+        try:
+            with Image.open(args.input) as source:
+                image = np.asarray(source.convert("RGB"))
+        except (OSError, UnidentifiedImageError) as error:
+            raise SystemExit(f"could not read image: {args.input} ({error})") from None
+
+        text_embeddings = model.encode_text(prompts)
         scores = model.infer(image, text_embeddings)
-        _print_scores(scores, args.prompts)
+        for index in np.argsort(-scores, kind="stable"):
+            print(f"score={scores[index]:.4f} prompt={prompts[index]}")
 
     return 0
 

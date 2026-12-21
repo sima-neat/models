@@ -1,8 +1,4 @@
-"""SegFormer preprocessing and COCO image selection, shared by compile.py, its fidelity check and the FP32 baseline.
-
-compile.py wraps the arrays prepare_calibration_data returns for the Model Compiler, and compares the quantized graph
-with the ONNX on fidelity_samples.
-"""
+"""Provide compile.py and baseline_accuracy.py with SegFormer-B0 preprocessing and COCO image selection."""
 
 from __future__ import annotations
 
@@ -31,10 +27,7 @@ CALIBRATION_SEED = 20261029
 
 
 def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
-    """Return the seeded cal2017 images as one NHWC float32 batch, in sampling order.
-
-    The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
-    """
+    """Return seeded cal2017 images as an NHWC float32 batch (the ONNX input is NCHW, AFE takes channels-last)."""
     names = calibration_names(dataset, sample_count)
     images = read_images(dataset, names)
 
@@ -42,7 +35,6 @@ def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
 
 
 def calibration_names(dataset: Path, count: int) -> list[str]:
-    """Return a seeded sample of the dataset's cal2017 images, in sampling order."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if count < 1 or len(names) < count:
         raise ValueError(f"cannot select {count} calibration images from {len(names)} {CALIBRATION_SPLIT} images")
@@ -76,7 +68,6 @@ def fidelity_samples(dataset: Path, selection: Mapping[str, Any]) -> list[np.nda
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
-    """val2017 images for the fidelity comparison, selected as model.yaml declares."""
     names = split_names(dataset, VALIDATION_SPLIT)
     if offset + samples > len(names):
         raise ValueError(f"fidelity selection needs {offset + samples} images, but {dataset} has {len(names)}")

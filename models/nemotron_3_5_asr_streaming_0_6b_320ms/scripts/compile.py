@@ -1,33 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile Nemotron 3.5 ASR Streaming's converted cached encoder with BF16 activations, and quantize its converted CPU
-predictor and joiner to INT8.
+"""Compile Nemotron 3.5 ASR Streaming 320 ms encoder to a Modalix MPK and quantize its CPU predictor and joiner to INT8.
 
-It takes one --model per conversion output: the encoder, predictor and joiner graphs, and the files the application
-reads. The package ships them unchanged, except runtime_config.json, which gains the encoder MPK's ports. Run it from
-the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the outputs the conversion wrote (step 4). The w8a16 build reads no calibration data.
-
-    python models/nemotron_3_5_asr_streaming_0_6b_320ms/scripts/compile.py \
-        --model build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx/model.onnx \
-        --model build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx/predictor.onnx \
-        --model build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx/joiner.onnx \
-        --model build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx/tokenizer.json \
-        --model build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx/processor_config.json \
-        --model build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx/frontend.npz \
-        --model build/nemotron_3_5_asr_streaming_0_6b_320ms/onnx/runtime_config.json \
-        --build-profile w8a16 \
-        --output-dir build/nemotron_3_5_asr_streaming_0_6b_320ms/w8a16
-
-It writes compile-outputs.json under build/nemotron_3_5_asr_streaming_0_6b_320ms/w8a16, and in its model folder:
-
-    nemotron_3_5_asr_streaming_0_6b_320ms_w8a16_mpk.tar.gz
-    predictor_cpu_int8.onnx
-    joiner_cpu_int8.onnx
-    tokenizer.json, processor_config.json, frontend.npz, runtime_config.json
-    NOTICE.txt
-
-Prepare a local build for inference in docs/local-development.md lays these files out as the package inference.py reads,
-and the benchmarks take the MPK as --mpk.
+See docs/getting-started.md for setup and commands, and docs/local-development.md to assemble a local package.
 """
 
 from __future__ import annotations
@@ -45,6 +19,7 @@ from model_utils.compile import (
     compiler_log_level,
     component_parameters,
     parse_arguments,
+    run_in_subprocess,
     temporary_build_dir,
 )
 from quantize import quantization_config, quantize_cpu_graph
@@ -57,7 +32,7 @@ from surgery import (
     RUNTIME_CONFIG_FILE,
     TOKENIZER_FILE,
 )
-from utils.compile_helpers import NOTICE_FILE, audit_mpk, find_encoder_mpk, run_in_subprocess, save_outputs
+from utils.compile_helpers import NOTICE_FILE, audit_mpk, find_encoder_mpk, save_outputs
 from utils.surgery_helpers import graph_interface
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -116,6 +91,7 @@ def compile_model(converted: dict[str, Path], profile_id: str, output_dir: Path)
 
 def compile_encoder(graph: Path, build_dir: Path, model_name: str, parameters: dict[str, Any]) -> None:
     """Load, quantize and compile the encoder graph into build_dir. compile_model runs it in its own process."""
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
     importer = onnx_source(str(graph), layout="NCHW", flexible_batch_size=False)
     loaded = load_model(importer, target=gen2_target)
     quantized = loaded.quantize(

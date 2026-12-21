@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 from model_registry.conversion import conversion_outputs
+from model_utils.onnx_graph import open_session
 from surgery import PROMPTS_FILE, TOKEN_EMBEDDINGS_FILE, TOKENIZER_FILE
 
 
@@ -22,14 +23,12 @@ def compare_with_checkpoint(
     rtol: float,
     atol: float,
 ) -> None:
-    """Compare the split image encoder and the split text encoder's end-of-text rows with upstream CLIP."""
-    import onnxruntime as ort
     import torch
 
     # The end-of-text token has the highest id in CLIP's vocabulary.
     prompt_ends = prompt_ids.argmax(-1)
-    image_encoder = ort.InferenceSession(str(graphs["image_encoder"]), providers=["CPUExecutionProvider"])
-    text_encoder = ort.InferenceSession(str(graphs["text_encoder"]), providers=["CPUExecutionProvider"])
+    image_encoder = open_session(graphs["image_encoder"])
+    text_encoder = open_session(graphs["text_encoder"])
 
     with torch.inference_mode():
         expected_image = clip.get_image_features(pixel_values=pixel_values)
@@ -51,19 +50,16 @@ def _text_features(clip: Any, input_ids: Any) -> Any:
 
 
 def write_application_files(checkpoint_dir: Path, clip: Any, converted_dir: Path) -> None:
-    """Write upstream's tokenizer as it is and the FP32 token embedding table the CPU looks tokens up in."""
     shutil.copyfile(checkpoint_dir / TOKENIZER_FILE, converted_dir / TOKENIZER_FILE)
     table = clip.text_model.embeddings.token_embedding.weight.detach().numpy()
     np.save(converted_dir / TOKEN_EMBEDDINGS_FILE, table, allow_pickle=False)
 
 
 def write_fidelity_prompts(prompt_ids: Any, prompt_embeds: Any, converted_dir: Path) -> None:
-    """Write the fidelity prompts' token embeddings and the position of each one's end-of-text token."""
     np.savez(converted_dir / PROMPTS_FILE, prompts=prompt_embeds.numpy(), ends=prompt_ids.argmax(-1).numpy())
 
 
 def publish_outputs(model_dir: Path, converted_dir: Path, output_dir: Path) -> None:
-    """Move every declared conversion output into a new output_dir."""
     names = conversion_outputs(model_dir)
     missing = [name for name in names if not (converted_dir / name).is_file()]
     if missing:

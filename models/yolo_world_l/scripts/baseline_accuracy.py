@@ -1,15 +1,6 @@
-r"""Score YOLO-World L's converted FP32 text encoder and detector on COCO val2017.
+"""Score YOLO-World L's converted FP32 text encoder and detector on COCO val2017.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up, with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of
-docs/getting-started.md writes. $dataset is a directory with val2017/ and annotations/instances_val2017.json.
-
-    python models/yolo_world_l/scripts/baseline_accuracy.py \
-        --model-dir build/yolo_world_l/onnx \
-        --dataset "coco-2017-val=$dataset" \
-        --output build/yolo_world_l/baseline
-
-It writes reference.json and reference-metrics.yaml to build/yolo_world_l/baseline.
+See docs/local-accuracy-development.md for host baseline setup and commands.
 
 The image selection, prompt names, category order and COCO scorer are accuracy.py's. The tokenizer, RGB reader and
 letterbox are calibration.py's, which YoloWorldL.prepare_image repeats on the CPU. The FP32 text encoder encodes the

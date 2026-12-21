@@ -1,34 +1,17 @@
-"""Provide compile.py and quantize.py with DETR ResNet-50's MPK auditing, ONNX region lookups and precision-annotation
-edits."""
+"""Provide quantize.py with DETR ResNet-50's ONNX region lookups and precision-annotation edits."""
 
 from __future__ import annotations
 
-import math
 from collections.abc import Collection, Sequence
-from pathlib import Path
 
 import onnx
-from model_utils.compile import audit_single_mla_mpk
 from onnx import helper
-from surgery import INPUT, INPUT_SHAPE, OUTPUT_SHAPES, OUTPUTS
 
 from utils import surgery_helpers as graph
 
-# MPK manifests record each public tensor's size in bytes. The MPK keeps the ONNX float32 interface.
-INPUT_BYTES = {INPUT: math.prod(INPUT_SHAPE) * 4}
-OUTPUT_BYTES = [math.prod(OUTPUT_SHAPES[name]) * 4 for name in OUTPUTS]
-
-
-def audit_mpk(archive: Path) -> None:
-    """Require the whole network on one MLA segment, with no host code, and the converted graph's float32 interface.
-
-    Every build profile ends in pass_through: the MPK returns the graph's float32 outputs unchanged.
-    """
-    audit_single_mla_mpk(archive, input_bytes=INPUT_BYTES, output_bytes=OUTPUT_BYTES, output_kernel="pass_through")
-
 
 def head_operations(lookup: graph.GraphIndex, outputs: Sequence[str]) -> list[onnx.NodeProto]:
-    """Every operation between the decoder's last LayerNorm and the two outputs."""
+    """Return every operation between the decoder's last LayerNorm and the outputs."""
     found: dict[str, onnx.NodeProto] = {}
     pending = list(outputs)
     while pending:
@@ -42,8 +25,6 @@ def head_operations(lookup: graph.GraphIndex, outputs: Sequence[str]) -> list[on
 
 
 def _projection_operations(lookup: graph.GraphIndex, value: str, layout_ops: Collection[str]) -> list[onnx.NodeProto]:
-    """The Linear layer (MatMul, Add) that projects an attention's Q, K or V, the layout operations that split it into
-    heads, and the position embedding it reads."""
     if value in lookup.constants:  # The first cross-attention's queries are a folded constant.
         return []
 
@@ -64,12 +45,9 @@ def _projection_operations(lookup: graph.GraphIndex, value: str, layout_ops: Col
 
 
 def attention_operations(lookup: graph.GraphIndex, layout_ops: Collection[str]) -> list[onnx.NodeProto]:
-    """Every attention block's Q, K and V projections, scores, softmax, weighted values, head merge and output
-    projection.
-
-    AFE runs a layout operation at the global precision unless it is marked, so the head split and merge inside a block
-    are marked too. The Split has eight outputs and cannot carry a mark; its slices take the precision of their input.
-    """
+    """Return every attention block's projections, head splits, scores, softmax, merge and output projection."""
+    # AFE runs a layout op at global precision unless marked, so head splits and merges are marked too.
+    # Split has eight outputs and cannot carry a mark, and its slices inherit their input precision.
     operations = []
     for softmax in [node for node in lookup.producers.values() if node.op_type == "Softmax"]:
         scale = graph.producer(lookup, softmax.input[0], "Mul")
@@ -86,7 +64,6 @@ def attention_operations(lookup: graph.GraphIndex, layout_ops: Collection[str]) 
 
 
 def residual_operations(lookup: graph.GraphIndex) -> list[onnx.NodeProto]:
-    """Every LayerNorm and the residual sum it normalizes."""
     operations = []
     for norm in [node for node in lookup.producers.values() if node.op_type == "LayerNormalization"]:
         operations.append(norm)
@@ -98,11 +75,7 @@ def residual_operations(lookup: graph.GraphIndex) -> list[onnx.NodeProto]:
 
 
 def ffn_operations(lookup: graph.GraphIndex) -> list[onnx.NodeProto]:
-    """Every layer's feed-forward network: two Linear layers (MatMul, Add) around a Relu.
-
-    The backbone's Relus read convolutions. The box head's MLP has the same shape as a feed-forward network, but
-    its second Linear feeds a Relu rather than a residual sum.
-    """
+    """Return every feed-forward network (two Linear layers around a Relu feeding a residual Add)."""
     operations = []
     for relu in [node for node in lookup.producers.values() if node.op_type == "Relu"]:
         expand = lookup.producers[relu.input[0]]
@@ -120,7 +93,6 @@ def ffn_operations(lookup: graph.GraphIndex) -> list[onnx.NodeProto]:
 
 
 def first_operations(lookup: graph.GraphIndex, value: str, layout_ops: Collection[str]) -> list[onnx.NodeProto]:
-    """The operations that read value, looking through layout operations."""
     operations = []
     for reader in lookup.users[value]:
         if reader is None:
@@ -136,7 +108,7 @@ def first_operations(lookup: graph.GraphIndex, value: str, layout_ops: Collectio
 
 
 def annotate_precision(model: onnx.ModelProto, marks: dict[str, str]) -> None:
-    """Annotate each marked operation's output with its precision for AFE, in place."""
+    """Insert AnnotatePrecision nodes after each marked operation's output for AFE, in place."""
     nodes = []
     for node in model.graph.node:
         nodes.append(node)

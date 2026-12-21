@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 from model_registry.dependencies import require_onnx_opset_version
+from model_utils.onnx_graph import prune
 from onnx import helper
 from preprocess import HEIGHT, WIDTH
 from utils import surgery_helpers as graph
@@ -48,7 +49,7 @@ def prepare_model(source: Path, output_dir: Path) -> Path:
 def replace_camera_token(model):
     """Replace the one-view camera-token ScatterND with Slice + Concat.
 
-    The first token is overwritten by a fixed learned token; every remaining
+    The first token is overwritten by a fixed learned token and every remaining
     patch token is retained. Concatenation expresses this without ScatterND.
     """
     shapes, constants, _, _ = graph.index(model)
@@ -174,7 +175,7 @@ def remove_redundant_layout_changes(model):
             permutation.ints.extend(first[axis] for axis in second)
         for name in node.output:
             producers[name] = node
-    graph.prune(model)
+    prune(model)
     graph.remove_identity_nodes(model, shapes, floats)
 
     return graph.finish(model)

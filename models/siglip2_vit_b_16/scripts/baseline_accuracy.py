@@ -1,20 +1,9 @@
-r"""Score SigLIP 2 ViT-B/16's converted FP32 encoders on ImageNet val with accuracy.py's zero-shot protocol.
+"""Score SigLIP 2 ViT-B/16's converted FP32 encoders on ImageNet val with accuracy.py's zero-shot protocol.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up, with models/siglip2_vit_b_16/scripts/requirements-accuracy.txt installed. --model-dir is the directory that
-step 4 of docs/getting-started.md writes. $dataset is a directory with val2012/ and annotations/.
-
-    python models/siglip2_vit_b_16/scripts/baseline_accuracy.py \
-        --model-dir build/siglip2_vit_b_16/onnx \
-        --dataset "imagenet-2012-val=$dataset" \
-        --output build/siglip2_vit_b_16/baseline
-
-It writes reference.json and reference-metrics.yaml to build/siglip2_vit_b_16/baseline.
-
-Use accuracy.py's image selection, text encoder check, 81 canonicalized prompt templates per class, class embeddings
-and ranking, and Siglip2VitB16's lowercasing tokenizer, token embedding table and Big Vision resize and crop on the
-CPU. ONNX Runtime runs the converted encoders, and the host normalizes the crop as Neat does on the DevKit, with the
-same mean and standard deviation. --validate-only scores the first selected image against the first class only.
+See docs/local-accuracy-development.md for host setup and commands. Shares accuracy.py's image selection,
+text encoder check, 81 canonicalized prompt templates per class, class embeddings, and ranking, plus
+Siglip2VitB16's lowercasing tokenizer, token embedding table, and Big Vision resize/crop. Replaces Neat with
+host normalization and ONNX Runtime inference.
 """
 
 from __future__ import annotations
@@ -29,8 +18,8 @@ import onnxruntime as ort
 from calibration import CLASS_NAMES
 from inference import Siglip2VitB16
 from model_report import embedding_baseline, onnx_baseline, preproc
+from model_report.accuracy import prefetched
 from surgery import GRAPH_FILES, TOKEN_EMBEDDINGS_FILE, TOKENIZER_FILE
-from utils.accuracy_helpers import prefetched
 
 
 class OnnxSiglip2VitB16(Siglip2VitB16):

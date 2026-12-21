@@ -1,20 +1,10 @@
-r"""Score RF-DETR Seg Small's converted FP32 backbone and decoder on COCO val2017 masks and boxes.
+"""Score RF-DETR Seg Small's converted FP32 backbone and decoder on COCO val2017 masks and boxes.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up. --model-dir is the directory that step 4 of docs/getting-started.md writes. $dataset is a directory with
-val2017/ and annotations/instances_val2017.json.
+See docs/local-accuracy-development.md for host baseline setup and commands.
 
-    python models/rf_detr_seg_small/scripts/baseline_accuracy.py \
-        --model-dir build/rf_detr_seg_small/onnx \
-        --dataset "coco-2017-val=$dataset" \
-        --output build/rf_detr_seg_small/baseline
-
-It writes reference.json and reference-metrics.yaml to build/rf_detr_seg_small/baseline.
-
-Use accuracy.py's image selection, RGB reader, COCO results and mask and box scorer, and RfDetrSegSmall's
-proposal selection and box and mask decoding with its default limits, as infer() runs them. Pillow's antialiased
-bilinear stretch stands in for Neat's, but rounds the resized image to whole pixel values, which Neat does not. ONNX
-Runtime runs the backbone and decoder in FP32.
+Shared with accuracy.py: image selection, RGB reader, COCO results and scorer, and RfDetrSegSmall's proposal
+selection and box/mask decoding with its default limits. Host replacements: Pillow antialiased bilinear stretch
+stands in for Neat preprocessing (rounding to whole pixels), and ONNX Runtime runs both components in FP32.
 """
 
 from __future__ import annotations

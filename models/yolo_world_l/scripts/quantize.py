@@ -1,17 +1,4 @@
-"""How YOLO-World L is quantized: the AFE configuration of each component, and the detector's BF16 region.
-
-compile.py imports this module, and no other stage does. The CLIP text encoder runs BF16 without calibration. The
-detector runs INT8, except the projection_attention region its build profile declares, which apply_mixed_precision
-marks BF16 on a copy of the converted detector graph:
-
-- the three class-projection convolutions that embed image features for matching with the prompts,
-- the operations between those embeddings and the class probability outputs,
-- the attention blocks that read the text embeddings, except their projection convolutions,
-- every operation that writes a detector output.
-
-The marked copy also annotates the text_embeddings input BF16, the precision the text encoder hands over, and
-marks the first operations that read the region or the text embeddings INT8, so the region ends there.
-"""
+"""Provide compile.py with YOLO-World L's quantization settings, detector BF16 marks, and post-quantization checks."""
 
 from __future__ import annotations
 
@@ -38,7 +25,6 @@ BF16_INPUTS = ("text_embeddings",)
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for one component. Only the INT8 detector calibrates."""
     from afe.apis.defines import (
         HistogramMSEMethod,
         MinMaxMethod,
@@ -98,7 +84,7 @@ def require_mixed_precision(quantized: Any, marks: dict[str, str]) -> None:
     """Fail when AFE quantized a marked detector operation at another precision, or matched no BF16 mark at all.
 
     Each AFE operation is matched to the marks of the source operations it names. An operation AFE fused from
-    sources on both sides of a region boundary must take one of their precisions; one with sources on one side must
+    sources on both sides of a region boundary must take one of their precisions, and one with sources on one side must
     take that side's precision.
     """
     from afe.core.configs import QuantizationPrecision
@@ -133,7 +119,6 @@ def require_mixed_precision(quantized: Any, marks: dict[str, str]) -> None:
 
 
 def _bf16_regions(profile_id: str, text_parameters: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
-    """Return the detector regions the build profile runs BF16, checking that its ID marks it mixed."""
     if "bf16_regions" in text_parameters:
         raise ValueError("only the detector declares bf16_regions")
 

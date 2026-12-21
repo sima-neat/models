@@ -1,16 +1,6 @@
-"""Rewrite Supertone's vector estimator and vocoder ONNX with surgery.py, and check each derived graph against
-the official graph in ONNX Runtime.
+"""Rewrite Supertonic 3's vector estimator and vocoder ONNX with surgery.py and verify parity in ONNX Runtime.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/supertonic_3 default build/supertonic_3/onnx
-
-It writes vector_estimator.onnx, vocoder.onnx and supertonic_runtime_data.npz under build/supertonic_3/onnx and
-prints
-
-    Seeded ONNX Runtime check against the official graphs passed (vector estimator max abs <error>, vocoder max abs
-    <error>): .../build/supertonic_3/onnx/vector_estimator.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import shutil

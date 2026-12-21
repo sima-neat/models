@@ -1,20 +1,7 @@
-r"""Score RAFT-Stereo realtime's converted FP32 graph on the Scene Flow finalpass test pairs, as accuracy.py scores
-the MPK.
+"""Score RAFT-Stereo (realtime)'s converted FP32 ONNX graph on the Scene Flow finalpass test pairs.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/raft_stereo_realtime/scripts/requirements-accuracy.txt
-
-    python models/raft_stereo_realtime/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset scene-flow-val=/path/to/scene-flow-val --output results
-
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's test list, pair reader and per-image EPE and D1-all over pixels with true disparity above 0 and
-under 192. The model class hands Neat the joined uint8 [left | right] frame, and Neat stretches it to 1920x540 and
-applies its ImageNet preset. Scene Flow views are already 960x540, so the stretch keeps every pixel, and the host
-scales the frame to [0, 1] and normalizes it with scene_flow's ImageNet mean and std in place of Neat's preset, so
-normalized values can round differently from the DevKit's. The frame then moves from HWC to the graph's NCHW layout.
-The baseline runs model.onnx, the graph the builds compile, in FP32; the graph pads the rows itself.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's test list, pair reader, and OpenStereo
+per-image EPE and D1-all scorer; replaces Neat with host ImageNet normalization and FP32 ONNX Runtime on model.onnx.
 """
 
 from __future__ import annotations

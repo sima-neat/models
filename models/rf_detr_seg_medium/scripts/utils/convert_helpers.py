@@ -1,11 +1,10 @@
-"""Provide convert.py with RF-DETR Seg Medium's config check, synthetic input, constant folding, export validation and
-comparison against PyTorch and the split graphs."""
+"""Provide convert.py with RF-DETR Seg Medium's config check, synthetic input and ONNX Runtime comparisons."""
 
 import json
 
 import numpy as np
 import onnx
-from model_registry.dependencies import require_onnx_opset_version
+from model_utils.onnx_graph import open_session
 from PIL import Image
 from surgery import (
     FEATURES,
@@ -33,43 +32,6 @@ def synthetic_image(processor, seed):
     """Return a seeded random image, preprocessed as the model expects."""
     image = Image.fromarray(np.random.RandomState(seed).randint(0, 256, (IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.uint8))
     return processor(images=image, return_tensors="pt")["pixel_values"]
-
-
-def fold_constants(path):
-    """Replace the export with its constants folded, which surgery.py matches on."""
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={INPUT: INPUT_SHAPE},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded RF-DETR export")
-
-    onnx.save(model, path)
-
-
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-
-    inputs = [value.name for value in model.graph.input]
-    outputs = [value.name for value in model.graph.output]
-    if inputs != [INPUT] or outputs != OUTPUTS:
-        raise ValueError(f"Expected input {INPUT} and outputs {OUTPUTS} in that order, got {inputs} and {outputs}")
-
-    for value in [*model.graph.input, *model.graph.output]:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            dtype = onnx.TensorProto.DataType.Name(tensor.elem_type)
-            raise ValueError(f"Expected {value.name} as FLOAT {INTERFACE[value.name]}, got {dtype} {shape}")
-
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
 
 
 def compare_with_pytorch(reference, export, samples, *, tolerance, tied_score_gap, rms_scaled_outputs):
@@ -121,10 +83,9 @@ def compare_split_with_export(export, backbone, decoder, sample, *, tolerance, t
     import onnxruntime as ort
 
     model, (_, indices) = with_selection_outputs(export)
-    export_session, backbone_session, decoder_session = (
-        ort.InferenceSession(graph, providers=["CPUExecutionProvider"])
-        for graph in (model, str(backbone), str(decoder))
-    )
+    export_session = ort.InferenceSession(model, providers=["CPUExecutionProvider"])
+    backbone_session = open_session(backbone)
+    decoder_session = open_session(decoder)
 
     *expected, selected = export_session.run([*OUTPUTS, indices], {INPUT: sample})
     features, scores, boxes = backbone_session.run(None, {INPUT: sample})

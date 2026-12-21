@@ -1,29 +1,18 @@
-r"""Measure SegFormer-B0's semantic segmentation on ADE20K's validation split with its MPK on a board.
+"""Measure SegFormer-B0's semantic segmentation on ADE20K's validation split with its MPK on a board.
 
-Run from /media/nvme/neat-tests/segformer_b0_ade_512 on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    ~/pyneat/bin/python models/segformer_b0_ade_512/scripts/accuracy.py \
-        --mpk model=build/segformer_b0_ade_512/w8a8_mixed/model/segformer_b0_ade_512_w8a8_mixed_mpk.tar.gz \
-        --dataset ade20k-val=/media/nvme/datasets/ade20k-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 100 for a quick trial on a seeded subset.
+See docs/getting-started.md for DevKit setup and accuracy commands.
 
 Evaluation protocol, after SegFormer's ADE20K evaluation (https://github.com/NVlabs/SegFormer) and the SceneParse150
 benchmark (https://github.com/CSAILVision/sceneparsing):
 
 - Split: the 2,000 ADE20K validation images, one image with its label map per sample, drawn by `subset.sample`
   when `--limit` is set.
-- Transforms: decode to RGB with Pillow ignoring EXIF orientation. Neat stretches each
-  image to 512x512 and applies ImageNet normalization.
+- Transforms: decode to RGB with Pillow ignoring EXIF orientation. Neat stretches each image to 512x512 and applies
+  ImageNet normalization.
 - Decoding: Neat decodes the 128x128 logits natively into a 1280x720 uint8 class-index map (0 to 149). Pillow
   nearest-neighbor sampling aligns each map to its label grid.
 - Metrics: one confusion matrix accumulated over the split. Label 0 (unlabeled or other) is ignored and labels
-  1 to 150 map to classes 0 to 149. mIoU is the mean, over the classes present in the labels or predictions, of
-  each class's intersection over union.
-
-inference.py's standalone CLI and performance.py read RGB inputs with OpenCV rather than Pillow, and
-baseline_accuracy.py interpolates FP32 ONNX logits bilinearly to the 1280x720 class map before argmax.
+  1 to 150 map to classes 0 to 149. mIoU is the mean over present classes of each class's intersection over union.
 """
 
 from __future__ import annotations
@@ -37,16 +26,16 @@ import numpy as np
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from PIL import Image
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
     log_progress,
-    max_image_size,
-    parse_args,
-    parse_mpks,
+    parse_accuracy_args,
+    parse_mpk,
     prefetched,
-    save_report,
+    save_accuracy_report,
 )
+from PIL import Image
+from utils.accuracy_helpers import max_image_size
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -95,10 +84,9 @@ def predict(model: SegformerB0Ade512, root: Path, images: Sequence[Path]) -> tup
         return frame, label_map(root, image)
 
     def collect() -> None:
-        """Score the oldest queued class map."""
         nonlocal counts, count
-        tensors, label = queue.pull()
-        aligned = align_to_label(model.class_map(tensors), label.shape)
+        (_, label), sample = queue.pull()
+        aligned = align_to_label(model.class_map(sample.tensors), label.shape)
         counts += confusion(aligned, label)
         count += 1
         log_progress(count, len(images), started)
@@ -116,7 +104,7 @@ def predict(model: SegformerB0Ade512, root: Path, images: Sequence[Path]) -> tup
                 tensor = model.frame_tensor(frame)
                 if queue.full:
                     collect()
-                queue.push(tensor, image.name, label)
+                queue.push(tensor, (image.name, label))
 
         queue.close_input()
         while queue.in_flight:
@@ -178,13 +166,12 @@ def evaluate(counts: np.ndarray) -> dict[str, float]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser, args = parse_args(argv, __doc__, DATASET)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must name {DATASET}=<directory>")
 
-    try:
-        root, images, available = load_dataset(args.dataset, args.limit)
-    except ValueError as error:
-        parser.error(str(error))
+    mpk = parse_mpk(args.mpk)
+    root, images, available = load_dataset(args.dataset_dir, args.limit)
 
     minimum = SegformerB0Ade512.FRAME_WIDTH, SegformerB0Ade512.FRAME_HEIGHT
     max_width, max_height = max_image_size(images, minimum)
@@ -198,15 +185,23 @@ def main(argv: list[str] | None = None) -> int:
         counts, inference_seconds = predict(model, root, images)
 
     measured = evaluate(counts)
-    save_report(
-        args,
+    protocol = (
+        "Neat preprocessing (512x512 stretch, ImageNet), single scale, native semantic decode to "
+        f"{model.output_width}x{model.output_height}, nearest-neighbor resize to label size"
+    )
+    save_accuracy_report(
+        args.output,
         DATASET,
-        SPLIT,
-        measured,
-        (model.output_width, model.output_height),
-        len(images),
-        available,
-        inference_seconds,
+        {"miou": measured["miou"]},
+        split=SPLIT,
+        evaluated_samples=len(images),
+        available_samples=available,
+        details={
+            "pixel_accuracy": round(measured["pixel_accuracy"], 4),
+            "classes_present": measured["classes"],
+            "protocol": protocol,
+            "inference_seconds": round(inference_seconds, 1),
+        },
     )
 
     return 0

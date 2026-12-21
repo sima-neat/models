@@ -1,20 +1,8 @@
-r"""Score SuperGlue Outdoor's converted FP32 ONNX on the YFCC100M val pairs with accuracy.py's pose scorer.
+"""Score SuperGlue Outdoor's converted FP32 ONNX graph on YFCC100M val pairs.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
-up, with models/superglue_outdoor/scripts/requirements-accuracy.txt installed. --model-dir is the directory that step 4
-of docs/getting-started.md writes. $dataset is a directory with manifest.json, annotations/images.txt,
-annotations/pairs_val.txt and the val/ features.
-
-    python models/superglue_outdoor/scripts/baseline_accuracy.py \
-        --model-dir build/superglue_outdoor/onnx \
-        --dataset "yfcc100m-keypoints-val=$dataset" \
-        --output build/superglue_outdoor/baseline
-
-It writes reference.json and reference-metrics.yaml to build/superglue_outdoor/baseline.
-
-Use accuracy.py's usable pairs and seeded draw, the stored SuperPoint keypoints, SuperglueOutdoor's input encoding,
-Sinkhorn matching and mutual-match threshold, and accuracy.py's pose AUC, match precision and matching score. Only the
-execution differs: ONNX Runtime takes the inputs channels-first and returns the couplings transposed.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's usable pairs and pose/epipolar scorer plus
+SuperglueOutdoor's input encoding and Sinkhorn matching; replaces Neat with channels-first FP32 ONNX Runtime on
+model.onnx.
 """
 
 from __future__ import annotations
@@ -42,8 +30,6 @@ def couplings_from_onnx(output: np.ndarray) -> np.ndarray:
 
 
 def matcher(session: ort.InferenceSession) -> accuracy.Infer:
-    """Match one pair of stored features, the callable accuracy.evaluate scores."""
-
     def infer(features_a: Features, features_b: Features) -> Matches:
         inputs = SuperglueOutdoor.matcher_inputs(features_a, features_b)
         feeds = {

@@ -1,12 +1,6 @@
 """Export the pinned ResNet-18 checkpoint (timm, torchvision's ImageNet weights) to a static ONNX graph.
 
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/resnet_18 default build/resnet_18/onnx
-
-It compares the graph with PyTorch, writes build/resnet_18/onnx/model.onnx and prints
-"PyTorch/ONNX check passed on 4 synthetic inputs: <path>". The graph compiles as exported, without graph surgery.
+See docs/getting-started.md for environment setup and commands.
 """
 
 import shutil
@@ -15,6 +9,7 @@ from pathlib import Path
 
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import fold_constants, synthetic_input, validate_export
 from utils import convert_helpers as helpers
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -40,8 +35,10 @@ def convert(source, output_dir):
     with tempfile.TemporaryDirectory(prefix="resnet_18-") as temporary:
         exported = Path(temporary) / "export.onnx"
         export_model(model, exported)
-        helpers.fold_constants(exported, "pixel_values", INTERFACE["pixel_values"])
-        helpers.validate_export(exported, INTERFACE, OUTPUTS)
+        fold_constants(exported, {"pixel_values": INTERFACE["pixel_values"]})
+        validate_export(
+            exported, {"pixel_values": INTERFACE["pixel_values"]}, {name: INTERFACE[name] for name in OUTPUTS}
+        )
         compare_outputs(model, exported)
 
         # Only a graph that passed every check reaches the output directory.
@@ -73,7 +70,7 @@ def load_model(source):
 def export_model(model, path):
     import torch
 
-    sample = helpers.synthetic_input(SEEDS[0], INTERFACE["pixel_values"])
+    sample = synthetic_input(SEEDS[0], INTERFACE["pixel_values"])
     with torch.inference_mode():
         torch.onnx.export(
             model,
@@ -87,7 +84,6 @@ def export_model(model, path):
 
 
 def compare_outputs(model, path):
-    """Run the seeded inputs through the timm model and the exported graph and require matching logits."""
     helpers.compare_with_pytorch(model, path, SEEDS, INTERFACE, OUTPUTS, rtol=RTOL, atol=ATOL)
 
 

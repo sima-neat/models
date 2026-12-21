@@ -7,6 +7,7 @@ import pytest
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model
+from model_utils.onnx_graph import validate_export
 
 OPSET = onnx_opset_version()
 DETECTOR_OUTPUTS = {f"bbox_dfl_s{stride}": [1, 64, 640 // stride, 640 // stride] for stride in (8, 16, 32)} | {
@@ -85,11 +86,17 @@ def test_export_must_have_the_declared_interface(tmp_path: Path, load_script, ca
     helpers = load_script("utils.convert_helpers")
     helper = onnx.helper
     name = "text_encoder.onnx"
-    interface = {key: list(shape) for key, shape in helpers.INTERFACES[name].items()}
-    if case == "shape":
-        interface["text_embeddings"] = [1, 512]
-    values = [helper.make_tensor_value_info(key, onnx.TensorProto.FLOAT, shape) for key, shape in interface.items()]
-    inputs, outputs = values[:-1], values[-1:]
+    expected_inputs, expected_outputs = helpers.INTERFACES[name]
+    actual_outputs = (
+        {"text_embeddings": [1, 512]} if case == "shape" else {k: list(v) for k, v in expected_outputs.items()}
+    )
+    inputs = [
+        helper.make_tensor_value_info(key, onnx.TensorProto.FLOAT, list(shape))
+        for key, shape in expected_inputs.items()
+    ]
+    outputs = [
+        helper.make_tensor_value_info(key, onnx.TensorProto.FLOAT, shape) for key, shape in actual_outputs.items()
+    ]
     if case == "order":
         inputs.reverse()
     opset = helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)
@@ -99,7 +106,7 @@ def test_export_must_have_the_declared_interface(tmp_path: Path, load_script, ca
     onnx.save(helper.make_model(graph, opset_imports=[opset], ir_version=10), tmp_path / name)
 
     if case == "valid":
-        helpers.validate_export(tmp_path / name)
+        validate_export(tmp_path / name, expected_inputs, expected_outputs)
     else:
         with pytest.raises(ValueError):
-            helpers.validate_export(tmp_path / name)
+            validate_export(tmp_path / name, expected_inputs, expected_outputs)

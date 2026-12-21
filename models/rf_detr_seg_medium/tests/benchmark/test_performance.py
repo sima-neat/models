@@ -172,7 +172,7 @@ def test_failed_prediction_stops_before_timing(
     segmenter.return_value.__enter__.return_value.infer.side_effect = RuntimeError("decoder timed out")
     monkeypatch.setattr(performance, SEGMENTER, segmenter)
     monkeypatch.setattr(
-        performance, "load_inputs", lambda dataset, images: (Path("frame.jpg"), np.zeros((720, 1280, 3)))
+        performance, "load_frame", lambda dataset, images: (Path("frame.jpg"), np.zeros((720, 1280, 3)))
     )
     monkeypatch.setattr(performance, "benchmark", MagicMock())
     args = ["--dataset", f"coco={tmp_path}", "--output", str(tmp_path)]

@@ -32,19 +32,18 @@ def test_drain_checks_eos_counts_and_accepts_optional_sample(performance_script)
 
 @pytest.mark.parametrize("count", [0, 1, 3])
 def test_decoding_a_frame_needs_both_decoder_heads(load_script, count):
-    detector = object.__new__(load_script("inference").DfineN)
+    pytest.importorskip("onnxruntime")
+    baseline = load_script("baseline_accuracy")
 
     with pytest.raises(RuntimeError, match="pred_boxes and pred_logits"):
-        detector.decode_boxes([object()] * count, 1280, 720)
+        baseline.decode_boxes([object()] * count, 1280, 720)
 
 
 def run_main(performance_script, monkeypatch, tmp_path, detector_class):
     """Run main() on two staged MPKs with the selected frame and a stand-in detector class."""
     frame = np.zeros((720, 1280, 3), np.uint8)
     monkeypatch.setattr(performance_script, "DfineN", detector_class)
-    monkeypatch.setattr(
-        performance_script, "load_inputs", lambda dataset, images_dir="val2017": (Path("frame.jpg"), frame)
-    )
+    monkeypatch.setattr(performance_script, "load_frame", lambda dataset, subdir="val2017": (Path("frame.jpg"), frame))
     args = ["--dataset", f"coco-2017-val={tmp_path}", "--output", str(tmp_path / "report")]
     for role in ("backbone", "decoder"):
         mpk = tmp_path / f"dfine_n_w16a16_{role}_mpk.tar.gz"

@@ -162,7 +162,9 @@ def test_inference_cli_prints_detections_for_an_image_above_720p(
     np.testing.assert_array_equal(built[0].inputs[0][0][0, 0], [3, 2, 1])
 
 
-def test_image_readers_keep_the_same_rgb_pixels_and_ignore_exif_rotation(load_script, tmp_path) -> None:
+def test_image_readers_keep_the_same_rgb_pixels_and_ignore_exif_rotation(
+    load_script, runners, package, tmp_path
+) -> None:
     pytest.importorskip("cv2")
     image = pytest.importorskip("PIL.Image")
     from model_inputs import frame
@@ -173,7 +175,9 @@ def test_image_readers_keep_the_same_rgb_pixels_and_ignore_exif_rotation(load_sc
     pixels = np.random.default_rng(0).integers(0, 256, (42, 93, 3), dtype=np.uint8)
     image.fromarray(pixels).save(path, exif=exif)
 
-    application = load_script("inference")._read_rgb(path)
+    built = runners(boxes_for)
+    assert load_script("inference").main(["--model-package-dir", str(package), "--input", str(path)]) == 0
+    application = built[0].inputs[0][0]
     scored = load_script("accuracy").read_rgb(path, {"width": 93, "height": 42})
     benchmark = frame.read_rgb(path)
 

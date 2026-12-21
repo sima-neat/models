@@ -1,12 +1,4 @@
-"""How SuperGlue outdoor's matcher is quantized: the Model Compiler configuration for each precision, the BF16 regions
-a W8A8 build marks, and the post-quantization check that verifies the compiler kept the attention softmaxes BF16.
-
-compile.py imports this module, and no other stage does. w8a8_mixed quantizes with the W8A8 configuration and marks
-the operations of its bf16_regions on a copy of the converted graph to run BF16; the converted graph stays unmarked,
-so the check against FP32 runs it in ONNX Runtime. Each region is found by the names the export gives its operations,
-and a region without its expected number of operations stops the build, so a changed export cannot silently mark the
-wrong operations.
-"""
+"""Provide compile.py with SuperGlue outdoor quantization settings, BF16 regions, and mixed-precision checks."""
 
 from __future__ import annotations
 
@@ -99,7 +91,7 @@ def bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
         raise ValueError(f"bf16_regions must name distinct regions of a W8A8 build: {regions}")
     unknown = sorted(set(regions) - set(BF16_REGIONS))
     if unknown:
-        raise ValueError(f"unknown BF16 regions {unknown}; choose from {list(BF16_REGIONS)}")
+        raise ValueError(f"unknown BF16 regions {unknown}, choose from {list(BF16_REGIONS)}")
     if bool(regions) != ("mixed" in profile_id.split("_")):
         raise ValueError(f"build profile {profile_id!r} must have the mixed token exactly when it has bf16_regions")
     return regions

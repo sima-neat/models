@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from model_utils.onnx_graph import open_session, synthetic_input
 
 
 def validate_config(directory: Path, architecture: str, hidden_size: int) -> None:
@@ -29,8 +30,6 @@ def compare_embeddings(
     outputs: Iterable[str],
     min_cosine: float,
 ) -> float:
-    """Each output must have timm's shape, be finite and keep at least min_cosine with timm's output. Returns the
-    least cosine similarity of an output."""
     similarities = []
     for name, want, got in zip(outputs, expected, actual, strict=True):
         if got.shape != want.shape or not np.isfinite(got).all():
@@ -49,19 +48,15 @@ def compare_graph_with_timm(
     min_cosine: float,
     inputs: Mapping[str, list[int]],
     outputs: Mapping[str, list[int]],
-    synthetic_pixels: Callable[[int], np.ndarray],
 ) -> float:
-    """Run timm's DINOv3 and the graph on each seeded input; return the least cosine similarity of an output."""
-    import onnxruntime as ort
+    """Run timm's DINOv3 and the graph on each seeded input and return the least cosine similarity."""
     import torch
 
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
+    session = open_session(graph)
     (input_name,) = inputs
     similarities = []
     for seed in seeds:
-        pixels = synthetic_pixels(seed)
+        pixels = synthetic_input(seed, inputs[input_name])
         with torch.inference_mode():
             expected = [output.numpy() for output in reference(torch.from_numpy(pixels))]
         actual = session.run(list(outputs), {input_name: pixels})

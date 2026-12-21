@@ -1,24 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted NetVLAD ONNX into one Modalix MPK and measure its descriptor fidelity against it.
+"""Compile NetVLAD's converted ONNX into a Modalix MPK and measure its descriptor fidelity.
 
-Run it from the repository root in a Model Compiler environment with this checkout's tools installed (step 5 of
-docs/getting-started.md), on the ONNX the conversion wrote (step 4). $calibration is the pitts30k-cal archive that step
-3 fetches, or a directory with at least 55 .jpg images under pitts30k/images/. It is both datasets: every build
-calibrates on images 0 to 19 of a seeded shuffle, and fidelity compares images 50 to 54.
-
-    python models/netvlad/scripts/compile.py \
-        --model build/netvlad/onnx/model.onnx \
-        --build-profile w8a8_mixed \
-        --dataset "$calibration" \
-        --fidelity-dataset "$calibration" \
-        --output-dir build/netvlad/w8a8_mixed
-
-w8a8_mixed stops unless the compiler ran the encoder's 12 convolutions before conv5_3 in INT8. It writes
-
-    build/netvlad/w8a8_mixed/model/netvlad_w8a8_mixed_mpk.tar.gz
-    build/netvlad/w8a8_mixed/fidelity.json
-
-inference.py reads the model folder as the package, and the benchmarks take the MPK as --mpk.
+See docs/getting-started.md for compile setup and commands.
 """
 
 from __future__ import annotations
@@ -67,7 +50,6 @@ COMPONENT_ID = "model"
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
-    """Quantize and compile the converted graph for one build profile; return its audited MPK and quantized model."""
     if dataset is None:
         raise ValueError(
             "every build calibrates; pass the dataset-registry --dataset archive or an equivalent directory"
@@ -131,7 +113,6 @@ def measure_fidelity(
     config: dict[str, Any],
     profile_id: str,
 ) -> dict[str, Any]:
-    """Compare the quantized graph's descriptors with the converted graph's on the declared images."""
     samples = fidelity_samples(dataset, config["selection"])
     compared = []
 

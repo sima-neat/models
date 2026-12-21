@@ -1,10 +1,4 @@
-"""Adapt SigLIP 2 in PyTorch, export ONNX and split its image and text encoders.
-
-convert.py calls prepare_model on the fetched checkpoint. prepare_model exports both encoders as one graph and
-splits it into image_encoder.onnx and text_encoder.onnx, the graphs the conversion publishes and compile.py compiles.
-The image and text encoders return their raw embeddings. The text encoder starts after token lookup,
-which the CPU performs, and pools the last of its 64 tokens. ImageNet scoring stays in accuracy.py.
-The conversion also publishes prompts.npz, 64 prompts for text-encoder fidelity checks against FP32.
+"""Adapt SigLIP 2 ViT-B/16 in PyTorch, export ONNX, and split its image and text encoders for convert.py.
 
 To regenerate the committed runtime probes, use --checkpoint <fetched model.safetensors> --text-check check.npz
 --onnx <converted text_encoder.onnx>, with the converted prompts.npz beside it, and update TEXT_CHECK_SHA256 in
@@ -22,6 +16,7 @@ from pathlib import Path
 import numpy as np
 from calibration import CLASS_NAMES
 from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants, open_session, validate_export
 from utils import surgery_helpers as graph
 
 IMAGE_SIZE = 224
@@ -79,8 +74,6 @@ GRAPH_FILES = {component: f"{component}.onnx" for component in COMPONENT_GRAPHS}
 
 
 def prepare_model(source, output_dir):
-    """Adapt SigLIP 2 in PyTorch, export it, and split the independent encoders into output_dir. Returns the path
-    of each encoder graph."""
     import torch
 
     torch.set_num_threads(4)
@@ -94,7 +87,6 @@ def prepare_model(source, output_dir):
 
 
 def load_siglip(source):
-    """Load upstream SigLIP 2 from the fetched checkpoint file and its processor from the files beside it."""
     from safetensors.torch import load_file
     from transformers import AutoProcessor, SiglipConfig, SiglipModel
 
@@ -117,7 +109,6 @@ def validate_config(directory):
 
 
 def prepare_prompts(siglip, tokenizer):
-    """Prepare the fixed token IDs and embeddings used for export and fidelity checks."""
     import torch
 
     prompt_ids = tokenize(tokenizer, fidelity_prompts())
@@ -177,7 +168,6 @@ def seeded_images():
 
 
 def export_onnx(model, pixel_values, prompt_embeds, output):
-    """Export the fixed interface and fold constant ONNX expressions."""
     import torch
 
     with torch.inference_mode():
@@ -190,20 +180,13 @@ def export_onnx(model, pixel_values, prompt_embeds, output):
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    graph.fold_constants(output, INTERFACE, INPUTS)
-    validate_export(output)
-
-
-def validate_export(path):
-    """Require one self-contained float32 ONNX graph with SigLIP 2's declared interface."""
-    graph.validate_export(path, INTERFACE, INPUTS, OUTPUTS)
+    input_shapes = {name: INTERFACE[name] for name in INPUTS}
+    output_shapes = {name: INTERFACE[name] for name in OUTPUTS}
+    fold_constants(output, input_shapes)
+    validate_export(output, input_shapes, output_shapes)
 
 
 def write_text_check(checkpoint, text_encoder_graph, output):
-    """Write the text-encoder check: each check prompt's token IDs, the token embedding rows they use, and each
-    prompt's text embedding from the converted FP32 text encoder."""
-    import onnxruntime as ort
-
     siglip, processor = load_siglip(checkpoint)
     tokenizer = processor.tokenizer
 
@@ -222,7 +205,7 @@ def write_text_check(checkpoint, text_encoder_graph, output):
     def lookup(ids):
         return np.stack([rows[token] for token in ids.tolist()])
 
-    session = ort.InferenceSession(str(text_encoder_graph), providers=["CPUExecutionProvider"])
+    session = open_session(text_encoder_graph)
 
     def text_embeds(token_embeds):
         (embeds,) = session.run(["text_embeds"], {"token_embeds": token_embeds[None]})

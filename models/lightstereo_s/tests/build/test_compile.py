@@ -185,17 +185,20 @@ def _export(surgery: ModuleType, case: str) -> onnx.ModelProto:
 
 @pytest.mark.parametrize("case", ["valid", "opset", "two_inputs", "shape", "shape_arithmetic"])
 def test_export_must_keep_the_stereo_interface_without_index_arithmetic(
-    tmp_path: Path, case: str, surgery: ModuleType, load_script: Callable[[str], ModuleType]
+    tmp_path: Path, case: str, surgery: ModuleType
 ) -> None:
-    helpers = load_script("utils.surgery_helpers")
+    from model_utils.onnx_graph import validate_export
+
     path = tmp_path / "model.onnx"
     onnx.save(_export(surgery, case), path)
+    inputs = {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]}
+    outputs = {surgery.OUTPUT: surgery.INTERFACE[surgery.OUTPUT]}
 
     if case == "valid":
-        helpers.validate_export(path, surgery.INTERFACE, surgery.FORBIDDEN_OPS)
+        validate_export(path, inputs, outputs, forbidden_ops=surgery.FORBIDDEN_OPS)
     else:
         with pytest.raises(ValueError):
-            helpers.validate_export(path, surgery.INTERFACE, surgery.FORBIDDEN_OPS)
+            validate_export(path, inputs, outputs, forbidden_ops=surgery.FORBIDDEN_OPS)
 
 
 def _readout_export(path: Path) -> Path:

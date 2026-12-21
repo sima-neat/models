@@ -1,10 +1,6 @@
-"""Run D-FINE Nano object detection on a DevKit.
+"""Run D-FINE Nano object detection on a Modalix DevKit.
 
-Activate the PyNeat environment and unzip the model package into dfine_n/. Then run
-
-    python inference.py --model-package-dir dfine_n --input frame.jpg
-
-Each detection lists the COCO category ID, confidence score and box corners in image pixels, best score first.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 # Copied from models/rf_detr_nano/scripts/inference.py
@@ -18,7 +14,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-# The FP32 baseline uses the query selection and box decoding on hosts without PyNeat.
+# The FP32 baseline uses query selection and constants on hosts without PyNeat.
 try:
     import pyneat
 except ModuleNotFoundError as error:
@@ -28,12 +24,7 @@ except ModuleNotFoundError as error:
 
 
 class DfineN:
-    """Runs a backbone, CPU query selection and a transformer decoder to detect objects in RGB frames.
-
-    Attributes:
-        backbone: The backbone model. Neat stretches each frame to 640x640 and scales it to [0, 1].
-        decoder: The decoder model. It reads the backbone's attention memory and the selected queries.
-    """
+    """Runs D-FINE Nano backbone, CPU query selection, and transformer decoder on RGB frames."""
 
     # The backbone scores this many proposals, and the decoder takes the best QUERY_COUNT of them.
     PROPOSALS = 2_000
@@ -51,16 +42,11 @@ class DfineN:
     def __init__(
         self, model_package_dir: str | Path, *, max_frame_width: int = 1280, max_frame_height: int = 720
     ) -> None:
-        """Configures both components from an extracted model package.
+        if max_frame_width < 1:
+            raise ValueError(f"max_frame_width must be a positive integer, got {max_frame_width!r}")
 
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB frame the backbone accepts, in pixels.
-            max_frame_height: Tallest RGB frame the backbone accepts, in pixels.
-        """
-        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if max_frame_height < 1:
+            raise ValueError(f"max_frame_height must be a positive integer, got {max_frame_height!r}")
 
         backbone, decoder = self._find_mpks(Path(model_package_dir))
 
@@ -109,7 +95,6 @@ class DfineN:
         self.close()
 
     def close(self) -> None:
-        """Closes explicit runners while keeping self.backbone and self.decoder alive."""
         decoder, backbone = self._decoder_runner, self._backbone_runner
         self._decoder_runner = self._backbone_runner = None
 
@@ -121,18 +106,9 @@ class DfineN:
                 backbone.close()
 
     def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> np.ndarray:
-        """Runs one synchronous detection pass through backbone, CPU query selection, and decoder.
+        """Detect objects in an HWC uint8 RGB frame, returning owned float32 [N, 6] rows.
 
-        Args:
-            frame_rgb: HWC uint8 RGB image no larger than max_frame_width by max_frame_height.
-            timeout_ms: Per-component inference timeout in milliseconds.
-
-        Returns:
-            Owned float32 array of shape [N, 6] with rows [x1, y1, x2, y2, score, category_id] in frame pixels,
-            best score first. N is at most QUERY_COUNT.
-
-        Raises:
-            ValueError: If the frame is not HWC uint8 RGB or exceeds the frame limits.
+        Each row holds [x1, y1, x2, y2, score, category_id] in frame pixels, best score first.
         """
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or not frame_rgb.size:
             raise ValueError(f"expected an HWC uint8 RGB frame, got {frame_rgb.dtype} {frame_rgb.shape}")
@@ -165,15 +141,7 @@ class DfineN:
 
     @classmethod
     def decoder_inputs(cls, outputs: list[Any]) -> list[Any]:
-        """Pass the attention memory on unchanged and copy the selected queries to the decoder's EV74 memory.
-
-        Args:
-            outputs: The backbone's attention memory, query content, proposal scores and reference logits.
-
-        Returns:
-            The attention memory, the selected query content and the selected reference logits. The memory stays
-            the backbone's output buffer, so keep these inputs until the decoder has consumed them.
-        """
+        """Forward the backbone attention memory and copy the selected queries to decoder input tensors."""
         if len(outputs) != 4:
             raise RuntimeError(
                 "expected the backbone's attention memory, query content, proposal scores and reference logits, "
@@ -198,11 +166,11 @@ class DfineN:
 
     @staticmethod
     def frame_tensor(frame_rgb: np.ndarray) -> Any:
-        """Copy an RGB frame to the memory the backbone reads."""
         frame_rgb = np.ascontiguousarray(frame_rgb, dtype=np.uint8)
         # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
         if not frame_rgb.flags.writeable or 0 in frame_rgb.strides:
             frame_rgb = frame_rgb.copy(order="C")
+
         return pyneat.Tensor.from_numpy(
             frame_rgb,
             copy=True,
@@ -214,17 +182,7 @@ class DfineN:
     def select_top_queries(
         cls, scores: np.ndarray, content: np.ndarray, references: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Match calibration.select_top_queries: gather the best QUERY_COUNT rows, breaking ties by lower index.
-
-        Args:
-            scores: Float32 proposal scores of shape (1, PROPOSALS).
-            content: Float32 query content of shape (1, PROPOSALS, QUERY_WIDTH).
-            references: Float32 reference logits of shape (1, PROPOSALS, 4).
-
-        Returns:
-            Owned query content of shape (1, QUERY_COUNT, QUERY_WIDTH) and reference logits of shape
-            (1, QUERY_COUNT, 4), in descending score order.
-        """
+        """Gather the best QUERY_COUNT query content and reference rows, breaking ties by lower index."""
         expected = {
             "scores": (1, cls.PROPOSALS),
             "content": (1, cls.PROPOSALS, cls.QUERY_WIDTH),
@@ -246,16 +204,7 @@ class DfineN:
 
     @classmethod
     def detections(cls, outputs: list[Any], width: int, height: int) -> np.ndarray:
-        """Read Neat's DetrFocal BoxDecode result, rescale to image pixels, drop empty boxes and map COCO IDs.
-
-        Args:
-            outputs: Decoder output tensors carrying DetrFocal BoxDecode results on the virtual canvas.
-            width: Image width in pixels.
-            height: Image height in pixels.
-
-        Returns:
-            Owned float32 array of shape [N, 6] with rows [x1, y1, x2, y2, score, category_id], best score first.
-        """
+        """Read Neat's DetrFocal BoxDecode result, rescale to image pixels, drop empty boxes and map COCO IDs."""
         decoded = pyneat.decode_bbox(outputs, strict=True)
         if len(decoded) != 1:
             raise RuntimeError(f"expected one detection tensor from DetrFocal BoxDecode, got {len(decoded)}")
@@ -272,7 +221,7 @@ class DfineN:
         boxes[:, [1, 3]] = np.clip(boxes[:, [1, 3]] * (height / cls.BOX_DECODE_CANVAS), 0, height)
 
         labels = boxes[:, 5]
-        if ((labels < 0) | (labels >= cls.CLASSES) | (labels != np.floor(labels))).any():
+        if ((labels < 0) | (labels >= cls.CLASSES)).any():
             raise ValueError("D-FINE Nano returned an invalid class index")
 
         non_empty = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
@@ -280,56 +229,6 @@ class DfineN:
         boxes[:, 5] = np.asarray(cls.CATEGORY_IDS, np.float32)[boxes[:, 5].astype(np.int64)]
 
         return boxes
-
-    @classmethod
-    def decode_boxes(cls, outputs: list[Any], width: int, height: int) -> np.ndarray:
-        """Decodes the decoder's outputs into float32 [N, 6] boxes in image pixels.
-
-        D-FINE's decode: sigmoid class scores, the QUERY_COUNT best query-class pairs (a query may keep several
-        classes), corners scaled to the image and clipped to it, empty boxes dropped, no NMS.
-
-        Args:
-            outputs: The decoder's pred_boxes, normalized [cx, cy, w, h] of shape (1, QUERY_COUNT, 4), and
-                pred_logits of shape (1, QUERY_COUNT, CLASSES), both float32.
-            width: Image width in pixels.
-            height: Image height in pixels.
-
-        Returns:
-            Owned float32 array of shape [N, 6] with rows [x1, y1, x2, y2, score, category_id], best score first.
-
-        Raises:
-            RuntimeError: If the decoder did not return both outputs.
-            ValueError: If an output's shape, data type or values are invalid.
-        """
-        if len(outputs) != 2:
-            raise RuntimeError(f"expected the decoder's pred_boxes and pred_logits, got {len(outputs)} tensors")
-
-        boxes, logits = (output.to_numpy(copy=False) for output in outputs)
-
-        if boxes.dtype != np.float32 or logits.dtype != np.float32:
-            raise ValueError(f"expected float32 decoder outputs, got {boxes.dtype} and {logits.dtype}")
-
-        if boxes.shape != (1, cls.QUERY_COUNT, 4) or logits.shape != (1, cls.QUERY_COUNT, cls.CLASSES):
-            raise ValueError(f"unexpected decoder outputs: pred_boxes={boxes.shape}, pred_logits={logits.shape}")
-
-        if not (np.isfinite(boxes).all() and np.isfinite(logits).all()):
-            raise ValueError("MPK output contains non-finite values")
-
-        clipped_logits = np.clip(logits[0], -80, 80)
-        scores = (1.0 / (1.0 + np.exp(-clipped_logits))).ravel()
-        order = np.argsort(-scores, kind="stable")[: cls.QUERY_COUNT]
-
-        cx, cy, w, h = boxes[0, order // cls.CLASSES].T
-        x1 = np.clip((cx - w / 2) * width, 0, width)
-        y1 = np.clip((cy - h / 2) * height, 0, height)
-        x2 = np.clip((cx + w / 2) * width, 0, width)
-        y2 = np.clip((cy + h / 2) * height, 0, height)
-
-        non_empty = (x2 > x1) & (y2 > y1)
-        categories = np.asarray(cls.CATEGORY_IDS, np.float32)[order % cls.CLASSES]
-        detections = np.stack([x1, y1, x2, y2, scores[order], categories], axis=1)
-
-        return detections[non_empty]
 
     @staticmethod
     def _run_options() -> Any:
@@ -340,43 +239,20 @@ class DfineN:
 
     @staticmethod
     def _find_mpks(model_package_dir: Path) -> tuple[Path, Path]:
-        """Find the backbone and decoder MPKs of one build, rejecting any other MPK in the package."""
         if not model_package_dir.is_dir():
-            raise NotADirectoryError(
-                f"expected the directory created by unzipping the model package: {model_package_dir}"
-            )
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
-        mpks: dict[str, Path] = {}
-        builds = set()
-        for path in sorted(model_package_dir.glob("*_mpk.tar.gz")):
-            build, _, role = path.name.removesuffix("_mpk.tar.gz").rpartition("_")
-
-            if (
-                not path.is_file()
-                or role not in ("backbone", "decoder")
-                or not path.match(f"dfine_n_?*_{role}_mpk.tar.gz")
-            ):
-                raise ValueError(f"not a D-FINE Nano backbone or decoder MPK: {path}")
-
-            if role in mpks:
-                raise ValueError(f"more than one {role} MPK: {mpks[role]} and {path}")
-
-            mpks[role] = path
-            builds.add(build)
-
+        mpks: list[Path] = []
         for role in ("backbone", "decoder"):
-            if role not in mpks:
-                raise FileNotFoundError(f"no {role} MPK named dfine_n_<build>_{role}_mpk.tar.gz in {model_package_dir}")
+            matches = [path for path in sorted(model_package_dir.glob(f"*_{role}_mpk.tar.gz")) if path.is_file()]
+            if len(matches) != 1:
+                raise ValueError(f"expected one *_{role}_mpk.tar.gz in {model_package_dir}, found {len(matches)}")
+            mpks.append(matches[0])
 
-        if len(builds) > 1:
-            raise ValueError(
-                f"the backbone and decoder MPKs come from different builds: {mpks['backbone']}, {mpks['decoder']}"
-            )
-
-        return mpks["backbone"], mpks["decoder"]
+        return mpks[0], mpks[1]
 
 
-def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--model-package-dir", type=Path, required=True, help="directory created by unzipping the model package"
@@ -384,36 +260,24 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--input", type=Path, required=True, help="image to detect objects in")
     args = parser.parse_args(argv)
 
+    bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise SystemExit(f"could not read image: {args.input}")
+
+    frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    # Size the backbone's input buffer to this image.
+    height, width = frame.shape[:2]
+
     try:
-        DfineN._find_mpks(args.model_package_dir)
+        detector = DfineN(args.model_package_dir, max_frame_width=width, max_frame_height=height)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
-    return args
+    with detector:
+        boxes = detector.infer(frame)
 
-
-def _read_rgb(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-
-def _print_detections(boxes: np.ndarray) -> None:
     for x1, y1, x2, y2, score, category_id in boxes:
         print(f"class={int(category_id)} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}]")
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = _parse_args(argv)
-    frame = _read_rgb(args.input)
-
-    # Size the backbone's input buffer to this image.
-    height, width = frame.shape[:2]
-    with DfineN(args.model_package_dir, max_frame_width=width, max_frame_height=height) as detector:
-        boxes = detector.infer(frame)
-        _print_detections(boxes)
 
     return 0
 

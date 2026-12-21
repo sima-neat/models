@@ -1,16 +1,11 @@
-"""Expose the nine YOLOX raw heads for Neat's interleaved YOLOX decoder.
+"""Cut YOLOX-l at its nine raw heads for convert.py, before in-graph score sigmoid and grid decode."""
 
-Cut before upstream score sigmoid, concatenation, flattening and grid decode. Preserve the original
-backbone, including Focus: no performance benefit is assumed from rewriting an already-supported stem.
-
-convert.py calls prepare_model on the checked export. compile.py and baseline_accuracy.py read the interface
-constants.
-"""
+from __future__ import annotations
 
 from pathlib import Path
 
 import onnx
-from utils import surgery_helpers as graph
+from model_utils.onnx_graph import finalize_graph, fold_constants, prune, rename_value, shapes
 
 INPUT = "images"
 IMAGE_SIZE = 640
@@ -32,40 +27,42 @@ OUTPUTS = list(OUTPUT_SHAPES)
 
 
 def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Write the checked export, cut at its nine raw heads, to output_dir and return its path."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
     model = onnx.load(source)
     onnx.checker.check_model(model)
-    graph.require(graph.shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {graph.shapes(model.graph.input)}")
-    graph.require(
-        graph.shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {graph.shapes(model.graph.output)}"
-    )
+    _require(shapes(model.graph.input) == {INPUT: INPUT_SHAPE}, f"inputs {shapes(model.graph.input)}")
+    _require(shapes(model.graph.output) == SOURCE_OUTPUT_SHAPES, f"outputs {shapes(model.graph.output)}")
 
     cut_at_raw_heads(model)
-    model = graph.fold_static_controls(model, INPUT, INPUT_SHAPE)
 
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    onnx.checker.check_model(model, full_check=True)
-    graph.require(graph.shapes(model.graph.output) == OUTPUT_SHAPES, "unexpected raw-head shapes")
-
+    # Fold static Slice and Resize controls while preserving the backbone (including Focus) intact.
     path = output_dir / "yolox_l_heads.onnx"
+    onnx.save(model, path)
+    fold_constants(path, {INPUT: INPUT_SHAPE})
+
+    model = finalize_graph(onnx.load(path), forbidden_ops=())
+    _require(shapes(model.graph.output) == OUTPUT_SHAPES, "unexpected raw-head shapes")
     onnx.save(model, path)
 
     return path
 
 
 def cut_at_raw_heads(model: onnx.ModelProto) -> None:
-    """Make the nine prediction convolutions the model's only outputs, named and ordered as OUTPUT_SHAPES."""
     # Prediction weights are stable upstream names. Derive their Conv outputs instead of guessing node indices.
     for name, weight in HEADS.items():
         candidates = [node for node in model.graph.node if node.op_type == "Conv" and node.input[1] == weight]
-        graph.require(len(candidates) == 1, f"expected one prediction Conv using {weight}")
-        graph.rename_value(model, candidates[0].output[0], name)
+        _require(len(candidates) == 1, f"expected one prediction Conv using {weight}")
+        rename_value(model, candidates[0].output[0], name)
 
     del model.graph.output[:]
     model.graph.output.extend(
         onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in OUTPUT_SHAPES.items()
     )
-    graph.prune(model)
+    prune(model)
     del model.graph.value_info[:]
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"Unsupported YOLOX graph: {message}")

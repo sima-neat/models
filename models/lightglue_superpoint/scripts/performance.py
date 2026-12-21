@@ -1,17 +1,6 @@
-r"""Benchmark LightGlue SuperPoint on one prepared pair from yfcc100m-keypoints val.
+"""Benchmark a compiled LightGlue SuperPoint MPK on a prepared feature pair from yfcc100m-keypoints val.
 
-Core times the graph that inference.py configures, from the pair's encoded keypoints and descriptors to the assignment
-scores. The CPU's keypoint encoding and mutual matching are not timed.
-
-Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/lightglue_superpoint.
-
-    ~/pyneat/bin/python models/lightglue_superpoint/scripts/performance.py \
-        --mpk build/lightglue_superpoint/w8a8_mixed/model/lightglue_superpoint_w8a8_mixed_mpk.tar.gz \
-        --dataset yfcc100m-keypoints-val=/media/nvme/datasets/yfcc100m-keypoints-val \
-        --output results/performance
-
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it. For another build
-profile, replace w8a8_mixed in the paths.
+See docs/getting-started.md for DevKit setup and commands.
 """
 
 from __future__ import annotations
@@ -21,7 +10,8 @@ import pyneat
 from calibration import Pair
 from inference import Features, LightglueSuperpoint
 from model_inputs.package import model_package
-from utils.performance_helpers import load_inputs, parse_args
+from model_report.performance import parse_performance_args
+from utils.performance_helpers import load_inputs
 
 DATASET = "yfcc100m-keypoints-val"
 
@@ -50,7 +40,10 @@ def benchmark(
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv, __doc__, DATASET)
+    args = parse_performance_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=<extracted directory>, got {args.dataset}")
+
     pair, features_a, features_b = load_inputs(args.dataset_dir, LightglueSuperpoint.KEYPOINTS)
 
     with model_package("lightglue_superpoint", {"model": args.mpk}) as model_package_dir:

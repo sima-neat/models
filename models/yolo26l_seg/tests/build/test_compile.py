@@ -11,6 +11,7 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
+from model_utils.compile import audit_float32_single_mla_mpk
 
 OPSET = onnx_opset_version()
 
@@ -110,7 +111,7 @@ def test_surgery_requires_a_folded_source(tmp_path: Path, load_script: Callable[
     source = tmp_path / "source.onnx"
     onnx.save(_source_graph(load_script, constant_weight=True), source)
 
-    with pytest.raises(ValueError, match="fold the source with onnxsim first"):
+    with pytest.raises(ValueError, match="after constant folding"):
         surgery.prepare_model(source, tmp_path / "out")
 
 
@@ -172,4 +173,7 @@ def test_compiled_build_holds_one_audited_mpk(
     archives = sorted((compiled / "model").glob("*_mpk.tar.gz"))
 
     assert [archive.name for archive in archives] == [f"{model_dir.name}_{build_profile}_mpk.tar.gz"]
-    load_script("utils.compile_helpers").audit_mpk(archives[0])
+    surgery = load_script("surgery")
+    audit_float32_single_mla_mpk(
+        archives[0], {surgery.INPUT: surgery.INPUT_SHAPE}, [surgery.OUTPUT_SHAPES[name] for name in surgery.OUTPUTS]
+    )

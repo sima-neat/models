@@ -1,20 +1,10 @@
-r"""Score DETR ResNet-101's converted FP32 graph on COCO val2017.
+"""Score DETR ResNet-101's converted FP32 graph on COCO val2017.
 
-Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
-sets up, with this model's requirements-accuracy.txt. --model-dir is the directory that step 4 of
-docs/getting-started.md writes. $dataset is a directory with val2017/ and annotations/instances_val2017.json.
+See docs/local-accuracy-development.md for host baseline setup and commands.
 
-    python models/detr_resnet_101/scripts/baseline_accuracy.py \
-        --model-dir build/detr_resnet_101/onnx \
-        --dataset "coco-2017-val=$dataset" \
-        --output build/detr_resnet_101/baseline
-
-It writes reference.json and reference-metrics.yaml to build/detr_resnet_101/baseline.
-
-The image selection, RGB reader and COCO scorer are accuracy.py's, and the default limits and unused category IDs are
-DetrResnet101's. OpenCV stretches the RGB image and NumPy applies ImageNet normalization. The host applies softmax over
-all classes, selects one foreground label per query and scales the sigmoid boxes to the image. As in the YOLO26
-baseline, it rounds the box origin and size separately. Resampling and rounding can differ from native BoxDecode.
+Shared with accuracy.py: image selection, RGB reader, COCO scorer, and DetrResnet101's default limits and unused
+category IDs. Host replacements: OpenCV stretch, NumPy ImageNet normalization, and host DETR softmax box decode
+(resampling and whole-pixel rounding can differ from native BoxDecode).
 """
 
 from __future__ import annotations

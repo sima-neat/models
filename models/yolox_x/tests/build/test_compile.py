@@ -9,6 +9,7 @@ import numpy as np
 import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
+from model_utils.compile import audit_float32_single_mla_mpk
 
 OPSET = onnx_opset_version()
 
@@ -157,4 +158,7 @@ def test_a_failed_audit_publishes_no_mpk(tmp_path, monkeypatch, load_script):
 def test_real_compiled_component_has_the_declared_interface(compiled, load_script):
     archives = list(compiled.rglob("*_mpk.tar.gz"))
     assert len(archives) == 1
-    load_script("utils.compile_helpers").audit_mpk(archives[0])
+    surgery = load_script("surgery")
+    audit_float32_single_mla_mpk(
+        archives[0], {surgery.INPUT: surgery.INPUT_SHAPE}, [surgery.OUTPUT_SHAPES[name] for name in surgery.OUTPUTS]
+    )

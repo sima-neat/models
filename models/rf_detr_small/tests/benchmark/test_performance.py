@@ -169,7 +169,7 @@ def test_failed_prediction_stops_before_timing(
     detector.return_value.__enter__.return_value.infer.side_effect = RuntimeError("decoder timed out")
     monkeypatch.setattr(performance, DETECTOR, detector)
     monkeypatch.setattr(
-        performance, "load_inputs", lambda dataset, images_dir="val2017": (Path("frame.jpg"), np.zeros((720, 1280, 3)))
+        performance, "load_frame", lambda dataset, subdir="val2017": (Path("frame.jpg"), np.zeros((720, 1280, 3)))
     )
     monkeypatch.setattr(performance, "benchmark", MagicMock())
     args = ["--dataset", f"coco={tmp_path}", "--output", str(tmp_path)]

@@ -96,4 +96,9 @@ def test_converted_graph_is_the_self_contained_descriptor_network(
 
     assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", onnx_opset_version())]
     assert {**shapes(model.graph.input), **shapes(model.graph.output)} == surgery.INTERFACE
-    load_script("convert").validate_export(converted)
+    load_script("convert").validate_export(
+        converted,
+        {"image": surgery.INTERFACE["image"]},
+        {"descriptor": surgery.INTERFACE["descriptor"]},
+        forbidden_ops=("Constant", "Shape"),
+    )

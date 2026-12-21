@@ -1,28 +1,7 @@
 #!/usr/bin/env python3
-r"""Compile the converted DINOv3 ViT-S+/16 graph, which surgery.py rebuilt from timm's weights, into a Modalix MPK and
-measure its numerical fidelity.
+"""Compile DINOv3 ViT-S+/16's converted ONNX into a Modalix MPK and measure its numerical fidelity.
 
-The graph takes one 224x224 image and returns the class embedding and the patch embeddings. Run it from the repository
-root in a Model Compiler environment with this checkout installed (step 5 of docs/getting-started.md), on the ONNX that
-step 4 converts. Every build keeps BF16 activations, which need no calibration, so no build takes --dataset. $fidelity
-is the imagenet-2012 cal archive (dataset-registry resolve imagenet-2012 --variant cal, as in step 3), or a directory
-with at least 55 .jpeg images under cal2012/. Fidelity compares the quantized graph with the converted ONNX, run in ONNX
-Runtime, on images 51 to 55 of a seed-42 shuffle of cal2012/.
-
-    python models/dinov3_vit_s_plus_16/scripts/compile.py \
-        --model build/dinov3_vit_s_plus_16/onnx/model.onnx \
-        --build-profile w16a16 \
-        --fidelity-dataset "$fidelity" \
-        --output-dir build/dinov3_vit_s_plus_16/w16a16
-
-It writes these files under build/dinov3_vit_s_plus_16/w16a16:
-
-    fidelity.json                                  the fidelity report, written before the compile
-    model/dinov3_vit_s_plus_16_w16a16_mpk.tar.gz   the audited MPK
-
-Pass the model folder to inference.py as the model package, and its MPK to the benchmarks as --mpk. w8a16 takes the same
-datasets. A failed compile leaves fidelity.json without model/. The script stops when the output directory already
-exists, so give each build its own --output-dir.
+See docs/getting-started.md for compile setup and commands.
 """
 
 from __future__ import annotations
@@ -41,7 +20,7 @@ from model_utils.compile import (
     parse_arguments,
     temporary_build_dir,
 )
-from model_utils.fidelity import compare_with_onnx, write_fidelity_report
+from model_utils.fidelity import measure_fidelity
 from quantize import quantization_config
 from surgery import INPUTS, OUTPUTS
 from utils.compile_helpers import audit_mpk
@@ -55,8 +34,6 @@ REFERENCE = "the converted graph, surgery.py's rebuilt DINOv3 (ONNX Runtime)"
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, fidelity_dataset: Path) -> Path:
-    """Quantize the converted graph for one build profile, measure its fidelity, compile it and return the audited
-    MPK."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     config = quantization_config(parameters)
 
@@ -76,9 +53,18 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, fidelity_data
         raise RuntimeError(f"Model Compiler failed to quantize {MODEL_ID} {profile_id}") from error
 
     # Before the MLA compile, so a broken quantization shows early.
-    compared = compare_with_onnx(source, quantized, fidelity_samples(fidelity_dataset), INPUT_NAME, list(OUTPUTS))
     output_dir.mkdir(parents=True, exist_ok=False)
-    write_fidelity_report(MODEL_DIR, profile_id, compared, output_dir, reference=REFERENCE)
+    measure_fidelity(
+        MODEL_DIR,
+        source,
+        quantized,
+        profile_id,
+        fidelity_samples(fidelity_dataset),
+        INPUT_NAME,
+        list(OUTPUTS),
+        output_dir,
+        reference=REFERENCE,
+    )
 
     with temporary_build_dir() as build_dir:
         try:

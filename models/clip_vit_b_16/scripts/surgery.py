@@ -1,12 +1,4 @@
-"""Adapt CLIP ViT-B/16 in PyTorch, export ONNX and split its image and text encoders.
-
-convert.py calls prepare_model on the fetched checkpoint. prepare_model rewrites the image encoder,
-exports both encoders as one graph and splits it into image_encoder.onnx and text_encoder.onnx, the graphs the
-conversion publishes and compile.py compiles. The image encoder returns its raw embedding. ImageNet scoring stays
-in accuracy.py. The text encoder starts after token lookup and returns each token's projected row; the CPU selects
-end-of-text. Its static causal mask uses -1e4, which gives zero masked softmax probabilities while remaining finite
-in BF16. The conversion also publishes prompts.npz, 64 fixed prompts for numerical fidelity; neither encoder needs
-calibration.
+"""Adapt CLIP ViT-B/16 in PyTorch, export ONNX, and split its image and text encoders for convert.py.
 
 To regenerate scripts/text_probe.npz, pass --checkpoint <fetched pytorch_model.bin>, --text-probe
 <converted text_encoder.onnx> and a fresh --output-dir, then update the checksum in accuracy.py.
@@ -22,6 +14,7 @@ from pathlib import Path
 import numpy as np
 from calibration import CLASS_NAMES, TEMPLATES
 from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants, open_session, validate_export
 from utils import surgery_helpers as graph
 
 IMAGE_SIZE = 224
@@ -61,8 +54,6 @@ GRAPH_FILES = {component: f"{component}.onnx" for component in COMPONENT_GRAPHS}
 
 
 def prepare_model(source, output_dir):
-    """Adapt CLIP in PyTorch, export it, and split the independent encoders into output_dir. Returns the path of
-    each encoder graph."""
     import torch
 
     torch.set_num_threads(4)
@@ -76,7 +67,6 @@ def prepare_model(source, output_dir):
 
 
 def load_clip(source):
-    """Load upstream CLIP from the fetched checkpoint file and its processor from the files beside it."""
     import torch
     from transformers import CLIPConfig, CLIPModel, CLIPProcessor
 
@@ -98,7 +88,6 @@ def load_clip(source):
 
 
 def prepare_prompts(clip, tokenizer):
-    """Prepare the fixed token IDs and embeddings used for export and fidelity checks."""
     import torch
 
     with torch.inference_mode():
@@ -121,7 +110,6 @@ def tokenize(tokenizer, prompts, padding="max_length"):
 
 
 def build_model(clip):
-    """Compose the optimized image encoder and the static text transformer."""
     import torch
 
     class Clip(torch.nn.Module):
@@ -130,6 +118,7 @@ def build_model(clip):
             self.text = clip.text_model
             self.text_projection = clip.text_projection
             self.image_encoder = build_image_encoder(clip)
+            # -1e4 gives zero masked softmax probabilities while remaining finite in BF16.
             self.register_buffer("mask", torch.full((TEXT_LENGTH, TEXT_LENGTH), -1e4).triu(1)[None, None])
 
         def forward(self, pixel_values, token_embeds):
@@ -258,7 +247,6 @@ def seeded_pixel_values(processor):
 
 
 def export_onnx(model, pixel_values, prompt_embeds, output):
-    """Export the fixed interface and fold constant ONNX expressions."""
     import torch
 
     with torch.inference_mode():
@@ -271,24 +259,19 @@ def export_onnx(model, pixel_values, prompt_embeds, output):
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    graph.fold_constants(output, INTERFACE, INPUTS)
-    validate_export(output)
-
-
-def validate_export(path):
-    """Require one self-contained float32 ONNX graph with CLIP's declared interface."""
-    graph.validate_export(path, INTERFACE, INPUTS, OUTPUTS)
+    input_shapes = {name: INTERFACE[name] for name in INPUTS}
+    output_shapes = {name: INTERFACE[name] for name in OUTPUTS}
+    fold_constants(output, input_shapes)
+    validate_export(output, input_shapes, output_shapes)
 
 
 def write_text_probe(source, text_encoder_graph, output_dir):
-    import onnxruntime as ort
-
     clip, processor = load_clip(source)
     token_ids = processor.tokenizer(
         list(TEXT_PROBE_PROMPTS), padding="max_length", max_length=TEXT_LENGTH, truncation=True, return_tensors="np"
     )["input_ids"]
     table = clip.text_model.embeddings.token_embedding.weight.detach().numpy()
-    session = ort.InferenceSession(str(text_encoder_graph), providers=["CPUExecutionProvider"])
+    session = open_session(text_encoder_graph)
 
     text_embeds = []
     for ids in token_ids:

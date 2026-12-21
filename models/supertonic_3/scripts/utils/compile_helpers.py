@@ -1,16 +1,10 @@
-"""Support compile.py for Supertonic 3: the process each component compiles in, its verification sample and output
-errors, the audit of its MPK, and the files a build writes.
-
-It handles arrays, paths and the MPK's manifest, and never a Model Compiler object.
-"""
+"""Support compile.py for Supertonic 3: verification samples, output errors, MPK audit, and output packaging."""
 
 from __future__ import annotations
 
 import json
-import logging
-import multiprocessing
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +12,7 @@ import numpy as np
 from graph_tools import compare
 from model_registry.fetch import sha256_file
 from model_utils.compile import read_mpk_manifest
+from model_utils.onnx_graph import open_session
 from runtime_inputs import MAX_SEQUENCE_LENGTH, build_time_table, pack_rope_input
 from surgery import DENOISING_STEPS
 from vector_contract import COMPILED_INPUT_SHAPES, COMPILED_OUTPUT_SHAPES
@@ -35,36 +30,6 @@ COMPONENTS: dict[str, dict[str, Any]] = {
         "outputs": {"wav_frames": (1, PCM_PER_FRAME, 1, EXPANDED_LENGTH)},
     },
 }
-
-
-def run_in_subprocess(target: Callable[..., None], component_id: str, **arguments: Any) -> None:
-    """Run target(component_id, **arguments) in a new process and raise when it fails.
-
-    The component's compiler memory is released before the next one starts. target and its arguments must pickle.
-    """
-    name = f"{target.__name__} for {component_id}"
-    logging.info("Starting %s", name)
-
-    process = multiprocessing.get_context("spawn").Process(
-        name=name, target=run_worker, args=(target, component_id, arguments)
-    )
-    process.start()
-    process.join()
-    if process.exitcode != 0:
-        raise RuntimeError(f"{name} failed with exit code {process.exitcode}")
-
-    logging.info("Completed %s", name)
-
-
-def run_worker(target: Callable[..., None], component_id: str, arguments: dict[str, Any]) -> None:
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    try:
-        target(component_id, **arguments)
-    except SystemExit as error:
-        # AFE reports a failed quantization or compilation by raising SystemExit(), which exits with code 0.
-        raise RuntimeError(
-            f"{target.__name__} for {component_id} stopped in AFE; the AFE log above names the cause"
-        ) from error
 
 
 def estimator_sample(shapes: dict[str, tuple[int, ...]], runtime_data: Path, seed: int) -> dict[str, np.ndarray]:
@@ -97,11 +62,7 @@ def estimator_sample(shapes: dict[str, tuple[int, ...]], runtime_data: Path, see
 
 def reference_outputs(graph: Path, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
     """The float graph's outputs in ONNX Runtime."""
-    import onnxruntime as ort
-
-    session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
-
-    return session.run(None, inputs)
+    return open_session(graph).run(None, inputs)
 
 
 def to_nhwc(value: np.ndarray) -> np.ndarray:

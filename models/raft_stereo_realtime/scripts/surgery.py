@@ -1,18 +1,6 @@
-"""Build RAFT-Stereo's realtime network for the MLA from the pinned checkpoint and export it to ONNX as one static
-graph.
+"""Rebuild RAFT-Stereo realtime as one static MLA-compatible graph (tent lookup, unrolled GRU) and export to ONNX.
 
-RAFT-Stereo (Lipson, Teed and Deng; Princeton Vision & Learning Lab, princeton-vl/RAFT-Stereo, MIT licence) estimates
-the disparity of a rectified stereo pair. This file defines the realtime configuration's network with the upstream
-module names, so the checkpoint loads strictly: one backbone shared by both views and the context, features at 1/8
-resolution, two GRU levels updated slow-fast, a 4-level correlation pyramid of radius 4, and 7 refinement iterations,
-as upstream's realtime evaluation runs it.
-
-The export takes one side-by-side frame [1, 3, 540, 1920], the left and the right 540x960 image of a Scene Flow pair,
-RGB normalized with the ImageNet mean and std as Neat's ImageNet preset does, and returns the left image's disparity
-[1, 1, 540, 960]. static_graph rewrites the network exactly for the MLA; each rewrite is explained where it is made.
-
-convert.py calls prepare_model, which exports the static graph, and compares it with the iterative network on seeded
-synthetic pairs. compile.py compiles the published graph and imports only its interface from here.
+convert.py calls prepare_model and verifies parity against the iterative model. compile.py imports the interface.
 """
 
 from __future__ import annotations
@@ -62,7 +50,7 @@ EXTRA_CONSTANTS = 2_000_000
 
 
 def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
-    """Export the static graph from the realtime checkpoint to output_dir/model.onnx; return its path."""
+    """Export the static graph from the realtime checkpoint to output_dir/model.onnx and return its path."""
     import torch
 
     torch.set_num_threads(4)

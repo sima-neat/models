@@ -1,12 +1,6 @@
-"""Track objects through a video with EdgeTAM on a DevKit.
+"""Track prompted objects through a video with EdgeTAM on a DevKit.
 
-Activate the PyNeat environment and unzip the model package into edgetam/. Then mark the object on the first
-frame with a box, as x1 y1 x2 y2 frame pixels, or a click, as x y, and pass the frames in order:
-
-    python inference.py --model-package-dir edgetam --input frames/*.jpg --box 120 80 360 400 --output masks
-
---input also takes one video file. The script prints the object's pixel count on each frame and, with --output,
-saves each frame's mask as a PNG.
+See docs/getting-started.md for environment setup and package extraction.
 """
 
 from __future__ import annotations
@@ -27,19 +21,7 @@ import pyneat
 
 
 class Edgetam:
-    """Runs EdgeTAM's four components to segment prompted objects through the frames of one video.
-
-    Use track(frames, box=...) for a whole video. To control the frames yourself, start a video with
-    state = new_state(), prompt its first frame with infer(frame, state, box=...) and pass each later frame
-    to infer(frame, state). Each video needs its own state. A state remembers each object's memory bank, and
-    all objects of a frame share one image encoder run.
-
-    Attributes:
-        image_encoder: Encodes an RGB frame, stretched to 1024x1024 and normalized by Neat.
-        memory_attention: Conditions a tracked frame's embeddings on one object's memory bank.
-        mask_decoder: Predicts four candidate masks and object pointers from embeddings and prompt points.
-        memory_encoder: Turns a frame's embeddings and one object's chosen mask into a memory.
-    """
+    """Four-component EdgeTAM tracker. Use track() for a whole video, or new_state() and infer() frame by frame."""
 
     COMPONENTS = ("image_encoder", "memory_attention", "mask_decoder", "memory_encoder")
     # surgery.py's interfaces, channels last as the MPKs take and return them.
@@ -59,16 +41,9 @@ class Edgetam:
     TIMEOUT_MS = 120_000
 
     def __init__(self, model_package_dir: str | Path, *, max_frame_width: int = 1280, max_frame_height: int = 720):
-        """Configures the four components from an extracted model package.
-
-        Args:
-            model_package_dir: Directory created by unzipping the downloaded model package.
-            max_frame_width: Widest RGB frame the image encoder accepts, in pixels.
-            max_frame_height: Tallest RGB frame the image encoder accepts, in pixels.
-        """
         for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+            if value < 1:
+                raise ValueError(f"{name} must be positive, got {value!r}")
 
         mpks = self._find_mpks(Path(model_package_dir))
         self.max_frame_width = max_frame_width
@@ -106,7 +81,6 @@ class Edgetam:
         self.close()
 
     def close(self) -> None:
-        """Closes the runners while keeping the four components configured. A later call builds them again."""
         runners, self._runners = self._runners, {}
         threads, self._mask_threads = self._mask_threads, None
         with contextlib.ExitStack() as stack:
@@ -124,26 +98,9 @@ class Edgetam:
         click: Iterable[float] | None = None,
         mask: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Segments every object of one video frame and adds the frame to each object's memory bank.
+        """Segment objects in one HWC uint8 RGB frame, updating state in place; returns float32 [N, H, W] mask logits.
 
-        Prompt the first frame of a new state with exactly one of box, click or mask; later frames take none.
-        Each prompt holds one object, or one object per row.
-
-        Args:
-            frame_rgb: HWC uint8 RGB frame, no larger than the configured maximum.
-            state: The video's new_state() result, updated in place.
-            box: [x1, y1, x2, y2] or [N, 4] box corners in frame pixels, x2 and y2 exclusive.
-            click: [x, y] or [N, 2] foreground points in frame pixels.
-            mask: [H, W] or [N, H, W] boolean object masks on the frame. Each object's memory starts from its
-                mask, and its object pointer from the decoder prompted with the mask's bounding box.
-
-        Returns:
-            Owned float32 mask logits of shape [N, H, W] at the frame's size, one row per object in prompt order.
-            A pixel belongs to an object where its logit is above 0. A frame prompted with masks returns them as
-            logits of +1024 inside and -1024 outside.
-
-        Raises:
-            ValueError: If the frame, prompt or state does not fit, or a component returns non-finite values.
+        Prompt only the first frame of a new state with one of box ([x1, y1, x2, y2]), click ([x, y]), or boolean mask.
         """
         self._validate_frame(frame_rgb)
         height, width = frame_rgb.shape[:2]
@@ -174,11 +131,7 @@ class Edgetam:
         click: Iterable[float] | None = None,
         mask: np.ndarray | None = None,
     ) -> Iterator[np.ndarray]:
-        """Yields each frame's mask logits in order, from a fresh state prompted on the first frame.
-
-        Takes the prompts infer() takes and yields what infer() returns, the first frame included. Stopping
-        early discards the state.
-        """
+        """Yield float32 [N, H, W] mask logits per frame from a fresh state prompted on the first frame."""
         state = self.new_state()
         prompt = {"box": box, "click": click, "mask": mask}
         for frame in frames:
@@ -187,26 +140,11 @@ class Edgetam:
 
     @staticmethod
     def new_state() -> TrackingState:
-        """An empty state for a new video. Its first infer() call prompts the objects."""
+        """Create an empty tracking state for a new video; its first infer() call prompts the objects."""
         return TrackingState()
 
     def segment(self, encoded: list[Any], state: TrackingState) -> np.ndarray:
-        """Tracks every object of a started state on one frame's image encoder outputs.
-
-        Each object's memory attention, mask decoder and memory encoder run in order, and the frame joins its
-        memory bank. A pipeline that encodes frames ahead, as performance.py does, calls this on each encoded
-        frame in order.
-
-        Args:
-            encoded: The image encoder's image_embeddings, high_res_features_0 and high_res_features_1.
-            state: A state that infer() prompted, updated in place.
-
-        Returns:
-            Owned float32 mask logits of shape [N, 256, 256], one row per object. restore_masks() resizes them to
-            the frame, as infer() does.
-
-        A failure closes the runners and leaves the state as it was, so the next call builds fresh runners.
-        """
+        """Track every started object on one frame's image_encoder outputs; returns float32 [N, 256, 256] logits."""
         if not state.objects:
             raise ValueError("prompt the first frame of a new state before tracking")
         embeddings, *high_res = encoded
@@ -227,12 +165,10 @@ class Edgetam:
 
     @staticmethod
     def restore_masks(logits: np.ndarray, width: int, height: int) -> np.ndarray:
-        """Resize [N, 256, 256] mask logits from segment() to the frame, as [N, height, width]."""
         return np.stack([cv2.resize(row, (width, height), interpolation=cv2.INTER_LINEAR) for row in logits])
 
     @staticmethod
     def frame_tensor(frame_rgb: np.ndarray) -> Any:
-        """Copy an RGB frame to the memory the image encoder reads."""
         frame_rgb = np.ascontiguousarray(frame_rgb, dtype=np.uint8)
         # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
         if not frame_rgb.flags.writeable or 0 in frame_rgb.strides:
@@ -246,11 +182,7 @@ class Edgetam:
 
     @classmethod
     def prompt_arrays(cls, points: list[tuple[float, float]], types: list[str]) -> list[np.ndarray]:
-        """The mask decoder's point_coords and point_types for (x, y) in 1024x1024 model pixels.
-
-        Coordinates are shifted to pixel centres and normalized to [-1, 1], as calibration.Prompt does. Unused
-        slots are padding.
-        """
+        """Encode 1024x1024 (x, y) prompt points as normalized [-1, 1] coords and one-hot types."""
         coords = np.zeros((1, 1, cls.PROMPT_POINTS, 2), np.float32)
         one_hot = np.zeros((1, 1, cls.PROMPT_POINTS, len(cls.POINT_TYPES)), np.float32)
         one_hot[..., cls.POINT_TYPES.index("padding")] = 1
@@ -263,12 +195,6 @@ class Edgetam:
     def choose_mask(
         cls, masks: np.ndarray, iou_scores: np.ndarray, object_score: float, pointers: np.ndarray, *, points: int
     ) -> tuple[np.ndarray, np.ndarray]:
-        """An owned [256, 256] mask and its object pointer from the decoder's four, as calibration.select_mask.
-
-        With one prompt point or none, keep the best of masks 1-3 by predicted IoU and its pointer. With a box's
-        two points, keep mask 0 unless it is unstable, then the best of masks 1-3, and always pointer 0. A frame
-        whose object score is not positive has no object.
-        """
         best = 1 + int(np.argmax(iou_scores[1:]))
         if points <= 1:
             mask, pointer = masks[..., best], pointers[best]
@@ -282,7 +208,6 @@ class Edgetam:
         return mask.copy(), pointer.copy()
 
     def _start(self, encoded: list[Any], state: TrackingState, prompts: list[_ObjectPrompt]) -> np.ndarray:
-        """Decodes each prompted object on the first frame and starts its memory bank."""
         embeddings, *high_res = encoded
         logits, started = [], []
         for prompt in prompts:
@@ -304,7 +229,6 @@ class Edgetam:
     def _decode(
         self, embeddings: Any, high_res: list[Any], prompt: list[Any], *, points: int
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Runs the mask decoder and returns the chosen owned mask logits and object pointer."""
         decoded = self._run("mask_decoder", [embeddings, *high_res, *prompt])
         masks, iou_scores, object_score, pointers = (tensor.to_numpy(copy=False) for tensor in decoded)
         if masks.size != self.MASK_SIZE**2 * self.MASKS or pointers.size != self.MASKS * self.HIDDEN:
@@ -321,11 +245,7 @@ class Edgetam:
         )
 
     def _probabilities(self, mask: np.ndarray) -> np.ndarray:
-        """A tracked frame's [1, 1024, 1024, 1] memory mask: the logits upsampled bilinearly, then 1 / (1 + e^-x).
-
-        OpenCV's exp takes a third of numpy's time on the board, and it releases the GIL, so the row blocks run on
-        separate cores. It overflows to infinity for the no-object logit, which gives the probability 0 it should.
-        """
+        # OpenCV's exp is faster than NumPy on the board and releases the GIL across row blocks.
         values = cv2.resize(mask, (self.IMAGE_SIZE, self.IMAGE_SIZE), interpolation=cv2.INTER_LINEAR)
         if self._mask_threads is None:
             self._mask_threads = ThreadPoolExecutor(self.CPU_CORES)
@@ -344,20 +264,15 @@ class Edgetam:
 
     @contextlib.contextmanager
     def _closing_on_error(self) -> Iterator[None]:
-        """Closes every runner when a component fails or returns unusable outputs, then re-raises that error.
-
-        A runner that timed out or returned malformed tensors may hold a request in flight, so the next call
-        builds fresh runners from the configured components. A failure to close does not hide the original error.
-        """
         try:
             yield
         except BaseException:
+            # Close cached runners on failure without hiding the original error.
             with contextlib.suppress(Exception):
                 self.close()
             raise
 
     def _run(self, component: str, inputs: list[Any]) -> list[Any]:
-        """Runs one component, building its runner from the first inputs it receives."""
         runner = self._runners.get(component)
         if runner is None:
             runner = self._runners[component] = getattr(self, component).build(inputs)
@@ -368,8 +283,7 @@ class Edgetam:
 
     @staticmethod
     def _cpu_tensor(array: np.ndarray) -> Any:
-        """Copy a writable float32 array the class made to the memory a component's input stage reads. Its shape is
-        already the MPK's, so it carries no layout: Neat would read a 3D array as channels first and reject it."""
+        # Pass Unknown layout so Neat keeps the MPK's channels-last shape instead of treating 3D tensors as CHW.
         return pyneat.Tensor.from_numpy(
             np.ascontiguousarray(array, np.float32),
             copy=True,
@@ -380,7 +294,6 @@ class Edgetam:
     def _object_prompts(
         self, height: int, width: int, *, box: Any, click: Any, mask: np.ndarray | None
     ) -> list[_ObjectPrompt]:
-        """Each object's prompt points in 1024x1024 model pixels, and its memory mask when a mask prompts it."""
         given = [name for name, value in (("box", box), ("click", click), ("mask", mask)) if value is not None]
         if len(given) > 1:
             raise ValueError(f"prompt with one of box, click or mask, got {' and '.join(given)}")
@@ -449,28 +362,15 @@ class Edgetam:
 
     @classmethod
     def _find_mpks(cls, model_package_dir: Path) -> dict[str, Path]:
-        """Find the four component MPKs of one build, rejecting any other MPK in the package."""
         if not model_package_dir.is_dir():
-            raise NotADirectoryError(
-                f"expected the directory created by unzipping the model package: {model_package_dir}"
-            )
+            raise FileNotFoundError(f"model package directory not found: {model_package_dir}")
 
         mpks: dict[str, Path] = {}
-        builds = set()
-        for path in sorted(model_package_dir.glob("*_mpk.tar.gz")):
-            role = next((name for name in cls.COMPONENTS if path.name.endswith(f"_{name}_mpk.tar.gz")), None)
-            if not path.is_file() or role is None or not path.match(f"edgetam_?*_{role}_mpk.tar.gz"):
-                raise ValueError(f"not an EdgeTAM component MPK: {path}")
-            if role in mpks:
-                raise ValueError(f"more than one {role} MPK: {mpks[role]} and {path}")
-            mpks[role] = path
-            builds.add(path.name.removesuffix(f"_{role}_mpk.tar.gz"))
-
-        for role in cls.COMPONENTS:
-            if role not in mpks:
-                raise FileNotFoundError(f"no {role} MPK named edgetam_<build>_{role}_mpk.tar.gz in {model_package_dir}")
-        if len(builds) > 1:
-            raise ValueError(f"the component MPKs come from different builds: {sorted(builds)}")
+        for component in cls.COMPONENTS:
+            matches = sorted(model_package_dir.glob(f"*_{component}_mpk.tar.gz"))
+            if len(matches) != 1:
+                raise ValueError(f"expected one *_{component}_mpk.tar.gz in {model_package_dir}, found {len(matches)}")
+            mpks[component] = matches[0]
 
         return mpks
 
@@ -522,7 +422,6 @@ class _ObjectPrompt:
 
 
 def _to_probabilities(logits: np.ndarray) -> None:
-    """Replace logit rows with 1 / (1 + exp(-logit)) in place."""
     np.negative(logits, out=logits)
     cv2.exp(logits, dst=logits)
     logits += 1
@@ -533,7 +432,6 @@ _VIDEO_SUFFIXES = (".mp4", ".mov", ".avi", ".mkv", ".webm")
 
 
 def _read_frames(paths: list[Path]) -> Iterator[np.ndarray]:
-    """Yield RGB frames from one video file, or from image files in order."""
     if paths[0].suffix.lower() in _VIDEO_SUFFIXES:
         video = cv2.VideoCapture(str(paths[0]))
         try:

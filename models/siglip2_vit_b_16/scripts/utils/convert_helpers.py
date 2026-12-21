@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 from calibration import preprocess_image
 from model_registry.conversion import conversion_outputs
+from model_utils.onnx_graph import open_session
 from surgery import (
     PROMPTS_FILE,
     TEXT_CHECK_SHA256,
@@ -22,8 +23,6 @@ from surgery import (
 
 
 def compare_preprocessing(processor: Any) -> None:
-    """Check the checkpoint's processor against the preprocessing compile.py uses for fidelity, on the seeded
-    images."""
     for image, expected in zip(seeded_images(), seeded_pixel_values(processor).numpy(), strict=True):
         content = io.BytesIO()
         image.save(content, format="PNG")
@@ -44,12 +43,10 @@ def compare_with_checkpoint(
     rtol: float,
     atol: float,
 ) -> None:
-    """Compare the split image encoder and the split text encoder with upstream SigLIP 2."""
-    import onnxruntime as ort
     import torch
 
-    image_encoder = ort.InferenceSession(str(graphs["image_encoder"]), providers=["CPUExecutionProvider"])
-    text_encoder = ort.InferenceSession(str(graphs["text_encoder"]), providers=["CPUExecutionProvider"])
+    image_encoder = open_session(graphs["image_encoder"])
+    text_encoder = open_session(graphs["text_encoder"])
 
     with torch.inference_mode():
         expected_image = siglip.get_image_features(pixel_values=pixel_values)
@@ -71,14 +68,11 @@ def _text_features(siglip: Any, input_ids: Any) -> Any:
 
 
 def validate_text_check(text_encoder_graph: Path, check_file: Path, *, rtol: float, atol: float) -> None:
-    """Keep the committed runtime probes aligned with the converted text encoder."""
-    import onnxruntime as ort
-
     content = check_file.read_bytes()
     if hashlib.sha256(content).hexdigest() != TEXT_CHECK_SHA256:
         raise ValueError("text_encoder_check.npz checksum does not match the exported probe contract")
 
-    session = ort.InferenceSession(str(text_encoder_graph), providers=["CPUExecutionProvider"])
+    session = open_session(text_encoder_graph)
     with np.load(io.BytesIO(content), allow_pickle=False) as saved:
         rows = dict(zip(saved["row_ids"].tolist(), saved["rows"]))
         for ids, expected in zip(saved["token_ids"], saved["text_embeds"], strict=True):
@@ -88,19 +82,16 @@ def validate_text_check(text_encoder_graph: Path, check_file: Path, *, rtol: flo
 
 
 def write_application_files(checkpoint_dir: Path, siglip: Any, converted_dir: Path) -> None:
-    """Write upstream's tokenizer as it is and the FP32 token embedding table the CPU looks tokens up in."""
     shutil.copyfile(checkpoint_dir / TOKENIZER_FILE, converted_dir / TOKENIZER_FILE)
     table = siglip.text_model.embeddings.token_embedding.weight.detach().numpy()
     np.save(converted_dir / TOKEN_EMBEDDINGS_FILE, table, allow_pickle=False)
 
 
 def write_fidelity_prompts(prompt_embeds: Any, converted_dir: Path) -> None:
-    """Write the fidelity prompts' token embeddings."""
     np.savez(converted_dir / PROMPTS_FILE, prompts=prompt_embeds.numpy())
 
 
 def publish_outputs(model_dir: Path, converted_dir: Path, output_dir: Path) -> None:
-    """Move every declared conversion output into a new output_dir."""
     names = conversion_outputs(model_dir)
     missing = [name for name in names if not (converted_dir / name).is_file()]
     if missing:

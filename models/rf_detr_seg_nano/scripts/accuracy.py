@@ -1,16 +1,6 @@
-r"""Measure RF-DETR Seg Nano COCO mask and box AP with both MPKs on a Modalix board.
+"""Measure RF-DETR Seg Nano COCO mask and box AP with both MPKs on a Modalix board.
 
-Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/nvme/neat-tests/rf_detr_seg_nano:
-
-    build=build/rf_detr_seg_nano/w8a16_w16a16
-    ~/pyneat/bin/python models/rf_detr_seg_nano/scripts/accuracy.py \
-        --mpk backbone=$build/backbone/rf_detr_seg_nano_w8a16_w16a16_backbone_mpk.tar.gz \
-        --mpk decoder=$build/decoder/rf_detr_seg_nano_w8a16_w16a16_decoder_mpk.tar.gz \
-        --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
-        --limit 2000 \
-        --output results/accuracy
-
---limit 2000 is the dataset's samples in model.yaml, which CI passes. It writes results/accuracy/model-report.json.
+See docs/getting-started.md for DevKit setup and accuracy commands.
 
 Evaluation protocol, after RF-DETR's COCO evaluation (https://github.com/roboflow/rf-detr) and the COCO detection
 evaluation (https://cocodataset.org/#detection-eval):
@@ -46,17 +36,15 @@ from inference import RfDetrSegNano, SegPredictions
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from utils.accuracy_helpers import (
+from model_report.accuracy import (
     RunnerQueue,
-    coco_results,
-    coco_stats,
     log_progress,
-    parse_args,
+    parse_accuracy_args,
     parse_mpks,
     prefetched,
-    read_rgb,
-    save_report,
+    save_accuracy_report,
 )
+from utils.accuracy_helpers import coco_results, coco_stats, read_rgb
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -65,6 +53,7 @@ except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise
 
+COMPONENTS = ("backbone", "decoder")
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
 MASK_CHUNK = 32
@@ -95,7 +84,6 @@ DECODERS = 8
 
 
 def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[COCO, list[int], int]:
-    """Return the ground truth, the sampled image IDs, and the available count."""
     with contextlib.redirect_stdout(io.StringIO()):
         ground_truth = COCO(str(dataset_dir / ANNOTATIONS))
 
@@ -126,7 +114,6 @@ def predict(model: RfDetrSegNano, image_dir: Path, records: list[dict]) -> tuple
         return read_rgb(path, record)
 
     def start_decoder() -> None:
-        """Pass the oldest backbone result to the decoder, making room in its queue first."""
         record, sample = backbone.pull()
         inputs = model.decoder_inputs(sample.tensors)
         if decoder.full:
@@ -134,7 +121,6 @@ def predict(model: RfDetrSegNano, image_dir: Path, records: list[dict]) -> tuple
         decoder.push(inputs, record)
 
     def start_decoding() -> None:
-        """Send the oldest decoder result to a worker process, and bound the results waiting for one."""
         record, sample = decoder.pull()
         # Copies, because the runner reuses its output buffers while a decoder process may still read them.
         outputs = tuple(tensor.to_numpy(copy=True) for tensor in sample.tensors)
@@ -143,7 +129,6 @@ def predict(model: RfDetrSegNano, image_dir: Path, records: list[dict]) -> tuple
             collect_detections()
 
     def collect_detections() -> None:
-        """Wait for the oldest worker result and keep its COCO results."""
         nonlocal count
         detections.extend(decoding.popleft().result())
         count += 1
@@ -153,8 +138,8 @@ def predict(model: RfDetrSegNano, image_dir: Path, records: list[dict]) -> tuple
     started = time.monotonic()
     with (
         ProcessPoolExecutor(DECODERS, mp_context=spawn) as decoders,
-        RunnerQueue("backbone", model.backbone, options, model.INFERENCE_TIMEOUT_MS) as backbone,
-        RunnerQueue("decoder", model.decoder, options, model.INFERENCE_TIMEOUT_MS) as decoder,
+        RunnerQueue(model.backbone, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as backbone,
+        RunnerQueue(model.decoder, options, timeout_ms=model.INFERENCE_TIMEOUT_MS) as decoder,
     ):
         with contextlib.closing(prefetched(load_image, records)) as images:
             for record, image in zip(records, images, strict=True):
@@ -255,8 +240,8 @@ def evaluate(ground_truth: COCO, detections: list[dict], image_ids: list[int]) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
-    mpks = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
 
     log(f"COCO image decoding with Pillow {PIL.__version__}, NumPy {np.__version__}")
 
@@ -273,7 +258,15 @@ def main(argv: list[str] | None = None) -> int:
         "inference_seconds": round(inference_seconds, 1),
         "scoring_seconds": round(scoring_seconds, 1),
     }
-    save_report(args, IMAGES, stats, len(image_ids), available, details)
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        stats,
+        split=IMAGES,
+        evaluated_samples=len(image_ids),
+        available_samples=available,
+        details=details,
+    )
 
     return 0
 

@@ -1,33 +1,8 @@
-r"""Measure EdgeTAM's DAVIS 2017 J&F with its four MPKs on a Modalix board.
+"""Score EdgeTAM's DAVIS 2017 val J&F with its four MPKs on a DevKit.
 
-Run from /media/nvme/neat-tests/edgetam on a DevKit set up as in step 8 of docs/getting-started.md.
-
-    build=build/edgetam/w16a16_w8a16_w16a16_w8a8
-    ~/pyneat/bin/python models/edgetam/scripts/accuracy.py \
-        --mpk image_encoder=$build/image_encoder/edgetam_w16a16_w8a16_w16a16_w8a8_image_encoder_mpk.tar.gz \
-        --mpk memory_attention=$build/memory_attention/edgetam_w16a16_w8a16_w16a16_w8a8_memory_attention_mpk.tar.gz \
-        --mpk mask_decoder=$build/mask_decoder/edgetam_w16a16_w8a16_w16a16_w8a8_mask_decoder_mpk.tar.gz \
-        --mpk memory_encoder=$build/memory_encoder/edgetam_w16a16_w8a16_w16a16_w8a8_memory_encoder_mpk.tar.gz \
-        --dataset davis-2017-val=/media/nvme/datasets/davis-2017-val \
-        --output results/accuracy
-
-It writes results/accuracy/model-report.json. Add --limit 10 for a quick trial on a seeded subset.
-
-Each val sequence is tracked as the DAVIS semi-supervised protocol asks: every object starts from its mask on the
-first frame and is tracked through the later frames on its own, sharing one image encoder run per frame. The objects'
-masks merge into one label map, the object with the highest logit winning an overlap, and each object is scored on
-every frame but the first and the last: J is its region overlap, F its boundary F-measure, and J&F their mean,
-averaged over the objects of all sequences as the official DAVIS evaluation does.
-
-Frames go to the Edgetam class as decoded RGB, which Neat stretches to 1024x1024 and normalizes with the ImageNet mean
-and standard deviation. The first frame's memory comes from each object's ground-truth mask, as upstream's. Its object
-pointer comes from a mask decoder run prompted with the mask's box, because the mask decoder MPK takes points and boxes
-but no mask, where upstream prompts it with the mask itself. That one pointer of the 16 is the only difference from the
-published protocol.
-
-Sources: the DAVIS 2017 semi-supervised evaluation (https://github.com/davisvideochallenge/davis2017-evaluation) and
-EdgeTAM's VOS inference (https://github.com/facebookresearch/EdgeTAM). One sequence is one sample, --limit draws a
-seeded sample of them, and every frame of a drawn sequence is tracked.
+See docs/getting-started.md for DevKit setup. Follows the DAVIS 2017 semi-supervised protocol: each object's memory
+starts from its first-frame mask (and its first object pointer from the mask's bounding box), masks merge by highest
+positive logit, and J (region overlap), F (boundary F-measure), and J&F are averaged over objects across middle frames.
 """
 
 from __future__ import annotations
@@ -39,9 +14,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 from model_inputs import subset
+from model_inputs.frame import read_rgb
 from model_inputs.package import model_package
 from model_report import log
-from utils.accuracy_helpers import parse_args, parse_mpks, prefetched, read_object_ids, read_rgb, save_report
+from model_report.accuracy import parse_accuracy_args, parse_mpks, prefetched, save_accuracy_report
+from utils.accuracy_helpers import read_object_ids
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -50,6 +27,7 @@ except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise
 
+DATASET = "davis-2017-val"
 COMPONENTS = ["image_encoder", "memory_attention", "mask_decoder", "memory_encoder"]
 SPLIT = "val"
 # DAVIS counts a boundary pixel as matched within this fraction of the frame's diagonal.
@@ -64,7 +42,6 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[list[str], int]:
 
 
 def score_sequences(model: Edgetam, dataset: Path, sequences: list[str]) -> list[tuple[float, float]]:
-    """Every object's mean J and mean F, over all sequences."""
     object_scores: list[tuple[float, float]] = []
     for count, sequence in enumerate(sequences, start=1):
         scores = score_sequence(model, dataset, sequence)
@@ -88,7 +65,7 @@ def score_sequence(model: Edgetam, dataset: Path, sequence: str) -> dict[int, tu
     state = model.new_state()
     scores = {object_id: [] for object_id in object_ids.tolist()}
 
-    with contextlib.closing(prefetched(read_rgb, frames, PREFETCH)) as images:
+    with contextlib.closing(prefetched(read_rgb, frames, workers=1, prefetch=PREFETCH)) as images:
         model.infer(next(images), state, mask=first[None] == object_ids[:, None, None])
 
         for frame, image in zip(frames[1:], images, strict=True):
@@ -149,14 +126,16 @@ def boundary(mask: np.ndarray) -> np.ndarray:
 
 
 def evaluate(object_scores: list[tuple[float, float]]) -> dict[str, float]:
-    """Average J and F over the objects of all sequences; J&F is the mean of the two."""
     j_mean, f_mean = np.mean(object_scores, axis=0).tolist()
 
     return {"jf_mean": (j_mean + f_mean) / 2, "j_mean": j_mean, "f_mean": f_mean}
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv, __doc__)
+    args = parse_accuracy_args(__doc__, argv)
+    if args.dataset_id != DATASET:
+        raise SystemExit(f"--dataset must be {DATASET}=<extracted directory>")
+
     mpks = parse_mpks(args.mpk, COMPONENTS)
     sequences, available = load_dataset(args.dataset_dir, args.limit)
 
@@ -166,8 +145,9 @@ def main(argv: list[str] | None = None) -> int:
     metrics = evaluate(object_scores)
 
     details = {"objects": len(object_scores), "seconds": round(time.monotonic() - started, 1)}
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         metrics,
         split=SPLIT,
         evaluated_samples=len(sequences),

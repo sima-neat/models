@@ -1,15 +1,4 @@
-"""LightGlue's inputs from yfcc100m-superpoint-open, for surgery.py, compile.py, performance.py and accuracy.py.
-
-The dataset holds each image's SuperPoint Open keypoints, best first, in pixels of SuperPoint's 640x480 input, which is
-the image stretched to that size, and their unit-length 256-d descriptors. The matcher takes exactly 512 real keypoints
-per image and has no padding mask, so the scripts use only the pairs whose images both have 512, which every image of
-yfcc100m-superpoint-open has. The matcher takes each keypoint's rotary position encoding, which the CPU computes in
-float32: the keypoint normalized as LightGlue normalizes it, ((x, y) - (320, 240)) / 320, times LightGlue's learned
-2-to-32 projection, then the cosines and the sines, each repeated twice. Float32 differs from float64 by at most 5e-7,
-far below the rounding of the BF16 and INT8 inputs. In lightglue_superpoint, with the same recipe, the encoding computed
-in the graph at BF16 instead, where the phases themselves round, kept 91% of the ONNX's matches at w16a16, against 97%
-from the CPU.
-"""
+"""Prepare LightGlue's yfcc100m-superpoint-open inputs and rotary encodings for surgery, compile, and benchmarks."""
 
 from __future__ import annotations
 
@@ -176,7 +165,7 @@ def features(root: Path, name: str) -> tuple[np.ndarray, np.ndarray]:
     if keypoints.ndim != 2 or keypoints.shape[1] != 2 or descriptors.shape != (len(keypoints), DESCRIPTOR_DIM):
         raise ValueError(f"{name}: unexpected keypoints {keypoints.shape} or descriptors {descriptors.shape}")
     if len(keypoints) != KEYPOINTS:
-        raise ValueError(f"{name} has {len(keypoints)} keypoints; the matcher takes {KEYPOINTS} real keypoints")
+        raise ValueError(f"{name} has {len(keypoints)} keypoints, expected {KEYPOINTS} real keypoints")
     return keypoints, descriptors
 
 

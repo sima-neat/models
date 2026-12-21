@@ -1,16 +1,6 @@
-"""Export RAFT-Stereo's realtime network from its pinned checkpoint with surgery.py as one static graph, and check the
-exported ONNX against the network's iterative form.
+"""Export RAFT-Stereo realtime with surgery.py and verify disparity parity against the iterative model.
 
-surgery.py rebuilds the network in PyTorch with its MLA rewrites and exports it to a temporary directory. The graph is
-moved into --output-dir only after it matched on every seeded synthetic pair.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/raft_stereo_realtime default build/raft_stereo_realtime/onnx
-
-It writes build/raft_stereo_realtime/onnx/model.onnx and prints
-"Seeded stereo-pair iterative/ONNX disparity check passed with seeds 123-125 (max <error> px): <path>".
+See docs/getting-started.md for setup and commands.
 """
 
 from __future__ import annotations
@@ -22,9 +12,10 @@ from typing import Any
 
 import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
+from model_utils.onnx_graph import open_session
 from scene_flow import HEIGHT, INPUT, MEAN, STD, WIDTH
 from surgery import ITERATIONS, LEVELS, OUTPUT, PAD, RADIUS, load_network, prepare_model
-from utils.convert_helpers import compare_disparity, normalize, open_session, stereo_pair
+from utils.convert_helpers import compare_disparity, normalize, stereo_pair
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -56,8 +47,7 @@ def validate_source(source: dict[str, Any]) -> None:
 
 
 def reference(model: Any, left: Any, right: Any) -> Any:
-    """Upstream's iterative forward for the realtime model: both views as a batch of 2, absolute coordinates, the
-    grid_sample lookup and unfold's convex upsampling. Images are [1, 3, H, W] in [0, 255]; returns the disparity."""
+    """Upstream iterative forward for the realtime model on [1, 3, H, W] images in [0, 255]."""
     import torch
     import torch.nn.functional as F
 
@@ -106,8 +96,7 @@ def run_upstream(model: Any, left: np.ndarray, right: np.ndarray) -> np.ndarray:
 
 
 def compare_with_upstream(checkpoint: Path, graph: Path) -> list[float]:
-    """Run the iterative network and the graph on each seeded synthetic pair. Raises when they differ by more than
-    TOLERANCE_PIXELS; returns the largest disparity difference of each pair."""
+    """Compare the exported graph against the iterative network on seeded pairs and return max pixel errors."""
     import torch
 
     torch.set_num_threads(4)

@@ -9,9 +9,8 @@ from typing import Any
 
 import numpy as np
 import onnx
-from calibration import INPUT_SHAPES, matches
 from model_utils.compile import read_mpk_manifest
-from surgery import assignment_matrix
+from surgery import INPUTS, assignment_matrix
 
 
 def value_readers(model: onnx.ModelProto) -> dict[str, list[onnx.NodeProto]]:
@@ -91,6 +90,8 @@ def onnx_reference_assignments(
 def match_overlap(assignments: list[tuple[np.ndarray, np.ndarray]]) -> float:
     """The overlap of the matches LightGlue extracts from each pair's two assignments, over every pair:
     |A & B| / sqrt(|A| |B|) for A and B the two sets of all pairs' matches."""
+    from calibration import matches
+
     shared = expected_count = actual_count = 0
     for expected, actual in assignments:
         expected_matches = {tuple(row) for row in matches(expected).tolist()}
@@ -114,7 +115,7 @@ def audit_mpk(archive: Path) -> dict[str, Any]:
             f"shared_objects={shared_objects}"
         )
     public_inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
-    expected = {name: math.prod(shape) * 4 for name, shape in INPUT_SHAPES.items()}
+    expected = {name: math.prod(shape) * 4 for name, shape in INPUTS.items()}
     if public_inputs != expected:
         raise RuntimeError(f"MPK input interface mismatch: {public_inputs}")
     return {"elf": elfs[0], "mla_plugins": len(mla_plugins)}

@@ -1,10 +1,4 @@
-"""Select and preprocess RF-DETR images, and select the decoder's top proposals.
-
-compile.py imports the calibration and fidelity image selection, the preprocessing, prepare_calibration_data and
-select_top_proposals, the host step between the backbone and the decoder. Everything here takes and returns plain
-NumPy arrays, and compile.py wraps them for the Model Compiler. The host tests compare proposal selection with
-inference.py, so this module loads on any host.
-"""
+"""Provide compile.py with RF-DETR Seg Small image selection, preprocessing and top-proposal selection."""
 
 from __future__ import annotations
 

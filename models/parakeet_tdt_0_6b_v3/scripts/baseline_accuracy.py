@@ -1,25 +1,8 @@
-r"""Score the FP32 graphs of Parakeet TDT 0.6B v3 on FLEURS English test and LibriSpeech test-other on the host, the
-way accuracy.py scores the package.
+"""Score Parakeet TDT 0.6B v3's FP32 ONNX graphs on FLEURS English test and LibriSpeech test-other on a host.
 
-The script reads the FP32 encoder, predictor and joiner graphs and the runtime files convert.py writes in
---model-dir. inference.py's ParakeetTdt_0_6b_V3 then runs unchanged except where the tensors go: ONNX Runtime runs the
-FP32 encoder in place of the compiled package, and the predictor and joiner run unquantized. The windows, log-mel
-frontend, greedy decoding, recording selection, clock and scorer are the ones accuracy.py uses, so the scores differ
-from the DevKit's only by the BF16 encoder and the INT8 CPU graphs.
-
-A dataset that declares samples in model.yaml is capped at that many seeded recordings, and one without is scored
-whole: all 647 FLEURS recordings and 2,000 of the 2,939 LibriSpeech recordings.
-
-Set fleurs and librispeech to the extracted fleurs-en-us-test and librispeech-val directories. From the repository
-root, with convert.py's output in converted/:
-
-    python -m pip install -e . -r models/parakeet_tdt_0_6b_v3/scripts/requirements-accuracy.txt
-    python models/parakeet_tdt_0_6b_v3/scripts/baseline_accuracy.py --model-dir converted \
-        --dataset "fleurs-en-us-test=$fleurs" --dataset "librispeech-val=$librispeech" --output results
-
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package. It writes results/reference.json and
-results/reference-metrics.yaml, with aggregate scores and no transcripts. --validate-only transcribes the first
-selected recording of each dataset and writes nothing.
+See docs/local-accuracy-development.md for host setup. Shares accuracy.py's selection, timing, and scorer plus
+ParakeetTdt_0_6b_V3's windowing, log-mel frontend, and greedy decoding; replaces Neat and the INT8 CPU graphs with FP32
+ONNX Runtime on model.onnx, predictor.onnx, and joiner.onnx.
 """
 
 from __future__ import annotations

@@ -9,7 +9,6 @@ if TYPE_CHECKING:
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's INT8 activation and weight formats for one component, calibrated from the images."""
     from afe.apis.defines import (
         BiasCorrectionType,
         HistogramMSEMethod,

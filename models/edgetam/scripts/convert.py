@@ -1,28 +1,6 @@
-"""Convert EdgeTAM's pinned edgetam.pt into the four per-frame graphs surgery.py builds for the compiler.
+"""Convert EdgeTAM's pinned edgetam.pt into four per-frame ONNX graphs with surgery.py and verify parity.
 
-The checkpoint holds the original facebookresearch/EdgeTAM state dict, whose tensors load_state renames to
-transformers' EdgeTAM video model. Conversion then, in a temporary directory:
-
-- exports the image encoder, which runs the RepViT backbone through timm, as transformers' get_image_features
-  computes it: the 64x64 vision features and the two high-resolution features after the mask decoder's 1x1
-  projections, for a 1024x1024 normalized RGB image;
-- calls surgery.py's prepare_model on that export and the renamed tensors, which adds the no-memory embedding to the
-  image encoder and rebuilds the memory attention, mask decoder and memory encoder in PyTorch.
-
-It checks the published image encoder against transformers' vision model with the no-memory embedding added, and the
-other three graphs against transformers' modules, all on seeded inputs. Only once every check passed are the graphs
-conversion.outputs in model.yaml declares moved into --output-dir.
-
-From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
-script in it with --conversion default:
-
-    scripts/run_model_conversion.sh models/edgetam default build/edgetam/onnx
-
-It writes image_encoder.onnx, memory_attention.onnx, mask_decoder.onnx and memory_encoder.onnx into
-build/edgetam/onnx and prints
-
-    transformers/ONNX check passed with seeds 123-125, largest relative error image_encoder ..., memory_attention ...,
-    mask_decoder ..., memory_encoder ...: .../image_encoder.onnx
+See docs/getting-started.md for setup and commands.
 """
 
 import tempfile
@@ -33,15 +11,14 @@ import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import HIDDEN, IMAGE_SIZE, edgetam_modules, prepare_model, seeded_inputs
+from model_utils.onnx_graph import fold_constants, validate_export
+from surgery import HIDDEN, IMAGE_SIZE, INTERFACES, edgetam_modules, prepare_model, seeded_inputs
 from utils.convert_helpers import (
     REFERENCES,
-    fold_constants,
     largest_relative_error,
     load_state,
     publish_outputs,
     seeded_image,
-    validate_export,
 )
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -81,7 +58,8 @@ def convert(checkpoint, output_dir):
 
         graphs = prepare_model((export, state), Path(temporary) / "converted")
         for component, graph in graphs.items():
-            validate_export(graph, component)
+            interface = INTERFACES[component]
+            validate_export(graph, interface["inputs"], interface["outputs"])
         errors = compare_outputs(encoder, state, graphs)
 
         publish_outputs(MODEL_DIR, graphs, output_dir)
@@ -141,6 +119,8 @@ def export_model(encoder, output):
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
+    # Fold only: onnxsim's graph optimizations turn MatMul+Add into Reshape+Gemm+Reshape, which the compiler
+    # mishandles before an attention's head split.
     fold_constants(output)
     return output
 
