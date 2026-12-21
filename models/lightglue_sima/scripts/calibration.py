@@ -16,7 +16,7 @@ from __future__ import annotations
 import random
 import tarfile
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -26,7 +26,7 @@ import numpy as np
 KEYPOINTS = 512
 DESCRIPTOR_DIM = 256
 IMAGE_WIDTH, IMAGE_HEIGHT = 640, 480
-# LightGlue's learned keypoint projection (positional_encoder.projector.weight, [32, 2]) in the pinned checkpoint;
+# LightGlue's learned keypoint projection (positional_encoder.projector.weight, [32, 2]) in the pinned checkpoint.
 # surgery.py checks it against the checkpoint. Each row turns a normalized (x, y) into one phase.
 KEYPOINT_PROJECTION = np.asarray(
     [
@@ -85,28 +85,30 @@ class Pair:
     name1: str
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int, seed: int) -> Iterable[dict]:
-    """The first pairs of the seeded order as Model Compiler calibration data, one entry per matcher input.
+def prepare_calibration_data(dataset: Path, sample_count: int, seed: int) -> dict[str, np.ndarray]:
+    """The first pairs of the seeded order, each matcher input stacked along the batch axis.
 
-    The inputs are channels-last, as the compiler takes them; the ONNX takes them channels-first. Calibration uses the
-    numerical fidelity seed, so its pairs come before the span fidelity compares.
+    The arrays are channels-last, as the Model Compiler takes calibration data. The ONNX inputs are channels-first.
+    Calibration uses the numerical fidelity seed, so its pairs come before the span fidelity compares.
     """
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
-
-    samples = calibration_inputs(dataset, seed, sample_count)
-    return convert_data_generator_to_iterable(DataGenerator({InputName(name): samples[name] for name in INPUT_SHAPES}))
-
-
-def calibration_inputs(dataset: Path, seed: int, samples: int) -> dict[str, np.ndarray]:
-    """The first pairs of the seeded order, each input stacked along the batch axis."""
     with opened(dataset) as root:
         pairs = seeded_pairs(root, seed)
-        if len(pairs) < samples:
-            raise ValueError(f"calibration requires {samples} pairs, the dataset has {len(pairs)}")
-        stacked = [pair_inputs(root, pair) for pair in pairs[:samples]]
+        if len(pairs) < sample_count:
+            raise ValueError(f"calibration requires {sample_count} pairs, the dataset has {len(pairs)}")
+
+        stacked = [pair_inputs(root, pair) for pair in pairs[:sample_count]]
+
     return {name: np.concatenate([inputs[name] for inputs in stacked]) for name in INPUT_SHAPES}
+
+
+def fidelity_samples(dataset: Path, seed: int, offset: int, sample_count: int) -> list[dict[str, np.ndarray]]:
+    """The declared span of the seeded order: each pair's matcher inputs."""
+    with opened(dataset) as root:
+        pairs = seeded_pairs(root, seed)
+        if len(pairs) < offset + sample_count:
+            raise ValueError(f"numerical fidelity needs {offset + sample_count} pairs, the dataset has {len(pairs)}")
+
+        return [pair_inputs(root, pair) for pair in pairs[offset : offset + sample_count]]
 
 
 @contextmanager
@@ -218,12 +220,3 @@ def matches(assignment: np.ndarray, threshold: float = MATCH_THRESHOLD) -> np.nd
     rows = np.arange(len(best0))
     keep = (best1[best0] == rows) & (assignment[rows, best0] > threshold)
     return np.stack([rows[keep], best0[keep]], 1)
-
-
-def fidelity_inputs(dataset: Path, seed: int, offset: int, samples: int) -> list[dict[str, np.ndarray]]:
-    """The declared span of the seeded order: each pair's matcher inputs."""
-    with opened(dataset) as root:
-        pairs = seeded_pairs(root, seed)
-        if len(pairs) < offset + samples:
-            raise ValueError(f"numerical fidelity needs {offset + samples} pairs, the dataset has {len(pairs)}")
-        return [pair_inputs(root, pair) for pair in pairs[offset : offset + samples]]

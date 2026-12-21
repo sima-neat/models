@@ -22,23 +22,25 @@ scored against the pair's true disparity with OpenStereo's per-image metrics (ht
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-import model_report
 import numpy as np
 from model_inputs import subset
 from model_inputs.package import model_package
-from model_report import log
-from PIL import Image
 from scene_flow import HEIGHT, MAX_DISPARITY, WIDTH, Pair, end_point_error, read_pfm
+from utils.accuracy_helpers import (
+    RunnerQueue,
+    log_progress,
+    parse_args,
+    parse_mpks,
+    prefetched,
+    read_view,
+    save_report,
+)
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -54,23 +56,8 @@ TEST_LIST = "sceneflow_finalpass_test.txt"
 SPLIT = "test"
 # D1 counts a pixel whose error exceeds both D1_PIXELS and D1_FRACTION of its true disparity.
 D1_PIXELS, D1_FRACTION = 3.0, 0.05
-# Pairs decode on worker threads while the model runs; Pillow releases the GIL for most of it.
-WORKERS = 4
-PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
 QUEUE_DEPTH = 4
-PULL_TIMEOUT_MS = 120_000
-
-
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-        while pending:
-            yield pending.popleft().result()
 
 
 def listed_pairs(dataset: Path) -> list[Pair]:
@@ -80,15 +67,6 @@ def listed_pairs(dataset: Path) -> list[Pair]:
     if not pairs or any(len(pair) != 3 for pair in pairs):
         raise SystemExit(f"{dataset / TEST_LIST} must name a left view, a right view and a disparity per line")
     return pairs
-
-
-def read_view(path: Path) -> np.ndarray:
-    """One 960x540 view as HWC uint8 RGB."""
-    with Image.open(path) as source:
-        view = np.asarray(source.convert("RGB"))
-    if view.shape[:2] != (HEIGHT, WIDTH):
-        raise ValueError(f"expected a {WIDTH}x{HEIGHT} view, found {view.shape[1]}x{view.shape[0]}: {path}")
-    return view
 
 
 def read_pair(dataset: Path, pair: Pair) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -116,8 +94,7 @@ def mean_errors(pairs: list[Pair], predictions: Iterable[tuple[np.ndarray, np.nd
             raise ValueError(f"unexpected disparity for {pair[0]}: shape {disparity.shape}")
         epe.append(end_point_error(disparity, truth))
         d1.append(d1_all(disparity, truth))
-        if count == 1 or count % 250 == 0 or count == len(pairs):
-            log(f"{count}/{len(pairs)} pairs, {(time.monotonic() - started) / count * 1000:.0f} ms/pair")
+        log_progress(count, len(pairs), started)
     return {"epe": float(np.mean(epe)), "d1_all": float(np.mean(d1))}
 
 
@@ -142,83 +119,52 @@ def predict(model: RaftStereoRealtime, dataset: Path, pairs: list[Pair]) -> Iter
         return model.stereo_tensor(left, right), truth
 
     def collect() -> tuple[np.ndarray, np.ndarray]:
-        pair, _, truth = in_flight[0]
-        sample = runner.pull(PULL_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(f"no result for {pair[0]} within {PULL_TIMEOUT_MS} ms")
-
-        # The runner has finished reading the stereo frame once its result arrives.
-        in_flight.popleft()
-        return model.disparity_map(sample.tensors), truth
+        """Return the oldest queued pair's disparity with its true disparity."""
+        tensors, truth = queue.pull()
+        return model.disparity_map(tensors), truth
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
 
-    in_flight = deque()
-    runner = None
-    try:
+    with RunnerQueue(model.model, options) as queue:
         with contextlib.closing(prefetched(load_pair, pairs)) as samples:
             for pair, (tensor, truth) in zip(pairs, samples, strict=True):
-                if runner is None:
-                    runner = model.model.build([tensor], run_options=options)
-
-                if len(in_flight) == QUEUE_DEPTH:
+                if queue.full:
                     yield collect()
+                queue.push(tensor, pair[0], truth)
 
-                if not runner.push([tensor]):
-                    raise RuntimeError(f"the runner rejected {pair[0]}")
-                in_flight.append((pair, tensor, truth))
-
-        if runner is not None:
-            runner.close_input()
-            while in_flight:
-                yield collect()
-    finally:
-        if runner is not None:
-            runner.close()
-
-
-def parse_mpks(values: list[str]) -> Path:
-    mpks = dict(value.split("=", 1) for value in values)
-    if set(mpks) != {"model"}:
-        raise SystemExit("--mpk must name exactly model=<path>")
-    return Path(mpks["model"])
+        queue.close_input()
+        while queue.in_flight:
+            yield collect()
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many pairs")
-    args = parser.parse_args(argv)
-    dataset_id, directory = args.dataset.split("=", 1)
-    if dataset_id != DATASET:
-        raise SystemExit(f"--dataset must be {DATASET}, got {dataset_id}")
-    dataset = Path(directory)
-    available = listed_pairs(dataset)
+    args = parse_args(argv, __doc__, DATASET)
+    mpk = parse_mpks(args.mpk)
+
+    available = listed_pairs(args.dataset_dir)
     pairs = subset.sample(available, args.limit)
 
+    # The interval includes unpacking the package, loading the model and closing the runner.
     started = time.monotonic()
     with (
-        model_package("raft_stereo_realtime", {"model": parse_mpks(args.mpk)}) as model_package_dir,
+        model_package("raft_stereo_realtime", {"model": mpk}) as model_package_dir,
         RaftStereoRealtime(model_package_dir) as model,
-        contextlib.closing(predict(model, dataset, pairs)) as predictions,
+        contextlib.closing(predict(model, args.dataset_dir, pairs)) as predictions,
     ):
         metrics = mean_errors(pairs, predictions)
-    report = model_report.from_accuracy(
-        {
-            dataset_id: {
-                "metrics": metrics,
-                "split": SPLIT,
-                "evaluated_samples": len(pairs),
-                "available_samples": len(available),
-                "details": {"inference_seconds": round(time.monotonic() - started, 1)},
-            },
-        }
+    inference_seconds = time.monotonic() - started
+
+    save_report(
+        args.output,
+        args.dataset_id,
+        metrics,
+        split=SPLIT,
+        evaluated=len(pairs),
+        available=len(available),
+        details={"inference_seconds": round(inference_seconds, 1)},
     )
-    report.save(args.output)
-    print(json.dumps({name: round(value, 4) for name, value in metrics.items()}))
+
     return 0
 
 

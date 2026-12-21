@@ -173,3 +173,78 @@ def test_cli_transcribes_a_pcm_file_and_prints_only_the_final_text(
     model._load_assets.assert_called_once_with(package / "model")
     pyneat.Model.assert_called_once_with(str(package / MPK))
     assert capsys.readouterr().out == "Hello world\n"
+
+
+def test_mla_stats_profile_the_transcribers_model_on_its_first_window_after_the_runner_closes(
+    load_script: Callable[[str], ModuleType], speech_measurement_clock: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    benchmark, inference = load_script("performance"), load_script("inference")
+    model = getattr(inference, CLASS_NAME)
+    encoder_calls, open_runners, profiled = [], [], []
+
+    class Runner:
+        def run(self, tensors: list[np.ndarray], timeout_ms: int) -> list[Any]:
+            speech_measurement_clock.now += 1
+            encoder_calls.append(tensors)
+            return [SimpleNamespace(to_numpy=lambda copy: np.zeros((1, 175, 640), np.float32))]
+
+        def close(self) -> None:
+            open_runners.remove(self)
+
+    class Encoder:
+        def build(self, tensors: list[np.ndarray], run_options: Any) -> Runner:
+            open_runners.append(Runner())
+            return open_runners[-1]
+
+        def benchmark(self, options: Any) -> SimpleNamespace:
+            assert encoder_calls and not open_runners
+            profiled.append(options)
+            return SimpleNamespace(
+                mla_layer_stats=SimpleNamespace(
+                    status="ok", layers=[SimpleNamespace(stage_index=0, name="conv", latency_us=2.0)]
+                ),
+                mla_stage_stats=SimpleNamespace(status="ok", stages=[SimpleNamespace(stage_index=0, latency_us=3.0)]),
+            )
+
+        def execution_plan(self) -> SimpleNamespace:
+            return SimpleNamespace(to_json=lambda: "{}")
+
+    device = Mock()
+    device.Tensor.from_numpy = lambda array, **_: array.copy()
+    monkeypatch.setattr(inference, "pyneat", device)
+    # performance.py may only set options: a script that loads a Model of its own fails here.
+    monkeypatch.setattr(benchmark, "pyneat", SimpleNamespace(BenchmarkOptions=SimpleNamespace))
+    decoder = SimpleNamespace(tokens=[1], step=lambda encoded: None)
+    monkeypatch.setattr(inference, "_Decoder", lambda *_: decoder)
+    # Features that differ from window to window, so another window's tensors cannot pass for the first one's.
+    monkeypatch.setattr(
+        model, "log_mel", staticmethod(lambda audio, _: np.tile(audio[::160, None], (1, 128)).astype(np.float32)[None])
+    )
+    transcriber = model.__new__(model)
+    transcriber.config, transcriber.frontend = runtime_config(load_script), None
+    transcriber.predictor = transcriber.joiner = transcriber.runner = None
+    transcriber.tokenizer = SimpleNamespace(decode=lambda tokens, **_: "Hello")
+    transcriber.model = Encoder()
+    audio = [np.arange(start, start + 5 * SAMPLE_RATE_HZ, dtype=np.float32) for start in (1, 1_000_000)]
+    recordings = [SimpleNamespace(filename=name) for name in ("1.wav", "2.wav")]
+
+    report = benchmark.benchmark(transcriber, recordings, audio).document
+
+    (options,) = profiled
+    assert options.include_mla_layer_stats and options.include_mla_stage_stats
+    assert [tensor.shape for tensor in options.inputs] == [
+        tuple(port["shape"]) for port in transcriber.config["inputs"]
+    ]
+    for given, inferred, second_window in zip(options.inputs, encoder_calls[0], encoder_calls[1], strict=True):
+        np.testing.assert_array_equal(given, inferred)
+        assert not np.array_equal(given, second_window)
+    component = report["components"]["model"]
+    assert component["mla_layer_stats"] == {
+        "status": "ok",
+        "layers": [{"stage_index": 0, "name": "conv", "latency_us": 2.0}],
+    }
+    assert component["mla_stage_stats"] == {"status": "ok", "stages": [{"stage_index": 0, "latency_us": 3.0}]}
+    # Three windows of one second for each 5 s recording. Core's own latency and rate stay out of the report.
+    assert report["metrics"]["rtfx"] == pytest.approx(5 / 3)
+    assert "throughput_fps" not in report["metrics"]
+    assert "Not timed: reading the WAV files" in report["workload"]

@@ -174,11 +174,11 @@ def test_the_frame_is_a_seeded_sequences_first_frame_and_the_click_lands_inside_
             assert cv2.imwrite(str(tmp_path / "annotations" / sequence / f"{frame}.png"), objects)
     (tmp_path / "val.txt").write_text("bear\ncamel\n", encoding="utf-8")
 
-    image = script.sample_image(tmp_path)
+    image = script.sample_image(tmp_path, script.SPLIT)
     x, y = script.object_click(image)
     loaded, frame = script.load_inputs(tmp_path)
 
-    assert image == script.sample_image(tmp_path) == loaded and image.name == "00000.jpg"
+    assert image == script.sample_image(tmp_path, script.SPLIT) == loaded and image.name == "00000.jpg"
     assert frame.shape == (720, 1280, 3)
     # A 640x480 image fills 960x720 of the frame, 160 columns in: the click is the square's centre, scaled by 1.5.
     assert (x, y) == pytest.approx((160 + 50 * 1.5, 250 * 1.5), abs=2)
@@ -227,7 +227,7 @@ def test_the_click_and_one_tracked_frame_run_on_the_timed_frame_before_timing(
         script, "measure_throughput", MagicMock(return_value=MagicMock(fps=9.0, frames=1000, seconds=60.0))
     )
     monkeypatch.setattr(script, "measure_component", check_component)
-    monkeypatch.setattr(script, "write_report", MagicMock())
+    monkeypatch.setattr(script, "save_report", MagicMock())
 
     _run_main(script, monkeypatch, tmp_path, model_class)
 
@@ -237,8 +237,9 @@ def test_the_click_and_one_tracked_frame_run_on_the_timed_frame_before_timing(
     build = model_class.return_value.image_encoder.build
     assert build.call_args.args == ([model_class.frame_tensor.return_value],)
     assert events == ["latency", *COMPONENTS]
-    output, frame_name, *_ = script.write_report.call_args.args
-    assert (output, frame_name) == (tmp_path, "davis-2017-val bear/00000.jpg")
+    (output, *_) = script.save_report.call_args.args
+    assert output == tmp_path
+    assert "davis-2017-val bear/00000.jpg" in script.save_report.call_args.kwargs["workload"]
 
 
 def test_a_failed_prediction_stops_before_timing(
@@ -246,13 +247,13 @@ def test_a_failed_prediction_stops_before_timing(
 ) -> None:
     model_class = MagicMock()
     model_class.return_value.__enter__.return_value.infer.side_effect = RuntimeError("mask_decoder timed out")
-    monkeypatch.setattr(script, "benchmark_tracking", MagicMock())
+    monkeypatch.setattr(script, "benchmark", MagicMock())
 
     with pytest.raises(RuntimeError, match="mask_decoder timed out"):
         _run_main(script, monkeypatch, tmp_path, model_class)
 
     model_class.return_value.__exit__.assert_called_once()
-    script.benchmark_tracking.assert_not_called()
+    script.benchmark.assert_not_called()
 
 
 def test_the_timed_passes_track_each_encoded_frame_in_order(
@@ -294,6 +295,20 @@ def test_the_throughput_pass_restores_every_tracked_mask(script: ModuleType, mon
     assert throughput.frames == 3
     assert model.segment.call_count == encoder.push.call_count
     assert model.restore_masks.call_args_list == [call(model.segment.return_value, 1280, 720)] * encoder.push.call_count
+
+
+def test_the_report_takes_its_latencies_and_throughput_from_the_timed_passes(
+    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helpers = load_script("utils.performance_helpers")
+    monkeypatch.setattr(helpers, "pyneat", SimpleNamespace(BenchmarkReport=SimpleNamespace))
+    seconds = [0.01 * step for step in range(1, 102)]
+
+    report = helpers.core_report(seconds, helpers.Throughput(frames=1200, seconds=60.0, telemetry=object()))
+
+    assert (report.latency_ms, report.latency_p50_ms) == pytest.approx((510, 510))
+    assert (report.latency_p95_ms, report.latency_p99_ms) == pytest.approx((960, 1000))
+    assert (report.fps, report.throughput_duration_ms, report.throughput_samples) == (20.0, 60000.0, 1200)
 
 
 def test_masks_come_back_at_the_frames_size(model: type) -> None:

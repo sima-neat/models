@@ -46,7 +46,7 @@ def _arguments(tmp_path: Path) -> list[str]:
     return ["--mpk", str(mpk), "--dataset", f"yfcc100m-keypoints-val={root}", "--output", "out"]
 
 
-def test_whole_predictions_are_timed_on_the_seeded_usable_pair(
+def test_core_times_the_seeded_usable_pair_after_the_runner_closes(
     tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("cv2")
@@ -61,35 +61,32 @@ def test_whole_predictions_are_timed_on_the_seeded_usable_pair(
     runner = model.build.return_value
     runner.run.return_value = [SimpleNamespace(to_numpy=lambda copy: np.zeros((1, 513, 513), np.float32))]
     sys.modules["pyneat"].Tensor.from_numpy.side_effect = lambda array, **options: array
-    report = MagicMock()
+    from_performance = MagicMock()
+    monkeypatch.setattr(performance.model_report, "from_performance", from_performance)
 
-    def benchmark_pipeline(predict, timed_model, *, close, workload, inputs):
-        # One prediction runs first, on the runner the timed predictions keep using.
+    def benchmark(options):
+        # One prediction checked the pair, and its runner is closed while the package is still there.
         runner.run.assert_called_once()
-        runner.close.assert_not_called()
-
-        matches = predict()
-
-        assert matches.indices.shape == (0, 2) and runner.run.call_count == 2
-        model.build.assert_called_once()
-        for tensors in (*(call.args[0] for call in runner.run.call_args_list), inputs):
+        runner.close.assert_called_once()
+        assert Path(sys.modules["pyneat"].Model.call_args.args[0]).is_file()
+        for tensors in (runner.run.call_args.args[0], options.inputs):
             for given, wanted in zip(tensors, expected, strict=True):
                 # The stored values are float16.
                 assert given.dtype == np.float32
                 np.testing.assert_array_equal(given, wanted)
+        assert (options.num_samples, options.min_duration_ms) == (1_000, 60_000)
+        assert options.include_mla_layer_stats is options.include_mla_stage_stats is True
+        return "core report"
 
-        assert timed_model is model
-        assert workload.startswith("the yfcc100m-keypoints-val pair a/2.jpg and a/3.jpg")
-        assert "Not timed: SuperPoint, whose stored" in workload
-        close()
-        runner.close.assert_called_once()
-        return report
-
-    monkeypatch.setattr(performance, "benchmark_pipeline", benchmark_pipeline)
+    model.benchmark.side_effect = benchmark
 
     performance.main(args)
 
-    report.save.assert_called_once_with(Path("out"))
+    assert from_performance.call_args.args == ("core report", {"model": model})
+    timed, not_timed = from_performance.call_args.kwargs["workload"].split("Not timed: ")
+    assert timed.startswith("yfcc100m-keypoints-val pair a/2.jpg and a/3.jpg")
+    assert "Sinkhorn iterations" in not_timed and "mutual-match extraction" in not_timed
+    from_performance.return_value.save.assert_called_once_with(Path("out"))
 
 
 def test_failed_prediction_stops_before_timing(
@@ -101,12 +98,11 @@ def test_failed_prediction_stops_before_timing(
     runner = model.build.return_value
     runner.run.side_effect = TimeoutError("matcher timeout")
 
-    monkeypatch.setattr(performance, "benchmark_pipeline", MagicMock())
-
     with pytest.raises(TimeoutError, match="matcher timeout"):
         performance.main(args)
 
-    performance.benchmark_pipeline.assert_not_called()
+    model.benchmark.assert_not_called()
+    runner.close.assert_called_once()
 
 
 def test_performance_meets_its_expected_values(

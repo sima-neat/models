@@ -18,13 +18,14 @@ def test_performance_measures_a_seeded_image_from_the_pittsburgh_folders(
     pytest.importorskip("cv2")
     monkeypatch.setitem(sys.modules, "pyneat", MagicMock())
     performance = load_script("performance")
-    monkeypatch.setattr(performance, "read_rgb", lambda path: np.zeros((480, 640, 3), np.uint8))
+    helpers = load_script("utils.performance_helpers")
+    monkeypatch.setattr(helpers, "read_rgb", lambda path: np.zeros((480, 640, 3), np.uint8))
     image_dir = tmp_path / "images/000"
     image_dir.mkdir(parents=True)
     for index in range(3):
         (image_dir / f"{index:06d}_pitch1_yaw1.jpg").touch()
 
-    image, frame = performance.load_inputs(tmp_path)
+    image, frame = performance.load_inputs(tmp_path, performance.IMAGES)
 
     # A fixed seed, not the first file, picks the image every build measures.
     assert image.relative_to(tmp_path).as_posix() == "images/000/000001_pitch1_yaw1.jpg"

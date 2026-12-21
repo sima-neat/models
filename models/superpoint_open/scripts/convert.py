@@ -18,13 +18,12 @@ It writes build/superpoint_open/onnx/model.onnx and ends with
     <error>: .../build/superpoint_open/onnx/model.onnx
 """
 
-import importlib.util
+from __future__ import annotations
+
 import shutil
 import tempfile
 from pathlib import Path
 
-import numpy as np
-import onnx
 from keypoints import (
     BORDER,
     DESCRIPTOR_SIZE,
@@ -32,12 +31,12 @@ from keypoints import (
     KEYPOINT_THRESHOLD,
     NMS_RADIUS,
     WIDTH,
-    decode,
     synthetic_image,
 )
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
 from surgery import INPUT, INPUT_SHAPE, OUTPUTS, SOURCE_OUTPUT_SHAPES, prepare_model
+from utils.convert_helpers import compare_with_reference, load_upstream, validate_export
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -61,72 +60,49 @@ SCORE_TOLERANCE = 1e-4
 DESCRIPTOR_TOLERANCE = 1e-4
 
 
-def convert(source, output_dir):
+def convert(source: Path, output_dir: Path) -> Path:
     import torch
 
-    if torch.__version__.split("+")[0] != EXPORTER:
-        raise RuntimeError(f"Expected torch {EXPORTER}, found {torch.__version__}")
     output_dir.mkdir(parents=True, exist_ok=False)
     output_graph = output_dir / "model.onnx"
     torch.set_num_threads(4)
-    upstream, model = load_superpoint(source)
+    upstream, model = load_model(source)
+
     with tempfile.TemporaryDirectory(prefix="superpoint_open-") as temporary:
-        export = Path(temporary) / "dense.onnx"
-        export_dense(upstream, model, export)
+        work = Path(temporary)
+        export = export_model(upstream, model, work / "dense.onnx")
+        validate_export(export, INTERFACE)
+
         # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
-        cut_graph = prepare_model(export, Path(temporary) / "graphs")
-        max_error = compare_graph_with_pytorch(model, cut_graph)
+        cut_graph = prepare_model(export, work / "graphs")
+        max_error = compare_outputs(model, cut_graph)
         shutil.move(cut_graph, output_graph)
+
     print(
         f"Synthetic-input PyTorch/ONNX keypoint check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
         f"largest descriptor error {max_error:.1e}: {output_graph}"
     )
+
     return output_graph
 
 
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
-
-
-def validate_source(source):
+def validate_source(source: dict) -> None:
     declared = (source.get("type"), source.get("entrypoint"), [item.get("path") for item in source.get("files", [])])
     if declared != SOURCE:
         raise ValueError(f"Expected the upstream file set {SOURCE}, model.yaml declares {declared}")
 
 
-def validate_export(path):
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected inputs and outputs {list(INTERFACE)}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("This conversion workflow requires one self-contained ONNX file")
-
-
-def load_upstream(code):
-    """Import upstream's superpoint_pytorch.py from the fetched file set."""
-    spec = importlib.util.spec_from_file_location("superpoint_pytorch", code)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def load_superpoint(checkpoint):
+def load_model(checkpoint: Path):
     """Return upstream's module, loaded from beside the checkpoint, and its SuperPoint with the weights."""
     import torch
+
+    if torch.__version__.split("+")[0] != EXPORTER:
+        raise RuntimeError(f"Expected torch {EXPORTER}, found {torch.__version__}")
 
     upstream = load_upstream(Path(checkpoint).with_name(UPSTREAM_CODE))
     model = upstream.SuperPoint(**CONFIG)
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)
+
     return upstream, model.eval()
 
 
@@ -154,16 +130,16 @@ def build_dense(upstream, model):
             stride = self.model.stride
             scores = scores.permute(0, 2, 3, 1).reshape(b, h, w, stride, stride)
             scores = scores.permute(0, 1, 3, 2, 4).reshape(b, h * stride, w * stride)
-            # batched_nms pools the [b, H, W] map as one unbatched image; ONNX MaxPool needs the channel axis.
+            # batched_nms pools the [b, H, W] map as one unbatched image, while ONNX MaxPool needs the channel axis.
             scores = upstream.batched_nms(scores[:, None], self.model.conf.nms_radius)[:, 0]
-            # Upstream writes -1 into the border rows and columns in place; a mask gives the same tensor.
+            # Upstream writes -1 into the border rows and columns in place. A mask gives the same tensor.
             return torch.where(self.inside, scores, torch.full_like(scores, -1.0)), descriptors
 
     return Dense().eval()
 
 
-def export_dense(upstream, model, export):
-    """Export upstream's dense forward pass to ONNX and check its interface."""
+def export_model(upstream, model, export: Path) -> Path:
+    """Export upstream's dense forward pass to ONNX."""
     import torch
 
     with torch.inference_mode():
@@ -177,42 +153,38 @@ def export_dense(upstream, model, export):
             do_constant_folding=True,
             dynamo=False,
         )
-    validate_export(export)
+
+    return export
 
 
-def compare_with_reference(model, image, logits, descriptors):
-    """Require the keypoints decoded from the cut graph's raw heads to be upstream's, with its scores and
-    descriptors."""
-    import torch
-
-    with torch.inference_mode():
-        expected = model({"image": torch.from_numpy(image[None, None])})
-    expected_keypoints = expected["keypoints"][0].numpy()
-    threshold = model.conf.detection_threshold
-    actual_keypoints, actual_scores, actual_descriptors = decode(logits[0], descriptors[0], threshold)
-    count = len(expected_keypoints)
-    if count == 0 or not np.array_equal(actual_keypoints, expected_keypoints):
-        raise AssertionError(f"keypoints differ: {len(actual_keypoints)} decoded, {count} from upstream")
-    np.testing.assert_allclose(actual_scores, expected["keypoint_scores"][0].numpy(), rtol=SCORE_TOLERANCE, atol=1e-6)
-    error = float(np.abs(actual_descriptors - expected["descriptors"][0].numpy()).max())
-    if error > DESCRIPTOR_TOLERANCE:
-        raise AssertionError(f"descriptors differ by up to {error:.2e}")
-    return count, error
-
-
-def compare_graph_with_pytorch(model, graph):
-    """Run the cut graph on each seeded image and require its decoded keypoints to match upstream."""
+def compare_outputs(model, graph: Path) -> float:
+    """Run the cut graph on each seeded image and require its decoded keypoints to match upstream's."""
     import onnxruntime as ort
 
     session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
     errors = []
+
     for seed in SEEDS:
         image = synthetic_image(seed)
         logits, descriptors = session.run(OUTPUTS, {INPUT: image[None, None]})
-        count, error = compare_with_reference(model, image, logits, descriptors)
+        count, error = compare_with_reference(
+            model,
+            image,
+            logits,
+            descriptors,
+            score_tolerance=SCORE_TOLERANCE,
+            descriptor_tolerance=DESCRIPTOR_TOLERANCE,
+        )
         errors.append(error)
         print(f"seed {seed}: {count} keypoints identical to upstream, descriptors within {error:.1e}")
+
     return max(errors)
+
+
+def main() -> None:
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

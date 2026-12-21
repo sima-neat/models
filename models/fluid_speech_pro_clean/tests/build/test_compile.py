@@ -185,7 +185,7 @@ def test_padded_encoder_rewrite_matches_unpadded_upstream(load_script, valid):
         for block in blocks:
             hidden = block(hidden, masks, bias)
         actual = projection(hidden)
-    expected = surgery.upstream_encoded(model, upstream, features[:, :valid].numpy())
+    expected = load_script("utils.convert_helpers").upstream_encoded(model, upstream, features[:, :valid].numpy())
 
     assert expected.shape == (1, rows, 24)
     np.testing.assert_allclose(actual[:, :rows].numpy(), expected, atol=1e-4, rtol=1e-4)
@@ -212,12 +212,11 @@ def test_predictor_and_joiner_match_the_upstream_decoder_step(load_script):
     assert hidden.shape == cell.shape == state.shape
 
 
-@pytest.mark.parametrize(("scale_input", "error"), [(False, None), (True, "expected scale_input False, found True")])
-def test_load_checkpoint_rejects_a_scaled_encoder_input(tmp_path, load_script, scale_input, error):
+def _write_checkpoint(directory, surgery, *, scale_input=SCALE_INPUT):
+    """Write a random one-block checkpoint directory as convert.py writes it, for surgery.load_checkpoint."""
     torch = pytest.importorskip("torch")
     safetensors = pytest.importorskip("safetensors.torch")
     transformers = pytest.importorskip("transformers")
-    surgery = load_script("surgery")
     # The sizes load_checkpoint requires, with one small block.
     encoder = transformers.ParakeetEncoderConfig(
         hidden_size=32,
@@ -237,20 +236,56 @@ def test_load_checkpoint_rejects_a_scaled_encoder_input(tmp_path, load_script, s
     )
     extractor = {"sampling_rate": surgery.SAMPLE_RATE, "hop_length": surgery.HOP_LENGTH}
     state_dict = {name: tensor.clone() for name, tensor in transformers.ParakeetForTDT(config).state_dict().items()}
-    # The checkpoint directory as convert.py writes it.
-    config.to_json_file(tmp_path / "config.json")
-    (tmp_path / surgery.PROCESSOR_FILE).write_text(json.dumps({"feature_extractor": extractor}), encoding="utf-8")
-    safetensors.save_file(state_dict, tmp_path / surgery.CHECKPOINT_FILE, metadata={"format": "pt"})
+    directory.mkdir()
+    config.to_json_file(directory / "config.json")
+    (directory / surgery.PROCESSOR_FILE).write_text(json.dumps({"feature_extractor": extractor}), encoding="utf-8")
+    safetensors.save_file(state_dict, directory / surgery.CHECKPOINT_FILE, metadata={"format": "pt"})
     cleaner = {"state_dict": _frame_cleaner_tensors(torch, kernel=5), "kernel_size": 5}
-    torch.save(cleaner, tmp_path / surgery.FRAME_CLEANER_FILE)
+    torch.save(cleaner, directory / surgery.FRAME_CLEANER_FILE)
+
+
+@pytest.mark.parametrize(("scale_input", "error"), [(False, None), (True, "expected scale_input False, found True")])
+def test_load_checkpoint_rejects_a_scaled_encoder_input(tmp_path, load_script, scale_input, error):
+    surgery = load_script("surgery")
+    checkpoint_dir = tmp_path / "checkpoint"
+    _write_checkpoint(checkpoint_dir, surgery, scale_input=scale_input)
 
     if error is None:
-        model, frame_cleaner = surgery.load_checkpoint(tmp_path)
+        model, frame_cleaner = surgery.load_checkpoint(checkpoint_dir)
         assert model.config.encoder_config.scale_input is False
         assert frame_cleaner.mix.kernel_size == (5,)
     else:
         with pytest.raises(ValueError, match=error):
-            surgery.load_checkpoint(tmp_path)
+            surgery.load_checkpoint(checkpoint_dir)
+
+
+def test_compare_outputs_rejects_graphs_that_differ_from_upstream(tmp_path, load_script):
+    torch = pytest.importorskip("torch")
+    safetensors = pytest.importorskip("safetensors.torch")
+    pytest.importorskip("onnxsim")
+    pytest.importorskip("onnxruntime")
+    convert, surgery = load_script("convert"), load_script("surgery")
+    checkpoint_dir = tmp_path / "checkpoint"
+    torch.manual_seed(0)
+    _write_checkpoint(checkpoint_dir, surgery)
+    graphs = surgery.prepare_model(checkpoint_dir, tmp_path / "graphs")
+
+    assert convert.compare_outputs(checkpoint_dir, graphs) < convert.ENCODER_ATOL
+
+    # The graphs keep the exported weights, so a changed checkpoint moves upstream's output away from theirs.
+    checkpoint = checkpoint_dir / surgery.CHECKPOINT_FILE
+    weights = safetensors.load_file(checkpoint)
+    for changed in ("encoder_projector.bias", "joint.head.bias"):
+        safetensors.save_file({**weights, changed: weights[changed] + 0.01}, checkpoint, metadata={"format": "pt"})
+        with pytest.raises(AssertionError, match="Not equal to tolerance"):
+            convert.compare_outputs(checkpoint_dir, graphs)
+
+    safetensors.save_file(weights, checkpoint, metadata={"format": "pt"})
+    cleaner = torch.load(checkpoint_dir / surgery.FRAME_CLEANER_FILE, weights_only=True)
+    cleaner["state_dict"]["up.weight"] *= 2
+    torch.save(cleaner, checkpoint_dir / surgery.FRAME_CLEANER_FILE)
+    with pytest.raises(AssertionError, match="Not equal to tolerance"):
+        convert.compare_outputs(checkpoint_dir, graphs)
 
 
 def test_runtime_config_declares_the_encoder_tensors_channels_last(load_script):
@@ -292,7 +327,7 @@ def test_validate_graph_requires_the_declared_interface(tmp_path, load_script, c
     from model_registry.dependencies import onnx_opset_version
     from onnx import TensorProto, helper
 
-    surgery = load_script("surgery")
+    graph_helpers = load_script("utils.surgery_helpers")
     inputs, outputs = {"left": [1, 2], "right": [1, 2]}, {"sum": [1, 2]}
     names = ["right", "left"] if change == "input order" else ["left", "right"]
     graph = helper.make_graph(
@@ -306,10 +341,10 @@ def test_validate_graph_requires_the_declared_interface(tmp_path, load_script, c
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=8), path)
 
     if error is None:
-        surgery.validate_graph(path, inputs, outputs)
+        graph_helpers.validate_graph(path, inputs, outputs)
     else:
         with pytest.raises(ValueError, match=error):
-            surgery.validate_graph(path, inputs, outputs)
+            graph_helpers.validate_graph(path, inputs, outputs)
 
 
 @pytest.mark.parametrize("profile_id", ["w8a16"])
@@ -377,7 +412,7 @@ def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(
     tmp_path, load_script, write_mpk, change, error
 ):
     recipe, surgery = load_script("compile"), load_script("surgery")
-    window = recipe.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
+    window = surgery.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
     manifest = _encoder_mpk_manifest(window, surgery)
     plugins = manifest["plugins"]
     members = ["model.elf"]
@@ -464,7 +499,7 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(
         return write_mpk(build_dir / f"{name}_mpk.tar.gz", {})
 
     monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
-    monkeypatch.setattr(recipe, "_compile_encoder", compile_encoder)
+    monkeypatch.setattr(recipe, "compile_encoder", compile_encoder)
     monkeypatch.setattr(recipe, "audit_mpk", lambda archive, window: None)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "output"
@@ -505,7 +540,7 @@ def test_a_failed_cpu_graph_quantization_stops_before_the_compile_and_leaves_no_
         raise RuntimeError(f"cannot quantize {graph.name}")
 
     monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
-    monkeypatch.setattr(recipe, "_compile_encoder", lambda graph, *_: compiled_graphs.append(graph))
+    monkeypatch.setattr(recipe, "compile_encoder", lambda graph, *_: compiled_graphs.append(graph))
     converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "output"
 
     with pytest.raises(RuntimeError, match="cannot quantize predictor.onnx"):

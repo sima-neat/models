@@ -349,6 +349,18 @@ def test_the_boundary_is_one_pixel_wide(script: ModuleType) -> None:
     assert edges.sum() == 16 and not edges[3:5, 3:5].any()
 
 
+def test_metrics_average_over_the_objects_of_every_sequence(
+    script: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Three objects in two sequences: each object weighs the same, not each sequence.
+    scores = {"bear": {1: (0.9, 0.6), 2: (0.6, 0.3)}, "camel": {1: (0.3, 0.0)}}
+    monkeypatch.setattr(script, "score_sequence", lambda model, dataset, sequence: scores[sequence])
+
+    metrics = script.evaluate(script.score_sequences(object(), tmp_path, ["bear", "camel"]))
+
+    assert metrics == pytest.approx({"jf_mean": 0.45, "j_mean": 0.6, "f_mean": 0.3})
+
+
 def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir: Path, build_profile: str) -> None:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
     assert accuracy["datasets"]["davis-2017-val"]["evaluated_samples"] == 30

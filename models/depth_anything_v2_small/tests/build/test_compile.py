@@ -71,9 +71,9 @@ def test_calibration_takes_the_first_cal_images_from_the_archive(
         "nyu_depth_v2/cal/rgb_00002.jpg",
         "nyu_depth_v2/cal/rgb_00009.jpg",
     ]
-    assert calibration.calibration_samples(archive, 1).shape == (1, 518, 686, 3)
+    assert calibration.prepare_calibration_data(archive, 1).shape == (1, 518, 686, 3)
     with pytest.raises(ValueError, match="cannot take 3 calibration images from 2"):
-        calibration.calibration_samples(archive, 3)
+        calibration.prepare_calibration_data(archive, 3)
 
 
 def test_fidelity_selection_is_the_declared_seeded_sample(
@@ -264,10 +264,15 @@ def test_compile_model_quantizes_and_compiles_the_profile_graph(
     monkeypatch.setattr(recipe, "onnx_source", importer)
     monkeypatch.setattr(recipe, "load_model", lambda imported, target: Loaded())
     monkeypatch.setattr(recipe, "quantization_config", lambda parameters: ("config", parameters["precision"]))
-    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count, name: (path, count, name))
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count: (path, count))
+    monkeypatch.setattr(recipe, "InputName", str)
+    monkeypatch.setattr(recipe, "DataGenerator", dict)
+    monkeypatch.setattr(recipe, "convert_data_generator_to_iterable", lambda generator: generator)
     monkeypatch.setattr(recipe, "audit_mpk", lambda archive: seen.setdefault("audited", archive))
     monkeypatch.setattr(recipe, "region_operations", boundary_quantize.regions)
-    monkeypatch.setattr(recipe, "_check_precision", lambda model, marks, regions: seen.update(checked=(marks, regions)))
+    monkeypatch.setattr(
+        recipe, "require_mixed_precision", lambda model, marks, regions: seen.update(checked=(marks, regions))
+    )
 
     archive, _ = recipe.compile_model(source, tmp_path / "build", profile_id, dataset)
 
@@ -279,7 +284,7 @@ def test_compile_model_quantizes_and_compiles_the_profile_graph(
     assert seen["importer"] == ({"pixel_values": (1, 3, 518, 686)}, {"pixel_values": recipe.ScalarType.float32})
     precision = profile_id.removesuffix("_mixed")
     assert seen["quantize"]["quantization_config"] == ("config", precision)
-    assert seen["quantize"]["calibration_data"] == (None if dataset is None else (dataset, 10, "pixel_values"))
+    assert seen["quantize"]["calibration_data"] == (None if dataset is None else {"pixel_values": (dataset, 10)})
     # Only the mixed profile compiles a marked copy; the converted graph stays as published for the fidelity check.
     assert source.read_bytes() == published
     if profile_id == "w8a8_mixed":
@@ -350,12 +355,12 @@ def test_a_mixed_build_that_lost_its_precision_marks_never_compiles(
     recipe = load_script("compile")
     source, calls = _failing_compile(recipe, monkeypatch, tmp_path, "none")
     monkeypatch.setattr(recipe, "region_operations", boundary_quantize.regions)
-    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count, name: "samples")
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count: "samples")
 
     def reject(quantized, marks, regions):
         raise RuntimeError("Operations did not quantize at their marked precision")
 
-    monkeypatch.setattr(recipe, "_check_precision", reject)
+    monkeypatch.setattr(recipe, "require_mixed_precision", reject)
 
     with pytest.raises(RuntimeError, match="marked precision"):
         recipe.compile_model(source, tmp_path / "build", profile_id, tmp_path / "nyu.tgz")
@@ -367,7 +372,7 @@ def test_a_mixed_build_that_lost_its_precision_marks_never_compiles(
 def test_a_mixed_build_without_annotations_never_quantizes(load_script, monkeypatch, tmp_path, profile_id):
     recipe = load_script("compile")
     source, _ = _failing_compile(recipe, monkeypatch, tmp_path, "none")
-    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count, name: "samples")
+    monkeypatch.setattr(recipe, "prepare_calibration_data", lambda path, count: "samples")
     monkeypatch.setattr(recipe, "apply_mixed_precision", lambda model, profile_id: onnx.ModelProto())
     monkeypatch.setattr(recipe, "load_model", lambda imported, target: pytest.fail("quantized an unmarked graph"))
 
@@ -426,7 +431,7 @@ def test_precision_check_accepts_each_region_kept_at_its_marked_precision(load_s
         ("transpose", SimpleNamespace(empty=""), ["/blocks.0/attn/Softmax"]),
     )
 
-    recipe._check_precision(quantized, MARKS, REGION_SOURCES)
+    recipe.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
 
 
 def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypatch):
@@ -441,7 +446,7 @@ def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="marked precision") as failed:
-        recipe._check_precision(quantized, MARKS, REGION_SOURCES)
+        recipe.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
 
     assert str(failed.value).splitlines()[1:] == [
         "softmax (Op): int8, expected ['bfloat16'] from ['/blocks.0/attn/Softmax']",
@@ -478,7 +483,7 @@ def test_precision_check_fails_when_a_region_kept_nothing_bf16(load_script, monk
     quantized = _quantized(*((name, _Precision(precision), sources) for name, precision, sources in nodes))
 
     with pytest.raises(RuntimeError, match=re.escape(f"no quantized operation of BF16 regions {missing} kept BF16")):
-        recipe._check_precision(quantized, MARKS, REGION_SOURCES)
+        recipe.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
 
 
 @pytest.mark.parametrize("profile_id", ["w8a8_mixed"])
@@ -507,7 +512,7 @@ def test_precision_hints_end_at_the_first_compute_reader(load_script, monkeypatc
     original = [node.SerializeToString() for node in model.graph.node]
     monkeypatch.setattr(quantize, "regions", lambda _: {"normalization_residual": {"residual"}})
 
-    quantize._annotate(model, quantize.precision_marks(model, ["normalization_residual"]))
+    quantize.annotate_precisions(model, quantize.precision_marks(model, ["normalization_residual"]))
 
     onnx.checker.check_model(model)
     hints = {node.output[0]: node for node in model.graph.node if node.domain == "ai.sima"}

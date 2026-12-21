@@ -559,6 +559,66 @@ def test_failed_performance_precheck_stops_before_timing(
     benchmark_spy.assert_not_called()
 
 
+def test_throughput_stage_failure_stops_stages_and_closes_runners(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def failing_vector(tensors: list[_FakeTensor]) -> np.ndarray:
+        nonlocal calls
+        calls += 1
+        # Let warmup + latency finish, then fail inside the overlapped throughput pass.
+        if calls > 16:
+            raise RuntimeError("vector estimator failed")
+        return np.zeros((2, 1, 192, LATENT_CHANNELS), dtype=np.float32)
+
+    recorded = _install_fake_runtime(monkeypatch, vector_batch_size=2, vector_handler=failing_vector)
+    performance = load_script("performance")
+    pkg = _make_package(tmp_path / "pkg")
+    monkeypatch.setattr(performance, "WARMUP_SENTENCES", 1)
+    monkeypatch.setattr(performance, "MEASURED_SENTENCES", 1)
+    monkeypatch.setattr(performance, "MIN_DURATION_S", 0)
+    monkeypatch.setattr(performance, "IN_FLIGHT", 2)
+
+    with performance.Supertonic3(pkg) as tts:
+        voice = tts.load_voice("F1")
+    with pytest.raises(RuntimeError, match="vector estimator failed"):
+        performance.benchmark(tts, voice)
+
+    assert all(runner.closed for runner in recorded["runners"])
+    assert recorded["telemetry_started"] == recorded["telemetry_stopped"]
+
+
+def test_throughput_vocoder_stall_raises_and_closes_runners(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vocoder_calls = 0
+
+    def stalling_vocoder(_tensors: list[_FakeTensor]) -> np.ndarray | None:
+        nonlocal vocoder_calls
+        vocoder_calls += 1
+        # Succeed for warmup + latency (2 calls) + 1 throughput warmup call, then stall.
+        if vocoder_calls > 3:
+            return None
+        return np.zeros((1, 1, 1152, 512), dtype=np.float32)
+
+    recorded = _install_fake_runtime(monkeypatch, vector_batch_size=2, vocoder_handler=stalling_vocoder)
+    performance = load_script("performance")
+    pkg = _make_package(tmp_path / "pkg")
+    monkeypatch.setattr(performance, "WARMUP_SENTENCES", 1)
+    monkeypatch.setattr(performance, "MEASURED_SENTENCES", 1)
+    monkeypatch.setattr(performance, "MIN_DURATION_S", 0)
+    monkeypatch.setattr(performance, "IN_FLIGHT", 2)
+
+    with performance.Supertonic3(pkg) as tts:
+        voice = tts.load_voice("F1")
+    with pytest.raises(RuntimeError, match="stopped before the measured span ended|stalled"):
+        performance.benchmark(tts, voice)
+
+    assert all(runner.closed for runner in recorded["runners"])
+    assert recorded["telemetry_started"] == 1 and recorded["telemetry_stopped"] == 1
+
+
 def test_performance_meets_its_expected_values(
     performance: dict[str, Any], model_dir: Path, build_profile: str
 ) -> None:

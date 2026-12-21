@@ -173,7 +173,9 @@ def test_matcher_inputs_normalize_keypoints_by_the_input_size(load_script):
     dataset, _ = _scene(accuracy)
     images = dataset.images
 
-    inputs = accuracy.SuperglueOutdoor.matcher_inputs(images.features(0), images.features(1))
+    inputs = accuracy.SuperglueOutdoor.matcher_inputs(
+        accuracy.image_features(images, 0), accuracy.image_features(images, 1)
+    )
 
     assert list(accuracy.SuperglueOutdoor.INPUTS) == list(calibration.INPUT_SHAPES)
     assert [value.shape for value in inputs] == list(calibration.INPUT_SHAPES.values())
@@ -235,22 +237,22 @@ def test_load_dataset_joins_stored_keypoints_and_ground_truth(
 
 
 def test_intrinsics_follow_the_resize_and_a_quarter_turn(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+    helpers = load_script("utils.accuracy_helpers")
     # A 2000x1000 image resized to 1600x800, then rotated a quarter turn to 800x1600, as match_pairs.py does.
     K = np.array([[1000.0, 0.0, 999.5], [0.0, 1000.0, 499.5], [0.0, 0.0, 1.0]])
 
-    mapped = accuracy.image_intrinsics(K, (2000, 1000), (800, 1600), 1)
+    mapped = helpers.image_intrinsics(K, (2000, 1000), (800, 1600), 1)
 
     # Scaled by 0.8: f = 800, cx = 799.6, cy = 399.6; the quarter turn swaps the axes and mirrors x in the width.
     np.testing.assert_allclose(mapped, [[800.0, 0.0, 399.6], [0.0, 800.0, 1600 - 1 - 799.6], [0.0, 0.0, 1.0]])
 
 
 def test_a_stretched_quarter_turn_scales_the_original_axes(load_script: Callable[[str], ModuleType]) -> None:
-    accuracy = load_script("accuracy")
+    helpers = load_script("utils.accuracy_helpers")
     # A 640x480 image stretched to 480x640, then rotated a quarter turn to the 640x480 input.
     K = np.array([[500.0, 0.0, 319.5], [0.0, 500.0, 239.5], [0.0, 0.0, 1.0]])
 
-    mapped = accuracy.image_intrinsics(K, (640, 480), (640, 480), 1)
+    mapped = helpers.image_intrinsics(K, (640, 480), (640, 480), 1)
 
     # x scales by 480/640 (fx = 375, cx = 239.625), y by 640/480 (fy = 666.67, cy = 319.33); then the turn.
     np.testing.assert_allclose(mapped, [[2000 / 3, 0.0, 958 / 3], [0.0, 375.0, 480 - 1 - 239.625], [0.0, 0.0, 1.0]])
@@ -304,7 +306,7 @@ def test_accuracy_scores_a_seeded_sample_of_the_usable_pairs(tmp_path, monkeypat
     monkeypatch.setattr(script, "load_dataset", lambda directory: dataset)
     reports = []
     monkeypatch.setattr(
-        script.model_report,
+        load_script("utils.accuracy_helpers").model_report,
         "from_accuracy",
         lambda datasets: reports.append(datasets) or SimpleNamespace(save=lambda output: None),
     )

@@ -100,7 +100,7 @@ def test_load_sequence_rescales_each_homography_to_the_model_input(
 
 def test_prefetched_sequences_stay_in_sample_order(load_script):
     accuracy = load_script("accuracy")
-    sample = list(reversed(range(accuracy.PREFETCH + 3)))
+    sample = list(reversed(range(11)))
 
     assert list(accuracy.prefetched(str, sample)) == [str(index) for index in sample]
 

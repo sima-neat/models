@@ -72,7 +72,7 @@ def test_descriptors_sample_bilinearly_between_cells(keypoints: ModuleType) -> N
 
     sampled = keypoints.sample_descriptors(halfway, dense)
 
-    np.testing.assert_allclose(sampled, [[2 ** -0.5, 2 ** -0.5]], atol=1e-3)
+    np.testing.assert_allclose(sampled, [[2**-0.5, 2**-0.5]], atol=1e-3)
 
 
 def test_descriptors_read_zeros_outside_the_grid(keypoints: ModuleType) -> None:
@@ -111,8 +111,10 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) 
     names = list(interface)
     if case == "names":
         names[1] = "logits"
-    values = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-              for name, shape in zip(names, interface.values())]
+    values = [
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
+        for name, shape in zip(names, interface.values())
+    ]
     nodes = [helper.make_node("Identity", [names[0]], [name]) for name in names[1:]]
     opset = OPSET + 1 if case == "opset" else OPSET
     model = helper.make_model(
@@ -122,10 +124,10 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, converter: ModuleType) 
     onnx.save(model, path)
 
     if case == "valid":
-        converter.validate_export(path)
+        converter.validate_export(path, converter.INTERFACE)
     else:
         with pytest.raises(ValueError):
-            converter.validate_export(path)
+            converter.validate_export(path, converter.INTERFACE)
 
 
 def _upstream_member(path: str) -> dict[str, str]:
@@ -229,7 +231,7 @@ def test_surgery_keeps_raw_heads_that_decode_to_the_upstream_keypoints(
     ort = pytest.importorskip("onnxruntime")
     surgery = load_script("surgery")
     source = tmp_path / "dense.onnx"
-    converter.export_dense(upstream, model, source)
+    converter.export_model(upstream, model, source)
     heads = surgery.prepare_model(source, tmp_path / "graphs")
     image = converter.synthetic_image(converter.SEEDS.start)
 

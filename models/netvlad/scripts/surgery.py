@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
 
 IMAGE_HEIGHT, IMAGE_WIDTH = 480, 640
 FEATURE_DIM = 512
@@ -47,27 +47,8 @@ def prepare_model(checkpoint: Path, output_dir: Path) -> Path:
         dynamo=False,
     )
     fold_constants(output)
-    validate_export(output)
+
     return output
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError("Expected input image and output descriptor")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("NetVLAD compiles from one self-contained ONNX file")
-    unfolded = sorted({node.op_type for node in model.graph.node} & {"Constant", "Shape"})
-    if unfolded:
-        raise ValueError(f"The export still computes static values with {unfolded}; fold it with onnxsim")
 
 
 def fold_constants(path: Path) -> None:
@@ -106,7 +87,7 @@ def load_netvlad(checkpoint: Path) -> tuple[Any, dict[str, np.ndarray]]:
     import torch
 
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)["state_dict"]
-    # The checkpoint stores WPCA in float64; upstream's float32 modules cast it when they load it, as this does.
+    # The checkpoint stores WPCA in float64. Upstream's float32 modules cast it when they load it, as this does.
     state = {name: value.float().contiguous() for name, value in state.items()}
     encoder = build_encoder()
     encoder.load_state_dict(

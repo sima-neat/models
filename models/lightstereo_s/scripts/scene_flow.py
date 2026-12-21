@@ -8,7 +8,7 @@ import io
 import numpy as np
 from PIL import Image
 
-# Scene Flow views are 960x540, the size the model takes; the graph pads them to 544x960 itself.
+# Scene Flow views are 960x540, the size the model takes. The graph pads them to 544x960 itself.
 HEIGHT, WIDTH = 540, 960
 # cfgs/lightstereo/lightstereo_s_sceneflow.yaml normalizes RGB scaled to [0, 1] with the ImageNet mean and std.
 MEAN = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)

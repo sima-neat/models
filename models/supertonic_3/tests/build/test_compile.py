@@ -4,6 +4,7 @@ import builtins
 import hashlib
 import io
 import json
+import os
 import sys
 import tarfile
 from collections.abc import Callable
@@ -68,9 +69,19 @@ def test_the_cpu_files_come_from_the_revision_the_graphs_compile_from(model_dir:
         assert (pin["repository"], pin["revision"]) == (compiled_from["repository"], compiled_from["revision"])
 
 
+def _runtime_data(path: Path, runtime: ModuleType) -> Path:
+    """Write stand-ins for the two tables the vector estimator's verification sample reads."""
+    np.savez(
+        path,
+        conditional_style_key=np.zeros((1, 50, 256), np.float32),
+        **{runtime.ROPE_TABLE_KEY: np.zeros(runtime.ROPE_BANK_SHAPE, np.float32)},
+    )
+    return path
+
+
 @pytest.mark.parametrize("component_id", COMPONENT_IDS)
 @pytest.mark.parametrize("wrong_output_size", [False, True])
-def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
+def test_recipe_quantizes_verifies_and_audits_each_component(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_script: Callable[[str], ModuleType],
@@ -80,9 +91,9 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
     recipe = load_script("compile")
     contract = recipe.COMPONENTS[component_id]
     graph = tmp_path / "model.onnx"
-    inputs = {
-        name: np.arange(np.prod(shape), dtype=np.float32).reshape(shape) for name, shape in contract["inputs"].items()
-    }
+    graph.write_bytes(component_id.encode())
+    runtime_data = _runtime_data(tmp_path / "runtime.npz", load_script("runtime_inputs"))
+    reference = [np.ones(shape, np.float32) for shape in contract["outputs"].values()]
     importer, target, quantization = object(), object(), object()
     model = load_model(recipe.MODEL_DIR)
     parameters = recipe.component_parameters(recipe.MODEL_DIR, PROFILE_ID, component_id)
@@ -95,6 +106,15 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
         return importer
 
     class Quantized:
+        def execute(self, *, inputs: dict[str, np.ndarray], use_jax: bool) -> list[np.ndarray]:
+            assert use_jax is True
+            assert {name: value.shape for name, value in inputs.items()} == {
+                name: (batch, height, width, channels)
+                for name, (batch, channels, height, width) in contract["inputs"].items()
+            }
+            # The compiler returns channels last.
+            return [value.transpose(0, 2, 3, 1) + np.float32(0.25) for value in reference]
+
         def compile(
             self, output_path: str, *, batch_size: int, log_level: int, layer_norm_use_fp32_intermediates: bool
         ) -> None:
@@ -117,20 +137,17 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
             _fixture_mpk(Path(output_path), f"{model_name}_mpk.tar.gz", manifest)
 
     expected_batch = batch_size
-    quantized = Quantized()
 
     class Loaded:
         def quantize(self, *, calibration_data: Any, quantization_config: Any, model_name: str, log_level: int) -> Any:
             assert quantization_config is quantization
             assert model_name == mpk_filename(model, PROFILE_ID, component_id).removesuffix("_mpk.tar.gz")
             assert calibration_data is None
-            return quantized
-
-    loaded = Loaded()
+            return Quantized()
 
     def load_model_stub(params: object, *, target: object) -> Loaded:
         assert params is importer
-        return loaded
+        return Loaded()
 
     modules = {
         "afe.apis.defines": {"InputName": str, "gen2_target": target},
@@ -143,16 +160,24 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(recipe, "quantization_config", lambda _parameters: quantization)
 
-    actual_loaded, actual_quantized, _ = recipe._load_and_quantize(graph, component_id, model_name, parameters, inputs)
-    assert (actual_loaded, actual_quantized) == (loaded, quantized)
+    monkeypatch.setattr(recipe, "reference_outputs", lambda path, inputs: reference)
+    work_dir = tmp_path / "work"
+    arguments = (component_id, graph, runtime_data, work_dir, PROFILE_ID, parameters)
+
     if wrong_output_size:
         with pytest.raises(RuntimeError, match="public output contract mismatch"):
-            recipe._compile(quantized, tmp_path, component_id, batch_size)
-    else:
-        archive, audit = recipe._compile(quantized, tmp_path, component_id, batch_size)
-        assert archive.name == mpk_filename(model, PROFILE_ID, component_id)
-        assert audit == recipe.audit_mpk(archive, component_id, batch_size)
-        assert audit["output_sizes"] == output_sizes
+            recipe.compile_component(*arguments)
+        return
+
+    recipe.compile_component(*arguments)
+
+    archive = work_dir / "compiled" / mpk_filename(model, PROFILE_ID, component_id)
+    report = json.loads((work_dir / recipe.COMPILE_REPORT).read_text(encoding="utf-8"))
+    assert report["mpk"] == archive.name and report["batch_size"] == batch_size
+    assert report["derived_graph_sha256"] == hashlib.sha256(component_id.encode()).hexdigest()
+    assert report["mpk_audit"] == recipe.audit_mpk(archive, component_id, batch_size)
+    assert report["mpk_audit"]["output_sizes"] == output_sizes
+    assert [item["max_absolute_error"] for item in report["quantized_verification"]] == [0.25] * len(reference)
 
 
 @pytest.mark.parametrize("content_addressed", [False, True], ids=["declared-names", "content-addressed"])
@@ -162,28 +187,27 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
     recipe = load_script("compile")
     model = load_model(recipe.MODEL_DIR)
     estimator_name, vocoder_name, runtime_data_name = conversion_outputs(recipe.MODEL_DIR)
-    phases: list[tuple[str, Path, Path]] = []
+    compiled_components: list[tuple[str, Path, Path]] = []
 
-    def run_phase(
-        _name: str,
-        _target: Any,
+    def run_in_subprocess(
+        target: Any,
+        component_id: str,
         *,
         graph: Path,
         runtime_data: Path,
-        temporary_dir: Path,
+        work_dir: Path,
         profile_id: str,
-        component_id: str,
         parameters: dict[str, Any],
     ) -> None:
-        phases.append((component_id, graph, runtime_data))
-        work_dir = temporary_dir / component_id
+        assert target is recipe.compile_component
+        compiled_components.append((component_id, graph, runtime_data))
         (work_dir / "compiled").mkdir(parents=True)
         name = mpk_filename(model, profile_id, component_id)
         _fixture_mpk(work_dir / "compiled", name, {})
         report = {"mpk": name, "derived_graph_sha256": component_id * 2, "batch_size": recipe._batch_size(parameters)}
         (work_dir / recipe.COMPILE_REPORT).write_text(json.dumps(report), encoding="utf-8")
 
-    monkeypatch.setattr(recipe, "_run_phase", run_phase)
+    monkeypatch.setattr(recipe, "run_in_subprocess", run_in_subprocess)
     converted = tmp_path / "converted"
     converted.mkdir()
     input_names = (
@@ -197,7 +221,7 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
 
     archives = recipe.compile_model(estimator, vocoder, runtime_data, PROFILE_ID, output)
 
-    assert phases == [("vector_estimator", estimator, runtime_data), ("vocoder", vocoder, runtime_data)]
+    assert compiled_components == [("vector_estimator", estimator, runtime_data), ("vocoder", vocoder, runtime_data)]
     for component_id in COMPONENT_IDS:
         assert archives[component_id] == output / component_id / mpk_filename(model, PROFILE_ID, component_id)
         assert archives[component_id].is_file()
@@ -225,6 +249,21 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
     }
     with pytest.raises(FileExistsError):
         recipe.compile_model(estimator, vocoder, runtime_data, PROFILE_ID, output)
+
+
+def test_a_compile_process_that_stops_early_is_a_failure(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    helpers = load_script("utils.compile_helpers")
+
+    helpers.run_in_subprocess(os.mkdir, str(tmp_path / "build"))
+    assert (tmp_path / "build").is_dir()
+
+    with pytest.raises(RuntimeError, match="mkdir for .* failed with exit code 1"):
+        helpers.run_in_subprocess(os.mkdir, str(tmp_path / "build"))
+    # The compiler stops with a bare SystemExit, as sys.exit() does, which alone ends a process with code 0.
+    with pytest.raises(RuntimeError, match="exit for None failed with exit code 1"):
+        helpers.run_in_subprocess(sys.exit, None)
 
 
 def test_runtime_inputs_are_deterministic_and_length_selected(load_script: Callable[[str], ModuleType]) -> None:

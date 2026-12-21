@@ -13,13 +13,13 @@ wrong operations.
 from __future__ import annotations
 
 import copy
-from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import onnx
 from model_utils.compile import component_parameters
-from onnx import helper, numpy_helper
+from onnx import numpy_helper
+from utils.compile_helpers import annotate_precisions, boundary_precision_marks
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
@@ -50,7 +50,7 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
         )
 
     if precision == "w8a16":
-        # BF16 activations preserve relative-depth accuracy; each token's activations get their own INT8 scale
+        # BF16 activations preserve relative-depth accuracy, and each token's activations get their own INT8 scale
         # before an INT8-weight operation.
         return QuantizationParams(
             calibration_method=SkipCalibration(),
@@ -94,7 +94,7 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
         return model
 
     marked = copy.deepcopy(model)
-    _annotate(marked, precision_marks(marked, regions))
+    annotate_precisions(marked, precision_marks(marked, regions))
     onnx.checker.check_model(marked)
     return marked
 
@@ -135,47 +135,4 @@ def precision_marks(model: onnx.ModelProto, names: list[str]) -> dict[str, str]:
         raise ValueError(f"expected distinct BF16 regions from {BF16_REGIONS}, got {names}")
     available = regions(model)
     selected = set().union(*(available[name] for name in names))
-    users = defaultdict(list)
-    for node in model.graph.node:
-        for value in node.input:
-            users[value].append(node)
-
-    def readers(value):
-        for node in users[value]:
-            if node.op_type in LAYOUT and node.name not in selected:
-                for output in node.output:
-                    yield from readers(output)
-            else:
-                yield node
-
-    marks = dict.fromkeys(selected, "bfloat16")
-    for node in model.graph.node:
-        if node.name in selected:
-            for value in node.output:
-                for reader in readers(value):
-                    if reader.name not in selected:
-                        marks[reader.name] = "int8"
-    return marks
-
-
-def _annotate(model: onnx.ModelProto, marks: dict[str, str]) -> None:
-    """Annotate every output of each marked operation with its precision for AFE, in place."""
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            for index, value in enumerate(list(node.output)):
-                node.output[index] = value + "/unannotated"
-                nodes.append(
-                    helper.make_node(
-                        "AnnotatePrecision",
-                        [node.output[index]],
-                        [value],
-                        name=node.name + f"/AnnotatePrecision_{index}",
-                        domain="ai.sima",
-                        precision=marks[node.name],
-                    )
-                )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))
+    return boundary_precision_marks(model, selected, LAYOUT)

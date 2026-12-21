@@ -185,7 +185,7 @@ def test_padded_encoder_rewrite_matches_unpadded_upstream(load_script, valid):
         for block in blocks:
             hidden = block(hidden, masks, bias)
         actual = projection(hidden)
-    expected = surgery.upstream_encoded(model, upstream, features[:, :valid].numpy())
+    expected = load_script("utils.convert_helpers").upstream_encoded(model, upstream, features[:, :valid].numpy())
 
     assert expected.shape == (1, rows, 24)
     np.testing.assert_allclose(actual[:, :rows].numpy(), expected, atol=1e-4, rtol=1e-4)
@@ -292,7 +292,7 @@ def test_validate_graph_requires_the_declared_interface(tmp_path, load_script, c
     from model_registry.dependencies import onnx_opset_version
     from onnx import TensorProto, helper
 
-    surgery = load_script("surgery")
+    graph_helpers = load_script("utils.surgery_helpers")
     inputs, outputs = {"left": [1, 2], "right": [1, 2]}, {"sum": [1, 2]}
     names = ["right", "left"] if change == "input order" else ["left", "right"]
     graph = helper.make_graph(
@@ -306,10 +306,10 @@ def test_validate_graph_requires_the_declared_interface(tmp_path, load_script, c
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=8), path)
 
     if error is None:
-        surgery.validate_graph(path, inputs, outputs)
+        graph_helpers.validate_graph(path, inputs, outputs)
     else:
         with pytest.raises(ValueError, match=error):
-            surgery.validate_graph(path, inputs, outputs)
+            graph_helpers.validate_graph(path, inputs, outputs)
 
 
 @pytest.mark.parametrize("profile_id", ["w8a16"])
@@ -377,7 +377,7 @@ def test_audit_mpk_requires_one_mla_segment_the_casts_and_the_interface(
     tmp_path, load_script, write_mpk, change, error
 ):
     recipe, surgery = load_script("compile"), load_script("surgery")
-    window = recipe.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
+    window = surgery.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
     manifest = _encoder_mpk_manifest(window, surgery)
     plugins = manifest["plugins"]
     members = ["model.elf"]
@@ -464,7 +464,7 @@ def test_recipe_writes_the_package_of_each_declared_build_profile(
         return write_mpk(build_dir / f"{name}_mpk.tar.gz", {})
 
     monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
-    monkeypatch.setattr(recipe, "_compile_encoder", compile_encoder)
+    monkeypatch.setattr(recipe, "compile_encoder", compile_encoder)
     monkeypatch.setattr(recipe, "audit_mpk", lambda archive, window: None)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "output"
@@ -505,7 +505,7 @@ def test_a_failed_cpu_graph_quantization_stops_before_the_compile_and_leaves_no_
         raise RuntimeError(f"cannot quantize {graph.name}")
 
     monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
-    monkeypatch.setattr(recipe, "_compile_encoder", lambda graph, *_: compiled_graphs.append(graph))
+    monkeypatch.setattr(recipe, "compile_encoder", lambda graph, *_: compiled_graphs.append(graph))
     converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "output"
 
     with pytest.raises(RuntimeError, match="cannot quantize predictor.onnx"):

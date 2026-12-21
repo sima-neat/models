@@ -20,24 +20,27 @@ the label among the highest-similarity classes, ties broken by class index.
 
 from __future__ import annotations
 
-import argparse
-import hashlib
-import io
-import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
-import model_report
 import numpy as np
 from calibration import CLASS_NAMES, TEMPLATES, VALIDATION_SPLIT, validation_labels
 from model_inputs import subset
 from model_inputs.package import model_package, runtime_directory
 from model_report import log
 from PIL import Image
+from utils.accuracy_helpers import (
+    RunnerQueue,
+    decode_rgb,
+    load_verified_npz,
+    log_progress,
+    parse_args,
+    parse_mpks,
+    prefetched,
+    save_report,
+)
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -55,40 +58,8 @@ TEXT_PROBE_SHA256 = "0c2b26bbee9ee7587a0b39df3e2e354eef3b2a434c6f7d97bad7398a36d
 # w16a16 build scores 0.9998 or more and the w8a16 build, with INT8 weights, 0.9975 or more. A broken text encoder
 # scores far lower. Token rows shifted by one score 0.27 to 0.56.
 MIN_TEXT_COSINE = 0.99
-# Images decode, resize and crop on worker threads while the MPK runs. Pillow and NumPy release the GIL.
-WORKERS = 4
-PREFETCH = 8
 # Images queued on the image encoder at once, so the next input transfers while the MLA runs the current one.
 QUEUE_DEPTH = 4
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="component=<path>, for each component")
-    parser.add_argument("--dataset", required=True, help="imagenet-2012-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument(
-        "--resources", type=Path, help="package root; text_encoder/tokenizer.json defaults to the MPK location"
-    )
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args(argv)
-
-    if "=" not in args.dataset:
-        parser.error("--dataset must be imagenet-2012-val=<extracted directory>")
-
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    args.dataset_id = dataset_id
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(values) != len(COMPONENTS) or set(mpks) != set(COMPONENTS) or not all(mpks.values()):
-        raise SystemExit("--mpk must name exactly image_encoder=<path> and text_encoder=<path>")
-
-    return {name: Path(path) for name, path in mpks.items()}
 
 
 def load_dataset(dataset: Path, limit: int | None) -> tuple[dict[str, int], list[str], int]:
@@ -100,12 +71,7 @@ def load_dataset(dataset: Path, limit: int | None) -> tuple[dict[str, int], list
 
 
 def load_text_probe(path: Path = TEXT_PROBE) -> dict[str, np.ndarray]:
-    content = path.read_bytes()
-    if hashlib.sha256(content).hexdigest() != TEXT_PROBE_SHA256:
-        raise ValueError(f"{path} does not match TEXT_PROBE_SHA256")
-
-    with np.load(io.BytesIO(content)) as saved:
-        return {name: saved[name] for name in saved.files}
+    return load_verified_npz(path, TEXT_PROBE_SHA256, error_message=f"{path} does not match TEXT_PROBE_SHA256")
 
 
 def check_text_encoder(model: ClipVitB16, probe: dict[str, np.ndarray]) -> None:
@@ -122,18 +88,6 @@ def check_text_encoder(model: ClipVitB16, probe: dict[str, np.ndarray]) -> None:
     low = [f"{prompt!r} ({cosine:.4f})" for prompt, cosine in zip(prompts, cosines) if not cosine >= MIN_TEXT_COSINE]
     if low:
         raise ValueError(f"text encoder end-of-text rows below cosine {MIN_TEXT_COSINE} with FP32: {', '.join(low)}")
-
-
-def normalize(values: np.ndarray) -> np.ndarray:
-    norms = np.linalg.norm(values, axis=-1, keepdims=True)
-    if not np.isfinite(values).all() or not np.isfinite(norms).all() or np.any(norms <= 0):
-        raise ValueError("invalid embedding: values and norms must be finite and norms positive")
-
-    return values / norms
-
-
-def class_prompts(name: str) -> list[str]:
-    return [template.format(name) for template in TEMPLATES]
 
 
 def encode_classes(model: ClipVitB16, class_names: Sequence[str] = CLASS_NAMES) -> np.ndarray:
@@ -153,23 +107,16 @@ def encode_classes(model: ClipVitB16, class_names: Sequence[str] = CLASS_NAMES) 
     return np.stack(classes).astype(np.float32)
 
 
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-
-        while pending:
-            yield pending.popleft().result()
+def class_prompts(name: str) -> list[str]:
+    return [template.format(name) for template in TEMPLATES]
 
 
-def decode_rgb(content: bytes) -> np.ndarray:
-    """The image as HWC uint8 RGB, decoded with Pillow without applying its EXIF orientation."""
-    with Image.open(io.BytesIO(content)) as source:
-        return np.asarray(source.convert("RGB"))
+def normalize(values: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(values, axis=-1, keepdims=True)
+    if not np.isfinite(values).all() or not np.isfinite(norms).all() or np.any(norms <= 0):
+        raise ValueError("invalid embedding: values and norms must be finite and norms positive")
+
+    return values / norms
 
 
 def predict(
@@ -177,8 +124,7 @@ def predict(
 ) -> tuple[int, int, float]:
     """Count top-1 and top-5 hits in dataset order and time the loop, including image loading.
 
-    Images queue on the class's configured image encoder, at most QUEUE_DEPTH at a time. A single-component runner
-    returns outputs in push order, so each output belongs to the oldest image still pending.
+    Images queue on the class's configured image encoder, at most QUEUE_DEPTH at a time.
     """
     if not names:
         raise ValueError("no validation images to score")
@@ -187,85 +133,45 @@ def predict(
         image = decode_rgb((dataset / name).read_bytes())
         return model.image_inputs(image)
 
-    def collect_oldest() -> None:
-        """Pull the oldest pending image's output, count its hits and report progress."""
+    def collect() -> None:
+        """Count the hits of the oldest queued image."""
         nonlocal top1, top5, count
-        name, _ = pending[0]
-        sample = runner.pull(model.INFERENCE_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(
-                f"the image encoder returned no output for {name} within {model.INFERENCE_TIMEOUT_MS} ms"
-            )
-
+        name, sample = queue.pull()
         embedding = model._normalized(model._output(sample.tensors, "image encoder"), "image encoder")
         # The product ClipVitB16.similarity() returns. Its unit-length checks already hold, because normalize() made
         # every class row and _normalized() the image embedding, so the class matrix is not checked per image.
         scores = class_embeddings @ embedding
         ranked = np.argsort(-scores, kind="stable")[:5]
+
         top1 += int(ranked[0] == labels[name])
         top5 += int(labels[name] in ranked)
-        pending.popleft()
-
         count += 1
-        if count == 1 or count % 500 == 0 or count == len(names):
-            log(f"{count}/{len(names)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
+        log_progress(count, len(names), started)
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
 
     top1 = top5 = count = 0
-    # Pushed images with their input tensors, which stay alive until the image's output is pulled.
-    pending: deque[tuple[str, list]] = deque()
-    runner = None
-
     started = time.monotonic()
-    try:
-        with closing(prefetched(load_inputs, names)) as inputs:
-            for name, tensors in zip(names, inputs, strict=True):
-                if runner is None:
-                    runner = model.image_encoder.build(tensors, run_options=options)
+    with RunnerQueue(model.image_encoder, options, model.INFERENCE_TIMEOUT_MS) as queue:
+        with closing(prefetched(load_inputs, names)) as images:
+            for name, inputs in zip(names, images, strict=True):
+                if queue.full:
+                    collect()
+                queue.push(inputs, name)
 
-                if len(pending) == QUEUE_DEPTH:
-                    collect_oldest()
-
-                if not runner.push(tensors):
-                    raise RuntimeError(f"the image encoder rejected {name}")
-                pending.append((name, tensors))
-
-        runner.close_input()
-        while pending:
-            collect_oldest()
+        queue.close_input()
+        while queue.in_flight:
+            collect()
 
         elapsed = time.monotonic() - started
-    finally:
-        if runner is not None:
-            runner.close()
 
     return top1, top5, elapsed
 
 
-def save_report(args: argparse.Namespace, metrics: dict[str, float], evaluated: int, available: int, details: dict):
-    """Save model-report.json and print the rounded metrics as the last line on stdout."""
-    report = model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": metrics,
-                "split": VALIDATION_SPLIT,
-                "evaluated_samples": evaluated,
-                "available_samples": available,
-                "details": details,
-            },
-        }
-    )
-    report.save(args.output)
-
-    measured = report.document["datasets"][args.dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
-
-
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    mpks = parse_mpks(args.mpk)
+    args = parse_args(__doc__, argv)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
     labels, names, available = load_dataset(args.dataset_dir, args.limit)
 
     log(f"Pillow {Image.__version__}, NumPy {np.__version__}")
@@ -282,13 +188,16 @@ def main(argv: list[str] | None = None) -> int:
         top1, top5, inference_seconds = predict(model, class_embeddings, args.dataset_dir, names, labels)
 
     metrics = {"top1_accuracy": top1 / len(names), "top5_accuracy": top5 / len(names)}
-    details = {
-        "inference_seconds": round(inference_seconds, 1),
-        "classes": len(CLASS_NAMES),
-        "templates_per_class": len(TEMPLATES),
-        "text_reference": "compiled text encoder",
-    }
-    save_report(args, metrics, len(names), available, details)
+    save_report(
+        args,
+        metrics,
+        split=VALIDATION_SPLIT,
+        evaluated=len(names),
+        available=available,
+        inference_seconds=inference_seconds,
+        classes=len(CLASS_NAMES),
+        templates_per_class=len(TEMPLATES),
+    )
 
     return 0
 

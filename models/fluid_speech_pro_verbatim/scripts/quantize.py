@@ -28,6 +28,7 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
             # Each token's activations get their own INT8 scale before an INT8-weight operation.
             per_token_quant=True,
         )
+
     raise ValueError(f"unsupported precision: {precision}")
 
 
@@ -53,4 +54,5 @@ def quantize_cpu_graph(source: Path, destination: Path) -> None:
             weight_type=QuantType.QInt8,
             op_types_to_quantize=["Gather", "LSTM", "MatMul"],
         )
+
     onnx.checker.check_model(str(destination))

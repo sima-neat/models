@@ -10,7 +10,6 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
-from model_report import pipeline
 
 
 def test_performance_meets_its_expected_values(
@@ -67,17 +66,16 @@ def arguments(tmp_path: Path) -> list[str]:
 
 
 @pytest.mark.parametrize("image_encoder", ["works", "fails"])
-def test_each_encoder_is_timed_alone_from_its_own_input_to_its_embedding(
+def test_core_times_each_encoder_alone_on_its_real_prepared_input(
     tmp_path, load_script, monkeypatch, arguments, image_encoder
 ):
     fixture = Path(__file__).resolve().parents[4] / "tests/fixtures/core-benchmark-report.json"
     core_report = json.loads(fixture.read_text(encoding="utf-8"))
-    events, frames, core_inputs = [], [], {}
-    pyneat = MagicMock(__version__="0.6.2", BenchmarkOptions=SimpleNamespace, BenchmarkReport=_Saved)
+    core_fps = {"image_encoder": 100.0, "text_encoder": 200.0}
+    events, frames, core_options = [], [], {}
+    pyneat = MagicMock(__version__="0.6.2", BenchmarkOptions=SimpleNamespace)
     pyneat.build_info.return_value = {}
     pyneat.Tensor.from_numpy.side_effect = lambda value, **kwargs: value
-    pyneat.TelemetryMonitor.return_value.start.side_effect = lambda: events.append("telemetry")
-    pyneat.TelemetryMonitor.return_value.stop.side_effect = lambda: _Saved(**core_report["telemetry"])
 
     def model(path, options):
         role = "text_encoder" if "text_encoder" in Path(path).name else "image_encoder"
@@ -86,8 +84,8 @@ def test_each_encoder_is_timed_alone_from_its_own_input_to_its_embedding(
             # Core reads the archive while it measures.
             assert Path(path).is_file()
             events.append(f"benchmark {role}")
-            (core_inputs[role],) = options.inputs
-            return _Saved(**core_report)
+            core_options[role] = options
+            return _Saved(**{**core_report, "fps": core_fps[role]})
 
         component = MagicMock()
         component.benchmark.side_effect = benchmark
@@ -96,9 +94,6 @@ def test_each_encoder_is_timed_alone_from_its_own_input_to_its_embedding(
 
     pyneat.Model.side_effect = model
     monkeypatch.setitem(sys.modules, "pyneat", pyneat)
-    monkeypatch.setattr(pipeline, "WARMUP_PREDICTIONS", 1)
-    monkeypatch.setattr(pipeline, "MIN_PREDICTIONS", 2)
-    monkeypatch.setattr(pipeline, "MIN_PASS_SECONDS", 0)
     performance = load_script("performance")
 
     # test_accuracy.py covers what the class's methods do.
@@ -135,21 +130,22 @@ def test_each_encoder_is_timed_alone_from_its_own_input_to_its_embedding(
 
     performance.main(arguments)
 
-    def timed(encoder: str) -> list[str]:
-        """The warm-up and the latency pass, the throughput pass under telemetry, then Core's MLA stats."""
-        return [encoder] * 3 + ["telemetry"] + [encoder] * 2 + ["close", f"benchmark {encoder}_encoder"]
-
-    assert events == ["text", "image", "close", *timed("image"), *timed("text"), "close"]
-    assert all(frame.shape == (720, 1280, 3) for frame in frames)
-    # Core profiles the image encoder on the input encode_image() gives it.
-    np.testing.assert_array_equal(core_inputs["image_encoder"], encoders.prepare_image(frames[0]))
-    assert core_inputs["text_encoder"] == performance.TEXT_PROMPT
+    # Both encoders are checked and their runners released before Core times either one.
+    assert events == ["text", "image", "close", "benchmark image_encoder", "benchmark text_encoder"]
+    assert [frame.shape for frame in frames] == [(720, 1280, 3)]
+    for options in core_options.values():
+        assert (options.num_samples, options.min_duration_ms) == (1_000, 60_000)
+        assert options.include_mla_layer_stats and options.include_mla_stage_stats
+    (image_input,), (text_input,) = core_options["image_encoder"].inputs, core_options["text_encoder"].inputs
+    np.testing.assert_array_equal(image_input, encoders.prepare_image(frames[0]))
+    assert text_input == performance.TEXT_PROMPT
 
     report = json.loads((tmp_path / "report/model-report.json").read_text(encoding="utf-8"))
-    assert report["scope"] == "components" and set(report["components"]) == {"image_encoder", "text_encoder"}
+    assert report["scope"] == "components" and "metrics" not in report
+    assert set(report["components"]) == {"image_encoder", "text_encoder"}
     for role, component in report["components"].items():
-        # The speed comes from the timed predictions. Core gives only the MLA stats.
-        assert component["metrics"]["throughput_fps"] != core_report["fps"]
+        assert component["metrics"]["throughput_fps"] == core_fps[role]
+        assert component["telemetry"] == core_report["telemetry"]
         assert component["mla_layer_stats"] == core_report["mla_layer_stats"]
         assert component["mla_stage_stats"] == core_report["mla_stage_stats"]
         assert component["execution_plan"] == {"model": role}

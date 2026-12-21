@@ -36,6 +36,6 @@ def quantization_config(parameters: dict[str, Any]) -> Any:
         .with_calibration(HistogramMSEMethod(int(parameters["calibration_bins"])))
         .with_channel_equalization(False)
         .with_smooth_quant(False)
-        # with_activation_quantization turns per-token quantization on for BF16; these builds do not use it.
+        # with_activation_quantization turns per-token quantization on for BF16, which these builds do not use.
         .with_per_token_quant(False)
     )

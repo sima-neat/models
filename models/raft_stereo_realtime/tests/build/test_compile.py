@@ -121,25 +121,13 @@ def test_read_pairs_returns_side_by_side_frames_and_true_disparities(
         calibration.read_pairs(dataset, [_pair(7)])
 
 
-def test_calibration_data_is_the_first_pairs_of_the_seeded_order_for_the_named_input(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calibration: ModuleType
-) -> None:
+def test_calibration_data_is_the_first_pairs_of_the_seeded_order(tmp_path: Path, calibration: ModuleType) -> None:
     dataset = _cal_archive(tmp_path / "cal.tgz", 6)
-    defines, generator, iterable = MagicMock(), MagicMock(), MagicMock()
-    monkeypatch.setitem(sys.modules, "afe.apis.defines", defines)
-    monkeypatch.setitem(sys.modules, "sima_utils.data.data_generator", generator)
-    monkeypatch.setitem(sys.modules, "afe.core.utils", iterable)
 
-    data = calibration.prepare_calibration_data(dataset, 2, 42, "stereo")
+    frames = calibration.prepare_calibration_data(dataset, 2, 42)
 
-    defines.InputName.assert_called_once_with("stereo")
-    ((inputs,), _) = generator.DataGenerator.call_args
-    (frames,) = inputs.values()
     expected, _ = calibration.read_pairs(dataset, calibration.selected_pairs(dataset, 42, 0, 2))
     np.testing.assert_array_equal(frames, expected)
-    assert list(inputs) == [defines.InputName.return_value]
-    iterable.convert_data_generator_to_iterable.assert_called_once_with(generator.DataGenerator.return_value)
-    assert data is iterable.convert_data_generator_to_iterable.return_value
 
 
 def test_end_point_error_scores_pixels_between_0_and_192(scene_flow: ModuleType) -> None:
@@ -222,50 +210,17 @@ def _export(surgery: ModuleType, case: str) -> onnx.ModelProto:
     ],
 )
 def test_export_must_keep_the_stereo_interface_and_mla_operators(
-    tmp_path: Path, case: str, error: str | None, surgery: ModuleType
+    tmp_path: Path, case: str, error: str | None, surgery: ModuleType, load_script: Callable[[str], ModuleType]
 ) -> None:
+    helpers = load_script("utils.surgery_helpers")
     path = tmp_path / "model.onnx"
     onnx.save(_export(surgery, case), path)
 
     if error is None:
-        surgery.validate_export(path, max_constants=1000)
+        helpers.validate_export(path, surgery.INTERFACE, surgery.FORBIDDEN_OPS, max_constants=1000)
     else:
         with pytest.raises(ValueError, match=error):
-            surgery.validate_export(path, max_constants=1000)
-
-
-def test_normalize_joins_the_views_and_applies_the_imagenet_mean_and_std(surgery: ModuleType) -> None:
-    left = np.zeros((540, 960, 3), np.float32)
-    right = np.full((540, 960, 3), 255, np.float32)
-
-    frame = surgery.normalize(left, right)
-
-    assert frame.shape == (1, 3, 540, 1920) and frame.dtype == np.float32
-    np.testing.assert_allclose(frame[0, :, 0, 0], -surgery.MEAN / surgery.STD, rtol=1e-6)
-    np.testing.assert_allclose(frame[0, :, 0, 960], (1 - surgery.MEAN) / surgery.STD, rtol=1e-6)
-
-
-def test_disparity_comparison_rejects_shape_nan_and_excess_error(surgery: ModuleType) -> None:
-    expected = np.random.RandomState(0).uniform(0, 192, (1, 1, 540, 960)).astype(np.float32)
-
-    assert surgery.compare_disparity(expected, expected + 0.004) == pytest.approx(0.004, abs=1e-4)
-    with pytest.raises(ValueError, match="differs from PyTorch by 0.02"):
-        surgery.compare_disparity(expected, expected + 0.02)
-    with pytest.raises(ValueError, match="non-finite"):
-        surgery.compare_disparity(expected, np.full_like(expected, np.nan))
-    with pytest.raises(ValueError, match="Unexpected"):
-        surgery.compare_disparity(expected, expected[:, :, :-1])
-
-
-def test_synthetic_pair_shifts_the_right_view_by_a_disparity_growing_down_the_image(surgery: ModuleType) -> None:
-    pytest.importorskip("torch")
-    left, right = surgery.stereo_pair(123)
-
-    assert left.shape == right.shape == (540, 960, 3)
-    # Row r of the right view samples the left view's texture d = 8 + 40 r / 540 columns further right.
-    for row, disparity in ((0, 8), (270, 28)):
-        np.testing.assert_allclose(right[row, :100], left[row, disparity : disparity + 100], atol=1e-3)
-    assert np.array_equal(surgery.stereo_pair(123)[1], right)
+            helpers.validate_export(path, surgery.INTERFACE, surgery.FORBIDDEN_OPS, max_constants=1000)
 
 
 def _mpk_manifest(compile_module: ModuleType) -> dict:
@@ -350,7 +305,7 @@ def test_fidelity_compares_the_quantized_disparity_with_the_onnx_source(
 
     monkeypatch.setattr(compile_module, "selected_pairs", lambda dataset, seed, offset, samples: pairs)
     monkeypatch.setattr(compile_module, "read_pairs", lambda dataset, selected: (frames, truths))
-    monkeypatch.setattr(compile_module, "ort", SimpleNamespace(InferenceSession=Session))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
 
     report = compile_module.measure_fidelity(
         tmp_path / "model.onnx", SimpleNamespace(execute=execute), tmp_path / "cal.tgz", fidelity, "w16a16"
@@ -451,9 +406,9 @@ def afe_build(
     events: list[str] = []
     build = SimpleNamespace(compile=compile_module, events=events, source=tmp_path / "model.onnx", calibration=[])
 
-    def prepare_calibration_data(dataset: Path, count: int, seed: int, input_name: str) -> str:
-        build.calibration.append((dataset, count, seed, input_name))
-        return "calibration data"
+    def prepare_calibration_data(dataset: Path, count: int, seed: int) -> str:
+        build.calibration.append((dataset, count, seed))
+        return "frames"
 
     def compile_mpk(output_path: str, log_level: int) -> None:
         events.append("compile")
@@ -475,6 +430,9 @@ def afe_build(
     build.load_model.return_value.quantize.side_effect = quantize
     build.onnx_source = MagicMock()
     monkeypatch.setattr(compile_module, "prepare_calibration_data", prepare_calibration_data)
+    monkeypatch.setattr(compile_module, "InputName", str)
+    monkeypatch.setattr(compile_module, "DataGenerator", dict)
+    monkeypatch.setattr(compile_module, "convert_data_generator_to_iterable", lambda generator: generator)
     monkeypatch.setattr(compile_module, "load_model", build.load_model)
     monkeypatch.setattr(compile_module, "onnx_source", build.onnx_source)
     monkeypatch.setattr(compile_module, "measure_fidelity", measure_fidelity)
@@ -494,7 +452,7 @@ def test_compile_measures_fidelity_before_the_mla_compile(
     archive = recipe.compile_model(afe_build.source, output_dir, profile_id, tmp_path / "cal.tgz", tmp_path / "fid")
 
     seed = load_metadata(MODEL_DIR)["numerical_fidelity"]["selection"]["seed"]
-    assert afe_build.calibration == [(tmp_path / "cal.tgz", parameters["calibration_samples"], seed, "stereo")]
+    assert afe_build.calibration == [(tmp_path / "cal.tgz", parameters["calibration_samples"], seed)]
     # The importer and fidelity both read the published graph, and fidelity runs before the MLA compile.
     (graph,), importer = afe_build.onnx_source.call_args
     assert graph == str(afe_build.source)
@@ -502,7 +460,7 @@ def test_compile_measures_fidelity_before_the_mla_compile(
     assert afe_build.fidelity_source == afe_build.source
     assert afe_build.events == ["quantize", "fidelity", "compile", "audit model_mpk.tar.gz"]
     quantize = afe_build.load_model.return_value.quantize.call_args.kwargs
-    assert quantize["calibration_data"] == "calibration data"
+    assert quantize["calibration_data"] == {"stereo": "frames"}
     assert quantize["model_name"] == f"{MODEL_DIR.name}_{profile_id}"
     assert set(afe_build.quantized.compile.call_args.kwargs) == {"output_path", "log_level"}
     assert archive == output_dir / "model" / "model_mpk.tar.gz" and archive.read_bytes() == b"mpk"

@@ -1,7 +1,7 @@
-r"""Benchmark SuperPoint's whole prediction on one HPatches image in a 720p RGB frame.
+r"""Benchmark SuperPoint's compiled MPK with Neat's SuperPoint decoder on an HPatches image and save its report.
 
-One sample is one frame through infer(): the CPU converts it to grayscale, Neat resizes and scales it, runs the MPK and
-decodes the keypoints, and the CPU copies and checks the features.
+Core times the graph that inference.py configures: Neat resizes and scales the 720p grayscale frame, runs the MPK and
+decodes the keypoints.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/superpoint.
 
@@ -18,74 +18,50 @@ profile, replace w8a8 in the paths.
 
 from __future__ import annotations
 
-import argparse
-import random
-from pathlib import Path
-
+import model_report
 import numpy as np
+import pyneat
 from inference import Superpoint
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
-from model_report import Report
-from model_report.pipeline import benchmark_pipeline
+from utils.performance_helpers import load_inputs, parse_args
 
 SPLIT = "val"
 
 
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", type=Path, required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    args = parser.parse_args(argv)
+def benchmark(extractor: Superpoint, frame: np.ndarray, image_name: str) -> model_report.Report:
+    model = extractor.model
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [extractor.frame_tensor(frame)]
 
-    if "=" not in args.dataset:
-        parser.error("--dataset must be <id>=<extracted directory>")
+    postprocess = model.info().selection.selected_post_kind
 
-    args.dataset_id, dataset_dir = args.dataset.split("=", 1)
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
-    """Choose a reproducible image and letterbox it into a 720p frame."""
-    images = sorted((dataset / SPLIT).glob("*/*.ppm"))
-    if not images:
-        raise SystemExit(f"{dataset} has no images under {SPLIT}/")
-
-    image = random.Random(0).choice(images)
-    frame = letterbox_to_720p(read_rgb(image))
-
-    return image, frame
-
-
-def benchmark(extractor: Superpoint, frame: np.ndarray, image_name: str) -> Report:
-    return benchmark_pipeline(
-        lambda: extractor.infer(frame),
-        extractor.model,
-        close=extractor.close,
+    return model_report.from_performance(
+        model.benchmark(options),
+        {"model": model},
         workload=(
-            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame: weighted RGB to grayscale conversion on the "
-            "CPU, Neat preprocessing stretched to 640x480, the MPK, the SuperPoint decoder "
-            f"({extractor.profile}, top {extractor.top_k}), then copying and checking the features on the CPU. "
-            "Not timed: CPU image decoding and 720p letterboxing."
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} grayscale frame, Neat preprocessing to 640x480, "
+            f"SuperPoint decoder ({extractor.profile}, top {extractor.top_k}), {postprocess} post-processing. "
+            "Not timed: CPU image decoding, 720p letterboxing and RGB to grayscale conversion, unpacking the features, "
+            "copying them to NumPy and validating them."
         ),
-        inputs=[extractor.frame_tensor(frame)],
     )
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    image, frame = load_inputs(args.dataset_dir)
+    args = parse_args(__doc__, argv)
+    image, frame = load_inputs(args.dataset_dir, SPLIT)
 
-    with (
-        model_package("superpoint", {"model": args.mpk}) as model_package_dir,
-        Superpoint(model_package_dir) as extractor,
-    ):
-        # The class's output checks stop the stage before timing if the runner fails.
-        extractor.infer(frame)
+    with model_package("superpoint", {"model": args.mpk}) as model_package_dir:
+        with Superpoint(model_package_dir) as extractor:
+            # The class's output checks stop the stage before timing if the runner fails.
+            extractor.infer(frame)
 
+        # The runner is closed. Core can benchmark the model while its package is still available.
         report = benchmark(extractor, frame, f"{args.dataset_id} {image.parent.name}/{image.name}")
 
     report.save(args.output)

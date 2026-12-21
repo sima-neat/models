@@ -27,21 +27,25 @@ It writes results/performance/model-report.json, with Core's benchmark-report.js
 
 from __future__ import annotations
 
-import argparse
-import random
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
 import model_report
 import numpy as np
 import pyneat
 from inference import Edgetam, TrackingState
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
+from utils.performance_helpers import (
+    Throughput,
+    object_click,
+    parse_args,
+    parse_mpks,
+    run_together,
+    sample_image,
+    save_report,
+)
 
 COMPONENTS = list(Edgetam.COMPONENTS)
 IMAGE_SIZE = Edgetam.IMAGE_SIZE
@@ -53,72 +57,35 @@ MEASURED_FRAMES = 1000
 COMPONENT_SAMPLES = 1000
 MIN_DURATION_S = 60
 TIMEOUT_MS = 10000
-# Frames the image encoder may work ahead of the tracker; more adds latency without adding throughput.
+# Frames the image encoder may work ahead of the tracker. More adds latency without adding throughput.
 QUEUE_DEPTH = 2
 SPLIT = "val"
 
 
-def sample_image(dataset: Path) -> Path:
-    """The first frame of one val sequence, chosen with a fixed seed so every run measures the same input."""
-    sequences = (dataset / f"{SPLIT}.txt").read_text(encoding="utf-8").split()
-    frames = sorted((dataset / SPLIT / random.Random(0).choice(sequences)).glob("*.jpg"))
-    if not frames:
-        raise SystemExit(f"{dataset} has no frames under {SPLIT}/")
-    return frames[0]
-
-
-def letterbox(width: int, height: int) -> tuple[float, int, int]:
-    """The scale and the left and top padding that centre a width x height image in the 1280x720 frame."""
-    scale = min(FRAME_WIDTH / width, FRAME_HEIGHT / height)
-    return scale, (FRAME_WIDTH - round(width * scale)) // 2, (FRAME_HEIGHT - round(height * scale)) // 2
-
-
 def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
     """The seeded first frame, letterboxed into the 720p benchmark frame."""
-    image = sample_image(dataset)
+    image = sample_image(dataset, SPLIT)
     return image, letterbox_to_720p(read_rgb(image))
 
 
-def object_click(image: Path) -> tuple[float, float]:
-    """The first frame's click, as (x, y) frame pixels: the annotated pixel farthest from the background."""
-    annotation = image.parents[2] / "annotations" / image.parent.name / f"{image.stem}.png"
-    objects = cv2.imread(str(annotation), cv2.IMREAD_GRAYSCALE)
-    if objects is None or not objects.any():
-        raise SystemExit(f"{annotation} annotates no object")
-    # The mask is padded so an object touching the frame's edge still counts the edge as background.
-    depth = cv2.distanceTransform(cv2.copyMakeBorder((objects > 0).astype(np.uint8), 1, 1, 1, 1, 0), cv2.DIST_L2, 5)
-    y, x = np.unravel_index(np.argmax(depth[1:-1, 1:-1]), objects.shape)
-    scale, left, top = letterbox(objects.shape[1], objects.shape[0])
-    return left + (x + 0.5) * scale, top + (y + 0.5) * scale
+def benchmark(
+    model: Edgetam, state: TrackingState, frame: pyneat.Tensor
+) -> tuple[list[float], dict[str, float], Throughput]:
+    """The whole model's latency and throughput on the frame, continuing the prompted state.
 
-
-def measure_component(name: str, model: pyneat.Model, frame: pyneat.Tensor | None = None) -> model_report.Report:
-    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
-    options, on the frame when one is given and on Core's synthetic inputs otherwise, giving its latency, throughput,
-    power and MLA stats. These never enter the whole model's numbers."""
-    options = pyneat.BenchmarkOptions()
-    source = "Core's synthetic inputs"
-    if frame is not None:
-        options.inputs = [frame]
-        source = f"the {FRAME_WIDTH}x{FRAME_HEIGHT} frame"
-    options.num_samples = COMPONENT_SAMPLES
-    options.min_duration_ms = MIN_DURATION_S * 1000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    model_report.log(f"measuring {name} alone")
-    benchmark = model.benchmark(options)
-    model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
-    return model_report.from_performance(
-        benchmark,
-        {name: model},
-        workload=f"{name} alone: {source} through the options the whole model loads it with, without the CPU work "
-        "between components",
-    )
-
-
-def track_encoded(model: Edgetam, encoded: list[pyneat.Tensor], state: TrackingState) -> np.ndarray:
-    """Finish one tracked frame as infer() does after the image encoder: its mask logits at the frame's size."""
-    return model.restore_masks(model.segment(encoded, state), FRAME_WIDTH, FRAME_HEIGHT)
+    The image encoder gets its own queued runner, so it can work ahead of the tracking. Edgetam builds the other
+    three components' runners on the first tracked frame, inside the warm-up, and closes them before this returns.
+    """
+    queued = pyneat.RunOptions()
+    queued.queue_depth = QUEUE_DEPTH
+    with model:
+        encoder = model.image_encoder.build([frame], run_options=queued)
+        try:
+            latencies, steps_ms = measure_latency(model, state, encoder, frame)
+            throughput = measure_throughput(model, state, encoder, frame)
+        finally:
+            encoder.close()
+    return latencies, steps_ms, throughput
 
 
 def measure_latency(
@@ -143,41 +110,6 @@ def measure_latency(
     steps_ms = {"image_encoder": float(np.mean(encoding) * 1000)}
     steps_ms["tracking"] = float(np.mean(seconds) * 1000) - steps_ms["image_encoder"]
     return seconds, steps_ms
-
-
-@dataclass(frozen=True)
-class Throughput:
-    """The measured span of the throughput pass: the frames tracked, how long they took, and the board telemetry
-    sampled over the same span."""
-
-    frames: int
-    seconds: float
-    telemetry: pyneat.Telemetry
-
-    @property
-    def fps(self) -> float:
-        return self.frames / self.seconds
-
-
-def run_together(*stages: Callable[[], None], runner: pyneat.ModelRunner) -> None:
-    """Run each stage on its own thread. The first failure ends the runner's input, which unblocks a stage waiting
-    to push, and is raised once all stages stop. Each stage waits in Core with the GIL released."""
-    errors: list[BaseException] = []
-
-    def run(stage: Callable[[], None]) -> None:
-        try:
-            stage()
-        except BaseException as error:
-            errors.append(error)
-            runner.close_input()
-
-    threads = [threading.Thread(target=run, args=(stage,), name=stage.__name__) for stage in stages]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    if errors:
-        raise errors[0]
 
 
 def measure_throughput(
@@ -205,7 +137,7 @@ def measure_throughput(
     def track_frames() -> None:
         nonlocal throughput
         tracked, started = 0, 0.0
-        # Core's pull returns no tensors both at end of stream and on a timeout; the count below tells them apart.
+        # Core's pull returns no tensors both at end of stream and on a timeout. The count below tells them apart.
         while encoded := encoder.pull(TIMEOUT_MS).tensors:
             track_encoded(model, encoded, state)
             # Return the image encoder's output buffers before the next pull.
@@ -231,87 +163,38 @@ def measure_throughput(
     return throughput
 
 
-def write_report(
-    output: Path,
-    frame_name: str,
-    latencies: list[float],
-    throughput: Throughput,
-    models: dict[str, pyneat.Model],
-    components: dict[str, model_report.Report],
-) -> None:
-    benchmark = pyneat.BenchmarkReport()
-    benchmark.latency_ms = float(np.mean(latencies) * 1000)
-    benchmark.latency_p50_ms = float(np.percentile(latencies, 50) * 1000)
-    benchmark.latency_p95_ms = float(np.percentile(latencies, 95) * 1000)
-    benchmark.latency_p99_ms = float(np.percentile(latencies, 99) * 1000)
-    benchmark.fps = throughput.fps
-    benchmark.throughput_duration_ms = throughput.seconds * 1000
-    benchmark.throughput_samples = throughput.frames
-    report = model_report.from_performance(
+def track_encoded(model: Edgetam, encoded: list[pyneat.Tensor], state: TrackingState) -> np.ndarray:
+    """Finish one tracked frame as infer() does after the image encoder: its mask logits at the frame's size."""
+    return model.restore_masks(model.segment(encoded, state), FRAME_WIDTH, FRAME_HEIGHT)
+
+
+def measure_component(name: str, model: pyneat.Model, frame: pyneat.Tensor | None = None) -> model_report.Report:
+    """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
+    options, on the frame when one is given and on Core's synthetic inputs otherwise, giving its latency, throughput,
+    power and MLA stats. These never enter the whole model's numbers."""
+    options = pyneat.BenchmarkOptions()
+    source = "Core's synthetic inputs"
+    if frame is not None:
+        options.inputs = [frame]
+        source = f"the {FRAME_WIDTH}x{FRAME_HEIGHT} frame"
+    options.num_samples = COMPONENT_SAMPLES
+    options.min_duration_ms = MIN_DURATION_S * 1000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    model_report.log(f"measuring {name} alone")
+    benchmark = model.benchmark(options)
+    model_report.log(f"{name} alone: {benchmark.fps:.1f} inferences/s, mean latency {benchmark.latency_ms:.2f} ms")
+    return model_report.from_performance(
         benchmark,
-        models,
-        workload=(
-            f"tracked frames after one click on an annotated object, on {frame_name} letterboxed to "
-            f"{FRAME_WIDTH}x{FRAME_HEIGHT} RGB: Neat preprocessing stretched to {IMAGE_SIZE}x{IMAGE_SIZE}, image "
-            f"encoder, memory attention over {MEMORY_SLOTS} memories and {OBJECT_POINTERS} object pointers, mask "
-            f"decoder, mask choice and upsampling on the CPU, memory encoder, and resizing the mask logits to the "
-            f"frame on the CPU; latency one frame at a time, throughput with the image encoder up to {QUEUE_DEPTH} "
-            "frames ahead. Not timed: CPU image decoding, 720p letterboxing, copying the frame into its tensor and "
-            "the first frame's click"
-        ),
-        telemetry=throughput.telemetry,
-        components=components,
+        {name: model},
+        workload=f"{name} alone: {source} through the options the whole model loads it with, without the CPU work "
+        "between components",
     )
-    report.save(output)
-
-
-def benchmark_tracking(
-    model: Edgetam, state: TrackingState, frame: pyneat.Tensor
-) -> tuple[list[float], dict[str, float], Throughput]:
-    """The whole model's latency and throughput on the frame, continuing the prompted state.
-
-    The image encoder gets its own queued runner, so it can work ahead of the tracking. Edgetam builds the other
-    three components' runners on the first tracked frame, inside the warm-up, and closes them before this returns.
-    """
-    queued = pyneat.RunOptions()
-    queued.queue_depth = QUEUE_DEPTH
-    with model:
-        encoder = model.image_encoder.build([frame], run_options=queued)
-        try:
-            latencies, steps_ms = measure_latency(model, state, encoder, frame)
-            throughput = measure_throughput(model, state, encoder, frame)
-        finally:
-            encoder.close()
-    return latencies, steps_ms, throughput
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(mpks) != len(values) or set(mpks) != set(COMPONENTS) or not all(mpks.values()):
-        raise SystemExit(f"--mpk must name exactly <component>=<path> for {', '.join(COMPONENTS)}")
-    return {name: Path(mpks[name]) for name in COMPONENTS}
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
-    parser.add_argument("--dataset", required=True, help="davis-2017-val=<extracted davis directory>")
-    parser.add_argument("--output", required=True, help="directory for model-report.json")
-    # The benchmark runner passes the package's resources, here only the license. The benchmark reads none of them.
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args(argv)
-    dataset_id, _, directory = args.dataset.partition("=")
-    if dataset_id != "davis-2017-val" or not directory:
-        parser.error("--dataset must be davis-2017-val=<extracted directory>")
-
-    args.dataset_id = dataset_id
-    args.dataset_dir = Path(directory)
-    return args
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    mpks = parse_mpks(args.mpk)
+    args = parse_args(argv, __doc__)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
     image, frame_rgb = load_inputs(args.dataset_dir)
     click = object_click(image)
 
@@ -324,7 +207,7 @@ def main(argv: list[str] | None = None) -> None:
             model.infer(frame_rgb, state)
 
         frame = Edgetam.frame_tensor(frame_rgb)
-        latencies, steps_ms, throughput = benchmark_tracking(model, state, frame)
+        latencies, steps_ms, throughput = benchmark(model, state, frame)
 
         # Each component alone, once the whole model's runners have closed, so nothing else runs on the MLA.
         # Core's synthetic image has the encoder's 1024x1024 input shape, which its frame-sized input buffers cannot
@@ -335,7 +218,16 @@ def main(argv: list[str] | None = None) -> None:
         }
         models = {name: getattr(model, name) for name in COMPONENTS}
         frame_name = f"{args.dataset_id} {image.parent.name}/{image.name}"
-        write_report(Path(args.output), frame_name, latencies, throughput, models, components)
+        workload = (
+            f"tracked frames after one click on an annotated object, on {frame_name} letterboxed to "
+            f"{FRAME_WIDTH}x{FRAME_HEIGHT} RGB: Neat preprocessing stretched to {IMAGE_SIZE}x{IMAGE_SIZE}, image "
+            f"encoder, memory attention over {MEMORY_SLOTS} memories and {OBJECT_POINTERS} object pointers, mask "
+            f"decoder, mask choice and upsampling on the CPU, memory encoder, and resizing the mask logits to the "
+            f"frame on the CPU; latency one frame at a time, throughput with the image encoder up to {QUEUE_DEPTH} "
+            "frames ahead. Not timed: CPU image decoding, 720p letterboxing, copying the frame into its tensor and "
+            "the first frame's click"
+        )
+        save_report(Path(args.output), latencies, throughput, models, components, workload=workload)
 
     shares = ", ".join(f"{step} {milliseconds:.2f} ms" for step, milliseconds in steps_ms.items())
     print(

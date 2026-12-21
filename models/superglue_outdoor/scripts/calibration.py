@@ -11,7 +11,7 @@ from __future__ import annotations
 import random
 import tarfile
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
@@ -34,23 +34,18 @@ INPUT_SHAPES = {
 SEED = 42
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int) -> Iterable[dict]:
-    """The first pairs of the seeded order as Model Compiler calibration data, one channels-last entry per input."""
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
+def prepare_calibration_data(dataset: Path, sample_count: int) -> dict[str, np.ndarray]:
+    """The first pairs of the seeded order, each input stacked along the batch axis.
 
-    samples = calibration_inputs(dataset, sample_count)
-    return convert_data_generator_to_iterable(DataGenerator({InputName(name): samples[name] for name in INPUT_SHAPES}))
-
-
-def calibration_inputs(dataset: Path, samples: int) -> dict[str, np.ndarray]:
-    """The first pairs of the seeded order, each input stacked along the batch axis."""
+    The arrays are channels-last, as the Model Compiler takes calibration data. The ONNX inputs are channels-first.
+    """
     with opened(dataset) as root:
         pairs = seeded_pairs(root)
-        if len(pairs) < samples:
-            raise ValueError(f"calibration requires {samples} pairs, the dataset has {len(pairs)}")
-        stacked = [[*image_inputs(root, name0), *image_inputs(root, name1)] for name0, name1 in pairs[:samples]]
+        if len(pairs) < sample_count:
+            raise ValueError(f"calibration requires {sample_count} pairs, the dataset has {len(pairs)}")
+
+        stacked = [[*image_inputs(root, name0), *image_inputs(root, name1)] for name0, name1 in pairs[:sample_count]]
+
     return {name: np.concatenate([inputs[index] for inputs in stacked]) for index, name in enumerate(INPUT_SHAPES)}
 
 

@@ -1,15 +1,14 @@
 """Select RAFT-Stereo's Scene Flow calibration and fidelity pairs and read them as its side-by-side input.
 
 compile.py imports this module: calibration takes the first pairs of one seeded order of the scene-flow cal pairs,
-and the fidelity comparison a later span of the same order, so no pair does both. AFE is imported only inside
-prepare_calibration_data, so the module loads on a host without the Model Compiler.
+and the fidelity comparison a later span of the same order, so no pair does both. compile.py wraps the array
+prepare_calibration_data returns for the Model Compiler.
 """
 
 from __future__ import annotations
 
 import random
 import tarfile
-from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -20,15 +19,14 @@ ROOT = "scene_flow"
 CAL_LIST = "cal.txt"
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int, seed: int, input_name: str) -> Iterable[dict]:
-    """Return the first sample_count pairs of the seeded order as AFE calibration data for the named input."""
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
+def prepare_calibration_data(dataset: Path, sample_count: int, seed: int) -> np.ndarray:
+    """Return the first sample_count pairs of the seeded order as one NHWC float32 batch of side-by-side frames.
 
+    The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
+    """
     frames, _ = read_pairs(dataset, selected_pairs(dataset, seed, 0, sample_count))
 
-    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): frames}))
+    return frames
 
 
 def selected_pairs(dataset: Path, seed: int, offset: int, samples: int) -> list[Pair]:

@@ -95,15 +95,15 @@ def test_calibration_reads_the_archive_and_fidelity_follows_it_in_one_seeded_ord
     with tarfile.open(archive, "w:gz") as stream:
         stream.add(root, arcname=root.name)
 
-    samples = calibration.calibration_inputs(archive, 42, 4)
-    later = calibration.fidelity_inputs(archive, 42, 4, 3)
+    samples = calibration.prepare_calibration_data(archive, 4, 42)
+    later = calibration.fidelity_samples(archive, 42, 4, 3)
 
     assert {name: value.shape[0] for name, value in samples.items()} == dict.fromkeys(calibration.INPUT_SHAPES, 4)
     order = calibration.seeded_pairs(root, 42)
     expected = [calibration.pair_inputs(root, pair)["encoding0"] for pair in order[4:7]]
     np.testing.assert_array_equal([inputs["encoding0"] for inputs in later], expected)
     with pytest.raises(ValueError, match="needs 12 pairs"):
-        calibration.fidelity_inputs(archive, 42, 4, 8)
+        calibration.fidelity_samples(archive, 42, 4, 8)
 
 
 def test_only_the_int8_activation_builds_calibrate_before_the_fidelity_pairs(
@@ -226,10 +226,10 @@ def test_a_mixed_build_must_hold_its_regions_bf16_softmaxes(
     quantized = SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: nodes))
 
     if accepted:
-        recipe._require_bf16_regions(quantized, regions)
+        recipe.require_mixed_precision(quantized, regions)
     else:
         with pytest.raises(RuntimeError, match="softmaxes"):
-            recipe._require_bf16_regions(quantized, regions)
+            recipe.require_mixed_precision(quantized, regions)
 
 
 def _attention_graph() -> onnx.ModelProto:
@@ -316,8 +316,9 @@ def test_fidelity_compares_the_quantized_assignment_with_the_onnx_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
+    input_shapes = load_script("calibration").INPUT_SHAPES
     fidelity = recipe._metadata()["numerical_fidelity"]
-    pair = {name: np.zeros(shape, np.float32) for name, shape in recipe.INPUT_SHAPES.items()}
+    pair = {name: np.zeros(shape, np.float32) for name, shape in input_shapes.items()}
     expected = np.eye(512, dtype=np.float32) * 0.9
     actual = expected.copy()
     actual[3, 3] = 0.0  # The quantized graph loses keypoint 3's match.
@@ -336,8 +337,8 @@ def test_fidelity_compares_the_quantized_assignment_with_the_onnx_source(
         compiler_inputs.append({name: value.shape for name, value in inputs.items()})
         return [actual[None, None]]
 
-    monkeypatch.setattr(recipe, "fidelity_inputs", lambda dataset, seed, offset, samples: [pair, pair])
-    monkeypatch.setattr(recipe, "ort", SimpleNamespace(InferenceSession=Session))
+    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset, seed, offset, samples: [pair, pair])
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
     monkeypatch.setattr(recipe, "InputName", str)
 
     report, overlap = recipe.measure_fidelity(
@@ -345,7 +346,7 @@ def test_fidelity_compares_the_quantized_assignment_with_the_onnx_source(
     )
 
     assert onnx_inputs == [{name: tuple(shape) for name, shape in recipe.INPUTS.items()}] * 2
-    assert compiler_inputs == [recipe.INPUT_SHAPES] * 2
+    assert compiler_inputs == [input_shapes] * 2
     assert (report["model_id"], report["build_profile_id"], report["samples"]) == ("lightglue_sima", "w8a8", 2)
     (metric,) = report["metrics"]
     assert metric["name"] == "assignment"
@@ -362,58 +363,6 @@ def test_every_input_fills_whole_mla_words(load_script: Callable[[str], ModuleTy
         assert int(np.prod(shape)) % 16 == 0, name
 
 
-def test_the_onnx_takes_the_inputs_channels_first_and_returns_the_assignment_transposed(
-    load_script: Callable[[str], ModuleType],
-) -> None:
-    surgery, calibration = load_script("surgery"), load_script("calibration")
-    pair = surgery.sample_pair(123)
-
-    inputs = surgery.onnx_inputs(pair)
-
-    assert {name: list(value.shape) for name, value in inputs.items()} == surgery.INPUTS
-    # The compiler and the MPK take the same values channels-last.
-    channels_last = calibration.matcher_inputs(*pair)
-    for name, value in inputs.items():
-        np.testing.assert_array_equal(value.transpose(0, 2, 3, 1), channels_last[name])
-    assignment = np.arange(512 * 512, dtype=np.float32).reshape(512, 512)
-    # The ONNX writes entry (i, j) at assignment[0, j, 0, i].
-    np.testing.assert_array_equal(surgery.assignment_matrix(assignment.T[None, :, None]), assignment)
-
-
-def test_the_rebuilt_matcher_equals_transformers_lightglue(load_script: Callable[[str], ModuleType]) -> None:
-    """On transformers' LightGlue with its initial weights, as the checkpoint's weights are not in the repository."""
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    surgery = load_script("surgery")
-    torch.manual_seed(0)
-    config = transformers.LightGlueConfig(**surgery.CONFIG)
-    config._attn_implementation = "eager"
-    lightglue = transformers.LightGlueForKeypointMatching(config).eval()
-    # The rebuilt matcher takes encodings made with the checkpoint's projection; the reference must use it too.
-    lightglue.positional_encoder.projector.weight.data = torch.from_numpy(surgery.KEYPOINT_PROJECTION)
-    captured = {}
-    lightglue.match_assignment_layers[-1].register_forward_hook(
-        lambda module, inputs, scores: captured.update(scores=scores)
-    )
-    pair = surgery.sample_pair(123)
-    (pixels0, descriptors0), (pixels1, descriptors1) = pair
-
-    with torch.inference_mode():
-        lightglue._match_image_pair(
-            torch.from_numpy(np.stack([pixels0, pixels1]))[None],
-            torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
-            surgery.IMAGE_HEIGHT,
-            surgery.IMAGE_WIDTH,
-            mask=torch.ones((1, 2, 512)),
-        )
-        inputs = [torch.from_numpy(value) for value in surgery.onnx_inputs(pair).values()]
-        rebuilt = surgery.build_matcher(lightglue)(*inputs).numpy()
-
-    expected = captured["scores"][0, :-1, :-1].exp().numpy()
-    # Initial weights give an assignment of tiny values, so the tolerance scales with them.
-    np.testing.assert_allclose(surgery.assignment_matrix(rebuilt), expected, rtol=0, atol=1e-5 * expected.max())
-
-
 def _mpk(tmp_path: Path, manifest: dict, members: tuple[str, ...] = ("model_stage1_mla.elf",)) -> Path:
     archive = tmp_path / "model_mpk.tar.gz"
     with tarfile.open(archive, "w:gz") as stream:
@@ -428,7 +377,8 @@ def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_inputs(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     recipe = load_script("compile")
-    inputs = [{"name": name, "size": int(np.prod(shape)) * 4} for name, shape in recipe.INPUT_SHAPES.items()]
+    input_shapes = load_script("calibration").INPUT_SHAPES
+    inputs = [{"name": name, "size": int(np.prod(shape)) * 4} for name, shape in input_shapes.items()]
     manifest = {
         "input_nodes": inputs,
         "plugins": [{"processor": "EV74"}, {"processor": "MLA"}, {"processor": "EV74"}],
@@ -499,17 +449,20 @@ def test_calibration_and_the_fidelity_gate_come_before_the_mla_compile(
     parameters = recipe.component_parameters(recipe.MODEL_DIR, profile_id, recipe.COMPONENT_ID)
     marked = onnx.ModelProto()
     calls = []
+    monkeypatch.setattr(recipe, "InputName", str)
     monkeypatch.setattr(
         recipe, "apply_mixed_precision", lambda model, profile: marked if "bf16_regions" in parameters else model
     )
     monkeypatch.setattr(recipe.onnx, "save", lambda model, path: calls.append(("marked", Path(path).name)))
-    monkeypatch.setattr(recipe, "_annotated_precisions", lambda graph: {"bfloat16": 1, "int8": 1})
+    monkeypatch.setattr(recipe, "annotated_precisions", lambda graph: {"bfloat16": 1, "int8": 1})
     monkeypatch.setattr(
         recipe,
         "prepare_calibration_data",
-        lambda dataset, count, seed: calls.append(("calibration", count, seed)) or "data",
+        lambda dataset, count, seed: calls.append(("calibration", count, seed)) or {"encoding0": "array"},
     )
-    monkeypatch.setattr(recipe, "_require_bf16_regions", lambda quantized, regions: calls.append(("regions", regions)))
+    monkeypatch.setattr(
+        recipe, "require_mixed_precision", lambda quantized, regions: calls.append(("regions", regions))
+    )
     report = {"metrics": [{"name": "assignment", "cosine_similarity": 1.0, "max_absolute_error": 0.0}]}
     monkeypatch.setattr(recipe, "measure_fidelity", lambda *args: calls.append(("fidelity", args[-1])) or (report, 1.0))
     quantized = recipe.load_model.return_value.quantize.return_value
@@ -533,18 +486,25 @@ def test_calibration_and_the_fidelity_gate_come_before_the_mla_compile(
     else:
         assert graph == str(source)
     if "calibration_samples" in parameters:
-        assert quantize["calibration_data"] == "data"
+        # Each calibration array feeds the input it is named after, wrapped for the compiler.
+        recipe.DataGenerator.assert_called_once_with({"encoding0": "array"})
+        wrapped = recipe.convert_data_generator_to_iterable
+        wrapped.assert_called_once_with(recipe.DataGenerator.return_value)
+        assert quantize["calibration_data"] is wrapped.return_value
         expected.insert(0, ("calibration", parameters["calibration_samples"], 42))
     else:
         assert quantize["calibration_data"] is None
     if "bf16_regions" in parameters:
         expected.append(("regions", parameters["bf16_regions"]))
+    output_path = Path(calls[-1][1].pop("output_path"))
     compile_options = {
-        "output_path": str(tmp_path / "out" / "model"),
         "log_level": recipe.compiler_log_level(),
         "layer_norm_use_fp32_intermediates": recipe._bf16_activations(parameters["precision"]),
     }
     assert calls == [*expected, ("fidelity", profile_id), ("compile", compile_options)]
+    # The compiler writes outside the package folder, which only an audited MPK enters.
+    assert tmp_path not in output_path.parents
+    assert list((tmp_path / "out" / "model").iterdir()) == []
 
 
 def test_build_holds_the_matcher_and_follows_the_onnx(

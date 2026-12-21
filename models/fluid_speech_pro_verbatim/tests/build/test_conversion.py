@@ -139,9 +139,11 @@ def parakeet_feature_extractor():
 
 
 @pytest.fixture
-def write_nemo_checkpoint(small_parakeet_tdt_config, parakeet_feature_extractor):
+def write_nemo_checkpoint(load_script, small_parakeet_tdt_config, parakeet_feature_extractor):
     """Writes a small NeMo checkpoint with the pinned file names, and returns the transformers and frame cleaner
     tensors it holds."""
+
+    helpers = load_script("utils.convert_helpers")
 
     def write(directory, convert):
         torch = pytest.importorskip("torch")
@@ -151,10 +153,10 @@ def write_nemo_checkpoint(small_parakeet_tdt_config, parakeet_feature_extractor)
         state_dict = transformers.ParakeetForTDT(config).state_dict()
         cleaner = _frame_cleaner_tensors(torch)
         tensors = {_nemo_name(name): tensor.clone() for name, tensor in state_dict.items()}
-        tensors |= {convert.FRAME_CLEANER_PREFIX + name: tensor for name, tensor in cleaner.items()}
+        tensors |= {helpers.FRAME_CLEANER_PREFIX + name: tensor for name, tensor in cleaner.items()}
         frontend = convert.frontend_arrays(parakeet_feature_extractor)
         frontend["mel_filters"] = frontend["mel_filters"][None]
-        tensors |= {nemo: frontend[name] for nemo, name in convert.NEMO_FRONTEND_TENSORS.items()}
+        tensors |= {nemo: frontend[name] for nemo, name in helpers.NEMO_FRONTEND_TENSORS.items()}
         tensors |= {"clean_mode.layers.0.feed_forward1.linear1.A": torch.ones(2, HIDDEN_SIZE)}
         weights = io.BytesIO()
         torch.save(tensors, weights)
@@ -261,9 +263,9 @@ def test_convert_publishes_nothing_when_a_step_fails(
     source.mkdir()
     write_nemo_checkpoint(source, convert)
     difference = _fail if failed_step == "comparison" else lambda graphs: 2.5e-4
-    prepare_model, largest_encoder_difference = _publish_stand_in_graphs(convert, [], difference)
+    prepare_model, compare_outputs = _publish_stand_in_graphs(convert, [], difference)
     monkeypatch.setattr(convert, "prepare_model", prepare_model)
-    monkeypatch.setattr(convert, "largest_encoder_difference", largest_encoder_difference)
+    monkeypatch.setattr(convert, "compare_outputs", compare_outputs)
     if failed_step == "application files":
         monkeypatch.setattr(convert, "write_application_files", _fail)
 
@@ -285,24 +287,24 @@ def test_convert_publishes_nothing_when_a_step_fails(
 )
 def test_split_checkpoint_requires_the_frame_cleaner_frontend_and_distinct_names(load_script, change, error):
     torch = pytest.importorskip("torch")
-    convert = load_script("convert")
+    helpers = load_script("utils.convert_helpers")
     tensors = {"encoder.layers.0.self_attn.linear_q.weight": torch.ones(2, 2), "clean_mode.a.A": torch.ones(1)}
-    tensors |= {convert.FRAME_CLEANER_PREFIX + name: torch.ones(1) for name in convert.FRAME_CLEANER_TENSORS}
-    tensors |= {name: torch.ones(1) for name in convert.NEMO_FRONTEND_TENSORS}
+    tensors |= {helpers.FRAME_CLEANER_PREFIX + name: torch.ones(1) for name in helpers.FRAME_CLEANER_TENSORS}
+    tensors |= {name: torch.ones(1) for name in helpers.NEMO_FRONTEND_TENSORS}
     if change == "missing frame cleaner tensor":
-        del tensors[convert.FRAME_CLEANER_PREFIX + "mix.weight"]
+        del tensors[helpers.FRAME_CLEANER_PREFIX + "mix.weight"]
     if change == "missing frontend tensor":
         del tensors["preprocessor.featurizer.fb"]
     if change == "two names for one tensor":
         tensors["encoder.layers.0.self_attn.q_proj.weight"] = torch.ones(2, 2)
 
     if error is None:
-        state_dict, frame_cleaner = convert.split_checkpoint(tensors)
+        state_dict, frame_cleaner = helpers.split_checkpoint(tensors)
         assert list(state_dict) == ["encoder.layers.0.self_attn.q_proj.weight"]
-        assert sorted(frame_cleaner) == sorted(convert.FRAME_CLEANER_TENSORS)
+        assert sorted(frame_cleaner) == sorted(helpers.FRAME_CLEANER_TENSORS)
     else:
         with pytest.raises(ValueError, match=error):
-            convert.split_checkpoint(tensors)
+            helpers.split_checkpoint(tensors)
 
 
 @pytest.mark.parametrize(
@@ -319,7 +321,7 @@ def test_check_state_dict_requires_exactly_the_transformers_tensors(
 ):
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
-    convert = load_script("convert")
+    helpers = load_script("utils.convert_helpers")
     config = small_parakeet_tdt_config
     with torch.device("meta"):
         state_dict = dict(transformers.ParakeetForTDT(config).state_dict())
@@ -331,10 +333,10 @@ def test_check_state_dict_requires_exactly_the_transformers_tensors(
         state_dict["joint.head.weight"] = torch.ones(1)
 
     if error is None:
-        convert.check_state_dict(state_dict, config)
+        helpers.check_state_dict(state_dict, config)
     else:
         with pytest.raises(ValueError, match=error):
-            convert.check_state_dict(state_dict, config)
+            helpers.check_state_dict(state_dict, config)
 
 
 @pytest.mark.parametrize(
@@ -353,7 +355,7 @@ def test_check_state_dict_requires_exactly_the_transformers_tensors(
 def test_check_config_requires_the_transformers_configuration_to_match_nemo(
     load_script, small_parakeet_tdt_config, change, error
 ):
-    convert = load_script("convert")
+    helpers = load_script("utils.convert_helpers")
     config = small_parakeet_tdt_config
     declared = nemo_config(config)
     if change == "xscaling":
@@ -373,10 +375,10 @@ def test_check_config_requires_the_transformers_configuration_to_match_nemo(
         declared["preprocessor"]["dither"] = 0.0
 
     if error is None:
-        convert.check_config(declared, config, FEATURE_EXTRACTOR)
+        helpers.check_config(declared, config, FEATURE_EXTRACTOR)
     else:
         with pytest.raises(ValueError, match=error):
-            convert.check_config(declared, config, FEATURE_EXTRACTOR)
+            helpers.check_config(declared, config, FEATURE_EXTRACTOR)
 
 
 @pytest.mark.parametrize(
@@ -391,7 +393,7 @@ def test_check_config_requires_the_transformers_configuration_to_match_nemo(
 )
 def test_check_nemo_frontend_requires_nemo_arrays_equal_to_the_published_ones(load_script, change, error):
     torch = pytest.importorskip("torch")
-    convert = load_script("convert")
+    helpers, atol = load_script("utils.convert_helpers"), load_script("convert").NEMO_FRONTEND_ATOL
     filters = torch.rand(4, 5, generator=torch.Generator().manual_seed(0))
     frontend = {"mel_filters": filters, "window": torch.hann_window(6, periodic=False)}
     tensors = {"preprocessor.featurizer.fb": filters[None], "preprocessor.featurizer.window": frontend["window"]}
@@ -406,10 +408,10 @@ def test_check_nemo_frontend_requires_nemo_arrays_equal_to_the_published_ones(lo
         tensors["preprocessor.featurizer.fb"] = filters[None, :3]
 
     if error is None:
-        convert.check_nemo_frontend(tensors, frontend)
+        helpers.check_nemo_frontend(tensors, frontend, atol)
     else:
         with pytest.raises(ValueError, match=error):
-            convert.check_nemo_frontend(tensors, frontend)
+            helpers.check_nemo_frontend(tensors, frontend, atol)
 
 
 @pytest.mark.parametrize(
@@ -418,7 +420,7 @@ def test_check_nemo_frontend_requires_nemo_arrays_equal_to_the_published_ones(lo
 )
 def test_check_frame_cleaner_requires_the_declared_sizes_and_place(load_script, change, error):
     torch = pytest.importorskip("torch")
-    convert = load_script("convert")
+    helpers = load_script("utils.convert_helpers")
     cleaner = _frame_cleaner_tensors(torch)
     spec = {"insert": "pre", "insert_dim": CLEANER_SIZE, "insert_kernel": CLEANER_KERNEL}
     if change == "kernel":
@@ -427,10 +429,10 @@ def test_check_frame_cleaner_requires_the_declared_sizes_and_place(load_script, 
         spec["insert"] = "post"
 
     if error is None:
-        convert.check_frame_cleaner(cleaner, spec, HIDDEN_SIZE)
+        helpers.check_frame_cleaner(cleaner, spec, HIDDEN_SIZE)
     else:
         with pytest.raises(ValueError, match=error):
-            convert.check_frame_cleaner(cleaner, spec, HIDDEN_SIZE)
+            helpers.check_frame_cleaner(cleaner, spec, HIDDEN_SIZE)
 
 
 @pytest.mark.parametrize("window", ["upstream", "periodic"])
@@ -452,6 +454,7 @@ def test_frontend_arrays_reproduce_the_upstream_feature_extractor(load_script, p
 def test_converted_files_are_the_graphs_and_files_the_package_ships(converted, model_dir, load_script, declared_source):
     pytest.importorskip("onnx")
     surgery = load_script("surgery")
+    graph_helpers = load_script("utils.surgery_helpers")
     encoder_graph, *others = conversion_outputs(model_dir)
     # The decoder of the pinned checkpoint's config.json, which runtime_config.json and the decoder graphs follow.
     config = SimpleNamespace(
@@ -469,10 +472,10 @@ def test_converted_files_are_the_graphs_and_files_the_package_ships(converted, m
     assert all(converted.with_name(name).is_file() for name in (*others, surgery.ENCODER_WEIGHTS_FILE))
     # validate_graph also runs the ONNX checker and requires the shared opset.
     window = surgery.WINDOW
-    surgery.validate_graph(converted, window.input_shapes, {surgery.OUTPUT: window.output_shape})
+    graph_helpers.validate_graph(converted, window.input_shapes, {surgery.OUTPUT: window.output_shape})
     for name, shapes in surgery.decoder_shapes(model).items():
         inputs = surgery.PREDICTOR_INPUTS if name == "predictor" else surgery.JOINER_INPUTS
-        surgery.validate_graph(
+        graph_helpers.validate_graph(
             converted.with_name(surgery.GRAPHS[name]),
             {key: shape for key, shape in shapes.items() if key in inputs},
             {key: shape for key, shape in shapes.items() if key not in inputs},

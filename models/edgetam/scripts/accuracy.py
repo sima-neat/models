@@ -32,22 +32,16 @@ seeded sample of them, and every frame of a drawn sequence is tracked.
 
 from __future__ import annotations
 
-import argparse
-import collections
 import contextlib
-import json
 import time
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
-import model_report
 import numpy as np
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
-from PIL import Image
+from utils.accuracy_helpers import parse_args, parse_mpks, prefetched, read_object_ids, read_rgb, save_report
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -60,27 +54,55 @@ COMPONENTS = ["image_encoder", "memory_attention", "mask_decoder", "memory_encod
 SPLIT = "val"
 # DAVIS counts a boundary pixel as matched within this fraction of the frame's diagonal.
 BOUNDARY_TOLERANCE = 0.008
-# Frames decode on a worker thread while the MPKs run; OpenCV releases the GIL while it decodes.
+# Frames decode on a worker thread while the MPKs run, because OpenCV releases the GIL while it decodes.
 PREFETCH = 4
 
 
-def read_rgb(path: Path) -> np.ndarray:
-    """Decode a frame to RGB as inference.py does."""
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise SystemExit(f"could not read image: {path}")
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+def load_dataset(dataset: Path, limit: int | None) -> tuple[list[str], int]:
+    available = (dataset / f"{SPLIT}.txt").read_text(encoding="utf-8").split()
+    return subset.sample(available, limit), len(available)
 
 
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(1) as pool:
-        pending = collections.deque(pool.submit(load, item) for item in items[:PREFETCH])
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-        while pending:
-            yield pending.popleft().result()
+def score_sequences(model: Edgetam, dataset: Path, sequences: list[str]) -> list[tuple[float, float]]:
+    """Every object's mean J and mean F, over all sequences."""
+    object_scores: list[tuple[float, float]] = []
+    for count, sequence in enumerate(sequences, start=1):
+        scores = score_sequence(model, dataset, sequence)
+        object_scores += scores.values()
+
+        overlap, f_measure = np.mean(list(scores.values()), axis=0)
+        log(f"{count}/{len(sequences)} {sequence}: {len(scores)} objects, J {overlap:.3f}, F {f_measure:.3f}")
+
+    return object_scores
+
+
+def score_sequence(model: Edgetam, dataset: Path, sequence: str) -> dict[int, tuple[float, float]]:
+    """Each object's mean J and mean F over the sequence's frames, the first and the last left out.
+
+    Frames run in order through infer() on one fresh state, because each frame reads the memory the frames before
+    it wrote. Only frame decoding runs ahead.
+    """
+    frames = sorted((dataset / SPLIT / sequence).glob("*.jpg"))
+    first = read_object_ids(dataset / "annotations" / sequence / f"{frames[0].stem}.png")
+    object_ids = np.unique(first[first > 0])
+    state = model.new_state()
+    scores = {object_id: [] for object_id in object_ids.tolist()}
+
+    with contextlib.closing(prefetched(read_rgb, frames, PREFETCH)) as images:
+        model.infer(next(images), state, mask=first[None] == object_ids[:, None, None])
+
+        for frame, image in zip(frames[1:], images, strict=True):
+            logits = model.infer(image, state)
+            # The last frame is tracked like the others and left unscored.
+            if frame == frames[-1]:
+                continue
+            truth = read_object_ids(dataset / "annotations" / sequence / f"{frame.stem}.png")
+            labels = label_map(logits, object_ids)
+            for object_id, values in scores.items():
+                predicted, expected = labels == object_id, truth == object_id
+                values.append((region_overlap(predicted, expected), boundary_f_measure(predicted, expected)))
+
+    return {object_id: tuple(np.mean(values, axis=0).tolist()) for object_id, values in scores.items()}
 
 
 def label_map(logits: np.ndarray, object_ids: np.ndarray) -> np.ndarray:
@@ -94,18 +116,6 @@ def region_overlap(predicted: np.ndarray, truth: np.ndarray) -> float:
     """DAVIS J: the masks' intersection over union, 1 when both are empty."""
     union = (predicted | truth).sum()
     return float((predicted & truth).sum() / union) if union else 1.0
-
-
-def boundary(mask: np.ndarray) -> np.ndarray:
-    """The mask's boundary pixels, as the DAVIS evaluation's seg2bmap marks them: a pixel that differs from its
-    right, lower or lower-right neighbour."""
-    east, south, south_east = np.zeros_like(mask), np.zeros_like(mask), np.zeros_like(mask)
-    east[:, :-1], south[:-1, :], south_east[:-1, :-1] = mask[:, 1:], mask[1:, :], mask[1:, 1:]
-    edges = (mask ^ east) | (mask ^ south) | (mask ^ south_east)
-    edges[-1, :] = mask[-1, :] ^ east[-1, :]
-    edges[:, -1] = mask[:, -1] ^ south[:, -1]
-    edges[-1, -1] = False
-    return edges
 
 
 def boundary_f_measure(predicted: np.ndarray, truth: np.ndarray) -> float:
@@ -126,95 +136,45 @@ def boundary_f_measure(predicted: np.ndarray, truth: np.ndarray) -> float:
     return float(2 * precision * recall / (precision + recall)) if precision + recall else 0.0
 
 
-def read_object_ids(path: Path) -> np.ndarray:
-    """A frame's palette annotation: 0 is background, value k is object k."""
-    return np.asarray(Image.open(path))
+def boundary(mask: np.ndarray) -> np.ndarray:
+    """The mask's boundary pixels, as the DAVIS evaluation's seg2bmap marks them: a pixel that differs from its
+    right, lower or lower-right neighbour."""
+    east, south, south_east = np.zeros_like(mask), np.zeros_like(mask), np.zeros_like(mask)
+    east[:, :-1], south[:-1, :], south_east[:-1, :-1] = mask[:, 1:], mask[1:, :], mask[1:, 1:]
+    edges = (mask ^ east) | (mask ^ south) | (mask ^ south_east)
+    edges[-1, :] = mask[-1, :] ^ east[-1, :]
+    edges[:, -1] = mask[:, -1] ^ south[:, -1]
+    edges[-1, -1] = False
+    return edges
 
 
-def score_sequence(model: Edgetam, dataset: Path, sequence: str) -> dict[int, tuple[float, float]]:
-    """Each object's mean J and mean F over the sequence's frames, the first and the last left out.
+def evaluate(object_scores: list[tuple[float, float]]) -> dict[str, float]:
+    """Average J and F over the objects of all sequences; J&F is the mean of the two."""
+    j_mean, f_mean = np.mean(object_scores, axis=0).tolist()
 
-    Frames run in order through infer() on one fresh state, because each frame reads the memory the frames before
-    it wrote. Only frame decoding runs ahead.
-    """
-    frames = sorted((dataset / SPLIT / sequence).glob("*.jpg"))
-    first = read_object_ids(dataset / "annotations" / sequence / f"{frames[0].stem}.png")
-    object_ids = np.unique(first[first > 0])
-    state = model.new_state()
-    scores = {object_id: [] for object_id in object_ids.tolist()}
-
-    with contextlib.closing(prefetched(read_rgb, frames)) as images:
-        model.infer(next(images), state, mask=first[None] == object_ids[:, None, None])
-
-        for frame, image in zip(frames[1:], images, strict=True):
-            logits = model.infer(image, state)
-            # The last frame is tracked like the others and left unscored.
-            if frame == frames[-1]:
-                continue
-            truth = read_object_ids(dataset / "annotations" / sequence / f"{frame.stem}.png")
-            labels = label_map(logits, object_ids)
-            for object_id, values in scores.items():
-                predicted, expected = labels == object_id, truth == object_id
-                values.append((region_overlap(predicted, expected), boundary_f_measure(predicted, expected)))
-
-    return {object_id: tuple(np.mean(values, axis=0).tolist()) for object_id, values in scores.items()}
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(mpks) != len(values) or set(mpks) != set(COMPONENTS) or not all(mpks.values()):
-        raise SystemExit(f"--mpk must name exactly <component>=<path> for {', '.join(COMPONENTS)}")
-    return {name: Path(mpks[name]) for name in COMPONENTS}
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
-    parser.add_argument("--dataset", required=True, help="davis-2017-val=<extracted davis directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", type=Path, help="package resource directory (license only)")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many sequences")
-    args = parser.parse_args(argv)
-    dataset_id, _, directory = args.dataset.partition("=")
-    if dataset_id != "davis-2017-val" or not directory:
-        parser.error("--dataset must be davis-2017-val=<extracted directory>")
-
-    args.dataset_id = dataset_id
-    args.dataset_dir = Path(directory)
-    return args
-
-
-def load_dataset(dataset: Path, limit: int | None) -> tuple[list[str], int]:
-    available = (dataset / f"{SPLIT}.txt").read_text(encoding="utf-8").split()
-    return subset.sample(available, limit), len(available)
+    return {"jf_mean": (j_mean + f_mean) / 2, "j_mean": j_mean, "f_mean": f_mean}
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    mpks = parse_mpks(args.mpk)
+    args = parse_args(argv, __doc__)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
     sequences, available = load_dataset(args.dataset_dir, args.limit)
 
-    object_scores: list[tuple[float, float]] = []
     started = time.monotonic()
     with model_package("edgetam", mpks) as model_package_dir, Edgetam(model_package_dir) as model:
-        for count, sequence in enumerate(sequences, start=1):
-            scores = score_sequence(model, args.dataset_dir, sequence)
-            object_scores += scores.values()
-            overlap, f_measure = np.mean(list(scores.values()), axis=0)
-            log(f"{count}/{len(sequences)} {sequence}: {len(scores)} objects, J {overlap:.3f}, F {f_measure:.3f}")
+        object_scores = score_sequences(model, args.dataset_dir, sequences)
+    metrics = evaluate(object_scores)
 
-    j_mean, f_mean = np.mean(object_scores, axis=0).tolist()
+    details = {"objects": len(object_scores), "seconds": round(time.monotonic() - started, 1)}
+    save_report(
+        args,
+        metrics,
+        split=SPLIT,
+        evaluated_samples=len(sequences),
+        available_samples=available,
+        details=details,
+    )
 
-    report = model_report.from_accuracy({
-        args.dataset_id: {
-            "metrics": {"jf_mean": (j_mean + f_mean) / 2, "j_mean": j_mean, "f_mean": f_mean},
-            "split": SPLIT, "evaluated_samples": len(sequences), "available_samples": available,
-            "details": {"objects": len(object_scores), "seconds": round(time.monotonic() - started, 1)},
-        },
-    })  # fmt: skip
-    report.save(args.output)
-    measured = report.document["datasets"][args.dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
     return 0
 
 

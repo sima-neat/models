@@ -62,7 +62,7 @@ def test_declared_outputs_are_the_file_names_surgery_defines(load_script):
     assert conversion_outputs(MODEL_DIR) == defined
 
 
-def _stub_steps(recipe, monkeypatch, failed_step):
+def _stub_steps(recipe, surgery, monkeypatch, failed_step):
     """Replace the steps that need the checkpoint with ones that write each file under its own name."""
 
     def write(path):
@@ -74,13 +74,13 @@ def _stub_steps(recipe, monkeypatch, failed_step):
             write(path)
         return graphs
 
-    def compare_with_checkpoint(*_):
+    def compare_with_checkpoint(*_, **__):
         if failed_step == "comparison":
             raise AssertionError("the step failed")
 
     def write_application_files(checkpoint_dir, clip, converted_dir):
-        write(converted_dir / recipe.TOKENIZER_FILE)
-        write(converted_dir / recipe.TOKEN_EMBEDDINGS_FILE)
+        write(converted_dir / surgery.TOKENIZER_FILE)
+        write(converted_dir / surgery.TOKEN_EMBEDDINGS_FILE)
         # A work file that is not a declared output.
         write(converted_dir / "work.npy")
 
@@ -91,13 +91,13 @@ def _stub_steps(recipe, monkeypatch, failed_step):
     monkeypatch.setattr(recipe, "compare_with_checkpoint", compare_with_checkpoint)
     monkeypatch.setattr(recipe, "write_application_files", write_application_files)
     monkeypatch.setattr(
-        recipe, "write_fidelity_prompts", lambda ids, embeds, converted_dir: write(converted_dir / recipe.PROMPTS_FILE)
+        recipe, "write_fidelity_prompts", lambda ids, embeds, converted_dir: write(converted_dir / surgery.PROMPTS_FILE)
     )
 
 
 def test_convert_publishes_exactly_the_declared_outputs(monkeypatch, tmp_path, load_script):
-    recipe = load_script("convert")
-    _stub_steps(recipe, monkeypatch, failed_step=None)
+    recipe, surgery = load_script("convert"), load_script("surgery")
+    _stub_steps(recipe, surgery, monkeypatch, failed_step=None)
     (tmp_path / "checkpoint").mkdir()
 
     recipe.convert(tmp_path / "checkpoint" / "pytorch_model.bin", tmp_path / "converted")
@@ -107,8 +107,8 @@ def test_convert_publishes_exactly_the_declared_outputs(monkeypatch, tmp_path, l
 
 
 def test_convert_publishes_nothing_when_the_comparison_fails(monkeypatch, tmp_path, load_script):
-    recipe = load_script("convert")
-    _stub_steps(recipe, monkeypatch, failed_step="comparison")
+    recipe, surgery = load_script("convert"), load_script("surgery")
+    _stub_steps(recipe, surgery, monkeypatch, failed_step="comparison")
     (tmp_path / "checkpoint").mkdir()
 
     with pytest.raises(AssertionError, match="the step failed"):

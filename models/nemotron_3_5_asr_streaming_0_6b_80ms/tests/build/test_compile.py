@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import sys
 from collections.abc import Callable
@@ -39,6 +40,7 @@ TINY_PROCESSOR = {
 }
 # Float32 rounding between the rewritten and the upstream order of operations, on values of about 1.
 TOLERANCE = 1e-5
+FEATURE_SEED = 440
 
 
 def _checkpoint_config(model_dir: Path) -> tuple[SimpleNamespace, dict[str, Any]]:
@@ -82,7 +84,7 @@ def _small_model() -> Any:
     return model
 
 
-def _upstream_trace(surgery: ModuleType, model: Any, sizes: Any, features: list[Any]) -> dict[str, Any]:
+def _upstream_trace(helpers: ModuleType, model: Any, sizes: Any, features: list[Any]) -> dict[str, Any]:
     """Run upstream's streaming encoder over consecutive chunks and record subsampling and block outputs."""
     trace: dict[str, Any] = {"subsampling": [], "blocks": [[] for _ in model.encoder.layers]}
     scale = model.encoder.input_scale
@@ -100,7 +102,7 @@ def _upstream_trace(surgery: ModuleType, model: Any, sizes: Any, features: list[
                 )
             )
         )
-    trace["encoded"] = surgery.upstream_chunks(model, sizes, features)
+    trace["encoded"] = helpers.upstream_chunks(model, sizes, features)
     for hook in hooks:
         hook.remove()
     return trace
@@ -181,20 +183,21 @@ def test_subsampling_step_matches_upstream_on_consecutive_chunks(
 ) -> None:
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
+    helpers = load_script("utils.convert_helpers")
     model = _small_model()
     sizes = surgery.chunk_sizes(profile, model.config, TINY_PROCESSOR)
-    features = surgery.parity_features(sizes, chunks=3)
-    trace = _upstream_trace(surgery, model, sizes, features)
+    features = helpers.parity_features(sizes, chunks=3, seed=FEATURE_SEED)
+    trace = _upstream_trace(helpers, model, sizes, features)
     shapes = sizes.encoder_inputs()
     state_names = (surgery.FEATURE_STATE, *surgery.SUBSAMPLING_STATES)
     states = [torch.zeros(shapes[name]) for name in state_names]
     step, _, _ = surgery.encoder_parts(model, sizes)
 
     for index, chunk in enumerate(features):
-        inputs = {name: torch.from_numpy(value) for name, value in surgery.chunk_inputs(sizes, index, chunk).items()}
+        inputs = {name: torch.from_numpy(value) for name, value in helpers.chunk_inputs(sizes, index, chunk).items()}
         with torch.inference_mode():
             hidden, *next_states = step(inputs[surgery.FEATURES], *states, inputs[surgery.SUBSAMPLING_MASK])
-        states = [torch.from_numpy(surgery.feature_state(sizes, chunk)), *next_states]
+        states = [torch.from_numpy(helpers.feature_state(sizes, chunk)), *next_states]
 
         torch.testing.assert_close(hidden, trace["subsampling"][index], rtol=0, atol=TOLERANCE)
 
@@ -205,17 +208,19 @@ def test_block_step_matches_upstream_while_its_memory_fills_and_slides(
 ) -> None:
     torch = pytest.importorskip("torch")
     surgery = load_script("surgery")
+    helpers = load_script("utils.convert_helpers")
     model = _small_model()
     sizes = surgery.chunk_sizes(profile, model.config, TINY_PROCESSOR)
     # The 4-frame memory is full after the chunks that fill it, so the last two chunks drop its oldest frames.
-    features = surgery.parity_features(sizes, chunks=sizes.history_frames // sizes.chunk_frames + 2)
-    trace = _upstream_trace(surgery, model, sizes, features)
+    chunks = sizes.history_frames // sizes.chunk_frames + 2
+    features = helpers.parity_features(sizes, chunks, seed=FEATURE_SEED)
+    trace = _upstream_trace(helpers, model, sizes, features)
 
     _, blocks, _ = surgery.encoder_parts(model, sizes)
     for layer, step in enumerate(blocks):
         states = [torch.zeros(shape) for shape in sizes.block_inputs(layer).values()]
         for index, chunk in enumerate(features):
-            bias = torch.from_numpy(surgery.chunk_inputs(sizes, index, chunk)[surgery.ATTENTION_BIAS])
+            bias = torch.from_numpy(helpers.chunk_inputs(sizes, index, chunk)[surgery.ATTENTION_BIAS])
             hidden, expected = trace["blocks"][layer][index]
             with torch.inference_mode():
                 actual, *states = step(hidden, *states, bias)
@@ -251,16 +256,16 @@ def test_exported_graphs_match_upstream_on_consecutive_chunks(
     pytest.importorskip("onnxsim")
     ort = pytest.importorskip("onnxruntime")
     surgery = load_script("surgery")
+    helpers = load_script("utils.convert_helpers")
     model = _small_model()
     sizes = surgery.chunk_sizes(profile, model.config, TINY_PROCESSOR)
-    features = surgery.parity_features(sizes, chunks=4)
+    features = helpers.parity_features(sizes, chunks=4, seed=FEATURE_SEED)
     (tmp_path / "graphs").mkdir()
 
     paths = surgery.export_graphs(model, sizes, tmp_path / "graphs", tmp_path)
-    encoded = surgery.encoder_chunks(paths["model"], sizes, features, model.config.default_prompt_id)
+    encoded = helpers.encoder_chunks(paths["model"], sizes, features, model.config.default_prompt_id, threads=2)
 
-    errors = surgery.compare_with_upstream(surgery.upstream_chunks(model, sizes, features), encoded)
-    assert max(errors) < TOLERANCE
+    helpers.compare_with_upstream(helpers.upstream_chunks(model, sizes, features), encoded, TOLERANCE)
     token = np.array([[3]], np.int64)
     state = np.random.default_rng(0).normal(size=(2, *sizes.predictor_inputs()["hidden"])).astype(np.float32)
     frame = np.random.default_rng(1).normal(size=sizes.joiner_inputs()["encoder_frame"]).astype(np.float32)
@@ -328,7 +333,7 @@ def test_blocks_share_one_equal_attention_bias_preparation(load_script: Callable
 def test_validate_graph_requires_the_declared_interface_at_the_shared_opset(
     tmp_path: Path, load_script: Callable[[str], ModuleType], case: str
 ) -> None:
-    surgery = load_script("surgery")
+    graph_helpers = load_script("utils.surgery_helpers")
     inputs, outputs = {"encoder_frame": (1, 1, 8)}, {"logits": (1, 1, 8)}
     graph = helper.make_graph(
         [helper.make_node("Relu", ["encoder_frame"], ["scores" if case == "renamed output" else "logits"])],
@@ -341,11 +346,11 @@ def test_validate_graph_requires_the_declared_interface_at_the_shared_opset(
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=8), path)
 
     if case == "valid":
-        surgery.validate_graph(path, inputs, outputs)
-        assert surgery.graph_interface(path) == (inputs, outputs)
+        graph_helpers.validate_graph(path, inputs, outputs)
+        assert graph_helpers.graph_interface(path) == (inputs, outputs)
     else:
         with pytest.raises(ValueError, match="opset" if case == "other opset" else "joiner.onnx"):
-            surgery.validate_graph(path, inputs, outputs)
+            graph_helpers.validate_graph(path, inputs, outputs)
 
 
 @pytest.mark.parametrize("profile_id", ["w8a16"])
@@ -502,15 +507,15 @@ def _write_conversion_outputs(directory: Path, model_dir: Path) -> dict[str, Pat
 
 
 def _run_fake_compile(seen: dict[str, Any], write_mpk: Callable[..., Path]) -> Callable[..., None]:
-    """Stand in for the compile phase: write the encoder MPK the Model Compiler leaves behind."""
+    """Stand in for the compile process: write the encoder MPK the Model Compiler leaves behind."""
 
-    def run_phase(name: str, target: Callable[..., None], **arguments: Any) -> None:
+    def run_in_subprocess(target: Callable[..., None], **arguments: Any) -> None:
         seen[target.__name__] = arguments
         arguments["build_dir"].mkdir()
         archive = arguments["build_dir"] / f"{arguments['model_name']}_mpk.tar.gz"
         _write_encoder_mpk(write_mpk, archive)
 
-    return run_phase
+    return run_in_subprocess
 
 
 def test_compile_model_ships_the_mpk_with_its_runtime_files(
@@ -528,7 +533,7 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
         quantized.append((graph.name, int8_graph.name))
         shutil.copyfile(graph, int8_graph)
 
-    monkeypatch.setattr(recipe, "_run_phase", _run_fake_compile(seen, write_mpk))
+    monkeypatch.setattr(recipe, "run_in_subprocess", _run_fake_compile(seen, write_mpk))
     monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
     converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "out"
     converted_files = sorted(path.name for path in (tmp_path / "converted").iterdir())
@@ -536,8 +541,8 @@ def test_compile_model_ships_the_mpk_with_its_runtime_files(
     archive = recipe.compile_model(converted, "w8a16", output_dir)
 
     assert archive == output_dir / "model" / f"{model_dir.name}_w8a16_mpk.tar.gz"
-    assert seen["_compile_phase"]["graph"] == converted["model.onnx"]
-    assert seen["_compile_phase"]["parameters"] == {"precision": "w8a16"}
+    assert seen["compile_encoder"]["graph"] == converted["model.onnx"]
+    assert seen["compile_encoder"]["parameters"] == {"precision": "w8a16"}
     assert quantized == [("predictor.onnx", "predictor_cpu_int8.onnx"), ("joiner.onnx", "joiner_cpu_int8.onnx")]
     # Each --model is a fetched conversion output, which the next build profile reads again.
     assert sorted(path.name for path in (tmp_path / "converted").iterdir()) == converted_files
@@ -569,19 +574,34 @@ def test_a_failed_cpu_graph_quantization_stops_before_the_compile_and_leaves_no_
     tmp_path: Path, model_dir: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recipe = load_script("compile")
-    phases: list[str] = []
+    started: list[str] = []
 
     def quantize_cpu_graph(graph: Path, int8_graph: Path) -> None:
         raise RuntimeError(f"cannot quantize {graph.name}")
 
-    monkeypatch.setattr(recipe, "_run_phase", lambda name, target, **arguments: phases.append(name))
+    monkeypatch.setattr(recipe, "run_in_subprocess", lambda target, **arguments: started.append(target.__name__))
     monkeypatch.setattr(recipe, "quantize_cpu_graph", quantize_cpu_graph)
     converted, output_dir = _write_conversion_outputs(tmp_path / "converted", model_dir), tmp_path / "out"
 
     with pytest.raises(RuntimeError, match="cannot quantize predictor.onnx"):
         recipe.compile_model(converted, "w8a16", output_dir)
 
-    assert phases == [] and not output_dir.exists()
+    assert started == [] and not output_dir.exists()
+
+
+def test_a_compile_process_that_stops_early_is_a_failure(
+    tmp_path: Path, load_script: Callable[[str], ModuleType]
+) -> None:
+    helpers = load_script("utils.compile_helpers")
+
+    helpers.run_in_subprocess(os.mkdir, path=tmp_path / "build")
+    assert (tmp_path / "build").is_dir()
+
+    with pytest.raises(RuntimeError, match="mkdir failed with exit code 1"):
+        helpers.run_in_subprocess(os.mkdir, path=tmp_path / "build")
+    # The compiler stops with a bare SystemExit, as sys.exit() does, which alone ends a process with code 0.
+    with pytest.raises(RuntimeError, match="exit failed with exit code 1"):
+        helpers.run_in_subprocess(sys.exit)
 
 
 def test_cpu_quantization_keeps_names_shapes_and_values(

@@ -1,13 +1,17 @@
 r"""Score EdgeTAM's four converted FP32 graphs on DAVIS 2017 val with accuracy.py's tracking protocol and scorer.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/edgetam/scripts/requirements-accuracy.txt opencv-python-headless
+Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
+up, with models/edgetam/scripts/requirements-accuracy.txt and opencv-python-headless installed. --model-dir is the
+directory that step 4 of docs/getting-started.md writes. $dataset is the extracted davis directory with val.txt, the
+val/<sequence>/ frames and the annotations/<sequence>/ masks.
 
     python models/edgetam/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset davis-2017-val=/path/to/davis --output results
+        --model-dir build/edgetam/onnx \
+        --dataset "davis-2017-val=$dataset" \
+        --output build/edgetam/baseline
 
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
+It writes reference.json and reference-metrics.yaml to build/edgetam/baseline.
+
 Use accuracy.py's sequence draw, frame reader, label map and J&F scorer, and the steps of Edgetam.infer: one image
 encoder run per frame; each object's memory started from its ground-truth mask and its first object pointer from the
 mask decoder prompted with the mask's box; then memory attention, mask decoder and memory encoder per object on later
@@ -22,7 +26,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 from calibration import MEAN, NO_PROMPT, STD, Prompt, Tracker, select_mask
-from model_report import log, onnx_baseline
+from model_report import onnx_baseline
 from surgery import COMPONENTS, IMAGE_SIZE, INTERFACES
 
 # A mask-prompted frame returns its masks as these logits, as Edgetam.infer does.
@@ -119,18 +123,10 @@ def main(argv: list[str] | None = None) -> int:
     sessions = {component: onnx_baseline.open_session(graph) for component, graph in graphs.items()}
     model = OnnxEdgetam(sessions)
 
-    object_scores: list[tuple[float, float]] = []
-    for count, sequence in enumerate(sequences, start=1):
-        scores = accuracy.score_sequence(model, args.dataset_dir, sequence)
-        object_scores += scores.values()
-        overlap, f_measure = np.mean(list(scores.values()), axis=0)
-        log(f"{count}/{len(sequences)} {sequence}: {len(scores)} objects, J {overlap:.3f}, F {f_measure:.3f}")
-
+    object_scores = accuracy.score_sequences(model, args.dataset_dir, sequences)
     if args.validate_only:
         return 0
 
-    j_mean, f_mean = np.mean(object_scores, axis=0).tolist()
-    metrics = {"jf_mean": (j_mean + f_mean) / 2, "j_mean": j_mean, "f_mean": f_mean}
     conditions = (
         f"{IMAGE_SIZE}x{IMAGE_SIZE} bilinear stretch, ImageNet normalization; every object tracked from its "
         f"first-frame mask, its first object pointer from the mask's box; {len(object_scores)} objects"
@@ -140,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         {graphs[component]: sessions[component] for component in COMPONENTS},
         sequences,
         available,
-        metrics,
+        accuracy.evaluate(object_scores),
         conditions,
     )
 

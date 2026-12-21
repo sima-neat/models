@@ -2,9 +2,13 @@ r"""Measure how fast Nemotron 3.5 ASR Streaming transcribes FLEURS English test 
 
 model_inputs.fleurs selects the first test recordings that hold 30 s of speech, and model_report.speech_performance
 times them: RTFx, the seconds of audio transcribed per second, and the latency of one chunk with the share of its
-features, encoder call and decoding. inference.py runs the encoder as a streaming Graph. Core records no execution plan
-for that route and its Model.benchmark cannot run this encoder, so the report says so in place of the plan and the MLA
-stats.
+features, encoder call and decoding. A chunk is timed from its samples in memory to the text so far, with all its CPU
+work: the log-mel features, the masks, copying the tensors, updating the caches, the token decoding and the text.
+Reading the WAV files, loading the package and the warm-up passes are not timed.
+
+inference.py runs the encoder as a streaming Graph that feeds each chunk's cache tensors to the next. Core records no
+execution plan for that Graph, and its Model.benchmark runs another route, so the report says so in place of the plan
+and the MLA stats.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
 Run from /media/nvme/neat-tests/nemotron_3_5_asr_streaming_0_6b_320ms.
@@ -41,9 +45,11 @@ PROMPT_LANGUAGE = Nemotron_3_5_AsrStreaming_0_6b_320ms.DEFAULT_LANGUAGE
 # A Model's plan describes the route Model.build takes, with float32 cast stages this benchmark never runs, and
 # Core exports no plan for the hand-built Graph that does run.
 EXECUTION_PLAN_UNAVAILABLE = "Core cannot export a Model execution plan for this inference-only Graph route"
-# Core profiles MLA layers and stages through Model.benchmark. That route fails for this encoder with
-# "tensor-set envelope exceeds GStreamer's memory-slot limit", because its tensor set holds the cache tensors.
-MLA_STATS_UNAVAILABLE = "unavailable: Model.benchmark cannot carry this encoder's cache tensors"
+# Core profiles MLA layers and stages only through Model.benchmark, which runs the route Model.build takes. That route
+# casts float32 inputs, so it does not take the Graph's BF16 tensors. The inputs Core generates for it fail with
+# "tensor-set envelope exceeds GStreamer's memory-slot limit": each cache tensor gets its own allocation, and one call
+# holds at most 16.
+MLA_STATS_UNAVAILABLE = "unavailable: Model.benchmark does not run this encoder's BF16 streaming Graph"
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -98,11 +104,12 @@ def benchmark(
 
 
 def pipeline_description(config: dict) -> str:
-    """What the package runs on each recording, with the chunk runtime_config.json gives."""
+    """What the package runs on each recording, with the chunk runtime_config.json gives, and what is not timed."""
     return (
         f"The first {DATASET} recordings in filename order through the log-mel frontend, the BF16 encoder in "
         f"{config['chunk_ms']} ms cached chunks with the {PROMPT_LANGUAGE} language prompt, and the INT8 "
-        "predictor and joiner on the CPU."
+        "predictor and joiner on the CPU, timed with the masks, the tensor copies, the cache updates and the text "
+        "decoding. Not timed: reading the WAV files into memory on the CPU."
     )
 
 

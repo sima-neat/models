@@ -303,6 +303,7 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
     assert component["mla_layer_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "layers": []}
     assert component["mla_stage_stats"] == {"status": benchmark.MLA_STATS_UNAVAILABLE, "stages": []}
     assert "en-US language prompt" in report["workload"] and "80 ms cached chunks" in report["workload"]
+    assert "Not timed: reading the WAV files" in report["workload"]
     encoder_run = json.loads((tmp_path / "results/encoder-run.json").read_text(encoding="utf-8"))
     assert encoder_run == {"schema": "sima.neat.graph_run"}
     assert json.loads(capsys.readouterr().out)["rtfx"] == 2

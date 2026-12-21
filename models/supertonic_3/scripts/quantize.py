@@ -29,6 +29,7 @@ def quantization_config(parameters: dict[str, Any]) -> Any:
             calibration_method=SkipCalibration(),
             per_token_quant=False,
         )
+
     if precision == "w16a16":
         return QuantizationParams(
             activation_quantization_scheme=bfloat16_scheme(),
@@ -37,4 +38,5 @@ def quantization_config(parameters: dict[str, Any]) -> Any:
             calibration_method=SkipCalibration(),
             per_token_quant=False,
         )
+
     raise ValueError(f"unsupported precision: {precision}")

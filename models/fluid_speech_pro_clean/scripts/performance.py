@@ -2,8 +2,13 @@ r"""Measure how fast the Fluid Speech Pro Clean package transcribes FLEURS Engli
 
 model_inputs.fleurs selects the first test recordings that hold 30 s of speech, and model_report.speech_performance
 times them: RTFx, the seconds of audio transcribed per second, and the latency of one window with the share of its
-features, encoder call and decoding. Core's MLA layer and stage stats come from a separate Model.benchmark run on Core's
-own inputs.
+features, encoder call and decoding. A window is timed from its samples in memory to the text so far, with all its CPU
+work: the log-mel features, the padding masks, copying the tensors, the token decoding and the text. Reading the WAV
+files, loading the package and the warm-up passes are not timed.
+
+Core's MLA layer and stage stats come from a separate Model.benchmark run after the timing. It runs the transcriber's
+own encoder Model on the first recording's first window. Its latency and throughput cover the encoder alone, so the
+report leaves them out.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
 Run from /media/nvme/neat-tests/fluid_speech_pro_clean.
@@ -59,13 +64,14 @@ def load_inputs(dataset_dir: Path) -> tuple[list[fleurs.Recording], list[np.ndar
     return recordings, audio
 
 
-def measure_mla_stats(mpk: Path) -> tuple[dict, dict]:
-    """Core's MLA layer and stage stats for one MPK, in the shape Core saves them. Their throughput is not the
-    model's, so Core's default run serves."""
+def measure_mla_stats(transcriber: FluidSpeechProClean, audio: np.ndarray) -> tuple[dict, dict]:
+    """Core's MLA layer and stage stats for the transcriber's encoder on the recording's first window, in the shape Core
+    saves them. Only these stats are kept, so Core's default sample count and duration serve."""
     options = pyneat.BenchmarkOptions()
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    report = pyneat.Model(str(mpk)).benchmark(options)
+    options.inputs = transcriber.encoder_tensors(next(transcriber.audio_windows(audio)))
+    report = transcriber.model.benchmark(options)
 
     layer_stats, stage_stats = report.mla_layer_stats, report.mla_stage_stats
     layers = [
@@ -78,19 +84,19 @@ def measure_mla_stats(mpk: Path) -> tuple[dict, dict]:
 
 
 def benchmark(
-    transcriber: FluidSpeechProClean,
-    recordings: list[fleurs.Recording],
-    audio: list[np.ndarray],
-    mla_stats: tuple[dict, dict],
+    transcriber: FluidSpeechProClean, recordings: list[fleurs.Recording], audio: list[np.ndarray]
 ) -> model_report.Report:
-    """Time the recordings one at a time, each with a fresh decoder, and build the report."""
+    """Time the recordings one at a time, each with a fresh decoder, then collect the MLA stats and build the report."""
     measured = speech_performance.measure_transcription(
         speech_timing.timed_transcribe(transcriber.transcribe),
         audio,
         sample_rate=fleurs.SAMPLE_RATE,
     )
 
-    layer_stats, stage_stats = mla_stats
+    # Core builds its own runners and needs an idle MLA for the stats. The configured Model stays usable.
+    transcriber.close()
+    layer_stats, stage_stats = measure_mla_stats(transcriber, audio[0])
+
     return speech_performance.report(
         measured,
         {"model": transcriber.model},
@@ -102,12 +108,13 @@ def benchmark(
 
 
 def pipeline_description(config: dict) -> str:
-    """What the package runs on each recording, with the window runtime_config.json gives."""
+    """What the package runs on each recording, with the window runtime_config.json gives, and what is not timed."""
     left, chunk, right = (config[f"{part}_seconds"] for part in ("left", "chunk", "right"))
     return (
         f"The first {DATASET} recordings in filename order through the log-mel frontend, the encoder through the "
         f"Model API in {left + chunk + right} s windows ({left} s past + {chunk} s new + {right} s lookahead), "
-        "and the INT8 predictor and joiner on the CPU."
+        "and the INT8 predictor and joiner on the CPU, timed with the padding masks, the tensor copies and the text "
+        "decoding. Not timed: reading the WAV files into memory on the CPU."
     )
 
 
@@ -119,13 +126,12 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     recordings, audio = load_inputs(args.dataset_dir)
-    mla_stats = measure_mla_stats(mpk)
 
     with (
         model_package("fluid_speech_pro_clean", {"model": mpk}, {"model": runtime_dir}) as model_package_dir,
         FluidSpeechProClean(model_package_dir) as transcriber,
     ):
-        report = benchmark(transcriber, recordings, audio, mla_stats)
+        report = benchmark(transcriber, recordings, audio)
 
     report.save(args.output)
     print(json.dumps(report.document["metrics"], indent=2))

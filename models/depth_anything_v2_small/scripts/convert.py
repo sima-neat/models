@@ -49,12 +49,6 @@ def convert(source, output_dir):
     return output_graphs
 
 
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
-
-
 def validate_source(source):
     declared = (source.get("type"), PurePosixPath(str(source.get("uri", ""))).name)
     if declared != ("file", OFFICIAL_GRAPH):
@@ -73,6 +67,12 @@ def compare_with_official(official, graph):
         np.testing.assert_allclose(actual, expected, rtol=RTOL, atol=ATOL, err_msg=f"seed {seed}")
         largest_difference = max(largest_difference, float(np.max(np.abs(actual - expected))))
     return largest_difference
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

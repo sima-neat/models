@@ -21,23 +21,26 @@ inverse depth infer() returns.
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
 import cv2
-import model_report
 import numpy as np
 from calibration import VALIDATION_SPLIT
 from model_inputs import subset
 from model_inputs.package import model_package
-from model_report import log
+from utils.accuracy_helpers import (
+    RunnerQueue,
+    log_progress,
+    parse_args,
+    parse_mpks,
+    prefetched,
+    resize_align_corners,
+    save_report,
+)
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -54,38 +57,19 @@ FRAMES = 654
 DEPTH_SCALE = 1000.0
 MIN_DEPTH, MAX_DEPTH = 1e-3, 10.0
 DELTA = 1.25
-# Images decode on worker threads while the model runs.
-WORKERS = 4
-PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
 QUEUE_DEPTH = 4
-PULL_TIMEOUT_MS = 120_000
 
 
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-        while pending:
-            yield pending.popleft().result()
+def load_dataset(root: Path, limit: int | None) -> tuple[list[Path], int]:
+    """Return the official test images to score, a seeded sample when limit is set, and how many there are."""
+    available = sorted((root / VALIDATION_SPLIT).glob("rgb_*.jpg"))
+    if not available:
+        raise SystemExit(f"{root} has no images under {VALIDATION_SPLIT}/")
+    if len(available) != FRAMES:
+        raise SystemExit(f"expected all {FRAMES} NYU test images, found {len(available)}")
 
-
-def resize_align_corners(image: np.ndarray, height: int, width: int) -> np.ndarray:
-    """Bilinear resize with align_corners=True, as the authors' inference interpolates the prediction."""
-    rows = np.linspace(0, image.shape[0] - 1, height)
-    columns = np.linspace(0, image.shape[1] - 1, width)
-    top = np.floor(rows).astype(np.int64)
-    left = np.floor(columns).astype(np.int64)
-    bottom = np.minimum(top + 1, image.shape[0] - 1)
-    right = np.minimum(left + 1, image.shape[1] - 1)
-    down = (rows - top)[:, None]
-    across = (columns - left)[None, :]
-    upper = image[top][:, left] * (1 - across) + image[top][:, right] * across
-    lower = image[bottom][:, left] * (1 - across) + image[bottom][:, right] * across
-    return upper * (1 - down) + lower * down
+    return subset.sample(available, limit), len(available)
 
 
 def score(disparity: np.ndarray, depth: np.ndarray) -> tuple[float, float]:
@@ -127,8 +111,7 @@ def mean_scores(images: list[Path], predictions: Iterable[tuple[np.ndarray, np.n
     # zip stops at the last image without asking for another prediction, so the caller's runner closes afterwards.
     for count, (_, (inverse_depth, depth)) in enumerate(zip(images, predictions), start=1):
         totals += score(inverse_depth, depth)
-        if count == 1 or count % 100 == 0 or count == len(images):
-            log(f"{count}/{len(images)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
+        log_progress(count, len(images), started)
     if count != len(images):
         raise RuntimeError(f"scored {count} of {len(images)} images")
     abs_rel, delta1 = totals / len(images)
@@ -147,92 +130,51 @@ def predict(model: DepthAnythingV2Small, root: Path, images: list[Path]) -> Iter
         return model.frame_tensor(rgb), depth
 
     def collect() -> tuple[np.ndarray, np.ndarray]:
-        image, _, depth = in_flight[0]
-        sample = runner.pull(PULL_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(f"no result for {image.name} within {PULL_TIMEOUT_MS} ms")
-
-        # The runner has finished reading the image tensor once its result arrives.
-        in_flight.popleft()
-        return model.inverse_depth(sample.tensors), depth
+        """Return the oldest queued image's inverse depth with its ground truth."""
+        tensors, depth = queue.pull()
+        return model.inverse_depth(tensors), depth
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
 
-    in_flight = deque()
-    runner = None
-    try:
+    with RunnerQueue(model.model, options) as queue:
         with contextlib.closing(prefetched(load_sample, images)) as samples:
             for image, (tensor, depth) in zip(images, samples, strict=True):
-                if runner is None:
-                    runner = model.model.build([tensor], run_options=options)
-
-                if len(in_flight) == QUEUE_DEPTH:
+                if queue.full:
                     yield collect()
+                queue.push(tensor, image.name, depth)
 
-                if not runner.push([tensor]):
-                    raise RuntimeError(f"the runner rejected {image.name}")
-                in_flight.append((image, tensor, depth))
-
-        if runner is not None:
-            runner.close_input()
-            while in_flight:
-                yield collect()
-    finally:
-        if runner is not None:
-            runner.close()
-
-
-def parse_mpks(values: list[str]) -> Path:
-    mpks = [value.split("=", 1) for value in values]
-    if len(mpks) != 1 or len(mpks[0]) != 2 or mpks[0][0] != "model" or not mpks[0][1]:
-        raise SystemExit("--mpk must name exactly model=<path>")
-    return Path(mpks[0][1])
+        queue.close_input()
+        while queue.in_flight:
+            yield collect()
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args(argv)
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    if dataset_id != DATASET:
-        parser.error(f"--dataset must name {DATASET}")
-    root = Path(dataset_dir)
+    args = parse_args(argv, __doc__, DATASET)
+    mpk = parse_mpks(args.mpk)
 
-    available = sorted((root / VALIDATION_SPLIT).glob("rgb_*.jpg"))
-    if not available:
-        raise SystemExit(f"{root} has no images under {VALIDATION_SPLIT}/")
-    if len(available) != FRAMES:
-        parser.error(f"expected all {FRAMES} NYU test images, found {len(available)}")
-    images = subset.sample(available, args.limit)
+    images, available = load_dataset(args.dataset_dir, args.limit)
 
     with (
-        model_package("depth_anything_v2_small", {"model": parse_mpks(args.mpk)}) as model_package_dir,
+        model_package("depth_anything_v2_small", {"model": mpk}) as model_package_dir,
         DepthAnythingV2Small(model_package_dir) as model,
-        contextlib.closing(predict(model, root, images)) as predictions,
+        contextlib.closing(predict(model, args.dataset_dir, images)) as predictions,
     ):
         abs_rel, delta1 = mean_scores(images, predictions)
 
-    report = model_report.from_accuracy(
-        {
-            dataset_id: {
-                "metrics": {"abs_rel": abs_rel, "delta1": delta1},
-                "split": VALIDATION_SPLIT,
-                "evaluated_samples": len(images),
-                "available_samples": len(available),
-                "details": {
-                    "alignment": "per-image least-squares scale and shift in inverse depth",
-                    "crop": "none; all valid ground-truth pixels",
-                },
-            },
-        }
+    save_report(
+        args.output,
+        args.dataset_id,
+        {"abs_rel": abs_rel, "delta1": delta1},
+        split=VALIDATION_SPLIT,
+        evaluated=len(images),
+        available=available,
+        details={
+            "alignment": "per-image least-squares scale and shift in inverse depth",
+            "crop": "none; all valid ground-truth pixels",
+        },
     )
-    report.save(args.output)
-    measured = report.document["datasets"][dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
+
     return 0
 
 

@@ -192,18 +192,16 @@ class ParakeetTdt_0_6b_V3:
 
         return ((features - mean) / (std + cls.NORMALIZATION_EPSILON)).astype(np.float32)[None]
 
+    def encoder_tensors(self, window: np.ndarray) -> list[Any]:
+        """The tensors infer() gives the encoder for one window from audio_windows(), in the encoder's input order."""
+        return self._input_tensors(self._encoder_inputs(self.log_mel(window, self.frontend)))
+
     def encode(self, inputs: dict[str, np.ndarray]) -> np.ndarray:
         """One window through the encoder: FP32 arrays in, the (1, rows, size) FP32 `encoded` array out.
 
         The package casts to and from BF16 itself.
         """
-        # Neat uses HWC as the axis semantic for both HWC and batched NHWC tensors.
-        tensors = [
-            pyneat.Tensor.from_numpy(
-                np.ascontiguousarray(inputs[port["name"]], dtype=np.float32), copy=True, layout=pyneat.TensorLayout.HWC
-            )
-            for port in self.config["inputs"]
-        ]
+        tensors = self._input_tensors(inputs)
 
         if self.runner is None:
             run_options = pyneat.RunOptions()
@@ -256,6 +254,15 @@ class ParakeetTdt_0_6b_V3:
         bias[:, :, math.ceil(valid / config["subsampling_factor"]) :] = config["masked_attention_bias"]
 
         return {"features": padded, "padding_masks": masks, "attention_bias": bias}
+
+    def _input_tensors(self, inputs: dict[str, np.ndarray]) -> list[Any]:
+        # Neat uses HWC as the axis semantic for both HWC and batched NHWC tensors.
+        return [
+            pyneat.Tensor.from_numpy(
+                np.ascontiguousarray(inputs[port["name"]], dtype=np.float32), copy=True, layout=pyneat.TensorLayout.HWC
+            )
+            for port in self.config["inputs"]
+        ]
 
     def _encoded_rows(self, values: np.ndarray) -> np.ndarray:
         """One encoder output as a finite float32 array of its declared shape."""

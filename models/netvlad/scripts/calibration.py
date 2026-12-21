@@ -1,14 +1,14 @@
 """Resize and normalize images the way Patch-NetVLAD extracts features, and select the compile-time images.
 
-Only compile.py imports this module: prepare_calibration_data for every build, and select_images and load_images for
-the fidelity images. It loads without the Model Compiler, so host tests read its selection directly.
+compile.py calls prepare_calibration_data for every build and wraps the returned array for the Model Compiler, and
+compares fidelity on fidelity_samples. baseline_accuracy.py prepares its images with preprocess_image.
 """
 
 from __future__ import annotations
 
 import io
 import random
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -24,20 +24,19 @@ STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 IMAGE_ROOT = "pitts30k/images/"
 
 
-def prepare_calibration_data(
-    dataset: Path, sample_count: int, input_name: str, selection: dict[str, Any]
-) -> Iterable[dict]:
-    """The calibration images, ahead of the fidelity selection, as Model Compiler calibration data for input_name.
+def prepare_calibration_data(dataset: Path, sample_count: int, selection: dict[str, Any]) -> np.ndarray:
+    """The calibration images, ahead of the fidelity selection, as one NHWC float32 batch in sampling order.
 
-    The batch is NHWC, while the ONNX input is NCHW: the compiler takes calibration data channels-last and its
-    importer reads the graph with layout="NCHW".
+    The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
     """
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
+    return load_images(dataset, calibration_names(dataset, selection, sample_count))
 
-    samples = load_images(dataset, calibration_names(dataset, selection, sample_count))
-    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): samples}))
+
+def fidelity_samples(dataset: Path, selection: dict[str, Any]) -> dict[str, np.ndarray]:
+    """The declared fidelity images by name, each an HWC float32 model input."""
+    names = select_images(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+
+    return dict(zip(names, load_images(dataset, names), strict=True))
 
 
 def calibration_names(dataset: Path, selection: dict[str, Any], sample_count: int) -> tuple[str, ...]:

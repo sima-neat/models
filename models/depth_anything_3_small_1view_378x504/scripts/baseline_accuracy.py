@@ -32,6 +32,7 @@ from model_report import onnx_baseline, preproc
 from PIL import Image
 from preprocess import HEIGHT, MEAN, STD, WIDTH, cover_geometry
 from surgery import INPUTS, OUTPUTS
+from utils.accuracy_helpers import prefetched
 
 # The archive spreads NYU's official test split across its val, cal and test directories.
 SPLIT = "test"
@@ -56,7 +57,7 @@ def predict(session: ort.InferenceSession, images: list[Path]) -> Iterator[tuple
         return np.ascontiguousarray(pixels, dtype=np.float32), truth
 
     (name,) = INPUTS
-    with contextlib.closing(accuracy.prefetched(load_sample, images)) as samples:
+    with contextlib.closing(prefetched(load_sample, images)) as samples:
         for pixels, truth in samples:
             yield accuracy.depth_output(session.run(list(OUTPUTS), {name: pixels})), truth
 

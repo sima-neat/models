@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 import onnx
 from model_utils.compile import component_parameters
 from surgery import ENCODER_SCOPE
+from utils.compile_helpers import annotate_precision
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
@@ -33,6 +34,7 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
     precision = parameters["precision"]
     if precision not in ("w8a8", "w8a16", "w16a16"):
         raise ValueError(f"unsupported precision: {precision}")
+
     calibration_bins = int(parameters["calibration_bins"])
     if precision in ("w8a8", "w8a16"):
         # The W8A8 build quantizes as W8A16 too, and its INT8 marks make the encoder W8A8 (bf16_regions). A BF16 mark
@@ -44,6 +46,7 @@ def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
             # Each token's activations get their own INT8 scale before an INT8-weight operation.
             per_token_quant=True,
         )
+
     # w16a16
     return QuantizationParams(
         calibration_method=HistogramMSEMethod(calibration_bins),
@@ -59,8 +62,9 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
         return model
 
     marked = copy.deepcopy(model)
-    _annotate(marked, encoder_marks(marked))
+    annotate_precision(marked, encoder_marks(marked))
     onnx.checker.check_model(marked)
+
     return marked
 
 
@@ -72,8 +76,10 @@ def bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
     regions = parameters.get("bf16_regions", [])
     if (parameters["precision"] == "w8a8") != (regions == ["pooling"]):
         raise ValueError(f"a W8A8 build, and only a W8A8 build, runs bf16_regions: [pooling]; found {regions}")
+
     if bool(regions) != ("mixed" in profile_id.split("_")):
         raise ValueError(f"build profile {profile_id!r} must have the mixed token exactly when it has bf16_regions")
+
     return regions
 
 
@@ -88,29 +94,5 @@ def encoder_marks(model: onnx.ModelProto) -> dict[str, str]:
     encoder = [node for node in model.graph.node if node.name.startswith(ENCODER_SCOPE)]
     marks = {node.name: "int8" for node in encoder[:-1]}
     marks[encoder[-1].name] = "bfloat16"
+
     return marks
-
-
-def _annotate(model: onnx.ModelProto, marks: dict[str, str]) -> None:
-    """Annotate each marked operation's output with its precision for AFE, in place."""
-    from onnx import helper
-
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            value = node.output[0]
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision=marks[node.name],
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))

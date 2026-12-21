@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
-from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -166,8 +165,9 @@ def test_queued_pairs_match_the_synchronous_path_in_pair_order(
             return matcher.infer(features_a, features_b).indices
 
         expected = list(script.matched_pairs(root, pairs, match_indices))
-        with ExitStack() as runners:
-            queued_pairs = list(script.predict(matcher, root, pairs, runners))
+        options = SimpleNamespace(queue_depth=script.QUEUE_DEPTH)
+        with script.RunnerQueue(matcher.model, options) as queue:
+            queued_pairs = list(script.predict(matcher, root, pairs, queue))
 
     # Every pair gets its own match count, so an output paired with the wrong pair would show.
     assert len({len(indices) for _, _, indices in expected}) == len(pairs) == 7
@@ -250,7 +250,7 @@ def _converted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline: Module
     converted.mkdir()
     (converted / "model.onnx").touch()
     session.get_providers = lambda: ["CPUExecutionProvider"]
-    monkeypatch.setattr(baseline.lightglue_baseline.onnx_baseline, "open_session", lambda graph: session)
+    monkeypatch.setattr(baseline.onnx_baseline, "open_session", lambda graph: session)
     return converted
 
 

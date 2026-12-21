@@ -1,13 +1,15 @@
 r"""Score SuperPoint Open's converted FP32 ONNX on HPatches val with accuracy.py's pairs and scorer.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]'
+Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md
+sets up. --model-dir is the directory that step 4 of docs/getting-started.md writes. $dataset is a directory with val/.
 
     python models/superpoint_open/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset hpatches-val=/path/to/hpatches --output results
+        --model-dir build/superpoint_open/onnx \
+        --dataset "hpatches-val=$dataset" \
+        --output build/superpoint_open/baseline
 
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
+It writes reference.json and reference-metrics.yaml to build/superpoint_open/baseline.
+
 Use accuracy.py's sequence selection, RGB reader, homographies, repeatability and homography scorer. The 640x480
 grayscale input is prepared as for calibration, with OpenCV's area filter before the channels are mixed. SuperpointOpen
 mixes the channels first and Neat then resizes with its antialiased bilinear filter, so pixels differ slightly. NumPy

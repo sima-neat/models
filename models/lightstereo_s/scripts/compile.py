@@ -30,9 +30,7 @@ disparity.
 from __future__ import annotations
 
 import gc
-import json
 import logging
-import math
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -40,10 +38,10 @@ from typing import Any
 
 import numpy as np
 import onnx
-import onnxruntime as ort
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
 from afe.core.configs import QuantizationPrecision
+from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import prepare_calibration_data, read_pairs, selected_pairs
 from model_registry.model import load_model as load_metadata
@@ -52,13 +50,13 @@ from model_utils.compile import (
     component_parameters,
     find_one_mpk,
     parse_arguments,
-    read_mpk_manifest,
     temporary_build_dir,
 )
-from model_utils.fidelity import fidelity_report
 from quantize import apply_mixed_precision, quantization_config
-from scene_flow import INPUT, end_point_error
-from surgery import INTERFACE, OUTPUT
+from scene_flow import INPUT
+from sima_utils.data.data_generator import DataGenerator
+from surgery import INTERFACE
+from utils.compile_helpers import audit_mpk, build_fidelity_report, onnx_reference, save_fidelity_report
 
 # Importing afe leaves the root logger at WARNING, so the recipe logs through its own INFO logger.
 LOG = logging.getLogger("lightstereo_s.compile")
@@ -66,9 +64,6 @@ LOG.setLevel(logging.INFO)
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "lightstereo_s"
 COMPONENT_ID = "model"
-# MPK manifests record each public tensor's size in bytes; the MPK keeps the ONNX float32 interface.
-INPUT_BYTES = {INPUT: math.prod(INTERFACE[INPUT]) * 4}
-OUTPUT_BYTES = [math.prod(INTERFACE[OUTPUT]) * 4]
 
 
 def compile_model(
@@ -96,7 +91,8 @@ def compile_model(
         del marked
 
         count = int(parameters["calibration_samples"])
-        calibration_data = prepare_calibration_data(dataset, count, seed, INPUT)
+        frames = prepare_calibration_data(dataset, count, seed)
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): frames}))
         importer = onnx_source(
             str(graph), shape_dict={INPUT: tuple(INTERFACE[INPUT])}, layout="NCHW", flexible_batch_size=True
         )
@@ -113,18 +109,15 @@ def compile_model(
             # AFE reports a failed quantization or compile by raising SystemExit, which would exit with status 0.
             raise RuntimeError(f"Model Compiler failed to quantize {MODEL_ID} {profile_id}") from error
         if marks:
-            _require_bf16_readout(quantized)
+            require_mixed_precision(quantized)
 
         LOG.info("Measuring numerical fidelity on %d pairs", fidelity["selection"]["samples"])
         report = measure_fidelity(source, quantized, fidelity_dataset, fidelity, profile_id)
         LOG.info("Fidelity: %s", report["metrics"][0])
-        output_dir.mkdir(parents=True, exist_ok=False)
-        (output_dir / "fidelity.json").write_text(
-            json.dumps(report, allow_nan=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        save_fidelity_report(output_dir, report)
 
-        # The calibration frames and the float graph are released; collecting them lowers the compile's peak memory.
-        del calibration_data, importer, loaded
+        # The calibration frames and the float graph are released. Collecting them lowers the compile's peak memory.
+        del frames, calibration_data, importer, loaded
         gc.collect()
         # Inside the build directory: the MPK manifest records the checksum of the ONNX it compiled from.
         try:
@@ -143,17 +136,7 @@ def compile_model(
     return archive
 
 
-def main() -> int:
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    (source,) = arguments.models
-    archive = compile_model(
-        source, arguments.output_dir, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset
-    )
-    print(f"Compiled MPK: {archive}", flush=True)
-    return 0
-
-
-def _require_bf16_readout(quantized: Any) -> None:
+def require_mixed_precision(quantized: Any) -> None:
     """Fail when the Model Compiler ignored the read-out's BF16 marks, which would silently build plain W8A8."""
     # The quantized model keeps its network private, and the compiler renames every node, so count by operation.
     counts = Counter(
@@ -167,27 +150,6 @@ def _require_bf16_readout(quantized: Any) -> None:
         raise RuntimeError(f"expected both read-out softmaxes in BF16, found {dict(counts)}")
 
 
-def audit_mpk(archive: Path) -> None:
-    """Require the whole network on one MLA segment, with no host code, and the declared interface."""
-    names, manifest = read_mpk_manifest(archive)
-    elfs = [name for name in names if name.endswith(".elf")]
-    shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
-    plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
-    mla_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() == "MLA"]
-    host_plugins = [plugin for plugin in plugins if str(plugin.get("processor", "")).upper() in {"A65", "APU", "CPU"}]
-    if len(elfs) != 1 or len(mla_plugins) != 1 or shared_objects or host_plugins:
-        raise RuntimeError(
-            f"invalid MPK: MLA={len(mla_plugins)}, ELF={len(elfs)}, host={len(host_plugins)}, "
-            f"shared_objects={shared_objects}"
-        )
-    inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
-    if inputs != INPUT_BYTES:
-        raise RuntimeError(f"MPK input interface mismatch: {inputs}")
-    outputs = [node.get("size") for node in plugins[-1].get("output_nodes", [])]
-    if outputs != OUTPUT_BYTES:
-        raise RuntimeError(f"MPK output interface mismatch: {outputs}")
-
-
 def measure_fidelity(
     source: Path, candidate: Any, dataset: Path, config: dict[str, Any], profile_id: str
 ) -> dict[str, Any]:
@@ -195,40 +157,22 @@ def measure_fidelity(
     selection = config["selection"]
     selected = selected_pairs(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
     frames, truths = read_pairs(dataset, selected)
-    reference = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
-    compared = []
-    scores: dict[str, list[float]] = {"ONNX": [], "quantized": []}
-    for index, (left, _, _) in enumerate(selected):
-        frame = frames[index : index + 1]
-        expected = reference.run([OUTPUT], {INPUT: frame.transpose(0, 3, 1, 2)})[0].astype(np.float64)
-        outputs = candidate.execute(inputs={InputName(INPUT): frame}, use_jax=True)
-        actual = np.asarray(outputs[0], dtype=np.float64).reshape(expected.shape)
-        compared.append({OUTPUT: (expected, actual)})
-        scores["ONNX"].append(end_point_error(expected, truths[index]))
-        scores["quantized"].append(end_point_error(actual, truths[index]))
-        LOG.info(
-            "Fidelity %s: %.4f px from the ONNX; Scene Flow EPE %.3f px ONNX, %.3f px quantized",
-            left,
-            float(np.mean(np.abs(actual - expected))),
-            scores["ONNX"][-1],
-            scores["quantized"][-1],
-        )
-    onnx_epe, quantized_epe = float(np.mean(scores["ONNX"])), float(np.mean(scores["quantized"]))
-    LOG.info(
-        "Scene Flow EPE on the %d fidelity pairs: %.3f px ONNX, %.3f px quantized (%+.1f%%)",
-        len(selected),
-        onnx_epe,
-        quantized_epe,
-        100 * (quantized_epe / onnx_epe - 1),
+    expected = onnx_reference(source, frames)
+    actual = []
+    for index, reference in enumerate(expected):
+        outputs = candidate.execute(inputs={InputName(INPUT): frames[index : index + 1]}, use_jax=True)
+        actual.append(np.asarray(outputs[0], dtype=np.float64).reshape(reference.shape))
+    return build_fidelity_report(MODEL_ID, profile_id, config, selected, truths, expected, actual, LOG)
+
+
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    (source,) = arguments.models
+    archive = compile_model(
+        source, arguments.output_dir, arguments.build_profile, arguments.dataset, arguments.fidelity_dataset
     )
-    return fidelity_report(
-        MODEL_ID,
-        profile_id,
-        config,
-        compared,
-        reference="ONNX source (ONNX Runtime)",
-        candidate="Quantized AFE graph (JAX execute)",
-    )
+    print(f"Compiled MPK: {archive}", flush=True)
+    return 0
 
 
 if __name__ == "__main__":

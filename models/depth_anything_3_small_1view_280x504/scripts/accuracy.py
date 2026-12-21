@@ -24,23 +24,18 @@ least-squares scale and shift in inverse depth follows MiDaS (https://arxiv.org/
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
 import cv2
-import model_report
 import numpy as np
 from model_inputs import subset
 from model_inputs.package import model_package
-from model_report import log
 from preprocess import HEIGHT, WIDTH, cover_geometry, decode_image
+from utils.accuracy_helpers import RunnerQueue, log_progress, parse_args, prefetched, save_report
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -54,23 +49,8 @@ DATASET = "nyu-depth-v2-default"
 SPLITS = ("val", "cal", "test")
 FRAMES = 654
 MIN_DEPTH, MAX_DEPTH = 1e-3, 10.0
-# Images decode on worker threads while the model runs.
-WORKERS = 4
-PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
 QUEUE_DEPTH = 4
-PULL_TIMEOUT_MS = 120_000
-
-
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-        while pending:
-            yield pending.popleft().result()
 
 
 def frames(dataset: Path) -> list[Path]:
@@ -136,8 +116,7 @@ def mean_scores(predictions: Iterable[tuple[np.ndarray, np.ndarray]], total: int
     started = time.monotonic()
     for count, (depth, truth) in enumerate(predictions, start=1):
         rows.append(score(depth, truth))
-        if count == 1 or count % 100 == 0 or count == total:
-            log(f"{count}/{total} images; {(time.monotonic() - started) / count:.2f} s/image")
+        log_progress(count, total, started)
     return {name: float(np.mean([row[name] for row in rows])) for name in ("abs_rel", "delta1")}
 
 
@@ -153,62 +132,28 @@ def predict(model: DepthAnything3Small1view280x504, images: list[Path]) -> Itera
         return model.frame_tensor(image), truth
 
     def collect() -> tuple[np.ndarray, np.ndarray]:
-        frame, _, truth = in_flight[0]
-        sample = runner.pull(PULL_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(f"no result for {frame.name} within {PULL_TIMEOUT_MS} ms")
-
-        # The runner has finished reading the image tensor once its result arrives.
-        in_flight.popleft()
-        return model.prediction(sample.tensors).depth, truth
+        """Return the oldest queued image's depth map with its ground truth."""
+        tensors, truth = queue.pull()
+        return model.prediction(tensors).depth, truth
 
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
 
-    in_flight = deque()
-    runner = None
-    try:
+    with RunnerQueue(model.model, options) as queue:
         with contextlib.closing(prefetched(load_sample, images)) as samples:
             for frame, (tensor, truth) in zip(images, samples, strict=True):
-                if runner is None:
-                    runner = model.model.build([tensor], run_options=options)
-
-                if len(in_flight) == QUEUE_DEPTH:
+                if queue.full:
                     yield collect()
+                queue.push(tensor, frame.name, truth)
 
-                if not runner.push([tensor]):
-                    raise RuntimeError(f"the runner rejected {frame.name}")
-                in_flight.append((frame, tensor, truth))
-
-        if runner is not None:
-            runner.close_input()
-            while in_flight:
-                yield collect()
-    finally:
-        if runner is not None:
-            runner.close()
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<archive>")
-    parser.add_argument("--dataset", required=True, help=f"{DATASET}=<directory>")
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args(argv)
-    mpks = [value.split("=", 1) for value in args.mpk]
-    if len(mpks) != 1 or len(mpks[0]) != 2 or mpks[0][0] != "model":
-        parser.error("--mpk must name exactly model=<archive>")
-    args.mpk = Path(mpks[0][1])
-    args.dataset_id, _, directory = args.dataset.partition("=")
-    if args.dataset_id != DATASET:
-        parser.error(f"--dataset must name {DATASET}")
-    args.dataset_dir = Path(directory)
-    return args
+        queue.close_input()
+        while queue.in_flight:
+            yield collect()
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    args = parse_args(argv, __doc__, DATASET)
+
     available = frames(args.dataset_dir)
     images = subset.sample(available, args.limit)
 
@@ -219,21 +164,19 @@ def main(argv: list[str] | None = None) -> int:
     ):
         metrics = mean_scores(predictions, len(images))
 
-    model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": metrics,
-                "split": "+".join(SPLITS),
-                "evaluated_samples": len(images),
-                "available_samples": len(available),
-                "details": {
-                    "alignment": "per-image least-squares scale and shift in inverse depth",
-                    "crop": "Eigen crop intersected with the retained network field of view",
-                },
-            }
-        }
-    ).save(args.output)
-    print(json.dumps(metrics))
+    save_report(
+        args.output,
+        args.dataset_id,
+        metrics,
+        split="+".join(SPLITS),
+        evaluated=len(images),
+        available=len(available),
+        details={
+            "alignment": "per-image least-squares scale and shift in inverse depth",
+            "crop": "Eigen crop intersected with the retained network field of view",
+        },
+    )
+
     return 0
 
 

@@ -125,10 +125,11 @@ def test_convert_publishes_nothing_when_a_step_fails(
     pytest.importorskip("onnxsim")
     pytest.importorskip("onnxruntime")
     convert = load_script("convert")
+    helpers = load_script("utils.convert_helpers")
     checkpoint_dir = _small_checkpoint(tmp_path / "checkpoint", _small_model(), model_dir)
-    monkeypatch.setattr(convert, "frontend_arrays", _fail if failed_step == "frontend" else lambda directory: FRONTEND)
+    monkeypatch.setattr(helpers, "frontend_arrays", _fail if failed_step == "frontend" else lambda directory: FRONTEND)
     if failed_step == "parity check":
-        monkeypatch.setattr(convert, "upstream_parity_errors", _fail)
+        monkeypatch.setattr(convert, "compare_outputs", _fail)
 
     with pytest.raises(RuntimeError, match="the step failed"):
         convert.convert(checkpoint_dir / convert.CHECKPOINT, tmp_path / "converted")
@@ -137,11 +138,23 @@ def test_convert_publishes_nothing_when_a_step_fails(
     assert [path.name for path in tmp_path.iterdir()] == ["checkpoint"]
 
 
+def test_parity_check_rejects_a_chunk_above_the_tolerance(load_script: Callable[[str], ModuleType]) -> None:
+    convert = load_script("convert")
+    first, second = np.zeros((1, 1, 4), np.float32), np.ones((1, 1, 4), np.float32)
+
+    errors = convert.compare_with_upstream([first, second], [first, second + 4e-4], convert.PARITY_TOLERANCE)
+    np.testing.assert_allclose(errors, [0, 4e-4], atol=1e-6)
+
+    with pytest.raises(AssertionError, match="encoded of chunk 2"):
+        convert.compare_with_upstream([first, second], [first, second + 6e-4], convert.PARITY_TOLERANCE)
+
+
 def test_converted_files_are_the_graphs_and_files_the_package_ships(
     converted: Path, model_dir: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
     pytest.importorskip("onnx")
     surgery = load_script("surgery")
+    graph_helpers = load_script("utils.surgery_helpers")
     config, processor_config = _checkpoint_config(model_dir)
     sizes = surgery.chunk_sizes(surgery.CHUNK_PROFILE, config, processor_config)
     source = load_model(model_dir)["conversion"]["default"]["source"]
@@ -156,7 +169,7 @@ def test_converted_files_are_the_graphs_and_files_the_package_ships(
         (surgery.PREDICTOR_GRAPH, sizes.predictor_inputs(), sizes.predictor_outputs()),
         (surgery.JOINER_GRAPH, sizes.joiner_inputs(), sizes.joiner_outputs()),
     ):
-        surgery.validate_graph(converted.with_name(graph), inputs, outputs)
+        graph_helpers.validate_graph(converted.with_name(graph), inputs, outputs)
     for name in (surgery.TOKENIZER_FILE, surgery.PROCESSOR_CONFIG_FILE):
         data = converted.with_name(name).read_bytes()
         assert (hashlib.sha256(data).hexdigest(), len(data)) == (pins[name]["sha256"], pins[name]["size_bytes"])

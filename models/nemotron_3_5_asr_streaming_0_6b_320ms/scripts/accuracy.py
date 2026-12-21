@@ -24,18 +24,16 @@ dataset with fewer recordings is scored whole.
 
 from __future__ import annotations
 
-import argparse
 import functools
-import json
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import model_report
 from inference import Nemotron_3_5_AsrStreaming_0_6b_320ms
 from model_inputs import fleurs, librispeech, subset
 from model_inputs.package import model_package, runtime_directory
 from model_report import speech_accuracy, speech_error_rates, speech_timing
+from utils.accuracy_helpers import parse_args, parse_mpks, save_report
 
 # The reader of each dataset model.yaml declares, by the dataset's name.
 DATASETS: dict[str, ModuleType] = {"fleurs-en-us-test": fleurs, "librispeech-val": librispeech}
@@ -47,49 +45,6 @@ TRANSCRIPT_LANGUAGE = "en"
 
 # A recording of either dataset. Both readers give its filename, reference transcription and sample count.
 Recording = fleurs.Recording | librispeech.Recording
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--resources", type=Path, help="the build's output folder; defaults to the MPK's folder")
-    parser.add_argument(
-        "--dataset",
-        action="append",
-        required=True,
-        metavar="NAME=DIRECTORY",
-        help=f"one per dataset to score, among {', '.join(DATASETS)}",
-    )
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="measure a seeded sample of this many recordings of each dataset")
-    args = parser.parse_args(argv)
-
-    args.datasets = parse_datasets(args.dataset, parser)
-    if args.limit is not None and args.limit < 1:
-        parser.error(f"--limit must be at least 1, not {args.limit}")
-
-    return args
-
-
-def parse_datasets(values: list[str], parser: argparse.ArgumentParser) -> dict[str, Path]:
-    """Each --dataset as <name>=<directory>, for the names model.yaml declares, each at most once."""
-    datasets: dict[str, Path] = {}
-    for value in values:
-        name, separator, directory = value.partition("=")
-        if name not in DATASETS or not separator:
-            parser.error(f"--dataset must be <name>=<directory> with a name among {', '.join(DATASETS)}, not {value!r}")
-        if name in datasets:
-            parser.error(f"--dataset names {name} twice")
-        datasets[name] = Path(directory)
-
-    return datasets
-
-
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
 
 
 def load_dataset(name: str, dataset_dir: Path, limit: int | None) -> tuple[list[Recording], int]:
@@ -131,7 +86,7 @@ def evaluate(
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    args = parse_args(__doc__, DATASETS, argv)
     mpk = parse_mpks(args.mpk).resolve(strict=True)
     runtime_dir = runtime_directory(
         mpk, args.resources, component="model", folder="model", marker="runtime_config.json"
@@ -150,14 +105,7 @@ def main(argv: list[str] | None = None) -> int:
             transcripts, inference_seconds = predict(transcriber, name, args.datasets[name], recordings)
             results[name] = evaluate(name, recordings, available, transcripts, inference_seconds)
 
-    report = model_report.from_accuracy(results)
-    report.save(args.output)
-
-    measured = {
-        name: {metric: round(value, 4) for metric, value in result["metrics"].items()}
-        for name, result in report.document["datasets"].items()
-    }
-    print(json.dumps(measured))
+    save_report(args.output, results)
 
     return 0
 

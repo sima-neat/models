@@ -37,7 +37,7 @@ def test_mla_stats_collected(performance: dict[str, Any]) -> None:
     assert stage_stats["stages"], "Core returned no MLA stage latency"
 
 
-def test_performance_times_whole_predictions_on_the_frame_it_checked(load_script, tmp_path, monkeypatch):
+def test_core_times_the_checked_frame_after_the_runner_closes(load_script, tmp_path, monkeypatch):
     cv2 = pytest.importorskip("cv2")
     monkeypatch.setitem(sys.modules, "pyneat", MagicMock())
     script = load_script("performance")
@@ -48,25 +48,29 @@ def test_performance_times_whole_predictions_on_the_frame_it_checked(load_script
     assert cv2.imwrite(str(image), np.full((24, 32, 3), [255, 100, 5], np.uint8))
     extractor = MagicMock()
     extractor.__enter__.return_value = extractor
-    monkeypatch.setattr(script, "Superpoint", MagicMock(return_value=extractor))
-    report = MagicMock()
+    model_class = MagicMock(return_value=extractor)
+    monkeypatch.setattr(script, "Superpoint", model_class)
+    from_performance = MagicMock()
+    monkeypatch.setattr(script.model_report, "from_performance", from_performance)
 
-    def benchmark_pipeline(predict, model, *, close, workload, inputs):
-        ((checked,), _) = extractor.infer.call_args
+    def benchmark(options):
+        extractor.infer.assert_called_once()
+        extractor.__exit__.assert_called_once()
+        assert model_class.call_args.args[0].is_dir()
+        (checked,) = extractor.infer.call_args.args
         assert checked.shape == (720, 1280, 3)
-        extractor.__exit__.assert_not_called()
+        assert extractor.frame_tensor.call_args.args[0] is checked
+        assert options.inputs == [extractor.frame_tensor.return_value]
+        assert (options.num_samples, options.min_duration_ms) == (1_000, 60_000)
+        assert options.include_mla_layer_stats is options.include_mla_stage_stats is True
+        return "core report"
 
-        assert predict() is extractor.infer.return_value
-
-        assert extractor.infer.call_count == 2 and extractor.infer.call_args.args[0] is checked
-        assert (model, close) == (extractor.model, extractor.close)
-        assert inputs == [extractor.frame_tensor.return_value]
-        assert "v_scene/1.ppm" in workload
-        assert workload.endswith("Not timed: CPU image decoding and 720p letterboxing.")
-        return report
-
-    monkeypatch.setattr(script, "benchmark_pipeline", benchmark_pipeline)
+    extractor.model.benchmark.side_effect = benchmark
 
     script.main(["--mpk", str(mpk), "--dataset", f"hpatches-val={tmp_path}", "--output", str(tmp_path)])
 
-    report.save.assert_called_once_with(tmp_path)
+    assert from_performance.call_args.args == ("core report", {"model": extractor.model})
+    timed, not_timed = from_performance.call_args.kwargs["workload"].split("Not timed: ")
+    assert "v_scene/1.ppm" in timed and "SuperPoint decoder" in timed
+    assert "grayscale conversion" in not_timed
+    from_performance.return_value.save.assert_called_once_with(tmp_path)

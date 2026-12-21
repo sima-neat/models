@@ -49,6 +49,7 @@ def quantize_cpu_graph(source: Path, destination: Path) -> None:
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
         options.optimized_model_filepath = str(folded)
         ort.InferenceSession(str(source), options, providers=["CPUExecutionProvider"])
+
         quantize_dynamic(
             folded,
             destination,
@@ -56,4 +57,5 @@ def quantize_cpu_graph(source: Path, destination: Path) -> None:
             weight_type=QuantType.QInt8,
             op_types_to_quantize=["Gather", "LSTM", "MatMul"],
         )
+
     onnx.checker.check_model(str(destination))

@@ -1,13 +1,17 @@
 r"""Score SuperGlue Outdoor's converted FP32 ONNX on the YFCC100M val pairs with accuracy.py's pose scorer.
 
-From the repository root, with the conversion output in converted/:
-
-    python -m pip install -e '.[dev]' -r models/superglue_outdoor/scripts/requirements-accuracy.txt
+Run it on a host from the repository root, in the environment that "Baseline" in docs/local-accuracy-development.md sets
+up, with models/superglue_outdoor/scripts/requirements-accuracy.txt installed. --model-dir is the directory that step 4
+of docs/getting-started.md writes. $dataset is a directory with manifest.json, annotations/images.txt,
+annotations/pairs_val.txt and the val/ features.
 
     python models/superglue_outdoor/scripts/baseline_accuracy.py \
-        --model-dir converted --dataset yfcc100m-keypoints-val=/path/to/yfcc100m-keypoints --output results
+        --model-dir build/superglue_outdoor/onnx \
+        --dataset "yfcc100m-keypoints-val=$dataset" \
+        --output build/superglue_outdoor/baseline
 
-For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
+It writes reference.json and reference-metrics.yaml to build/superglue_outdoor/baseline.
+
 Use accuracy.py's usable pairs and seeded draw, the stored SuperPoint keypoints, SuperglueOutdoor's input encoding,
 Sinkhorn matching and mutual-match threshold, and accuracy.py's pose AUC, match precision and matching score. Only the
 execution differs: ONNX Runtime takes the inputs channels-first and returns the couplings transposed.

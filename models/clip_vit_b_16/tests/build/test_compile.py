@@ -140,7 +140,7 @@ def test_compile_reads_both_encoders_of_each_build_profile(load_script: Callable
         assert list(parameters) == list(recipe.COMPONENT_IDS) == ["image_encoder", "text_encoder"]
         assert {item["precision"] for item in parameters.values()} == {profile["id"]}
         assert all("calibration_bins" not in item and "calibration_samples" not in item for item in parameters.values())
-        assert recipe._precision_label(parameters) == profile["id"].upper()
+        assert recipe.precision_label(parameters) == profile["id"].upper()
 
 
 @pytest.mark.parametrize("precision", ["w8a16", "w16a16"])
@@ -175,14 +175,14 @@ def test_compile_rejects_mixed_precisions(
 ) -> None:
     recipe = load_script("compile")
     with pytest.raises(ValueError, match="one precision"):
-        recipe._precision_label({"image_encoder": {"precision": "w8a8"}, "text_encoder": {"precision": "w16a16"}})
+        recipe.precision_label({"image_encoder": {"precision": "w8a8"}, "text_encoder": {"precision": "w16a16"}})
 
 
 def test_fidelity_error_sums_match_the_metrics_over_all_samples(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
+    helpers = load_script("utils.compile_helpers")
     rng = np.random.default_rng(0)
     expected, actual = rng.normal(size=(2, 3, 5)), rng.normal(size=(2, 3, 5))
-    error = recipe._OutputError("image_embeds")
+    error = helpers.OutputError("image_embeds")
     for want, got in zip(expected, actual):
         error.add(want, got)
     summary = error.summary()
@@ -201,8 +201,8 @@ def test_fidelity_error_sums_match_the_metrics_over_all_samples(load_script: Cal
 def test_afe_layout_converts_only_rank_four_tensors(load_script: Callable[[str], ModuleType]) -> None:
     recipe = load_script("compile")
     image, prompt = np.zeros((1, 3, 224, 224), np.float32), np.zeros((1, 77, 512), np.float32)
-    assert recipe._afe_layout(image).shape == (1, 224, 224, 3)
-    assert recipe._afe_layout(prompt).shape == (1, 77, 512)
+    assert recipe.afe_layout(image).shape == (1, 224, 224, 3)
+    assert recipe.afe_layout(prompt).shape == (1, 77, 512)
 
 
 def test_audit_requires_one_mla_plugin_no_cpu_plugin_and_the_input(
@@ -271,18 +271,18 @@ def test_compile_main_requires_one_model_per_conversion_output(
 def test_the_package_ships_the_converted_tokenizer_and_table_unchanged(
     tmp_path: Path, load_script: Callable[[str], ModuleType]
 ) -> None:
-    recipe = load_script("compile")
-    tokenizer_file, table_file = recipe.RUNTIME_FILES
-    converted = {name: tmp_path / name for name in recipe.RUNTIME_FILES}
+    helpers = load_script("utils.compile_helpers")
+    tokenizer_file, table_file = helpers.RUNTIME_FILES
+    converted = {name: tmp_path / name for name in helpers.RUNTIME_FILES}
     # Windows line ends must survive: the tokenizer ships as upstream wrote it.
     converted[tokenizer_file].write_bytes(b'{"model": "clip"}\r\n')
     np.save(converted[table_file], np.arange(12, dtype=np.float32).reshape(3, 4), allow_pickle=False)
     component_dir = tmp_path / "text_encoder"
     component_dir.mkdir()
 
-    recipe.ship_application_files(converted, component_dir)
+    helpers.ship_application_files(converted, component_dir)
 
-    assert sorted(path.name for path in component_dir.iterdir()) == sorted(recipe.RUNTIME_FILES)
+    assert sorted(path.name for path in component_dir.iterdir()) == sorted(helpers.RUNTIME_FILES)
     for name, path in converted.items():
         assert (component_dir / name).read_bytes() == path.read_bytes()
 
@@ -384,10 +384,40 @@ def test_each_encoder_compiles_with_fp32_layernorm_intermediates_and_is_audited(
     quantized = MagicMock()
     quantized.compile.side_effect = lambda output_path, **options: (Path(output_path) / "text_mpk.tar.gz").touch()
 
-    archive = recipe._compile_component(quantized, tmp_path / "build", "text_encoder")
+    archive = recipe.compile_component(quantized, tmp_path / "build", "text_encoder")
 
     assert archive == tmp_path / "build" / "text_mpk.tar.gz"
     assert audited == [("text_mpk.tar.gz", "text_encoder")]
     options = quantized.compile.call_args.kwargs
     assert options["layer_norm_use_fp32_intermediates"] is True
     assert set(options) == {"output_path", "log_level", "layer_norm_use_fp32_intermediates"}
+
+
+def test_sdk_system_exit_cannot_look_like_a_successful_worker(load_script: Callable[[str], ModuleType]) -> None:
+    helpers = load_script("utils.compile_helpers")
+
+    def sdk_failure() -> None:
+        raise SystemExit()
+
+    with pytest.raises(RuntimeError, match="stopped in AFE"):
+        helpers.run_worker(sdk_failure, {})
+
+
+def test_run_in_subprocess_raises_on_nonzero_exit(
+    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
+) -> None:
+    helpers = load_script("utils.compile_helpers")
+
+    class _Process:
+        exitcode = 1
+
+        def start(self) -> None:
+            pass
+
+        def join(self) -> None:
+            pass
+
+    monkeypatch.setattr(helpers.multiprocessing, "get_context", lambda name: MagicMock(Process=lambda **kw: _Process()))
+
+    with pytest.raises(RuntimeError, match="failed with exit code 1"):
+        helpers.run_in_subprocess(lambda: None)

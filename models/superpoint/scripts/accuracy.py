@@ -22,22 +22,20 @@ ground truth on average. Both metrics are means over the scored pairs.
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import json
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
-import model_report
 import numpy as np
-from keypoints import HEIGHT, WIDTH, decode_image
+from keypoints import HEIGHT, WIDTH
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
+from utils.accuracy_helpers import load_sequence, parse_args, parse_mpks, prefetched, save_report
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -52,36 +50,9 @@ TARGETS = range(2, 7)
 PIXEL_TOLERANCE = 3.0
 MIN_HOMOGRAPHY_MATCHES = 4
 METRICS = ("keypoint_repeatability", "homography_accuracy")
-# Decode the next RGB sequences while the model runs.
-WORKERS = 4
-PREFETCH = 8
 # Score each pair on one CPU thread while the next image runs, with at most one sequence's pairs waiting.
 SCORERS = 1
 PENDING_PAIRS = len(TARGETS)
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="hpatches-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many sequences")
-    args = parser.parse_args(argv)
-
-    if "=" not in args.dataset:
-        parser.error("--dataset must be <id>=<extracted directory>")
-
-    args.dataset_id, dataset_dir = args.dataset.split("=", 1)
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
 
 
 def load_dataset(dataset: Path, limit: int | None) -> list[Path]:
@@ -90,43 +61,6 @@ def load_dataset(dataset: Path, limit: int | None) -> list[Path]:
         raise SystemExit(f"expected {SEQUENCES} {SPLIT} sequences in {dataset}, found {len(sequences)}")
 
     return subset.sample(sequences, limit)
-
-
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight and dropping queued loads on early exit."""
-    pool = ThreadPoolExecutor(WORKERS)
-
-    try:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-
-        while pending:
-            yield pending.popleft().result()
-    finally:
-        pool.shutdown(cancel_futures=True)
-
-
-def load_sequence(directory: Path) -> tuple[np.ndarray, list[tuple[np.ndarray, np.ndarray]]]:
-    """Original RGB frames and their homographies from image 1, scaled to the model grid."""
-
-    def image_and_scale(index: int) -> tuple[np.ndarray, np.ndarray]:
-        image = decode_image((directory / f"{index}.ppm").read_bytes())
-        height, width = image.shape[:2]
-
-        return image, np.diag([WIDTH / width, HEIGHT / height, 1.0])
-
-    reference, reference_scale = image_and_scale(1)
-    targets = []
-
-    for index in TARGETS:
-        target, scale = image_and_scale(index)
-        matrix = np.loadtxt(directory / f"H_1_{index}")
-        targets.append((target, scale @ matrix @ np.linalg.inv(reference_scale)))
-
-    return reference, targets
 
 
 def predict(extractor: Superpoint, sequences: list[Path]) -> tuple[dict[str, float], float, float]:
@@ -139,7 +73,7 @@ def predict(extractor: Superpoint, sequences: list[Path]) -> tuple[dict[str, flo
         return features.keypoints, features.scores, features.descriptors
 
     started = time.monotonic()
-    with contextlib.closing(prefetched(load_sequence, sequences)) as frames:
+    with contextlib.closing(prefetched(lambda directory: load_sequence(directory, TARGETS), sequences)) as frames:
         metrics, keypoints = evaluate(frames, len(sequences), features_of)
     seconds = time.monotonic() - started
 
@@ -176,7 +110,7 @@ def homography_correct(points0: np.ndarray, points1: np.ndarray, matrix: np.ndar
     if len(points0) < MIN_HOMOGRAPHY_MATCHES:
         return False
 
-    # RANSAC samples at random; a fixed seed makes every run score the same.
+    # RANSAC samples at random, so a fixed seed makes every run score the same.
     cv2.setRNGSeed(0)
     estimate, _ = cv2.findHomography(points0.astype(np.float64), points1.astype(np.float64), cv2.RANSAC)
     if estimate is None:
@@ -245,26 +179,8 @@ def evaluate(sequences: Iterator, count: int, features_of: Callable[[np.ndarray]
     return metrics, round(keypoints, 1)
 
 
-def save_report(args: argparse.Namespace, metrics: dict, sequences: int, keypoints: float, seconds: float) -> None:
-    result = model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": metrics,
-                "split": SPLIT,
-                "evaluated_samples": sequences * len(TARGETS),
-                "available_samples": SEQUENCES * len(TARGETS),
-                "details": {"keypoints_per_image": keypoints, "seconds": round(seconds, 1)},
-            },
-        }
-    )
-    result.save(args.output)
-
-    measured = result.document["datasets"][args.dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
-
-
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    args = parse_args(__doc__, argv)
     mpk = parse_mpks(args.mpk)
     sequences = load_dataset(args.dataset_dir, args.limit)
 
@@ -278,7 +194,15 @@ def main(argv: list[str] | None = None) -> int:
     ):
         metrics, keypoints, seconds = predict(extractor, sequences)
 
-    save_report(args, metrics, len(sequences), keypoints, seconds)
+    save_report(
+        args,
+        metrics,
+        split=SPLIT,
+        evaluated_samples=len(sequences) * len(TARGETS),
+        available_samples=SEQUENCES * len(TARGETS),
+        keypoints_per_image=keypoints,
+        seconds=seconds,
+    )
 
     return 0
 

@@ -1,17 +1,17 @@
 """Convert EdgeTAM's pinned edgetam.pt into the four per-frame graphs surgery.py builds for the compiler.
 
-The checkpoint holds the original facebookresearch/EdgeTAM state dict, which surgery.py's load_state renames to
+The checkpoint holds the original facebookresearch/EdgeTAM state dict, whose tensors load_state renames to
 transformers' EdgeTAM video model. Conversion then, in a temporary directory:
 
 - exports the image encoder, which runs the RepViT backbone through timm, as transformers' get_image_features
   computes it: the 64x64 vision features and the two high-resolution features after the mask decoder's 1x1
   projections, for a 1024x1024 normalized RGB image;
-- calls surgery.py's prepare_model on that export and the checkpoint, which adds the no-memory embedding to the
+- calls surgery.py's prepare_model on that export and the renamed tensors, which adds the no-memory embedding to the
   image encoder and rebuilds the memory attention, mask decoder and memory encoder in PyTorch.
 
 It checks the published image encoder against transformers' vision model with the no-memory embedding added, and the
-other three graphs against transformers' modules with surgery.py's upstream_parity_errors, all on seeded inputs. Only
-once every check passed are the graphs conversion.outputs in model.yaml declares moved into --output-dir.
+other three graphs against transformers' modules, all on seeded inputs. Only once every check passed are the graphs
+conversion.outputs in model.yaml declares moved into --output-dir.
 
 From the repository root, scripts/run_model_conversion.sh builds the pinned conversion environment and runs this
 script in it with --conversion default:
@@ -26,24 +26,33 @@ build/edgetam/onnx and prints
 """
 
 import tempfile
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 import numpy as np
 from model_registry.conversion import conversion_outputs
 from model_registry.dependencies import onnx_opset_version
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import HIDDEN, INTERFACES, load_state, prepare_model, upstream_parity_errors
+from surgery import HIDDEN, IMAGE_SIZE, edgetam_modules, prepare_model, seeded_inputs
+from utils.convert_helpers import (
+    REFERENCES,
+    fold_constants,
+    largest_relative_error,
+    load_state,
+    publish_outputs,
+    seeded_image,
+    validate_export,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 CHECKPOINT = "edgetam.pt"
-IMAGE_SIZE = 1024
 SEEDS = range(123, 126)
-# The largest difference the export check accepts between the ONNX and transformers, relative to the output's range;
-# it allows only for float32 accumulation order.
-MAX_RELATIVE_ERROR = 1e-4
-# convert.py runs before the compile scripts exist in its environment, so it keeps its own copy of the normalization
-# calibration.py applies to frames.
+# The largest difference the checks accept between the ONNX and transformers, relative to the output's range. Both
+# allow only for float32 accumulation order: the rewritten graphs measure about 1e-6.
+IMAGE_ENCODER_MAX_ERROR = 1e-4
+REWRITTEN_MAX_ERROR = 1e-3
+# A copy of the normalization calibration.py applies to frames, so an edit of calibration.py reruns no conversion.
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], np.float32).reshape(1, 3, 1, 1)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], np.float32).reshape(1, 3, 1, 1)
 # transformers' EdgeTAM vision model: the RepViT M1 backbone through timm, with an FPN neck.
@@ -64,13 +73,19 @@ def convert(checkpoint, output_dir):
     if output_dir.exists():
         raise FileExistsError(f"output directory already exists: {output_dir}")
     output_dir.parent.mkdir(parents=True, exist_ok=True)
+
     with tempfile.TemporaryDirectory(prefix=f"{output_dir.name}-", dir=output_dir.parent) as temporary:
         state = load_state(checkpoint)
-        encoder = image_encoder(state)
-        export = export_image_encoder(encoder, Path(temporary) / "image_encoder_export.onnx")
-        graphs = prepare_model((export, checkpoint), Path(temporary) / "converted")
-        errors = parity_errors(encoder, state, graphs)
-        publish_outputs(graphs, output_dir)
+        encoder = load_model(state)
+        export = export_model(encoder, Path(temporary) / "image_encoder_export.onnx")
+
+        graphs = prepare_model((export, state), Path(temporary) / "converted")
+        for component, graph in graphs.items():
+            validate_export(graph, component)
+        errors = compare_outputs(encoder, state, graphs)
+
+        publish_outputs(MODEL_DIR, graphs, output_dir)
+
     measured = ", ".join(f"{component} {error:.1e}" for component, error in errors.items())
     first_graph = output_dir / conversion_outputs(MODEL_DIR)[0]
     print(
@@ -79,19 +94,13 @@ def convert(checkpoint, output_dir):
     )
 
 
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
-
-
 def validate_source(source):
     declared = PurePosixPath(str(source.get("uri", ""))).name
     if declared != CHECKPOINT:
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared!r}")
 
 
-def image_encoder(state):
+def load_model(state):
     """transformers' EdgeTAM vision model with the mask decoder's projections of its two high-resolution levels."""
     import torch
     from transformers import EdgeTamVisionConfig, EdgeTamVisionModel
@@ -119,79 +128,62 @@ def image_encoder(state):
     return encoder
 
 
-def seeded_image(seed):
-    """A 1024x1024 RGB image of uniform pixels, normalized as the tracker normalizes frames."""
-    rng = np.random.default_rng(seed)
-    pixels = rng.uniform(0, 1, (1, 3, IMAGE_SIZE, IMAGE_SIZE)).astype(np.float32)
-    return (pixels - IMAGENET_MEAN) / IMAGENET_STD
-
-
-def export_image_encoder(encoder, output):
-    import onnx
-    import onnxsim
+def export_model(encoder, output):
     import torch
 
     with torch.no_grad():
         torch.onnx.export(
             encoder,
-            (torch.from_numpy(seeded_image(0)),),
+            (torch.from_numpy(seeded_image(0, IMAGE_SIZE, IMAGENET_MEAN, IMAGENET_STD)),),
             output,
             input_names=["image"],
             output_names=list(OUTPUTS),
             opset_version=onnx_opset_version(),
             dynamo=False,
         )
-    # Fold only: onnxsim's graph optimizations turn MatMul+Add into Reshape+Gemm+Reshape, which the compiler
-    # mishandles before an attention's head split.
-    simplified, valid = onnxsim.simplify(onnx.load(output), perform_optimization=False)
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the simplified image encoder")
-    onnx.save(simplified, output)
-    onnx.checker.check_model(output, full_check=True)
+    fold_constants(output)
     return output
 
 
-def image_encoder_error(encoder, state, path):
-    """Fail unless the published image encoder's outputs equal transformers' on seeded images, with the no-memory
-    embedding added to the vision features; return the largest difference, relative to each output's range."""
-    import onnxruntime as ort
-    import torch
+def compare_outputs(encoder, state, graphs):
+    """Compare every graph with transformers on seeded inputs, and return each component's largest relative error.
 
-    no_memory = state["no_memory_embedding"].reshape(1, HIDDEN, 1, 1).numpy()
-    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    names = list(INTERFACES["image_encoder"]["outputs"])
-    largest = 0.0
-    for seed in SEEDS:
-        image = seeded_image(seed)
-        with torch.no_grad():
-            vision_features, *high_res_features = (value.numpy() for value in encoder(torch.from_numpy(image)))
-        expected = [vision_features + no_memory, *high_res_features]
-        actual = session.run(names, {"image": image})
-        for name, reference, value in zip(names, expected, actual):
-            error = float(np.abs(reference - value).max() / max(np.abs(reference).max(), 1e-6))
-            if error > MAX_RELATIVE_ERROR:
-                raise ValueError(f"seed {seed}: ONNX {name} differs from transformers' by {error:.2e} of its range")
-            largest = max(largest, error)
-    return largest
-
-
-def parity_errors(encoder, state, graphs):
-    """Compare every graph with transformers on seeded inputs; return each component's largest relative error."""
-    return {
-        "image_encoder": image_encoder_error(encoder, state, graphs["image_encoder"]),
-        **upstream_parity_errors(state, graphs),
+    The image encoder is compared with transformers' vision model, the other three with the modules they rewrite."""
+    errors = {
+        "image_encoder": largest_relative_error(
+            graphs["image_encoder"],
+            "image_encoder",
+            partial(image_encoder_reference, encoder, state),
+            {seed: {"image": seeded_image(seed, IMAGE_SIZE, IMAGENET_MEAN, IMAGENET_STD)} for seed in SEEDS},
+            IMAGE_ENCODER_MAX_ERROR,
+        )
     }
 
+    modules, tensors = edgetam_modules(state)
+    for component, reference in REFERENCES.items():
+        errors[component] = largest_relative_error(
+            graphs[component],
+            component,
+            partial(reference, modules, tensors),
+            {seed: seeded_inputs(component, seed) for seed in SEEDS},
+            REWRITTEN_MAX_ERROR,
+        )
 
-def publish_outputs(graphs, output_dir):
-    """Move the graphs, which must be exactly the declared conversion outputs, into a new output_dir."""
-    names = conversion_outputs(MODEL_DIR)
-    written = [path.name for path in graphs.values()]
-    if written != names:
-        raise ValueError(f"surgery.py wrote {written}, model.yaml declares the conversion outputs {names}")
-    output_dir.mkdir()
-    for path in graphs.values():
-        path.rename(output_dir / path.name)
+    return errors
+
+
+def image_encoder_reference(encoder, state, inputs):
+    """transformers' vision outputs, with the no-memory embedding that surgery.py adds to the vision features."""
+    import torch
+
+    vision_features, *high_res_features = encoder(torch.from_numpy(inputs["image"]))
+    return [vision_features + state["no_memory_embedding"].reshape(1, HIDDEN, 1, 1), *high_res_features]
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

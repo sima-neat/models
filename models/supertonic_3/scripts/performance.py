@@ -26,22 +26,28 @@ vector_estimator-benchmark-report.json and vocoder-benchmark-report.json beside 
 
 from __future__ import annotations
 
-import argparse
 import queue
-import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import model_report
 import numpy as np
 import pyneat
 from inference import PreparedSentence, Supertonic3, Voice
-from model_inputs.package import model_package, runtime_directory
+from utils.performance_helpers import (
+    InFlight,
+    Throughput,
+    build_runner,
+    core_report,
+    parse_args,
+    parse_mpks,
+    pull,
+    push,
+    run_together,
+    stage_package,
+)
 
 # A 183-character English sentence that reaches the compiled 192-character limit once wrapped in <en>...</en>.
 SENTENCE = (
@@ -59,12 +65,8 @@ MIN_DURATION_S = 60
 # Core's runs of each component alone, after the whole model, measure as many samples as a single-component benchmark.
 COMPONENT_SAMPLES = 1_000
 TIMEOUT_MS = Supertonic3.TIMEOUT_MS
-# Sentences the throughput pass keeps in flight; each has one step on the vector estimator at a time.
+# Sentences the throughput pass keeps in flight. Each has one step on the vector estimator at a time.
 IN_FLIGHT = 4
-
-
-def percentile_ms(seconds: list[float], percentile: float) -> float:
-    return float(np.percentile(seconds, percentile) * 1000)
 
 
 def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
@@ -91,69 +93,6 @@ def measure_component(name: str, model: pyneat.Model) -> model_report.Report:
             "the CPU work between components"
         ),
     )
-
-
-def build_runner(model: pyneat.Model, seeds: list[pyneat.Tensor], queue_depth: int) -> pyneat.ModelRunner:
-    run_options = pyneat.RunOptions()
-    run_options.queue_depth = queue_depth
-    run_options.output_memory = pyneat.OutputMemory.Owned
-
-    return model.build(seeds, run_options=run_options)
-
-
-def find_runtime_data(mpks: dict[str, Path], resources: Path) -> Path:
-    """Find supertonic_runtime_data.npz in resources or beside the compiled MPKs."""
-    roots = [resources]
-    for component, path in mpks.items():
-        roots.append(path.parent)
-        if path.parent.name == component:
-            roots.append(path.parent.parent)
-
-    for root in roots:
-        candidate = root / Supertonic3.RUNTIME_DATA_FILE
-        if candidate.is_file():
-            return candidate.absolute()
-
-    raise FileNotFoundError(
-        f"no {Supertonic3.RUNTIME_DATA_FILE} in resources {resources} or beside {mpks['vector_estimator']}"
-    )
-
-
-@contextmanager
-def stage_package(mpks: dict[str, Path], resources: Path) -> Iterator[Path]:
-    """Present the verified MPKs, supertonic-3 resources, and runtime tables as one package directory."""
-    supertone_dir = runtime_directory(
-        mpks["vector_estimator"],
-        resources,
-        component="vector_estimator",
-        folder=Supertonic3.SUPERTONE_DIR,
-        marker="onnx/unicode_indexer.json",
-    )
-    runtime_data = find_runtime_data(mpks, resources)
-
-    with model_package("supertonic_3", mpks, {Supertonic3.SUPERTONE_DIR: supertone_dir}) as base_dir:
-        existing_runtime = base_dir / Supertonic3.RUNTIME_DATA_FILE
-        if existing_runtime.is_file() and existing_runtime.resolve() == runtime_data.resolve():
-            yield base_dir
-            return
-
-        with tempfile.TemporaryDirectory() as folder:
-            package_dir = Path(folder)
-            for entry in base_dir.iterdir():
-                if entry.name != Supertonic3.RUNTIME_DATA_FILE:
-                    (package_dir / entry.name).symlink_to(entry)
-            (package_dir / Supertonic3.RUNTIME_DATA_FILE).symlink_to(runtime_data)
-            yield package_dir
-
-
-@dataclass
-class InFlight:
-    """One sentence on the vector estimator: its prepared conditioning, latent, step, and pulled velocities."""
-
-    prepared: PreparedSentence
-    latent: np.ndarray
-    step: int = 0
-    velocities: list[np.ndarray] = field(default_factory=list)
 
 
 class Pipeline:
@@ -222,55 +161,6 @@ def measure_latency(pipeline: Pipeline) -> list[float]:
     return seconds
 
 
-@dataclass(frozen=True)
-class Throughput:
-    """The measured span of the throughput pass: the finished waveforms, how long they took, and the board
-    telemetry sampled over the same span."""
-
-    sentences: int
-    seconds: float
-    telemetry: pyneat.Telemetry
-
-    @property
-    def rate(self) -> float:
-        return self.sentences / self.seconds
-
-
-def push(runner: pyneat.ModelRunner, inputs: list[pyneat.Tensor], name: str) -> None:
-    if not runner.push(inputs):
-        raise RuntimeError(f"the {name} rejected an input")
-
-
-def pull(runner: pyneat.ModelRunner, name: str) -> np.ndarray:
-    result = runner.pull(TIMEOUT_MS)
-    return Supertonic3.first_output(result, name, TIMEOUT_MS)
-
-
-def run_together(*stages: Callable[[], None], stop: threading.Event, runners: tuple[pyneat.ModelRunner, ...]) -> None:
-    """Run each stage on its own thread. The first failure stops every stage and ends every runner's input,
-    and is raised once all stages stop. Each stage waits in Core or on a queue with the GIL released."""
-    errors: list[BaseException] = []
-
-    def run(stage: Callable[[], None]) -> None:
-        try:
-            stage()
-        except BaseException as error:
-            errors.append(error)
-            stop.set()
-            for runner in runners:
-                runner.close_input()
-
-    threads = [threading.Thread(target=run, args=(stage,), name=stage.__name__) for stage in stages]
-    for thread in threads:
-        thread.start()
-
-    for thread in threads:
-        thread.join()
-
-    if errors:
-        raise errors[0]
-
-
 def measure_throughput(pipeline: Pipeline) -> Throughput:
     """Sentences per second and board telemetry with up to IN_FLIGHT sentences in flight. The measured span starts
     after WARMUP_SENTENCES waveforms and lasts at least MEASURED_SENTENCES sentences and MIN_DURATION_S seconds."""
@@ -326,7 +216,7 @@ def measure_throughput(pipeline: Pipeline) -> Throughput:
                     continue
 
                 sentence = pending.popleft()
-                output = pull(pipeline.vector, "vector estimator")
+                output = pull(pipeline.vector, "vector estimator", TIMEOUT_MS)
                 sentence.velocities.extend(output.reshape(-1, *LATENT_SHAPE))
                 if len(sentence.velocities) < 2:
                     continue
@@ -398,15 +288,7 @@ def save_report(
     models: dict[str, pyneat.Model],
     components: dict[str, model_report.Report],
 ) -> None:
-    benchmark_report = pyneat.BenchmarkReport()
-    benchmark_report.latency_ms = float(np.mean(latencies) * 1000)
-    benchmark_report.latency_p50_ms = percentile_ms(latencies, 50)
-    benchmark_report.latency_p95_ms = percentile_ms(latencies, 95)
-    benchmark_report.latency_p99_ms = percentile_ms(latencies, 99)
-
-    benchmark_report.fps = throughput.rate
-    benchmark_report.throughput_duration_ms = throughput.seconds * 1000
-    benchmark_report.throughput_samples = throughput.sentences
+    benchmark_report = core_report(latencies, throughput)
 
     calls = "one batch-2 call" if tts.vector_batch_size == 2 else "two batch-1 calls"
     workload = (
@@ -433,26 +315,8 @@ def save_report(
     )
 
 
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values if "=" in value)
-    if len(mpks) != len(values) or list(mpks) != ["vector_estimator", "vocoder"]:
-        raise SystemExit("--mpk must name vector_estimator=<path> then vocoder=<path>")
-
-    return {name: Path(path) for name, path in mpks.items()}
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for each component")
-    parser.add_argument(
-        "--resources", type=Path, required=True, help="directory holding the package's supertonic-3 folder"
-    )
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    return parser.parse_args(argv)
-
-
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
+    args = parse_args(__doc__, argv)
     mpks = parse_mpks(args.mpk)
 
     # Keep the staged package available until every measurement that may read its MPKs has finished.

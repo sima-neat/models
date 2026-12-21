@@ -1,15 +1,16 @@
 """Depth Anything V2 preprocessing and NYU Depth V2 sample selection, shared by compile.py and accuracy.py.
 
-compile.py calibrates on prepare_calibration_data. The module imports AFE only inside that function, so accuracy.py
-and host tests import the preprocessing without the Model Compiler.
+compile.py wraps the array prepare_calibration_data returns for the Model Compiler, and compares the quantized graph
+with the ONNX on fidelity_samples.
 """
 
 from __future__ import annotations
 
 import random
 import tarfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import numpy as np
 
@@ -18,30 +19,30 @@ import numpy as np
 HEIGHT, WIDTH = 518, 686
 MEAN = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
-# nyu-depth-v2 cal holds cal/rgb_NNNNN.jpg; val holds test/rgb_NNNNN.jpg, NYU's official test split.
+# nyu-depth-v2 cal holds cal/rgb_NNNNN.jpg, and val holds test/rgb_NNNNN.jpg (NYU's official test split).
 CALIBRATION_SPLIT = "cal"
 VALIDATION_SPLIT = "test"
 IMAGE_PREFIX = "rgb_"
 
 
-def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str) -> Iterable[dict]:
-    """Return the first sample_count cal images as AFE calibration data for the named input, NHWC float32."""
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return the first sample_count cal images as one NHWC float32 batch, in the archive's sorted order.
 
-    samples = calibration_samples(dataset, sample_count)
-    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): samples}))
+    The ONNX input is NCHW. The Model Compiler takes calibration data channels-last.
+    """
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+
+    return np.stack([preprocess_image(images[name]) for name in names])
 
 
-def calibration_samples(dataset: Path, count: int) -> np.ndarray:
-    """The first count calibration images, in the archive's sorted order, preprocessed and stacked NHWC."""
+def calibration_names(dataset: Path, count: int) -> list[str]:
+    """Return the first count calibration images, in the archive's sorted order."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if count < 1 or count > len(names):
         raise ValueError(f"cannot take {count} calibration images from {len(names)}")
-    names = names[:count]
-    images = read_images(dataset, names)
-    return np.stack([preprocess_image(images[name]) for name in names])
+
+    return names[:count]
 
 
 def split_names(dataset: Path, split: str) -> list[str]:
@@ -88,6 +89,14 @@ def preprocess_image(content: bytes) -> np.ndarray:
         raise ValueError("could not decode image")
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32) / np.float32(255)
     return (cv2.resize(rgb, (WIDTH, HEIGHT), interpolation=cv2.INTER_CUBIC) - MEAN) / STD
+
+
+def fidelity_samples(dataset: Path, selection: Mapping[str, Any]) -> list[np.ndarray]:
+    """The preprocessed validation images that model.yaml's numerical_fidelity selection declares, HWC float32."""
+    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
+    images = read_images(dataset, names)
+
+    return [preprocess_image(images[name]) for name in names]
 
 
 def fidelity_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:

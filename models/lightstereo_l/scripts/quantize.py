@@ -4,7 +4,7 @@ BF16.
 compile.py imports this module, and no other stage does. apply_mixed_precision marks a copy of the converted graph, so
 the converted graph stays unmarked for the fidelity comparison in ONNX Runtime, which cannot run the marks. The
 read-out is the two softmaxes and every operation after them: the disparity regression over the 48 bins and the
-context upsampling to full resolution. Their INT8 rounding cost LightStereo-S most of the accuracy its plain W8A8
+context upsampling to full resolution. Their INT8 rounding cost LightStereo-L most of the accuracy its plain W8A8
 build lost. AFE is imported inside quantization_config, so the module loads on a host without the Model Compiler.
 """
 
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import onnx
 from model_utils.compile import component_parameters
-from onnx import helper
+from utils.compile_helpers import annotate_bf16, downstream_operations
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
@@ -64,7 +64,7 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
         return model
 
     marked = copy.deepcopy(model)
-    _annotate(marked, {node.name for node in readout_operations(marked.graph)})
+    annotate_bf16(marked, {node.name for node in readout_operations(marked.graph)})
     onnx.checker.check_model(marked)
     return marked
 
@@ -84,39 +84,4 @@ def _bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
 
 def readout_operations(graph: onnx.GraphProto) -> list[onnx.NodeProto]:
     """The two softmaxes and every operation after them, in graph order."""
-    readers: dict[str, list[onnx.NodeProto]] = {}
-    for node in graph.node:
-        for name in node.input:
-            readers.setdefault(name, []).append(node)
-    pending = [node for node in graph.node if node.op_type == "Softmax"]
-    names = {node.name for node in pending}
-    while pending:
-        for name in pending.pop().output:
-            for reader in readers.get(name, []):
-                if reader.name not in names:
-                    names.add(reader.name)
-                    pending.append(reader)
-    return [node for node in graph.node if node.name in names]
-
-
-def _annotate(model: onnx.ModelProto, marked: set[str]) -> None:
-    """Follow each marked operation with a BF16 AnnotatePrecision that keeps its output name, in place."""
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marked:
-            (value,) = node.output
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision="bfloat16",
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(helper.make_opsetid("ai.sima", 1))
+    return downstream_operations(graph, [node for node in graph.node if node.op_type == "Softmax"])

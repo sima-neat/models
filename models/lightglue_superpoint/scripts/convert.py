@@ -16,18 +16,20 @@ It writes build/lightglue_superpoint/onnx/model.onnx and ends with
     error <error>: .../build/lightglue_superpoint/onnx/model.onnx
 """
 
-import json
 import shutil
 import tempfile
 from pathlib import Path
 
+import numpy as np
+from calibration import IMAGE_HEIGHT, IMAGE_WIDTH, KEYPOINTS
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import SEEDS, load_lightglue, prepare_model, upstream_parity_errors
+from surgery import INPUTS, OUTPUT, assignment_matrix, load_lightglue, prepare_model
+from utils.convert_helpers import compare_assignment, onnx_inputs, sample_pair, validate_config, validate_export
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
 SOURCE = ("file_set", "model.safetensors", ["model.safetensors", "config.json"])
-# The config.json values that decide the matcher's architecture; surgery.py builds LightGlue with them.
+# The config.json values that decide the matcher's architecture. surgery.py builds LightGlue with them.
 ARCHITECTURE = {
     "model_type": "lightglue",
     "descriptor_dim": 256,
@@ -41,27 +43,29 @@ ARCHITECTURE = {
     "filter_threshold": 0.1,
 }
 
+INTERFACE = {**INPUTS, **OUTPUT}
+# Synthetic pairs, and how far each exported assignment, a probability, may be from transformers' on them.
+SEEDS = range(123, 128)
+ATOL = 1e-3
+
 
 def convert(checkpoint, output_dir):
-    validate_config(checkpoint.parent)
+    validate_config(checkpoint.parent, ARCHITECTURE)
     output_dir.mkdir(parents=True, exist_ok=False)
     output_graph = output_dir / "model.onnx"
-    lightglue = load_lightglue(checkpoint)
+
     with tempfile.TemporaryDirectory(prefix="lightglue_superpoint-") as temporary:
         graph = prepare_model(checkpoint, Path(temporary))
-        parity_errors = upstream_parity_errors(lightglue, graph)
+        validate_export(graph, INTERFACE)
+        max_error = compare_outputs(load_lightglue(checkpoint), graph)
         shutil.move(graph, output_graph)
+
     print(
         f"Seeded-pair transformers/ONNX assignment and match check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
-        f"largest assignment error {max(parity_errors):.1e}: {output_graph}"
+        f"largest assignment error {max_error:.1e}: {output_graph}"
     )
+
     return output_graph
-
-
-def main():
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source):
@@ -70,11 +74,42 @@ def validate_source(source):
         raise ValueError(f"Expected the Hugging Face file set {SOURCE}, model.yaml declares {declared}")
 
 
-def validate_config(directory):
-    config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
-    declared = {key: config.get(key) for key in ARCHITECTURE}
-    if declared != ARCHITECTURE:
-        raise ValueError(f"config.json declares {declared}, expected {ARCHITECTURE}")
+def compare_outputs(lightglue, graph):
+    """Run transformers' matcher and the exported graph on each seeded pair, require the same assignment and matches,
+    and return the largest assignment error."""
+    import onnxruntime as ort
+    import torch
+
+    # transformers' own matcher keeps its log assignment in the last match assignment layer's output.
+    captured = {}
+    lightglue.match_assignment_layers[-1].register_forward_hook(
+        lambda module, inputs, scores: captured.update(scores=scores)
+    )
+    session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
+    errors = []
+
+    for seed in SEEDS:
+        pair = sample_pair(seed)
+        (pixels0, descriptors0), (pixels1, descriptors1) = pair
+        with torch.inference_mode():
+            lightglue._match_image_pair(
+                torch.from_numpy(np.stack([pixels0, pixels1]))[None],
+                torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
+                IMAGE_HEIGHT,
+                IMAGE_WIDTH,
+                mask=torch.ones((1, 2, KEYPOINTS)),
+            )
+        expected = captured["scores"][0, :-1, :-1].exp().numpy()
+        actual = assignment_matrix(session.run(None, onnx_inputs(pair, INPUTS))[0])
+        errors.append(compare_assignment(expected, actual, ATOL))
+
+    return max(errors)
+
+
+def main():
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

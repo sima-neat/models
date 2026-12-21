@@ -27,9 +27,9 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 from calibration import HEIGHT, MEAN, STD, VALIDATION_SPLIT, WIDTH
-from model_inputs import subset
 from model_report import onnx_baseline, preproc
 from surgery import INPUT, OUTPUT, OUTPUT_SHAPE
+from utils.accuracy_helpers import prefetched
 
 
 def preprocess_image(image_rgb: np.ndarray) -> np.ndarray:
@@ -47,7 +47,7 @@ def predict(session: ort.InferenceSession, root: Path, images: list[Path]) -> It
         channels = preprocess_image(rgb).transpose(2, 0, 1)
         return np.ascontiguousarray(channels[None], dtype=np.float32), depth
 
-    with contextlib.closing(accuracy.prefetched(load_sample, images)) as samples:
+    with contextlib.closing(prefetched(load_sample, images)) as samples:
         for image, (pixels, depth) in zip(images, samples, strict=True):
             (prediction,) = session.run([OUTPUT], {INPUT: pixels})
             if list(prediction.shape) != OUTPUT_SHAPE or not np.isfinite(prediction).all():
@@ -59,11 +59,7 @@ def predict(session: ort.InferenceSession, root: Path, images: list[Path]) -> It
 def main(argv: list[str] | None = None) -> int:
     args = onnx_baseline.parse_args(__file__, __doc__, argv)
 
-    available = sorted((args.dataset_dir / VALIDATION_SPLIT).glob("rgb_*.jpg"))
-    if len(available) != accuracy.FRAMES:
-        raise SystemExit(f"expected all {accuracy.FRAMES} NYU test images, found {len(available)}")
-
-    images = subset.sample(available, args.limit)
+    images, available = accuracy.load_dataset(args.dataset_dir, args.limit)
     selected = images[:1] if args.validate_only else images
 
     graph = args.model_dir / "model.onnx"
@@ -78,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     metrics = {"abs_rel": abs_rel, "delta1": delta1}
     conditions = f"{WIDTH}x{HEIGHT} bicubic stretch, per-image scale and shift in inverse depth, 10 m cap"
     names = [image.name for image in images]
-    onnx_baseline.save(args, {graph: session}, names, len(available), metrics, conditions, split=VALIDATION_SPLIT)
+    onnx_baseline.save(args, {graph: session}, names, available, metrics, conditions, split=VALIDATION_SPLIT)
 
     return 0
 

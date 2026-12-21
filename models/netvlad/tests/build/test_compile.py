@@ -187,11 +187,11 @@ def test_a_mixed_build_fails_unless_afe_runs_exactly_the_marked_convolutions_int
     quantized._net.iter_nodes_recursive.return_value = [node(int8)] * int8_convolutions + [node(bf16)] * 3
 
     if honored:
-        recipe.require_bf16_pooling(quantized)
+        recipe.require_mixed_precision(quantized)
     else:
         # Too few means AFE ignored the marks; too many means INT8 reached conv5_3 or the pooling.
         with pytest.raises(RuntimeError, match="expected the encoder's 12 convolutions before conv5_3 in INT8"):
-            recipe.require_bf16_pooling(quantized)
+            recipe.require_mixed_precision(quantized)
 
 
 def test_compile_reads_the_declared_build_parameters(model_dir: Path, load_script: Callable[[str], ModuleType]) -> None:
@@ -311,9 +311,9 @@ def test_every_build_calibrates_ahead_of_the_fidelity_images_and_a_mixed_one_com
     monkeypatch.setattr(
         recipe,
         "prepare_calibration_data",
-        lambda dataset, count, name, selection: calls.append((count, name, selection["offset"])) or "data",
+        lambda dataset, count, selection: calls.append((count, selection["offset"])) or "images",
     )
-    monkeypatch.setattr(recipe, "require_bf16_pooling", lambda quantized: calls.append("int8 encoder"))
+    monkeypatch.setattr(recipe, "require_mixed_precision", lambda quantized: calls.append("int8 encoder"))
     graphs = []
     monkeypatch.setattr(recipe, "onnx_source", lambda graph, **kwargs: graphs.append((graph, onnx.load(graph), kwargs)))
 
@@ -321,14 +321,20 @@ def test_every_build_calibrates_ahead_of_the_fidelity_images_and_a_mixed_one_com
         recipe.compile_model(model, tmp_path / "out", profile_id, tmp_path / "cal")
 
     mixed = profile_id == "w8a8_mixed"
-    assert calls == [(20, "image", 50), *(["int8 encoder"] if mixed else [])]
+    assert calls == [(20, 50), *(["int8 encoder"] if mixed else [])]
     ((graph, imported, importer),) = graphs
     assert importer == {"shape_dict": {"image": (1, 3, 480, 640)}, "layout": "NCHW"}
     assert Path(graph).name == ("model.onnx" if mixed else "sha256_model")
     assert sum(node.op_type == "AnnotatePrecision" for node in imported.graph.node) == (2 if mixed else 0)
     assert model.read_bytes() == published
     quantize = recipe.load_model.return_value.quantize.call_args.kwargs
-    assert (quantize["calibration_data"], quantize["model_name"]) == ("data", f"netvlad_{profile_id}")
+    assert quantize["model_name"] == f"netvlad_{profile_id}"
+    # The one calibration array feeds the graph's input, wrapped for the compiler.
+    recipe.InputName.assert_called_once_with("image")
+    recipe.DataGenerator.assert_called_once_with({recipe.InputName.return_value: "images"})
+    wrapped = recipe.convert_data_generator_to_iterable
+    wrapped.assert_called_once_with(recipe.DataGenerator.return_value)
+    assert quantize["calibration_data"] is wrapped.return_value
 
 
 def test_fidelity_compares_the_quantized_descriptors_with_the_reference(
@@ -337,7 +343,7 @@ def test_fidelity_compares_the_quantized_descriptors_with_the_reference(
     recipe = load_script("compile")
     fidelity = load_metadata(recipe.MODEL_DIR)["numerical_fidelity"]
     pixel_values = (1.0, 2.0)
-    images = np.stack([np.full((480, 640, 3), value) for value in pixel_values])
+    images = {f"{value}.jpg": np.full((480, 640, 3), value) for value in pixel_values}
     reference_inputs = []
 
     def reference(image: np.ndarray) -> np.ndarray:
@@ -349,8 +355,7 @@ def test_fidelity_compares_the_quantized_descriptors_with_the_reference(
     candidate.execute.side_effect = [
         [np.append(np.full(4095, value), value + 1).reshape(1, 4096)] for value in pixel_values
     ]
-    monkeypatch.setattr(recipe, "select_images", lambda dataset, seed, offset, samples: ["a.jpg", "b.jpg"])
-    monkeypatch.setattr(recipe, "load_images", lambda dataset, names: images)
+    monkeypatch.setattr(recipe, "fidelity_samples", lambda dataset, selection: images)
 
     report = recipe.measure_fidelity(reference, candidate, tmp_path / "cal", fidelity, "w8a8_mixed")
 
@@ -419,10 +424,12 @@ def test_compile_main_requires_a_calibration_dataset(
 
 
 @pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape", "unfolded"])
-def test_fixed_onnx_interface(tmp_path: Path, case: str, builder: ModuleType) -> None:
+def test_fixed_onnx_interface(tmp_path: Path, case: str, load_script: Callable[[str], ModuleType]) -> None:
+    converter = load_script("convert")
     helper = onnx.helper
     values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in builder.INTERFACE.items()
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
+        for name, shape in converter.INTERFACE.items()
     ]
     if case == "order":
         values.reverse()
@@ -440,10 +447,10 @@ def test_fixed_onnx_interface(tmp_path: Path, case: str, builder: ModuleType) ->
     path = tmp_path / "model.onnx"
     onnx.save(model, path)
     if case == "valid":
-        builder.validate_export(path)
+        converter.validate_export(path)
     else:
         with pytest.raises(ValueError):
-            builder.validate_export(path)
+            converter.validate_export(path)
 
 
 def test_encoder_keeps_torchvision_vgg16_layer_indices(builder: ModuleType) -> None:

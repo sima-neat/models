@@ -20,38 +20,38 @@ The compiler writes
     build/depth_anything_v2_small/w8a16/fidelity.json
 
 Pass the model folder to inference.py and the MPK to the benchmarks. To compile w16a16,
-change the build profile and output directory."""
+change the build profile and output directory.
+"""
 
 from __future__ import annotations
 
 import logging
-import math
 import shutil
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import onnx
-from afe.apis.defines import gen2_target
+from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
 from afe.core.configs import QuantizationPrecision
+from afe.core.utils import convert_data_generator_to_iterable
 from afe.ir.tensor_type import ScalarType
 from afe.load.importers.general_importer import onnx_source
-from calibration import HEIGHT, WIDTH, fidelity_names, prepare_calibration_data, preprocess_image, read_images
+from calibration import HEIGHT, WIDTH, fidelity_samples, prepare_calibration_data
 from model_registry.model import load_model as load_metadata
 from model_utils.compile import (
     compiler_log_level,
     component_parameters,
     find_one_mpk,
     parse_arguments,
-    read_mpk_manifest,
     temporary_build_dir,
 )
 from model_utils.fidelity import compare_with_onnx, write_fidelity_report
-from onnx import helper
 from quantize import apply_mixed_precision, bf16_regions, quantization_config
 from quantize import regions as region_operations
+from sima_utils.data.data_generator import DataGenerator
+from utils.compile_helpers import annotated_precisions, audit_mpk
 
 LOG = logging.getLogger("depth_anything_v2_small.compile")
 MODEL_DIR = Path(__file__).resolve().parents[1]
@@ -80,7 +80,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
             raise ValueError(f"{profile_id} requires --dataset: a dataset-registry archive or an equivalent directory")
         sample_count = int(parameters["calibration_samples"])
         LOG.info("Loading %d representative calibration samples", sample_count)
-        calibration_data = prepare_calibration_data(dataset, sample_count, input_name)
+        samples = prepare_calibration_data(dataset, sample_count)
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(input_name): samples}))
 
     component_dir = output_dir / COMPONENT_ID
     component_dir.mkdir(parents=True, exist_ok=False)
@@ -110,7 +111,7 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
                 log_level=compiler_log_level(),
             )
             if marks:
-                _check_precision(quantized, marks, region_sources)
+                require_mixed_precision(quantized, marks, region_sources)
             quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
         except SystemExit as error:
             # The compiler can report a fatal error through SystemExit(0).
@@ -124,49 +125,12 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
     return archive, quantized
 
 
-def main() -> int:
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-
-    folded_graph, batched_graph = arguments.models
-    parameters = component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)
-    graph = graph_for_profile(folded_graph, batched_graph, parameters.get("bf16_regions", []))
-    archive, candidate = compile_model(graph, arguments.output_dir, arguments.build_profile, arguments.dataset)
-    print(f"Compiled MPK: {archive}", flush=True)
-
-    compared = compare_with_onnx(
-        graph, candidate, fidelity_samples(arguments.fidelity_dataset), parameters["input_name"], ["predicted_depth"]
-    )
-    write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
-    return 0
-
-
 def graph_for_profile(folded_graph: Path, batched_graph: Path, regions: list[str]) -> Path:
     """The converted graph a build profile compiles: BF16 regions mark the graph with batched attention projections."""
     return batched_graph if regions else folded_graph
 
 
-def fidelity_samples(dataset: Path) -> list[np.ndarray]:
-    """The preprocessed validation images model.yaml declares for the fidelity comparison."""
-    selection = load_metadata(MODEL_DIR)["numerical_fidelity"]["selection"]
-    names = fidelity_names(dataset, int(selection["seed"]), int(selection["offset"]), int(selection["samples"]))
-    images = read_images(dataset, names)
-    return [preprocess_image(images[name]) for name in names]
-
-
-def annotated_precisions(graph: onnx.ModelProto) -> dict[str, str]:
-    """The precision each AnnotatePrecision node in graph gives the operation that produces its input, by name."""
-    producers = {value: node.name for node in graph.graph.node for value in node.output}
-    return {
-        producers[node.input[0]]: helper.get_attribute_value(attribute).decode()
-        for node in graph.graph.node
-        if node.op_type == "AnnotatePrecision"
-        for attribute in node.attribute
-        if attribute.name == "precision"
-    }
-
-
-def _check_precision(quantized: Any, marks: dict[str, str], region_sources: dict[str, set[str]]) -> None:
+def require_mixed_precision(quantized: Any, marks: dict[str, str], region_sources: dict[str, set[str]]) -> None:
     """Fail when AFE quantized a marked operation at another precision, or kept no operation of a region BF16.
 
     Each quantized operation is matched to the marks of the source operations it names. One AFE fused from sources
@@ -207,20 +171,22 @@ def _check_precision(quantized: Any, marks: dict[str, str], region_sources: dict
     LOG.info("Quantized operations matched to precision marks: %s", dict(matched))
 
 
-def audit_mpk(archive: Path) -> None:
-    """Require one MLA segment, I/O transforms, and the full-resolution float32 depth output."""
-    names, manifest = read_mpk_manifest(archive)
-    plugins = sorted(manifest["plugins"], key=lambda plugin: plugin["sequence"])
-    processors = [str(plugin.get("processor", "")).upper() for plugin in plugins]
-    if processors.count("MLA") != 1 or set(processors) - {"MLA", "EV74"}:
-        raise RuntimeError(f"expected one MLA segment and I/O transforms, found {processors}")
-    if len([name for name in names if name.endswith(".elf")]) != 1 or any(".so" in name for name in names):
-        raise RuntimeError("expected one ELF without host-compute libraries")
-    input_bytes = math.prod((1, 3, HEIGHT, WIDTH)) * 4
-    if [(value["name"], value["size"]) for value in manifest["input_nodes"]] != [("pixel_values", input_bytes)]:
-        raise RuntimeError("unexpected MPK image input")
-    if [value["size"] for value in plugins[-1]["output_nodes"]] != [HEIGHT * WIDTH * 4]:
-        raise RuntimeError("expected one float32 depth map")
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+
+    folded_graph, batched_graph = arguments.models
+    parameters = component_parameters(MODEL_DIR, arguments.build_profile, COMPONENT_ID)
+    graph = graph_for_profile(folded_graph, batched_graph, parameters.get("bf16_regions", []))
+    archive, candidate = compile_model(graph, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    print(f"Compiled MPK: {archive}", flush=True)
+
+    selection = load_metadata(MODEL_DIR)["numerical_fidelity"]["selection"]
+    samples = fidelity_samples(arguments.fidelity_dataset, selection)
+    compared = compare_with_onnx(graph, candidate, samples, parameters["input_name"], ["predicted_depth"])
+    write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
+
+    return 0
 
 
 if __name__ == "__main__":

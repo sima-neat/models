@@ -27,7 +27,8 @@ from typing import Any
 
 import numpy as np
 from model_utils.convert import fetch_source, parse_arguments
-from surgery import INTERFACE, NORM_EPS, load_netvlad, prepare_model
+from surgery import INTERFACE, load_netvlad, prepare_model
+from utils.convert_helpers import compare_descriptors, reference_descriptor, validate_export, validate_state
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 
@@ -35,7 +36,7 @@ CHECKPOINT = "pitts_WPCA4096.pth.tar"
 FEATURE_DIM = 512
 CLUSTERS = 64
 DESCRIPTOR_DIM = 4096
-# Checkpoint tensors besides VGG16's encoder; vladv1 has no assignment bias.
+# Checkpoint tensors besides VGG16's encoder. vladv1 has no assignment bias.
 STATE_SHAPES = {
     "pool.centroids": (CLUSTERS, FEATURE_DIM),
     "pool.conv.weight": (CLUSTERS, FEATURE_DIM, 1, 1),
@@ -55,21 +56,19 @@ def convert(checkpoint: Path, output_dir: Path) -> Path:
     output_graph = output_dir / "model.onnx"
     torch.set_num_threads(4)
     reference = load_reference(checkpoint)
+
     with tempfile.TemporaryDirectory(prefix="netvlad-") as temporary:
         graph = prepare_model(checkpoint, Path(temporary))
-        cosines = compare_graph_with_reference(reference, graph)
+        validate_export(graph)
+        min_cosine = compare_outputs(reference, graph)
         shutil.move(graph, output_graph)
+
     print(
         f"NetVLAD reference check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
-        f"lowest descriptor cosine similarity {min(cosines):.8f}: {output_graph}"
+        f"lowest descriptor cosine similarity {min_cosine:.8f}: {output_graph}"
     )
+
     return output_graph
-
-
-def main() -> None:
-    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
-    validate_source(source)
-    convert(fetch_source(source), output_dir)
 
 
 def validate_source(source: dict[str, Any]) -> None:
@@ -78,55 +77,18 @@ def validate_source(source: dict[str, Any]) -> None:
         raise ValueError(f"Expected the checkpoint file {CHECKPOINT}, model.yaml declares {declared}")
 
 
-def validate_state(state: dict[str, Any]) -> None:
-    """Require the vladv1 NetVLAD and 4096-D WPCA tensors surgery.py rebuilds, and no others besides VGG16."""
-    shapes = {name: tuple(value.shape) for name, value in state.items() if not name.startswith("encoder.")}
-    if shapes != STATE_SHAPES:
-        raise ValueError(f"Unexpected NetVLAD checkpoint tensors: {shapes}")
-
-
-def _l2_normalize(value: np.ndarray, axis: int) -> np.ndarray:
-    return value / np.maximum(np.linalg.norm(value, axis=axis, keepdims=True), NORM_EPS)
-
-
-def reference_descriptor(
-    features: np.ndarray, centroids: np.ndarray, assignment: np.ndarray, wpca_weight: np.ndarray, wpca_bias: np.ndarray
-) -> np.ndarray:
-    """Patch-NetVLAD's NetVLAD forward and WPCA projection for one conv5_3 map (C, H, W), cluster by cluster."""
-    local = _l2_normalize(features.reshape(features.shape[0], -1).astype(np.float64), axis=0)
-    logits = assignment.reshape(len(centroids), -1).astype(np.float64) @ local
-    soft = np.exp(logits - logits.max(axis=0))
-    soft /= soft.sum(axis=0)
-    vlad = np.stack(
-        [((local - centroids[cluster, :, None]) * soft[cluster]).sum(axis=1) for cluster in range(len(centroids))]
-    )
-    vlad = _l2_normalize(_l2_normalize(vlad, axis=1).ravel(), axis=0)
-    return _l2_normalize(wpca_weight.reshape(len(wpca_bias), -1) @ vlad + wpca_bias, axis=0)
-
-
-def compare_descriptors(expected: np.ndarray, actual: np.ndarray) -> float:
-    """Return the cosine similarity of two descriptors after checking shape, finiteness and closeness."""
-    if actual.shape != tuple(INTERFACE["descriptor"]) or not np.isfinite(actual).all():
-        raise ValueError(f"Unexpected or non-finite descriptor: {actual.shape}")
-    actual = actual[0].astype(np.float64)
-    cosine = float(np.dot(expected, actual) / (np.linalg.norm(expected) * np.linalg.norm(actual)))
-    if cosine < MIN_COSINE:
-        raise ValueError(f"Descriptor cosine similarity {cosine:.6f} is below {MIN_COSINE}")
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=ATOL, err_msg="descriptor")
-    return cosine
-
-
 def load_reference(checkpoint: Path) -> Callable[[np.ndarray], np.ndarray]:
     """Patch-NetVLAD's descriptor of an NCHW image, from the checked checkpoint: its encoder in PyTorch, then its
     pooling in float64."""
     import torch
 
     encoder, pooling = load_netvlad(checkpoint)
-    validate_state(pooling)
+    validate_state(pooling, STATE_SHAPES)
 
     def describe(image: np.ndarray) -> np.ndarray:
         with torch.inference_mode():
             features = encoder(torch.from_numpy(image))[0].numpy()
+
         return reference_descriptor(
             features,
             pooling["pool.centroids"],
@@ -138,18 +100,28 @@ def load_reference(checkpoint: Path) -> Callable[[np.ndarray], np.ndarray]:
     return describe
 
 
-def compare_graph_with_reference(reference: Callable[[np.ndarray], np.ndarray], graph: Path) -> list[float]:
-    """Require the graph's descriptor of each seeded image to match the reference; return each cosine similarity."""
+def compare_outputs(reference: Callable[[np.ndarray], np.ndarray], graph: Path) -> float:
+    """Require the graph's descriptor of each seeded image to match the reference, and return the lowest cosine
+    similarity."""
     import onnxruntime as ort
 
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
     session = ort.InferenceSession(str(graph), sess_options=options, providers=["CPUExecutionProvider"])
     cosines = []
+
     for seed in SEEDS:
         image = np.random.RandomState(seed).normal(0, 1, INTERFACE["image"]).astype(np.float32)
-        cosines.append(compare_descriptors(reference(image), session.run(["descriptor"], {"image": image})[0]))
-    return cosines
+        actual = session.run(["descriptor"], {"image": image})[0]
+        cosines.append(compare_descriptors(reference(image), actual, min_cosine=MIN_COSINE, atol=ATOL))
+
+    return min(cosines)
+
+
+def main() -> None:
+    source, output_dir = parse_arguments(__doc__, MODEL_DIR)
+    validate_source(source)
+    convert(fetch_source(source), output_dir)
 
 
 if __name__ == "__main__":

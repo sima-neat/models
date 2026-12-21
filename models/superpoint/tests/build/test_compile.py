@@ -6,7 +6,7 @@ import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import onnx
@@ -17,9 +17,12 @@ ROOT = Path(__file__).resolve().parents[4]
 MODEL_DIR = ROOT / "models" / "superpoint"
 
 
-def _mpk_manifest(compile_module: ModuleType) -> dict:
+def _mpk_manifest(surgery: ModuleType) -> dict:
+    inputs = {surgery.INPUT: surgery.INPUT_SHAPE}
+    outputs = surgery.OUTPUT_SHAPES
+
     return {
-        "input_nodes": [{"name": name, "size": size} for name, size in compile_module.INPUT_BYTES.items()],
+        "input_nodes": [{"name": name, "size": int(np.prod(shape)) * 4} for name, shape in inputs.items()],
         "plugins": [
             {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
             {"sequence": 1, "processor": "MLA", "config_params": {}},
@@ -27,7 +30,7 @@ def _mpk_manifest(compile_module: ModuleType) -> dict:
                 "sequence": 2,
                 "processor": "EV74",
                 "config_params": {"kernel": "pass_through"},
-                "output_nodes": [{"size": size} for size in compile_module.OUTPUT_BYTES],
+                "output_nodes": [{"size": int(np.prod(shape)) * 4} for shape in outputs.values()],
             },
         ],
     }
@@ -48,7 +51,7 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     compile_module = load_script("compile")
-    manifest = _mpk_manifest(compile_module)
+    manifest = _mpk_manifest(load_script("surgery"))
     plugins = manifest["plugins"]
     if case == "bf16_cast":
         plugins[-1]["config_params"]["kernel"] = "cast_transform"
@@ -114,7 +117,7 @@ def test_quantized_keypoints_must_follow_fp32(
         def run(self, outputs, feed):
             return reference
 
-    monkeypatch.setitem(sys.modules, "onnxruntime", type("ort", (), {"InferenceSession": Session}))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=Session))
     # The quantized model returns channels-last heads, descriptors first to check they are named by shape.
     quantized = _Quantized([descriptors.transpose(0, 2, 3, 1), logits.transpose(0, 2, 3, 1)])
 
@@ -168,25 +171,6 @@ def test_quantization_rejects_an_undeclared_precision(load_script: Callable[[str
         quantize.quantization_config({"precision": "w4a8"})
 
 
-def test_calibration_data_feeds_the_seeded_images_to_the_named_input(
-    monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    calibration = load_script("calibration")
-    samples = np.zeros((2, 480, 640, 1), np.float32)
-    requested = []
-    monkeypatch.setattr(calibration, "calibration_images", lambda dataset, count: requested.append(count) or samples)
-
-    data = calibration.prepare_calibration_data(Path("hpatches.tgz"), 2, "image")
-
-    defines = sys.modules["afe.apis.defines"]
-    generator = sys.modules["sima_utils.data.data_generator"].DataGenerator
-    defines.InputName.assert_called_once_with("image")
-    ((feeds,), _) = generator.call_args
-    assert requested == [2]
-    assert list(feeds) == [defines.InputName.return_value] and feeds[defines.InputName.return_value] is samples
-    assert data is sys.modules["afe.core.utils"].convert_data_generator_to_iterable.return_value
-
-
 @pytest.mark.parametrize("profile_id", ["w16a16", "w8a16", "w8a8"])
 def test_only_the_int8_build_quantizes_with_calibration_data(
     tmp_path: Path,
@@ -203,7 +187,7 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
     monkeypatch.setattr(
         compile_module,
         "prepare_calibration_data",
-        lambda dataset, count, input_name: requested.append((count, input_name)) or "data",
+        lambda dataset, count: requested.append(count) or "images",
     )
 
     with pytest.raises(RuntimeError, match="expected one MPK"):
@@ -217,8 +201,13 @@ def test_only_the_int8_build_quantizes_with_calibration_data(
     assert checked == [quantize.return_value]
     assert quantize.call_args.kwargs["model_name"] == f"superpoint_{profile_id}"
     if profile_id == "w8a8":
-        assert requested == [(20, "image")]
-        assert quantize.call_args.kwargs["calibration_data"] == "data"
+        # The one calibration array feeds the graph's input, wrapped for the compiler.
+        assert requested == [20]
+        compile_module.InputName.assert_called_once_with("image")
+        compile_module.DataGenerator.assert_called_once_with({compile_module.InputName.return_value: "images"})
+        wrapped = compile_module.convert_data_generator_to_iterable
+        wrapped.assert_called_once_with(compile_module.DataGenerator.return_value)
+        assert quantize.call_args.kwargs["calibration_data"] is wrapped.return_value
     else:
         assert requested == []
         assert quantize.call_args.kwargs["calibration_data"] is None
@@ -243,7 +232,7 @@ def test_compile_requires_the_converted_interface(
     image = helper.make_tensor_value_info(compile_module.INPUT, onnx.TensorProto.FLOAT, compile_module.INPUT_SHAPE)
     shapes = dict(compile_module.OUTPUT_SHAPES)
     if case == "shape":
-        shapes["descriptors"] = (1, 256, 30, 40)
+        shapes["descriptors"] = [1, 256, 30, 40]
     outputs = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in shapes.items()]
     nodes = [helper.make_node("Identity", [compile_module.INPUT], [name]) for name in shapes]
     path = tmp_path / "model.onnx"
@@ -273,14 +262,14 @@ def test_calibration_draws_seeded_images_of_the_cal_sequences(
                 (tmp_path / split / sequence / "H_1_2").write_text("1 0 0\n0 1 0\n0 0 1\n")
                 tar.add(tmp_path / split / sequence / "H_1_2", f"hpatches/{split}/{sequence}/H_1_2")
 
-    images = calibration.calibration_images(archive, 4)
+    images = calibration.prepare_calibration_data(archive, 4)
 
     assert images.shape == (4, 480, 640, 1) and images.dtype == np.float32
     # Every selected image comes from a cal sequence: the val images are black.
     np.testing.assert_allclose(images, 200 / 255, rtol=1e-3)
-    np.testing.assert_array_equal(images, calibration.calibration_images(archive, 4))
+    np.testing.assert_array_equal(images, calibration.prepare_calibration_data(archive, 4))
     with pytest.raises(ValueError, match="cannot select 7"):
-        calibration.calibration_images(archive, 7)
+        calibration.prepare_calibration_data(archive, 7)
 
 
 def test_model_preserves_compilation_and_licence_settings() -> None:

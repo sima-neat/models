@@ -19,14 +19,12 @@ ROOT = Path(__file__).resolve().parents[4]
 MODEL_DIR = ROOT / "models" / "superglue_outdoor"
 
 
-@pytest.fixture
-def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
-    return load_script("surgery")
+def _mpk_manifest(surgery: ModuleType) -> dict:
+    inputs = surgery.INPUTS
+    outputs = surgery.OUTPUT
 
-
-def _mpk_manifest(compile_module: ModuleType) -> dict:
     return {
-        "input_nodes": [{"name": name, "size": size} for name, size in compile_module.INPUT_BYTES.items()],
+        "input_nodes": [{"name": name, "size": int(np.prod(shape)) * 4} for name, shape in inputs.items()],
         "plugins": [
             {"sequence": 0, "processor": "EV74", "config_params": {"kernel": "quantize"}},
             {"sequence": 1, "processor": "MLA", "config_params": {}},
@@ -34,7 +32,7 @@ def _mpk_manifest(compile_module: ModuleType) -> dict:
                 "sequence": 2,
                 "processor": "EV74",
                 "config_params": {"kernel": "pass_through"},
-                "output_nodes": [{"size": size} for size in compile_module.OUTPUT_BYTES],
+                "output_nodes": [{"size": int(np.prod(shape)) * 4} for shape in outputs.values()],
             },
         ],
     }
@@ -57,7 +55,7 @@ def test_mpk_audit_requires_one_mla_segment_and_the_declared_interface(
     load_script: Callable[[str], ModuleType],
 ) -> None:
     compile_module = load_script("compile")
-    manifest = _mpk_manifest(compile_module)
+    manifest = _mpk_manifest(load_script("surgery"))
     plugins = manifest["plugins"]
     if case == "bf16_cast":
         plugins[-1]["config_params"]["kernel"] = "cast_transform"
@@ -207,10 +205,10 @@ def test_a_mixed_build_must_hold_the_bf16_softmaxes(
     quantized = SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: nodes))
 
     if accepted:
-        recipe._require_bf16_regions(quantized, ["attention"])
+        recipe.require_mixed_precision(quantized, ["attention"])
     else:
         with pytest.raises(RuntimeError, match="36 softmaxes"):
-            recipe._require_bf16_regions(quantized, ["attention"])
+            recipe.require_mixed_precision(quantized, ["attention"])
 
 
 def test_the_int8_activation_build_needs_the_calibration_dataset(
@@ -238,10 +236,15 @@ def test_a_mixed_build_calibrates_and_compiles_a_marked_copy_checked_against_the
         onnx.helper.make_node("AnnotatePrecision", ["y"], ["z"], domain="ai.sima", precision="int8")
     )
     monkeypatch.setattr(recipe, "apply_mixed_precision", lambda model, profile_id: marked)
+    monkeypatch.setattr(recipe, "InputName", str)
     monkeypatch.setattr(
-        recipe, "prepare_calibration_data", lambda dataset, count: calls.append(("calibration", count)) or "data"
+        recipe,
+        "prepare_calibration_data",
+        lambda dataset, count: calls.append(("calibration", count)) or {"scores0": "array"},
     )
-    monkeypatch.setattr(recipe, "_require_bf16_regions", lambda quantized, regions: calls.append(("regions", regions)))
+    monkeypatch.setattr(
+        recipe, "require_mixed_precision", lambda quantized, regions: calls.append(("regions", regions))
+    )
     monkeypatch.setattr(
         recipe,
         "check_quantized_matches",
@@ -257,7 +260,12 @@ def test_a_mixed_build_calibrates_and_compiles_a_marked_copy_checked_against_the
     regions = ["attention", "residual", "encoder", "outputs"]
     assert calls == [("calibration", 20), ("regions", regions), ("matches", source, 0.85)]
     quantize = recipe.load_model.return_value.quantize.call_args.kwargs
-    assert (quantize["calibration_data"], quantize["model_name"]) == ("data", "superglue_outdoor_w8a8_mixed")
+    assert quantize["model_name"] == "superglue_outdoor_w8a8_mixed"
+    # Each calibration array feeds the input it is named after, wrapped for the compiler.
+    recipe.DataGenerator.assert_called_once_with({"scores0": "array"})
+    wrapped = recipe.convert_data_generator_to_iterable
+    wrapped.assert_called_once_with(recipe.DataGenerator.return_value)
+    assert quantize["calibration_data"] is wrapped.return_value
 
 
 def _write_cal_dataset(root: Path, counts: dict[str, int]) -> None:
@@ -283,7 +291,7 @@ def test_calibration_stacks_the_pairs_whose_images_have_512_keypoints(
     calibration = load_script("calibration")
     _write_cal_dataset(tmp_path, {"a/1.jpg": 512, "a/2.jpg": 512, "a/3.jpg": 512, "a/4.jpg": 300})
 
-    samples = calibration.calibration_inputs(tmp_path, 2)
+    samples = calibration.prepare_calibration_data(tmp_path, 2)
 
     assert {name: value.shape for name, value in samples.items()} == {
         name: (2, *shape[1:]) for name, shape in calibration.INPUT_SHAPES.items()
@@ -294,7 +302,7 @@ def test_calibration_stacks_the_pairs_whose_images_have_512_keypoints(
     np.testing.assert_allclose(samples["keypoints0"][0, 0], (keypoints - [320, 240]) / 448, rtol=1e-5)
     # The pair with the 300-keypoint image is left out, so a third pair does not exist.
     with pytest.raises(ValueError, match="requires 3 pairs"):
-        calibration.calibration_inputs(tmp_path, 3)
+        calibration.prepare_calibration_data(tmp_path, 3)
 
 
 def test_synthetic_pair_is_channels_last_per_input(load_script: Callable[[str], ModuleType]) -> None:
@@ -302,7 +310,7 @@ def test_synthetic_pair_is_channels_last_per_input(load_script: Callable[[str], 
 
     samples = compile_module.synthetic_pair().inputs
 
-    for name, shape in compile_module.INPUT_SHAPES.items():
+    for name, shape in compile_module.INPUTS.items():
         batch, channels, height, width = shape
         assert samples[name].shape == (batch, height, width, channels)
         assert samples[name].dtype == np.float32
@@ -315,76 +323,6 @@ def test_model_preserves_compilation_and_licence_settings() -> None:
     assert "w16a16" in [profile["id"] for profile in model["build_profiles"]]
     assert model["license"]["redistribution"] == "restricted"
     assert model["license"]["spdx"] == "LicenseRef-MagicLeap-Noncommercial-Research"
-
-
-def test_sinkhorn_and_extraction_find_clear_matches(surgery: ModuleType) -> None:
-    size = 6
-    couplings = np.full((size + 1, size + 1), -2.0)
-    permutation = np.array([3, 0, 5, 1, 4, 2])
-    couplings[np.arange(size), permutation] = 8.0
-    couplings[4] = -2.0  # keypoint 4 has no partner: its mass goes to the dustbin
-    couplings[:, -1] = couplings[-1] = 1.0
-    log_transport = surgery.log_sinkhorn(couplings[None], surgery.SINKHORN_ITERATIONS)
-
-    matches, scores = surgery.extract_matches(log_transport)
-    # Extraction compares keypoints only, so the two leftovers still pair up, with a near-zero score...
-    assert matches.tolist() == [3, 0, 5, 1, 4, 2]
-    assert scores[4] < 0.1 and (np.delete(scores, 4) > 0.9).all()
-    # ...and a match threshold drops them.
-    assert surgery.extract_matches(log_transport, threshold=0.2)[0].tolist() == [3, 0, 5, 1, -1, 2]
-
-
-def test_extraction_requires_mutual_best_matches(surgery: ModuleType) -> None:
-    log_transport = np.log(np.array([[0.6, 0.3, 0.1], [0.7, 0.2, 0.1], [0.1, 0.1, 0.8]]))
-
-    matches, _ = surgery.extract_matches(log_transport)
-
-    # Keypoint 0 prefers 0, but image-1 keypoint 0 prefers keypoint 1: only 1 -> 0 is mutual.
-    assert matches.tolist() == [-1, 0]
-
-
-def test_exported_layout_round_trips(surgery: ModuleType) -> None:
-    pair = surgery.synthetic_pair(7)
-    inputs = surgery.to_inputs(pair)
-
-    assert {name: list(value.shape) for name, value in inputs.items()} == surgery.INPUTS
-    np.testing.assert_array_equal(inputs["descriptors0"][0, :, 0, :].T, pair["descriptors0"])
-    np.testing.assert_array_equal(inputs["scores1"][0, 0, 0], pair["scores1"])
-    couplings = np.arange((surgery.KEYPOINTS + 1) ** 2, dtype=np.float32).reshape(surgery.OUTPUT["couplings"])
-    matrix = surgery.couplings_matrix(couplings)
-    # couplings[0, j, 0, i] is row i (image 0), column j (image 1).
-    assert matrix[2, 5] == couplings[0, 5, 0, 2]
-
-
-@pytest.mark.parametrize("case", ["valid", "opset", "order", "dtype", "shape"])
-def test_fixed_onnx_interface(tmp_path: Path, case: str, surgery: ModuleType) -> None:
-    helper = onnx.helper
-    values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in surgery.INTERFACE.items()
-    ]
-    if case == "order":
-        values[0], values[1] = values[1], values[0]
-    elif case == "dtype":
-        values[0].type.tensor_type.elem_type = onnx.TensorProto.DOUBLE
-    elif case == "shape":
-        values[-1].type.tensor_type.shape.dim[1].dim_value = 100
-    inputs, outputs = values[:-1], values[-1:]
-    output_shape = surgery.OUTPUT["couplings"]
-    node = helper.make_node(
-        "Constant",
-        [],
-        [outputs[0].name],
-        value=helper.make_tensor("value", onnx.TensorProto.FLOAT, output_shape, np.zeros(int(np.prod(output_shape)))),
-    )
-    graph = helper.make_graph([node], "fixture", inputs, outputs)
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET + 1 if case == "opset" else OPSET)])
-    path = tmp_path / "model.onnx"
-    onnx.save(model, path)
-    if case == "valid":
-        surgery.validate_export(path)
-    else:
-        with pytest.raises(ValueError):
-            surgery.validate_export(path)
 
 
 def _attention_graph() -> onnx.ModelProto:
@@ -450,39 +388,6 @@ def test_a_profile_without_regions_compiles_the_converted_graph_itself(
 def test_a_region_must_match_its_operation_count(load_script: Callable[[str], ModuleType]) -> None:
     with pytest.raises(ValueError, match="expected 108 attention operations"):
         load_script("quantize").precision_marks(_attention_graph(), ["attention"])
-
-
-def test_initializer_sharing_merges_identical_weights(surgery: ModuleType) -> None:
-    helper = onnx.helper
-    weight = onnx.numpy_helper.from_array(np.ones((2, 2), np.float32), "w0")
-    copy = onnx.numpy_helper.from_array(np.ones((2, 2), np.float32), "w1")
-    nodes = [helper.make_node("MatMul", ["x", "w0"], ["y0"]), helper.make_node("MatMul", ["x", "w1"], ["y1"])]
-    values = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [2, 2]) for name in ("x", "y0", "y1")]
-    model = helper.make_model(helper.make_graph(nodes, "fixture", values[:1], values[1:], [weight, copy]))
-
-    shared = surgery.share_initializers(model)
-
-    assert [item.name for item in shared.graph.initializer] == ["w0"]
-    assert [node.input[1] for node in shared.graph.node] == ["w0", "w0"]
-
-
-def test_mla_layout_matcher_equals_the_transformers_layers(surgery: ModuleType) -> None:
-    """The 4D rewrite with random weights must give the transformers layers' couplings."""
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    torch.manual_seed(0)
-    model = transformers.SuperGlueForKeypointMatching(transformers.SuperGlueConfig(**surgery.CONFIG)).eval()
-    for module in model.modules():
-        if isinstance(module, torch.nn.BatchNorm1d):
-            module.running_mean.uniform_(-0.2, 0.2)
-            module.running_var.uniform_(0.5, 1.5)
-    pair = surgery.synthetic_pair(11)
-    with torch.inference_mode():
-        reference = surgery.reference_matcher(model)
-        expected = reference(*(torch.from_numpy(pair[name])[None] for name in surgery.INPUTS))
-        actual = surgery.build_matcher(model)(*(torch.from_numpy(value) for value in surgery.to_inputs(pair).values()))
-
-    np.testing.assert_allclose(surgery.couplings_matrix(actual.numpy()), expected[0].numpy(), atol=1e-4)
 
 
 def test_compiled_build_holds_one_audited_mpk(

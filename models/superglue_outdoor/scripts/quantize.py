@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import copy
 import re
-from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import onnx
 from model_utils.compile import component_parameters
+from utils.compile_helpers import first_operations, fused_operation, insert_precision_annotations, value_readers
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
@@ -84,7 +84,7 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
         return model
 
     marked = copy.deepcopy(model)
-    _annotate(marked, precision_marks(marked, regions))
+    insert_precision_annotations(marked, precision_marks(marked, regions))
     onnx.checker.check_model(marked)
     return marked
 
@@ -102,35 +102,14 @@ def bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
     return regions
 
 
-def _annotated_operation(node, readers):
-    """The operation a precision annotation follows: the Relu the compiler fuses into a convolution, or the node."""
-    after = readers[node.output[0]]
-    return after[0] if node.op_type == "Conv" and [reader.op_type for reader in after] == ["Relu"] else node
-
-
-def _first_operations(readers, value):
-    """The operations that read value, looking through layout operations."""
-    operations = []
-    for reader in readers[value]:
-        if reader.op_type in LAYOUT_OPS:
-            for output in reader.output:
-                operations.extend(_first_operations(readers, output))
-        else:
-            operations.append(reader)
-    return operations
-
-
-def precision_marks(model, regions):
+def precision_marks(model: onnx.ModelProto, regions: list[str]) -> dict[str, str]:
     """Return the precision to annotate after each operation, by name: bfloat16 for the regions' operations and int8
     for the operations that first read their results.
 
     The compiler gives an annotation's precision to the operation producing its input, and each later operation takes
     the precision its inputs share, so an int8 mark on each first reader ends a region.
     """
-    readers = defaultdict(list)
-    for node in model.graph.node:
-        for value in node.input:
-            readers[value].append(node)
+    readers = value_readers(model)
     promoted = {}
     for region in regions:
         pattern, count = BF16_REGIONS[region]
@@ -138,33 +117,10 @@ def precision_marks(model, regions):
         if len(operations) != count:
             raise ValueError(f"expected {count} {region} operations in the export, found {len(operations)}")
         promoted.update({node.name: node for node in operations})
-    marks = {_annotated_operation(node, readers).name: "bfloat16" for node in promoted.values()}
+    marks = {fused_operation(node, readers).name: "bfloat16" for node in promoted.values()}
     for node in promoted.values():
         for output in node.output:
-            for reader in _first_operations(readers, output):
+            for reader in first_operations(readers, output, LAYOUT_OPS):
                 if reader.name not in promoted:
-                    marks.setdefault(_annotated_operation(reader, readers).name, "int8")
+                    marks.setdefault(fused_operation(reader, readers).name, "int8")
     return marks
-
-
-def _annotate(model: onnx.ModelProto, marks: dict[str, str]) -> None:
-    """Annotate each marked operation's output with its precision for the compiler, in place."""
-    nodes = []
-    for node in model.graph.node:
-        nodes.append(node)
-        if node.name in marks:
-            value = node.output[0]
-            node.output[0] = f"{value}/unannotated"
-            nodes.append(
-                onnx.helper.make_node(
-                    "AnnotatePrecision",
-                    [node.output[0]],
-                    [value],
-                    name=f"{node.name}/AnnotatePrecision",
-                    domain="ai.sima",
-                    precision=marks[node.name],
-                )
-            )
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    model.opset_import.append(onnx.helper.make_opsetid("ai.sima", 1))

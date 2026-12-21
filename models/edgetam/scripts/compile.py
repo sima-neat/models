@@ -18,8 +18,8 @@ cal/<sequence>/ frames and the annotations/<sequence>/ masks.
 calibration.py tracks one object through each of 12 seeded cal sequences with the FP32 graphs. Every component
 calibrates on 20 of its inputs from the first 11 clips, and the run prints each quantized component's agreement with
 FP32 on 8 frames of the 12th. A W16A16 image encoder runs its GELUs as INT8 lookup tables, marked by
-quantize.apply_mixed_precision on a copy of its graph. Each component quantizes and compiles in its own process. The run
-writes, under build/edgetam/w16a16_w8a16_w16a16_w8a8:
+quantize.apply_mixed_precision on a copy of its graph. Each component quantizes and compiles in its own process. Once
+all four have passed their checks, the run writes, under build/edgetam/w16a16_w8a16_w16a16_w8a8:
 
     image_encoder/edgetam_w16a16_w8a16_w16a16_w8a8_image_encoder_mpk.tar.gz
     memory_attention/edgetam_w16a16_w8a16_w16a16_w8a8_memory_attention_mpk.tar.gz
@@ -33,13 +33,7 @@ and the benchmarks take each MPK as an --mpk.
 
 from __future__ import annotations
 
-import json
 import logging
-import multiprocessing
-import shutil
-from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -48,19 +42,25 @@ import onnx
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
 from afe.core.configs import QuantizationPrecision
+from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
-from calibration import CalibrationSet, calibration_sets, channels_last, prepare_calibration_data
-from model_registry.fetch import sha256_file
-from model_registry.model import load_model as load_metadata
-from model_utils.compile import (
-    compiler_log_level,
-    find_one_mpk,
-    parse_arguments,
-    read_mpk_manifest,
-    temporary_build_dir,
-)
+from calibration import CalibrationSet, channels_last, prepare_calibration_data
+from model_utils.compile import compiler_log_level, find_one_mpk, parse_arguments, temporary_build_dir
 from quantize import INT8_GELUS, apply_mixed_precision, int8_gelus, quantization_config
+from sima_utils.data.data_generator import DataGenerator
 from surgery import COMPONENTS, INTERFACES
+from utils.compile_helpers import (
+    annotated_precisions,
+    audit_mpk,
+    channels_first,
+    check_profile_id,
+    cosine,
+    profile_parameters,
+    reference_outputs,
+    run_in_subprocess,
+    save_calibration_sets,
+    save_outputs,
+)
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "edgetam"
@@ -68,14 +68,12 @@ MODEL_ID = "edgetam"
 # components, on CHECK_FRAMES of its frames, and is not calibrated on.
 CALIBRATION_CLIPS = 12
 CHECK_FRAMES = 8
-# The terminal EV74 plugin only converts the MLA result to the float32 interface.
-OUTPUT_KERNELS = {"pass_through", "cast_transform", "dequantization_transform"}
 
 
 def compile_model(graphs: dict[str, Path], output_dir: Path, profile_id: str, dataset: Path | None) -> dict[str, Path]:
     """Track the calibration clips, then quantize, check and compile each component in its own process, in
     COMPONENTS order; return each component's audited MPK."""
-    parameters = _component_parameters(profile_id)
+    parameters = profile_parameters(MODEL_DIR, profile_id)
     check_profile_id(profile_id, parameters)
     if dataset is None:
         raise ValueError(
@@ -83,164 +81,103 @@ def compile_model(graphs: dict[str, Path], output_dir: Path, profile_id: str, da
         )
     if output_dir.exists():
         raise FileExistsError(f"output directory already exists: {output_dir}")
+
     sample_counts = {component: int(parameters[component]["calibration_samples"]) for component in COMPONENTS}
     with temporary_build_dir() as build_dir:
-        calibration_paths = save_calibration_sets(graphs, dataset, sample_counts, build_dir)
-        archives, graph_hashes = {}, {}
+        calibration_paths = save_calibration_sets(
+            graphs, dataset, CALIBRATION_CLIPS, sample_counts, CHECK_FRAMES, build_dir
+        )
+
+        # A component whose GELUs run in INT8 compiles a marked copy of its graph.
+        compiled_graphs = {
+            component: build_dir / f"{component}-annotated.onnx"
+            if int8_gelus(component, parameters[component])
+            else graphs[component]
+            for component in COMPONENTS
+        }
         for component in COMPONENTS:
-            build = ComponentBuild(
-                component=component,
+            run_in_subprocess(
+                compile_component,
+                component,
                 graph=graphs[component],
-                marked_graph=build_dir / f"{component}-annotated.onnx",
-                calibration=calibration_paths[component],
-                build_dir=build_dir / "mpk" / component,
+                compiled_graph=compiled_graphs[component],
                 profile_id=profile_id,
-                model_name=f"{MODEL_ID}_{profile_id}_{component}",
                 parameters=parameters[component],
+                calibration_path=calibration_paths[component],
+                build_dir=build_dir,
             )
-            run_in_process(build_component, build)
-            # Hash the graph the compiler imported: the marked copy when the GELUs run in INT8.
-            compiled_graph = build.marked_graph if int8_gelus(component, build.parameters) else build.graph
-            graph_hashes[component] = sha256_file(compiled_graph)[0]
-            built = find_one_mpk(build.build_dir)
-            archives[component] = output_dir / component / built.name
-            archives[component].parent.mkdir(parents=True)
-            shutil.copyfile(built, archives[component])
-        write_compile_outputs(output_dir, profile_id, archives, graph_hashes)
-    return archives
+
+        return save_outputs(build_dir, output_dir, MODEL_ID, profile_id, compiled_graphs)
 
 
-def save_calibration_sets(
-    graphs: dict[str, Path], dataset: Path, sample_counts: dict[str, int], build_dir: Path
-) -> dict[str, Path]:
-    """Save each component's CalibrationSet in build_dir and return the paths.
+def compile_component(
+    component: str,
+    graph: Path,
+    compiled_graph: Path,
+    profile_id: str,
+    parameters: dict[str, Any],
+    calibration_path: Path,
+    build_dir: Path,
+) -> None:
+    """Quantize one component, compare it with its FP32 graph, compile it into build_dir and audit its MPK.
 
-    The sets wait on disk and go out of scope here, so this process holds no calibration data while a component
-    builds.
+    The four components follow this one recipe. The mixed image encoder alone compiles a marked copy of its graph.
     """
-    paths = {}
-    for component, calibration in calibration_sets(
-        graphs, dataset, CALIBRATION_CLIPS, sample_counts, CHECK_FRAMES
-    ).items():
-        paths[component] = build_dir / f"{component}-calibration.pkl"
-        calibration.save(paths[component])
-    return paths
-
-
-def main() -> int:
-    arguments = parse_arguments(__doc__, MODEL_DIR)
-    image_encoder, memory_attention, mask_decoder, memory_encoder = arguments.models
-    graphs = {
-        "image_encoder": image_encoder,
-        "memory_attention": memory_attention,
-        "mask_decoder": mask_decoder,
-        "memory_encoder": memory_encoder,
-    }
-    archives = compile_model(graphs, arguments.output_dir, arguments.build_profile, arguments.dataset)
-    for component, archive in archives.items():
-        print(f"Compiled {component} MPK: {archive}", flush=True)
-    return 0
-
-
-@dataclass(frozen=True)
-class ComponentBuild:
-    """What the process that quantizes and compiles one component needs."""
-
-    component: str
-    graph: Path
-    # Where a component that runs its GELUs in INT8 writes its graph with them marked, in the temporary directory.
-    marked_graph: Path
-    calibration: Path
-    build_dir: Path
-    profile_id: str
-    model_name: str
-    parameters: dict[str, Any]
-
-
-def build_component(build: ComponentBuild) -> None:
-    """Quantize, check and compile one component into its build_dir."""
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
-    calibration = CalibrationSet.load(build.calibration)
-    quantized = quantize_component(build, calibration.samples)
-    check_against_fp32(quantized, build, calibration.checks)
-    compile_component(quantized, build)
+    calibration = CalibrationSet.load(calibration_path)
+
+    if int8_gelus(component, parameters):
+        mark_int8_gelus(component, graph, compiled_graph, profile_id)
+
+    quantized = quantize_component(component, compiled_graph, profile_id, parameters, calibration.samples)
+    if int8_gelus(component, parameters):
+        require_int8_gelus(quantized, component)
+
+    compare_with_fp32(quantized, component, graph, calibration.checks)
+
+    component_dir = build_dir / component
+    component_dir.mkdir()
+    quantized.compile(output_path=str(component_dir), log_level=compiler_log_level())
+    audit_mpk(find_one_mpk(component_dir), component)
 
 
-def quantize_component(build: ComponentBuild, samples: list[dict[str, np.ndarray]]) -> Any:
-    """Import the component's graph, with its GELUs marked INT8 if it runs them so, and quantize it on the samples."""
-    component, parameters = build.component, build.parameters
-    gelus = int8_gelus(component, parameters)
-    source = build.graph
-    if gelus:
-        converted = onnx.load(build.graph)
-        marked = apply_mixed_precision(converted, build.profile_id)
-        if marked is converted:
-            raise RuntimeError(f"{build.profile_id} runs the {component} GELUs in INT8, but none were marked")
-        source = build.marked_graph
-        onnx.save(marked, source)
-        marks = annotated_precisions(marked)
-        print(f"Marked {marks['int8']} {component} GELUs INT8 and the {marks['bfloat16']} operations after them BF16")
+def mark_int8_gelus(component: str, graph: Path, marked_graph: Path, profile_id: str) -> None:
+    """Write a copy of the converted graph with its GELUs marked INT8, for the compiler alone."""
+    converted = onnx.load(graph)
+    marked = apply_mixed_precision(converted, profile_id)
+    if marked is converted:
+        raise RuntimeError(f"{profile_id} runs the {component} GELUs in INT8, but none were marked")
+
+    onnx.save(marked, marked_graph)
+    marks = annotated_precisions(marked)
+    print(f"Marked {marks['int8']} {component} GELUs INT8 and the {marks['bfloat16']} operations after them BF16")
+
+
+def quantize_component(
+    component: str,
+    graph: Path,
+    profile_id: str,
+    parameters: dict[str, Any],
+    samples: list[dict[str, np.ndarray]],
+) -> Any:
+    """Import the graph the component compiles and quantize it on its calibration samples."""
     importer = onnx_source(
-        str(source),
-        shape_dict={key: tuple(shape) for key, shape in INTERFACES[component]["inputs"].items()},
+        str(graph),
+        shape_dict={name: tuple(shape) for name, shape in INTERFACES[component]["inputs"].items()},
         layout="NCHW",
         flexible_batch_size=False,
     )
+    arrays = prepare_calibration_data(component, samples)
+    calibration_data = convert_data_generator_to_iterable(
+        DataGenerator({InputName(name): values for name, values in arrays.items()})
+    )
+
     print(f"Quantizing {component} as {parameters['precision']} with {len(samples)} samples", flush=True)
-    try:
-        quantized = load_model(importer, target=gen2_target).quantize(
-            calibration_data=prepare_calibration_data(component, samples),
-            quantization_config=quantization_config(parameters),
-            model_name=build.model_name,
-            log_level=compiler_log_level(),
-        )
-    except SystemExit as error:
-        raise RuntimeError(f"quantizing {component} failed; the AFE log above names the cause") from error
-    if gelus:
-        require_int8_gelus(quantized, component)
-    return quantized
-
-
-def compile_component(quantized: Any, build: ComponentBuild) -> None:
-    """Compile the quantized component into build_dir and audit its MPK."""
-    build.build_dir.mkdir(parents=True)
-    try:
-        quantized.compile(output_path=str(build.build_dir), log_level=compiler_log_level())
-    except SystemExit as error:
-        raise RuntimeError(f"compiling {build.component} failed; the AFE log above names the cause") from error
-    audit_mpk(find_one_mpk(build.build_dir), build.component)
-
-
-def _component_parameters(profile_id: str) -> dict[str, dict[str, Any]]:
-    profiles = [profile for profile in load_metadata(MODEL_DIR)["build_profiles"] if profile["id"] == profile_id]
-    if len(profiles) != 1:
-        raise ValueError(f"model.yaml declares no build profile {profile_id!r}")
-    parameters = {binding["id"]: binding["parameters"] for binding in profiles[0]["components"]}
-    if list(parameters) != COMPONENTS:
-        raise ValueError(f"build profile {profile_id} must bind {', '.join(COMPONENTS)} in order")
-    return parameters
-
-
-def check_profile_id(profile_id: str, parameters: dict[str, dict[str, Any]]) -> None:
-    """The profile ID is each component's precision token, in component order and with a repeated token written once
-    (naming-conventions.yaml)."""
-    tokens = []
-    for component in COMPONENTS:
-        token = parameters[component]["precision"]
-        if not tokens or tokens[-1] != token:
-            tokens.append(token)
-    if profile_id != "_".join(tokens):
-        raise ValueError(f"build profile {profile_id!r} must be named {'_'.join(tokens)!r} after its precisions")
-
-
-def annotated_precisions(graph: onnx.ModelProto) -> Counter[str]:
-    """How many AnnotatePrecision nodes in graph give each precision."""
-    return Counter(
-        onnx.helper.get_attribute_value(attribute).decode()
-        for node in graph.graph.node
-        if node.op_type == "AnnotatePrecision"
-        for attribute in node.attribute
-        if attribute.name == "precision"
+    return load_model(importer, target=gen2_target).quantize(
+        calibration_data=calibration_data,
+        quantization_config=quantization_config(parameters),
+        model_name=f"{MODEL_ID}_{profile_id}_{component}",
+        log_level=compiler_log_level(),
     )
 
 
@@ -256,102 +193,39 @@ def require_int8_gelus(quantized: Any, component: str) -> None:
         raise RuntimeError(f"{gelus} of {INT8_GELUS[component][1]} {component} GELUs run in INT8")
 
 
-def check_against_fp32(quantized: Any, build: ComponentBuild, checks: list[dict[str, np.ndarray]]) -> None:
+def compare_with_fp32(quantized: Any, component: str, graph: Path, checks: list[dict[str, np.ndarray]]) -> None:
     """Print each quantized output's cosine with the FP32 graph's on the check clip; fail when one is not finite.
 
     The cosine is a diagnostic of one component on FP32 inputs. accuracy.py measures what the build profile's
     components do together.
     """
-    import onnxruntime as ort
+    outputs = INTERFACES[component]["outputs"]
+    expected = reference_outputs(graph, list(outputs), checks)
 
-    outputs = INTERFACES[build.component]["outputs"]
-    session = ort.InferenceSession(str(build.graph), providers=["CPUExecutionProvider"])
-    expected, actual = {key: [] for key in outputs}, {key: [] for key in outputs}
+    actual = {name: [] for name in outputs}
     for feeds in checks:
+        inputs = {InputName(name): channels_last(value) for name, value in feeds.items()}
         # JAX execution: the TensorFlow kernels of fast_mode have no CPU AvgPool3D, which the image encoder needs.
-        result = quantized.execute(
-            inputs={InputName(key): channels_last(value) for key, value in feeds.items()}, use_jax=True
-        )
-        for key, reference, value in zip(outputs, session.run(list(outputs), feeds), result):
-            expected[key].append(reference)
-            actual[key].append(channels_first(value, outputs[key]))
-    similarity = {key: cosine(np.stack(expected[key]), np.stack(actual[key])) for key in outputs}
-    print(f"{build.component} quantized/FP32 cosine on the check clip: {similarity}", flush=True)
+        values = quantized.execute(inputs=inputs, use_jax=True)
+        for (name, shape), value in zip(outputs.items(), values):
+            actual[name].append(channels_first(value, shape))
+
+    similarity = {name: cosine(expected[name], np.stack(actual[name])) for name in outputs}
+    print(f"{component} quantized/FP32 cosine on the check clip: {similarity}", flush=True)
     if not all(np.isfinite(value) for value in similarity.values()):
-        raise RuntimeError(f"{build.component} quantized outputs are not finite on the check clip: {similarity}")
+        raise RuntimeError(f"{component} quantized outputs are not finite on the check clip: {similarity}")
 
 
-def channels_first(value: np.ndarray, shape: list[int]) -> np.ndarray:
-    value = np.asarray(value, np.float32)
-    if len(shape) == 4:
-        value = value.reshape(shape[0], shape[2], shape[3], shape[1]).transpose(0, 3, 1, 2)
-    return value.reshape(shape)
+def main() -> int:
+    arguments = parse_arguments(__doc__, MODEL_DIR)
+    # parse_arguments returns the graphs in conversion.outputs order, which is COMPONENTS order.
+    graphs = dict(zip(COMPONENTS, arguments.models, strict=True))
 
+    archives = compile_model(graphs, arguments.output_dir, arguments.build_profile, arguments.dataset)
+    for component, archive in archives.items():
+        print(f"Compiled {component} MPK: {archive}", flush=True)
 
-def cosine(expected: np.ndarray, actual: np.ndarray) -> float:
-    expected, actual = expected.ravel().astype(np.float64), actual.ravel().astype(np.float64)
-    return float(expected @ actual / max(np.linalg.norm(expected) * np.linalg.norm(actual), 1e-12))
-
-
-def audit_mpk(archive: Path, component: str) -> None:
-    """Require the whole component on one MLA segment, with no host code, and its declared float32 interface."""
-    names, manifest = read_mpk_manifest(archive)
-    elfs = [name for name in names if name.endswith(".elf")]
-    # A shared object is host code, whatever plugin loads it.
-    shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
-    plugins = sorted(manifest.get("plugins", []), key=lambda item: item.get("sequence", 0))
-    processors = [str(plugin.get("processor", "")).upper() for plugin in plugins]
-    # Only the MLA and EV74 may run a plugin, so CPU, A65, APU and an unnamed processor all fail.
-    if len(elfs) != 1 or shared_objects or processors.count("MLA") != 1 or set(processors) - {"MLA", "EV74"}:
-        raise RuntimeError(
-            f"invalid {component} MPK: {len(elfs)} ELF(s), shared objects {shared_objects}, plugins run on {processors}"
-        )
-    interface = INTERFACES[component]
-    inputs = {node.get("name"): node.get("size") for node in manifest.get("input_nodes", [])}
-    expected = {name: int(np.prod(shape)) * 4 for name, shape in interface["inputs"].items()}
-    if inputs != expected:
-        raise RuntimeError(f"{component} MPK input interface {inputs}, expected {expected}")
-    terminal = plugins[-1] if plugins else {}
-    kernel = str(terminal.get("config_params", {}).get("kernel", ""))
-    outputs = sorted(node.get("size") for node in terminal.get("output_nodes", []))
-    if kernel not in OUTPUT_KERNELS or outputs != sorted(
-        int(np.prod(shape)) * 4 for shape in interface["outputs"].values()
-    ):
-        raise RuntimeError(f"{component} MPK output interface mismatch: kernel {kernel!r}, sizes {outputs}")
-
-
-def run_in_process(target: Callable[..., None], *arguments: Any) -> None:
-    """Run target in its own process, so the compiler's memory returns to the system after it.
-
-    A process that raises or is killed, as one out of memory is, exits with a nonzero code, which fails the build.
-    """
-    process = multiprocessing.get_context("spawn").Process(target=target, args=arguments)
-    process.start()
-    process.join()
-    if process.exitcode != 0:
-        raise RuntimeError(f"{target.__name__} failed with exit code {process.exitcode}")
-
-
-def write_compile_outputs(
-    output_dir: Path, profile_id: str, archives: dict[str, Path], graph_hashes: dict[str, str]
-) -> None:
-    manifest = {
-        "model_id": MODEL_ID,
-        "build_profile_id": profile_id,
-        "compile_invocation_id": profile_id,
-        "outputs": [
-            {
-                "component_id": component,
-                "mpk_path": f"{component}/{archives[component].name}",
-                "mpk_sha256": sha256_file(archives[component])[0],
-            }
-            for component in COMPONENTS
-        ],
-        "derived_graphs": [{"component_id": component, "sha256": graph_hashes[component]} for component in COMPONENTS],
-    }
-    (output_dir / "compile-outputs.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    return 0
 
 
 if __name__ == "__main__":

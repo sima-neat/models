@@ -23,33 +23,29 @@ baseline_accuracy.py scores the FP32 ONNX with this script's evaluate(), one pai
 
 from __future__ import annotations
 
-import argparse
-import contextlib
-import json
 import os
 import time
-from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
-import model_report
 import numpy as np
-from calibration import (
-    IMAGE_HEIGHT,
-    IMAGE_WIDTH,
-    Pair,
-    dataset_root,
-    features,
-    pairs_file,
-    split_of,
-    usable_pairs,
-)
+from calibration import IMAGE_HEIGHT, IMAGE_WIDTH, Pair, dataset_root, features, split_of, usable_pairs
 from model_inputs import subset
 from model_inputs.package import model_package
-from model_report import log
+from utils.accuracy_helpers import (
+    GroundTruth,
+    Image,
+    RunnerQueue,
+    log_progress,
+    original_pixels,
+    parse_args,
+    parse_mpks,
+    read_ground_truth,
+    read_images,
+    save_report,
+    scored,
+)
 
 # Host scoring can load without the DevKit runtime.
 try:
@@ -68,71 +64,12 @@ MIN_MATCHES = 5
 SCORERS = os.cpu_count() or 1
 # Overlap matcher work with pose scoring while holding at most four pairs of descriptors.
 QUEUE_DEPTH = 4
-PULL_TIMEOUT_MS = 120_000
-
-# A pairs line: both image names, both rotations, both 3x3 intrinsics and the 4x4 pose from image 0 to image 1.
-PAIR_FIELDS = 38
 
 # The dataset stores keypoints and descriptors in separate arrays for each image.
 ImageFeatures = tuple[np.ndarray, np.ndarray]
 MatchIndices = Callable[[ImageFeatures, ImageFeatures], np.ndarray]
 # A pair, both images' keypoints and its matched keypoint indices, in that order.
 MatchedPair = tuple[Pair, tuple[np.ndarray, np.ndarray], np.ndarray]
-
-
-@dataclass(frozen=True)
-class Image:
-    """An image's original size and the quarter turns its SuperPoint input was rotated by."""
-
-    width: int
-    height: int
-    rotation: int
-
-
-@dataclass(frozen=True)
-class GroundTruth:
-    """A pair's ground truth: each image's intrinsics, at its original size, and the pose from image 0 to image 1."""
-
-    intrinsics0: np.ndarray
-    intrinsics1: np.ndarray
-    pose: np.ndarray
-
-
-def read_images(root: Path) -> dict[str, Image]:
-    images = {}
-    for line in (root / "annotations" / "images.txt").read_text(encoding="utf-8").splitlines():
-        name, width, height, rotation, _ = line.split()
-        images[name] = Image(int(width), int(height), int(rotation) % 4)
-    return images
-
-
-def read_ground_truth(root: Path) -> dict[Pair, GroundTruth]:
-    truths = {}
-    for line in pairs_file(root).read_text(encoding="utf-8").splitlines():
-        fields = line.split()
-        if len(fields) != PAIR_FIELDS:
-            raise ValueError(f"a pairs line has {len(fields)} fields, expected {PAIR_FIELDS}: {line[:80]}")
-        # images.txt holds each image's rotation; the ground truth is the unrotated images'.
-        values = np.asarray(fields[4:], np.float64)
-        truths[Pair(fields[0], fields[1])] = GroundTruth(
-            values[:9].reshape(3, 3), values[9:18].reshape(3, 3), values[18:].reshape(4, 4)
-        )
-    return truths
-
-
-def original_pixels(keypoints: np.ndarray, image: Image) -> np.ndarray:
-    """Keypoints in pixels of SuperPoint's 640x480 input, in pixels of the original image. The input is the image
-    stretched to 640x480, or for an odd number of quarter turns to 480x640, then turned as numpy's rot90 turns it; the
-    turns are undone before the stretch."""
-    x, y = keypoints[:, 0], keypoints[:, 1]
-    width, height = (IMAGE_HEIGHT, IMAGE_WIDTH) if image.rotation % 2 else (IMAGE_WIDTH, IMAGE_HEIGHT)
-    if image.rotation == 1:
-        x, y = width - 1 - y, x
-    elif image.rotation == 2:
-        x, y = width - 1 - x, height - 1 - y
-    elif image.rotation == 3:
-        x, y = y, height - 1 - x
-    return np.stack([x * image.width / width, y * image.height / height], 1)
 
 
 def ransac_threshold(truth: GroundTruth, image0: Image, image1: Image) -> float:
@@ -224,74 +161,44 @@ def matched_pairs(root: Path, pairs: Sequence[Pair], match_indices: MatchIndices
         yield pair, (image0[0], image1[0]), match_indices(image0, image1)
 
 
-def predict(
-    matcher: LightglueSima, root: Path, pairs: Sequence[Pair], runners: contextlib.ExitStack
-) -> Iterator[MatchedPair]:
+def predict(matcher: LightglueSima, root: Path, pairs: Sequence[Pair], queue: RunnerQueue) -> Iterator[MatchedPair]:
     """Queue the pairs on the matcher's configured model and yield each pair's matches in pair order.
 
-    The runner returns outputs in push order, so each output belongs to the oldest pair in flight. A pair keeps its
-    input tensors until its output arrives, because the runner may still read them. The caller closes the runner after
-    scoring, outside the prediction timer.
+    The caller closes the queue after scoring, outside the prediction timer.
     """
 
     def collect() -> MatchedPair:
-        pair, keypoints, _ = in_flight[0]
-        sample = runner.pull(PULL_TIMEOUT_MS)
-        if sample is None or not sample.tensors:
-            raise RuntimeError(f"no output for pair {pair.name0} {pair.name1} within {PULL_TIMEOUT_MS} ms")
-
+        """Extract the oldest pair's matches from its assignment."""
+        (pair, keypoints), sample = queue.pull()
         if len(sample.tensors) != 1:
             raise RuntimeError(f"expected one LightGlue assignment tensor, got {len(sample.tensors)}")
 
         matches = matcher._matches(sample.tensors[0].to_numpy(copy=True))
-        in_flight.popleft()
 
         return pair, keypoints, matches.indices
-
-    options = pyneat.RunOptions()
-    options.queue_depth = QUEUE_DEPTH
-
-    in_flight: deque = deque()
-    runner = None
 
     for pair in pairs:
         image0, image1 = features(root, pair.name0), features(root, pair.name1)
         features0 = Features(*image0, image_size=(IMAGE_WIDTH, IMAGE_HEIGHT))
         features1 = Features(*image1, image_size=(IMAGE_WIDTH, IMAGE_HEIGHT))
         tensors = matcher.input_tensors(features0, features1)
-        if runner is None:
-            runner = matcher.model.build(tensors, run_options=options)
-            runners.callback(runner.close)
 
-        if len(in_flight) == QUEUE_DEPTH:
+        if queue.full:
             yield collect()
+        queue.push(tensors, (pair, (image0[0], image1[0])))
 
-        if not runner.push(tensors):
-            raise RuntimeError(f"the runner rejected pair {pair.name0} {pair.name1}")
-        in_flight.append((pair, (image0[0], image1[0]), tensors))
-
-    if runner is not None:
-        runner.close_input()
-        while in_flight:
-            yield collect()
+    queue.close_input()
+    while queue.in_flight:
+        yield collect()
 
 
 def pair_errors(root: Path, matched: Iterable[MatchedPair]) -> Iterator[tuple[float, int]]:
     """Each matched pair's pose error and match count, in pair order. The scorer threads work on earlier pairs while
     the next pair is matched."""
     images, truths = read_images(root), read_ground_truth(root)
+    items = ((images, pair, truths[pair], keypoints, indices) for pair, keypoints, indices in matched)
 
-    with ThreadPoolExecutor(SCORERS) as scorers:
-        pending: deque = deque()
-        for pair, keypoints, indices in matched:
-            pending.append(scorers.submit(pair_error, images, pair, truths[pair], keypoints, indices))
-
-            # Bound the number of pairs held in memory when the scorers fall behind.
-            if len(pending) > 2 * SCORERS:
-                yield pending.popleft().result()
-
-        while pending:
-            yield pending.popleft().result()
+    return scored(pair_error, items, SCORERS)
 
 
 def score(root: Path, pairs: Sequence[Pair], matched: Iterable[MatchedPair]) -> tuple[dict[str, float], float]:
@@ -302,10 +209,7 @@ def score(root: Path, pairs: Sequence[Pair], matched: Iterable[MatchedPair]) -> 
     for count, (error, matches) in enumerate(pair_errors(root, matched), start=1):
         errors.append(error)
         match_counts.append(matches)
-
-        if count == 1 or count % 500 == 0 or count == len(pairs):
-            ms_per_pair = (time.monotonic() - started) * 1000 / count
-            log(f"{count}/{len(pairs)} pairs, {ms_per_pair:.0f} ms/pair")
+        log_progress(count, len(pairs), started)
 
     if not errors:
         raise ValueError(f"cannot score pose AUC without usable pairs in {root}")
@@ -323,30 +227,6 @@ def evaluate(root: Path, pairs: Sequence[Pair], match_indices: MatchIndices) -> 
     return score(root, pairs, matched_pairs(root, pairs, match_indices))
 
 
-def parse_mpks(values: list[str]) -> Path:
-    if len(values) != 1 or not values[0].startswith("model=") or values[0] == "model=":
-        raise SystemExit("--mpk must name exactly model=<path>")
-
-    return Path(values[0].removeprefix("model="))
-
-
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="yfcc100m-superpoint-open-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many usable pairs")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, directory = args.dataset.partition("=")
-    if not args.dataset_id or not directory:
-        parser.error("--dataset must be <id>=<extracted directory>")
-
-    args.dataset_dir = Path(directory)
-
-    return args
-
-
 def load_dataset(directory: Path, limit: int | None) -> tuple[Path, list[Pair], int]:
     """Sample only pairs that have the required keypoint count in both images."""
     root = dataset_root(directory)
@@ -357,35 +237,30 @@ def load_dataset(directory: Path, limit: int | None) -> tuple[Path, list[Pair], 
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    args = parse_args(argv, __doc__, "yfcc100m-superpoint-open-val=<extracted directory>")
     mpk = parse_mpks(args.mpk)
     root, pairs, available = load_dataset(args.dataset_dir, args.limit)
+
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
 
     with (
         model_package("lightglue_sima", {"model": mpk}) as model_package_dir,
         LightglueSima(model_package_dir) as matcher,
-        contextlib.ExitStack() as runners,
+        RunnerQueue(matcher.model, options) as queue,
     ):
         started = time.monotonic()
-        metrics, mean_matches = score(root, pairs, predict(matcher, root, pairs, runners))
+        metrics, mean_matches = score(root, pairs, predict(matcher, root, pairs, queue))
         elapsed = time.monotonic() - started
 
-    report = model_report.from_accuracy(
-        {
-            args.dataset_id: {
-                "metrics": metrics,
-                "split": split_of(root),
-                "evaluated_samples": len(pairs),
-                "available_samples": available,
-                "details": {"inference_seconds": round(elapsed, 1), "mean_matches": round(mean_matches, 1)},
-            },
-        }
+    save_report(
+        args,
+        metrics,
+        split=split_of(root),
+        evaluated_samples=len(pairs),
+        available_samples=available,
+        details={"inference_seconds": round(elapsed, 1), "mean_matches": round(mean_matches, 1)},
     )
-    report.save(args.output)
-
-    measured = report.document["datasets"][args.dataset_id]["metrics"]
-    rounded = {name: round(value, 4) for name, value in measured.items()}
-    print(json.dumps(rounded))
 
     return 0
 

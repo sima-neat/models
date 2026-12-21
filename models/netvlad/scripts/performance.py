@@ -15,48 +15,16 @@ profile, replace w8a8_mixed in the paths.
 
 from __future__ import annotations
 
-import argparse
-import random
-from pathlib import Path
-
 import model_report
 import numpy as np
 import pyneat
 from inference import Netvlad
-from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH
 from model_inputs.package import model_package
+from utils.performance_helpers import load_inputs, parse_args
 
 # pitts30k-val keeps every database and query JPEG under images/.
 IMAGES = "images"
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mpk", type=Path, required=True, help="compiled model archive")
-    parser.add_argument("--dataset", required=True, help="pitts30k-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--resources", help="directory holding the package's licenses folder (unused)")
-    args = parser.parse_args(argv)
-
-    args.dataset_id, _, dataset_dir = args.dataset.partition("=")
-    if not args.dataset_id or not dataset_dir:
-        parser.error("--dataset must be <id>=<extracted directory>")
-
-    args.dataset_dir = Path(dataset_dir)
-
-    return args
-
-
-def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
-    """Choose a reproducible Pittsburgh image and letterbox it into a 720p frame."""
-    images = sorted((dataset / IMAGES).rglob("*.jpg"))
-    if not images:
-        raise SystemExit(f"{dataset} has no images under {IMAGES}/")
-
-    image = random.Random(0).choice(images)
-    frame = letterbox_to_720p(read_rgb(image))
-
-    return image, frame
 
 
 def benchmark(extractor: Netvlad, frame: np.ndarray, image_name: str) -> model_report.Report:
@@ -81,8 +49,8 @@ def benchmark(extractor: Netvlad, frame: np.ndarray, image_name: str) -> model_r
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    image, frame = load_inputs(args.dataset_dir)
+    args = parse_args(__doc__, argv)
+    image, frame = load_inputs(args.dataset_dir, IMAGES)
 
     with model_package("netvlad", {"model": args.mpk}) as model_package_dir:
         with Netvlad(model_package_dir) as extractor:
