@@ -11,6 +11,7 @@ import onnx
 import pytest
 from model_registry.dependencies import onnx_opset_version
 from model_registry.model import load_model as load_metadata
+from model_utils.onnx_graph import synthetic_input, validate_export
 
 OPSET = onnx_opset_version()
 MODEL_DIR = Path(__file__).resolve().parents[2]
@@ -52,12 +53,14 @@ def interface_fixture(surgery: ModuleType, case: str) -> onnx.ModelProto:
 def test_fixed_onnx_interface(tmp_path: Path, case: str, surgery: ModuleType) -> None:
     path = tmp_path / "model.onnx"
     onnx.save(interface_fixture(surgery, case), path)
+    inputs = {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]}
+    outputs = {name: surgery.INTERFACE[name] for name in surgery.OUTPUTS}
 
     if case == "valid":
-        surgery.validate_export(path)
+        validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            surgery.validate_export(path)
+            validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_hugging_face_file_set(converter: ModuleType) -> None:
@@ -123,7 +126,7 @@ def test_the_rebuilt_network_equals_anomalibs_patchcore_embedding(
                 module.running_var.uniform_(0.5, 1.5)
     checkpoint = tmp_path / "model.safetensors"
     safetensors.save_file({name: value.contiguous() for name, value in model.state_dict().items()}, checkpoint)
-    pixels = torch.from_numpy(surgery.synthetic(123))
+    pixels = torch.from_numpy(synthetic_input(123, surgery.INTERFACE[surgery.INPUT]))
 
     with torch.inference_mode():
         rebuilt = surgery.load_network(checkpoint)(pixels)
@@ -139,12 +142,16 @@ def test_converted_graph_keeps_the_interface_and_gives_varied_patch_features(
     import onnxruntime as ort
 
     model = onnx.load(converted)
-    image = surgery.synthetic(0)
+    image = synthetic_input(0, surgery.INTERFACE[surgery.INPUT])
     session = ort.InferenceSession(str(converted), providers=["CPUExecutionProvider"])
 
     (features,) = session.run(list(surgery.OUTPUTS), {surgery.INPUT: image})
 
-    surgery.validate_export(converted)
+    validate_export(
+        converted,
+        {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]},
+        {name: surgery.INTERFACE[name] for name in surgery.OUTPUTS},
+    )
     assert [(opset.domain, opset.version) for opset in model.opset_import] == [("", OPSET)]
     # The cut ends at layer3: no layer4, pooling to a vector, or classifier remain.
     assert {node.op_type for node in model.graph.node}.isdisjoint({"Gemm", "GlobalAveragePool", "Flatten"})

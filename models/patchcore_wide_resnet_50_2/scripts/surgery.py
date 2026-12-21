@@ -12,9 +12,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants, synthetic_input, validate_export
 
 INPUT = "pixel_values"
 OUTPUTS = ("patch_features",)
@@ -23,7 +22,30 @@ LAYER3_CHANNELS = 1024
 FEATURES = LAYER2_CHANNELS + LAYER3_CHANNELS
 GRID = 28
 INTERFACE = {INPUT: [1, 3, 224, 224], OUTPUTS[0]: [1, FEATURES, GRID, GRID]}
-SEEDS = range(123, 127)
+# The seed of the input torch traces the export with.
+EXPORT_SEED = 123
+
+
+def prepare_model(source: Path, output_dir: Path) -> Path:
+    """Rebuild the network from the checkpoint, export it to model.onnx in output_dir with its constants folded, and
+    check its interface. Returns the graph's path."""
+    import torch
+
+    network = load_network(source)
+    graph = output_dir / "model.onnx"
+    with torch.inference_mode():
+        torch.onnx.export(
+            network,
+            (torch.from_numpy(synthetic_input(EXPORT_SEED, INTERFACE[INPUT])),),
+            str(graph),
+            input_names=[INPUT],
+            output_names=list(OUTPUTS),
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    fold_constants(graph, {INPUT: INTERFACE[INPUT]})
+    validate_export(graph, {INPUT: INTERFACE[INPUT]}, {name: INTERFACE[name] for name in OUTPUTS})
+    return graph
 
 
 def build_network() -> Any:
@@ -60,59 +82,3 @@ def load_network(checkpoint: Path) -> Any:
     # strict=True raises on any missing or unexpected weight.
     network.backbone.load_state_dict(load_file(checkpoint), strict=True)
     return network.eval()
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected the input {INPUT} and the outputs {OUTPUTS}, found {[v.name for v in values]}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}: {shape}, expected {INTERFACE[value.name]}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("The export must be one self-contained ONNX file")
-
-
-def fold_constants(path: Path) -> None:
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={INPUT: INTERFACE[INPUT]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded export")
-    onnx.save(model, path)
-
-
-def synthetic(seed: int) -> np.ndarray:
-    return np.random.RandomState(seed).standard_normal(INTERFACE[INPUT]).astype(np.float32)
-
-
-def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Rebuild the network from the checkpoint, export it to model.onnx in output_dir with its constants folded, and
-    check its interface. Returns the graph's path."""
-    import torch
-
-    network = load_network(source)
-    graph = output_dir / "model.onnx"
-    with torch.inference_mode():
-        torch.onnx.export(
-            network,
-            (torch.from_numpy(synthetic(SEEDS.start)),),
-            str(graph),
-            input_names=[INPUT],
-            output_names=list(OUTPUTS),
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(graph)
-    validate_export(graph)
-    return graph
