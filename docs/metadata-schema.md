@@ -491,8 +491,8 @@ accuracy:
 
 | Field | Meaning |
 | --- | --- |
-| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. |
-| `samples` | Optional. A positive whole number. CI passes it to `accuracy.py` as `--limit`, and the script scores that many samples of each dataset. Every script draws them with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its 45-minute limit, which `benchmark-job` in `tools/model_registry/cli.py` sets for a compiled model. Changing it measures accuracy again. |
+| `datasets` | Dataset Registry pins; the stage resolves each on the DevKit and evaluates the model on all of them in one run. Each goes by its source ID, such as `imagenet-2012-val`. A pin may add `samples`. |
+| `datasets[].samples` | Optional. A positive whole number: CI has the script score that many samples of the dataset, drawn with `sample` from [`tools/model_inputs/subset.py`](../tools/model_inputs/subset.py), the same seeded draw for every model. A script whose evaluation protocol counts whole classes or pairs draws whole ones. DINO's `samples` is therefore a multiple of the 50 images in each ImageNet class, and `5000` scores 100 classes. A PyNeat `accuracy.py` takes one `--limit` for all its datasets, so every dataset that sets `samples` sets the same one, which `model-registry validate` checks. Keep it no larger than the smallest dataset the model evaluates, because the script stops with an error when a dataset holds fewer. The speech models that score LibriSpeech beside FLEURS are the exception: they clamp `--limit` to each dataset's size, so FLEURS, which sets no `samples`, stays whole beside a capped LibriSpeech sample. An LLM or VLM gets `--limit <name>=<samples>` for each dataset, and a smaller `samples` answers a subset of the questions a larger one answers ([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). Omitted, the script scores every sample its protocol scores, and CI fails an accuracy run that scores fewer. Set it when the full split would keep the benchmark job past its limit: 45 minutes for a compiled model, and 4 hours for each accuracy dataset of an LLM or VLM, as `benchmark-job` in `tools/model_registry/cli.py` sets. Changing it measures accuracy again. |
 | `build_profiles` | Optional; the profiles measured. Omitted, every profile is measured. |
 
 The metrics each dataset's result must hold come from
@@ -554,6 +554,9 @@ feeds the fingerprints.
 
 - `published` (the default): scores the source model's authors published,
   copied by hand from a pinned page.
+- `baseline` records what `scripts/baseline_accuracy.py` measured on the source checkpoint.
+  Record the precision in `conditions`. For [GenAI baselines](local-accuracy-development.md#genai-baseline)
+  the script runs the original checkpoint in BF16.
 - `fp32_baseline`: what the FP32 source model scores on the package's own
   inputs, measured on a host by the model's `scripts/fp32_baseline_accuracy.py`.
   Use it when no published score matches the package's setup. Match the
@@ -563,17 +566,18 @@ feeds the fingerprints.
   without gating the 8% reference check. No stage runs the script, and it is
   not a compile input.
 
+A dataset can have only one measured baseline.
 The model page shows each measured score with its difference from one reference on
-the same dataset: the FP32 baseline, or the published score when the dataset has no
+the same dataset: the measured baseline, or the published score when the dataset has no
 baseline. The developer UI also lists each origin under its own label,
-**Published** or **FP32 baseline**. When no build has an accuracy report yet, the
+**Published**, **Baseline** or **FP32 baseline**. When no build has an accuracy report yet, the
 page shows the reference scores on their own. Each entry has:
 
 | Field | Meaning |
 | --- | --- |
-| `origin` | `published` or `fp32_baseline`; `published` when left out. |
+| `origin` | `published` (default), `baseline` or `fp32_baseline`. |
 | `source` | For a published entry: HTTPS URL of the page that prints the scores, pinned to a commit or revision. |
-| `script` | For an FP32 baseline: `scripts/fp32_baseline_accuracy.py`, which measured it. |
+| `script` | Use `scripts/baseline_accuracy.py` for `baseline` or `scripts/fp32_baseline_accuracy.py` for `fp32_baseline`. |
 | `dataset` | `id` and `split` of the evaluation set, such as `{id: coco-2017, split: val}`. |
 | `conditions` | How the scores were measured, such as input size, preprocessing, and precision. |
 | `note` | Optional caveat a reader needs, such as a split the source does not name. Required when `accuracy_gate` is `false`. |
@@ -602,7 +606,11 @@ beside a measured one only when both name the same dataset `id`. The field
 feeds no fingerprint, so editing it reruns nothing. `model-registry validate` and
 the DevKit accuracy test compare each build profile's accuracy with it, as
 [comment out a variant far below its reference score](adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)
-describes.
+describes. The FP32 baseline on a dataset is that comparison's reference. When a
+dataset has none, the published score on the split the model evaluates is, so a
+published score measured under a protocol the package cannot match fails the
+test until the baseline exists. Measure the baseline before the first run on
+such a dataset.
 
 When a published entry scores a metric the package measures on the same dataset `id` but
 comes from a different test, such as other preprocessing or another protocol, comment it

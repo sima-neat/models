@@ -1,0 +1,5 @@
+# What every model evaluating its accuracy on LibriSpeech must report, by the model's task. The registered variant, val,
+# is test-other, the harder English split; requirements apply to every variant, so a test-clean one would share this file.
+name: LibriSpeech
+required_metrics:
+  automatic_speech_recognition: [wer]

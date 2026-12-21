@@ -39,8 +39,8 @@ depends on.
   tooling convert the same inputs to a different model. Planning then fails
   until Vulcan Model Convert reruns for every conversion-backed model.
 - For an ONNX model, every `.py` and `.sh` file under `models/<id>/scripts/` is a
-  compile input, except `convert.py`, `performance.py`, `accuracy.py`, and
-  `fp32_baseline_accuracy.py` (`NON_COMPILE_SCRIPTS`). Editing a comment in a
+  compile input, except `convert.py`, `performance.py`, `accuracy.py`,
+  `baseline_accuracy.py` and `fp32_baseline_accuracy.py` (`NON_COMPILE_SCRIPTS`). Editing a comment in a
   compile input recompiles and then remeasures the model.
 - No fingerprint reads a model's `README.md`, `hero.png`, `tests/`, its `license`
   field, the taxonomy, `docs/`, `agents/`, `skills/`, or `AGENTS.md`. Editing them
@@ -56,11 +56,12 @@ fingerprint inputs of every model: `scripts/run_model_compilation.sh`, the compi
 `tools/model_registry/model.py`, the image listing in `tools/model_inputs/images.py`,
 `scripts/unpack_benchmark_datasets.sh`, and the other entries of `COMPILE_TOOLING`,
 `BOARD_STAGE_TOOLING`, `PERFORMANCE_TOOLING`, and `ACCURACY_TOOLING` in `fingerprints.py`, the
-compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Five
+compiler pin, the Core runtime target, and `FINGERPRINT_VERSION` in `conversion.py`. Six
 more lists there each cover part of the models: `FIDELITY_TOOLING` recompiles each model that
 declares `numerical_fidelity`, `FRAME_TOOLING`, the benchmark frame in
 `tools/model_inputs/frame.py`, remeasures the performance of each model PyNeat measures,
-`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
+`LLIMA_PERFORMANCE_TOOLING` that of each model MoLE measures, `LLIMA_ACCURACY_TOOLING` the accuracy
+of each model MoLE measures, `SPEECH_PERFORMANCE_TOOLING`, the
 shared speech timing and recording reader, that of each model with the task
 `automatic_speech_recognition`, and `SPEECH_ACCURACY_TOOLING`, the recording reader, the
 transcription loop and the transcript scorer, remeasures the accuracy of each model whose accuracy
@@ -207,7 +208,8 @@ later or never. Apply them while you write.
   credentials, or downloads. They take verified local paths: `--mpk`, or `--deployment` for
   a build packaged as a deployment folder, `--dataset`, `--output`, and `--resources` when
   the model declares supporting files. `accuracy.py` also takes `--limit`, the size of
-  the seeded sample to score. `model_report` needs only the Python standard library,
+  the seeded sample to score, or for an LLM or VLM one `--limit <dataset name>=<count>` per
+  dataset that sets `samples`. `model_report` needs only the Python standard library,
   and `model_inputs` only what PyNeat's environment has, so a customer copies both to a
   DevKit beside the model folder.
 - **Check each output of a model that declares `accuracy` or `numerical_fidelity`.** Each
@@ -234,16 +236,32 @@ later or never. Apply them while you write.
   change that remeasures every model, because an edit to `accuracy.py` or `performance.py`
   reruns that model's stage.
 - **A task whose models must compare measures through one shared module per stage.** Speech
-  recognition is that task today. Every model with the task `automatic_speech_recognition`
+  recognition and LLM and VLM performance and accuracy are those tasks today. The
+  `performance.py` of every LLM and VLM that MoLE measures parses its arguments and calls
+  `measure` from `tools/model_report/generation_benchmark.py`, and every ordinary or every
+  speculative one holds the same code, which `tests/test_llima_benchmark.py` checks. A model
+  script never imports a shared module's `main`. The `accuracy.py` of every LLM
+  and VLM that MoLE scores holds the same code: it parses its arguments and passes the datasets
+  `model.yaml` declares to `evaluate` in `tools/model_report/genai_accuracy.py`, which holds the
+  seeded question selection, the prompts, and the scorer of each dataset. A model declares the
+  same pin for a dataset as every other model that scores it, and its `samples` answers a
+  subset or a superset of every other model's questions, so scores share the smaller set.
+  `tests/test_genai_accuracy.py` fails a model whose script, pin, or questions break this. Every model with the task `automatic_speech_recognition`
   times its recordings with `measure_transcription` and writes its report with `report` from
   `tools/model_report/speech_performance.py`, runs its accuracy recordings with
   `transcribe_recordings` from `speech_accuracy.py`, and scores them with `error_rates` from
   `speech_error_rates.py`. `tests/test_speech_models.py` fails a speech model whose script
   does not call them. A model that measures FLEURS selects and reads its recordings with
-  `tools/model_inputs/fleurs.py`, whose `sample` is the speech form of the shared seeded draw.
-  The scorer is shared here, unlike the rule above, because two speech models compare only when
-  both transcribe the same recordings and count the same errors. The model keeps what is its
-  own: a `Transcriber` whose
+  `tools/model_inputs/fleurs.py`, and one that measures LibriSpeech with
+  `tools/model_inputs/librispeech.py`, and draws its `--limit` sample with `subset.sample`.
+  The sample selection and the scorer are shared here, unlike the rule above,
+  because two speech models compare only when both transcribe the same recordings and count the
+  same errors. `fleurs.py` is an input of both speech stages of every speech model.
+  `librispeech.py` is an input of the accuracy stage of a model whose accuracy datasets include
+  `librispeech` only (`DATASET_READER_TOOLING` in `fingerprints.py`), so a change to it reruns
+  no other model. A model that scores several datasets takes one `--dataset <name>=<directory>`
+  per dataset and applies `--limit` to each, clamped to the dataset's size, so FLEURS stays
+  whole beside a capped LibriSpeech sample. The model keeps what is its own: a `Transcriber` whose
   `transcribe(audio)` starts from fresh state and yields a `Step` after each step: the text so
   far, the seconds the step took, and the seconds of its features, encoder, and decoder
   stages, which a `StageClock` from `speech_transcript.py` times. A model that cannot time

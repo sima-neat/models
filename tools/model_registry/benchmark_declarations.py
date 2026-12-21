@@ -1,5 +1,5 @@
 """A model's benchmark declarations: what scripts/performance.py and scripts/accuracy.py must report, and for
-which build profiles, plus the reference scores its authors published.
+which build profiles, plus reference scores for the source model.
 
 datasets/<id>.yaml says which accuracy metrics every model must report on that dataset, by the model's task, so
 model.yaml names only the datasets accuracy evaluates.
@@ -19,8 +19,11 @@ from .errors import ValidationError
 
 BENCHMARK_STAGES = ("performance", "accuracy")
 SCRIPTS = {"performance": "scripts/performance.py", "accuracy": "scripts/accuracy.py"}
-# An optional host script that measures a reference_metrics entry with origin fp32_baseline; no stage runs it.
-FP32_BASELINE_SCRIPT = "scripts/fp32_baseline_accuracy.py"
+# Host scripts for reference_metrics. No compile or DevKit stage runs them.
+BASELINE_SCRIPTS = {
+    "baseline": "scripts/baseline_accuracy.py",
+    "fp32_baseline": "scripts/fp32_baseline_accuracy.py",
+}
 ACCURACY_REQUIREMENTS = "scripts/requirements-accuracy.txt"
 PERFORMANCE_REQUIREMENTS = "scripts/requirements-performance.txt"
 DATASET_REQUIREMENTS_DIR = "datasets"
@@ -115,22 +118,34 @@ def validate_benchmark_declarations(model: dict[str, Any], directory: Path) -> N
         profile.get("benchmark_baseline") for profile in model["build_profiles"]
     ):
         raise ValidationError(f"{directory}: performance.samples needs a build profile with a benchmark_baseline")
-    datasets = {dataset["id"] for dataset in model.get("accuracy", {}).get("datasets", {}).values()}
-    _validate_reference_metrics(model.get("reference_metrics", []), datasets, directory)
+    datasets = model.get("accuracy", {}).get("datasets", {})
+    # A PyNeat accuracy.py takes one --limit for all its datasets, so run_model_accuracy.sh passes it one count. A
+    # dataset without samples is scored whole: check-accuracy-samples fails a run that capped it.
+    declared_samples = {pin["samples"] for pin in datasets.values() if "samples" in pin}
+    if benchmark_runner(model) == "pyneat" and len(declared_samples) > 1:
+        declared = ", ".join(f"{name}: {pin['samples']}" for name, pin in datasets.items() if "samples" in pin)
+        raise ValidationError(f"{directory}: accuracy datasets declare different samples ({declared}); a PyNeat "
+                              "accuracy.py takes one --limit, so every dataset that declares samples declares the "
+                              "same one")
+    _validate_reference_metrics(model.get("reference_metrics", []), {pin["id"] for pin in datasets.values()}, directory)
 
 
 def _validate_reference_metrics(entries: list[dict[str, Any]], datasets: set[str], directory: Path) -> None:
     """Each reference score names an accuracy metric, in the metric's unit, at most once per origin and dataset.
 
-    An FP32 baseline is measured on one of the model's accuracy datasets by the model's baseline script.
+    Only one baseline can decide the reference check for a dataset.
     """
+    baseline_datasets: set[str] = set()
     seen: set[tuple[str, str, str]] = set()
     for index, entry in enumerate(entries):
         label = f"{directory}: reference_metrics[{index}]"
         origin, dataset = entry.get("origin", "published"), entry["dataset"]["id"]
-        if origin == "fp32_baseline":
+        if origin in BASELINE_SCRIPTS:
             if dataset not in datasets:
-                raise ValidationError(f"{label}: the FP32 baseline's dataset {dataset} is not an accuracy dataset")
+                raise ValidationError(f"{label}: the baseline's dataset {dataset} is not an accuracy dataset")
+            if dataset in baseline_datasets:
+                raise ValidationError(f"{label}: {dataset} already has a baseline")
+            baseline_datasets.add(dataset)
             if not (directory / entry["script"]).is_file():
                 raise ValidationError(f"{label}: needs {entry['script']}")
         for name, value in entry["metrics"].items():

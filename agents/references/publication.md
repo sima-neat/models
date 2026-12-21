@@ -115,7 +115,7 @@ not report fields. Publication records them on the run.
 
 | Report | Requirement |
 | --- | --- |
-| accuracy | exactly the datasets `model.yaml` declares, each with the metrics its `datasets/<id>.yaml` requires for the model's tasks, and every score within its metric's bounds |
+| accuracy | exactly the datasets `model.yaml` declares, each with the metrics its `datasets/<id>.yaml` requires for the model's tasks, and every score within its metric's bounds. A report from MoLE names `llima` and `mole` as its runtime, and the run records LLiMa as its toolchain and the board's `sima-lmm` packages as its environment |
 | performance, whole model | every metric `metrics.json` marks `required`, and the components in `model.yaml` order. A model of several components also measures each component alone, with the required metrics under `components.<id>.metrics`; a single-component report has no component metrics |
 | performance of a speech recognition model | `rtfx`, `latency_avg_ms`, and `avg_power_watts` (`REQUIRED_SPEECH_PERFORMANCE_METRICS`) in place of the `required` metrics, and the components in `model.yaml` order |
 | performance, `scope: components` | the required metrics for each component |
