@@ -376,8 +376,9 @@ def test_cli_prints_the_matches_of_the_paired_extractors_features(
     package.mkdir()
     (package / "superglue_outdoor_w8a8_mixed_mpk.tar.gz").touch()
     images = [tmp_path / "a.png", tmp_path / "b.png"]
-    for path, value in zip(images, (20, 70), strict=True):
-        assert cv2.imwrite(str(path), np.full((10, 12, 3), value, np.uint8))
+    # A landscape and a portrait image, so neither one's size covers both.
+    for path, value, size in zip(images, (20, 70), ((800, 1600), (1500, 700)), strict=True):
+        assert cv2.imwrite(str(path), np.full((*size, 3), value, np.uint8))
     # SuperPoint scores image A's keypoints 0.2 and image B's 0.7.
     results = []
     for value in (20, 70):
@@ -387,7 +388,7 @@ def test_cli_prints_the_matches_of_the_paired_extractors_features(
         decoded.descriptors.to_numpy.return_value = np.full((512, 256), 1 / 16, np.float32)
         results.append([decoded])
     pyneat.decode_superpoint.side_effect = results
-    pyneat.Tensor.from_numpy.side_effect = lambda array, copy: array
+    pyneat.Tensor.from_numpy.side_effect = lambda array, **options: array
     couplings = np.zeros((1, 513, 513), np.float32)
     couplings[0, 3, 10] = 12.0
     extractor, matcher = MagicMock(), MagicMock()
@@ -401,6 +402,7 @@ def test_cli_prints_the_matches_of_the_paired_extractors_features(
     assert capsys.readouterr().out == "matches=1\n"
     options = pyneat.Model.call_args_list[0].args[1]
     assert (options.top_k, options.superpoint.profile) == (512, pyneat.SuperPointProfile.LightGlueV1)
+    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (1600, 1500)
     first, second = extractor.build.return_value.run.call_args_list
     assert first.args[0][0].mean() < second.args[0][0].mean()
     tensors = matcher.build.return_value.run.call_args.args[0]

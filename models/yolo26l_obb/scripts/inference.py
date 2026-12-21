@@ -7,8 +7,8 @@ Activate the PyNeat environment and unzip the model package into obb/. Then run
 Each line lists a detection scoring at least 0.25: its DOTA class name, score, rotated box as centre x, centre y,
 width, height in image pixels and angle in radians, and its four corners.
 
-The image is cut into overlapping 1024x1024 windows. OpenCV letterboxes each window on the CPU, the MPK runs the
-network, and NumPy decodes each window's head outputs and merges the windows' detections.
+The image is cut into overlapping 1024x1024 windows. Neat letterboxes each window, runs the network and decodes its
+rotated boxes. NumPy then merges the windows' detections.
 """
 
 # Copied from models/yolo26n_obb/scripts/inference.py
@@ -24,7 +24,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-# The FP32 baseline decodes and merges windows on hosts without PyNeat.
+# The FP32 baseline cuts and merges windows on hosts without PyNeat.
 try:
     import pyneat
 except ModuleNotFoundError as error:
@@ -41,15 +41,6 @@ CLASSES = (
     "plane ship storage-tank baseball-diamond tennis-court basketball-court ground-track-field harbor "
     "bridge large-vehicle small-vehicle helicopter roundabout soccer-ball-field swimming-pool"
 ).split()
-STRIDES = (8, 16, 32)
-# The MPK returns bbox_0..2, class_logit_0..2 then angle_0..2 in NHWC. Anchors are the grid-cell centres of each
-# level, row-major from stride 8 to stride 32, as Ultralytics' make_anchors lays them out.
-GRIDS = [IMAGE_SIZE // stride for stride in STRIDES]
-OUTPUT_SHAPES = [(1, size, size, channels) for channels in (4, len(CLASSES), 1) for size in GRIDS]
-ANCHORS = np.concatenate(
-    [np.stack(np.meshgrid(np.arange(size) + 0.5, np.arange(size) + 0.5), axis=-1).reshape(-1, 2) for size in GRIDS]
-)
-ANCHOR_STRIDES = np.repeat(STRIDES, [size * size for size in GRIDS])[:, None]
 # The CLI prints only confident detections. infer() returns every kept detection, as DOTA scoring needs.
 DISPLAY_SCORE = 0.25
 
@@ -57,34 +48,47 @@ DISPLAY_SCORE = 0.25
 class Yolo26lObb:
     """Runs YOLO26l-obb rotated-box detection on whole aerial images on a Modalix DevKit.
 
-    infer() takes a whole image and returns merged detections. tile_windows(), window_tensor() and decode_window()
-    expose the steps it runs for each window.
+    infer() takes a whole image and returns merged detections. tile_windows(), window_image() and merge() expose its
+    CPU steps, so the host baseline runs the same ones.
 
     Attributes:
-        model: pyneat.Model of the compiled network. It takes one letterboxed 1024x1024 float32 window from
-            window_tensor() and returns the raw head outputs, which decode_window() turns into rotated boxes.
+        model: Configured pyneat.Model with Neat letterbox preprocessing and YoloV26Obb box decode. It takes one RGB
+            window from window_image().
     """
 
     # Ultralytics' end-to-end selection and oriented-box validation settings: the best 300 anchor/class pairs
     # scoring above 0.01, the confidence its validator sets for the obb task.
     TOP_K = 300
     SCORE_THRESHOLD = 0.01
-    # The decoder skips logits at or below this floor. They can never reach SCORE_THRESHOLD:
-    LOGIT_FLOOR = -4.6  # sigmoid(-4.6) is about 0.00995.
     # Ultralytics merges the windows of an image with Fast-NMS on probabilistic IoU at 0.3, one class at a time.
     MERGE_IOU = 0.3
     # Fast-NMS compares at most this many boxes at a time against every higher-scoring box, to bound memory.
     MERGE_BLOCK = 256
 
     def __init__(self, model_package_dir: str | Path) -> None:
-        """Loads the model package. The runner is built on the first infer() call.
+        """Loads the model package and configures Neat preprocessing and box decode.
 
         Args:
             model_package_dir: Directory created by unzipping the downloaded model package.
         """
         mpk = self._find_mpk(Path(model_package_dir))
 
-        self.model = pyneat.Model(str(mpk))
+        options = pyneat.ModelOptions()
+
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = IMAGE_SIZE
+        options.preprocess.input_max_height = IMAGE_SIZE
+        options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
+        options.preprocess.resize.enable = pyneat.AutoFlag.On
+        # The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
+        options.preprocess.normalize.has_explicit_stats = True
+
+        # YoloV26Obb takes no NMS threshold. The end-to-end head is trained to give one box per object.
+        options.decode_type = pyneat.BoxDecodeType.YoloV26Obb
+        options.top_k = self.TOP_K
+        options.score_threshold = self.SCORE_THRESHOLD
+
+        self.model = pyneat.Model(str(mpk), options)
         self._runner: Any | None = None
 
     def __enter__(self) -> Yolo26lObb:
@@ -114,20 +118,12 @@ class Yolo26lObb:
         window_detections = []
 
         for window in self.tile_windows(width, height):
-            x0, y0, x1, y1 = window
-            tensor = self.window_tensor(image_rgb[y0:y1, x0:x1])
-            if self._runner is None:
-                self._runner = self.model.build([tensor])
+            tile, origin = self.window_image(image_rgb, window)
+            detections = self._detect(tile, timeout_ms)
 
-            try:
-                run_outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
-            except Exception:
-                # A failed or timed-out run can leave the runner unusable, so the next call builds a new one.
-                self.close()
-                raise
-
-            outputs = [output.to_numpy(copy=False) for output in run_outputs]
-            window_detections.append(self.decode_window(outputs, window, width, height))
+            # Neat has undone its letterbox, so the boxes are in tile pixels.
+            detections[:, :2] += origin
+            window_detections.append(detections)
 
         merged = self.merge(np.concatenate(window_detections))
 
@@ -157,63 +153,26 @@ class Yolo26lObb:
         return [(x, y, x + IMAGE_SIZE, y + IMAGE_SIZE) for x in starts(width) for y in starts(height)]
 
     @staticmethod
-    def window_tensor(window_rgb: np.ndarray) -> Any:
-        """Letterbox one RGB window to 1024x1024 and scale it to [0, 1], as inference and the benchmark take it."""
-        _validate_image(window_rgb)
+    def window_image(image_rgb: np.ndarray, window: tuple[int, int, int, int]) -> tuple[np.ndarray, tuple[int, int]]:
+        """Cut one window for the model.
 
-        letterboxed = _letterbox(window_rgb).astype(np.float32) / np.float32(255)
-        return pyneat.Tensor.from_numpy(np.ascontiguousarray(letterboxed), copy=True)
-
-    @classmethod
-    def decode_window(
-        cls, outputs: list[np.ndarray], window: tuple[int, int, int, int], width: int, height: int
-    ) -> np.ndarray:
-        """Decode one window's head outputs into rows [x, y, w, h, angle, score, class] in image pixels.
-
-        Selects detections as the exported Ultralytics head does: the TOP_K anchors by best class score, then the
-        TOP_K best anchor/class pairs among them that score above SCORE_THRESHOLD. Only logits above LOGIT_FLOOR
-        are ranked, which leaves the selection unchanged.
+        Returns:
+            An owned HWC uint8 RGB tile of at most 1024x1024, and the (x, y) image position of its top-left pixel. The
+            crop ends at the image edge. A crop shorter than 1024 on both sides comes centered on a gray square.
         """
-        shapes = [output.shape for output in outputs]
-        if shapes != OUTPUT_SHAPES:
-            raise ValueError(f"unexpected MPK outputs: {shapes}")
-
-        distances = np.concatenate([output.reshape(-1, 4) for output in outputs[:3]])
-        logits = np.concatenate([output.reshape(-1, len(CLASSES)) for output in outputs[3:6]])
-        angles = np.concatenate([output.reshape(-1) for output in outputs[6:]])
-        best = logits.max(axis=1)
-        # A NaN or +inf logit reaches its anchor's maximum. A -inf one scores 0 and is never kept.
-        if not (np.isfinite(distances).all() and np.isfinite(best).all() and np.isfinite(angles).all()):
-            raise ValueError("MPK output contains non-finite values")
-
-        live_anchors = np.flatnonzero(best > cls.LOGIT_FLOOR)
-        anchors = live_anchors[_top(_sigmoid(best[live_anchors]), cls.TOP_K)]
-        pair_logits = logits[anchors].ravel()
-        live_pairs = np.flatnonzero(pair_logits > cls.LOGIT_FLOOR)
-        scores = _sigmoid(pair_logits[live_pairs])
-        picked = _top(scores, cls.TOP_K)
-        picked = picked[scores[picked] > cls.SCORE_THRESHOLD]
-        anchor, label = anchors[live_pairs[picked] // len(CLASSES)], live_pairs[picked] % len(CLASSES)
-
-        # Ultralytics' dist2rbox: box side distances are in grid cells, left and top then right and bottom, in the
-        # box's own frame. The centre is half their difference from the anchor, rotated by the raw angle in radians.
-        near, far = distances[anchor, :2], distances[anchor, 2:]
-        angle = angles[anchor]
-        cos, sin = np.cos(angle), np.sin(angle)
-        shift_x, shift_y = ((far - near) / 2).T
-        centres = ANCHORS[anchor] + np.stack([shift_x * cos - shift_y * sin, shift_x * sin + shift_y * cos], axis=1)
-        strides = ANCHOR_STRIDES[anchor]
-        detections = np.column_stack([centres * strides, (near + far) * strides, angle, scores[picked], label])
-
-        # Undo the letterbox of the window's crop, which ends at the image edge, and add the window's offset, as
-        # Ultralytics' validator and DOTA merge do. Neither clips a rotated box.
         x0, y0, x1, y1 = window
-        crop_width, crop_height = min(x1, width) - x0, min(y1, height) - y0
-        gain, _, (left, top, _, _) = _letterbox_geometry(crop_width, crop_height)
-        detections[:, :2] = (detections[:, :2] - [left, top]) / gain + [x0, y0]
-        detections[:, 2:4] /= gain
+        crop = image_rgb[y0:y1, x0:x1]
+        height, width = crop.shape[:2]
+        side = max(height, width)
+        if side == IMAGE_SIZE:
+            return crop.copy(), (x0, y0)
 
-        return detections
+        # Rotated boxes need one scale for both sides. Neat scales this crop up, and only a square avoids rounding.
+        left, top = (side - width) // 2, (side - height) // 2
+        right, bottom = side - width - left, side - height - top
+        tile = cv2.copyMakeBorder(crop, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))
+
+        return tile, (x0 - left, y0 - top)
 
     @classmethod
     def merge(cls, detections: np.ndarray) -> np.ndarray:
@@ -234,6 +193,30 @@ class Yolo26lObb:
         signs_along = np.array([1, 1, -1, -1])[None, :, None]
         signs_across = np.array([1, -1, -1, 1])[None, :, None]
         return boxes[:, None, :2] + signs_along * along + signs_across * across
+
+    def _detect(self, tile: np.ndarray, timeout_ms: int) -> np.ndarray:
+        """Run one window on the cached runner and return rows [x, y, w, h, angle, score, class] in tile pixels."""
+        tensor = pyneat.Tensor.from_numpy(tile, copy=True, image_format=pyneat.PixelFormat.RGB)
+        if self._runner is None:
+            self._runner = self.model.build([tensor])
+
+        try:
+            outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
+        except Exception:
+            # A failed or timed-out run can leave its window in the runner, so the next call builds a fresh one.
+            self.close()
+            raise
+
+        decoded = pyneat.decode_obb(outputs)
+        if len(decoded) != 1:
+            raise RuntimeError(f"expected one oriented-box tensor, got {len(decoded)}")
+
+        fields = (decoded[0].geometry, decoded[0].scores, decoded[0].class_ids)
+        geometry, scores, class_ids = (field.to_numpy(copy=False) for field in fields)
+        if (class_ids >= len(CLASSES)).any():
+            raise RuntimeError("YOLO26l-obb returned an invalid class index")
+
+        return np.column_stack([geometry, scores, class_ids]).astype(np.float64)
 
     @classmethod
     def _fast_nms(cls, boxes: np.ndarray, scores: np.ndarray) -> np.ndarray:
@@ -293,40 +276,6 @@ class OrientedDetections:
 def _validate_image(image: np.ndarray) -> None:
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
         raise ValueError(f"expected a non-empty HWC uint8 RGB image, got {image.dtype} {image.shape}")
-
-
-def _letterbox_geometry(width: int, height: int) -> tuple[float, tuple[int, int], tuple[int, int, int, int]]:
-    """Return Ultralytics' LetterBox gain, resized (width, height) and (left, top, right, bottom) padding."""
-    gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
-    resized = (round(width * gain), round(height * gain))
-    pad_x, pad_y = (IMAGE_SIZE - resized[0]) / 2, (IMAGE_SIZE - resized[1]) / 2
-    # The 0.1 offsets put an odd padding pixel on the right or bottom, as Ultralytics does.
-    return gain, resized, (round(pad_x - 0.1), round(pad_y - 0.1), round(pad_x + 0.1), round(pad_y + 0.1))
-
-
-def _letterbox(image: np.ndarray) -> np.ndarray:
-    """Scale an RGB image to fit IMAGE_SIZE, up or down, and pad it to a centered square, as calibration.py does."""
-    height, width = image.shape[:2]
-    _, resized, (left, top, right, bottom) = _letterbox_geometry(width, height)
-    if resized != (width, height):
-        image = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)
-
-    return cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))
-
-
-def _sigmoid(logits: np.ndarray) -> np.ndarray:
-    return 1.0 / (1.0 + np.exp(-np.clip(logits, -80, 80)))
-
-
-def _top(values: np.ndarray, count: int) -> np.ndarray:
-    """Indices of the count largest values, largest first, ties in index order, like a stable descending sort."""
-    chosen = np.arange(len(values))
-    if len(values) > count:
-        cutoff = np.partition(values, len(values) - count)[len(values) - count]
-        above = np.flatnonzero(values > cutoff)
-        chosen = np.sort(np.concatenate([above, np.flatnonzero(values == cutoff)[: count - len(above)]]))
-
-    return chosen[np.argsort(-values[chosen], kind="stable")]
 
 
 def _covariance(boxes: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

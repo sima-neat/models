@@ -1,8 +1,7 @@
-r"""Benchmark YOLO11m-obb's compiled MPK on one window of a DOTA image and save its report.
+r"""Benchmark YOLO11m-obb's compiled MPK on one DOTA image and save its report.
 
-One sample is the first of the two windows cut from the seeded image's 720p frame, letterboxed to 1024x1024 float32,
-through the MPK to its raw head outputs, so a 1280x720 frame needs two samples. The CPU tiling and letterbox, and the
-NumPy decode, NMS and merge, are not timed.
+One sample is the seeded image's whole 1280x720 frame, from RGB pixels in memory to merged boxes: both of its
+1024x1024 windows through Neat's preprocessing, the MPK and Neat's box decoder, then the merge on the CPU.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolo11m_obb.
 
@@ -11,7 +10,7 @@ Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media
         --dataset dota-v1-0-val=/media/nvme/datasets/dota-v1-0-val \
         --output results/performance
 
-It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
+It writes results/performance/model-report.json, with a benchmark-report.json of the timings beside it.
 """
 
 from __future__ import annotations
@@ -20,12 +19,12 @@ import argparse
 import random
 from pathlib import Path
 
-import model_report
 import numpy as np
-import pyneat
 from inference import Yolo11mObb
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
+from model_report import Report
+from model_report.pipeline import benchmark_pipeline
 
 IMAGES = "val/images"
 
@@ -59,28 +58,18 @@ def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
     return image, frame
 
 
-def benchmark(obb: Yolo11mObb, frame: np.ndarray, image_name: str) -> model_report.Report:
+def benchmark(obb: Yolo11mObb, frame: np.ndarray, image_name: str) -> Report:
     windows = obb.tile_windows(FRAME_WIDTH, FRAME_HEIGHT)
-    x0, y0, x1, y1 = windows[0]
 
-    options = pyneat.BenchmarkOptions()
-    options.num_samples = 1_000
-    options.min_duration_ms = 60_000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    options.inputs = [obb.window_tensor(frame[y0:y1, x0:x1])]
-
-    postprocess = obb.model.info().selection.selected_post_kind
-
-    return model_report.from_performance(
-        obb.model.benchmark(options),
-        {"model": obb.model},
+    return benchmark_pipeline(
+        lambda: obb.infer(frame),
+        obb.model,
+        close=obb.close,
         workload=(
-            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, the first of its {len(windows)} windows, "
-            f"letterboxed to 1024x1024 and scaled to [0, 1] on the CPU; MPK to raw head outputs, {postprocess} "
-            f"post-processing. One sample is one window. Not timed: the CPU tiling and letterbox, and the NumPy "
-            f"DFL decode of pairs above {obb.SCORE_THRESHOLD}, NMS at probabilistic IoU {obb.NMS_IOU} to the best "
-            f"{obb.MAX_DET}, the mapping to frame pixels and the merge of windows at probabilistic IoU {obb.MERGE_IOU}."
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, cut into {len(windows)} windows that run in "
+            f"turn: Neat preprocessing, the MPK and the YoloV8Obb box decoder, top {obb.TOP_K} above "
+            f"{obb.SCORE_THRESHOLD}, NMS at probabilistic IoU {obb.NMS_IOU}. The CPU then merges the windows at "
+            f"probabilistic IoU {obb.MERGE_IOU}. Not timed: CPU image decoding and 720p letterboxing."
         ),
     )
 
@@ -89,12 +78,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     image, frame = load_inputs(args.dataset_dir)
 
-    with model_package("yolo11m_obb", {"model": args.mpk}) as model_package_dir:
-        with Yolo11mObb(model_package_dir) as obb:
-            # The class's output checks stop the stage before timing if the runner fails.
-            obb.infer(frame)
-
-        # The runner is closed. Core can benchmark the model while its package is still available.
+    with model_package("yolo11m_obb", {"model": args.mpk}) as model_package_dir, Yolo11mObb(model_package_dir) as obb:
         report = benchmark(obb, frame, f"{args.dataset_id} {image.name}")
 
     report.save(args.output)

@@ -270,7 +270,11 @@ def main(argv: list[str] | None = None) -> int:
 
     with (
         model_package("superpoint", {"model": mpk}) as model_package_dir,
-        Superpoint(model_package_dir) as extractor,
+        Superpoint(
+            model_package_dir,
+            max_frame_width=Superpoint.MAX_SOURCE_SIDE,
+            max_frame_height=Superpoint.MAX_SOURCE_SIDE,
+        ) as extractor,
     ):
         metrics, keypoints, seconds = predict(extractor, sequences)
 

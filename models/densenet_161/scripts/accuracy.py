@@ -13,9 +13,9 @@ Evaluation protocol, from the pretrained_cfg in timm/densenet161.tv_in1k's confi
 bicubic, ImageNet mean and standard deviation), the conditions of timm's published reference score:
 
 - Population: every labelled image of ImageNet-2012 val2012, one sample per image.
-- Transform: decode to RGB with Pillow, resize the shorter side to 256 = 224 / 0.875 with Pillow's bicubic filter,
-  truncating the longer side, crop the center 224x224 with the offset rounded half to even, and normalize on the CPU, as
-  calibration.py does.
+- Transform: decode to RGB with Pillow. On the CPU, resize the shorter side to 256 = 224 / 0.875 with Pillow's bicubic
+  filter, truncating the longer side, and crop the center 224x224 with the offset rounded half to even, as
+  calibration.py does. Neat normalizes the crop.
 - Metrics: top-1 and top-5 accuracy over the 1,000 raw logits infer() returns, ties broken by the lower class index.
 """
 
@@ -48,7 +48,7 @@ except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise
 
-# Images decode and preprocess on worker threads while the MPK runs.
+# Images decode, resize and crop on worker threads while the MPK runs.
 WORKERS = 4
 PREFETCH = 8
 # Images on the board at once. At the bound, the oldest result is pulled before the next push.

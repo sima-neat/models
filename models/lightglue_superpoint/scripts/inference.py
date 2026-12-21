@@ -269,9 +269,17 @@ def main(argv: list[str] | None = None) -> int:
 
     extractor_dir, matcher_dir = args.model_package_dir
     image_a, image_b = map(_read_rgb, args.input)
+    # One extractor takes both images, so its limits cover the larger width and the larger height.
+    max_frame_width = max(image_a.shape[1], image_b.shape[1])
+    max_frame_height = max(image_a.shape[0], image_b.shape[0])
+
     try:
         with Superpoint(
-            extractor_dir, top_k=LightglueSuperpoint.KEYPOINTS, profile=pyneat.SuperPointProfile.LightGlueV1
+            extractor_dir,
+            top_k=LightglueSuperpoint.KEYPOINTS,
+            profile=pyneat.SuperPointProfile.LightGlueV1,
+            max_frame_width=max_frame_width,
+            max_frame_height=max_frame_height,
         ) as extractor:
             features_a = extractor.infer(image_a)
             features_b = extractor.infer(image_b)

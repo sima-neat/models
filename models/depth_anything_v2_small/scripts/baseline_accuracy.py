@@ -10,9 +10,10 @@ From the repository root, with the conversion output in converted/:
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
 Use accuracy.py's image selection, ground-truth reader and MiDaS scorer: align_corners interpolation to 640x480,
 per-image scale and shift in inverse depth, a 10 m cap, and AbsRel and delta1 averaged over the images.
-calibration.preprocess_image scales, resizes bicubically and normalizes as DepthAnythingV2Small.image_tensor does
-on the DevKit's CPU, then the image moves from HWC to the graph's NCHW layout. The baseline runs model.onnx, the
-folded graph the w16a16 and w8a16 builds compile, in FP32; the DevKit quantizes it.
+OpenCV's bicubic resize stands in for Neat's. Both use the same coefficients, and preprocess_image clamps the
+overshoot to the pixel range as Neat does, so only the rounding of intermediate values differs. Then the image moves
+from HWC to the graph's NCHW layout. The baseline runs model.onnx, the folded graph the w16a16 and w8a16 builds
+compile, in FP32; the DevKit quantizes it.
 """
 
 from __future__ import annotations
@@ -22,20 +23,28 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import accuracy
+import cv2
 import numpy as np
 import onnxruntime as ort
-from calibration import HEIGHT, VALIDATION_SPLIT, WIDTH, preprocess_image
+from calibration import HEIGHT, MEAN, STD, VALIDATION_SPLIT, WIDTH
 from model_inputs import subset
-from model_report import onnx_baseline
+from model_report import onnx_baseline, preproc
 from surgery import INPUT, OUTPUT, OUTPUT_SHAPE
+
+
+def preprocess_image(image_rgb: np.ndarray) -> np.ndarray:
+    """Stretch an HWC uint8 RGB image to the model input and normalize it as Neat does, as HWC float32."""
+    resized = cv2.resize(image_rgb.astype(np.float32), (WIDTH, HEIGHT), interpolation=cv2.INTER_CUBIC)
+
+    return preproc.normalize(np.clip(resized, 0, 255), MEAN, STD)
 
 
 def predict(session: ort.InferenceSession, root: Path, images: list[Path]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     """Yield each image's inverse depth with its ground truth in selection order."""
 
     def load_sample(image: Path) -> tuple[np.ndarray, np.ndarray]:
-        _, depth = accuracy.read_sample(root, image)
-        channels = preprocess_image(image.read_bytes()).transpose(2, 0, 1)
+        rgb, depth = accuracy.read_sample(root, image)
+        channels = preprocess_image(rgb).transpose(2, 0, 1)
         return np.ascontiguousarray(channels[None], dtype=np.float32), depth
 
     with contextlib.closing(accuracy.prefetched(load_sample, images)) as samples:

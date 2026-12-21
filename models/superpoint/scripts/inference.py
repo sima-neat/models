@@ -24,9 +24,15 @@ import pyneat
 
 
 class Superpoint:
-    """Extracts SuperPoint features on a fixed 640x480 grid."""
+    """Extracts SuperPoint features on a fixed 640x480 grid.
+
+    Attributes:
+        model: Configured pyneat.Model that resizes and scales a grayscale frame, then decodes its keypoints.
+    """
 
     IMAGE_SIZE = (640, 480)
+    # Neat resizes frames up to this wide and tall.
+    MAX_SOURCE_SIDE = 4096
 
     def __init__(
         self,
@@ -34,13 +40,17 @@ class Superpoint:
         *,
         top_k: int = 1_000,
         profile: pyneat.SuperPointProfile = pyneat.SuperPointProfile.MagicLeapDemoV1,
+        max_frame_width: int = 1280,
+        max_frame_height: int = 720,
     ) -> None:
-        """Loads the model and configures native keypoint and descriptor decoding.
+        """Loads the model and configures Neat preprocessing and keypoint decoding.
 
         Args:
             model_package_dir: Directory created by unzipping the model package.
             top_k: Maximum points per image. HPatches scores up to 1,000.
             profile: MagicLeapDemoV1 for HPatches or the profile the matcher expects.
+            max_frame_width: Widest RGB frame, in pixels, that infer() accepts, up to 4096.
+            max_frame_height: Tallest RGB frame, in pixels, that infer() accepts, up to 4096.
         """
         if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
             raise ValueError(f"top_k must be a positive integer, got {top_k!r}")
@@ -48,17 +58,28 @@ class Superpoint:
         if profile not in (pyneat.SuperPointProfile.MagicLeapDemoV1, pyneat.SuperPointProfile.LightGlueV1):
             raise ValueError(f"expected MagicLeapDemoV1 or LightGlueV1, got {profile!r}")
 
+        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be an integer from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
+
         mpk = self._find_mpk(Path(model_package_dir))
         self.top_k = top_k
         self.profile = profile
+        self.max_frame_width = max_frame_width
+        self.max_frame_height = max_frame_height
 
         options = pyneat.ModelOptions()
 
-        # The host supplies normalized grayscale. Neat still quantizes and tessellates it.
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.GRAY8
+        options.preprocess.input_max_width = max_frame_width
+        options.preprocess.input_max_height = max_frame_height
+        options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
+        options.preprocess.resize.enable = pyneat.AutoFlag.On
+        # This filter averages when it shrinks, like the area filter that prepares the calibration images.
+        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
+        # The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
+        options.preprocess.normalize.has_explicit_stats = True
 
         options.decode_type = pyneat.BoxDecodeType.SuperPoint
         options.superpoint.profile = profile
@@ -80,7 +101,15 @@ class Superpoint:
             runner.close()
 
     def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> Features:
-        """Extract features from one HWC uint8 RGB image within the given run timeout in milliseconds."""
+        """Extract features from one HWC uint8 RGB frame.
+
+        Args:
+            frame_rgb: RGB frame that fits max_frame_width x max_frame_height.
+            timeout_ms: Per-call inference timeout in milliseconds.
+
+        Returns:
+            Features whose keypoints are in pixels of the 640x480 grid, not of the frame.
+        """
         tensor = self.frame_tensor(frame_rgb)
         if self._runner is None:
             self._runner = self.model.build([tensor])
@@ -118,21 +147,21 @@ class Superpoint:
 
         return Features(keypoints, scores, descriptors, self.IMAGE_SIZE)
 
-    @classmethod
-    def frame_tensor(cls, frame_rgb: np.ndarray) -> Any:
-        """Prepare the 480x640x1 float32 tensor used by inference and the benchmark."""
+    def frame_tensor(self, frame_rgb: np.ndarray) -> Any:
+        """Convert an RGB frame to the full-size grayscale tensor that Neat preprocesses."""
         if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or not frame_rgb.size:
             raise ValueError(f"expected a nonempty HWC uint8 RGB frame, got {frame_rgb.shape} {frame_rgb.dtype}")
 
-        # Match calibration's order and NTSC weights. Native RGB to GRAY8 keeps only red.
-        resized = cv2.resize(frame_rgb, cls.IMAGE_SIZE, interpolation=cv2.INTER_AREA)
-        rgb = resized.astype(np.float32) / np.float32(255)
-        gray = rgb @ np.array([0.2989, 0.5870, 0.1140], dtype=np.float32)
+        height, width = frame_rgb.shape[:2]
+        if width > self.max_frame_width or height > self.max_frame_height:
+            raise ValueError(
+                f"frame {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
+            )
 
-        # The trailing channel must have a dense stride even though it has length one.
-        image = np.array(gray[:, :, None], order="C", copy=True)
+        # SuperPoint takes a weighted mix of the channels. Neat's RGB to GRAY8 conversion keeps only red.
+        gray = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2GRAY)
 
-        return pyneat.Tensor.from_numpy(image, copy=True)
+        return pyneat.Tensor.from_numpy(gray, copy=True, image_format=pyneat.PixelFormat.GRAY8)
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
@@ -181,8 +210,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"could not read image: {args.input}")
 
     frame_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    height, width = frame_rgb.shape[:2]
+
     try:
-        extractor = Superpoint(args.model_package_dir)
+        extractor = Superpoint(args.model_package_dir, max_frame_width=width, max_frame_height=height)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

@@ -1,10 +1,9 @@
 r"""Benchmark one compiled ResNet-34 MPK with Neat Core on an ImageNet image and save its report.
 
-Core times the model on one seeded ImageNet validation image, prepared on the CPU with the accuracy transform. That
-transform is not timed, and the script prints its mean time separately.
+Core times one seeded ImageNet validation image in a 1280x720 frame, from RGB pixels to logits. Neat resizes, crops and
+normalizes the frame inside the measurement.
 
-Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
-Run from /media/nvme/neat-tests/resnet_34.
+Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/resnet_34.
 
     ~/pyneat/bin/python models/resnet_34/scripts/performance.py \
         --mpk build/resnet_34/w8a8/model/resnet_34_w8a8_mpk.tar.gz \
@@ -14,25 +13,22 @@ Run from /media/nvme/neat-tests/resnet_34.
 It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
 """
 
-# Copied from models/resnet_50/scripts/performance.py
+# Copied from models/resnet_18/scripts/performance.py
 
 from __future__ import annotations
 
 import argparse
 import random
-import time
 from pathlib import Path
 
 import model_report
 import numpy as np
 import pyneat
 from inference import Resnet34
-from model_inputs.frame import read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
 
 VALIDATION_SPLIT = "val2012"
-# Enough calls for a stable mean of a step that takes milliseconds.
-TRANSFORM_RUNS = 100
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -53,62 +49,50 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
-    """One val2012 image, chosen with a fixed seed so every run measures the same input, as HWC uint8 RGB."""
+    """Choose a reproducible val2012 image and letterbox it into a 720p frame."""
     images = sorted((dataset / VALIDATION_SPLIT).glob("*.JPEG"))
     if not images:
         raise SystemExit(f"{dataset} has no images under {VALIDATION_SPLIT}/")
 
     path = random.Random(0).choice(images)
 
-    return path, read_rgb(path)
+    frame = letterbox_to_720p(read_rgb(path))
+
+    return path, frame
 
 
-def transform_ms(image: np.ndarray) -> float:
-    """Mean CPU time of the accuracy transform on one image, which the measurement excludes."""
-    started = time.perf_counter()
-    for _ in range(TRANSFORM_RUNS):
-        Resnet34.prepare_image(image)
-
-    return (time.perf_counter() - started) * 1000 / TRANSFORM_RUNS
-
-
-def benchmark(classifier: Resnet34, image: np.ndarray, image_name: str) -> model_report.Report:
-    """Measure the configured model on the prepared image after the prediction's runner closes."""
+def benchmark(classifier: Resnet34, frame: np.ndarray, image_name: str) -> model_report.Report:
     options = pyneat.BenchmarkOptions()
     options.num_samples = 1_000
     options.min_duration_ms = 60_000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    options.inputs = classifier.image_inputs(image)
-
-    height, width = image.shape[:2]
-    workload = (
-        f"{image_name}, {width}x{height} RGB prepared on the CPU as float32 224x224x3: bilinear resize of the "
-        "shorter side to 256, center crop to 224 and ImageNet normalization; input quantization, ResNet-34 "
-        "returning its 1,000 logits and tensor conversions. "
-        "Not timed: image decoding, the CPU resize, crop and normalization, and copying and validating the logits."
-    )
+    options.inputs = [classifier.frame_tensor(frame)]
 
     return model_report.from_performance(
         classifier.model.benchmark(options),
         {"model": classifier.model},
-        workload=workload,
+        workload=(
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing (antialiased bilinear "
+            f"resize of the shorter side to {classifier.SHORTER_SIDE}, center crop, ImageNet normalization), "
+            f"{classifier.NUM_CLASSES} logits. Not timed: CPU image decoding and 720p letterboxing, copying the "
+            "logits to NumPy and validating them."
+        ),
     )
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    image_path, image = load_inputs(args.dataset_dir)
+    image, frame = load_inputs(args.dataset_dir)
 
     with model_package("resnet_34", {"model": args.mpk}) as model_package_dir:
         with Resnet34(model_package_dir) as classifier:
             # The class's output checks stop the stage before timing if the runner fails.
-            classifier.infer(image)
+            classifier.infer(frame)
 
         # The runner is closed. Core can benchmark the model while its package stays in place.
-        report = benchmark(classifier, image, f"{args.dataset_id} {image_path.parent.name}/{image_path.name}")
+        report = benchmark(classifier, frame, f"{args.dataset_id} {image.name}")
 
-    print(f"CPU transform: {transform_ms(image):.2f} ms per image, mean of {TRANSFORM_RUNS} runs", flush=True)
     report.save(args.output)
 
 

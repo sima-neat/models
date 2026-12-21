@@ -9,7 +9,8 @@ From the repository root, with the pinned source fetched, whose directory holds 
     python models/resnet_50/scripts/baseline_accuracy.py \
         --model-dir "$source_dir" --dataset imagenet-2012-val=/path/to/imagenet-2012-val --output results
 
-Use the same images, preprocessing and class ranking as accuracy.py.
+It shares accuracy.py's images and class ranking. calibration.py resizes, crops and normalizes them, because
+model_report.preproc rounds a half-pixel crop offset to the even pixel and this checkpoint's processor rounds it down.
 """
 
 from __future__ import annotations

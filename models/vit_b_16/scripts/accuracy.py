@@ -14,8 +14,9 @@ and standard deviation 0.5) and Google's ViT-B/16 -224 evaluation at 224x224, th
 model.yaml:
 
 - Population: every labelled image of ImageNet-2012 val2012, one sample per image.
-- Transform: decode to RGB with Pillow, resize straight to 224x224 with Pillow's bilinear filter, without keeping the
-  aspect ratio or cropping, and normalize to [-1, 1] on the CPU, as calibration.py does.
+- Transform: decode to RGB with Pillow. Neat resizes straight to 224x224 with an antialiased bilinear filter, without
+  keeping the aspect ratio or cropping, and normalizes to [-1, 1]. The three images longer than 4096 pixels, Neat's
+  limit, are halved first.
 - Metrics: top-1 and top-5 accuracy over the 1,000 raw logits infer() returns, ties broken by the lower class index.
 """
 
@@ -48,7 +49,7 @@ except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise
 
-# Images decode and preprocess on worker threads while the MPK runs.
+# Images decode on worker threads while Neat processes the queued ones.
 WORKERS = 4
 PREFETCH = 8
 # Images on the board at once. At the bound, the oldest result is pulled before the next push.
@@ -100,16 +101,18 @@ def prefetched(load: Callable, items: Sequence) -> Iterator:
             yield pending.popleft().result()
 
 
-def queued_logits(model: VitB16, names: Sequence[str], inputs: Iterator[list]) -> Iterator[tuple[str, np.ndarray]]:
+def queued_logits(
+    model: VitB16, names: Sequence[str], inputs: Iterator[pyneat.Tensor]
+) -> Iterator[tuple[str, np.ndarray]]:
     """Yield each image's name and logits in push order, with up to QUEUE_DEPTH images on the board at once.
 
-    The class's configured model runs the tensors image_inputs() prepared, as infer() runs them. Each image's input
-    tensors stay queued until its result arrives. The runner closes when the generator ends or is closed.
+    The class's configured model runs the tensors frame_tensor() made, as infer() runs them. Each image's tensor stays
+    queued until its result arrives. The runner closes when the generator ends or is closed.
     """
     options = pyneat.RunOptions()
     options.queue_depth = QUEUE_DEPTH
     timeout_ms = model.INFERENCE_TIMEOUT_MS
-    queued: deque[tuple[str, list[pyneat.Tensor]]] = deque()
+    queued: deque[tuple[str, pyneat.Tensor]] = deque()
     runner = None
     pulled = 0
 
@@ -128,13 +131,13 @@ def queued_logits(model: VitB16, names: Sequence[str], inputs: Iterator[list]) -
         return name, model.logits(sample.tensors)
 
     try:
-        for name, tensors in zip(names, inputs, strict=True):
+        for name, tensor in zip(names, inputs, strict=True):
             if runner is None:
-                runner = model.model.build(tensors, run_options=options)
-            if not runner.push(tensors):
+                runner = model.model.build([tensor], run_options=options)
+            if not runner.push([tensor]):
                 raise RuntimeError(f"the model rejected {name}")
 
-            queued.append((name, tensors))
+            queued.append((name, tensor))
             if len(queued) == QUEUE_DEPTH:
                 yield pull_oldest()
 
@@ -152,9 +155,9 @@ def predict(
 ) -> tuple[dict[str, float], float]:
     """Classify images in dataset order and accumulate top-1 and top-5 accuracy."""
 
-    def load_inputs(name: str) -> list[pyneat.Tensor]:
+    def load_tensor(name: str) -> pyneat.Tensor:
         with Image.open(dataset / name) as source:
-            return model.image_inputs(np.asarray(source.convert("RGB")))
+            return model.frame_tensor(np.asarray(source.convert("RGB")))
 
     top1 = 0
     top5 = 0
@@ -165,7 +168,7 @@ def predict(
 
     started = time.monotonic()
     with (
-        closing(prefetched(load_inputs, names)) as inputs,
+        closing(prefetched(load_tensor, names)) as inputs,
         closing(queued_logits(model, names, inputs)) as results,
     ):
         for count, (name, logits) in enumerate(results, start=1):
@@ -219,7 +222,11 @@ def main(argv: list[str] | None = None) -> int:
 
     with (
         model_package("vit_b_16", {"model": mpk}) as model_package_dir,
-        VitB16(model_package_dir) as model,
+        VitB16(
+            model_package_dir,
+            max_frame_width=VitB16.MAX_SOURCE_SIDE,
+            max_frame_height=VitB16.MAX_SOURCE_SIDE,
+        ) as model,
     ):
         metrics, inference_seconds = predict(model, args.dataset_dir, names, labels)
 

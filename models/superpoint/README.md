@@ -19,9 +19,9 @@ One 480×640×1 (height, width, channel) grayscale image, `image`, with values f
 
 Preprocessing:
 
-1. Resize the RGB image to 640×480 (width × height) with area interpolation, without keeping the aspect ratio.
-2. Divide by 255.
-3. Mix the channels as 0.2989 × red + 0.5870 × green + 0.1140 × blue.
+1. Mix the channels to grayscale as 0.299 × red + 0.587 × green + 0.114 × blue.
+2. Resize to 640×480 (width × height) with antialiased bilinear resampling, without keeping the aspect ratio.
+3. Divide by 255.
 
 ## Outputs
 

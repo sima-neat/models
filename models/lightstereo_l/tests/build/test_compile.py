@@ -791,8 +791,8 @@ def neat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, load_script: Any) -> S
 
     stage = SimpleNamespace
 
-    def from_numpy(array: np.ndarray, copy: bool) -> np.ndarray:
-        assert copy
+    def from_numpy(array: np.ndarray, copy: bool, image_format: str) -> np.ndarray:
+        assert copy and image_format == "RGB"
         return np.array(array, copy=True)
 
     monkeypatch.setitem(
@@ -802,45 +802,50 @@ def neat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, load_script: Any) -> S
             __version__="3.0.0",
             build_info=lambda: {"version": "3.0.0"},
             Model=Model,
-            ModelOptions=lambda: stage(preprocess=stage(resize=stage(), color_convert=stage(), normalize=stage())),
+            ModelOptions=lambda: stage(preprocess=stage(resize=stage())),
             RunOptions=stage,
-            InputKind=stage(Tensor="Tensor"),
-            AutoFlag=stage(Off="Off"),
+            InputKind=stage(Image="Image"),
+            AutoFlag=stage(On="On"),
+            ResizeMode=stage(Stretch="Stretch"),
+            NormalizePreset=stage(ImageNet="ImageNet"),
+            PixelFormat=stage(RGB="RGB"),
             Tensor=stage(from_numpy=from_numpy),
         ),
     )
     return state
 
 
-def test_inference_main_saves_the_disparity_of_the_fp32_baselines_side_by_side_frame(
+def test_inference_main_saves_the_disparity_of_the_side_by_side_views(
     tmp_path: Path,
     neat: SimpleNamespace,
     load_script: Callable[[str], ModuleType],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     pytest.importorskip("cv2")
-    inference, scene_flow = load_script("inference"), load_script("scene_flow")
+    inference = load_script("inference")
     rng = np.random.default_rng(0)
     views = [tmp_path / "left.png", tmp_path / "right.png"]
-    for path in views:
-        _view_png(path, rng.integers(0, 256, (*VIEW, 3), dtype=np.uint8))
+    frame = rng.integers(0, 256, (VIEW[0], 2 * VIEW[1], 3), dtype=np.uint8)
+    for path, view in zip(views, np.split(frame, 2, axis=1)):
+        _view_png(path, view)
     output = tmp_path / "out/disparity.npy"
 
     arguments = ["--model-package-dir", str(tmp_path / "package"), "--input", *map(str, views)]
     assert inference.main([*arguments, "--output", str(output)]) == 0
 
-    # The left view fills the first 960 columns and the right view the rest, bit for bit as the calibration and the
-    # FP32 baseline prepare them. The double's disparity follows every pixel of both views and their order.
-    frame = np.concatenate([scene_flow.preprocess_image(path.read_bytes()) for path in views], axis=1)
+    # The double's disparity follows every pixel of both views and their order.
     expected = _device_outputs(frame)[0].to_numpy(copy=True).reshape(VIEW)
     np.testing.assert_array_equal(np.load(output), expected, strict=True)
-    assert capsys.readouterr().out == f"{output}: median disparity {float(np.median(expected)):.2f} px\n"
+    assert (
+        capsys.readouterr().out
+        == f"{output}: median disparity {float(np.median(expected)):.2f} px on the 960x540 grid\n"
+    )
 
 
 def test_each_pair_runs_side_by_side_and_scores_average_over_pairs(
     tmp_path: Path, neat: SimpleNamespace, load_script: Callable[[str], ModuleType]
 ) -> None:
-    accuracy, scene_flow = load_script("accuracy"), load_script("scene_flow")
+    accuracy = load_script("accuracy")
     dataset = tmp_path / "scene_flow"
     sparse, dense, _ = _test_list(dataset, accuracy.TEST_LIST)
     disparities = iter([sparse + 4, dense + 1, dense + 1])
@@ -853,16 +858,15 @@ def test_each_pair_runs_side_by_side_and_scores_average_over_pairs(
         ["--mpk", f"model={mpk}", "--dataset", f"scene-flow-val={dataset}", "--output", str(tmp_path / "output")]
     )
 
-    # The frames arrive normalized, as model input: Neat must not resize, convert or normalize them again.
+    # Neat stretches the joined frame, which leaves these 960x540 views as they are, and normalizes it.
     preprocess = neat.options.preprocess
-    assert (preprocess.kind, preprocess.resize.enable, preprocess.color_convert.enable) == ("Tensor", "Off", "Off")
-    assert preprocess.normalize.enable == "Off"
+    assert (preprocess.kind, preprocess.resize.enable, preprocess.resize.mode) == ("Image", "On", "Stretch")
+    assert preprocess.preset == "ImageNet"
     assert neat.loaded == [f"{LIGHTSTEREO_ID}_staged_mpk.tar.gz"]
-    # The left view fills the first 960 columns of the frame and the right view the rest, each ImageNet-normalized.
+    # The left view fills the first 960 columns of the frame and the right view the rest, as RGB pixels for Neat.
     frames = neat.runner.received
-    assert [(frame.shape, frame.dtype) for frame in frames] == [((540, 1920, 3), np.float32)] * 3
-    np.testing.assert_allclose(frames[0][0, 959], (60 / 255 - scene_flow.MEAN) / scene_flow.STD, rtol=1e-6)
-    np.testing.assert_allclose(frames[0][0, 960], (90 / 255 - scene_flow.MEAN) / scene_flow.STD, rtol=1e-6)
+    assert [(frame.shape, frame.dtype) for frame in frames] == [((540, 1920, 3), np.uint8)] * 3
+    assert (frames[0][0, 959].tolist(), frames[0][0, 960].tolist()) == ([60] * 3, [90] * 3)
     report = json.loads((tmp_path / "output/model-report.json").read_text(encoding="utf-8"))
     result = report["datasets"]["scene-flow-val"]
     assert (result["split"], result["evaluated_samples"], result["available_samples"]) == ("test", 3, 3)
@@ -875,7 +879,7 @@ def test_each_pair_runs_side_by_side_and_scores_average_over_pairs(
 def test_queued_disparities_match_synchronous_infer_and_the_fp32_frames(
     tmp_path: Path, neat: SimpleNamespace, load_script: Callable[[str], ModuleType]
 ) -> None:
-    accuracy = load_script("accuracy")
+    accuracy, scene_flow = load_script("accuracy"), load_script("scene_flow")
     # Two pairs past the queue depth.
     pairs = _textured_pairs(tmp_path, accuracy.QUEUE_DEPTH + 2)
 
@@ -887,10 +891,11 @@ def test_queued_disparities_match_synchronous_infer_and_the_fp32_frames(
             left, right = (accuracy.read_view(tmp_path / name) for name in pair[:2])
             expected.append(model.infer(left, right))
 
-    # The queued frames are the frames the FP32 baseline scores, in list order.
+    # The queued frames, once normalized, are the frames the FP32 baseline scores, in list order.
     for received, pair in zip(neat.runner.received, pairs, strict=True):
         frame, _ = accuracy.read_pair(tmp_path, pair)
-        np.testing.assert_array_equal(np.asarray(received), frame, strict=True)
+        normalized = (received.astype(np.float32) / np.float32(255) - scene_flow.MEAN) / scene_flow.STD
+        np.testing.assert_array_equal(normalized, frame, strict=True)
     assert len(queued) == len(expected)
     for (disparity, truth), synchronous in zip(queued, expected):
         np.testing.assert_array_equal(disparity, synchronous, strict=True)

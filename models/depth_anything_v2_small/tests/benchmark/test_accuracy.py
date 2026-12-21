@@ -76,9 +76,9 @@ def _nyu_images(root: Path, *sizes: tuple[int, int]) -> list[Path]:
     return images
 
 
-def _inverse_depth(tensor: np.ndarray) -> list[np.ndarray]:
-    """What the device returns for a prepared image, NCHW: a positive inverse depth that follows every input pixel."""
-    return [(1 + np.abs(tensor).sum(axis=-1)).astype(np.float32).reshape(1, 1, *GRID)]
+def _inverse_depth(frame: np.ndarray) -> list[np.ndarray]:
+    """What the device returns for an RGB image, NCHW: a positive inverse depth that follows the image's pixels."""
+    return [(1 + np.resize(frame.sum(axis=-1), (1, 1, *GRID))).astype(np.float32)]
 
 
 def test_queued_inverse_depth_matches_synchronous_infer(
@@ -89,7 +89,7 @@ def test_queued_inverse_depth_matches_synchronous_infer(
     package = tmp_path / "package"
     package.mkdir()
     (package / "depth_anything_v2_small_w8a16_mpk.tar.gz").touch()
-    # Mixed geometry, shrinking and enlarging, and two images past the queue depth.
+    # Mixed geometry, and two images past the queue depth.
     images = _nyu_images(tmp_path, (480, 640), (120, 900), (700, 300), (518, 686), (50, 60), (481, 641))
 
     with inference.DepthAnythingV2Small(package) as model:

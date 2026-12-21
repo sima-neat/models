@@ -1,6 +1,6 @@
 """Run RF-DETR Seg Small instance segmentation on a DevKit.
 
-Activate the PyNeat environment, install Pillow, and unzip the model package into rf_detr_seg/. Then run
+Activate the PyNeat environment and unzip the model package into rf_detr_seg/. Then run
 
     python inference.py --model-package-dir rf_detr_seg --input frame.jpg
 
@@ -12,15 +12,15 @@ Each detection lists the COCO category ID, confidence score, box corners in imag
 from __future__ import annotations
 
 import argparse
+import math
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
-from PIL import Image, UnidentifiedImageError
 
-# The FP32 baseline uses the image preparation, proposal selection and mask decoding on hosts without PyNeat.
+# The FP32 baseline uses the proposal selection and mask decoding on hosts without PyNeat.
 try:
     import pyneat
 except ModuleNotFoundError as error:
@@ -33,7 +33,7 @@ class RfDetrSegSmall:
     """Runs a backbone and mask decoder to segment objects in RGB images.
 
     Attributes:
-        backbone: Configured pyneat.Model that takes the float32 384x384x3 image frame_tensor() prepares.
+        backbone: Configured pyneat.Model that resizes and normalizes an RGB image before the backbone runs.
         decoder: Configured pyneat.Model taking backbone features and top proposals to output boxes, logits and masks.
         top_k: Maximum valid detections returned per image, from 1 to RANKED_PAIRS.
         score_threshold: Minimum confidence score kept, from 0 to 1.
@@ -41,11 +41,7 @@ class RfDetrSegSmall:
 
     # Same as surgery.IMAGE_SIZE, surgery.QUERY_COUNT, surgery.CLASS_COUNT and surgery.MASK_SIZE.
     IMAGE_SIZE = 384
-    # Same as calibration.MEAN and calibration.STD.
-    MEAN = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)
-    STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
-    # calibration.preprocess_image's per-channel arithmetic, tabulated for every uint8 value and laid out HWC.
-    NORMALIZE = ((np.arange(256, dtype=np.float32)[:, None] / 255.0 - MEAN) / STD).reshape(1, 256, 3)
+    MAX_SOURCE_SIDE = 4096  # Neat's largest source image. infer() shrinks a larger one first.
     # The decoder always takes this many proposals, whatever the detection limit.
     QUERY_COUNT = 100
     CLASSES = 91
@@ -62,6 +58,8 @@ class RfDetrSegSmall:
         self,
         model_package_dir: str | Path,
         *,
+        max_frame_width: int = 1280,
+        max_frame_height: int = 720,
         top_k: int = RANKED_PAIRS,
         # Keep low-confidence detections for COCO recall.
         score_threshold: float = 0.001,
@@ -70,21 +68,30 @@ class RfDetrSegSmall:
 
         Args:
             model_package_dir: Directory created by unzipping the downloaded model package.
+            max_frame_width: Widest RGB image, in pixels, that infer() accepts.
+            max_frame_height: Tallest RGB image, in pixels, that infer() accepts.
             top_k: Maximum valid detections returned per image, from 1 to RANKED_PAIRS.
             score_threshold: Minimum confidence score kept, from 0 to 1.
         """
+        self._validate_dimensions(max_frame_width=max_frame_width, max_frame_height=max_frame_height)
         self._validate_limits(top_k=top_k, score_threshold=score_threshold)
         backbone, decoder = self._find_mpks(Path(model_package_dir))
 
+        self.max_frame_width = min(max_frame_width, self.MAX_SOURCE_SIDE)
+        self.max_frame_height = min(max_frame_height, self.MAX_SOURCE_SIDE)
         self.top_k = top_k
         self.score_threshold = score_threshold
 
-        # The CPU resizes and normalizes the image. Neat still quantizes and tessellates it.
         options = pyneat.ModelOptions()
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = self.max_frame_width
+        options.preprocess.input_max_height = self.max_frame_height
+        # RF-DETR Seg's transform stretches to the input size with an antialiased bilinear filter.
+        options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
+        options.preprocess.resize.enable = pyneat.AutoFlag.On
+        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
+        options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
         self.backbone = pyneat.Model(str(backbone), options)
         self.decoder = pyneat.Model(str(decoder))
@@ -114,16 +121,15 @@ class RfDetrSegSmall:
         """Runs one synchronous instance segmentation pass through backbone, CPU proposal selection, and decoder.
 
         Args:
-            image: HWC uint8 RGB image of any size.
+            image: HWC uint8 RGB image that fits the maximum frame size.
             timeout_ms: Per-component inference timeout in milliseconds.
 
         Returns:
             Owned SegPredictions with boxes and masks in source image pixels, sorted by descending score.
         """
-        frame = self._validate_frame(image)
-        height, width = frame.shape[:2]
+        tensor = self.frame_tensor(image)
+        height, width = image.shape[:2]
 
-        tensor = self.frame_tensor(frame)
         try:
             if self._backbone_runner is None:
                 self._backbone_runner = self.backbone.build([tensor])
@@ -135,14 +141,19 @@ class RfDetrSegSmall:
                 self._decoder_runner = self.decoder.build(decoder_inputs)
 
             decoder_outputs = self._decoder_runner.run(decoder_inputs, timeout_ms=timeout_ms)
-            if len(decoder_outputs) != 3:
-                raise RuntimeError(f"RF-DETR Seg Small decoder expected 3 outputs, got {len(decoder_outputs)}")
+
+            return self.predictions(decoder_outputs, width, height)
         except BaseException:
             # A failed run can leave a runner unusable, so the next call builds both again.
             self.close()
             raise
 
-        dets, labels, masks = (output.to_numpy(copy=False) for output in decoder_outputs)
+    def predictions(self, outputs: list[Any], width: int, height: int) -> SegPredictions:
+        """Decode one image's decoder outputs into the predictions infer() returns, with this model's limits."""
+        if len(outputs) != 3:
+            raise RuntimeError(f"RF-DETR Seg Small decoder expected 3 outputs, got {len(outputs)}")
+
+        dets, labels, masks = (output.to_numpy(copy=False) for output in outputs)
         # The MPK returns mask logits channels-last: [1, height, width, query].
         if masks.ndim != 4 or masks.shape[0] != 1:
             raise ValueError(f"unexpected mask logits: {masks.shape}")
@@ -157,30 +168,34 @@ class RfDetrSegSmall:
             score_threshold=self.score_threshold,
         )
 
-    @classmethod
-    def prepare_image(cls, image: np.ndarray) -> np.ndarray:
-        """Stretch an RGB image to 384x384 with Pillow bilinear resampling and ImageNet normalization.
+    def frame_tensor(self, image: np.ndarray) -> Any:
+        """Copy an HWC uint8 RGB image to the memory the backbone reads."""
+        # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
+        if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3 or 0 in image.shape:
+            raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image.dtype} {list(image.shape)}")
 
-        Matches calibration.preprocess_image in the backbone's HWC layout.
+        height, width = image.shape[:2]
+        # Averaging whole blocks of pixels keeps the view and stays close to resizing the original once.
+        factor = math.ceil(max(width, height) / self.MAX_SOURCE_SIDE)
+        if factor > 1:
+            width, height = max(width // factor, 1), max(height // factor, 1)
+            image = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
 
-        Args:
-            image: Nonempty HWC uint8 RGB image.
+        if width > self.max_frame_width or height > self.max_frame_height:
+            raise ValueError(
+                f"image {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
+            )
 
-        Returns:
-            Owned C-contiguous float32 [384, 384, 3] HWC image.
-        """
-        # Pillow's bilinear filter antialiases when it shrinks, which OpenCV's does not.
-        frame = cls._validate_frame(image)
-        resized = Image.fromarray(np.ascontiguousarray(frame)).resize(
-            (cls.IMAGE_SIZE, cls.IMAGE_SIZE), Image.Resampling.BILINEAR
+        # PyNeat rejects a read-only image and a zero stride, and np.ascontiguousarray keeps both.
+        if not image.flags.writeable or image.strides != (width * 3, 3, 1):
+            image = image.copy(order="C")
+
+        return pyneat.Tensor.from_numpy(
+            image,
+            copy=True,
+            image_format=pyneat.PixelFormat.RGB,
+            memory=pyneat.TensorMemory.EV74,
         )
-
-        return np.ascontiguousarray(cv2.LUT(np.asarray(resized), cls.NORMALIZE), dtype=np.float32)
-
-    @classmethod
-    def frame_tensor(cls, image: np.ndarray) -> Any:
-        """Prepare one RGB image on the CPU and copy it into the float32 tensor the backbone reads."""
-        return pyneat.Tensor.from_numpy(cls.prepare_image(image), copy=True)
 
     @classmethod
     def decoder_inputs(cls, outputs: list[Any]) -> list[Any]:
@@ -301,17 +316,6 @@ class RfDetrSegSmall:
         )
 
     @staticmethod
-    def _validate_frame(frame_rgb: np.ndarray) -> np.ndarray:
-        frame = np.asarray(frame_rgb)
-        if frame.ndim != 3 or frame.shape[2] != 3 or frame.shape[0] < 1 or frame.shape[1] < 1:
-            raise ValueError(f"expected a non-empty HWC uint8 RGB frame, got shape {frame.shape}")
-
-        if frame.dtype != np.uint8:
-            raise ValueError(f"expected a uint8 RGB frame, got dtype {frame.dtype}")
-
-        return frame
-
-    @staticmethod
     def _validate_dimensions(**dimensions: int) -> None:
         for name, value in dimensions.items():
             if not isinstance(value, int) or isinstance(value, bool) or value < 1:
@@ -409,12 +413,11 @@ def _owned(values: np.ndarray, dtype: Any) -> np.ndarray:
 
 
 def _read_rgb(path: Path) -> np.ndarray:
-    """The image as HWC uint8 RGB, decoded with Pillow without applying its EXIF orientation."""
-    try:
-        with Image.open(path) as source:
-            return np.asarray(source.convert("RGB"))
-    except (OSError, UnidentifiedImageError) as error:
-        raise SystemExit(f"could not read image: {path} ({error})") from None
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if image is None:
+        raise SystemExit(f"could not read image: {path}")
+
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def _print_predictions(predictions: SegPredictions) -> None:
@@ -436,16 +439,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, required=True, help="image to segment objects in")
     args = parser.parse_args(argv)
 
-    if args.input.is_dir():
-        parser.error(f"expected one image file, got directory: {args.input}")
+    # Catch a zipped package before decoding the image.
+    if not args.model_package_dir.is_dir():
+        parser.error(f"expected the directory created by unzipping the model package: {args.model_package_dir}")
 
+    image = _read_rgb(args.input)
+
+    # Size the backbone's input buffer to this image.
+    height, width = image.shape[:2]
     try:
-        segmenter = RfDetrSegSmall(args.model_package_dir)
+        segmenter = RfDetrSegSmall(args.model_package_dir, max_frame_width=width, max_frame_height=height)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
     with segmenter:
-        image = _read_rgb(args.input)
         predictions = segmenter.infer(image)
         _print_predictions(predictions)
 

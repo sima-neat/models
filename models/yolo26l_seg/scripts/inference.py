@@ -6,13 +6,12 @@ Activate the PyNeat environment and unzip the model package into seg/. Then run
 
 Each line lists a detection scoring at least 0.25: the zero-based class index, the score, the box corners in image
 pixels and the number of mask pixels.
-
-The letterbox runs on the CPU with OpenCV, the MPK runs the network, and NumPy decodes its head outputs and masks.
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +19,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-# The host baseline decodes with this class without loading a DevKit model.
+# The host baseline restores masks with this class without loading a DevKit model.
 try:
     import pyneat
 except ModuleNotFoundError as error:
@@ -28,26 +27,6 @@ except ModuleNotFoundError as error:
         raise
     pyneat = None
 
-IMAGE_SIZE = 640
-FILL = 114
-CLASSES = 80
-MASK_CHANNELS = 32
-PROTO_SIZE = IMAGE_SIZE // 4
-STRIDES = (8, 16, 32)
-# On the CPU, Ultralytics' crop_mask crops with rounded box bounds, applied as Python slices, for fewer masks than
-# this, and with the exact bounds otherwise.
-SLICED_CROP_LIMIT = 50
-# The MPK returns bbox_0..2, class_logit_0..2 and mask_coeff_0..2, then mask_proto, all NHWC. Anchors are the
-# grid-cell centres of each level, row-major from stride 8 to stride 32, as Ultralytics' make_anchors lays them out.
-# They are float32, like the exported head's box arithmetic, so mask crop bounds round as Ultralytics' do.
-GRIDS = [IMAGE_SIZE // stride for stride in STRIDES]
-OUTPUT_SHAPES = [(1, size, size, channels) for channels in (4, CLASSES, MASK_CHANNELS) for size in GRIDS] + [
-    (1, PROTO_SIZE, PROTO_SIZE, MASK_CHANNELS)
-]
-ANCHORS = np.concatenate(
-    [np.stack(np.meshgrid(np.arange(size) + 0.5, np.arange(size) + 0.5), axis=-1).reshape(-1, 2) for size in GRIDS]
-).astype(np.float32)
-ANCHOR_STRIDES = np.repeat(np.float32(STRIDES), [size * size for size in GRIDS])[:, None]
 # The CLI prints only confident detections. infer() returns every kept detection, as COCO scoring needs.
 DISPLAY_SCORE = 0.25
 
@@ -56,25 +35,47 @@ class Yolo26lSeg:
     """Runs YOLO26l-seg instance segmentation on a Modalix DevKit.
 
     Attributes:
-        model: pyneat.Model of the compiled network. It takes the letterboxed 640x640 float32 input from
-            prepare_image() and returns the raw head outputs, which decode() turns into detections and masks.
+        model: Configured pyneat.Model with Neat letterbox preprocessing and YoloV26Seg box decode.
     """
 
-    # Ultralytics' end-to-end selection and validation settings: the best 300 anchor/class pairs scoring above 0.001.
+    NUM_CLASSES = 80
+    IMAGE_SIZE = 640
+    # The decoder's masks cover the letterboxed 640x640 input at a quarter of its resolution.
+    MASK_SIZE = 160
+    # Keep low-confidence detections for COCO precision-recall curves.
     TOP_K = 300
     SCORE_THRESHOLD = 0.001
-    # The decoder skips logits at or below this floor. They can never reach SCORE_THRESHOLD:
-    LOGIT_FLOOR = -7.0  # sigmoid(-7) is about 0.00091.
 
-    def __init__(self, model_package_dir: str | Path) -> None:
-        """Loads the model package. The runner is built on the first infer() call.
+    def __init__(
+        self, model_package_dir: str | Path, *, max_frame_width: int = 1280, max_frame_height: int = 720
+    ) -> None:
+        """Loads the model package and configures Neat preprocessing and box decode.
 
         Args:
             model_package_dir: Directory created by unzipping the downloaded model package.
+            max_frame_width: Widest RGB frame, in pixels, that infer() accepts.
+            max_frame_height: Tallest RGB frame, in pixels, that infer() accepts.
         """
         mpk = self._find_mpk(Path(model_package_dir))
 
-        self.model = pyneat.Model(str(mpk))
+        self.max_frame_width = max_frame_width
+        self.max_frame_height = max_frame_height
+
+        options = pyneat.ModelOptions()
+
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = max_frame_width
+        options.preprocess.input_max_height = max_frame_height
+        options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
+        options.preprocess.resize.enable = pyneat.AutoFlag.On
+        # The default mean 0 and stddev 1, marked explicit, turn normalization on: pixels / 255.
+        options.preprocess.normalize.has_explicit_stats = True
+
+        options.decode_type = pyneat.BoxDecodeType.YoloV26Seg
+        options.top_k = self.TOP_K
+        options.score_threshold = self.SCORE_THRESHOLD
+
+        self.model = pyneat.Model(str(mpk), options)
         self._runner: Any | None = None
 
     def __enter__(self) -> Yolo26lSeg:
@@ -89,89 +90,118 @@ class Yolo26lSeg:
         if runner is not None:
             runner.close()
 
-    def infer(self, image_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> Segmentations:
-        """Runs one synchronous pass on an RGB image.
+    def infer(self, frame_rgb: np.ndarray, *, timeout_ms: int = 120_000) -> Segmentations:
+        """Runs one synchronous pass on an RGB frame.
 
         Args:
-            image_rgb: HWC uint8 RGB image of any size.
+            frame_rgb: HWC uint8 RGB image no larger than the configured frame capacity.
             timeout_ms: Per-call inference timeout in milliseconds.
 
         Returns:
-            The detections and their masks in image pixels, best score first.
+            The detections and their masks in frame pixels, best score first.
         """
-        tensor = pyneat.Tensor.from_numpy(self.prepare_image(image_rgb), copy=True)
+        tensor = self.frame_tensor(frame_rgb)
+        # Neat sizes its preprocessing buffers to the frame capacity set in the constructor.
+        height, width = frame_rgb.shape[:2]
+        if width > self.max_frame_width or height > self.max_frame_height:
+            raise ValueError(
+                f"frame {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
+            )
+
         if self._runner is None:
             self._runner = self.model.build([tensor])
 
         try:
-            outputs = [output.to_numpy(copy=False) for output in self._runner.run([tensor], timeout_ms=timeout_ms)]
+            outputs = self._runner.run([tensor], timeout_ms=timeout_ms)
         except Exception:
-            # A failed run may leave the runner holding a frame, so the next call builds a fresh one.
+            # A failed or timed-out run can leave the runner unusable, so the next call builds a new one.
             self.close()
             raise
 
-        height, width = image_rgb.shape[:2]
-        return self.decode(outputs, width, height)
+        boxes, input_masks = self.detections(outputs, width, height)
+        masks = self.restore_masks(boxes, input_masks, width, height)
+
+        return Segmentations(boxes, masks)
 
     @staticmethod
-    def prepare_image(image_rgb: np.ndarray) -> np.ndarray:
-        """Letterbox an RGB image to 640x640 and scale it to [0, 1]: the HWC float32 input the MPK takes."""
-        if image_rgb.ndim != 3 or image_rgb.shape[2] != 3 or image_rgb.dtype != np.uint8 or not image_rgb.size:
-            raise ValueError(f"expected a non-empty HWC uint8 RGB image, got {image_rgb.dtype} {image_rgb.shape}")
+    def frame_tensor(frame_rgb: np.ndarray) -> Any:
+        """Copy the RGB frame into the tensor that inference and the accuracy queue both take."""
+        # A cast would turn a float frame scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
+        if frame_rgb.dtype != np.uint8 or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3 or 0 in frame_rgb.shape:
+            raise ValueError(f"expected an HxWx3 uint8 RGB frame, got {frame_rgb.dtype} {list(frame_rgb.shape)}")
 
-        return _letterbox(image_rgb).astype(np.float32) / np.float32(255)
-
-    @classmethod
-    def decode(cls, outputs: list[np.ndarray], width: int, height: int) -> Segmentations:
-        """Select detections as the exported Ultralytics head does and map them and their masks onto the image.
-
-        Args:
-            outputs: The ten raw head outputs of one inference, in MPK order.
-            width: Width of the original image in pixels.
-            height: Height of the original image in pixels.
-        """
-        boxes, scores, labels, coefficients = cls._select(outputs)
-        masks = _instance_masks(outputs[9][0], boxes, coefficients, width, height)
-
-        return Segmentations(
-            boxes=_owned(_image_boxes(boxes, width, height), np.float64),
-            scores=_owned(scores, np.float64),
-            class_ids=_owned(labels, np.int64),
-            masks=tuple(masks),
+        # PyNeat rejects a read-only frame and a zero stride, and np.ascontiguousarray keeps both.
+        if not frame_rgb.flags.writeable or frame_rgb.strides != (frame_rgb.shape[1] * 3, 3, 1):
+            frame_rgb = frame_rgb.copy(order="C")
+        return pyneat.Tensor.from_numpy(
+            frame_rgb,
+            copy=True,
+            image_format=pyneat.PixelFormat.RGB,
         )
 
     @classmethod
-    def _select(cls, outputs: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Return the selected detections' boxes in the 640x640 input, scores, class indices and mask coefficients.
+    def detections(cls, outputs: list[Any], width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+        """Read Neat's native BoxDecode result into owned arrays.
 
-        Keeps the TOP_K anchors by best class score, then the TOP_K best anchor/class pairs among them that score
-        above SCORE_THRESHOLD. Only logits above LOGIT_FLOOR are ranked, which leaves the selection unchanged.
+        Returns:
+            The boxes of Segmentations for a width x height frame, and one uint8 160x160 mask per box. A mask
+            covers the letterboxed input, holds 255 times the mask probability and is zero outside the box.
         """
-        shapes = [output.shape for output in outputs]
-        if shapes != OUTPUT_SHAPES:
-            raise ValueError(f"unexpected MPK outputs: {shapes}")
+        # Rounding a box can move its far corner one pixel past the frame.
+        decoded = pyneat.decode_segmentation(outputs, clamp_to=(width, height), strict=True)
+        if len(decoded) != 1:
+            raise RuntimeError(f"expected one segmentation result, got {len(decoded)}")
 
-        distances = np.concatenate([output.reshape(-1, 4) for output in outputs[:3]])
-        logits = np.concatenate([output.reshape(-1, CLASSES) for output in outputs[3:6]])
-        coefficients = np.concatenate([output.reshape(-1, MASK_CHANNELS) for output in outputs[6:9]])
-        best = logits.max(axis=1)
-        # A NaN or +inf logit reaches its anchor's maximum. A -inf one scores 0 and is never kept.
-        if not all(np.isfinite(values).all() for values in (distances, best, coefficients, outputs[9])):
-            raise ValueError("MPK output contains non-finite values")
+        boxes = decoded[0].boxes.to_numpy(copy=True)
+        input_masks = decoded[0].masks.to_numpy(copy=True)
+        if boxes.ndim != 2 or boxes.shape[1] != 6 or input_masks.shape != (len(boxes), cls.MASK_SIZE, cls.MASK_SIZE):
+            raise RuntimeError(
+                f"expected [N, 6] boxes with [N, 160, 160] masks, got {boxes.shape}, {input_masks.shape}"
+            )
 
-        live_anchors = np.flatnonzero(best > cls.LOGIT_FLOOR)
-        anchors = live_anchors[_top(_sigmoid(best[live_anchors]), cls.TOP_K)]
-        pair_logits = logits[anchors].ravel()
-        live_pairs = np.flatnonzero(pair_logits > cls.LOGIT_FLOOR)
-        scores = _sigmoid(pair_logits[live_pairs])
-        picked = _top(scores, cls.TOP_K)
-        picked = picked[scores[picked] > cls.SCORE_THRESHOLD]
-        anchor, label = anchors[live_pairs[picked] // CLASSES], live_pairs[picked] % CLASSES
+        if not np.isfinite(boxes).all():
+            raise RuntimeError("YOLO26l-seg returned non-finite detections")
 
-        # Box side distances are in grid cells: left and top from the anchor, then right and bottom.
-        corners = np.hstack([ANCHORS[anchor] - distances[anchor, :2], ANCHORS[anchor] + distances[anchor, 2:]])
+        labels = boxes[:, 5]
+        if ((labels < 0) | (labels >= cls.NUM_CLASSES) | (labels != np.floor(labels))).any():
+            raise RuntimeError("YOLO26l-seg returned an invalid class index")
 
-        return corners * ANCHOR_STRIDES[anchor], scores[picked], label, coefficients[anchor]
+        return boxes, input_masks
+
+    @classmethod
+    def restore_masks(
+        cls, boxes: np.ndarray, input_masks: np.ndarray, width: int, height: int
+    ) -> tuple[np.ndarray, ...]:
+        """Undo the letterbox: resample each 160x160 mask at the frame pixels its box covers, then threshold it."""
+        # Neat rounds the short side up and puts an odd padding pixel on the right or bottom.
+        longest_side = max(width, height)
+        resized_width = math.ceil(width * cls.IMAGE_SIZE / longest_side)
+        resized_height = math.ceil(height * cls.IMAGE_SIZE / longest_side)
+        left = (cls.IMAGE_SIZE - resized_width) // 2
+        top = (cls.IMAGE_SIZE - resized_height) // 2
+
+        # Mask cells per frame pixel, and the mask position of the center of the frame's first pixel.
+        cell = cls.IMAGE_SIZE / cls.MASK_SIZE
+        step_x, step_y = resized_width / width / cell, resized_height / height / cell
+        first_x, first_y = left / cell + step_x / 2 - 0.5, top / cell + step_y / 2 - 0.5
+
+        masks = []
+        for (x1, y1, x2, y2), input_mask in zip(boxes[:, :4].astype(int), input_masks, strict=True):
+            mask = np.zeros((y2 - y1, x2 - x1), bool)
+            # A sliver at the frame's edge can round to an empty box, which OpenCV cannot resample.
+            if mask.size:
+                frame_to_mask = np.array([[step_x, 0, first_x + x1 * step_x], [0, step_y, first_y + y1 * step_y]])
+                probabilities = cv2.warpAffine(
+                    input_mask,
+                    frame_to_mask,
+                    (mask.shape[1], mask.shape[0]),
+                    flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                    borderMode=cv2.BORDER_REPLICATE,
+                )
+                mask = probabilities > 127  # Half of 255.
+            masks.append(mask)
+
+        return tuple(masks)
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
@@ -183,9 +213,9 @@ class Yolo26lSeg:
         mpks = sorted(model_package_dir.glob("*_mpk.tar.gz"))
         if len(mpks) == 1:
             mpk = mpks[0]
-            # Build names contain no underscores, so the rest of the name after the model ID is the build.
-            build = mpk.name.removesuffix("_mpk.tar.gz").removeprefix("yolo26l_seg_")
-            if mpk.name.startswith("yolo26l_seg_") and build and "_" not in build and mpk.is_file():
+            # Build names contain no underscores, so the last separator ends the model ID.
+            model_id, _, build = mpk.name.removesuffix("_mpk.tar.gz").rpartition("_")
+            if model_id == "yolo26l_seg" and build and mpk.is_file():
                 return mpk
 
         found = ", ".join(path.name for path in mpks) or "none"
@@ -194,164 +224,17 @@ class Yolo26lSeg:
 
 @dataclass(frozen=True, eq=False)
 class Segmentations:
-    """Detections in one image, best score first. Every array is owned and read-only.
+    """Detections in one frame, best score first, in owned arrays.
 
     Attributes:
-        boxes: float64 (N, 4) x1, y1, x2, y2 in image pixels, clipped to the image.
-        scores: float64 (N,) class confidence from 0 to 1.
-        class_ids: int64 (N,) zero-based class indices in COCO category-ID order.
-        masks: One InstanceMask per detection, in the same order.
+        boxes: float32 (N, 6) rows [x1, y1, x2, y2, score, class_id]. Corners are whole frame pixels inside the
+            frame. Class IDs are zero-based indices in COCO category order.
+        masks: One bool array per box, in the same order, covering frame rows y1:y2 and columns x1:x2. Pixels
+            outside the box are unset.
     """
 
     boxes: np.ndarray
-    scores: np.ndarray
-    class_ids: np.ndarray
-    masks: tuple[InstanceMask, ...]
-
-
-@dataclass(frozen=True, eq=False)
-class InstanceMask:
-    """One detection's mask over the image region its crop box covers. Pixels outside the region are unset.
-
-    Attributes:
-        left: Image column of pixels[:, 0].
-        top: Image row of pixels[0].
-        pixels: Read-only bool (rows, columns) array, empty when no image pixel can be set.
-    """
-
-    left: int
-    top: int
-    pixels: np.ndarray
-
-
-def _letterbox_geometry(width: int, height: int) -> tuple[float, tuple[int, int], tuple[int, int, int, int]]:
-    """Return Ultralytics' LetterBox gain, resized (width, height) and (left, top, right, bottom) padding."""
-    gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
-    resized = (round(width * gain), round(height * gain))
-    pad_x, pad_y = (IMAGE_SIZE - resized[0]) / 2, (IMAGE_SIZE - resized[1]) / 2
-    # The 0.1 offsets put an odd padding pixel on the right or bottom, as Ultralytics does.
-    return gain, resized, (round(pad_x - 0.1), round(pad_y - 0.1), round(pad_x + 0.1), round(pad_y + 0.1))
-
-
-def _letterbox(image: np.ndarray) -> np.ndarray:
-    """Scale an RGB image to fit IMAGE_SIZE, up or down, and pad it to a centered square, as calibration.py does."""
-    height, width = image.shape[:2]
-    _, resized, (left, top, right, bottom) = _letterbox_geometry(width, height)
-    if resized != (width, height):
-        image = cv2.resize(image, resized, interpolation=cv2.INTER_LINEAR)
-
-    return cv2.copyMakeBorder(image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(FILL, FILL, FILL))
-
-
-def _resize_sources(source: int, target: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return torch's bilinear resize (align_corners=False) from source to target pixels along one axis.
-
-    For each target pixel: the lower and upper source index and the upper one's weight. The upper index equals the
-    lower one where that weight is zero. Positions are computed in float32, as torch does for float32 tensors.
-    """
-    scale = np.float32(source) / np.float32(target)
-    position = scale * (np.arange(target, dtype=np.float32) + np.float32(0.5)) - np.float32(0.5)
-    position = np.maximum(position, np.float32(0))
-    lower = np.minimum(np.floor(position).astype(np.int64), source - 1)
-    weight = np.clip(position - lower, 0, 1).astype(np.float32)
-    upper = np.where(weight > 0, np.minimum(lower + 1, source - 1), lower)
-    return lower, upper, weight
-
-
-# The prototype rows (and columns) that each frame row (and column) samples when upsampled 4x to 640x640.
-PROTO_LOWER, PROTO_UPPER, _ = _resize_sources(PROTO_SIZE, IMAGE_SIZE)
-
-
-def _image_boxes(boxes: np.ndarray, width: int, height: int) -> np.ndarray:
-    """Map x1, y1, x2, y2 boxes from the letterboxed input onto the original image and clip them to it."""
-    gain, _, (left, top, _, _) = _letterbox_geometry(width, height)
-    mapped = (np.asarray(boxes, dtype=np.float64) - [left, top, left, top]) / gain
-    mapped[:, 0::2] = mapped[:, 0::2].clip(0, width)
-    mapped[:, 1::2] = mapped[:, 1::2].clip(0, height)
-    return mapped
-
-
-def _sigmoid(logits: np.ndarray) -> np.ndarray:
-    return 1.0 / (1.0 + np.exp(-np.clip(logits, -80, 80)))
-
-
-def _top(values: np.ndarray, count: int) -> np.ndarray:
-    """Indices of the count largest values, largest first, ties in index order, like a stable descending sort."""
-    chosen = np.arange(len(values))
-    if len(values) > count:
-        cutoff = np.partition(values, len(values) - count)[len(values) - count]
-        above = np.flatnonzero(values > cutoff)
-        chosen = np.sort(np.concatenate([above, np.flatnonzero(values == cutoff)[: count - len(above)]]))
-    return chosen[np.argsort(-values[chosen], kind="stable")]
-
-
-def _crop_bounds(boxes: np.ndarray) -> np.ndarray:
-    """Return the [x0, y0, x1, y1) pixel range of the 640x640 frame that Ultralytics' crop_mask keeps per box."""
-    if len(boxes) < SLICED_CROP_LIMIT:
-        # Rounded bounds as Python slice ends: a negative bound counts from the far edge of the frame.
-        bounds = np.round(boxes).astype(np.int64)
-        bounds = np.where(bounds < 0, IMAGE_SIZE + bounds, bounds)
-    else:
-        # Pixel index i is kept where x1 <= i < x2.
-        bounds = np.ceil(boxes).astype(np.int64)
-    return bounds.clip(0, IMAGE_SIZE)
-
-
-def _frame_mask(proto: np.ndarray, coefficients: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:
-    """Return the binary mask of one detection over frame rows y0:y1 and columns x0:x1.
-
-    Equals Ultralytics' process_mask_native there: the prototype mix, upsampled bilinearly to 640x640, then
-    positive. Only the prototype window that the region samples is mixed and upsampled. OpenCV's bilinear resize
-    uses torch's pixel centers (align_corners=False), so frame row y is row y - 4 * r0 of the upsampled window.
-    """
-    r0, r1 = PROTO_LOWER[y0], PROTO_UPPER[y1 - 1] + 1
-    c0, c1 = PROTO_LOWER[x0], PROTO_UPPER[x1 - 1] + 1
-    mixed = proto[r0:r1, c0:c1] @ coefficients
-    upsampled = cv2.resize(mixed, (4 * (c1 - c0), 4 * (r1 - r0)), interpolation=cv2.INTER_LINEAR)
-    return upsampled[y0 - 4 * r0 : y1 - 4 * r0, x0 - 4 * c0 : x1 - 4 * c0] > 0
-
-
-def _instance_masks(
-    proto: np.ndarray, boxes: np.ndarray, coefficients: np.ndarray, width: int, height: int
-) -> list[InstanceMask]:
-    """Return each detection's mask on the original image, as Ultralytics computes it.
-
-    Ultralytics' scale_masks crops the frame by the top padding at the top and bottom and by the left padding at
-    the left and right, then resizes the binary mask bilinearly to the image and truncates it to uint8. A pixel
-    is therefore set only where every frame pixel it samples with a nonzero weight is set. Each mask is computed
-    only over its crop box, outside which it is zero, so memory follows the box areas rather than the image size.
-    """
-    _, _, (left, top, _, _) = _letterbox_geometry(width, height)
-    row_lower, row_upper, _ = _resize_sources(IMAGE_SIZE - 2 * top, height)
-    column_lower, column_upper, _ = _resize_sources(IMAGE_SIZE - 2 * left, width)
-    row_lower, row_upper = row_lower + top, row_upper + top
-    column_lower, column_upper = column_lower + left, column_upper + left
-    bounds = _crop_bounds(boxes)
-    # Image rows and columns whose samples all fall inside each crop box. The sources rise monotonically.
-    spans = zip(
-        np.searchsorted(row_lower, bounds[:, 1]),
-        np.searchsorted(row_upper, bounds[:, 3]),
-        np.searchsorted(column_lower, bounds[:, 0]),
-        np.searchsorted(column_upper, bounds[:, 2]),
-    )
-
-    masks = []
-    for (x0, y0, x1, y1), mix, (r0, r1, c0, c1) in zip(bounds, coefficients, spans):
-        if r0 < r1 and c0 < c1:
-            region = _frame_mask(proto, mix, x0, y0, x1, y1)
-            rows = region[row_lower[r0:r1] - y0] & region[row_upper[r0:r1] - y0]
-            pixels = rows[:, column_lower[c0:c1] - x0] & rows[:, column_upper[c0:c1] - x0]
-            masks.append(InstanceMask(left=int(c0), top=int(r0), pixels=_owned(pixels, np.bool_)))
-        else:
-            masks.append(InstanceMask(left=0, top=0, pixels=_owned(np.zeros((0, 0)), np.bool_)))
-
-    return masks
-
-
-def _owned(values: np.ndarray, dtype: Any) -> np.ndarray:
-    array = np.array(values, dtype=dtype, order="C", copy=True)
-    array.setflags(write=False)
-    return array
+    masks: tuple[np.ndarray, ...]
 
 
 def _read_rgb(path: Path) -> np.ndarray:
@@ -370,24 +253,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, required=True, help="one image file")
     args = parser.parse_args(argv)
 
+    image = _read_rgb(args.input)
+    height, width = image.shape[:2]
+
     try:
-        model = Yolo26lSeg(args.model_package_dir)
+        model = Yolo26lSeg(args.model_package_dir, max_frame_width=width, max_frame_height=height)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-
-    image = _read_rgb(args.input)
 
     with model:
         segmentations = model.infer(image)
 
-    for index in np.flatnonzero(segmentations.scores >= DISPLAY_SCORE):
-        x1, y1, x2, y2 = segmentations.boxes[index]
-        class_id = segmentations.class_ids[index]
-        score = segmentations.scores[index]
-        mask_pixels = int(segmentations.masks[index].pixels.sum())
-        print(
-            f"class={class_id} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}] mask_pixels={mask_pixels}"
-        )
+    for (x1, y1, x2, y2, score, class_id), mask in zip(segmentations.boxes, segmentations.masks, strict=True):
+        if score >= DISPLAY_SCORE:
+            print(
+                f"class={int(class_id)} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}] "
+                f"mask_pixels={mask.sum()}"
+            )
 
     return 0
 

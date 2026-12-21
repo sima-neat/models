@@ -18,7 +18,7 @@ One 378×504×3 (height, width, channel) RGB image, normalized with the ImageNet
 
 Preprocessing:
 
-1. Resize, keeping the aspect ratio, until the image covers 378×504. Use area interpolation when shrinking and bicubic when enlarging.
+1. Resize, keeping the aspect ratio, until the image covers 378×504. Use bilinear interpolation, with antialiasing when shrinking.
 2. Crop the center 378×504.
 3. Divide by 255.
 4. Subtract (0.485, 0.456, 0.406) and divide by (0.229, 0.224, 0.225).

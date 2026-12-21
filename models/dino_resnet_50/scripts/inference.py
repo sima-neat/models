@@ -1,6 +1,6 @@
 """Extract image and patch embeddings from one image with DINO ResNet-50 on a Modalix DevKit.
 
-Activate the PyNeat environment, install Pillow, and unzip the model package into dino/. Then run
+Activate the PyNeat environment and unzip the model package into dino/. Then run
 
     python inference.py --model-package-dir dino --input frame.jpg
 
@@ -12,47 +12,62 @@ The command prints the shapes and L2 norm of the class embedding and patch embed
 from __future__ import annotations
 
 import argparse
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import pyneat
-from PIL import Image, UnidentifiedImageError
 
 
 class DinoResnet50:
     """Extracts DINO ResNet-50 class and 7x7 patch embeddings on a Modalix DevKit.
 
     Attributes:
-        model: Configured pyneat.Model that takes the float32 224x224x3 image prepare_image() returns.
+        model: Configured pyneat.Model that resizes and normalizes an RGB image before embedding it.
     """
 
-    # DINO's normalization, as calibration.py applies it: an antialiased bilinear resize straight to 224x224, then
-    # ImageNet mean and standard deviation in RGB order. DINO's k-NN evaluation center-crops instead.
-    SIZE = 224
-    RESCALE = np.float32(1 / 255)
-    MEAN = np.asarray([0.485, 0.456, 0.406], np.float32)
-    STD = np.asarray([0.229, 0.224, 0.225], np.float32)
+    MAX_SOURCE_SIDE = 4096  # Neat's largest source image. infer() shrinks a larger one first.
 
     EMBEDDING_DIM = 2048  # same as surgery.HIDDEN_SIZE
     PATCH_COUNT = 49  # same as surgery.PATCHES
     INFERENCE_TIMEOUT_MS = 120_000
 
-    def __init__(self, model_package_dir: str | Path) -> None:
+    def __init__(
+        self,
+        model_package_dir: str | Path,
+        *,
+        max_frame_width: int = 1280,
+        max_frame_height: int = 720,
+    ) -> None:
         """Checks the package and configures the model without running it.
 
         Args:
             model_package_dir: Directory created by unzipping the downloaded model package.
+            max_frame_width: Widest RGB image, in pixels, that infer() accepts.
+            max_frame_height: Tallest RGB image, in pixels, that infer() accepts.
         """
+        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
         mpk = self._find_mpk(Path(model_package_dir))
 
-        # The CPU resizes and normalizes the image. Neat still quantizes and tessellates it.
+        self.max_frame_width = min(max_frame_width, self.MAX_SOURCE_SIDE)
+        self.max_frame_height = min(max_frame_height, self.MAX_SOURCE_SIDE)
+
         options = pyneat.ModelOptions()
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = self.max_frame_width
+        options.preprocess.input_max_height = self.max_frame_height
+        # The same stretch as calibration.py. DINO's k-NN evaluation center-crops instead.
+        options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
+        options.preprocess.resize.enable = pyneat.AutoFlag.On
+        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
+        options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
         self.model = pyneat.Model(str(mpk), options)
         self._runner: Any | None = None
@@ -73,46 +88,46 @@ class DinoResnet50:
         """Runs one synchronous embedding pass on an RGB image.
 
         Args:
-            image: HWC uint8 RGB image of any size.
+            image: HWC uint8 RGB image that fits the maximum frame size.
             timeout_ms: Per-call inference timeout in milliseconds.
 
         Returns:
             Owned, read-only Embeddings with class_embedding [2048] and patch_embeddings [49, 2048].
         """
-        tensors = self.image_inputs(image)
+        tensor = self.frame_tensor(image)
         if self._runner is None:
-            self._runner = self.model.build(tensors)
+            self._runner = self.model.build([tensor])
 
         try:
-            return self.embeddings(self._runner.run(tensors, timeout_ms=timeout_ms))
+            return self.embeddings(self._runner.run([tensor], timeout_ms=timeout_ms))
         except BaseException:
             # A failed or timed-out run can leave the runner unusable, so the next call builds a fresh one.
             self.close()
             raise
 
-    @classmethod
-    def image_inputs(cls, image: np.ndarray) -> list[Any]:
-        """Prepare one RGB image on the CPU, the input infer() gives the model."""
-        return [pyneat.Tensor.from_numpy(cls.prepare_image(image), copy=True)]
+    def frame_tensor(self, image: np.ndarray) -> Any:
+        """Copy an HWC uint8 RGB image into the tensor that inference and both benchmarks take."""
+        # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
+        if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3 or 0 in image.shape:
+            raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image.dtype} {list(image.shape)}")
 
-    @classmethod
-    def prepare_image(cls, image: np.ndarray) -> np.ndarray:
-        """calibration.preprocess_image on a decoded image: antialiased bilinear resize to 224x224, normalization.
+        height, width = image.shape[:2]
+        # Averaging whole blocks of pixels keeps the view and stays close to resizing the original once.
+        factor = math.ceil(max(width, height) / self.MAX_SOURCE_SIDE)
+        if factor > 1:
+            width, height = max(width // factor, 1), max(height // factor, 1)
+            image = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
 
-        Args:
-            image: Nonempty HWC uint8 RGB image.
+        if width > self.max_frame_width or height > self.max_frame_height:
+            raise ValueError(
+                f"image {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
+            )
 
-        Returns:
-            Owned C-contiguous float32 [224, 224, 3] HWC image.
-        """
-        # Pillow's bilinear filter antialiases when it shrinks, which OpenCV's does not.
-        image = np.asarray(image)
-        if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
-            raise ValueError(f"expected a nonempty HWC uint8 RGB image, got {image.dtype} {image.shape}")
+        # PyNeat rejects a read-only image and a zero stride, and np.ascontiguousarray keeps both.
+        if not image.flags.writeable or image.strides != (width * 3, 3, 1):
+            image = image.copy(order="C")
 
-        resized = Image.fromarray(np.ascontiguousarray(image)).resize((cls.SIZE, cls.SIZE), Image.Resampling.BILINEAR)
-
-        return (np.asarray(resized, np.float32) * cls.RESCALE - cls.MEAN) / cls.STD
+        return pyneat.Tensor.from_numpy(image, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     @classmethod
     def embeddings(cls, outputs: list[Any]) -> Embeddings:
@@ -184,12 +199,12 @@ class Embeddings:
 
 
 def _read_rgb(path: Path) -> np.ndarray:
-    """The image as HWC uint8 RGB, decoded with Pillow without applying its EXIF orientation."""
-    try:
-        with Image.open(path) as source:
-            return np.asarray(source.convert("RGB"))
-    except (OSError, UnidentifiedImageError) as error:
-        raise SystemExit(f"could not read image: {path} ({error})") from None
+    """The image as HWC uint8 RGB, without applying its EXIF orientation."""
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if image is None:
+        raise SystemExit(f"could not read image: {path}")
+
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -203,13 +218,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.input.is_dir():
         parser.error(f"expected one image file, got directory: {args.input}")
 
+    image = _read_rgb(args.input)
+    height, width = image.shape[:2]
+
     try:
-        embedder = DinoResnet50(args.model_package_dir)
+        embedder = DinoResnet50(args.model_package_dir, max_frame_width=width, max_frame_height=height)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
     with embedder:
-        image = _read_rgb(args.input)
         result = embedder.infer(image)
         norm = float(np.linalg.norm(result.class_embedding))
         print(

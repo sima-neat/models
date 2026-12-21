@@ -25,32 +25,51 @@ import pyneat
 class DepthAnythingV2Small:
     """Estimates single-view relative inverse depth on a Modalix DevKit.
 
-    The host prepares the model input as the authors' inference does for NYU's 640x480 frames: it scales the image to
-    [0, 1], resizes it to 686x518 with bicubic resampling and applies ImageNet normalization. Other aspect ratios are
-    stretched to 686x518. Neat quantizes the prepared tensor. Source pixel (x, y) of a W x H image falls on grid
-    pixel (x * 686 / W, y * 518 / H).
+    Neat stretches the image to 686x518 with bicubic resampling and applies ImageNet normalization, as the authors'
+    inference does for NYU's 640x480 frames. Source pixel (x, y) of a W x H image falls on grid pixel
+    (x * 686 / W, y * 518 / H).
 
     Attributes:
-        model: Configured pyneat.Model taking one [518, 686, 3] float32 ImageNet-normalized RGB tensor.
+        model: Configured pyneat.Model with Neat stretch preprocessing and ImageNet normalization.
+        max_frame_width: Widest image, in pixels, that infer() accepts.
+        max_frame_height: Tallest image, in pixels, that infer() accepts.
     """
 
     GRID_HEIGHT, GRID_WIDTH = 518, 686
-    MEAN = np.array([0.485, 0.456, 0.406], np.float32)
-    STD = np.array([0.229, 0.224, 0.225], np.float32)
+    # Neat resizes images up to this wide and tall.
+    MAX_SOURCE_SIDE = 4096
 
-    def __init__(self, model_package_dir: str | Path) -> None:
-        """Loads the model package and configures a tensor input that Neat only quantizes.
+    def __init__(
+        self,
+        model_package_dir: str | Path,
+        *,
+        max_frame_width: int = 1280,
+        max_frame_height: int = 720,
+    ) -> None:
+        """Loads the model package and configures Neat preprocessing.
 
         Args:
             model_package_dir: Directory created by unzipping the downloaded model package.
+            max_frame_width: Widest RGB image, in pixels, that infer() accepts, up to 4096.
+            max_frame_height: Tallest RGB image, in pixels, that infer() accepts, up to 4096.
         """
+        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be an integer from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
+
         mpk = self._find_mpk(Path(model_package_dir))
 
+        self.max_frame_width = max_frame_width
+        self.max_frame_height = max_frame_height
+
         options = pyneat.ModelOptions()
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = max_frame_width
+        options.preprocess.input_max_height = max_frame_height
+        options.preprocess.resize.mode = pyneat.ResizeMode.Stretch
+        options.preprocess.resize.enable = pyneat.AutoFlag.On
+        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bicubic
+        options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
         self.model = pyneat.Model(str(mpk), options)
         self._runner: Any | None = None
@@ -71,14 +90,14 @@ class DepthAnythingV2Small:
         """Runs one synchronous depth pass on an RGB image.
 
         Args:
-            image_rgb: HWC uint8 RGB image of any size.
+            image_rgb: HWC uint8 RGB image that fits max_frame_width x max_frame_height.
             timeout_ms: Per-call inference timeout in milliseconds.
 
         Returns:
             Owned float32 array of shape [518, 686]: relative inverse depth, larger for nearer points. It matches true
             inverse depth only after a per-image scale and shift.
         """
-        tensor = self.image_tensor(image_rgb)
+        tensor = self.frame_tensor(image_rgb)
         if self._runner is None:
             self._runner = self.model.build([tensor])
 
@@ -91,24 +110,24 @@ class DepthAnythingV2Small:
 
         return self.inverse_depth(outputs)
 
-    def image_tensor(self, image_rgb: np.ndarray) -> Any:
-        """Scale an RGB image to [0, 1], resize it bicubically to 686x518, normalize it and copy it into a PyNeat
-        tensor."""
-        image = np.asarray(image_rgb)
-        if image.ndim != 3 or image.shape[2] != 3 or image.shape[0] < 1 or image.shape[1] < 1:
-            raise ValueError(f"expected a non-empty HWC uint8 RGB image, got shape {image.shape}")
+    def frame_tensor(self, image_rgb: np.ndarray) -> Any:
+        """Copy an HWC uint8 RGB image into the tensor that inference and both benchmarks take."""
+        # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
+        if image_rgb.dtype != np.uint8 or image_rgb.ndim != 3 or image_rgb.shape[2] != 3 or 0 in image_rgb.shape:
+            raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image_rgb.dtype} {list(image_rgb.shape)}")
 
-        if image.dtype != np.uint8:
-            raise ValueError(f"expected a uint8 RGB image, got dtype {image.dtype}")
+        # Neat sizes its preprocessing buffers to the capacity set in the constructor.
+        height, width = image_rgb.shape[:2]
+        if width > self.max_frame_width or height > self.max_frame_height:
+            raise ValueError(
+                f"image {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
+            )
 
-        # The authors resize the [0, 1] float image, not the uint8 one.
-        scaled = image.astype(np.float32) / np.float32(255)
-        resized = cv2.resize(scaled, (self.GRID_WIDTH, self.GRID_HEIGHT), interpolation=cv2.INTER_CUBIC)
-        normalized = (resized - self.MEAN) / self.STD
+        # PyNeat rejects a read-only image and a zero stride, and np.ascontiguousarray keeps both.
+        if not image_rgb.flags.writeable or image_rgb.strides != (width * 3, 3, 1):
+            image_rgb = image_rgb.copy(order="C")
 
-        return pyneat.Tensor.from_numpy(
-            np.ascontiguousarray(normalized, dtype=np.float32), copy=True, layout=pyneat.TensorLayout.HWC
-        )
+        return pyneat.Tensor.from_numpy(image_rgb, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     def inverse_depth(self, outputs: list[Any]) -> np.ndarray:
         """Copy the model's predicted_depth into an owned float32 [518, 686] array, rejecting other sizes or nonfinite
@@ -166,9 +185,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--output must name a .npy file, got {args.output}")
 
     image = _read_rgb(args.input)
+    height, width = image.shape[:2]
 
     try:
-        model = DepthAnythingV2Small(args.model_package_dir)
+        model = DepthAnythingV2Small(args.model_package_dir, max_frame_width=width, max_frame_height=height)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

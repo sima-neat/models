@@ -31,13 +31,15 @@ Preprocessing:
 
 Postprocessing:
 
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV26Pose` runs these steps with `top_k=300` and `score_threshold=0.001`:
+
 1. The cell in column c and row r has its center at (c + 0.5, r + 0.5).
 2. The box corners are the center minus the left and top distances, and the center plus the right and bottom distances, times the stride.
 3. Apply a sigmoid to the person logits to get person scores.
-4. Keep the 300 cells with the highest person score, then those scoring above 0.001.
+4. Keep up to 300 cells with the highest person scores that meet the 0.001 threshold.
 5. Each keypoint is at the cell center plus its x and y offsets, times the stride.
 6. Apply a sigmoid to each visibility logit to get the visibility score.
-7. Remove the padding, divide by the resize scale, and clip to the image. Map the keypoints the same way.
+7. Remove the padding from the boxes and keypoints, divide by the resize scale, clip to the image, and round to whole pixels.
 
 ## Building applications
 

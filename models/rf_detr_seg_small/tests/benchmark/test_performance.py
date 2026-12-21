@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import queue
+import threading
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -11,26 +12,150 @@ import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 
-CLASS = "RfDetrSegSmall"
-IMAGE_SIZE = 384
+SEGMENTER = "RfDetrSegSmall"
 
 
-def run_main(
-    performance: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    segmenter_class: MagicMock,
-    tmp_path: Path,
-    image: np.ndarray,
-) -> None:
-    """Run main() on two locally named MPKs and one dataset image, with the segmenter class replaced."""
-    monkeypatch.setattr(performance, "load_inputs", lambda dataset: (Path("frame.jpg"), image))
-    monkeypatch.setattr(performance, CLASS, segmenter_class)
-    args = ["--dataset", f"coco={tmp_path}", "--output", str(tmp_path)]
-    for role in ("backbone", "decoder"):
-        mpk = tmp_path / f"rf_detr_seg_small_w8a16_w16a16_{role}_mpk.tar.gz"
-        mpk.touch()
-        args += ["--mpk", f"{role}={mpk}"]
-    performance.main(args)
+class Clock:
+    """Seconds that advance by one with each decoder output and one with its masks, so the timed spans are exact."""
+
+    def __init__(self) -> None:
+        self.seconds = 0.0
+
+    def perf_counter(self) -> float:
+        return self.seconds
+
+
+class FakeMonitor:
+    """Board telemetry whose result is the clock span it covered."""
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+        self.started: float | None = None
+
+    def start(self) -> None:
+        self.started = self.clock.seconds
+
+    def running(self) -> bool:
+        return self.started is not None
+
+    def stop(self) -> tuple[float, float]:
+        span = (self.started, self.clock.seconds)
+        self.started = None
+        return span
+
+
+class FakeRunner:
+    """Core's runner contract: push waits while the queue holds its depth and fails once input is closed, pull
+    returns an empty sample at end of stream and None on a timeout. A stalling runner keeps a frame it holds after
+    its first `stall_after` outputs."""
+
+    def __init__(self, name: str, depth: int, pipeline: SimpleNamespace) -> None:
+        self.name, self.depth, self.pipeline = name, depth, pipeline
+        self.stall_after = pipeline.stall_after if name == "decoder" else None
+        self.frames: deque[list[Any]] = deque()
+        self.changed = threading.Condition()
+        self.input_closed = False
+        self.pushed = self.pulled = 0
+
+    def run(self, inputs: list[Any], timeout_ms: int) -> list[Any]:
+        return list(inputs)
+
+    def push(self, inputs: list[Any]) -> bool:
+        with self.changed:
+            self.changed.wait_for(lambda: self.input_closed or len(self.frames) < self.depth)
+            if self.input_closed:
+                return False
+            self.frames.append(list(inputs))
+            self.pushed += 1
+            self.changed.notify_all()
+            return True
+
+    def close_input(self) -> None:
+        with self.changed:
+            self.input_closed = True
+            self.changed.notify_all()
+
+    def pull(self, timeout_ms: int) -> SimpleNamespace | None:
+        with self.changed:
+            if not self.changed.wait_for(lambda: self.frames or self.input_closed, timeout_ms / 1000):
+                return None
+            if not self.frames:
+                return SimpleNamespace(tensors=[])
+            if self.pulled == self.stall_after:
+                return None
+            self.pulled += 1
+            if self.name == "decoder":
+                self.pipeline.clock.seconds += 1
+            tensors = self.frames.popleft()
+            self.changed.notify_all()
+            return SimpleNamespace(tensors=tensors)
+
+    def close(self) -> None:
+        pass
+
+
+class FakeModel:
+    def __init__(self, name: str, pipeline: SimpleNamespace) -> None:
+        self.name, self.pipeline = name, pipeline
+
+    def build(self, inputs: list[Any], *, run_options: Any) -> FakeRunner:
+        runner = FakeRunner(self.name, run_options.queue_depth, self.pipeline)
+        self.pipeline.runners[self.name] = runner
+        return runner
+
+
+class FakeSegmenter:
+    """The class's operations. A frame takes two seconds: one in the decoder and one to decode its masks."""
+
+    def __init__(self, pipeline: SimpleNamespace) -> None:
+        self.clock = pipeline.clock
+        self.backbone, self.decoder = FakeModel("backbone", pipeline), FakeModel("decoder", pipeline)
+        self.decoded: list[tuple[int, int]] = []
+
+    def __enter__(self) -> FakeSegmenter:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    def frame_tensor(self, frame: np.ndarray) -> np.ndarray:
+        return frame
+
+    def decoder_inputs(self, outputs: list[Any]) -> list[Any]:
+        return outputs
+
+    def predictions(self, outputs: list[Any], width: int, height: int) -> None:
+        self.clock.seconds += 1
+        self.decoded.append((width, height))
+
+    def infer(self, frame: np.ndarray, *, timeout_ms: int) -> None:
+        self.clock.seconds += 1
+        self.predictions([frame], frame.shape[1], frame.shape[0])
+
+
+@pytest.fixture
+def pipeline(load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """performance.py with PyNeat's runners, telemetry and the clock replaced, and short timed passes: two warm-up
+    frames, then at least three frames and four seconds."""
+    pytest.importorskip("cv2")
+    performance = load_script("performance")
+    clock = Clock()
+    state = SimpleNamespace(performance=performance, clock=clock, runners={}, stall_after=None)
+    state.segmenter = FakeSegmenter(state)
+    monkeypatch.setattr(
+        performance,
+        "pyneat",
+        SimpleNamespace(
+            RunOptions=SimpleNamespace,
+            TelemetryMonitor=lambda: FakeMonitor(clock),
+        ),
+    )
+    monkeypatch.setattr(performance, "time", clock)
+    monkeypatch.setattr(performance, "WARMUP_FRAMES", 2)
+    monkeypatch.setattr(performance, "MEASURED_FRAMES", 3)
+    monkeypatch.setattr(performance, "MIN_DURATION_S", 4)
+    monkeypatch.setattr(performance, "TIMEOUT_MS", 1_000)
+    return state
 
 
 def test_failed_prediction_stops_before_timing(
@@ -38,92 +163,54 @@ def test_failed_prediction_stops_before_timing(
 ) -> None:
     pytest.importorskip("cv2")
     performance = load_script("performance")
-    segmenter_class = MagicMock()
-    segmenter_class.return_value.__enter__.return_value.infer.side_effect = RuntimeError("decoder timed out")
+    segmenter = MagicMock()
+    segmenter.return_value.__enter__.return_value.infer.side_effect = RuntimeError("decoder timed out")
+    monkeypatch.setattr(performance, SEGMENTER, segmenter)
+    monkeypatch.setattr(performance, "load_inputs", lambda dataset: (Path("frame.jpg"), np.zeros((720, 1280, 3))))
     monkeypatch.setattr(performance, "benchmark", MagicMock())
+    args = ["--dataset", f"coco={tmp_path}", "--output", str(tmp_path)]
+    for role in ("backbone", "decoder"):
+        mpk = tmp_path / f"{role}_mpk.tar.gz"
+        mpk.touch()
+        args += ["--mpk", f"{role}={mpk}"]
 
     with pytest.raises(RuntimeError, match="decoder timed out"):
-        run_main(performance, monkeypatch, segmenter_class, tmp_path, np.zeros((32, 32, 3), np.uint8))
+        performance.main(args)
 
     performance.benchmark.assert_not_called()
 
 
-def test_backbone_alone_reports_the_prepared_tensor(
-    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pytest.importorskip("cv2")
-    performance = load_script("performance")
-    requests: list[Any] = []
-    model = SimpleNamespace(benchmark=lambda options: requests.append(options) or SimpleNamespace(fps=1, latency_ms=1))
-    monkeypatch.setattr(performance, "pyneat", SimpleNamespace(BenchmarkOptions=SimpleNamespace))
-    monkeypatch.setattr(performance.model_report, "from_performance", lambda *args, workload: workload)
-    prepared = object()
+def test_timed_passes_cover_mask_decoding_exclude_warmup_and_drain_every_frame(pipeline: SimpleNamespace) -> None:
+    latencies, throughput = pipeline.performance.benchmark(pipeline.segmenter, np.zeros((720, 1280, 3), np.uint8))
 
-    backbone = performance.measure_component("backbone", model, [prepared])
-    decoder = performance.measure_component("decoder", model)
-
-    assert requests[0].inputs == [prepared] and not hasattr(requests[1], "inputs")
-    assert backbone.startswith(f"backbone alone: the prepared float32 {IMAGE_SIZE}x{IMAGE_SIZE}x3 tensor")
-    assert decoder.startswith("decoder alone: Core's synthetic inputs")
+    # Two warm-up frames, then two seconds per frame until three frames and four seconds have passed.
+    assert latencies == [2.0] * 3
+    assert (throughput.frames, throughput.seconds) == (3, 6.0)
+    # Telemetry starts at the second decoded frame of the throughput pass and stops with the measured span.
+    assert throughput.telemetry == (14.0, 20.0)
+    backbone, decoder = pipeline.runners["backbone"], pipeline.runners["decoder"]
+    assert backbone.pushed == backbone.pulled == decoder.pushed == decoder.pulled
+    # Five frames of the latency pass, then each frame of the throughput pass, in the 720p frame's pixels.
+    assert pipeline.segmenter.decoded == [(1280, 720)] * (5 + decoder.pulled)
 
 
-def test_throughput_samples_telemetry_only_over_the_measured_span(
-    load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pytest.importorskip("cv2")
-    performance = load_script("performance")
+def test_stalled_decoder_fails_instead_of_reporting_a_rate(pipeline: SimpleNamespace) -> None:
+    pipeline.stall_after = 3
+    failures: list[BaseException] = []
 
-    class FakeRunner:
-        def __init__(self) -> None:
-            self.items: queue.Queue[list[Any] | None] = queue.Queue(maxsize=4)
+    def benchmark() -> None:
+        try:
+            pipeline.performance.benchmark(pipeline.segmenter, np.zeros((720, 1280, 3), np.uint8))
+        except BaseException as error:
+            failures.append(error)
 
-        def push(self, inputs: list[Any]) -> bool:
-            self.items.put(inputs)
-            return True
+    thread = threading.Thread(target=benchmark, daemon=True)
+    thread.start()
+    thread.join(timeout=10)
 
-        def close_input(self) -> None:
-            self.items.put(None)
-
-        def pull(self, timeout_ms: int) -> SimpleNamespace:
-            item = self.items.get(timeout=timeout_ms / 1000)
-            return SimpleNamespace(tensors=[] if item is None else item)
-
-    events: list[str] = []
-    telemetry = object()
-
-    class FakeMonitor:
-        def start(self) -> None:
-            events.append("start")
-
-        def running(self) -> bool:
-            return events[-1:] != ["stop"]
-
-        def stop(self) -> object:
-            events.append("stop")
-            return telemetry
-
-    bridged: list[Any] = []
-    monkeypatch.setattr(performance, "pyneat", SimpleNamespace(TelemetryMonitor=FakeMonitor))
-    monkeypatch.setattr(performance, "WARMUP_FRAMES", 2)
-    monkeypatch.setattr(performance, "MEASURED_FRAMES", 3)
-    monkeypatch.setattr(performance, "MIN_DURATION_S", 0)
-    decoder_inputs = classmethod(lambda cls, outputs: bridged.append(outputs) or outputs)
-    monkeypatch.setattr(getattr(performance, CLASS), "decoder_inputs", decoder_inputs)
-
-    throughput = performance.measure_throughput(FakeRunner(), FakeRunner(), "prepared")
-
-    assert events == ["start", "stop"]
-    # Every backbone output of the warm-up and the measured span reached the decoder.
-    assert len(bridged) >= 2 + 3
-    assert throughput.telemetry is telemetry
-    assert throughput.frames >= 3
-
-
-def test_missing_output_reports_the_stalled_component(load_script: Callable[[str], ModuleType]) -> None:
-    runner = MagicMock(**{"pull.return_value": None})
-
-    with pytest.raises(RuntimeError, match="decoder stalled: 0 of 1"):
-        list(load_script("performance").drain(runner, "decoder", {"decoder": 1}))
+    assert not thread.is_alive(), "a stage stayed blocked after the decoder stalled"
+    (failure,) = failures
+    assert isinstance(failure, RuntimeError) and "decoder stalled" in str(failure)
 
 
 def test_performance_meets_its_expected_values(
@@ -140,11 +227,9 @@ def test_performance_records_each_components_execution_plan(performance: dict[st
         assert plan["nodes"] and plan["edges"]
 
 
-def test_backbone_execution_plan_takes_the_prepared_image(performance: dict[str, Any]) -> None:
-    edges = performance["components"]["backbone"]["execution_plan"]["edges"]
-    shapes = [tensor.get("shape", []) for edge in edges for tensor in edge.get("tensors", [])]
-    assert any(shape[-3:] == [IMAGE_SIZE, IMAGE_SIZE, 3] for shape in shapes)
-    assert [1, 720, 1280, 3] not in shapes
+def test_backbone_execution_plan_takes_the_benchmark_frame(performance: dict[str, Any]) -> None:
+    (frame,) = performance["components"]["backbone"]["execution_plan"]["edges"][0]["tensors"]
+    assert frame["shape"] == [1, 720, 1280, 3]
 
 
 def test_mla_stats_collected(performance: dict[str, Any]) -> None:

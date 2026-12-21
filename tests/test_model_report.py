@@ -1,3 +1,4 @@
+import importlib
 import json
 import re
 import runpy
@@ -12,6 +13,7 @@ import numpy as np
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
+from model_report import pipeline
 
 from tests.test_inference_scripts import class_name_for
 
@@ -29,6 +31,13 @@ class Saved:
     def save(self, path):
         Path(path).write_text(json.dumps(self.document), encoding="utf-8")
         return path
+
+
+class CoreReport(types.SimpleNamespace):
+    """The pyneat.BenchmarkReport a script fills in itself."""
+
+    def save(self, path):
+        Path(path).write_text(json.dumps(vars(self)), encoding="utf-8")
 
 
 class Model:
@@ -435,68 +444,43 @@ class ModelOptions:
     def __init__(self):
         self.preprocess = PreprocessSettings(enable=ANY)
         self.preprocess.resize = PreprocessSettings(width=ANY, height=ANY, scaling_type=ANY)
-        self.preprocess.normalize = PreprocessSettings(enable="On")
-        self.preprocess.color_convert = PreprocessSettings(enable="On")
+        self.preprocess.normalize = PreprocessSettings(enable="AutoFlag.On")
+        self.preprocess.color_convert = PreprocessSettings(enable="AutoFlag.On")
         self.advanced_execution = types.SimpleNamespace()
         self.processcvu = types.SimpleNamespace()
         self.superpoint = types.SimpleNamespace()
         self.semantic_segmentation = types.SimpleNamespace()
 
 
-class Tensor:
-    """A PyNeat tensor made from a NumPy array, keeping the array and the options it was made with."""
+class Enum:
+    """A PyNeat enum whose every member is its qualified name, so a script passing another enum's member shows."""
 
-    def __init__(self, array, **options):
-        self.array, self.options = array, options
+    def __init__(self, name):
+        self._name = name
 
-    @classmethod
-    def from_numpy(cls, array, copy=False, **options):
-        return cls(array.copy() if copy else array, **options)
-
-    def to_numpy(self, *, copy):
-        return self.array.copy() if copy else self.array
+    def __getattr__(self, member):
+        return f"{self._name}.{member}"
 
 
-# The PyNeat names the performance scripts read, each standing for itself.
-PYNEAT_ENUMS = {
-    "InputKind": ("Image", "Tensor"),
-    "AutoFlag": ("On", "Off"),
-    "ResizeMode": ("Letterbox", "Stretch"),
-    "NormalizePreset": ("ImageNet",),
-    "PixelFormat": ("RGB",),
-    "TensorMemory": ("EV74",),
-    "TensorLayout": ("HWC", "Unknown"),
-    "BoxDecodeType": (
-        "YoloV8",
-        "YoloV8Seg",
-        "YoloV26",
-        "YoloV26Pose",
-        "YoloV26Seg",
-        "YoloV8Obb",
-        "YoloV26Obb",
-        "SuperPoint",
-        "YoloX",
-        "Detr",
-    ),
-    "BoxDecodeTypeOption": ("Split3Interleaved",),
-    "SuperPointProfile": ("MagicLeapDemoV1", "LightGlueV1"),
-}
-SCRIPT_PYNEAT = {
-    enum: types.SimpleNamespace(**{value: value for value in values}) for enum, values in PYNEAT_ENUMS.items()
-}
-# Color conversion takes its own enum, not PixelFormat; distinct values catch a script passing the wrong one.
-SCRIPT_PYNEAT["PreprocessColorFormat"] = types.SimpleNamespace(
-    **{value: f"PreprocessColorFormat.{value}" for value in ("RGB", "BGR", "GRAY8")}
+PYNEAT_ENUMS = (
+    "AutoFlag",
+    "BoxDecodeType",
+    "BoxDecodeTypeOption",
+    "InputKind",
+    "NormalizePreset",
+    "PixelFormat",
+    "PreprocessColorFormat",
+    "ResizeInterpolation",
+    "ResizeMode",
+    "SuperPointProfile",
+    "TensorLayout",
+    "TensorMemory",
 )
-SCRIPT_PYNEAT["decode_superpoint"] = lambda outputs: outputs
-SCRIPT_PYNEAT["decode_bbox"] = lambda outputs, *, strict, top_k=None: outputs
 
 
-# A 4:3 COCO image letterboxes to 960x720 in the 1280x720 frame, with 160 grey columns on each side.
+# A 4:3 image letterboxes to 960x720 in the 1280x720 frame, with 160 grey columns on each side.
 SOURCE_SIZE, IMAGE_COLUMNS, FILL = (480, 640), slice(160, 1120), 114
-# The ImageNet image a classifier benchmarks, by the variant of its accuracy dataset, as its workload names it.
-IMAGENET_SAMPLES = {"mini": "n01440764/ILSVRC2012_val_00000001.webp", "val": "val2012/ILSVRC2012_val_00000001.JPEG"}
-# A Scene Flow view is 960x540; a stereo script joins the pair side by side, left then right, unletterboxed.
+# Each 960x540 Scene Flow view fills a 720p frame without padding.
 STEREO_VIEW, STEREO_LEFT, STEREO_RIGHT = (540, 960), 60, 90
 STEREO_PAIR = "FlyingThings3D/frames_finalpass/TEST/A/0000/{view}/0006.png"
 
@@ -505,17 +489,17 @@ def assert_turns_each_step_on(options):
     """The resize runs with the script's mode only when resize.enable is On, and normalization stays off without a
     preset or explicit statistics, so only an explicit Off may leave it out."""
     preprocess, normalize = options.preprocess, options.preprocess.normalize
-    assert preprocess.resize.enable == "On"
+    if hasattr(preprocess.resize, "mode"):
+        assert preprocess.resize.enable == "AutoFlag.On"
     assert (
         hasattr(preprocess, "preset")
         or getattr(normalize, "has_explicit_stats", False)
-        or getattr(normalize, "enable", None) == "Off"
+        or getattr(normalize, "enable", None) == "AutoFlag.Off"
     )
 
 
 def write_image(path, value, size=SOURCE_SIZE):
     import cv2
-    import numpy as np
 
     path.parent.mkdir(parents=True, exist_ok=True)
     assert cv2.imwrite(str(path), np.full((*size, 3), value, np.uint8))
@@ -531,8 +515,9 @@ def benchmark_dataset(root):
     pair = f"{STEREO_PAIR.format(view='left')} {STEREO_PAIR.format(view='right')} {disparity}\n"
     (root / "sceneflow_finalpass_test.txt").write_text(pair, encoding="utf-8")
     write_image(root / "val/bear/00000.jpg", 200)
+    write_image(root / "annotations/bear/00000.png", 1)
     (root / "val.txt").write_text("bear\n", encoding="utf-8")
-    write_image(root / "val2017/000000000001.jpg", 200)
+    write_image(root / "val2017/000000000001.jpg", 90)
     write_image(root / "val2017/000000000002.jpg", 200)
     write_image(root / "val2012/ILSVRC2012_val_00000001.JPEG", 200)
     write_image(root / "val/n01440764/ILSVRC2012_val_00000001.webp", 200)
@@ -548,402 +533,227 @@ def benchmark_dataset(root):
         "images": [{"id": 1, "file_name": "000000000001.jpg"}, {"id": 2, "file_name": "000000000002.jpg"}],
         "annotations": [{"image_id": 1, "num_keypoints": 0}, {"image_id": 2, "num_keypoints": 17}],
     }
-    (root / "annotations").mkdir()
     (root / "annotations/person_keypoints_val2017.json").write_text(json.dumps(keypoints), encoding="utf-8")
     return root
 
 
-def assert_letterboxed_frame(tensor):
-    frame = tensor.array
+def assert_letterboxed_frame(frame):
     assert (frame.shape, str(frame.dtype)) == ((720, 1280, 3), "uint8")
-    assert tensor.options["image_format"] == "RGB"
     assert (frame[:, : IMAGE_COLUMNS.start] == FILL).all() and (frame[:, IMAGE_COLUMNS.stop :] == FILL).all()
-    assert (frame[:, IMAGE_COLUMNS] == 200).all()
+    pixel = frame[0, IMAGE_COLUMNS.start]
+    assert (pixel != FILL).all() and (frame[:, IMAGE_COLUMNS] == pixel).all()
 
 
-def assert_side_by_side_frame(tensor):
-    """One unletterboxed RGB frame holding the stereo pair: the left view, then the right view."""
-    frame = tensor.array
-    assert (frame.shape, str(frame.dtype)) == ((STEREO_VIEW[0], 2 * STEREO_VIEW[1], 3), "uint8")
-    assert tensor.options["image_format"] == "RGB"
-    assert (frame[:, : STEREO_VIEW[1]] == STEREO_LEFT).all() and (frame[:, STEREO_VIEW[1] :] == STEREO_RIGHT).all()
+def manifest(script: Path) -> dict:
+    return yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
 
 
-def first_accuracy_dataset(script: Path) -> str | None:
-    model = yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
-    datasets = model.get("accuracy", {}).get("datasets", [])
-    return datasets[0]["id"] if datasets else None
+def first_accuracy_dataset(script: Path) -> dict | None:
+    return next(iter(manifest(script).get("accuracy", {}).get("datasets", [])), None)
 
 
-def embedding_outputs(model_id):
-    model = getattr(sys.modules["inference"], class_name_for(model_id))
-    shapes = [(model.EMBEDDING_DIM,), (model.PATCH_COUNT, model.EMBEDDING_DIM)]
-    return [Tensor(np.ones(shape, dtype=np.float32)) for shape in shapes]
-
-
-def performance_scripts(*, components: bool, accuracy: bool | None = None) -> list[Path]:
-    """Benchmarked models' scripts: single-component ones run Model.benchmark, multi-component ones time their
-    pipeline and take each component's MLA stats from its own Model.benchmark. accuracy selects the models that
-    do or do not declare accuracy datasets; only those benchmark a dataset image."""
+def performance_scripts(*, components: bool) -> list[Path]:
+    """The scripts of the ONNX models that declare performance, with one component or with several."""
     scripts = []
-    for path in sorted(REPOSITORY.glob("models/*/model.yaml")):
-        model = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if accuracy is not None and ("accuracy" in model) != accuracy:
-            continue
+    for path in sorted(REPOSITORY.glob("models/*/scripts/performance.py")):
+        model = manifest(path)
         if (
             "performance" in model
             and model["compilation"]["format"] == "onnx"
             and ("components" in model["compilation"]) == components
         ):
-            scripts.append(path.parent / "scripts/performance.py")
+            scripts.append(path)
     assert scripts
     return scripts
 
 
 def takes_images(script: Path) -> bool:
-    """Whether the model a performance script measures declares an image input."""
-    model = yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
-    return "image" in model["modalities"]["inputs"]
+    """Whether the model a performance script measures declares an image or video input."""
+    return not {"image", "video"}.isdisjoint(manifest(script)["modalities"]["inputs"])
 
 
-# A model whose inputs are not images, such as a keypoint matcher, benchmarks tensors its own tests cover.
-@pytest.mark.parametrize(
-    ("script", "fail_prediction"),
-    [
-        pytest.param(path, fail, id=path.parents[1].name + ("-failed-prediction" if fail else ""))
-        for path in performance_scripts(components=False)
-        if takes_images(path) and first_accuracy_dataset(path)
-        for fail in (False, True)
-    ],
-)
-def test_every_single_component_script_benchmarks_a_dataset_image(
-    script, fail_prediction, monkeypatch, tmp_path, isolated_script_dir
-):
-    loaded, requests = [], []
-    events, prechecked = [], []
-    metadata = yaml.safe_load((script.parents[1] / "model.yaml").read_text())
-    classifier = "image_classification" in metadata["tasks"]
-    segmentation = first_accuracy_dataset(script) == "ade20k"
-    superpoint = first_accuracy_dataset(script) == "hpatches"
-    model_id = script.parents[1].name
-    embedding = model_id.startswith("dino")
-    raw_heads = model_id.startswith("yolo") and model_id.endswith(("_pose", "_obb", "_seg"))
-    depth_grid = {
-        "depth_anything_v2_small": (518, 686),
-        "depth_anything_3_small_1view_280x504": (280, 504),
-        "depth_anything_3_small_1view_378x504": (378, 504),
-    }.get(model_id)
-    stereo = model_id.startswith("lightstereo_")
+def components_measured_apart(script: Path) -> bool:
+    """Whether each component answers its own requests, as an image and a text encoder do."""
+    return manifest(script)["performance"].get("scope") == "components"
 
-    class ScriptRunner:
-        def run(self, tensors, timeout_ms=0):
-            events.append("infer")
-            prechecked.append([tensor.array.copy() for tensor in tensors])
-            if fail_prediction:
-                raise RuntimeError("prediction failed")
-            if superpoint:
-                return [
-                    types.SimpleNamespace(
-                        keypoints=Tensor(np.zeros((1, 2), dtype=np.float32)),
-                        scores=Tensor(np.ones(1, dtype=np.float32)),
-                        descriptors=Tensor(np.eye(1, 256, dtype=np.float32)),
-                    )
-                ]
-            if segmentation:
-                return [types.SimpleNamespace(to_numpy=lambda copy: np.zeros((1, 720, 1280), dtype=np.uint8))]
-            if classifier:
-                return [Tensor(np.ones(1000, dtype=np.float32))]
-            if model_id == "netvlad":
-                return [Tensor(np.ones(4096, dtype=np.float32))]
-            if embedding:
-                return embedding_outputs(model_id)
-            if stereo or model_id == "raft_stereo_realtime":
-                return [Tensor(np.ones(STEREO_VIEW, dtype=np.float32))]
-            if depth_grid:
-                maps = 1 if model_id == "depth_anything_v2_small" else 2
-                return [Tensor(np.ones(depth_grid, dtype=np.float32)) for _ in range(maps)]
-            if raw_heads:
-                # Raw heads, with every candidate below the score threshold.
-                shapes = sys.modules["inference"].OUTPUT_SHAPES
-                return [Tensor(np.full(shape, -20.0, dtype=np.float32)) for shape in shapes]
-            return [types.SimpleNamespace(to_numpy=lambda copy: np.empty((0, 6), dtype=np.float32))]
 
-        def close(self):
-            events.append("close")
+class Benchmark:
+    """Runs a model's performance.py command with PyNeat and the class's infer() replaced.
 
-    class ScriptModel(Model):
-        def __init__(self, *args):
-            super().__init__("model")
-            loaded.append(args)
+    The model's own tests cover what infer() does. The rest is real: the arguments, the dataset image, the package,
+    the class's constructor, the shared timing loop and the report.
+    """
 
-        def build(self, tensors):
-            return ScriptRunner()
+    def __init__(self, script, tmp_path, monkeypatch, isolated_script_dir):
+        self.script, self.tmp_path = script, tmp_path
+        self.monkeypatch, self.isolated_script_dir = monkeypatch, isolated_script_dir
+        self.output = tmp_path / "output"
+        self.failure = None
+        self.events, self.images, self.packages, self.requests = [], [], [], []
 
-        def benchmark(self, options):
-            assert Path(loaded[0][0]).samefile(archive)
-            # A 1280x720 aerial frame spans two overlapping 1024-pixel windows.
-            runs = 2 if model_id.endswith("_obb") else 1
-            assert events == ["infer"] * runs + ["close"]
-            requests.append(options)
-            return Saved(CORE_REPORT)
+        roles = manifest(script)["compilation"].get("components")
+        # The folder holds another build too, and the command measures the one it is given.
+        (tmp_path / "other_mpk.tar.gz").touch()
+        self.arguments = ["--output", str(self.output)]
+        for role in roles or ["model"]:
+            build = f"w16a16_{role}" if roles else "w16a16"
+            archive = tmp_path / f"{script.parents[1].name}_{build}_mpk.tar.gz"
+            archive.write_text(role, encoding="utf-8")
+            self.arguments += ["--mpk", f"{role}={archive}" if roles else str(archive)]
 
-        def info(self):
-            return types.SimpleNamespace(selection=types.SimpleNamespace(selected_post_kind="boxdecode"))
+        dataset = first_accuracy_dataset(script)
+        if dataset:
+            directory = benchmark_dataset(tmp_path / "dataset")
+            self.arguments += ["--dataset", f"{dataset['id']}-{dataset['variant']}={directory}"]
 
-    monkeypatch.setitem(
-        sys.modules,
-        "pyneat",
-        types.SimpleNamespace(
+    def run(self):
+        benchmark = self
+
+        class ScriptModel(Model):
+            def __init__(self, path, options=None):
+                super().__init__("model")
+                benchmark.packages.append((Path(path), Path(path).read_text(encoding="utf-8")))
+                if options is not None and options.preprocess.kind == "InputKind.Image":
+                    assert_turns_each_step_on(options)
+
+            def benchmark(self, options):
+                assert benchmark.events[0] == "infer" and benchmark.events[-1] == "close"
+                assert benchmark.packages[0][0].is_file()
+                benchmark.requests.append(options)
+                return Saved(CORE_REPORT)
+
+            def info(self):
+                return types.SimpleNamespace(selection=types.SimpleNamespace(selected_post_kind="boxdecode"))
+
+        def infer(_, *inputs, **options):
+            self.events.append("infer")
+            self.images.append([image.copy() for image in inputs if isinstance(image, np.ndarray)])
+            if self.failure:
+                raise self.failure
+
+        pyneat = types.SimpleNamespace(
             __version__="3.0.0",
             build_info=lambda: {"version": "3.0.0"},
             Model=ScriptModel,
             ModelOptions=ModelOptions,
             BenchmarkOptions=BenchmarkOptions,
-            Tensor=Tensor,
-            **SCRIPT_PYNEAT,
-        ),
-    )
-    dataset = benchmark_dataset(tmp_path / "dataset")
-    output = tmp_path / "output"
-    declaration = metadata["accuracy"]["datasets"][0]
-    source_id = f"{declaration['id']}-{declaration['variant']}"
-    archive = tmp_path / f"{model_id}_w16a16_mpk.tar.gz"
-    # Force the benchmark to stage a single build even when the folder holds several.
-    (tmp_path / "other_mpk.tar.gz").touch()
-    archive.touch()
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            str(script),
-            "--mpk",
-            str(archive),
-            "--dataset",
-            f"{source_id}={dataset}",
-            "--output",
-            str(output),
-        ],
-    )
+            BenchmarkReport=CoreReport,
+            TelemetryMonitor=lambda: types.SimpleNamespace(
+                start=lambda: None, stop=lambda: Saved(CORE_REPORT["telemetry"])
+            ),
+            Tensor=types.SimpleNamespace(from_numpy=lambda array, **options: array.copy()),
+            **{name: Enum(name) for name in PYNEAT_ENUMS},
+        )
+        self.monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+        self.monkeypatch.setattr(sys, "argv", [str(self.script), *self.arguments])
+        for name, value in (("WARMUP_PREDICTIONS", 1), ("MIN_PREDICTIONS", 2), ("MIN_PASS_SECONDS", 0)):
+            self.monkeypatch.setattr(pipeline, name, value)
 
-    with isolated_script_dir(script.parent):
-        if fail_prediction:
-            with pytest.raises(RuntimeError, match="prediction failed"):
-                runpy.run_path(str(script), run_name="__main__")
-            assert events == ["infer", "close"]
-            assert not requests and not (output / "model-report.json").exists()
-            return
-        runpy.run_path(str(script), run_name="__main__")
+        with self.isolated_script_dir(self.script.parent):
+            inference = importlib.import_module("inference")
+            model_class = getattr(inference, class_name_for(self.script.parents[1].name))
+            self.monkeypatch.setattr(model_class, "infer", infer)
+            self.monkeypatch.setattr(model_class, "close", lambda _: self.events.append("close"))
+            runpy.run_path(str(self.script), run_name="__main__")
 
-    assert len(loaded) == 1
-    assert not Path(loaded[0][0]).exists()
-    assert [
-        (r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests
-    ] == [(1000, 60000, True, True)]
-    options = loaded[0][1] if len(loaded[0]) > 1 else None
-    (frame,) = requests[0].inputs
-    height, width = frame.array.shape[:2]
-    report = saved_report(output)
-    if classifier or embedding or depth_grid:
-        np.testing.assert_array_equal(frame.array, prechecked[0][0])
 
-    if raw_heads:
-        assert options is None
-    elif not (superpoint or classifier or embedding or depth_grid or stereo):
-        assert options.preprocess.kind == "Image"
-        assert_turns_each_step_on(options)
-        assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (width, height)
+@pytest.fixture
+def benchmark(script, tmp_path, monkeypatch, isolated_script_dir):
+    return Benchmark(script, tmp_path, monkeypatch, isolated_script_dir)
 
-    if raw_heads:
-        # The host now prepares the same square, normalized input as accuracy.
-        aerial = model_id.endswith("_obb")
-        size = 1024 if aerial else 640
-        assert frame.array.shape == (size, size, 3)
-        assert frame.array.dtype == np.float32
-        assert frame.array.max() == pytest.approx(200 / 255)
-        assert ("P0003.jpg" if aerial else "000000000002.jpg") in report["workload"]
-        if aerial:
-            # Only the first window has padding along its left edge.
-            np.testing.assert_array_equal(frame.array, prechecked[0][0])
-    elif classifier or embedding:
-        assert options.preprocess.kind == "Tensor"
-        size = 299 if model_id == "inception_v3" else 224
-        assert frame.array.dtype == np.float32
-        if classifier:
-            # The precheck and the timed run take the same image, prepared with calibration's statistics. Any
-            # resize or crop of the uniform 200 image keeps every pixel at its normalized value.
-            calibration = runpy.run_path(str(script.parent / "calibration.py"))
-            pixel = (np.float32(200 / 255) - calibration["MEAN"]) / calibration["STD"]
-            (precheck,) = prechecked[0]
-            np.testing.assert_allclose(precheck, np.broadcast_to(pixel, (size, size, 3)), rtol=0, atol=1e-6)
-        else:
-            assert frame.array.shape == (size, size, 3)
-        assert IMAGENET_SAMPLES[declaration["variant"]] in report["workload"]
-    elif depth_grid:
-        assert options.preprocess.kind == "Tensor"
-        assert frame.array.shape == (*depth_grid, 3)
-        assert frame.options["layout"] == "HWC"
-        assert frame.array.dtype == np.float32
-        assert "rgb_0001.jpg" in report["workload"]
-    elif superpoint:
-        # The host prepares weighted grayscale before timing. The native decoder runs on the board.
-        assert options.preprocess.kind == "Tensor"
-        assert frame.array.shape == (480, 640, 1)
-        assert frame.array.dtype == np.float32
-        assert options.decode_type == "SuperPoint"
-        assert (options.superpoint.profile, options.top_k) == ("MagicLeapDemoV1", 1000)
-        assert "v_scene/1.ppm" in report["workload"]
-    elif stereo:
-        assert options.preprocess.kind == "Tensor"
-        assert frame.array.shape == (540, 1920, 3)
-        assert frame.array.dtype == np.float32
-        for view, pixel in zip(np.split(frame.array, 2, axis=1), (STEREO_LEFT, STEREO_RIGHT), strict=True):
-            expected = (pixel / 255 - np.array([0.485, 0.456, 0.406])) / [0.229, 0.224, 0.225]
-            assert np.allclose(view, expected)
-        assert STEREO_PAIR.format(view="left") in report["workload"]
-    elif first_accuracy_dataset(script) == "scene-flow":
-        # A stereo model benchmarks a Scene Flow test pair as its side-by-side frame, stretched to the model input.
-        assert_side_by_side_frame(frame)
-        assert (options.preprocess.resize.mode, options.preprocess.preset) == ("Stretch", "ImageNet")
-        assert STEREO_PAIR.format(view="left") in report["workload"]
-    elif getattr(options, "decode_type", "").startswith(("YoloV26", "YoloV8", "YoloX")):
-        # Box decoders take a probability threshold, in [0, 1).
-        assert_letterboxed_frame(frame)
-        assert options.preprocess.resize.mode == "Letterbox"
-        limit = 1000 if options.decode_type == "YoloX" else 300
-        assert (options.top_k, options.score_threshold) == (limit, 0.001)
-        if options.decode_type == "YoloV8":
-            assert options.nms_iou_threshold == 0.7
-        elif options.decode_type == "YoloX":
-            color, normalize = options.preprocess.color_convert, options.preprocess.normalize
-            assert (color.input_format, color.output_format) == (
-                "PreprocessColorFormat.RGB",
-                "PreprocessColorFormat.BGR",
-            )
-            assert options.decode_type_option == "Split3Interleaved"
-            assert normalize.stddev == [1.0 / 255] * 3
-            assert normalize.has_explicit_stats
-            assert options.nms_iou_threshold == 0.65
-        if options.decode_type != "YoloX":
-            # Pixels / 255: the default mean 0 and stddev 1, marked explicit, and no preset.
-            normalize = options.preprocess.normalize
-            assert normalize.has_explicit_stats
-            assert list(getattr(normalize, "mean", [0.0] * 3)) == [0.0] * 3
-            assert list(getattr(normalize, "stddev", [1.0] * 3)) == [1.0] * 3
-            assert not hasattr(options.preprocess, "preset")
-        assert "000000000002.jpg" in report["workload"]
-    elif getattr(options, "decode_type", "") == "Detr":
-        # Standalone DETR models retain all queries for scoring.
-        assert_letterboxed_frame(frame)
-        assert (options.preprocess.resize.mode, options.preprocess.preset) == ("Stretch", "ImageNet")
-        assert (options.top_k, options.score_threshold) == (100, 0.0)
-        assert not hasattr(options, "nms_iou_threshold")
-        assert "000000000002.jpg" in report["workload"]
-    elif segmentation:
-        # A semantic segmenter benchmarks an ADE20K validation image, stretched to its input with the ImageNet preset.
-        assert_letterboxed_frame(frame)
-        assert (options.preprocess.resize.mode, options.preprocess.preset) == ("Stretch", "ImageNet")
-        assert "ADE_val_00000001.jpg" in report["workload"]
-        # Neat decodes the class scores into a class map of the whole frame, one class index per pixel.
-        decoder = options.semantic_segmentation
-        assert (decoder.enable, decoder.output_width, decoder.output_height) == (True, width, height)
-    elif first_accuracy_dataset(script) == "pitts30k":
-        # A place-recognition model benchmarks a Pittsburgh 30k image, stretched to its input with the ImageNet preset.
-        assert_letterboxed_frame(frame)
-        assert (options.preprocess.resize.mode, options.preprocess.preset) == ("Stretch", "ImageNet")
-        assert "_pitch1_yaw1.jpg" in report["workload"]
+
+def assert_measured_whole_prediction(benchmark):
+    """Core times the pixels infer() took, or the script times infer() itself. A smaller input, such as one window or
+    a tensor the CPU prepared, leaves part of the prediction out."""
+    (package,) = benchmark.packages
+    assert package[1] == "model" and not package[0].exists()
+
+    (request,) = benchmark.requests
+    assert request.include_mla_layer_stats and request.include_mla_stage_stats
+    images = benchmark.images[0]
+    if benchmark.events.count("infer") > 1:
+        for timed in benchmark.images[1:]:
+            np.testing.assert_equal(timed, images)
     else:
-        assert_letterboxed_frame(frame)
-        assert options.preprocess.resize.mode == "Stretch"
-        # A classifier normalizes with the ImageNet preset, or with the mean and std of its own preprocessing.
-        normalize = options.preprocess.normalize
-        if getattr(normalize, "has_explicit_stats", False):
-            calibration = runpy.run_path(str(script.parent / "calibration.py"))
-            assert list(normalize.mean) == pytest.approx(calibration["MEAN"].tolist())
-            assert list(normalize.stddev) == pytest.approx(calibration["STD"].tolist())
-        else:
-            assert options.preprocess.preset == "ImageNet"
-        assert IMAGENET_SAMPLES[declaration["variant"]] in report["workload"]
+        assert request.num_samples >= 1000 and request.min_duration_ms >= 60_000
+        (timed,) = request.inputs if isinstance(request.inputs, list) else [request.inputs]
+        (frame,) = images
+        np.testing.assert_array_equal(timed.reshape(frame.shape), frame, strict=True)
+
+    report = saved_report(benchmark.output)
     assert list(report["components"]) == ["model"]
     assert report["components"]["model"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
     assert report["components"]["model"]["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
+    return report
 
 
-# A model without an accuracy dataset takes no --dataset and builds its own frame.
+# A model whose inputs are not images, such as a keypoint matcher, benchmarks a sample its own tests cover.
+@pytest.mark.parametrize(
+    "script",
+    [path for path in performance_scripts(components=False) if takes_images(path) and first_accuracy_dataset(path)],
+    ids=lambda path: path.parents[1].name,
+)
+def test_single_component_benchmark_times_a_whole_dataset_image(script, benchmark):
+    benchmark.run()
+
+    report = assert_measured_whole_prediction(benchmark)
+    images = benchmark.images[0]
+    if first_accuracy_dataset(script)["id"] == "scene-flow":
+        left, right = images
+        assert left.shape == right.shape == (720, 1280, 3)
+        assert (left == STEREO_LEFT).all() and (right == STEREO_RIGHT).all()
+    else:
+        assert_letterboxed_frame(*images)
+    files = (path for path in (benchmark.tmp_path / "dataset").rglob("*") if path.is_file())
+    assert any(path.name in report["workload"] for path in files)
+
+
 @pytest.mark.parametrize(
     "script",
     [path for path in performance_scripts(components=False) if takes_images(path) and not first_accuracy_dataset(path)],
     ids=lambda path: path.parents[1].name,
 )
-def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_frame(
-    script, monkeypatch, tmp_path, isolated_script_dir
+def test_single_component_benchmark_without_a_dataset_times_a_fixed_frame(
+    script, tmp_path, monkeypatch, isolated_script_dir
 ):
-    loaded, requests, events = [], [], []
-    archive = tmp_path / "model.tar.gz"
-    archive.touch()
+    frames = []
+    for name in ("first", "second"):
+        (tmp_path / name).mkdir()
+        benchmark = Benchmark(script, tmp_path / name, monkeypatch, isolated_script_dir)
+        benchmark.run()
+        assert assert_measured_whole_prediction(benchmark)["workload"]
+        frames += benchmark.images[0]
 
-    class ScriptRunner:
-        def run(self, tensors, timeout_ms=0):
-            events.append("infer")
-            return embedding_outputs(script.parents[1].name)
-
-        def close(self):
-            events.append("close")
-
-    class ScriptModel(Model):
-        def __init__(self, *args):
-            super().__init__("model")
-            loaded.append(args)
-
-        def build(self, tensors):
-            return ScriptRunner()
-
-        def benchmark(self, options):
-            assert Path(loaded[-1][0]).samefile(archive)
-            assert events == ["infer", "close"] * len(loaded)
-            requests.append(options)
-            return Saved(CORE_REPORT)
-
-    monkeypatch.setitem(
-        sys.modules,
-        "pyneat",
-        types.SimpleNamespace(
-            __version__="3.0.0",
-            build_info=lambda: {"version": "3.0.0"},
-            Model=ScriptModel,
-            ModelOptions=ModelOptions,
-            BenchmarkOptions=BenchmarkOptions,
-            Tensor=Tensor,
-            **SCRIPT_PYNEAT,
-        ),
-    )
-    for run in ("first", "second"):
-        monkeypatch.setattr(sys, "argv", [str(script), "--mpk", str(archive), "--output", str(tmp_path / run)])
-        with isolated_script_dir(script.parent):
-            runpy.run_path(str(script), run_name="__main__")
-
-    assert len(loaded) == 2 and all(not Path(args[0]).exists() for args in loaded)
-    assert [
-        (r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests
-    ] == [(1000, 60000, True, True)] * 2
-    assert all(args[1].preprocess.kind == "Tensor" for args in loaded)
-    (first,), (second,) = (request.inputs for request in requests)
-    assert first.array.shape == (224, 224, 3)
-    assert first.array.dtype == np.float32
-    assert np.array_equal(first.array, second.array) and first.array.std() > 0
-    report = saved_report(tmp_path / "first")
-    assert report["workload"]
-    assert list(report["components"]) == ["model"]
-    assert report["components"]["model"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
-    assert report["components"]["model"]["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
+    first, second = frames
+    assert first.shape == (720, 1280, 3) and first.std() > 0
+    np.testing.assert_array_equal(first, second)
 
 
 @pytest.mark.parametrize(
     "script",
     [
         path
-        for path in performance_scripts(components=True)
-        if yaml.safe_load((path.parents[1] / "model.yaml").read_text())["performance"].get("scope") != "components"
+        for components in (False, True)
+        for path in performance_scripts(components=components)
+        if takes_images(path) and not components_measured_apart(path)
     ],
+    ids=lambda path: path.parents[1].name,
+)
+def test_failed_prediction_stops_the_benchmark_before_timing(script, benchmark):
+    benchmark.failure = RuntimeError("prediction failed")
+
+    with pytest.raises(RuntimeError, match="prediction failed"):
+        benchmark.run()
+
+    assert benchmark.events[0] == "infer" and set(benchmark.events[1:]) == {"close"}
+    assert not benchmark.requests and not (benchmark.output / "model-report.json").exists()
+    if "components" in manifest(script)["compilation"]:
+        assert_letterboxed_frame(*benchmark.images[0])
+
+
+@pytest.mark.parametrize(
+    "script",
+    [path for path in performance_scripts(components=True) if not components_measured_apart(path)],
     ids=lambda path: path.parents[1].name,
 )
 def test_every_multi_component_script_measures_each_component_alone(script, monkeypatch, isolated_script_dir):
@@ -988,71 +798,6 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
     assert document["metrics"]["throughput_fps"] == CORE_REPORT["fps"]
     assert document["workload"].startswith("backbone alone: Core's synthetic inputs")
     assert document["components"]["backbone"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
-
-
-@pytest.mark.parametrize(
-    "script",
-    [
-        path
-        for path in performance_scripts(components=True, accuracy=True)
-        if yaml.safe_load((path.parents[1] / "model.yaml").read_text())["performance"].get("scope") != "components"
-    ],
-    ids=lambda path: path.parents[1].name,
-)
-def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(
-    script, monkeypatch, tmp_path, isolated_script_dir
-):
-    monkeypatch.setitem(
-        sys.modules,
-        "pyneat",
-        types.SimpleNamespace(
-            ModelOptions=ModelOptions,
-            Tensor=Tensor,
-            **SCRIPT_PYNEAT,
-        ),
-    )
-    with isolated_script_dir(script.parent):
-        functions = runpy.run_path(str(script))
-
-    dataset = benchmark_dataset(tmp_path)
-    if (script.parent / "inference.py").is_file():
-        model_class = functions[class_name_for(script.parents[1].name)]
-        image, rgb = functions["load_inputs"](dataset)
-        frame = model_class.frame_tensor(rgb)
-        roles = yaml.safe_load((script.parents[1] / "model.yaml").read_text())["compilation"]["components"]
-        for role in roles:
-            (tmp_path / f"{script.parents[1].name}_test_{role}_mpk.tar.gz").touch()
-        monkeypatch.setattr(sys.modules["pyneat"], "Model", lambda path, options=None: options, raising=False)
-        with model_class(tmp_path) as model:
-            options = getattr(model, roles[0])
-    else:
-        image = functions["sample_image"](dataset)
-        frame = functions["frame_tensor"](image)
-        options = functions["image_options"]()
-
-    metadata = yaml.safe_load((script.parents[1] / "model.yaml").read_text(encoding="utf-8"))
-    splits = {"coco-2017": "val2017", "imagenet-2012": "val2012", "davis-2017": "bear"}
-    assert image.parent.name == splits[metadata["accuracy"]["datasets"][0]["id"]]
-    if script.parents[1].name.startswith("rf_detr_seg_"):
-        assert options.preprocess.kind == "Tensor"
-        assert frame.array.shape == (model_class.IMAGE_SIZE, model_class.IMAGE_SIZE, 3)
-        assert frame.array.dtype == np.float32
-        return
-
-    assert_letterboxed_frame(frame)
-    assert frame.options["memory"] == "EV74"
-    assert (options.preprocess.kind, options.preprocess.resize.mode) == ("Image", "Stretch")
-    assert_turns_each_step_on(options)
-    # The first component normalizes with the ImageNet preset, or with the mean and std of its own preprocessing.
-    normalize = options.preprocess.normalize
-    if getattr(normalize, "has_explicit_stats", False):
-        calibration = runpy.run_path(str(script.parent / "calibration.py"))
-        assert list(getattr(normalize, "mean", [0.0] * 3)) == pytest.approx(calibration["MEAN"].tolist())
-        assert list(getattr(normalize, "stddev", [1.0] * 3)) == pytest.approx(calibration["STD"].tolist())
-    else:
-        assert options.preprocess.preset == "ImageNet"
-    height, width = frame.array.shape[:2]
-    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (width, height)
 
 
 def test_model_code_uses_cores_mla_stats_names():
@@ -1104,14 +849,14 @@ def image_route_settings(path):
         yield from (fields for fields in settings.values() if fields.get("kind") == "pyneat.InputKind.Image")
 
 
-def test_every_image_route_script_turns_its_resize_and_normalization_on():
+def test_image_routes_enable_configured_resize_modes_and_specify_normalization():
     """The source-level form of assert_turns_each_step_on, for the scripts no test runs, such as accuracy.py and a
     multi-component model's options."""
     missing = [
         f"{path.relative_to(REPOSITORY)}: {fields}"
         for path in sorted(REPOSITORY.glob("models/*/scripts/*.py"))
         for fields in image_route_settings(path)
-        if fields.get("resize.enable") != "pyneat.AutoFlag.On"
+        if ("resize.mode" in fields and fields.get("resize.enable") != "pyneat.AutoFlag.On")
         or not (
             "preset" in fields
             or fields.get("normalize.has_explicit_stats") == "True"

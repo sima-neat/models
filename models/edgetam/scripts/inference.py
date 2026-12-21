@@ -164,7 +164,7 @@ class Edgetam:
         if mask is not None:
             masks = np.asarray(mask, bool).reshape(-1, height, width)
             return np.where(masks, -self.NO_OBJECT_LOGIT, self.NO_OBJECT_LOGIT).astype(np.float32)
-        return np.stack([cv2.resize(row, (width, height), interpolation=cv2.INTER_LINEAR) for row in logits])
+        return self.restore_masks(logits, width, height)
 
     def track(
         self,
@@ -202,7 +202,8 @@ class Edgetam:
             state: A state that infer() prompted, updated in place.
 
         Returns:
-            Owned float32 mask logits of shape [N, 256, 256], one row per object.
+            Owned float32 mask logits of shape [N, 256, 256], one row per object. restore_masks() resizes them to
+            the frame, as infer() does.
 
         A failure closes the runners and leaves the state as it was, so the next call builds fresh runners.
         """
@@ -223,6 +224,11 @@ class Edgetam:
         for memory, (remembered, pointer) in zip(state.objects, added, strict=True):
             memory.add(remembered, pointer)
         return np.stack(logits)
+
+    @staticmethod
+    def restore_masks(logits: np.ndarray, width: int, height: int) -> np.ndarray:
+        """Resize [N, 256, 256] mask logits from segment() to the frame, as [N, height, width]."""
+        return np.stack([cv2.resize(row, (width, height), interpolation=cv2.INTER_LINEAR) for row in logits])
 
     @staticmethod
     def frame_tensor(frame_rgb: np.ndarray) -> Any:

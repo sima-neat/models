@@ -8,10 +8,10 @@ From the repository root, with the conversion output in converted/:
         --model-dir converted --dataset coco-2017-val=/path/to/coco --output results
 
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's image selection, RGB reader, COCO results with RLE masks and scorer, and inference.py's letterbox
-and decoder with its NMS. ONNX Runtime runs the graph instead of the MPK and returns float32 heads, so nothing is
-dequantized, and its NCHW outputs are transposed to the MPK's NHWC layout. Masks decode in this process rather than
-in accuracy.py's decoder pool.
+Use accuracy.py's image selection, RGB reader, COCO results and scorer, and inference.py's mask restoration. ONNX
+Runtime runs the graph instead of the MPK. OpenCV and NumPy stand in for Neat's letterbox and YoloV8Seg BoxDecode,
+with the same geometry, selection, class-wise NMS, 160x160 masks and rounding. Resampling and float rounding can
+differ from the DevKit. Masks are restored in this process rather than in accuracy.py's worker processes.
 """
 
 from __future__ import annotations
@@ -19,13 +19,13 @@ from __future__ import annotations
 import accuracy
 import calibration
 import surgery
-from inference import IMAGE_SIZE, Yolov8nSeg
+from inference import Yolov8nSeg
 from model_report import yolo_instance_baseline
 
 CONDITIONS = (
-    f"{IMAGE_SIZE}x{IMAGE_SIZE} letterbox, threshold {Yolov8nSeg.SCORE_THRESHOLD}, "
-    f"best {Yolov8nSeg.MAX_CANDIDATES} anchor/class pairs, class-aware NMS at IoU {Yolov8nSeg.NMS_IOU_THRESHOLD}, "
-    f"top {Yolov8nSeg.TOP_K}"
+    f"{surgery.IMAGE_SIZE}x{surgery.IMAGE_SIZE} letterbox, one class per cell, "
+    f"threshold {Yolov8nSeg.SCORE_THRESHOLD}, class-wise NMS at IoU {Yolov8nSeg.NMS_IOU_THRESHOLD}, "
+    f"top {Yolov8nSeg.TOP_K}, masks decoded at 160x160"
 )
 
 
@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         surgery=surgery,
         model=Yolov8nSeg,
         conditions=CONDITIONS,
+        decode=yolo_instance_baseline.decode_dfl_segmentation,
     )
 
 

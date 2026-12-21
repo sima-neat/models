@@ -8,9 +8,10 @@ From the repository root, with the conversion output in converted/:
         --model-dir converted --dataset imagenet-2012-val=/path/to/imagenet --output results
 
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's seeded sample of whole classes, calibration.py's Pillow preprocessing, which infer() also gives the
-model, and accuracy.py's leave-one-out k-NN on the class embeddings. Only the execution differs: ONNX Runtime reads
-the NCHW layout of the HWC image the MPK reads.
+Use accuracy.py's seeded sample of whole classes and its leave-one-out k-NN on the class embeddings. On the host,
+calibration.py's Pillow transform stands in for Neat's preprocessing. It rounds the resized image to whole pixel values,
+which Neat does not, and it resizes an image over 4096 pixels in one step, which infer() halves first. ONNX Runtime
+reads the image in NCHW layout.
 """
 
 # Copied from models/dinov3_vit_s_16/scripts/baseline_accuracy.py

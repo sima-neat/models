@@ -14,14 +14,14 @@ keypoint evaluation (https://cocodataset.org/#keypoints-eval):
 
 - Split: COCO 2017 val images with at least one person whose keypoints are labelled, one image per sample, drawn by
   `subset.sample` when `--limit` is set.
-- Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. inference.py letterboxes each image to
-  the 640x640 input with fill 114 and scales pixels to [0, 1].
-- Decoding: inference.py keeps the best 300 people scoring above 0.001, Ultralytics' validation limits, with boxes
-  and keypoints in original image pixels.
+- Transforms: decode to RGB ignoring EXIF orientation, as the annotations do. Neat letterboxes each frame to the
+  640x640 input with fill 114 and scales pixels to [0, 1].
+- Decoding: Neat's YoloV26Pose decoder keeps up to 300 people scoring at least 0.001, Ultralytics' validation
+  limits, with no NMS. Boxes and keypoints are whole original-image pixels, clipped to the image.
 - Metrics: COCOeval keypoint AP and AR by OKS with 20 people per image, and person-box AP, over every sampled image,
   including images without a detection.
-- Deviation: Ultralytics validates rectangular batches padded to a stride multiple. Here every image fills the
-  square 640x640 input that `infer()` uses.
+- Deviations: Ultralytics validates rectangular batches padded to a stride multiple and scores fractional
+  coordinates. Here every frame fills the square 640x640 input that `infer()` uses, and coordinates are rounded.
 """
 
 # Copied from models/yolo26n_pose/scripts/accuracy.py
@@ -42,14 +42,14 @@ import model_report
 import numpy as np
 from calibration import decode_image
 from faster_coco_eval import COCO, COCOeval_faster
+from inference import PosePredictions, Yolo26lPose
 from model_inputs import subset
 from model_inputs.package import model_package
 from model_report import log
 
-# Host scoring can load without the DevKit runtime.
+# Host scoring and the FP32 baseline load without the DevKit runtime.
 try:
     import pyneat
-    from inference import PosePredictions, Yolo26lPose
 except ModuleNotFoundError as error:
     if error.name != "pyneat" or __name__ == "__main__":
         raise
@@ -75,7 +75,7 @@ METRICS = {
     "coco_person_box_ap50": ("bbox", "AP_50"),
 }
 MAX_DETECTIONS = {"keypoints": [20], "bbox": [1, 10, 100]}
-# Images decode on worker threads while the MPK runs; OpenCV releases the GIL while it decodes.
+# Decode images on worker threads while Neat processes the queued frames.
 WORKERS = 4
 PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
@@ -118,10 +118,10 @@ def coco_results(people: PosePredictions, image_id: int, category: int) -> list[
 
 
 def predict(model: Yolo26lPose, image_dir: Path, records: list[dict], category: int) -> tuple[list[dict], float]:
-    """Queue images on the model's configured runner, collect every person in dataset order and time the loop.
+    """Queue frames on the model's configured runner, collect every person in dataset order and time the loop.
 
-    The runner returns results in push order, so each result belongs to the oldest image in flight. The timed loop
-    includes image loading, runner startup, inference and decoding.
+    The runner returns results in push order, so each result belongs to the oldest frame in flight. The timed loop
+    includes image loading, runner startup and inference.
     """
 
     def load_image(record: dict) -> np.ndarray:
@@ -135,14 +135,13 @@ def predict(model: Yolo26lPose, image_dir: Path, records: list[dict], category: 
         return image
 
     def collect() -> None:
-        # Keep the input tensor until its result arrives: the runner may still read it.
+        # Keep the frame tensor until its result arrives: the runner may still read it.
         record, _ = in_flight.popleft()
         sample = runner.pull(PULL_TIMEOUT_MS)
         if sample is None or not sample.tensors:
             raise RuntimeError(f"no result for image {record['id']} within {PULL_TIMEOUT_MS} ms")
 
-        outputs = [output.to_numpy(copy=False) for output in sample.tensors]
-        people = model.decode(outputs, record["width"], record["height"])
+        people = model.people(sample.tensors, record["width"], record["height"])
         image_results.append(coco_results(people, record["id"], category))
 
         count = len(image_results)
@@ -162,7 +161,7 @@ def predict(model: Yolo26lPose, image_dir: Path, records: list[dict], category: 
     try:
         with contextlib.closing(prefetched(load_image, records)) as images:
             for record, image in zip(records, images, strict=True):
-                tensor = model.input_tensor(image)
+                tensor = model.frame_tensor(image)
                 if runner is None:
                     runner = model.model.build([tensor], run_options=options)
 

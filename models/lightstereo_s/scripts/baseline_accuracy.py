@@ -9,9 +9,10 @@ From the repository root, with the conversion output in converted/:
 
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
 Use accuracy.py's test list, pair reader and OpenStereo's per-image EPE and D1-all over pixels with true disparity
-above 0 and under 192. accuracy.read_pair normalizes both views on the host and joins them side by side, as the model
-class does on the DevKit's CPU, then the frame moves from HWC to the graph's NCHW layout. The baseline runs model.onnx,
-the graph the builds compile, in FP32; the graph pads each view to 544 rows itself.
+above 0 and under 192. accuracy.read_pair joins both views side by side and normalizes them on the host in place of
+Neat's ImageNet preset, so values can round differently. Scene Flow views are already 960x540, so neither run resizes
+them. Then the frame moves from HWC to the graph's NCHW layout. The baseline runs model.onnx, the graph the builds
+compile, in FP32; the graph pads each view to 544 rows itself.
 """
 
 from __future__ import annotations

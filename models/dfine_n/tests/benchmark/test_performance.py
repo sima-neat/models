@@ -30,14 +30,12 @@ def test_drain_checks_eos_counts_and_accepts_optional_sample(performance_script)
         list(performance_script.drain(Run(), "decoder", {"decoder": 2}))
 
 
-@pytest.mark.parametrize("count", [0, 1, 2, 3])
-def test_a_frame_counts_only_with_both_decoder_heads(performance_script, count):
-    outputs = [object()] * count
-    if count == 2:
-        performance_script.require_heads(outputs)
-    else:
-        with pytest.raises(RuntimeError, match="pred_boxes and pred_logits"):
-            performance_script.require_heads(outputs)
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_decoding_a_frame_needs_both_decoder_heads(load_script, count):
+    detector = object.__new__(load_script("inference").DfineN)
+
+    with pytest.raises(RuntimeError, match="pred_boxes and pred_logits"):
+        detector.decode_boxes([object()] * count, 1280, 720)
 
 
 def run_main(performance_script, monkeypatch, tmp_path, detector_class):

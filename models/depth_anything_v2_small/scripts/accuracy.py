@@ -13,7 +13,8 @@ The protocol is the one Depth Anything's NYU-D numbers follow (MiDaS): the predi
 truth's 640x480, aligned to it per image by least-squares scale and shift in inverse depth, capped at 10 m, and scored
 in depth on every pixel with a measurement, as AbsRel and delta1 averaged over the images.
 
-Each image gets the input and inverse depth infer() gives, with the preprocessing of calibration.preprocess_image.
+Neat resizes each image to 686x518 with bicubic resampling and normalizes it, as infer() does, and the score uses the
+inverse depth infer() returns.
 """
 
 # Copied from models/depth_anything_3_small_1view_280x504/scripts/accuracy.py
@@ -53,7 +54,7 @@ FRAMES = 654
 DEPTH_SCALE = 1000.0
 MIN_DEPTH, MAX_DEPTH = 1e-3, 10.0
 DELTA = 1.25
-# Images decode and resize on worker threads while the model runs.
+# Images decode on worker threads while the model runs.
 WORKERS = 4
 PREFETCH = 8
 # Overlap transfers with execution while retaining at most four submitted inputs.
@@ -106,7 +107,7 @@ def score(disparity: np.ndarray, depth: np.ndarray) -> tuple[float, float]:
 
 
 def read_sample(root: Path, image: Path) -> tuple[np.ndarray, np.ndarray]:
-    """One test image as HWC uint8 RGB, decoded as calibration.preprocess_image decodes it, and its depth in meters."""
+    """One test image as HWC uint8 RGB and its depth in meters."""
     bgr = cv2.imdecode(np.frombuffer(image.read_bytes(), np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if bgr is None:
         raise ValueError(f"could not decode image: {image}")
@@ -143,7 +144,7 @@ def predict(model: DepthAnythingV2Small, root: Path, images: list[Path]) -> Iter
 
     def load_sample(image: Path) -> tuple[Any, np.ndarray]:
         rgb, depth = read_sample(root, image)
-        return model.image_tensor(rgb), depth
+        return model.frame_tensor(rgb), depth
 
     def collect() -> tuple[np.ndarray, np.ndarray]:
         image, _, depth = in_flight[0]

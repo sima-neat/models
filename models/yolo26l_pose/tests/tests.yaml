@@ -49,7 +49,7 @@ accuracy:
         coco_person_box_ap50: 0.7169
 performance:
   run_tests: false
-  skip_reason: Develop reports time a 720p frame through Neat preprocessing; performance.py now times the CPU-prepared 640x640 input.
+  skip_reason: Remeasure full-frame throughput including keypoint decoding before setting the target.
   expected:
     w16a16:
       throughput_fps: 62.9

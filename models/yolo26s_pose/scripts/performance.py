@@ -1,7 +1,6 @@
-r"""Benchmark YOLO26s-pose's compiled MPK on a COCO person image and save its report.
+r"""Benchmark YOLO26s-pose with Neat's YOLO26 pose decoder on a COCO person image and save its report.
 
-One sample is the seeded image's 720p frame, letterboxed to 640x640 float32, through the MPK to its raw head outputs.
-The CPU letterbox and the NumPy decode are not timed.
+One sample is the seeded image's 1280x720 RGB frame, from Neat's letterbox to people in frame pixels.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolo26s_pose.
 
@@ -70,7 +69,7 @@ def benchmark(pose: Yolo26sPose, frame: np.ndarray, image_name: str) -> model_re
     options.min_duration_ms = 60_000
     options.include_mla_layer_stats = True
     options.include_mla_stage_stats = True
-    options.inputs = [pose.input_tensor(frame)]
+    options.inputs = [pose.frame_tensor(frame)]
 
     postprocess = pose.model.info().selection.selected_post_kind
 
@@ -78,10 +77,10 @@ def benchmark(pose: Yolo26sPose, frame: np.ndarray, image_name: str) -> model_re
         pose.model.benchmark(options),
         {"model": pose.model},
         workload=(
-            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, letterboxed to 640x640 and scaled to "
-            f"[0, 1] on the CPU; MPK to raw head outputs, {postprocess} post-processing. "
-            f"Not timed: the CPU letterbox, and the NumPy decode of the top {pose.TOP_K} people above "
-            f"{pose.SCORE_THRESHOLD} and their mapping to frame pixels."
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, YoloV26Pose decoder, "
+            f"top {pose.TOP_K} people scoring at least {pose.SCORE_THRESHOLD}, {postprocess} post-processing. "
+            "Not timed: CPU image decoding and 720p letterboxing, unpacking people, copying them to NumPy and "
+            "validating them."
         ),
     )
 

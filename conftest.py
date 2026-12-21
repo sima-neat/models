@@ -10,6 +10,7 @@ commented out until it builds.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.util
 import io
@@ -351,6 +352,69 @@ def pyneat_runners(
         return runners
 
     return running
+
+
+@pytest.fixture
+def build_mpk(model_dir: Path, tmp_path: Path) -> Path:
+    """An empty archive with a w8a8 build's name, alone in its package folder."""
+    path = tmp_path / f"{model_dir.name}_w8a8" / f"{model_dir.name}_w8a8_mpk.tar.gz"
+    path.parent.mkdir()
+    path.touch()
+    return path
+
+
+# ImageNet-like geometry as (height, width): landscape, portrait, wide, smaller than the crop, and an odd crop margin on
+# each axis.
+IMAGENET_SHAPES = [(375, 500), (500, 333), (120, 1000), (48, 32), (343, 256), (256, 343)]
+
+
+@pytest.fixture
+def class_logits() -> Callable[[Any], list[Any]]:
+    """Predicts 1,000 logits seeded by every input byte, so a wrong or reordered input changes the prediction."""
+    import numpy as np
+
+    def predict(image: Any) -> list[Any]:
+        seed = int.from_bytes(hashlib.sha256(image.tobytes()).digest()[:8], "little")
+        return [np.random.default_rng(seed).standard_normal((1, 1000)).astype(np.float32)]
+
+    return predict
+
+
+@pytest.fixture
+def imagenet_images(tmp_path: Path) -> list[Path]:
+    """One JPEG per ImageNet-like shape in tmp_path/imagenet/val2012, in name order."""
+    pil_image = pytest.importorskip("PIL.Image")
+    import numpy as np
+
+    directory = tmp_path / "imagenet" / "val2012"
+    directory.mkdir(parents=True)
+    paths = []
+    for index, (height, width) in enumerate(IMAGENET_SHAPES):
+        rows, columns = np.mgrid[0:height, 0:width]
+        pixels = np.stack([rows * 255 // height, columns * 255 // width, (rows * 7 + columns * 13 + index) % 256], -1)
+        paths.append(directory / f"{index:02d}.JPEG")
+        pil_image.fromarray(pixels.astype(np.uint8)).save(paths[-1], quality=90)
+
+    return paths
+
+
+@pytest.fixture
+def label_imagenet() -> Callable[[Sequence[Path], Sequence[int]], Path]:
+    """Writes the val2012 labels file with each image's class index. Returns the dataset directory."""
+
+    def write(images: Sequence[Path], labels: Sequence[int]) -> Path:
+        dataset = images[0].parents[1]
+        document = {
+            "categories": [{"id": index} for index in range(1000)],
+            "images": [{"id": index, "file_name": path.name} for index, path in enumerate(images)],
+            "annotations": [{"image_id": index, "category_id": label} for index, label in enumerate(labels)],
+        }
+        (dataset / "annotations").mkdir()
+        (dataset / "annotations" / "labels_val2012.json").write_text(json.dumps(document), encoding="utf-8")
+
+        return dataset
+
+    return write
 
 
 @pytest.fixture

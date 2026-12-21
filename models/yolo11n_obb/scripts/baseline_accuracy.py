@@ -8,20 +8,29 @@ From the repository root, with the conversion output in converted/:
         --model-dir converted --dataset dota-v1-0-val=/path/to/dota --output results
 
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
-Use accuracy.py's DOTA image draw and Task 1 scorer, calibration.py's image reader and window
-letterbox, and inference.py's DFL head decoding, Ultralytics' validation NMS and window merge, as infer() runs them.
-ONNX Runtime runs each window in FP32 before the same decoder merges the detections.
+It shares accuracy.py's DOTA image draw and Task 1 scorer, and inference.py's windows and window merge. ONNX Runtime
+runs each window in FP32. Generic host code stands in for Neat's letterbox and YoloV8Obb box decoder with the
+settings of inference.py. OpenCV can round resized pixels differently from Neat, and the host decoder drops a box whose
+overlap equals the NMS threshold, which Neat keeps.
 """
 
 from __future__ import annotations
 
 import accuracy
 import calibration
+import numpy as np
 import surgery
 from inference import OrientedDetections, Yolo11nObb
 from model_report import obb_baseline
 
-BASELINE = obb_baseline.ObbBaseline(Yolo11nObb, OrientedDetections, accuracy, calibration, surgery)
+SELECTION = obb_baseline.Selection(Yolo11nObb.TOP_K, Yolo11nObb.SCORE_THRESHOLD, Yolo11nObb.NMS_IOU)
+
+
+def decode(heads: list[np.ndarray]) -> np.ndarray:
+    return obb_baseline.decode_dfl_obb(heads, surgery.STRIDES, SELECTION, Yolo11nObb.class_nms)
+
+
+BASELINE = obb_baseline.ObbBaseline(Yolo11nObb, OrientedDetections, accuracy, calibration, surgery, decode)
 
 
 def main(argv: list[str] | None = None) -> int:

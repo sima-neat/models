@@ -1,7 +1,8 @@
-r"""Benchmark SuperGlue Outdoor on one stored pair of SuperPoint features with Neat Core.
+r"""Benchmark SuperGlue Outdoor's whole prediction on one stored pair of SuperPoint features.
 
-Core times the Model alone on a repeatable pair from annotations/pairs_val.txt whose images each have 512 points. The
-CPU Sinkhorn matching is not timed.
+One sample is one pair through infer(): the CPU checks and normalizes both images' stored keypoints, the MPK scores
+every pairing, and the CPU runs Sinkhorn and keeps the mutual matches. The pair is a repeatable choice from
+annotations/pairs_val.txt whose images each have 512 points.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md, with requirements-performance.txt installed.
 Run from /media/nvme/neat-tests/superglue_outdoor.
@@ -21,12 +22,12 @@ import argparse
 import random
 from pathlib import Path
 
-import model_report
 import numpy as np
-import pyneat
 from calibration import dataset_root
 from inference import Features, SuperglueOutdoor
 from model_inputs.package import model_package
+from model_report import Report
+from model_report.pipeline import benchmark_pipeline
 
 DATASET = "yfcc100m-keypoints-val"
 IMAGES_FILE = "annotations/images.txt"
@@ -61,24 +62,18 @@ def load_inputs(dataset: Path) -> tuple[tuple[str, str], Features, Features]:
     return names, _features(root, names[0]), _features(root, names[1])
 
 
-def benchmark(
-    matcher: SuperglueOutdoor, names: tuple[str, str], features_a: Features, features_b: Features
-) -> model_report.Report:
-    options = pyneat.BenchmarkOptions()
-    options.num_samples = 1_000
-    options.min_duration_ms = 60_000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    options.inputs = matcher.input_tensors(features_a, features_b)
-
-    return model_report.from_performance(
-        matcher.model.benchmark(options),
-        {"model": matcher.model},
+def benchmark(matcher: SuperglueOutdoor, names: tuple[str, str], features_a: Features, features_b: Features) -> Report:
+    return benchmark_pipeline(
+        lambda: matcher.infer(features_a, features_b),
+        matcher.model,
+        close=matcher.close,
         workload=(
             f"the {DATASET} pair {names[0]} and {names[1]}, {matcher.KEYPOINTS} keypoints each, "
-            "the Model only, on the tensor route. Not timed: SuperPoint extraction, keypoint normalization, "
-            f"the CPU's {matcher.SINKHORN_ITERATIONS} Sinkhorn iterations and mutual-match extraction"
+            f"keypoint normalization on the CPU, the MPK, then {matcher.SINKHORN_ITERATIONS} Sinkhorn iterations and "
+            "mutual-match extraction on the CPU. "
+            "Not timed: SuperPoint, whose stored keypoints, scores and descriptors are loaded before timing."
         ),
+        inputs=matcher.input_tensors(features_a, features_b),
     )
 
 
@@ -95,9 +90,12 @@ def main(argv: list[str] | None = None) -> None:
 
     names, features_a, features_b = load_inputs(Path(dataset_dir))
 
-    with model_package("superglue_outdoor", {"model": args.mpk}) as model_package_dir:
-        with SuperglueOutdoor(model_package_dir) as matcher:
-            matcher.infer(features_a, features_b)
+    with (
+        model_package("superglue_outdoor", {"model": args.mpk}) as model_package_dir,
+        SuperglueOutdoor(model_package_dir) as matcher,
+    ):
+        # The class's output checks stop the stage before timing if the runner fails.
+        matcher.infer(features_a, features_b)
 
         report = benchmark(matcher, names, features_a, features_b)
 

@@ -1,7 +1,7 @@
 r"""Benchmark one compiled DA3-Small MPK with Neat Core on an NYU test image and save its report.
 
-The host cover-resizes the image, crops its center 504x280 and applies ImageNet normalization, as accuracy.py does. Neat
-quantizes the prepared tensor inside the measured pipeline.
+Core times one seeded test image in a 1280x720 frame, from RGB pixels to the depth and confidence maps. Neat resizes,
+crops and normalizes the frame inside the measurement.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md.
 Run from /media/nvme/neat-tests/depth_anything_3_small_1view_280x504.
@@ -25,7 +25,7 @@ import model_report
 import numpy as np
 import pyneat
 from inference import DepthAnything3Small1view280x504
-from model_inputs.frame import read_rgb
+from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
 
 DATASET = "nyu-depth-v2-default"
@@ -50,7 +50,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def load_inputs(dataset_dir: Path) -> tuple[Path, np.ndarray]:
-    """One official NYU test image, chosen with a fixed seed so every run measures the same input."""
+    """Choose a reproducible official NYU test image and letterbox it into a 720p frame."""
     images = sorted(
         (path for split in SPLITS for path in (dataset_dir / split).glob("rgb_*.jpg")),
         key=lambda path: int(path.stem.removeprefix("rgb_")),
@@ -60,23 +60,24 @@ def load_inputs(dataset_dir: Path) -> tuple[Path, np.ndarray]:
 
     image = random.Random(0).choice(images)
 
-    return image, read_rgb(image)
+    frame = letterbox_to_720p(read_rgb(image))
+
+    return image, frame
 
 
-def benchmark(model: DepthAnything3Small1view280x504, image_rgb: np.ndarray, sample: str) -> model_report.Report:
-    """Measure the configured model on one prepared image after its runner has closed."""
+def benchmark(model: DepthAnything3Small1view280x504, frame: np.ndarray, sample: str) -> model_report.Report:
+    """Measure the configured model on the frame after its runner has closed."""
     benchmark_options = pyneat.BenchmarkOptions()
     benchmark_options.num_samples = 1_000
     benchmark_options.min_duration_ms = 60_000
     benchmark_options.include_mla_layer_stats = True
     benchmark_options.include_mla_stage_stats = True
-    benchmark_options.inputs = [model.image_tensor(image_rgb)]
+    benchmark_options.inputs = [model.frame_tensor(frame)]
 
-    height, width = image_rgb.shape[:2]
     workload = (
-        f"{sample}, a {width}x{height} RGB image cover-resized and center-cropped to 504x280 and ImageNet-normalized "
-        "on the host, then quantized by Neat. Not timed: the host resize, crop and normalization, and copying the "
-        "depth and confidence maps to NumPy and validating them."
+        f"{sample} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing (antialiased bilinear resize to "
+        f"cover {model.GRID_WIDTH}x{model.GRID_HEIGHT}, center crop, ImageNet normalization), depth and confidence "
+        "maps. Not timed: CPU image decoding and 720p letterboxing, copying the maps to NumPy and validating them."
     )
 
     return model_report.from_performance(
@@ -86,15 +87,15 @@ def benchmark(model: DepthAnything3Small1view280x504, image_rgb: np.ndarray, sam
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    image, image_rgb = load_inputs(args.dataset_dir)
+    image, frame = load_inputs(args.dataset_dir)
 
     with model_package("depth_anything_3_small_1view_280x504", {"model": args.mpk}) as model_package_dir:
         with DepthAnything3Small1view280x504(model_package_dir) as model:
-            model.infer(image_rgb)
+            model.infer(frame)
 
         # The runner is closed. Core can benchmark the model while its package stays in place.
         sample = f"{args.dataset_id} {image.parent.name}/{image.name}"
-        report = benchmark(model, image_rgb, sample)
+        report = benchmark(model, frame, sample)
 
     report.save(args.output)
 

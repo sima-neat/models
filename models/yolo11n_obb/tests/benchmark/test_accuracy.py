@@ -37,8 +37,37 @@ def test_accuracy_scores_every_dota_val_image_and_class_within_the_detection_cap
 
 @pytest.fixture
 def inference(pyneat_runners: Callable, load_script: Callable[[str], ModuleType]) -> ModuleType:
+    """inference.py, whose decode_obb reads the one array of rows [x, y, w, h, angle, score, class] that a test's
+    device returns, with the array types of Core's oriented-box result."""
     pytest.importorskip("cv2")
-    return load_script("inference")
+    script = load_script("inference")
+
+    def decode_obb(outputs: list[Any]) -> list[SimpleNamespace]:
+        (rows,) = (output.to_numpy(copy=False) for output in outputs)
+        fields = {
+            "geometry": rows[:, :5].astype(np.float32),
+            "scores": rows[:, 5].astype(np.float32),
+            "class_ids": rows[:, 6].astype(np.int32),
+        }
+        return [SimpleNamespace(**{name: _HostArray(values) for name, values in fields.items()})]
+
+    script.pyneat.decode_obb.side_effect = decode_obb
+    return script
+
+
+class _HostArray:
+    def __init__(self, values: np.ndarray) -> None:
+        self.values = values
+
+    def to_numpy(self, *, copy: bool) -> np.ndarray:
+        return self.values.copy() if copy else self.values
+
+
+@pytest.fixture
+def baseline(inference: ModuleType, load_script: Callable[[str], ModuleType]) -> ModuleType:
+    """baseline_accuracy.py, whose ONNX Runtime import the DevKit's test environment lacks."""
+    pytest.importorskip("onnxruntime")
+    return load_script("baseline_accuracy")
 
 
 @pytest.fixture
@@ -63,17 +92,12 @@ def _detections(inference: ModuleType, rows: list[list[float]]) -> object:
     )
 
 
-def _decode(inference: ModuleType, outputs: list[np.ndarray]) -> np.ndarray:
-    """Decode one full 1024x1024 window at the image origin, where image pixels are input pixels."""
-    return inference.Yolo11nObb.decode_window(outputs, (0, 0, 1024, 1024), 1024, 1024)
-
-
-def _board_outputs(inference: ModuleType) -> list[np.ndarray]:
-    """Head outputs in which no class scores above the threshold."""
-    outputs = [np.zeros(shape, np.float32) for shape in inference.OUTPUT_SHAPES]
-    for logits in outputs[3:6]:
-        logits[:] = -20.0
-    return outputs
+def _heads(baseline: ModuleType) -> list[np.ndarray]:
+    """The converted graph's NCHW head outputs, with no class scoring above the threshold."""
+    heads = {name: np.zeros(shape, np.float32) for name, shape in baseline.surgery.OUTPUT_SHAPES.items()}
+    for level in range(3):
+        heads[f"class_logit_{level}"][:] = -20.0
+    return list(heads.values())
 
 
 def _distance_logits(distances: list[int]) -> np.ndarray:
@@ -91,25 +115,19 @@ def _angle_logit(angle: float) -> float:
     return math.log(probability / (1 - probability))
 
 
-def _one_box(inference: ModuleType, angle: float = 0.3, column: int = 20, logit: float = 3.0) -> list[np.ndarray]:
-    """Head outputs with one class-2 box at the stride-16 anchor in row 15 and the given column."""
-    outputs = _board_outputs(inference)
-    outputs[1][0, 15, column] = _distance_logits([1, 2, 3, 4])
-    outputs[4][0, 15, column, 2] = logit
-    outputs[7][0, 15, column, 0] = _angle_logit(angle)
-    return outputs
+def test_host_decoder_places_the_box_at_its_expected_side_distances(baseline: ModuleType) -> None:
+    heads = _heads(baseline)
+    # The stride-16 cell in row 15, column 20.
+    heads[1][0, :, 15, 20] = _distance_logits([1, 2, 3, 4])
+    heads[4][0, 2, 15, 20] = 3.0
+    heads[7][0, 0, 15, 20] = _angle_logit(-0.7)
 
-
-def test_decode_places_the_box_at_its_expected_side_distances(inference: ModuleType) -> None:
-    outputs = _one_box(inference, angle=-0.7)
-
-    ((x, y, w, h, theta, score, label),) = _decode(inference, outputs)
+    ((x, y, w, h, theta, score, label),) = baseline.decode(heads)
 
     assert (theta, label) == (pytest.approx(-0.7, abs=1e-6), 2)
     np.testing.assert_allclose(score, 1 / (1 + np.exp(-3.0)), rtol=1e-6)
     np.testing.assert_allclose([w, h], [4 * 16, 6 * 16], rtol=1e-6)
-    # Stride 16, row 15, column 20: the anchor centre is (20.5, 15.5) cells. In the box's own frame it lies 1, 2, 3
-    # and 4 cells from the left, top, right and bottom sides.
+    # In the box's own frame, the cell center lies 1, 2, 3 and 4 cells from the left, top, right and bottom sides.
     cos, sin = math.cos(theta), math.sin(theta)
     dx, dy = 20.5 * 16 - x, 15.5 * 16 - y
     along, across = dx * cos + dy * sin, -dx * sin + dy * cos
@@ -118,59 +136,21 @@ def test_decode_places_the_box_at_its_expected_side_distances(inference: ModuleT
     )
 
 
-def test_decode_keeps_at_most_the_best_300_detections(inference: ModuleType) -> None:
-    # Boxes two cells wide on every stride-8 anchor of the first five rows; neighbours overlap below NMS_IOU.
-    outputs = _board_outputs(inference)
-    outputs[0][0, :5] = _distance_logits([1, 1, 1, 1])
-    outputs[3][0, :5, :, :2] = np.linspace(0, 4, 5 * 128 * 2).reshape(5, 128, 2)
+def test_host_decoder_keeps_only_the_best_class_of_each_cell(baseline: ModuleType) -> None:
+    heads = _heads(baseline)
+    # Two neighboring stride-8 cells whose default 15-cell boxes overlap far above the NMS threshold. Class 5 of
+    # the first cell would survive if every class above the threshold counted, as in Ultralytics' validation.
+    heads[3][0, [2, 5], 10, 10] = [3.0, 1.0]
+    heads[3][0, 2, 10, 11] = 2.0
+    heads[3][0, 5, 10, 12] = 0.5
+    # Just below the 0.01 threshold.
+    heads[5][0, 3, 0, 0] = -4.597
 
-    detections = _decode(inference, outputs)
+    rows = baseline.decode(heads)
 
-    assert len(detections) == 300
-    assert (np.diff(detections[:, 5]) <= 0).all()
-    np.testing.assert_allclose(detections[0, 5], 1 / (1 + np.exp(-4.0)), rtol=1e-6)
-
-
-def test_decode_suppresses_overlaps_within_a_class_only(inference: ModuleType) -> None:
-    # Two neighbouring stride-8 anchors with the default 15-cell boxes overlap far above NMS_IOU.
-    outputs = _board_outputs(inference)
-    outputs[3][0, 10, 10, [2, 5]] = [3.0, 1.0]
-    outputs[3][0, 10, 11, [2, 5]] = [2.0, 2.0]
-
-    detections = _decode(inference, outputs)
-
-    np.testing.assert_array_equal(detections[:, 6], [2, 5])
-    np.testing.assert_allclose(detections[:, 0], [10.5 * 8, 11.5 * 8])
-
-
-def test_decode_returns_nothing_when_no_score_clears_the_threshold(inference: ModuleType) -> None:
-    outputs = _board_outputs(inference)
-    # sigmoid(-4.597) is above LOGIT_FLOOR's score but just below the OBB validator's 0.01 cutoff.
-    outputs[5][0, :2, :2, 3] = -4.597
-
-    assert _decode(inference, outputs).shape == (0, 7)
-
-
-@pytest.mark.parametrize(("output", "value"), [(0, np.nan), (4, np.inf), (7, np.nan)], ids=["box", "class", "angle"])
-def test_decode_rejects_non_finite_outputs(output: int, value: float, inference: ModuleType) -> None:
-    outputs = _board_outputs(inference)
-    outputs[output][0, 1, 2, 0] = value
-
-    with pytest.raises(ValueError, match="non-finite"):
-        _decode(inference, outputs)
-
-
-def test_decode_window_undoes_the_letterbox_and_adds_the_window_offset(inference: ModuleType) -> None:
-    outputs = _one_box(inference)
-    ((x, y, w, h, angle, score, label),) = _decode(inference, outputs)
-
-    # An 800x600 image is one window, scaled by 1.28 and padded by 128 rows above.
-    (scaled,) = inference.Yolo11nObb.decode_window(outputs, (0, 0, 1024, 1024), 800, 600)
-    # An 824-pixel-wide image's window ends past its edge, so its 824x1024 crop is padded by 100 columns.
-    (padded,) = inference.Yolo11nObb.decode_window(outputs, (0, 1113, 1024, 2137), 824, 3000)
-
-    np.testing.assert_allclose(scaled, [x / 1.28, (y - 128) / 1.28, w / 1.28, h / 1.28, angle, score, label])
-    np.testing.assert_allclose(padded, [x - 100, y + 1113, w, h, angle, score, label])
+    # The second cell's box falls to the first one's of its class. The third cell's class differs.
+    np.testing.assert_array_equal(rows[:, 6], [2, 5])
+    np.testing.assert_allclose(rows[:, 0], [10.5 * 8, 12.5 * 8])
 
 
 def test_tile_windows_follow_the_dota_split(inference: ModuleType) -> None:
@@ -182,43 +162,95 @@ def test_tile_windows_follow_the_dota_split(inference: ModuleType) -> None:
     assert [x for x, _, _, _ in windows(2700, 900)] == [0, 824, 1648, 1676]
 
 
-@pytest.mark.parametrize(("width", "height"), [(800, 600), (2700, 900)], ids=["upscaled", "last-window"])
-def test_window_tensors_match_the_calibration_tiles(
-    width: int, height: int, inference: ModuleType, load_script: Callable[[str], ModuleType]
+def _bright_object(tile: np.ndarray) -> np.ndarray:
+    """The row [x, y, w, h, angle, score, class] of the bright rectangle in a tile, scoring higher the more of the
+    tile's width lies left of it, or no row."""
+    ys, xs = np.nonzero(tile[:, :, 0] > 180)
+    if not len(xs):
+        return np.zeros((0, 7))
+    left, top, right, bottom = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+    score = 0.5 + 0.4 * left / tile.shape[1]
+    return np.array([[(left + right) / 2, (top + bottom) / 2, right - left, bottom - top, 0.25, score, 2]])
+
+
+# Each image's size and the x, y, width, height of its one object.
+LAYOUTS = {
+    # Two windows, 256 pixels apart. Both see the object.
+    "P0001.png": ((720, 1280), (600, 304, 64, 32)),
+    # One window, scaled up. Its two scales would differ after rounding: 700 * 1024 / 900 is not a whole number.
+    "P0002.png": ((700, 900), (396, 200, 72, 36)),
+    # One window beside the image edge, and an odd number of padding pixels.
+    "P0003.png": ((1024, 823), (100, 512, 64, 32)),
+    "P0004.png": ((40, 61), (20, 8, 16, 8)),
+    # Two windows, stacked. Only the second sees the object.
+    "P0005.png": ((1100, 900), (300, 1040, 64, 32)),
+}
+
+
+@pytest.fixture
+def aerial_images(tmp_path: Path) -> dict[str, np.ndarray]:
+    cv2 = pytest.importorskip("cv2")
+    images = {}
+    for name, ((height, width), (x, y, w, h)) in LAYOUTS.items():
+        images[name] = np.zeros((height, width, 3), np.uint8)
+        images[name][y : y + h, x : x + w] = 255
+        assert cv2.imwrite(str(tmp_path / name), images[name])
+    return images
+
+
+def test_predictions_are_merged_boxes_in_image_pixels(
+    inference: ModuleType,
+    pyneat_runners: Callable,
+    load_script: Callable[[str], ModuleType],
+    model_package_dir: Path,
+    tmp_path: Path,
+    aerial_images: dict[str, np.ndarray],
 ) -> None:
-    calibration = load_script("calibration")
-    image = np.random.default_rng(width).integers(0, 256, (height, width, 3), np.uint8)
-
-    windows = inference.Yolo11nObb.tile_windows(width, height)
-
-    assert windows == calibration.tile_windows(width, height)
-    x0, y0, x1, y1 = windows[-1]
-    crop = image[y0:y1, x0:x1]
-    np.testing.assert_array_equal(inference.Yolo11nObb.window_tensor(crop).array, calibration.preprocess_tile(crop))
-
-
-def test_infer_merges_the_windows_into_owned_image_detections(
-    inference: ModuleType, pyneat_runners: Callable, model_package_dir: Path
-) -> None:
-    """A 1280x720 image has two windows, 256 pixels apart. Each sees the same object at the same image position,
-    16 stride-16 columns apart in its own input. The merge keeps the first window's higher-scoring copy."""
-    image = np.zeros((720, 1280, 3), np.uint8)
-    first_window = _one_box(inference)
-    second_window = _one_box(inference, column=4, logit=2.5)
-    windows = iter([first_window, second_window])
-    pyneat_runners(lambda window_input: next(windows))
-    kept = inference.Yolo11nObb.decode_window(first_window, (0, 0, 1024, 1024), 1280, 720)
-    dropped = inference.Yolo11nObb.decode_window(second_window, (256, 0, 1280, 1024), 1280, 720)
+    runners = pyneat_runners(lambda tile: [_bright_object(tile)])
 
     with inference.Yolo11nObb(model_package_dir) as model:
-        found = model.infer(image)
+        found, tiles, _ = load_script("accuracy").predict(model, tmp_path, list(aerial_images))
+        empty = model.infer(np.zeros((720, 1280, 3), np.uint8))
 
-    np.testing.assert_allclose(dropped[:, :5], kept[:, :5], atol=1e-4)
-    assert dropped[0, 5] < kept[0, 5]
-    np.testing.assert_array_equal(found.boxes, kept[:, :5])
-    np.testing.assert_array_equal(found.scores, kept[:, 5])
-    np.testing.assert_array_equal(found.corners, inference.Yolo11nObb.corners(kept[:, :5]))
-    assert found.class_ids.tolist() == [2] and found.class_ids.dtype == np.int64
+    assert tiles == 2 + 1 + 1 + 1 + 2
+    assert list(found) == list(LAYOUTS)
+    for name, (_, (x, y, w, h)) in LAYOUTS.items():
+        np.testing.assert_allclose(found[name].boxes, [[x + w / 2, y + h / 2, w, h, 0.25]])
+        np.testing.assert_array_equal(found[name].corners, inference.Yolo11nObb.corners(found[name].boxes))
+        assert found[name].class_ids.tolist() == [2] and found[name].class_ids.dtype == np.int64
+    # The merge keeps the first window's copy, whose object lies farther right in its tile.
+    np.testing.assert_allclose(found["P0001.png"].scores, [0.5 + 0.4 * 600 / 1024], rtol=1e-6)
+
+    assert (empty.boxes.shape, empty.corners.shape, empty.scores.shape) == ((0, 5), (0, 4, 2), (0,))
+
+    # Neat 0.6.2 decodes oriented boxes only when its letterbox scales both sides alike.
+    (runner,) = runners
+    for (tile,) in runner.inputs:
+        height, width = tile.shape[:2]
+        assert max(height, width) == 1024 or height == width
+
+
+def test_baseline_maps_a_letterboxed_box_to_image_pixels(
+    baseline: ModuleType, tmp_path: Path, aerial_images: dict[str, np.ndarray]
+) -> None:
+    def run(names: list[str], feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+        assert names == baseline.surgery.OUTPUTS
+        (batch,) = feed.values()
+        # The 900x700 image is centered on a 900-pixel square, then scaled up to the model input.
+        assert batch.shape == (1, 3, 1024, 1024)
+        np.testing.assert_allclose(batch[0, :, 0, 0], 114 / 255, rtol=1e-6)
+        assert batch[0, 0, int((100 + 218) * 1024 / 900), int(432 * 1024 / 900)] == 1
+        # A 64-pixel box centered on the stride-32 cell in row 16, column 16.
+        heads = _heads(baseline)
+        heads[2][0, :, 16, 16] = _distance_logits([1, 1, 1, 1])
+        heads[5][0, 2, 16, 16] = 3.0
+        heads[8][0, 0, 16, 16] = _angle_logit(0.25)
+        return heads
+
+    found = baseline.BASELINE.predict(SimpleNamespace(run=run), tmp_path, ["P0002.png"])
+
+    center, side = 16.5 * 32 * 900 / 1024, 64 * 900 / 1024
+    np.testing.assert_allclose(found["P0002.png"].boxes, [[center, center - 100, side, side, 0.25]], rtol=1e-6)
 
 
 def test_cli_prints_confident_detections_with_their_class_name_and_corners(
@@ -231,100 +263,17 @@ def test_cli_prints_confident_detections_with_their_class_name_and_corners(
     cv2 = pytest.importorskip("cv2")
     image = tmp_path / "aerial.png"
     assert cv2.imwrite(str(image), np.zeros((1024, 1024, 3), np.uint8))
-    outputs = _one_box(inference, angle=0.0)
-    # A second box at score sigmoid(-2), about 0.12, is returned but not printed.
-    outputs[3][0, 0, 0, 5] = -2.0
-    pyneat_runners(lambda window_input: outputs)
+    # The second box is returned but not printed.
+    rows = np.array([[344.0, 264.0, 64.0, 96.0, 0.0, 0.953, 2], [36.0, 36.0, 20.0, 20.0, 0.0, 0.12, 5]])
+    pyneat_runners(lambda tile: [rows])
 
     assert inference.main(["--model-package-dir", str(model_package_dir), "--input", str(image)]) == 0
 
     (line,) = capsys.readouterr().out.splitlines()
-    # float32 rounding decides whether the zero angle prints as -0.000 or 0.000, so its sign is not checked.
-    assert line.replace("-0.000]", "0.000]") == (
+    assert line == (
         "class=storage-tank score=0.953 box=[344.0, 264.0, 64.0, 96.0, 0.000] "
         "corners=376.0,312.0 376.0,216.0 312.0,216.0 312.0,312.0"
     )
-
-
-def _outputs_for(inference: ModuleType, window_input: np.ndarray) -> list[np.ndarray]:
-    """What the stand-in device returns for one window: nothing for a black centre, else one box whose score and
-    angle follow the letterboxed window's centre pixel."""
-    value = float(window_input[512, 512, 0])
-    if value == 0:
-        return _board_outputs(inference)
-    return _one_box(inference, angle=value, logit=value * 16 - 2)
-
-
-def test_predict_matches_synchronous_infer_across_window_layouts(
-    inference: ModuleType,
-    pyneat_runners: Callable,
-    load_script: Callable[[str], ModuleType],
-    model_package_dir: Path,
-    tmp_path: Path,
-) -> None:
-    cv2 = pytest.importorskip("cv2")
-    accuracy = load_script("accuracy")
-    pyneat_runners(lambda window_input: _outputs_for(inference, window_input))
-    # One window, two side by side with different centres, two stacked with a black centre, and a small image.
-    layouts = {"P0001.png": (600, 800), "P0002.png": (720, 1280), "P0003.png": (1100, 900), "P0004.png": (40, 60)}
-    images = {name: np.full((*shape, 3), 200, np.uint8) for name, shape in layouts.items()}
-    images["P0002.png"][:, 640:] = 30
-    images["P0003.png"][:] = 0
-    for name, image in images.items():
-        assert cv2.imwrite(str(tmp_path / name), image[:, :, ::-1])
-
-    with inference.Yolo11nObb(model_package_dir) as model:
-        detections, tiles, _ = accuracy.predict(model, tmp_path, list(images))
-        expected = {name: model.infer(image) for name, image in images.items()}
-
-    assert tiles == 1 + 2 + 2 + 1
-    assert list(detections) == list(images)
-    for name, found in detections.items():
-        for field in ("boxes", "corners", "scores", "class_ids"):
-            np.testing.assert_array_equal(getattr(found, field), getattr(expected[name], field))
-    # P0002's windows place their boxes 256 pixels apart, so the merge keeps both.
-    assert [len(found.scores) for found in detections.values()] == [1, 2, 0, 1]
-    # The 64-pixel input box shrinks by each image's letterbox gain: 1.28 for 800x600 and 1024 / 60 for 60x40.
-    widths = [detections[name].boxes[0, 2] for name in ("P0001.png", "P0004.png")]
-    np.testing.assert_allclose(widths, [64 / 1.28, 64 * 60 / 1024])
-
-
-def test_baseline_runs_the_windows_infer_runs_and_merges_them_the_same_way(
-    inference: ModuleType,
-    pyneat_runners: Callable,
-    load_script: Callable[[str], ModuleType],
-    model_package_dir: Path,
-    tmp_path: Path,
-) -> None:
-    cv2 = pytest.importorskip("cv2")
-    baseline = load_script("baseline_accuracy")
-    pyneat_runners(lambda window_input: _outputs_for(inference, window_input))
-    layouts = {"P0001.png": (600, 800), "P0002.png": (720, 1280), "P0004.png": (40, 60)}
-    images = {name: np.full((*shape, 3), 200, np.uint8) for name, shape in layouts.items()}
-    images["P0002.png"][:, 640:] = 30
-    for name, image in images.items():
-        assert cv2.imwrite(str(tmp_path / name), image[:, :, ::-1])
-
-    feeds = []
-
-    def run(names: list[str], feed: dict[str, np.ndarray]) -> list[np.ndarray]:
-        """Return the stand-in device's NHWC heads as the converted graph's NCHW outputs."""
-        assert names == baseline.surgery.OUTPUTS
-        (batch,) = feed.values()
-        feeds.append(batch.shape)
-        heads = _outputs_for(inference, batch[0].transpose(1, 2, 0))
-        return [head.transpose(0, 3, 1, 2) for head in heads]
-
-    detections = baseline.BASELINE.predict(SimpleNamespace(run=run), tmp_path, list(images))
-    with inference.Yolo11nObb(model_package_dir) as model:
-        expected = {name: model.infer(image) for name, image in images.items()}
-
-    assert feeds == [(1, 3, 1024, 1024)] * 4
-    assert list(detections) == list(images)
-    for name, found in detections.items():
-        for field in ("boxes", "corners", "scores", "class_ids"):
-            np.testing.assert_array_equal(getattr(found, field), getattr(expected[name], field))
-    assert [len(found.scores) for found in detections.values()] == [1, 2, 1]
 
 
 def test_probiou_matches_the_bhattacharyya_closed_form(inference: ModuleType) -> None:

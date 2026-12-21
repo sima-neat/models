@@ -1,7 +1,7 @@
-r"""Benchmark YOLOv8m-seg's compiled MPK on a COCO image and save its report.
+r"""Benchmark YOLOv8m-seg on a COCO image, from the RGB frame to masks in frame pixels, and save its report.
 
-One sample is the seeded image's 720p frame, letterboxed to 640x640 float32, through the MPK to its raw head outputs.
-The CPU letterbox and the NumPy selection and mask decoding are not timed.
+One sample is one infer() call on the seeded image's 1280x720 frame. Neat letterboxes the frame, runs the MPK and
+decodes boxes and 160x160 masks. The CPU then restores each mask to the frame.
 
 Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media/nvme/neat-tests/yolov8m_seg.
 
@@ -13,18 +13,19 @@ Set up the DevKit shell as in step 7 of docs/getting-started.md. Run from /media
 It writes results/performance/model-report.json, with Core's benchmark-report.json beside it.
 """
 
+# Copied from models/yolov8m_seg/scripts/performance.py
+
 from __future__ import annotations
 
 import argparse
 import random
 from pathlib import Path
 
-import model_report
 import numpy as np
-import pyneat
 from inference import Yolov8mSeg
 from model_inputs.frame import FRAME_HEIGHT, FRAME_WIDTH, letterbox_to_720p, read_rgb
 from model_inputs.package import model_package
+from model_report.pipeline import benchmark_pipeline
 
 IMAGES = "val2017"
 
@@ -58,40 +59,25 @@ def load_inputs(dataset: Path) -> tuple[Path, np.ndarray]:
     return image, frame
 
 
-def benchmark(segmenter: Yolov8mSeg, frame: np.ndarray, image_name: str) -> model_report.Report:
-    options = pyneat.BenchmarkOptions()
-    options.num_samples = 1_000
-    options.min_duration_ms = 60_000
-    options.include_mla_layer_stats = True
-    options.include_mla_stage_stats = True
-    options.inputs = [pyneat.Tensor.from_numpy(segmenter.prepare_image(frame), copy=True)]
-
-    postprocess = segmenter.model.info().selection.selected_post_kind
-
-    return model_report.from_performance(
-        segmenter.model.benchmark(options),
-        {"model": segmenter.model},
-        workload=(
-            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, letterboxed to 640x640 and scaled to "
-            f"[0, 1] on the CPU; MPK to raw head outputs, {postprocess} post-processing. "
-            f"Not timed: the CPU letterbox, and the NumPy decode of class scores above {segmenter.SCORE_THRESHOLD}, "
-            f"class-aware NMS at IoU {segmenter.NMS_IOU_THRESHOLD} keeping at most {segmenter.TOP_K} detections, "
-            "and their masks and boxes in frame pixels."
-        ),
-    )
-
-
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     image, frame = load_inputs(args.dataset_dir)
+
+    workload = (
+        f"{args.dataset_id} {image.name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, "
+        f"YoloV8Seg box decoder, top {Yolov8mSeg.TOP_K} scoring at least {Yolov8mSeg.SCORE_THRESHOLD}, "
+        f"NMS at IoU {Yolov8mSeg.NMS_IOU_THRESHOLD}, "
+        "masks restored to frame pixels on the CPU. Not timed: CPU image decoding and 720p letterboxing."
+    )
 
     with model_package("yolov8m_seg", {"model": args.mpk}) as model_package_dir:
         with Yolov8mSeg(model_package_dir) as segmenter:
             # The class's output checks stop the stage before timing if the runner fails.
             segmenter.infer(frame)
 
-        # The runner is closed. Core can benchmark the model while its package is still available.
-        report = benchmark(segmenter, frame, f"{args.dataset_id} {image.name}")
+            report = benchmark_pipeline(
+                lambda: segmenter.infer(frame), segmenter.model, close=segmenter.close, workload=workload
+            )
 
     report.save(args.output)
 

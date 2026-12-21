@@ -188,15 +188,7 @@ def predict(model: RfDetrSmall, image_dir: Path, records: list[dict]) -> tuple[n
             push("decoder", model.decoder_inputs(sample.tensors), record)
             return
 
-        dets, labels = (tensor.to_numpy(copy=False) for tensor in sample.tensors)
-        boxes = model.decode_boxes(
-            dets,
-            labels,
-            record["width"],
-            record["height"],
-            top_k=model.top_k,
-            score_threshold=model.score_threshold,
-        )
+        boxes = model.detections(sample.tensors, record["width"], record["height"])
         rows.append(coco_rows(boxes, record["id"]))
 
         count = len(rows)

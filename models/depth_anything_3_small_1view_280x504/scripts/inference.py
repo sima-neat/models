@@ -24,33 +24,53 @@ import pyneat
 class DepthAnything3Small1view280x504:
     """Estimates single-view relative depth and confidence on a Modalix DevKit.
 
-    The host prepares the model input as upstream's InputProcessor does: it resizes the image to cover 504x280,
-    keeping its aspect ratio, crops the center 504x280 and applies ImageNet normalization. Neat quantizes the
-    prepared tensor. Both maps cover that crop: with the resized (width, height) and (left, top) offset that
-    cover_geometry() returns, source pixel (x, y) of a W x H image falls on grid pixel
-    (x * width / W - left, y * height / H - top).
+    Neat resizes the image to cover 504x280, keeping its aspect ratio, crops the center 504x280 and applies ImageNet
+    normalization. Both maps cover that crop. A W x H image is scaled by s = max(504 / W, 280 / H), so source pixel
+    (x, y) falls on grid pixel (x * s - (W * s - 504) / 2, y * s - (H * s - 280) / 2), to within a pixel.
 
     Attributes:
-        model: Configured pyneat.Model taking one [280, 504, 3] float32 ImageNet-normalized RGB tensor.
+        model: Configured pyneat.Model with Neat center-crop preprocessing and ImageNet normalization.
+        max_frame_width: Widest image, in pixels, that infer() accepts.
+        max_frame_height: Tallest image, in pixels, that infer() accepts.
     """
 
     GRID_HEIGHT, GRID_WIDTH = 280, 504
-    MEAN = np.array([0.485, 0.456, 0.406], np.float32)
-    STD = np.array([0.229, 0.224, 0.225], np.float32)
+    # Neat crops from images up to this wide and tall.
+    MAX_SOURCE_SIDE = 4096
 
-    def __init__(self, model_package_dir: str | Path) -> None:
-        """Loads the model package and configures a tensor input that Neat only quantizes.
+    def __init__(
+        self,
+        model_package_dir: str | Path,
+        *,
+        max_frame_width: int = 1280,
+        max_frame_height: int = 720,
+    ) -> None:
+        """Loads the model package and configures Neat preprocessing.
 
         Args:
             model_package_dir: Directory created by unzipping the downloaded model package.
+            max_frame_width: Widest RGB image, in pixels, that infer() accepts, up to 4096.
+            max_frame_height: Tallest RGB image, in pixels, that infer() accepts, up to 4096.
         """
+        for name, value in (("max_frame_width", max_frame_width), ("max_frame_height", max_frame_height)):
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= self.MAX_SOURCE_SIDE:
+                raise ValueError(f"{name} must be an integer from 1 to {self.MAX_SOURCE_SIDE}, got {value!r}")
+
         mpk = self._find_mpk(Path(model_package_dir))
 
+        self.max_frame_width = max_frame_width
+        self.max_frame_height = max_frame_height
+
         options = pyneat.ModelOptions()
-        options.preprocess.kind = pyneat.InputKind.Tensor
-        options.preprocess.resize.enable = pyneat.AutoFlag.Off
-        options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-        options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+        options.preprocess.kind = pyneat.InputKind.Image
+        options.preprocess.input_max_width = max_frame_width
+        options.preprocess.input_max_height = max_frame_height
+        # Neat takes the crop's size from the MPK.
+        options.preprocess.resize.mode = pyneat.ResizeMode.Crop
+        options.preprocess.resize.enable = pyneat.AutoFlag.On
+        # Neat's crop has neither the area nor the bicubic filter upstream uses. This one also averages when it shrinks.
+        options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
+        options.preprocess.preset = pyneat.NormalizePreset.ImageNet
 
         self.model = pyneat.Model(str(mpk), options)
         self._runner: Any | None = None
@@ -71,13 +91,13 @@ class DepthAnything3Small1view280x504:
         """Runs one synchronous depth pass on an RGB image.
 
         Args:
-            image_rgb: HWC uint8 RGB image of any size.
+            image_rgb: HWC uint8 RGB image that fits max_frame_width x max_frame_height.
             timeout_ms: Per-call inference timeout in milliseconds.
 
         Returns:
             Owned, read-only depth and confidence maps on the 280x504 grid of the image's center crop.
         """
-        tensor = self.image_tensor(image_rgb)
+        tensor = self.frame_tensor(image_rgb)
         if self._runner is None:
             self._runner = self.model.build([tensor])
 
@@ -90,28 +110,24 @@ class DepthAnything3Small1view280x504:
 
         return self.prediction(outputs)
 
-    def image_tensor(self, image_rgb: np.ndarray) -> Any:
-        """Cover-resize and center-crop an RGB image to 280x504, normalize it and copy it into a PyNeat tensor."""
-        image = np.asarray(image_rgb)
-        if image.ndim != 3 or image.shape[2] != 3 or image.shape[0] < 1 or image.shape[1] < 1:
-            raise ValueError(f"expected a non-empty HWC uint8 RGB image, got shape {image.shape}")
+    def frame_tensor(self, image_rgb: np.ndarray) -> Any:
+        """Copy an HWC uint8 RGB image into the tensor that inference and both benchmarks take."""
+        # A cast would turn a float image scaled to [0, 1] into a black one, so only uint8 RGB is accepted.
+        if image_rgb.dtype != np.uint8 or image_rgb.ndim != 3 or image_rgb.shape[2] != 3 or 0 in image_rgb.shape:
+            raise ValueError(f"expected an HxWx3 uint8 RGB image, got {image_rgb.dtype} {list(image_rgb.shape)}")
 
-        if image.dtype != np.uint8:
-            raise ValueError(f"expected a uint8 RGB image, got dtype {image.dtype}")
+        # Neat sizes its preprocessing buffers to the capacity set in the constructor.
+        height, width = image_rgb.shape[:2]
+        if width > self.max_frame_width or height > self.max_frame_height:
+            raise ValueError(
+                f"image {width}x{height} exceeds the configured {self.max_frame_width}x{self.max_frame_height}"
+            )
 
-        height, width = image.shape[:2]
-        scale, resized, (left, top) = self.cover_geometry(width, height)
-        if resized != (width, height):
-            # Upstream enlarges with cubic interpolation and shrinks with area interpolation.
-            interpolation = cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA
-            image = cv2.resize(image, resized, interpolation=interpolation)
+        # PyNeat rejects a read-only image and a zero stride, and np.ascontiguousarray keeps both.
+        if not image_rgb.flags.writeable or image_rgb.strides != (width * 3, 3, 1):
+            image_rgb = image_rgb.copy(order="C")
 
-        crop = image[top : top + self.GRID_HEIGHT, left : left + self.GRID_WIDTH]
-        normalized = (crop.astype(np.float32) / np.float32(255) - self.MEAN) / self.STD
-
-        return pyneat.Tensor.from_numpy(
-            np.ascontiguousarray(normalized, dtype=np.float32), copy=True, layout=pyneat.TensorLayout.HWC
-        )
+        return pyneat.Tensor.from_numpy(image_rgb, copy=True, image_format=pyneat.PixelFormat.RGB)
 
     def prediction(self, outputs: list[Any]) -> DepthPrediction:
         """Copy the depth and confidence outputs into owned, read-only [280, 504] maps, rejecting other sizes or
@@ -133,14 +149,6 @@ class DepthAnything3Small1view280x504:
 
         depth, confidence = maps
         return DepthPrediction(depth=depth, confidence=confidence)
-
-    @classmethod
-    def cover_geometry(cls, width: int, height: int) -> tuple[float, tuple[int, int], tuple[int, int]]:
-        """Return the scale, the resized (width, height) and the (left, top) offset of the crop for an image of
-        width x height pixels."""
-        scale = max(cls.GRID_HEIGHT / height, cls.GRID_WIDTH / width)
-        resized = (max(cls.GRID_WIDTH, round(width * scale)), max(cls.GRID_HEIGHT, round(height * scale)))
-        return scale, resized, ((resized[0] - cls.GRID_WIDTH) // 2, (resized[1] - cls.GRID_HEIGHT) // 2)
 
     @staticmethod
     def _find_mpk(model_package_dir: Path) -> Path:
@@ -198,9 +206,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--output must name a .npz file, got {args.output}")
 
     image = _read_rgb(args.input)
+    height, width = image.shape[:2]
 
     try:
-        model = DepthAnything3Small1view280x504(args.model_package_dir)
+        model = DepthAnything3Small1view280x504(args.model_package_dir, max_frame_width=width, max_frame_height=height)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

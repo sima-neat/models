@@ -8,7 +8,6 @@ import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import MagicMock
 
 import numpy as np
 import onnx
@@ -270,30 +269,6 @@ def test_the_int8_build_requires_a_calibration_dataset(
 
     with pytest.raises(ValueError, match="w8a8 requires --dataset"):
         recipe.compile_model(tmp_path / "model.onnx", tmp_path / "out", "w8a8", None)
-
-
-def test_performance_times_the_first_of_the_frame_s_windows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_script: Callable[[str], ModuleType]
-) -> None:
-    # tests.yaml skips the performance file, so this host check of performance.py stays here.
-    pytest.importorskip("cv2")
-    pyneat = MagicMock()
-    pyneat.Tensor.from_numpy.side_effect = lambda array, copy: array
-    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
-    performance = load_script("performance")
-    monkeypatch.setattr(performance.model_report, "from_performance", MagicMock())
-    (tmp_path / "yolo11n_obb_w8a8_mpk.tar.gz").touch()
-    # Only the first window holds the frame's left 256 columns; the second starts at column 256.
-    frame = np.zeros((720, 1280, 3), np.uint8)
-    frame[:, :256] = 30
-
-    with load_script("inference").Yolo11nObb(tmp_path) as obb:
-        performance.benchmark(obb, frame, "dota-v1-0-val P0001.jpg")
-
-    (options,) = pyneat.Model.return_value.benchmark.call_args.args
-    (window,) = options.inputs
-    np.testing.assert_array_equal(window[152:872, :256], np.float32(30) / 255)
-    np.testing.assert_array_equal(window[152:872, 256:], 0)
 
 
 def test_compiled_build_holds_one_audited_mpk(

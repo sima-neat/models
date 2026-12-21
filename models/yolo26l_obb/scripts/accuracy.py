@@ -13,11 +13,11 @@ Evaluation protocol, after Ultralytics oriented-box detection (https://docs.ultr
 Task 1 as the DOTA devkit scores it (https://github.com/CAPTAIN-WHU/DOTA_devkit):
 
 - Split: DOTA-v1.0 val, one whole image per sample, drawn by `subset.sample` when `--limit` is set.
-- Transforms: decode to RGB ignoring EXIF orientation, as the labels do. inference.py cuts each image into
-  Ultralytics' 1024x1024 windows overlapping by 200 pixels, letterboxes each window with fill 114 and scales pixels
-  to [0, 1].
-- Decoding: inference.py keeps each window's best 300 box-class pairs scoring above 0.01, maps them to original image
-  pixels and merges the windows class by class with Fast-NMS on probabilistic IoU at 0.3.
+- Transforms: decode to RGB ignoring EXIF orientation, as the labels do. Each image is cut into Ultralytics'
+  1024x1024 windows overlapping by 200 pixels. Neat letterboxes each window with fill 114 and scales pixels to [0, 1].
+- Decoding: Neat keeps each window's 300 cells with the best class scores, then the best 300 box-class pairs among them
+  that score above 0.01, without NMS. The boxes are mapped to original image pixels, and the windows are merged class by
+  class with Fast-NMS on probabilistic IoU at 0.3.
 - Metrics: per-class VOC 2007 11-point AP on polygon IoU, ignoring difficult objects, averaged over the classes with
   labelled objects. dota_obb_map50 is DOTA Task 1 mAP at IoU 0.5.
 - Deviation: dota_obb_map averages the same AP over IoU 0.50 to 0.95, which DOTA Task 1 does not report.
@@ -177,7 +177,7 @@ def predict(model: Yolo26lObb, image_dir: Path, names: list[str]) -> tuple[dict[
     image loading.
 
     Each image runs through infer(), which cuts, runs and merges its windows. Queuing windows here would copy the
-    crop, window decode and merge that infer() owns, so only image decoding runs ahead.
+    window offsets and the merge that infer() owns, so only image decoding runs ahead.
     """
 
     def load_image(name: str) -> np.ndarray:

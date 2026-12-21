@@ -162,7 +162,8 @@ def test_cli_prints_the_count_for_one_image(model_package_dir, pyneat, load_scri
     points, _ = _features(load_script("accuracy"), count=7)
     pyneat.decode_superpoint.return_value = [_decoded(*points)]
     path = model_package_dir / "frame.png"
-    rgb = np.full((32, 48, 3), [5, 6, 90], np.uint8)
+    # Larger than the class's default 1280x720 limit.
+    rgb = np.full((900, 1600, 3), [5, 6, 90], np.uint8)
     assert cv2.imwrite(str(path), rgb[:, :, ::-1])
     inference = load_script("inference")
     args = ["--model-package-dir", str(model_package_dir), "--input", str(path)]
@@ -170,9 +171,28 @@ def test_cli_prints_the_count_for_one_image(model_package_dir, pyneat, load_scri
     assert inference.main(args) == 0
 
     assert capsys.readouterr().out == "Keypoints: 7\n"
-    tensor = pyneat.Tensor.from_numpy.call_args.args[0]
-    np.testing.assert_array_equal(tensor[:, :, 0], load_script("keypoints").preprocess(rgb))
-    assert pyneat.ModelOptions.return_value.top_k == 1_000
+    # 0.299 * 5 + 0.587 * 6 + 0.114 * 90 is 15.3. Neat's own conversion would keep the red 5.
+    gray = pyneat.Tensor.from_numpy.call_args
+    np.testing.assert_array_equal(gray.args[0], np.full((900, 1600), 15, np.uint8), strict=True)
+    assert gray.kwargs["image_format"] is pyneat.PixelFormat.GRAY8
+    options = pyneat.ModelOptions.return_value
+    assert options.top_k == 1_000
+    assert (options.preprocess.input_max_width, options.preprocess.input_max_height) == (1600, 900)
+
+
+def test_infer_rejects_a_frame_over_its_limits(model_package_dir, pyneat, load_script):
+    extractor = load_script("inference").SuperpointOpen(model_package_dir, max_frame_width=64, max_frame_height=48)
+
+    with pytest.raises(ValueError, match="65x48 exceeds the configured 64x48"):
+        extractor.infer(np.zeros((48, 65, 3), np.uint8))
+
+    pyneat.Model.return_value.build.assert_not_called()
+
+
+@pytest.mark.parametrize("limit", [0, 4097, True, 720.0])
+def test_extractor_rejects_a_limit_neat_cannot_resize(model_package_dir, pyneat, load_script, limit):
+    with pytest.raises(ValueError, match="max_frame_height must be an integer from 1 to 4096"):
+        load_script("inference").SuperpointOpen(model_package_dir, max_frame_height=limit)
 
 
 def test_evaluate_scores_each_target_against_image_1(load_script: Callable[[str], ModuleType]) -> None:
