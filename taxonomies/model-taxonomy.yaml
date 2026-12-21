@@ -18,6 +18,8 @@ modalities:
     display_name: Text
   audio:
     display_name: Audio
+  point_cloud:
+    display_name: Point Cloud
   class_scores:
     display_name: Class Scores
   bounding_boxes:
@@ -34,6 +36,8 @@ modalities:
     display_name: Keypoints
   keypoint_matches:
     display_name: Keypoint Matches
+  bounding_boxes_3d:
+    display_name: 3D Bounding Boxes
 
 # An architecture is the network design a family is built on. Keep it coarse.
 architecture_paradigms:
@@ -205,6 +209,11 @@ architectures:
     description: Answers questions and generates text from images and text prompts.
     paradigm: transformer
     allowed_model_types: [vlm]
+  pointpillars:
+    display_name: PointPillars
+    description: Detects objects as 3D boxes in LiDAR point clouds by encoding vertical pillars of points into a bird's-eye-view grid.
+    paradigm: cnn
+    allowed_model_types: [vision]
   raft_stereo:
     display_name: RAFT-Stereo
     description: Estimates depth by refining disparities between stereo image pairs.
@@ -391,6 +400,9 @@ tasks:
   object_detection:
     display_name: Object Detection
     allowed_model_types: [vision, vlm]
+  object_detection_3d:
+    display_name: 3D Object Detection
+    allowed_model_types: [vision]
   oriented_object_detection:
     display_name: Oriented Object Detection
     allowed_model_types: [vision]
