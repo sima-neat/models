@@ -9,11 +9,10 @@ From the repository root, with the conversion output in converted/:
 
 For CUDA, use onnxruntime-gpu in place of the CPU onnxruntime package.
 Use accuracy.py's image selection, prompt names, category order and COCO scorer, and calibration.py's tokenizer, RGB
-reader and letterbox, which YoloWorldL.prepare_image repeats. The FP32 text encoder encodes the 80 COCO names once,
-as YoloWorldL.encode_prompts() does with the BF16 MPK, so this score differs from the published baseline,
-which uses the BF16 vectors. NumPy stands in for Neat's YoloV8 BoxDecode with inference.py's defaults: the best class
-probability per cell when it scores at least 0.001, class-wise NMS at IoU 0.7 and the best 300, in letterbox pixels
-that YoloWorldL.detections maps back to the image. BoxDecode can round boxes and order equal scores differently.
+reader and letterbox, which YoloWorldL.prepare_image repeats on the CPU. The FP32 text encoder encodes the 80 COCO
+names once, as YoloWorldL.encode_prompts() does with the BF16 MPK. boxdecode.py stands in for Neat's YoloV8 BoxDecode
+with inference.py's defaults: the best class probability of each cell, class-wise NMS and whole letterbox pixels,
+which YoloWorldL.detections maps back to the image. FP64 decoding can round differently than the DevKit.
 """
 
 from __future__ import annotations
@@ -21,12 +20,12 @@ from __future__ import annotations
 import accuracy
 import numpy as np
 from calibration import IMAGE_SIZE, letterbox_geometry, preprocess_image, tokenize
-from model_report import onnx_baseline
+from model_report import boxdecode, onnx_baseline
 from model_report import yolo_detection_baseline as baseline
 from surgery import DETECTOR_GRAPH, SLOTS, TEXT_ENCODER_GRAPH, TOKEN_TABLE_FILE, TOKENIZER_FILE
 
 # YoloWorldL's default detection settings, which accuracy.py measures with.
-SELECTION = baseline.Selection(top_k=300, score_threshold=0.001, iou_threshold=0.7)
+SELECTION = boxdecode.Selection(top_k=300, score_threshold=0.001, iou_threshold=0.7)
 STRIDES = (8, 16, 32)
 
 
@@ -46,8 +45,10 @@ def main(argv: list[str] | None = None) -> int:
     def detect(image, width, height):
         # bbox_dfl_s8/16/32 then class_prob_s8/16/32, sigmoid probabilities.
         heads = detector.run(None, {"images": image, **prompts})
-        boxes = baseline.decode_dfl(heads[:3], heads[3:], STRIDES, SELECTION, logits=False)
-        return baseline.restore(boxes, letterbox_geometry(width, height), width, height)
+        boxes = boxdecode.decode_dfl(heads[:3], heads[3:], STRIDES, SELECTION, logits=False)
+        # inference.py gives BoxDecode the letterbox itself as the image, then removes the padding on the CPU.
+        boxes = boxdecode.restore(boxes, IMAGE_SIZE, IMAGE_SIZE, IMAGE_SIZE)
+        return baseline.undo_letterbox(boxes, letterbox_geometry(width, height), width, height)
 
     conditions = (
         f"FP32 CLIP text encoder, all {len(prompt_names)} COCO prompts, {IMAGE_SIZE}x{IMAGE_SIZE} letterbox, "
