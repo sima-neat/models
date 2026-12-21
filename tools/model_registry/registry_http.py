@@ -1,4 +1,5 @@
 """Registry HTTP transport shared by author-safe reads and CI publication."""
+
 from __future__ import annotations
 
 import json
@@ -113,7 +114,6 @@ class SigV4RegistryClient:
         raise AssertionError("unreachable")
 
 
-
 def iam_read_api_url() -> str:
     """The registry API whose reads read_registry_json_authenticated signs, or "" when it signs none."""
     return os.environ.get("MODEL_REGISTRY_IAM_READ_API_URL", "").rstrip("/")
@@ -131,7 +131,7 @@ def read_registry_json_authenticated(url: str) -> JsonObject:
             raise RegistryPublicationError("AWS_REGION is required for authenticated registry reads")
         prefix = "MODEL_REGISTRY_READ_AWS" if os.environ.get("MODEL_REGISTRY_READ_AWS_ACCESS_KEY_ID") else "AWS"
         return SigV4RegistryClient(iam_api, region, credential_env_prefix=prefix).request(
-            "GET", url[len(iam_api):], None, ""
+            "GET", url[len(iam_api) :], None, ""
         )
     # An orchestrator run starts every build's benchmark at once, so the public endpoint rate-limits a burst of
     # reads; retry those with jittered backoff so the requests spread out.
@@ -153,5 +153,3 @@ def read_registry_json_authenticated(url: str) -> JsonObject:
                 raise RegistryPublicationError(str(exc)) from exc
         time.sleep(2 ** (attempt - 1) + random.uniform(0, 1))
     raise AssertionError("unreachable")
-
-
