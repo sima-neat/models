@@ -113,11 +113,14 @@ def _english() -> EnglishTextNormalizer:
 
 def _spell_number(number: re.Match[str]) -> str:
     whole, decimals = int(number[1]), number[2]
-    spelled = "".join(
-        _spell_group(whole // 10**power % 10000) + myriad
-        for power, myriad in ((12, "兆"), (8, "億"), (4, "万"), (0, ""))
-        if whole // 10**power % 10000
-    ) or _KANJI_DIGITS[0]
+    spelled = (
+        "".join(
+            _spell_group(whole // 10**power % 10000) + myriad
+            for power, myriad in ((12, "兆"), (8, "億"), (4, "万"), (0, ""))
+            if whole // 10**power % 10000
+        )
+        or _KANJI_DIGITS[0]
+    )
     return spelled + "点" + "".join(_KANJI_DIGITS[int(digit)] for digit in decimals) if decimals else spelled
 
 
@@ -131,9 +134,7 @@ def _spell_group(group: int) -> str:
     return spelled
 
 
-def _error_rate(
-    references: Sequence[str], hypotheses: Sequence[str], tokens: Callable[[str], list[str]]
-) -> float:
+def _error_rate(references: Sequence[str], hypotheses: Sequence[str], tokens: Callable[[str], list[str]]) -> float:
     if len(references) != len(hypotheses):
         raise ValueError(f"got {len(references)} references but {len(hypotheses)} hypotheses")
     edits = length = 0
@@ -152,10 +153,12 @@ def _edit_distance(reference: list[str], hypothesis: list[str]) -> int:
     for row, expected in enumerate(reference, 1):
         current = [row]
         for column, actual in enumerate(hypothesis, 1):
-            current.append(min(
-                previous[column] + 1,
-                current[column - 1] + 1,
-                previous[column - 1] + (expected != actual),
-            ))
+            current.append(
+                min(
+                    previous[column] + 1,
+                    current[column - 1] + 1,
+                    previous[column - 1] + (expected != actual),
+                )
+            )
         previous = current
     return previous[-1]
