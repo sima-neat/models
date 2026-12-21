@@ -32,7 +32,7 @@ environment. It does not compile, copy files, or change the candidate's source p
 | `prepare` | selected Vulcan environment | publisher | builds or restores the request plan, creates the request issue |
 | `request` | selected Vulcan environment | publisher | submits, inspects, or cancels the request, then updates the issue |
 | `approve` | `<environment>-promote-<target_branch>` | promotion | approves, rejects, or withdraws after a reviewer approves the gate |
-| `report` | selected Vulcan environment | publisher | reads the final state, refreshes benchmark references, notifies |
+| `report` | selected Vulcan environment | develop publisher, or publisher while its variable is unset | reads the final state, refreshes benchmark references, notifies |
 
 The `operation` input decides which job changes the request:
 
@@ -54,6 +54,7 @@ Each value lives in GitHub settings, so this repository cannot check it.
 | `VULCAN_ARTIFACT_REGISTRY_API_URL` | variable of the `staging` or `production` environment. The signed writer origin. |
 | `VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL` | variable of the same environment. The public catalog reader. |
 | `VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN` | variable of the same environment. The publisher role. |
+| `VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN` | variable of the same environment. The role that may update the `develop` catalog, for the `report` job's benchmark refresh. |
 | `VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN` | variable of the `<environment>-promote-<target_branch>` environment. The promotion role for that target. |
 | `SLACK_VULCAN_EVENT_CHANNEL_ID` | variable visible to the selected environment. The channel other Vulcan notifications use. |
 | `SLACK_BOT_TOKEN` | secret visible to the `request` and `report` jobs. |

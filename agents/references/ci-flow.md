@@ -627,7 +627,8 @@ Four mechanisms inside this repository hold the boundary:
   revision's tooling.
 - Each credentialed job names the GitHub environment it targets, so that environment's
   variables and protection rules apply.
-- On `develop`, the orchestrator, compile, benchmark and conversion workflows assume
+- On `develop`, the orchestrator, compile, benchmark and conversion workflows, and the
+  promotion workflow's `report` job, which refreshes benchmark references, assume
   `VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN` instead of the publisher role. That
   role has the same permissions, but its trust policy also requires GitHub's `ref` claim to
   be `refs/heads/develop`. The `develop` catalog decides which models' weights are public,

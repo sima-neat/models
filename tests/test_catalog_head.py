@@ -105,3 +105,19 @@ def test_develop_runs_assume_the_develop_publisher_role(workflow) -> None:
         if "PUBLISHER_ROLE_ARN" in str(step.get("with", {}).get("role-to-assume", ""))
     ]
     assert roles and set(roles) == {DEVELOP_ROLE}
+
+
+def test_the_promotion_report_assumes_the_develop_publisher_role() -> None:
+    # The report job refreshes benchmark references with a catalog snapshot write; the other jobs
+    # call only the promotion API, which accepts any publisher role of the repository.
+    path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "model-promotion.yml"
+    jobs = yaml.safe_load(path.read_text())["jobs"]
+    roles = {
+        name: step["with"]["role-to-assume"]
+        for name, job in jobs.items()
+        for step in job.get("steps", [])
+        if "configure-aws-credentials" in step.get("uses", "")
+    }
+    assert roles["report"] == DEVELOP_ROLE
+    assert roles["prepare"] == roles["request"] == "${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
+    assert roles["approve"] == "${{ vars.VULCAN_ARTIFACT_REGISTRY_PROMOTION_ROLE_ARN }}"
