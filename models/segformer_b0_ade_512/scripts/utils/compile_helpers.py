@@ -15,10 +15,11 @@ from typing import Any
 
 import numpy as np
 import onnx
-from calibration import IMAGE_SIZE, INPUT
 from model_utils.compile import read_mpk_manifest
 from onnx import helper, numpy_helper
 
+INPUT = "pixel_values"
+IMAGE_SIZE = 512
 INPUT_SHAPE = (1, 3, IMAGE_SIZE, IMAGE_SIZE)
 CLASS_COUNT = 150
 LOGITS_SHAPE = (1, CLASS_COUNT, IMAGE_SIZE // 4, IMAGE_SIZE // 4)
