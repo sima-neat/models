@@ -252,6 +252,15 @@ the FP32 baseline of
 [DINO ResNet-50](https://github.com/sima-neat/models/tree/develop/models/dino_resnet_50)
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
+ONNX Runtime and NumPy count too. On the same ONNX, pairs and script, the FP32
+pose AUC of
+[LightGlue (SiMa)](https://github.com/sima-neat/models/tree/develop/models/lightglue_sima)
+on `yfcc100m-superpoint-open` val is 0.1471 / 0.2791 / 0.4304 with ONNX Runtime
+1.32.0 and NumPy 2.5.5, and 0.1470 / 0.2789 / 0.4302 with 1.21.1 and 1.26.4.
+
+Record only what `fp32_baseline_accuracy.py` prints. An evaluator from training
+reads the same ONNX and pairs differently: one scored LightGlue (SiMa) on the
+drone airfield renders at 0.1552 where the script gives 0.1546.
 
 Before you record a speech baseline, read the transcripts with the most errors
 to verify that no recording hit a decoding failure or truncation.

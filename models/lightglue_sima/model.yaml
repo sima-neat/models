@@ -128,4 +128,4 @@ reference_metrics:
   script: scripts/fp32_baseline_accuracy.py
   dataset: {id: drone-airfield-renders-superpoint-open-magicleapdemo, split: val}
   conditions: FP32 ONNX on ONNX Runtime CPU; the dataset's 512 SuperPoint Open keypoints per 640x480 render, decoded as MagicLeapDemoV1 with its threshold lowered to 0.0005 (NMS radius 4, 4-pixel border); mutual matches above 0.1; RANSAC at 1 px of the 640x480 input; 3545 of 5095 pairs, the others have an image with fewer than 512 keypoints
-  metrics: {pose_auc_5: 0.1552, pose_auc_10: 0.2674, pose_auc_20: 0.4084}
+  metrics: {pose_auc_5: 0.1546, pose_auc_10: 0.2664, pose_auc_20: 0.4077}
