@@ -1,12 +1,12 @@
-"""Score a YOLO detector's FP32 graph on COCO val2017 as the model's accuracy.py scores its MPK.
+"""Run a YOLO detector's FP32 graph over COCO images for its baseline_accuracy.py.
 
-The model's baseline_accuracy.py passes its preprocessing and a detect function built on boxdecode.py. This module
-runs them over the selected images and holds YOLO-World's prompt encoding and box mapping, which are not Neat's.
+predict() loads images ahead of the graph and collects COCO rows. The model's script passes its preprocessing and
+decoding, and it selects the images, scores the rows and saves the reference. encode_prompts() and undo_letterbox()
+repeat the CPU steps of YOLO-World's inference.py.
 """
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import io
 from collections.abc import Callable
@@ -17,7 +17,7 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
-from . import log, onnx_baseline
+from . import log
 
 
 def undo_letterbox(boxes: np.ndarray, geometry: tuple, width: int, height: int) -> np.ndarray:
@@ -62,23 +62,20 @@ def encode_prompts(
     return {"text_embeddings": vectors, "prompt_mask": mask}
 
 
-def score(
-    args: argparse.Namespace,
+def predict(
+    dataset_dir: Path,
+    records: list[dict],
+    categories: np.ndarray,
     accuracy: ModuleType,
-    dataset: tuple,
-    graphs: dict[Path, ort.InferenceSession],
     preprocess: Callable[[bytes], np.ndarray],
     detect: Callable[[np.ndarray, int, int], np.ndarray],
-    conditions: str,
-) -> int:
-    """Run detect on each selected image and save accuracy.py's COCO scores with onnx_baseline.save.
+) -> np.ndarray:
+    """Return the COCO rows accuracy.py scores for the images, in record order. An image may have no detection.
 
     preprocess turns an encoded image into the HWC float32 model input. detect takes it as an NCHW batch with the
     image's width and height and returns original-image [x1, y1, x2, y2, score, class] rows.
     """
-    ground_truth, image_ids, available, categories = dataset
-    records = onnx_baseline.coco_records(ground_truth, image_ids, validate_only=args.validate_only)
-    image_dir = args.dataset_dir / accuracy.IMAGES
+    image_dir = dataset_dir / accuracy.IMAGES
 
     def load_image(record: dict) -> np.ndarray:
         path = image_dir / record["file_name"]
@@ -103,14 +100,4 @@ def score(
             if count == 1 or count % 250 == 0 or count == total:
                 log(f"{count}/{total} images")
 
-    if args.validate_only:
-        return 0
-
-    detections = np.concatenate(rows)
-    if not len(detections):
-        raise SystemExit(f"{args.model_id} produced no detections on the selected COCO images")
-
-    metrics, _ = accuracy.evaluate(ground_truth, detections, image_ids)
-    onnx_baseline.save(args, graphs, image_ids, available, metrics, conditions)
-
-    return 0
+    return np.concatenate(rows)

@@ -29,17 +29,16 @@ from model_registry.fingerprints import (
     LLIMA_PERFORMANCE_TOOLING,
     PACKAGE_INPUT_TOOLING,
     PERFORMANCE_TOOLING,
-    PIPELINE_TIMING_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_PERFORMANCE_TOOLING,
     SPEECH_TIMING_TOOLING,
 )
 
 source = Path(sys.argv[1])
-# The speech and pipeline timing tooling is compared for every model: the guard does not know which model it measures.
+# The speech timing helper is compared for every model: the guard does not know which model it measures.
 tooling = {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *SPEECH_ACCURACY_TOOLING, *SPEECH_PERFORMANCE_TOOLING,
            *DATASET_READER_TOOLING.values(), GENAI_TRANSCRIPTION_TOOLING, SPEECH_TIMING_TOOLING,
-           PIPELINE_TIMING_TOOLING, "tools/model_registry/benchmark_declarations.py",
+           "tools/model_registry/benchmark_declarations.py",
            "tools/model_registry/model.py"}
 if sys.argv[2] == "llima":
     tooling.update(LLIMA_PERFORMANCE_TOOLING, LLIMA_ACCURACY_TOOLING)

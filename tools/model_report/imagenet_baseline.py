@@ -1,21 +1,18 @@
 """Score an ImageNet classifier's FP32 graph on the host as its accuracy.py scores the MPK on a DevKit.
 
-Each model's baseline_accuracy.py keeps its own image selection and preprocessing, and passes the preprocessed HWC
-images here. This module moves them to the graph's NCHW layout and ranks the logits as accuracy.py does: top-1 and
-top-5 over the raw logits, ties broken by the lower class index.
+Each model's baseline_accuracy.py selects and preprocesses the images, opens the graph and saves the scores. This module
+moves the preprocessed HWC images to the graph's NCHW layout and ranks the logits as accuracy.py does: top-1 and top-5
+over the raw logits, ties broken by the lower class index.
 """
 
 from __future__ import annotations
 
-import argparse
-import contextlib
-from collections.abc import Callable, Iterable, Sequence
-from types import ModuleType
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 import onnxruntime as ort
 
-from . import log, onnx_baseline
+from . import log
 
 INPUT = "pixel_values"
 OUTPUT = "logits"
@@ -46,23 +43,3 @@ def predict(
             log(f"{count}/{total} images")
 
     return {"top1_accuracy": top1 / total, "top5_accuracy": top5 / total}
-
-
-def score(
-    args: argparse.Namespace, accuracy: ModuleType, preprocess_image: Callable[[bytes], np.ndarray], conditions: str
-) -> None:
-    """Select and preprocess images with the model's own recipe before ranking its FP32 predictions."""
-    labels, names, available = accuracy.load_dataset(args.dataset_dir, args.limit)
-    selected = names[:1] if args.validate_only else names
-
-    graph = args.model_dir / "model.onnx"
-    session = onnx_baseline.open_session(graph)
-
-    def load_image(name: str) -> np.ndarray:
-        return preprocess_image((args.dataset_dir / name).read_bytes())
-
-    with contextlib.closing(accuracy.prefetched(load_image, selected)) as images:
-        metrics = predict(session, selected, labels, images)
-
-    if not args.validate_only:
-        onnx_baseline.save(args, {graph: session}, names, available, metrics, conditions)

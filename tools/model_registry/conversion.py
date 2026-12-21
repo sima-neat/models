@@ -34,8 +34,13 @@ FINGERPRINT_VERSION = 1
 CONVERT_TOOLING = "tools/model_utils/convert.py"
 # Other stages' dependencies, which never reach the conversion environment.
 OTHER_STAGE_REQUIREMENTS = {"requirements-compile.txt", "requirements-accuracy.txt", "requirements-performance.txt"}
-# Each stage's own helpers under scripts/: an input of a stage only when that stage's code imports it.
-STAGE_HELPERS = {f"utils/{stage}_helpers.py" for stage in ("convert", "compile", "accuracy", "performance")}
+# The low-level graph work of surgery.py, which conversion and compilation share: fingerprinted like surgery.py.
+SURGERY_HELPER = "utils/surgery_helpers.py"
+# The helpers under scripts/: an input of conversion or a benchmark only when that stage's code imports it.
+STAGE_HELPERS = {
+    *(f"utils/{stage}_helpers.py" for stage in ("convert", "compile", "accuracy", "performance")),
+    SURGERY_HELPER,
+}
 # Marks utils/ as a package and holds only its docstring, so no stage hashes it.
 HELPER_PACKAGE = "utils/__init__.py"
 

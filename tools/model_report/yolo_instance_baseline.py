@@ -1,142 +1,25 @@
-"""Score a YOLO segmentation or pose model's converted FP32 heads on COCO val2017 with ONNX Runtime.
+"""Run a YOLO segmentation or pose model's FP32 graph over COCO images, and decode segmentation heads on the host.
 
-A model's baseline_accuracy.py passes its own accuracy, calibration and surgery modules and its inference.py class,
-so the image selection, RGB reader, COCO results and scorer are the ones its MPK is measured with. ONNX Runtime runs
-the graph instead of the MPK. A segmentation model passes decode_yolo26_segmentation or decode_dfl_segmentation, which
-stands in for Neat 0.6.2's BoxDecode. pose() uses boxdecode.py.
+Each model's baseline_accuracy.py selects the images, sets the preprocessing and decoder settings, scores the results
+and saves them. predict() runs the graph with the model's own preparation and decoding functions.
+decode_yolo26_segmentation and decode_dfl_segmentation stand in for Neat 0.6.2's segmentation BoxDecode. boxdecode.py
+decodes pose heads.
 """
 
 from __future__ import annotations
 
 import contextlib
-import io
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
 import numpy as np
 import onnxruntime as ort
-from faster_coco_eval import COCO
-from model_inputs import subset
 
-from . import boxdecode, log, onnx_baseline, preproc
+from . import boxdecode, log, onnx_baseline
 
 # Neat's segmentation decoder takes 160x160 prototypes and returns masks of that size.
 MASK_SIZE = 160
-
-
-def segmentation(
-    script: str,
-    description: str,
-    argv: list[str] | None,
-    *,
-    accuracy: ModuleType,
-    calibration: ModuleType,
-    surgery: ModuleType,
-    model: type,
-    conditions: str,
-    decode: Callable[..., tuple[np.ndarray, np.ndarray]],
-) -> int:
-    """Score masks and boxes from one result set with accuracy.py's dataset loader, COCO results and evaluate().
-
-    decode stands in for the BoxDecode of the model's heads: decode_yolo26_segmentation or decode_dfl_segmentation.
-    """
-    args = onnx_baseline.parse_args(script, description, argv)
-
-    ground_truth, image_ids, available, categories = accuracy.load_dataset(args.dataset_dir, args.limit)
-    records = onnx_baseline.coco_records(ground_truth, image_ids, validate_only=args.validate_only)
-
-    graph = args.model_dir / "model.onnx"
-    session = onnx_baseline.open_session(graph)
-
-    # A class without an NMS threshold, such as YOLO26's, runs no NMS.
-    selection = boxdecode.Selection(model.TOP_K, model.SCORE_THRESHOLD, getattr(model, "NMS_IOU_THRESHOLD", None))
-
-    def prepare(image: np.ndarray) -> np.ndarray:
-        return preproc.letterbox(image, surgery.IMAGE_SIZE).astype(np.float32) / np.float32(255)
-
-    def results(heads: list[np.ndarray], record: dict) -> list[dict]:
-        boxes, masks = decode(heads, surgery.STRIDES, selection, record["width"], record["height"])
-        return accuracy.coco_results(boxes, masks, record, categories)
-
-    detections = predict(session, args.dataset_dir, records, accuracy, calibration, surgery, prepare, results)
-
-    if args.validate_only:
-        return 0
-
-    if not detections:
-        raise SystemExit(f"{args.model_id} produced no detections on the selected COCO images")
-
-    metrics, _ = accuracy.evaluate(ground_truth, detections, image_ids)
-    onnx_baseline.save(args, {graph: session}, image_ids, available, metrics, conditions)
-
-    return 0
-
-
-def pose(
-    script: str,
-    description: str,
-    argv: list[str] | None,
-    *,
-    accuracy: ModuleType,
-    calibration: ModuleType,
-    surgery: ModuleType,
-    model: type,
-    conditions: str,
-) -> int:
-    """Score keypoints and person boxes on the images with labelled keypoints, as accuracy.py does.
-
-    preproc.letterbox and boxdecode.decode_pose stand in for Neat's preprocessing and YoloV26Pose decoder.
-    """
-    args = onnx_baseline.parse_args(script, description, argv)
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        ground_truth = COCO(str(args.dataset_dir / accuracy.ANNOTATIONS))
-    available = accuracy.scored_image_ids(ground_truth)
-    image_ids = subset.sample(available, args.limit)
-    records = onnx_baseline.coco_records(ground_truth, image_ids, validate_only=args.validate_only)
-    categories = ground_truth.getCatIds()
-    if len(categories) != 1:
-        raise SystemExit(f"expected the single COCO person category, found {categories}")
-
-    graph = args.model_dir / "model.onnx"
-    session = onnx_baseline.open_session(graph)
-
-    size, strides = surgery.IMAGE_SIZE, surgery.STRIDES
-    selection = boxdecode.Selection(model.TOP_K, model.SCORE_THRESHOLD)
-
-    def prepare(image: np.ndarray) -> np.ndarray:
-        return preproc.letterbox(image, size).astype(np.float32) / np.float32(255)
-
-    def results(heads: list[np.ndarray], record: dict) -> list[dict]:
-        # bbox_0..2, class_logit_0..2, then keypoint_0..2, from stride 8 to 32.
-        rows, keypoints = boxdecode.decode_pose(heads[:3], heads[3:6], heads[6:], strides, selection)
-
-        width, height = record["width"], record["height"]
-        rows = boxdecode.restore(rows, size, width, height)
-        # inference.py passes clamp_to, because rounding can move a far corner one pixel past the image.
-        boxes = rows[:, :4].clip(0, [width, height, width, height])
-        keypoints = boxdecode.restore_keypoints(keypoints, size, width, height)
-        people = accuracy.PosePredictions(boxes=boxes, scores=rows[:, 4], keypoints=keypoints)
-
-        return accuracy.coco_results(people, record["id"], categories[0])
-
-    detections = predict(session, args.dataset_dir, records, accuracy, calibration, surgery, prepare, results)
-
-    if args.validate_only:
-        return 0
-
-    if not detections:
-        raise SystemExit(f"{args.model_id} produced no detections on the selected COCO images")
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        scored = ground_truth.loadRes(detections)
-    stats = accuracy.score(ground_truth, scored, "keypoints", image_ids)
-    stats |= accuracy.score(ground_truth, scored, "bbox", image_ids)
-    metrics = {name: stats[name] for name in accuracy.METRICS}
-    onnx_baseline.save(args, {graph: session}, image_ids, len(available), metrics, conditions)
-
-    return 0
 
 
 def predict(

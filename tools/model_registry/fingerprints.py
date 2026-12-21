@@ -20,7 +20,7 @@ from .benchmark_declarations import (
     benchmarked_profiles,
     recognizes_speech,
 )
-from .conversion import HELPER_PACKAGE, STAGE_HELPERS, local_imports
+from .conversion import HELPER_PACKAGE, STAGE_HELPERS, SURGERY_HELPER, local_imports
 from .dependencies import onnx_opset_version, resolve_benchmark_runtime, resolve_model_compiler
 from .errors import ValidationError
 from .model import CONVERSION_FILES, SCRIPTS_DIR, build_profile_for, compile_invocations_for, load_and_validate_model
@@ -48,13 +48,17 @@ BENCHMARK_SIBLINGS = ("inference", "calibration")
 PACKAGE_INPUT_TOOLING = "tools/model_inputs/package.py"
 # Conversion produces the pinned source, the benchmarks and inference script consume the MPK, the baseline scripts
 # run the source on a host, the conversion, accuracy and performance helpers serve only their stages, and
-# utils/__init__.py holds only its docstring; none changes compilation. utils/compile_helpers.py stays a compile input.
+# utils/__init__.py holds only its docstring; none changes compilation. utils/compile_helpers.py and
+# utils/surgery_helpers.py stay compile inputs.
 NON_COMPILE_SCRIPTS = {
     *SCRIPTS.values(),
     BASELINE_SCRIPT,
     INFERENCE_SCRIPT,
     *CONVERSION_FILES,
-    *(f"{SCRIPTS_DIR}/{helper}" for helper in {*STAGE_HELPERS, HELPER_PACKAGE} - {"utils/compile_helpers.py"}),
+    *(
+        f"{SCRIPTS_DIR}/{helper}"
+        for helper in {*STAGE_HELPERS, HELPER_PACKAGE} - {"utils/compile_helpers.py", SURGERY_HELPER}
+    ),
 }
 
 # Each benchmark stage's registry run type.
@@ -122,9 +126,6 @@ SPEECH_PERFORMANCE_TOOLING = (
 GENAI_TRANSCRIPTION_TOOLING = "tools/model_inputs/genai_transcription.py"
 # The adapter that times a speech model's standalone inference. Hashed only for the stage scripts that import it.
 SPEECH_TIMING_TOOLING = "tools/model_report/speech_timing.py"
-# The timing helper of a performance.py whose pipeline includes CPU work. Hashed only for the stage scripts that
-# import it.
-PIPELINE_TIMING_TOOLING = "tools/model_report/pipeline.py"
 # Readers of datasets only some speech models evaluate, by registry ID: hashed into the accuracy fingerprint of the
 # models that declare the dataset, so a reader change reruns only them. fleurs.py stays in the speech lists.
 DATASET_READER_TOOLING = {"librispeech": "tools/model_inputs/librispeech.py"}
@@ -332,8 +333,6 @@ def benchmark_fingerprint(
         required.append(PACKAGE_INPUT_TOOLING)
     if "model_report.speech_timing" in imports:
         required.append(SPEECH_TIMING_TOOLING)
-    if "model_report.pipeline" in imports:
-        required.append(PIPELINE_TIMING_TOOLING)
     native = model["components"][0]["interface"]["format"] == "huggingface"
     performance_input = None
     if stage == "performance":
