@@ -55,6 +55,26 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 centered BGR letterbox, objectness
+    times best class, score at least 0.001, class-wise NMS IoU 0.65, top 1000
+  metrics:
+    coco_map: 0.40410664662916557
+    coco_ap50: 0.5915200137886298
+    coco_ap75: 0.43773414015017365
+    coco_ap_small: 0.22904190580798675
+    coco_ap_medium: 0.4490783563594864
+    coco_ap_large: 0.5402769214942328
+    coco_ar1: 0.3262871420732293
+    coco_ar10: 0.5322457325210169
+    coco_ar100: 0.5758970612017036
+    coco_ar_small: 0.3801344184984684
+    coco_ar_medium: 0.6340531329652925
+    coco_ar_large: 0.7270112137596811
 - source: https://github.com/Megvii-BaseDetection/YOLOX/blob/419778480ab6ec0590e5d3831b3afb3b46ab2aa3/README.md
   dataset: {id: coco-2017, split: val}
   # Published upstream scores use top-left letterboxing; this package uses centered letterboxing.

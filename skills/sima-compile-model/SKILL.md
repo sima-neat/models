@@ -22,8 +22,8 @@ Choose the path before step 2:
   commands from this skill's folder, so the `scripts/` paths resolve, and give
   model and build paths as absolute paths outside it. To lay the result out as
   a reproducible recipe, read [model recipe](references/model-recipe.md), which
-  maps these steps to `convert.py`, `surgery.py`, `calibration.py`, and
-  `compile.py`.
+  maps these steps to `convert.py`, `surgery.py`, `calibration.py`,
+  `quantize.py`, and `compile.py`.
 
 ## Steps
 

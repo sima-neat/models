@@ -77,15 +77,30 @@ accuracy:
 performance: {}
 
 # The model card's FLEURS English score covers en-US and en-GB, and its exact normalizer is not published.
-# scripts/fp32_baseline_accuracy.py measures the FP32 baseline with the package's own pipeline.
+# scripts/baseline_accuracy.py measures the FP32 baseline with the package's own pipeline.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: fleurs, split: test}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached chunks; en-US language prompt; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0826, wer_as_written: 0.1079, cer: 0.0361}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: librispeech, split: test-other}
-  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CPU; 320 ms cached chunks; en-US language prompt; the seeded sample of 1,000 of the librispeech-val dataset's 2,939 recordings that the accuracy stage scores, re-scored with the shared scorer from the whole-split run's saved transcripts; wer and cer after Whisper's English text normalization
-  metrics: {wer: 0.0752, wer_as_written: 0.0786, cer: 0.0346}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: fleurs
+    split: test
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CUDAExecutionProvider;
+    320 ms cached chunks, en-US language prompt; all 647 recordings of the fleurs-en-us-test
+    dataset; wer and cer after Whisper's English text normalization
+  metrics:
+    wer: 0.0826
+    wer_as_written: 0.1079
+    cer: 0.0361
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: librispeech
+    split: test-other
+  conditions: FP32 ONNX encoder, predictor and joiner on ONNX Runtime CUDAExecutionProvider;
+    320 ms cached chunks, en-US language prompt; a seeded sample of 1000 of the 2939
+    recordings of the librispeech-val dataset; wer and cer after Whisper's English
+    text normalization
+  metrics:
+    wer: 0.0752
+    wer_as_written: 0.0786
+    cer: 0.0346

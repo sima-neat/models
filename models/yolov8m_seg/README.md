@@ -31,17 +31,15 @@ Preprocessing:
 
 Postprocessing:
 
-[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV8Seg` runs these steps for you and returns each mask at 160×160:
+[BoxDecode](https://developer.sima.ai/software/reference/boxdecode_decode_types) with decode type `YoloV8Seg` runs steps 1 to 6 with `top_k=300`, `score_threshold=0.001` and `nms_iou_threshold=0.7`. The application runs step 7:
 
-1. The cell in column c and row r has its center at (c + 0.5, r + 0.5).
-2. Apply a softmax over each edge's 16 bins. The edge distance in cells is the probability-weighted mean bin index, from 0 to 15.
-3. The box corners are the center minus the left and top distances, and the center plus the right and bottom distances, times the stride.
-4. Apply a sigmoid to the class logits to get class scores.
-5. Keep the cell-class pairs with a score above your score threshold.
-6. Among boxes of the same class, from the highest score down, drop every box whose intersection over union with a kept box is more than 0.7. Keep at most 300 boxes.
-7. For each detection, add up the 32 mask patterns, each multiplied by its mask coefficient.
-8. Resize the result bilinearly to 640×640. Positive pixels inside the box are the mask.
-9. Remove the padding, divide by the resize scale, and clip to the image. Map the masks the same way.
+1. Apply a softmax over each edge's 16 bins. The edge distance in cells is the probability-weighted mean bin index (0 to 15).
+2. The cell in column c and row r has its center at (c + 0.5, r + 0.5). The box corners are the center minus the left and top distances, and plus the right and bottom ones, times the stride.
+3. Apply a sigmoid to the class logits. Keep only the best class of each cell, when it scores at least 0.001.
+4. From the highest score down, drop each box whose intersection over union with a kept box of the same class is more than 0.7. Keep at most 300 boxes.
+5. For each box, sum the 32 mask patterns weighted by its mask coefficients. Apply a sigmoid, multiply by 255, and zero the mask outside the box.
+6. Remove the padding from the boxes, divide by the resize scale, round to whole pixels, and clip to the image.
+7. Remove the padding from each 160×160 mask and resize it bilinearly to the image. Values above 127 inside the box are the mask.
 
 Class index i is the i-th COCO category ID in ascending order.
 

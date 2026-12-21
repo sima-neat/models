@@ -231,7 +231,6 @@ def preprocess_image(content: bytes) -> np.ndarray:
 
 
 def split_names(dataset: Path, split: str) -> list[str]:
-    """The split's images; an archive holds them under its top-level directory."""
     names = [name for name in image_names(dataset, IMAGE_SUFFIXES) if PurePosixPath(name).parent.name == split]
     if not names:
         raise ValueError(f"{dataset} has no images under {split}/")
@@ -239,7 +238,6 @@ def split_names(dataset: Path, split: str) -> list[str]:
 
 
 def validation_labels(dataset: Path) -> dict[str, int]:
-    """Each validation image's class index, from the extracted dataset's labels file."""
     labels = json.loads((dataset / "annotations" / f"labels_{VALIDATION_SPLIT}.json").read_text(encoding="utf-8"))
     if len(labels["categories"]) != CLASSES:
         raise ValueError(f"expected {CLASSES} validation classes, found {len(labels['categories'])}")
@@ -248,7 +246,6 @@ def validation_labels(dataset: Path) -> dict[str, int]:
 
 
 def select_names(dataset: Path, seed: int, offset: int, samples: int) -> list[str]:
-    """Calibration images selected as model.yaml declares: a seeded shuffle, then a slice."""
     names = split_names(dataset, CALIBRATION_SPLIT)
     if offset + samples > len(names):
         raise ValueError(f"the selection needs {offset + samples} images, but {dataset} has {len(names)}")
@@ -257,6 +254,6 @@ def select_names(dataset: Path, seed: int, offset: int, samples: int) -> list[st
 
 
 def load_images(dataset: Path, names: list[str]) -> np.ndarray:
-    """The named images, preprocessed and stacked in NHWC order."""
+    """Return the named images preprocessed and stacked in NHWC float32 order."""
     images = read_images(dataset, names)
     return np.stack([preprocess_image(images[name]) for name in names])

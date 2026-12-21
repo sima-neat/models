@@ -39,7 +39,7 @@ calibrations:
 # INT8 lookup table even when activations are BF16.
 build_profiles:
   # No w8a8_mixed: it ran at 91.5 FPS on CI's DevKit against w16a16's 41.1, but scored 0.8517 px EPE against
-  # 0.7733; the catalog offers the more accurate w16a16 only. compile.py keeps its recipe.
+  # 0.7733; the catalog offers the more accurate w16a16 only. quantize.py retains the settings.
   # W8A8 whose read-out runs BF16: the two softmaxes, the disparity regression and the context upsampling, whose
   # INT8 rounding costs most of the accuracy plain W8A8 loses.
   # w8a8_mixed:
@@ -55,7 +55,7 @@ build_profiles:
         parameters: {precision: w16a16, calibration_bins: 2048, calibration_samples: 16}
 
   # No w8a8: with an INT8 read-out it ran at 101.5 FPS on CI's DevKit against w8a8_mixed's 91.6, and scored
-  # 1.332 px EPE against 0.852, so w8a8_mixed replaces it. compile.py keeps its recipe.
+  # 1.332 px EPE against 0.852, so w8a8_mixed replaces it. quantize.py retains the settings.
   # w8a8:
   #   calibration_dataset: scene-flow-cal
   #   components:
@@ -64,7 +64,7 @@ build_profiles:
 
   # No w8a16: its run-time INT8 conversions cost more MLA time than its INT8 weights save, and it keeps the INT8
   # disparity regression that limits w8a8. On CI's DevKit it ran at 32.9 FPS against w16a16's 41.1 and scored
-  # 1.383 px EPE against w8a8's 1.332, so it offers no trade-off. compile.py keeps its recipe.
+  # 1.383 px EPE against w8a8's 1.332, so it offers no trade-off. quantize.py retains the settings.
   # w8a16:
   #   calibration_dataset: scene-flow-cal
   #   components:
@@ -87,6 +87,16 @@ accuracy:
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: scene-flow
+    split: test
+  conditions: FP32 ONNX Runtime, 4370 samples, each 960x540 view ImageNet-normalized,
+    pixels with true disparity above 0 and under 192
+  metrics:
+    epe: 0.7362511841090102
+    d1_all: 2.764855574344526
 - source: https://github.com/XiandaGuo/OpenStereo/blob/23d71c92e33ad1f80dfc42bf29f5c6a914d38769/docs/1.model_zoo.md
   dataset: {id: scene-flow, split: test}
   conditions: Mixed precision (AMP), each view edge-padded above to 544x960, pixels with true disparity above 0 and under 192
