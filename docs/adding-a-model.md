@@ -83,39 +83,45 @@ models/<model-id>/
 Declare the sources, build profiles, datasets and benchmark stages in
 `model.yaml`. [Step 11](#11-write-the-readme) describes the README.
 
-Use only the files the model needs. Each script opens with what it does. A
-script you run also gives an example command and what it writes, and an
-imported module names who imports it. Each stage script exists to show
-customers how things are done at SiMa (using the Model Compiler, Neat Core and
-PyNeat, graph surgery, and the evaluation protocol). Keep those workflow steps
-and model choices visible in the stage script: what is exported and cut, named
-graph rewrites, how each precision quantizes, direct AFE calls, which samples
-calibrate, `Model.benchmark()`, clocks and `TelemetryMonitor`, `subset.sample`,
-and evaluation metrics. Pack supporting functions that do not teach that SiMa
-workflow (such as CLI parsing, config and export checks, ONNX graph indexing
-and precision-hint plumbing, MPK byte-size tables and `audit_mpk`, fidelity
-report plumbing, subprocess management, dataset I/O, queues, runner plumbing,
-and report assembly) into that stage's `scripts/utils/<stage>_helpers.py`,
-skipping one-line forwarding wrappers. Keep each helper to the stage its name
-gives. Only conversion imports `convert_helpers.py`. Only `compile.py`,
-`quantize.py` and `calibration.py` import `compile_helpers.py`. Each benchmark
-imports only its own helper, and `baseline_accuracy.py` can reuse
-`accuracy_helpers.py`. `surgery.py` keeps low-level ONNX graph code in
-`surgery_helpers.py`, and imports no other helper. Keep `inference.py`
-standalone with no `tools/` or `utils/` imports. Helper files under
-`scripts/utils/` hold mechanics only, with zero Model Compiler imports or
-`.quantize()`, `.compile()`, or `.execute()` calls. `scripts/utils/` is
-optional. When a model has it, it must also hold a `utils/__init__.py` that is
-empty or holds only a docstring, because no stage fingerprint hashes that file.
-Keep `tools/model_utils/__init__.py` inert for the same reason.
+Use only the files the model needs. Keep each script's module docstring to 1–3
+lines pointing to [Getting started](getting-started.md) (keeping `surgery.py`'s
+1-line summary, `quantize.py`'s 1-line summary, `accuracy.py`'s protocol
+summary, and `baseline_accuracy.py`'s shared-vs-replaced note), with no
+copyable CLI/setup blocks, no Google `Args:`/`Returns:` blocks, `#` comments
+only for *why*, and no semicolons in prose or comments.
 
-Share code in `tools/` when the same fix should reach every caller. For example,
-the archive reader is shared. Each model still supplies its expected tensor sizes
-and output kernel. Keep a few repeated lines in the models if sharing would need
-a switch on model names. Each size of a family also keeps its own scripts and
-helpers, so a change to one size reruns only that size. A change to
-`tools/model_utils/compile.py` affects
-[every ONNX compile fingerprint](#9-know-what-a-change-reruns).
+Keep SiMa workflow steps and model choices visible in each stage script (what
+is exported and cut, named graph rewrites, quantization policy, direct AFE
+calls, calibration sample choice, `Model.benchmark()`, clocks and
+`TelemetryMonitor`, `subset.sample`, and evaluation metrics). First reuse the
+shared utilities in `tools/model_utils/` listed in [step 6](#6-define-build-profiles)
+along with `model_report.accuracy`, `model_report.performance`, and `model_inputs.frame.load_frame` for generic
+benchmark plumbing. Create an optional `scripts/utils/<stage>_helpers.py` only for
+remaining model- or task-specific support mechanics (such as framework checks, custom
+ONNX matchers, custom manifest audits, multi-component handoff, or task-specific
+dataset I/O, format conversion, and dependent runner threads), never as a trivial
+forwarding wrapper. Delete `scripts/utils/__init__.py` (and `scripts/utils/`) when no
+stage helper remains, and keep `utils/__init__.py` and
+`tools/model_utils/__init__.py` docstring-only or empty because no fingerprint
+hashes them.
+
+Keep each helper to its own stage: only conversion imports `convert_helpers.py`,
+only `compile.py`, `quantize.py` and `calibration.py` import `compile_helpers.py`,
+each benchmark imports only its own helper (`baseline_accuracy.py` can reuse
+`accuracy_helpers.py`), `surgery.py` uses only `surgery_helpers.py`, and
+`inference.py` stays standalone with no `tools/` or `utils/` imports.
+`tools/model_utils/onnx_graph.py`, `surgery.py`, `calibration.py`, and all
+files under `scripts/utils/` stay free of `afe` and `sima_utils` (and zero
+`.quantize()`, `.compile()`, or `.execute()` calls in `scripts/utils/`). For
+lean conversion environment safety, `quantize.py`, `utils/compile_helpers.py`,
+and `tools/model_utils/onnx_graph.py` never import `calibration.py`, `PIL`,
+`onnxsim`, or `onnxruntime` at module top level.
+
+Share code in `tools/` when the same fix should reach every caller, with zero
+per-model switches or flags. Each size of a family keeps its own scripts and
+helpers so a change to one size reruns only that size. See
+[step 9](#9-know-what-a-change-reruns) for which stages each shared module
+reruns.
 
 ### Share the inference pipeline
 
@@ -133,8 +139,10 @@ selection and the transfer to the decoder.
 | `baseline_accuracy.py` | Reuse `accuracy.py`'s sample selection and scorer, run the converted graph, match the deployment transforms with portable OpenCV, Pillow or NumPy code, and match native BoxDecode ranking, top-K and NMS where upstream differs. Share common ONNX, math and report utilities, and keep evaluation steps and model choices here. |
 
 Give the constructor one directory, `model_package_dir`. It holds one unzipped
-build with the original compressed MPKs and runtime folders. Reject missing
-components, extra MPKs and components from different builds. The standalone
+build with the original compressed MPKs and runtime folders. Match one archive
+per component role (`*_mpk.tar.gz` for one component, or `*_<component>_mpk.tar.gz`
+for several) and reject missing or duplicate matches. `model_inputs.package.model_package`
+validates named build consistency for benchmarks. The standalone
 script takes `--model-package-dir`. Keep defaults on the constructor or the
 operation that uses them. Forward only options the caller supplied.
 
@@ -368,43 +376,40 @@ and latency for each MLA stage. Keep download, checksum, MPK validation, and
 publication code out of model code. The shared tooling under `tools/` does
 that work.
 
-Three shared modules under `tools/` hold what every ONNX recipe does the same
-way. Import them instead of copying them:
+Shared modules under `tools/` hold what ONNX conversion, surgery, and compile
+recipes do the same way. Import them directly instead of copying or wrapping
+them:
 
 | Function | Module | What it does |
 | --- | --- | --- |
+| `parse_arguments(__doc__, MODEL_DIR)`, `fetch_source(source)` | `model_utils.convert` | Parses `convert.py`'s `--conversion` and `--output-dir`, validates the conversion entry, and fetches the verified source file. |
+| `shapes(values)`, `rename_value(model, old, new)`, `prune(model)`, `finalize_graph(model, *, forbidden_ops=("Constant", "Shape"))`, `GraphIndex`, `index_graph(model)` | `model_utils.onnx_graph` | Compiler-free ONNX graph utilities: read static shapes, rename tensor references, prune dead nodes and initializers, reject forbidden ops with strict shape inference and full validation, and index producers, users, shapes, dtypes, and constants. |
+| `fold_constants(path, input_shapes=None, *, perform_optimization=False, skipped_optimizers=None)`, `validate_export(path, inputs, outputs, *, check_opset=True, dtype=onnx.TensorProto.FLOAT, forbidden_ops=())`, `open_session(graph, *, intra_op_num_threads=4, inter_op_num_threads=None)`, `synthetic_input(seed, shape)` | `model_utils.onnx_graph` | Fold static constants with `onnxsim` (imported lazily), check opset, static interface shapes, dtype, self-contained weights and forbidden ops, open a CPU ONNX Runtime session (imported lazily), and build seeded float32 test inputs. Hashed import-scoped in both conversion and ONNX compile fingerprints, never LLiMa or Whisper. |
 | `parse_arguments(__doc__, MODEL_DIR)` | `model_utils.compile` | Parses the command line above. It stops when the `--model` file names are not the names in `conversion.outputs`, or not one `.onnx` file for a pinned source, when the compile invocation is not the build profile, when a path does not exist, or when `--fidelity-dataset` is missing while `model.yaml` declares `numerical_fidelity`. It returns `models` in `conversion.outputs` order, `output_dir`, `build_profile`, `dataset`, and `fidelity_dataset` with each path resolved. A dataset the runner did not pass is `None`. |
 | `component_parameters(MODEL_DIR, profile_id, component_id)` | `model_utils.compile` | Returns one component's parameters in a build profile. For a profile or component `model.yaml` does not declare, it raises `ValidationError`, such as `unknown build profile: <name>`. |
 | `read_mpk_manifest(archive)` | `model_utils.compile` | Returns an MPK's member names and its manifest, and refuses a link or a path outside the archive. |
 | `audit_single_mla_mpk(archive, *, input_bytes, output_bytes, output_kernel)` | `model_utils.compile` | Checks for one ELF, one MLA plugin, no host plugin or shared object, and the input names, tensor sizes and output kernel the model specifies. For another layout, inspect the manifest with `read_mpk_manifest`. |
+| `audit_float32_single_mla_mpk(archive, input_shapes, output_shapes, *, output_kernel="pass_through")` | `model_utils.compile` | Computes float32 byte sizes from `input_shapes` and `output_shapes` and checks a single-MLA MPK directly through `audit_single_mla_mpk`. |
+| `run_in_subprocess(target, **kwargs)` | `model_utils.compile` | Runs a module-level compile step in a fresh spawned process so compiler memory is released between components, turning compiler `SystemExit` failures into errors. |
 | `temporary_build_dir()` | `model_utils.compile` | Removes intermediate files after the build. If the compiler exits with status zero before returning to the script, the helper raises an error so the build cannot pass without an audited MPK. |
 | `find_one_mpk(directory)` | `model_utils.compile` | Returns the one `*_mpk.tar.gz` the compiler wrote in `directory`, and stops when there is none or more than one. |
 | `compiler_log_level()` | `model_utils.compile` | Returns the log level a recipe passes to `quantize` and `compile` as `log_level`: `DEBUG` in a GitHub Actions job, so a failed CI compile leaves its full log, and `INFO` anywhere else. |
 | `compare_with_onnx(onnx_path, quantized, samples, input_name, output_names)` | `model_utils.fidelity` | Runs each preprocessed sample through the ONNX source with ONNX Runtime and through the quantized graph, and returns each output's pair of arrays for every sample. Each sample is one float32 array, channels last, without the batch axis. `output_names` names every ONNX output in graph order. It is for a model with one image input. |
 | `write_fidelity_report(MODEL_DIR, profile_id, compared, output_dir)` | `model_utils.fidelity` | Computes each output's agreement over the compared samples and writes `fidelity.json` into `output_dir`, which must exist. A recipe that compares outputs its own way, such as a multi-component model, passes its own `compared` pairs. |
+| `measure_fidelity(model_dir, source, quantized, profile_id, samples, input_name, output_names, output_dir)` | `model_utils.fidelity` | Runs `compare_with_onnx` and `write_fidelity_report` in one call for standard single-input models. |
 | `image_names(dataset, suffixes)` | `model_inputs.images` | Lists a dataset's images from its directory or its tar archive, sorted, without the `._` companion files macOS tar writes. `suffixes` is a tuple of lower-case suffixes, such as `(".jpg", ".jpeg")`. |
 | `read_images(dataset, names)` | `model_inputs.images` | Returns the named images' encoded bytes, reading an archive through once. |
 
-The recipe stays in the model's scripts. `quantize.py` holds
-`quantization_config(parameters)`, one explicit setting per precision the
-model supports, and, for a model with precision marks,
-`apply_mixed_precision(model, profile_id)`, which marks a copy of the graph for
-the profiles that need it and returns the graph unchanged for the others.
-`calibration.py` exposes `prepare_calibration_data`, which returns the selected samples as plain
-arrays, keyed by input name when the graph has several inputs. It imports nothing from the Model
-Compiler, so `accuracy.py` can import its preprocessing on a DevKit. It also selects the fidelity
-samples. `compile.py` wraps the calibration arrays in the Model Compiler's input types, holds the
-direct AFE quantize, execute, precision-check, and compile calls, and calls `measure_fidelity` and
-`audit_mpk`. Supporting compile and quantization mechanics such as MPK byte-size tables,
-`audit_mpk`, fidelity report plumbing, subprocess handoff, and generic ONNX graph indexing live in
-`scripts/utils/compile_helpers.py` without any Model Compiler import or method call. Use the Model
-Compiler only in `compile.py` and `quantize.py`. Graph surgery runs in `convert.py`, so
-`compile.py` compiles the conversion outputs as they are, apart from the
-temporary marked copy. Keep `compile_model` near the top of `compile.py`, in
-the order the compiler runs: read the component's parameters, prepare
-calibration data when the parameters name `calibration_samples`, load the ONNX,
-quantize with `quantization_config`, compile, then audit and copy each MPK.
-End each script you run with a short `main()` that shows its steps.
+The recipe stays in the model's scripts: `quantize.py` owns
+`quantization_config(parameters)`, optional `apply_mixed_precision(model, profile_id)`
+and `require_mixed_precision` (lazy AFE imports), and `quantize_cpu_graph`.
+`calibration.py` returns plain arrays from `prepare_calibration_data` and
+selects fidelity samples without importing the Model Compiler. `compile.py`
+holds the direct AFE load, wrap, quantize, execute, and compile calls, calling
+the shared utilities above directly and reserving optional
+`scripts/utils/compile_helpers.py` for model-specific non-AFE mechanics
+([step 2](#2-create-the-directory)). Keep `compile_model` near the top in
+execution order and end each executable script with a short `main()`.
 [`models/yolo26n/scripts/compile.py`](../models/yolo26n/scripts/compile.py) is
 one example.
 
@@ -495,8 +500,8 @@ separate request. See [on-demand builds](#on-demand-builds).
 
 | Stage | Fingerprint inputs |
 | --- | --- |
-| conversion | the content of the pinned official model, `conversion.outputs`, `convert.py` with its requirements and the model files it uses, such as `surgery.py`, the shared conversion helpers when `convert.py` imports them, and the ONNX opset. See [when to run Convert again](conversion-artifacts.md#when-to-run-convert-again) |
-| compile (ONNX) | the model and profile IDs, the target, each component's ID, source content and `parameters`, the pinned `resources`, the profile's calibration pin, the `numerical_fidelity` section, the model's compile scripts, including `surgery.py`, the Model Compiler version, the ONNX opset, and the shared compile tooling |
+| conversion | the content of the pinned official model, `conversion.outputs`, `convert.py` with its requirements and the model files it uses, such as `surgery.py`, `tools/model_utils/convert.py` and `tools/model_utils/onnx_graph.py` when imported, and the ONNX opset. See [when to run Convert again](conversion-artifacts.md#when-to-run-convert-again) |
+| compile (ONNX) | the model and profile IDs, the target, each component's ID, source content and `parameters`, the pinned `resources`, the profile's calibration pin, the `numerical_fidelity` section, the model's compile scripts, including `surgery.py`, `tools/model_utils/onnx_graph.py` when imported, the Model Compiler version, the ONNX opset, and the shared compile tooling |
 | compile (LLiMa) | the content of the checkpoint files, the target, the component's `parameters`, and the Model Compiler version |
 | performance | each component's compile run (plus its MPK digest for ONNX), the `performance` declaration, the [benchmark dataset](#the-benchmark-dataset), the optional `benchmark_baseline` and its compile fingerprint, `performance.py`, its requirements and the model scripts it imports, the shared performance tooling for that kind of model, and the DevKit runtime pins |
 | accuracy | each component's compile run (plus its MPK digest for ONNX), each `accuracy` dataset's name, pin, `samples` and required metrics, `accuracy.py`, its requirements and the model scripts it imports, the shared accuracy tooling for that kind of model, and the DevKit runtime pins |
@@ -564,12 +569,15 @@ them for the models it builds, and for every other model when CI next builds it.
 | the LLiMa pin | the benchmarks of every model packaged as a deployment folder, Whisper included |
 | `scripts/run_model_compilation.sh`, `tools/model_registry/model.py`, `tools/model_registry/mla_stage_simulation.py`, `tools/model_utils/compile.py`, or `tools/model_inputs/images.py` | every ONNX build, then its benchmarks |
 | `tools/model_utils/fidelity.py` | the ONNX builds of models that declare `numerical_fidelity`, then their benchmarks |
+| `tools/model_utils/onnx_graph.py` | the conversions and ONNX builds (then their benchmarks) whose scripts import it, never LLiMa or Whisper |
 | `tools/model_utils/convert.py` | the conversions of models whose `convert.py` imports it |
 | the benchmarking workflow, `scripts/unpack_benchmark_datasets.sh`, `schemas/model-report.schema.json`, `tools/model_report/__init__.py`, or `neat_core.py` or `report_publication.py` under `tools/model_registry/` | every benchmark |
 | `scripts/run_model_performance.sh` | every performance stage |
 | `scripts/run_model_accuracy.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py`, or `tools/model_inputs/subset.py` | every accuracy stage |
 | `tools/model_inputs/frame.py` | performance of every model that PyNeat measures, Whisper included |
 | `tools/model_inputs/package.py` or `tools/model_report/speech_timing.py` | the benchmark stages whose scripts import it |
+| `tools/model_report/accuracy.py` | accuracy stages whose scripts import it |
+| `tools/model_report/performance.py` | performance stages whose scripts import it |
 | `tools/model_inputs/fleurs.py` or `tools/model_report/speech_transcript.py` | both benchmarks of speech recognition models |
 | `tools/model_report/speech_performance.py` | performance of speech recognition models |
 | `speech_accuracy.py`, `speech_error_rates.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/` | accuracy of speech recognition models |

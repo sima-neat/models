@@ -29,7 +29,7 @@ assert configure(params) is configure.return_value
 assert "scores = sigmoid(logits)" in inference_path.read_text()
 
 # Good. Exercise the model's real decision with only the compiler stubbed, or run the standard CLI
-# and judge its output; leave stable interface checks to the shared repository tests.
+# and judge its output. Leave stable interface checks to the shared repository tests.
 quantize.quantization_config(params)
 options = defines.QuantizationParams.call_args.kwargs
 assert options["calibration_method"] is defines.SkipCalibration.return_value
@@ -88,9 +88,13 @@ Test the shared MPK parser's malformed archives once in the
 # Bad. A corrupt file with the right extension passes.
 assert list((compiled / "model").glob("*_mpk.tar.gz"))
 
-# Good. Expect one archive and check its placement and tensor sizes.
+# Good. Expect one archive and check its placement and tensor sizes directly with the shared audit
+# (or the model's custom audit_mpk when it declares one).
 (archive,) = (compiled / "model").glob("*_mpk.tar.gz")
-load_script("compile").audit_mpk(archive)
+surgery = load_script("surgery")
+audit_float32_single_mla_mpk(
+    archive, {surgery.INPUT: surgery.INPUT_SHAPE}, [surgery.OUTPUT_SHAPES[name] for name in surgery.OUTPUTS]
+)
 ```
 
 Check model-specific handoffs through their callers. For example, RF-DETR
@@ -163,8 +167,12 @@ every standalone script. [The benchmark checks](../../../../tests/test_model_rep
 run each eligible single-component image performance command on a small
 dataset with PyNeat replaced. They check the precheck, package lifetime,
 timed input, options and report. Avoid building another fake model for the same
-sequence. Keep local tests for the actual saved outputs and any distinct risk,
-such as RF-DETR timing two stages concurrently.
+sequence. Test real predictions, CLI execution, runtime-footgun guards (HWC
+`uint8` input, capacity limits, `np.isfinite` outputs, cleanup on error) and
+queued-vs-sync parity rather than asserting removed defensive trivia (mixed-build
+prefixes, `.zip` hints, `bool` checks, or `writeable=False`). Keep local tests
+for the actual saved outputs and any distinct risk, such as RF-DETR timing two
+stages concurrently.
 
 ## Accuracy scheduling
 

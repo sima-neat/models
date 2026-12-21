@@ -26,8 +26,10 @@ graph stays beside that trace, as in DINOv3.
 
 `convert.py` passes the checked ONNX export, or the verified checkpoint when the rewrite must run
 in PyTorch before export, as in [YOLO-World S](../../../../models/yolo_world_s/scripts/surgery.py).
-`convert.py` imports `surgery.py`; `compile.py` and build tests import its constants. Keep
+`convert.py` imports `surgery.py`. `compile.py` and build tests import its constants. Keep
 runtime constants on the standalone inference class and test that they agree with these.
+`surgery.py`, `model_utils.onnx_graph`, and optional `utils/surgery_helpers.py` stay 100% free of
+`afe` and `sima_utils`.
 
 The pipeline never runs `surgery.py` as a script. The one exception is a maintenance command that
 regenerates a committed file, with the command and checksums in its docstring:
@@ -37,19 +39,23 @@ and [SigLIP 2](../../../../models/siglip2_vit_b_16/scripts/surgery.py) writes
 
 ## Shape
 
-1. Check the source's inputs and outputs first with `graph.require(condition, message)` (from
-   `utils/surgery_helpers.py`), which raises `ValueError("Unsupported <model> graph: ...")`, so an
-   upstream change fails here and not in the compiler.
-2. Find each node by tensor name and check its operator type before changing it.
+Follow [`coding-style.md`](../../../coding-style.md#every-script) for the 1-line module docstring
+and comments.
+
+1. Check the source's inputs and outputs first (raising `ValueError("Unsupported <model> graph: ...")`),
+   so an upstream change fails here and not in the compiler.
+2. Find each node by tensor name and check its operator type before changing it (using
+   `index_graph(model)` / `GraphIndex` from `model_utils.onnx_graph` or a short local lookup).
 3. A split names the tensors that cross between components and checks their shapes on both
    sides, as RF-DETR's `BOUNDARY_SHAPES` do.
-4. Each written graph passes `onnx.checker.check_model` before `prepare_model` returns.
+4. Each written graph passes `finalize_graph` (from `model_utils.onnx_graph`) or
+   `onnx.checker.check_model` before `prepare_model` returns.
 5. Keep the interface constants and named rewrites in `surgery.py`. If the graph needs a split,
    make the cut in `split_model`.
-6. Pack ONNX graph indexing, pattern matching, shape inference, extraction, splicing, pruning,
-   constant folding and post-rewrite validation into
-   [`utils/surgery_helpers.py`](surgery-helpers.md) so `surgery.py` stays concise and readable.
-   Keep [conversion helpers](convert-helpers.md) out of surgery because compilation imports it too.
+6. Reuse `model_utils.onnx_graph` directly ([helpers.md](helpers.md#where-code-goes)), and create
+   optional [`utils/surgery_helpers.py`](surgery-helpers.md) only for architecture-specific graph
+   matching, extraction, splicing, or validation. Keep [conversion helpers](convert-helpers.md)
+   out of surgery because compilation imports it too.
 
 In [D-FINE Nano](../../../../models/dfine_n/scripts/surgery.py), the order is visible in `prepare_model`.
 
@@ -72,9 +78,9 @@ head = model.graph.node[-3]
 ```
 
 ```python
-# Good, as YOLO26n finds its heads.
+# Good, as YOLO26n finds its heads (importing prune, rename_value, shapes from model_utils.onnx_graph).
 producers = {name: node for node in model.graph.node for name in node.output}
-graph.require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
+_require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
 ```
 
 ```python
@@ -109,7 +115,7 @@ enclosing function keeps it in memory after `del` until the garbage collector ru
 
 ## Failure
 
-A source that fails `graph.require`, a node with the wrong operator type, or a graph that fails
+A source that fails `_require` or `graph.require`, a node with the wrong operator type, or a graph that fails
 `onnx.checker` raises before any file is returned. Never relax a check to accept a new upstream
 graph without reading what changed.
 

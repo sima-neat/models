@@ -53,7 +53,7 @@ A model packaged as a deployment folder has no graph to run on a host. Its basel
 `--model-dir` and runs the pinned source checkpoint in the precision the checkpoint declares,
 such as FP32 for Whisper or BF16 for a generative checkpoint published in BF16. It takes the
 same `--dataset`, `--output` and `--validate-only` and writes the same two files. Record the
-precision and the device type that ran it in `conditions`; one run on one device does not
+precision and the device type that ran it in `conditions`. One run on one device does not
 establish the score on other GPUs.
 
 An LLM or VLM baseline pins its checkpoint's repository and revision and calls `run` from
@@ -75,8 +75,9 @@ together with every baseline that imports it.
 
 ## Shape
 
-The module docstring names the steps it shares with `accuracy.py` and those it replaces, and how to
-run it. `main` comes last and reads as the evaluation: select the samples with
+Keep the module docstring short: one sentence on what the baseline scores, a pointer to
+`docs/local-accuracy-development.md`, and the steps it shares with `accuracy.py` versus the
+host steps replacing Neat (no duplicated setup steps or shell commands). `main` comes last and reads as the evaluation: select the samples with
 `accuracy.load_dataset`, open the converted graphs, predict, score with `accuracy.evaluate`, and
 save with `onnx_baseline.save`. The script holds the evaluation steps and the model's choices. The math
 and the ONNX and report utilities come from `tools/model_report/`. A one-graph detector such as
@@ -148,7 +149,7 @@ Its windowing, frontend, greedy decoding, language prompt, recording order and s
 
 [DETR ResNet-50](../../../../models/detr_resnet_50/scripts/baseline_accuracy.py) keeps
 `accuracy.py`'s image selection, reader and scorer, and stands host steps in for Neat's native
-preprocessing and box decoder; its docstring says where resize rounding can differ.
+preprocessing and box decoder. Its docstring says where resize rounding can differ.
 Name a multi-step image loader inside `predict`, as
 [`coding-style.md`](../../../coding-style.md#make-intermediate-results-visible) shows.
 

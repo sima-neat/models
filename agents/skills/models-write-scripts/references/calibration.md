@@ -30,7 +30,7 @@ seed or the prompt vectors `compile.py` computed for YOLO-World. `sample_count` 
 per component ([`rules.md` "Compile"](../../../rules.md#compile)). Only components that declare
 `calibration_samples` call it, and a BF16 component may. CI requires at least one of
 `prepare_calibration_data`, `preprocess_image` or `fidelity_samples`
-([names CI checks](workflow.md#names-ci-checks)); which ones the model needs is a review decision.
+([names CI checks](workflow.md#names-ci-checks)). Which ones the model needs is a review decision.
 
 Use these names when the model has the step:
 
@@ -53,6 +53,10 @@ graph and every wrapper ([wrapping](compile.md#calibration-data)).
 | each sample needs its own feed | an iterable of dictionaries, one per sample | YOLO-World's image with the shared prompt vectors |
 
 ## Shape
+
+Follow [`coding-style.md`](../../../coding-style.md#every-script) for docstrings and comments, and
+[host imports](workflow.md#host-imports-stay-compiler-free) so `calibration.py` stays free of `afe`
+and `sima_utils`.
 
 1. List the samples, for images with `image_names(dataset, IMAGE_SUFFIXES)` from
    `model_inputs.images`. Count each image path once, even when a tar archive repeats it.
@@ -82,19 +86,16 @@ CALIBRATION_SEED = 20260930
 
 
 def calibration_names(dataset: Path, count: int) -> list[str]:
-    """Return a seeded sample of the dataset's cal2017 images, in sampling order."""
     names = image_names(dataset, IMAGE_SUFFIXES)
     names = [name for name in names if PurePosixPath(name).parent.name == CALIBRATION_SPLIT]
     if count < 1 or len(names) < count:
         raise ValueError(f"cannot select {count} calibration images from {len(names)} {CALIBRATION_SPLIT} images")
+
     return random.Random(CALIBRATION_SEED).sample(names, count)
 
 
 def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
-    """Return the seeded cal2017 images as one NHWC float32 batch.
-
-    The ONNX input is NCHW. The compiler takes calibration data channels-last.
-    """
+    """Return the seeded cal2017 images as one NHWC float32 batch (channels-last for the compiler)."""
     names = calibration_names(dataset, sample_count)
     images = read_images(dataset, names)
 

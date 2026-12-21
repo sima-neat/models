@@ -1,19 +1,22 @@
 # `utils/performance_helpers.py`
 
-This helper holds all non-timing plumbing behind [`performance.py`](performance.md): CLI argument
-and `--mpk` parsing, seeded dataset-frame loading, package/resource staging, report formatting,
-and for [dependent components](performance.md#dependent-components) the runner and thread
-handling behind overlapped throughput. Pack those mechanics here across both single-component and
-multi-component models so `performance.py` stays short and shows only how SiMa runs the
-precheck, configures `pyneat.BenchmarkOptions` and `model.benchmark()` (or the timed clock with
-`TelemetryMonitor`), and describes the workload.
+This optional helper holds model- or pipeline-specific non-timing plumbing behind
+[`performance.py`](performance.md) beyond `model_report.performance` and
+`model_inputs.frame.load_frame`: custom dataset or feature loading, runtime-file discovery and
+package staging, and for [dependent components](performance.md#dependent-components) (such as
+RF-DETR and D-FINE) the runner and thread handling behind overlapped throughput. Reuse
+`model_report.performance` (`parse_performance_args`, `parse_multi_performance_args`, `parse_mpk`,
+`parse_mpks`) and `model_inputs.frame.load_frame` directly for generic CLI, `--mpk`, and 720p
+frame loading so `performance.py` stays short and shows only how SiMa runs the precheck, configures
+`pyneat.BenchmarkOptions` and `model.benchmark()` (or the timed clock with `TelemetryMonitor`), and
+describes the workload.
 
 ## Interface
 
 | | |
 |---|---|
 | Caller | `performance.py` only |
-| Import | `from utils.performance_helpers import load_inputs, parse_args, parse_mpks` (plus `core_report`, `drain`, `push`, `queued_runners`, `run_together` for dependent pipelines) |
+| Import | `from model_report.performance import parse_performance_args` and `from model_inputs.frame import load_frame` directly, plus `from utils.performance_helpers import component_inputs, core_report, drain, push, queued_runners, run_together` for dependent pipelines or custom staging |
 | May import | the standard library, PyNeat, NumPy, `inference.py`, `model_inputs` and `model_report`. No ONNX, Torch or AFE |
 | Takes | CLI arguments, dataset paths, the model, frame, queue depth, timeout and stage functions as arguments |
 | Returns | parsed arguments, the selected input frame, open runners, drained outputs, or Core's report filled from measured values |
@@ -21,11 +24,13 @@ precheck, configures `pyneat.BenchmarkOptions` and `model.benchmark()` (or the t
 
 ## What goes here
 
+Reuse `model_report.performance` for standard CLI/`--mpk` parsing and `model_inputs.frame.load_frame`
+for standard 720p dataset-frame loading. Put only model- or pipeline-specific plumbing here:
+
 | Move | Preferred name |
 |---|---|
-| CLI argument parsing and `--mpk` validation | `parse_args`, `parse_mpks` |
-| seeded dataset image lookup and 720p letterboxing boilerplate | `load_inputs` |
-| runtime-file discovery and package staging (such as SuperTonic's voice/runtime layout) | `find_runtime_data`, `stage_package` |
+| custom sample selection or non-720p dataset/feature loading beyond `frame.load_frame` | `load_inputs` |
+| runtime-file discovery and package staging (such as Supertonic's voice/runtime layout) | `find_runtime_data`, `stage_package` |
 | open runners on the class's configured components and close them on every exit | `queued_runners(...)`, `build_runner(...)` |
 | push one input and raise when it is rejected | `push(runner, inputs, name)` |
 | yield outputs to the end of the stream and detect a stall | `drain(runner, name, pushed, timeout_ms)` |
@@ -51,7 +56,7 @@ throughput = run_pipeline(detector, frame)
 ```python
 # Good, in performance.py: the helper drains the runner. The script starts the clock.
 for outputs in drain(decoder, "decoder", pushed, TIMEOUT_MS):
-    detector.decode_boxes(outputs, width, height)
+    detector.detections(outputs, width, height)
     decoded += 1
     # Return the decoder's output buffers before the next pull.
     del outputs
@@ -63,6 +68,9 @@ for outputs in drain(decoder, "decoder", pushed, TIMEOUT_MS):
 
 ## When to omit it
 
+- `model_report.performance` and `model_inputs.frame.load_frame` already cover the script's CLI,
+  `--mpk`, and 720p frame loading (typical for single-component image models). Omit
+  `utils/performance_helpers.py` altogether rather than adding a forwarding wrapper.
 - Core's `BenchmarkOptions` and `model.benchmark()` call always stay visible in `performance.py`
   (never wrap them behind a generic `run_benchmark` helper).
 
@@ -70,7 +78,7 @@ for outputs in drain(decoder, "decoder", pushed, TIMEOUT_MS):
   # Bad: the wrapper hides the input and the settings, and repeats Core's timer.
   report = run_benchmark(model, frame)
 
-  # Good: CLI/frame boilerplate lives in utils/performance_helpers.py, while BenchmarkOptions and
+  # Good: generic CLI/frame calls come from model_inputs, while BenchmarkOptions and
   # model.benchmark() stay visible in performance.py.
   model = detector.model
   options.inputs = [detector.frame_tensor(frame)]

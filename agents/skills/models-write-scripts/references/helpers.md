@@ -6,11 +6,10 @@ file has its own guide: [convert](convert-helpers.md), [surgery](surgery-helpers
 [compile](compile-helpers.md), [accuracy](accuracy-helpers.md) and
 [performance](performance-helpers.md).
 
-A stage script exists to show customers how things are done at SiMa: upstream export, compiler
-surgery, AFE quantization and compilation, Neat graph configuration, Core benchmarking, and
-dataset evaluation. Pack any supporting function that does not teach that SiMa workflow into that
-stage's `scripts/utils/<stage>_helpers.py` and import it, so every stage script stays short and
-easy to follow in one pass.
+A stage script shows customers how things are done at SiMa (export, surgery, AFE quantization and
+compilation, Neat graph setup, Core benchmarking, and dataset evaluation). Reuse `tools/model_utils/`
+and `tools/model_inputs/` first, and create an optional `scripts/utils/<stage>_helpers.py` only for
+remaining model- or task-specific support mechanics.
 
 ## Contents
 
@@ -26,28 +25,32 @@ easy to follow in one pass.
 |---|---|
 | model metadata (including `model.conversion_outputs`), lifecycle, CI and publication | `tools/model_registry/` |
 | conversion command line and verified source | `tools/model_utils/convert.py` |
-| compile mechanics: command line, component parameters, log level, `temporary_build_dir()`, `find_one_mpk(directory)`, `read_mpk_manifest`, `audit_single_mla_mpk` | `tools/model_utils/compile.py` |
-| ONNX-vs-quantized comparison and `fidelity.json` | `tools/model_utils/fidelity.py` |
-| dataset, frame and package inputs for the DevKit | `tools/model_inputs/` |
+| generic, compiler-free ONNX graph and export utilities: `shapes`, `rename_value`, `prune`, `finalize_graph`, `fold_constants`, `validate_export`, `open_session`, `synthetic_input`, `GraphIndex`, `index_graph` (lazy-imports `onnxsim` and `onnxruntime`) | `tools/model_utils/onnx_graph.py` |
+| compile mechanics: `parse_arguments`, `component_parameters`, `compiler_log_level`, `temporary_build_dir`, `find_one_mpk`, `read_mpk_manifest`, `audit_single_mla_mpk`, `audit_float32_single_mla_mpk`, `run_in_subprocess` | `tools/model_utils/compile.py` |
+| ONNX-vs-quantized comparison and `fidelity.json`: `compare_with_onnx`, `write_fidelity_report`, `fidelity_report`, `measure_fidelity` | `tools/model_utils/fidelity.py` |
+| generic accuracy-stage CLI (`parse_accuracy_args`), `--mpk` validation (`parse_mpk`, `parse_mpks`), `RunnerQueue`, `prefetched`, `log_progress`, and `save_accuracy_report` | `tools/model_report/accuracy.py` |
+| generic performance-stage CLI (`parse_performance_args`, `parse_multi_performance_args`) and `--mpk` validation (`parse_mpk`, `parse_mpks`) | `tools/model_report/performance.py` |
+| 720p benchmark frame helpers (`read_rgb`, `letterbox_to_720p`, `load_frame`, `FRAME_WIDTH`, `FRAME_HEIGHT`) | `tools/model_inputs/frame.py` |
+| dataset, subset, and package inputs for the DevKit | `tools/model_inputs/` |
 | measurements and report contracts | `tools/model_report/` |
 | generic host versions of Neat's preprocessing and BoxDecode, for baselines only | `tools/model_report/preproc.py`, `tools/model_report/boxdecode.py` |
 | ONNX Runtime sessions and reference files, for baselines only | `tools/model_report/onnx_baseline.py` |
 | a baseline's sample selection, prediction steps, scoring call and model settings | the model's `baseline_accuracy.py` ([sharing host code](baseline-accuracy.md#sharing-host-code)) |
-| one model's non-SiMa support mechanics for one stage (CLI parsing, file/dataset I/O, export/graph validation, MPK byte tables, runner queues, report assembly) | `models/<id>/scripts/utils/<stage>_helpers.py` |
-| one model's low-level ONNX graph indexing, matching, splicing and validation behind `surgery.py` | `models/<id>/scripts/utils/surgery_helpers.py` |
+| one model's architecture-, framework-, task-, or pipeline-specific support mechanics for one stage beyond `tools/model_utils/`, `model_report.{accuracy,performance}`, and `frame.load_frame` (such as custom ONNX matchers, COCO row/stat builders, DOTA tiling, or dependent runner threads) | optional `models/<id>/scripts/utils/<stage>_helpers.py` |
+| one model's architecture-specific ONNX graph matching, extraction, splicing and custom validation behind `surgery.py` | optional `models/<id>/scripts/utils/surgery_helpers.py` |
 | one model's own algorithm, network part or dataset format | a named module beside the scripts, such as LightStereo's `scene_flow.py` |
-| a single 1-line call to an existing function | inline in the stage script (never add a forwarding wrapper) |
+| a trivial forwarding wrapper around `tools/model_utils/`, `tools/model_inputs/`, or a single 1-line call | inline in the stage script (never add a forwarding wrapper) |
 
-`utils/` holds only `__init__.py` and the five files below. A domain module such as
-[`scene_flow.py`](../../../../models/lightstereo_s/scripts/scene_flow.py) or
-[`keypoints.py`](../../../../models/superpoint_open/scripts/keypoints.py) stays outside it, because
-its name says what it computes and it is not tied to one stage. It is a compile input, and an input
-of each other stage that imports it.
+`utils/` is optional and holds only `__init__.py` (docstring only) and whichever of the five stage
+helpers the model needs. Delete `scripts/utils/__init__.py` (and `scripts/utils/`) when no stage
+helper remains. A domain module such as [`scene_flow.py`](../../../../models/lightstereo_s/scripts/scene_flow.py)
+or [`keypoints.py`](../../../../models/superpoint_open/scripts/keypoints.py) stays outside `utils/`
+because its name says what it computes and it is not tied to one stage. It is a compile input, and
+an input of each other stage that imports it.
 
-MPK segment checks reuse `audit_single_mla_mpk` or `read_mpk_manifest` from `model_utils.compile`.
-Pack byte-size tables, custom manifest checks, CLI parsing, file I/O and report assembly into
-`scripts/utils/<stage>_helpers.py` so the stage script shows only the SiMa API calls, model
-choices, sample selection and timing boundaries.
+Follow [`coding-style.md`](../../../coding-style.md#every-script) in helper files too: a 1-line
+module docstring naming the caller, no Google `Args:`/`Returns:` blocks, `#` comments only for
+*why*, and zero semicolons in prose or comments.
 
 ## Stage ownership
 
@@ -66,9 +69,11 @@ The table shows direct effects. A new compile run also changes the identity of i
 | none | `inference.py` ([inference.md](inference.md)) | | |
 
 A benchmark that imports `calibration.py` therefore keeps `utils/compile_helpers.py` out of that
-import chain. `utils/__init__.py` holds only its docstring. `inference.py` also imports no `model_utils`,
-`model_registry` or ordinary sibling. Follow nested imports too. A compile helper
-that imports `inference.py` would depend on code the compile fingerprint excludes.
+import chain. Follow [host imports](workflow.md#host-imports-stay-compiler-free) for compiler-free
+and lean-venv boundaries across `tools/model_utils/onnx_graph.py`, `quantize.py`, and
+`scripts/utils/`. `inference.py` imports no `model_utils`, `model_registry` or ordinary sibling.
+Follow nested imports too: a compile helper that imports `inference.py` would depend on code the
+compile fingerprint excludes.
 
 Before a push, compare each build's fingerprints with the base
 ([stages and fingerprints](../../../rules.md#stages-and-fingerprints)). If an accuracy helper edit
@@ -108,20 +113,18 @@ would want the next change**?
    quantize/execute/compile calls, the Neat graph setup, `Model.benchmark()` or the timed clock
    with `TelemetryMonitor`, and the `subset.sample` draw with scorer calls, even when sibling sizes
    agree. Keep `inference.py` standalone with zero `tools/` or `utils/` imports.
-2. **Pack non-SiMa mechanics into `scripts/utils/<stage>_helpers.py`.** This applies to simple
-   single-component models as well as multi-component ones. Move CLI argument parsing, file and
-   dataset parsing, `onnxsim.simplify` folding, ONNX export and opset checks, ONNX Runtime session
-   and comparison plumbing, ONNX graph indexing and precision-hint insertion, child process
-   lifecycle, MPK byte-size tables and manifest checks, fidelity report assembly, runner queues,
-   prefetching, scoring geometry, and report formatting into the matching stage helper and import
-   them. Each stage's `*-helpers.md` guide lists the exact boundary.
-3. **Share in `tools/` only when every caller shares the exact contract.** Pass each model's
-   values explicitly. If a shared function would need model IDs, special cases or flags to
-   reproduce different recipes, keep that code in each model's local helper instead.
+2. **Reuse `tools/model_utils/` and `tools/model_inputs/` first for generic mechanics.** Call the
+   shared functions in [Where code goes](#where-code-goes) directly from the stage script. Pass
+   each model's values explicitly and keep zero per-model switches or flags in `tools/`.
+3. **Create optional `scripts/utils/<stage>_helpers.py` only for model- or task-specific support code.**
+   Omit `utils/accuracy_helpers.py` and `utils/performance_helpers.py` whenever
+   `model_report.{accuracy,performance}` and `frame.load_frame` cover the script's non-SiMa plumbing, and
+   delete `scripts/utils/` when no stage helper remains. Each stage's `*-helpers.md` guide lists
+   the exact boundary.
 
-Never set an arbitrary line target, and never add a 1-line wrapper that only forwards identical
-arguments to another function. Never move direct AFE calls, `Model.benchmark()`, `perf_counter()`
-or `TelemetryMonitor`, or `subset.sample` into a helper:
+Never set an arbitrary line target, and never add a trivial forwarding wrapper around
+`tools/model_utils/`, `tools/model_inputs/`, or a 1-line call. Never move direct AFE calls, `Model.benchmark()`,
+`perf_counter()` or `TelemetryMonitor`, or `subset.sample` into a helper:
 
 ```python
 # Bad: boilerplate hides how SiMa runs the stage.
@@ -132,11 +135,11 @@ def coco_rows(...): ...          # format conversion and report assembly inline 
 # Bad: the helper hides the SiMa API calls themselves.
 return compile_everything(MODEL_DIR, arguments)
 
-# Bad: a 1-line forwarding wrapper adds a detour without removing mechanics.
-def load_graph(path):
-    return onnx.load(path)
+# Bad: a trivial forwarding wrapper around tools/model_utils/ adds a detour without removing mechanics.
+def audit_mpk(archive):
+    audit_float32_single_mla_mpk(archive, {INPUT: INPUT_SHAPE}, [OUTPUT_SHAPES[name] for name in OUTPUTS])
 
-# Good: mechanics live in utils/<stage>_helpers.py, and the SiMa steps stay visible in the script.
+# Good: reuse tools/model_utils/ directly, and keep the SiMa steps visible in the script.
 run_in_subprocess(compile_backbone, graph=backbone_graph, profile=profile, work=work)
 run_in_subprocess(compile_decoder, graph=decoder_graph, profile=profile, work=work)
 ```
@@ -144,15 +147,16 @@ run_in_subprocess(compile_decoder, graph=decoder_graph, profile=profile, work=wo
 Sizes of one family repeat their local helpers on purpose. A fix then reaches one model at a time,
 so check the siblings when you change one.
 
-For example, the archive format is common. YOLO26n owns its tensor sizes and terminal kernel.
+For example, the archive format is common, and YOLO26n supplies its own tensor shapes directly to
+the shared float32 audit:
 
 ```python
 # Bad. A YOLO26n adjustment here changes every ONNX compile fingerprint.
 if model_id == "yolo26n":
     output_kernel = "pass_through"
 
-# Good. YOLO26n supplies its expectations to the shared archive check.
-audit_single_mla_mpk(archive, input_bytes=INPUT_BYTES, output_bytes=OUTPUT_BYTES, output_kernel="pass_through")
+# Good. YOLO26n supplies its expectations directly to the shared archive check.
+audit_float32_single_mla_mpk(compiled, {INPUT: INPUT_SHAPE}, [OUTPUT_SHAPES[name] for name in OUTPUTS])
 ```
 
 For tests, [keep each model's expectations local](../../models-write-tests/references/model-tests.md).

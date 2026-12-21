@@ -188,21 +188,21 @@ the introduction says, and check the change against every requirement they state
   [one inference pipeline](../../references/architecture.md#one-inference-pipeline) against
   [`inference.md`](../models-write-scripts/references/inference.md):
   - Check `model_package_dir` with an extracted package and with separately staged
-    files. Verify component roles, extra or duplicate archives, mixed build prefixes, and file
-    lifetimes through timing. Reject individual model paths such as `--mpk` or `--resources`
-    in the standalone CLI, while keeping those flags and supported asset layouts in both
-    benchmark scripts. Check the example in `--help`, Getting started and the customer skill against
-    the script, and confirm local build instructions place each MPK and runtime file where the
-    class looks for it. Copy the command from the file as well as from help. Follow the
-    same build through both benchmarks. Compare the README's input and output examples
-    with the actual transforms, defaults and scoring path.
+    files. Verify single-component glob lookup (`*_mpk.tar.gz`) or multi-component suffix
+    matching (`*_<component>_mpk.tar.gz`), and file lifetimes through timing. Reject individual
+    model paths such as `--mpk` or `--resources` in the standalone CLI, while keeping those
+    flags and supported asset layouts in both benchmark scripts. Check `--help`, Getting started
+    and the customer skill against the script, and confirm local build instructions place each
+    MPK and runtime file where the class looks for it. Follow the same build through both
+    benchmarks. Compare the README's input and output examples with the actual transforms,
+    defaults and scoring path.
   - Read from the class header to synchronous `infer()`. Verify direct PyNeat configuration in
-    the constructor, constructor-owned settings validated once before model load, and shared
-    defaults for the model being run. A composed CLI may configure its producer
-    to meet the consumer's input requirements. Flag nested types, redundant field
-    descriptions, and constants that belong to only one operation. Accept fixed shared
-    dimensions, frozen prepared records, and mutable sequence state. Check which guarantees
-    the runtime provides before asking for another validation step.
+    the constructor, shared defaults for the model being run, and runtime-footgun guards (HWC
+    `uint8`, frame capacity, writable positive-stride arrays, `np.isfinite` outputs, `4096 px`
+    source caps). A composed CLI may configure its producer to meet the consumer's input
+    requirements. Flag Google `Args:`/`Returns:`/`Attributes:` docstring blocks, obvious 1-line
+    docstrings, redundant wrappers, and defensive library trivia. Accept fixed shared
+    dimensions, frozen prepared records, and mutable sequence state.
   - Follow two inputs, an interruption, and a reset. Catch hidden inputs or setters (such as
     `set_prompts`), repeated preparation, stale state across calls or recordings, unused
     attributes, and imported modules stored on instances. Accept explicit model-specific
@@ -313,25 +313,21 @@ the introduction says, and check the change against every requirement they state
   ([review and merge expectations](../../../docs/contributing.md#review-and-merge-expectations)).
   For a readability finding, name the step a reader could miss and show a clearer
   version that preserves behavior and timing.
-- **Script ownership.** Each step sits in the file
-  [model scripts](../../references/architecture.md#model-scripts) assigns it. Check that
-  supporting functions that do not teach a customer how things are done at SiMa (such as CLI
-  parsing, config and export validation, ONNX graph indexing and precision-hint plumbing, MPK
-  byte-size tables and `audit_mpk`, fidelity report plumbing, subprocess management, dataset I/O,
-  queues, runner plumbing, and report assembly) are packed into `scripts/utils/<stage>_helpers.py`
-  so every stage script stays short, crisp, and focused on the SiMa workflow. Flag non-SiMa
-  bookkeeping left cluttering a stage script as well as one-line forwarding wrappers that hide
-  nothing. Report any SiMa workflow step hidden in a helper: direct AFE calls, `Model.benchmark`,
-  `perf_counter()` and `TelemetryMonitor`, `subset.sample`, named graph rewrites, or model and
-  precision choices. Report a helper imported by a stage it does not belong to, an edit that
-  reruns a stage it should not, `inference.py` importing from `tools/` or `utils/`, and a shared
-  helper with a model-specific switch, forwarding layer, or base class. Report any use of the
-  compiler outside `compile.py` and `quantize.py` ([`rules.md` "Compile"](../../rules.md#compile)),
-  and trace each loaded or quantized model into its helpers. A helper may pass an opaque model
-  unchanged to the shared `compare_with_onnx`, never import `afe` or `sima_utils`, and never call
-  `.quantize()`, `.compile()`, or `.execute()` or read compiler metadata. When code moves, list
-  every consumer, such as a conversion check, benchmark or baseline that imports `calibration.py`,
-  and check that each still imports what it uses.
+- **Script ownership.** Check each file against
+  [model scripts](../../references/architecture.md#model-scripts),
+  [`helpers.md`](../models-write-scripts/references/helpers.md), and
+  [host imports](../models-write-scripts/references/workflow.md#host-imports-stay-compiler-free).
+  Report duplicated or wrapped `tools/model_utils/` mechanics, non-SiMa bookkeeping left in a stage
+  script, an empty `scripts/utils/__init__.py` left behind, or any SiMa workflow step (direct AFE
+  calls, `Model.benchmark`, `perf_counter()`/`TelemetryMonitor`, `subset.sample`, named graph
+  rewrites, precision choices) hidden in a helper. Report cross-stage helper imports, unexpected
+  reruns, `inference.py` importing `tools/` or `utils/`, a per-model switch in a shared helper, any
+  compiler use outside `compile.py` and `quantize.py`, or any top-level `calibration.py`, `PIL`,
+  `onnxsim`, or `onnxruntime` import in `quantize.py`, `utils/compile_helpers.py`, or
+  `tools/model_utils/onnx_graph.py`. Trace loaded or quantized models into helpers: a helper may
+  pass an opaque model unchanged to `compare_with_onnx`, never call compiler methods or read
+  compiler metadata. When code moves, list every consumer (including conversion checks, benchmarks,
+  and baselines) and verify each still imports what it uses.
 - **Shared code.** A change outside `models/` follows its reference, and Python under `tools/`
   follows [How the code reads](../../coding-style.md#how-the-code-reads). A browser change
   passed the [checks before a push](../../../artifact-browser/README.md#checks-before-a-push).

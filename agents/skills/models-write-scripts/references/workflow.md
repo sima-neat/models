@@ -71,7 +71,7 @@ before choosing a class.
 | `accuracy.py` | the scored protocol, including any dataset tiling and merge, and the queue that feeds the class's graph | [accuracy.md](accuracy.md) |
 | `performance.py` | the benchmark input and settings passed to Core, and overlapped timing only for components that depend on each other | [performance.md](performance.md) |
 | `baseline_accuracy.py` | the host evaluation of the FP32 graphs: its steps and model choices, with accuracy's dataset and scorer | [baseline-accuracy.md](baseline-accuracy.md) |
-| `utils/<stage>_helpers.py` | all non-SiMa support mechanics for one stage (CLI parsing, file/dataset I/O, export/graph checks, indexing, subprocess/thread/queue plumbing, MPK byte tables, format conversion, report assembly), never SiMa API calls or model decisions | [helpers.md](helpers.md) |
+| `utils/<stage>_helpers.py` | optional model-specific support mechanics beyond `tools/model_utils/` for one stage, never trivial forwarding wrappers, SiMa API calls, or model decisions | [helpers.md](helpers.md) |
 
 Each file puts its entry functions first, then helpers, and an executable script ends with `main()`
 ([every script](../../../coding-style.md#every-script)).
@@ -81,9 +81,10 @@ Each file puts its entry functions first, then helpers, and an executable script
 The [shared interface test](../../../../tests/test_script_interfaces.py) checks names on existing
 ONNX scripts. It also requires `main` as the last function of an executable script, rejects
 `afe` or `sima_utils` imports (and `.quantize()`, `.compile()`, or `.execute()` calls) outside
-`compile.py` and `quantize.py`, and rejects module-level compiler imports in `quantize.py`. It
-still cannot see arbitrary compiler metadata read on an object passed to a helper, so review checks
-that. The [inference checks](../../../../tests/test_inference_scripts.py) exercise the
+`compile.py` and `quantize.py`, rejects module-level compiler imports in `quantize.py`, and rejects
+top-level `calibration`, `PIL`, `onnxsim`, and `onnxruntime` imports in `quantize.py` and
+`utils/compile_helpers.py`. It still cannot see transitive reachability or arbitrary compiler
+metadata read on an object passed to a helper, so review checks those. The [inference checks](../../../../tests/test_inference_scripts.py) exercise the
 constructor, context manager, `infer` interface and CLI help. Review decides which operations a
 model needs.
 
@@ -160,9 +161,14 @@ Host tests and [DETR's baseline](../../../../models/detr_resnet_50/scripts/basel
 import `calibration.py` and `surgery.py`. Keep both modules, their helpers and `quantize.py`
 importable without AFE, PyNeat or the exporter.
 
-- `calibration.py`, `surgery.py` and every helper contain no `afe.*` or `sima_utils.*` import, not even
-  inside a function. `calibration.py` returns arrays, and `compile.py` wraps them.
-- `quantize.py` imports AFE inside functions (`quantization_config`, `require_mixed_precision`), and its types under `TYPE_CHECKING`.
+- `tools/model_utils/onnx_graph.py`, `calibration.py`, `surgery.py` and every `scripts/utils/`
+  helper stay 100% free of `afe.*` and `sima_utils.*` imports, not even inside a function.
+  `calibration.py` returns arrays, and `compile.py` wraps them.
+- `quantize.py` imports AFE (including `QuantizationPrecision` inside `require_mixed_precision`)
+  lazily inside its functions, and its types under `TYPE_CHECKING`.
+- For lean conversion and host venv safety, `quantize.py`, `utils/compile_helpers.py`, and
+  `tools/model_utils/onnx_graph.py` must never import `calibration.py`, `PIL`, `onnxsim`, or
+  `onnxruntime` at module top level.
 - Import `torch` and exporter packages inside the function that needs them.
 - Module-level imports stay to what the repository's development environment installs, such as
   NumPy, ONNX, OpenCV and Pillow.
@@ -182,7 +188,7 @@ environment. The first time you use this checkout there, run
 checkout's `tools/`. The compile command then needs no `PYTHONPATH`. `--no-deps` preserves the
 compiler's packages and skips `boto3`, which only registry publication uses. The install shares
 the name `sima-neat-model-registry` with the author package `sima-cli` installs there, so it
-replaces that package, and a later `sima-cli` reinstall replaces it; repeat the check after
+replaces that package, and a later `sima-cli` reinstall replaces it. Repeat the check after
 either. `$calibration` points to the extracted COCO calibration dataset.
 
 ```bash

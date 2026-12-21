@@ -3,8 +3,8 @@
 `convert.py` is the one entry point to the compiler-ready model. It exports the upstream forward
 pass, hands the export to `surgery.py`, checks the result and publishes the files
 `conversion.outputs` declares. [`rules.md` "Conversion"](../../../rules.md#conversion) owns what
-it may export and where every rewrite goes;
-[what `convert.py` exports](../../../../docs/conversion-artifacts.md#what-convertpy-exports)
+it may export and where every rewrite goes.
+[What `convert.py` exports](../../../../docs/conversion-artifacts.md#what-convertpy-exports)
 draws the line between export and surgery.
 
 ## Contents
@@ -26,29 +26,36 @@ draws the line between export and surgery.
 
 ## Shape
 
+Follow [`coding-style.md`](../../../coding-style.md#every-script) for docstrings and comments.
 [YOLO26n](../../../../models/yolo26n/scripts/convert.py), with the preferred step names:
 
 ```python
 def convert(source: Path, output_dir: Path) -> Path:
+    import torch
+
     output_dir.mkdir(parents=True, exist_ok=False)
     output_graph = output_dir / "model.onnx"
+    torch.set_num_threads(4)
 
     with tempfile.TemporaryDirectory(prefix="yolo26n-") as temporary:
-        detector = load_model(source, Path(temporary))
-        export = export_model(detector)
-        validate_export(export)
+        work = Path(temporary)
+        detector = load_model(source, work)
 
-        # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
-        cut_graph = prepare_model(export, Path(temporary) / "graphs")
+        export = export_model(detector)
+        fold_constants(export, {INPUT: INPUT_SHAPE})
+        validate_export(export, {INPUT: INPUT_SHAPE}, SOURCE_OUTPUT_SHAPES)
+
+        # compile.py compiles the graph cut at its raw heads, so that graph is the one checked and published.
+        cut_graph = prepare_model(export, work / "graphs")
         compare_outputs(detector, cut_graph)
         shutil.move(cut_graph, output_graph)
 
-    print(f"Seeded PyTorch/ONNX head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
+    print(f"Synthetic-input PyTorch/ONNX head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
 
     return output_graph
 
 
-# validate_source, load_model, export_model, validate_export and compare_outputs follow in this order.
+# validate_source, load_model, export_model and compare_outputs follow in this order.
 
 
 def main() -> None:
@@ -80,14 +87,16 @@ precise name when a step has two forms, such as D-FINE's `compare_with_pytorch` 
    conversion expects.
 2. `load_model` loads the pinned checkpoint offline and fails on missing or unexpected weights.
 3. `export_model` writes the upstream forward pass to ONNX.
-4. Call `validate_export` after export, before surgery. Keep it inside an export step only when
-   the export and rewrite are inseparable. Check the written file for `require_onnx_opset_version(model)`, input and
-   output names in order, float dtypes, static shapes, and every tensor inside the file.
+4. Call `validate_export` from `model_utils.onnx_graph` after export, before surgery. Keep it
+   inside an export step only when the export and rewrite are inseparable. It checks
+   `require_onnx_opset_version(model)` (when `check_opset=True`), input and output names in order,
+   static shapes, tensor dtype, self-contained weights, and any `forbidden_ops`.
 5. `prepare_model` takes the file `convert` already has: the checked export, or the checkpoint
    when the rewrite runs in PyTorch. Preserve the order of graph operations. For example, if
-   a cut depends on the original node names, cut before folding constants. An exporter that
-   only folds constants can keep that step in `convert.py`, as ResNet-18 does.
-6. `compare_outputs` runs seeded inputs (`SEEDS`) through each graph after surgery and
+   a cut depends on the original node names, cut before folding constants. Call `fold_constants`
+   from `model_utils.onnx_graph` directly when a conversion only folds constants, as ResNet-18 does.
+6. `compare_outputs` runs seeded inputs (`SEEDS`, using `synthetic_input` and `open_session` from
+   `model_utils.onnx_graph`) through each graph after surgery and
    `np.testing.assert_allclose`s them against a reference the rewrite did not build. It proves
    agreement only on those inputs and outputs
    ([what a conversion check proves](../../../../docs/conversion-artifacts.md#what-a-conversion-check-proves)).
@@ -96,11 +105,9 @@ precise name when a step has two forms, such as D-FINE's `compare_with_pytorch` 
 7. The output directory must not exist. Export, rewrite and check in temporary storage, then move
    the outputs. A failed check then leaves no graph a later command could mistake for a result.
 
-Pack configuration checks, `onnxsim.simplify` constant folding, `validate_export` interface loops,
-synthetic-input generation, ONNX Runtime session plumbing and array comparison or pairing mechanics
-into [`utils/convert_helpers.py`](convert-helpers.md) so `convert.py` stays focused on loading the
-checkpoint, exporting, calling `surgery.prepare_model`, checking against the reference on `SEEDS`
-within tolerances, and publishing outputs. Keep `validate_source`, `load_model`, `export_model`,
+Reuse `model_utils.onnx_graph` directly ([helpers.md](helpers.md#where-code-goes)), and create
+optional [`utils/convert_helpers.py`](convert-helpers.md) only for architecture- or
+framework-specific conversion support. Keep `validate_source`, `load_model`, `export_model`,
 `SEEDS`, tolerances, `compare_outputs` intent, `convert` and a short final `main()` visible here.
 
 ## Mistakes to avoid
@@ -163,7 +170,7 @@ print(f"Seeded ... check against the official ONNX passed with seeds {SEEDS.star
 
 ## Exceptions
 
-- A source that is already a compiler-ready ONNX skips conversion; `compile.py` takes the
+- A source that is already a compiler-ready ONNX skips conversion. `compile.py` takes the
   verified file, as [ResNet-50](../../../../models/resnet_50/model.yaml) does.
 - A conversion that rewrites a pinned official ONNX exports nothing and keeps the official
   opset, as [ViT-B/16](../../../../models/vit_b_16/scripts/convert.py) does.

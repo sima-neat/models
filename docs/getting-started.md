@@ -56,14 +56,21 @@ DevKit with PyNeat, and no dataset or repository tools.
 
 On the DevKit, unzip the package into its own folder. Substitute your ZIP
 filename in the first command. The folder then holds `yolo26n_w8a8_mpk.tar.gz`
-and `licenses/`. Leave the `.tar.gz` file compressed and keep its name,
-because the script finds the MPK by that name.
+and `licenses/`. Leave the `.tar.gz` file compressed (multi-component packages
+also rely on each archive's component suffix, such as `_backbone_mpk.tar.gz`).
 
 ```bash
 unzip yolo26n_w8a8_default.zip -d yolo26n
 ~/pyneat/bin/python -c 'import pyneat, numpy, cv2'
 ~/pyneat/bin/python inference.py --model-package-dir yolo26n --input frame.jpg
 ```
+
+If the model page offers no download because its license restricts
+redistribution, compile the model first ([step 5](#5-compile-the-model)), copy
+the compiled folder (or assembled multi-component folder) and the model's
+`scripts/inference.py` to the DevKit, and pass that folder to
+`--model-package-dir`. Run `~/pyneat/bin/python inference.py --help` to see a
+model's exact CLI flags.
 
 Each detection prints on its own line.
 

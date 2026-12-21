@@ -13,7 +13,8 @@ For an image model with an [inference class](inference-script.md#use-the-class-i
 [check inference before timing](#check-inference-before-timing). Nemotron 80 ms warms up on recordings
 instead. Each transcription starts with fresh state.
 
-`model_inputs.frame` reads an image and letterboxes it into the 720p benchmark frame. Every
+`model_inputs.frame` selects, reads, and letterboxes an image into the 720p benchmark frame
+(`load_frame`), and `model_report.performance` provides generic CLI and `--mpk` parsing. Every
 published model's script is in its folder in the Models repository, such as
 [ResNet-18's](https://github.com/sima-neat/models/blob/main/models/resnet_18/scripts/performance.py),
 and [DevKit performance](https://github.com/sima-neat/models/blob/main/docs/benchmarking.md)
@@ -134,12 +135,13 @@ The settings follow the published scripts:
   input choice, the untimed `infer()` precheck, `pyneat.BenchmarkOptions` and
   `model.benchmark(options)` (or `perf_counter()` and `pyneat.TelemetryMonitor`
   for dependent multi-component pipelines), `workload` with `Not timed:`, and a
-  short final `main()`. Pack supporting mechanics that do not teach that
-  workflow (such as CLI argument parsing, seeded frame loading boilerplate,
-  runner and thread plumbing, package staging, and report assembly) into
-  `scripts/utils/performance_helpers.py`, skipping one-line forwarding wrappers.
-  Editing that file reruns only the performance stage. Editing `inference.py`
-  reruns every benchmark that imports it.
+  short final `main()`. Reuse `model_report.performance` for generic CLI and
+  `--mpk` parsing and `model_inputs.frame.load_frame` for standard 720p frame
+  loading. Put only remaining model- or pipeline-specific mechanics (such as
+  custom package staging or overlapped runner and thread plumbing for dependent
+  components) into optional `scripts/utils/performance_helpers.py`, skipping
+  one-line forwarding wrappers. Editing that file reruns only the performance
+  stage. Editing `inference.py` reruns every benchmark that imports it.
 
 ## CPU work around the graph
 

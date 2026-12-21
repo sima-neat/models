@@ -135,47 +135,44 @@ Edit each script independently and check its package names, defaults and output 
 When fixing a copied script, check the source and every affected variant. Keep a
 regression test where it catches a distinct model failure.
 
-1. Start the module docstring with the task and one command a customer can run on a DevKit.
-   Include required inputs and the expected result. Preserve the command's line breaks in
-   `--help` with `argparse.RawDescriptionHelpFormatter`.
-   Use `import pyneat` without an alias. If a baseline uses the class for
-   decoding or subclassing, keep it usable on a host without PyNeat.
-   Never store a module on an instance.
+1. Follow [`coding-style.md`](../../../coding-style.md#every-script) for docstrings and comments:
+   keep the module docstring to 1–2 lines pointing to `docs/getting-started.md`, and give `infer()`
+   and public task methods a concise 1–2 line docstring only when signature alone hides shape, dtype,
+   coordinate system, or units. Use `import pyneat` without an alias, keep the module usable without
+   PyNeat when a baseline imports it, and never store a module on an instance.
 2. One public model class named by `class_name_for(model_id)` in
    `tests/test_inference_scripts.py`.
 3. Supporting records and private types, with postponed annotations.
-4. Private CLI helpers, then a short `main(argv=None) -> int` last, and the entry guard.
+4. Short `main(argv=None) -> int` last, and the entry guard. Inline trivial one-use CLI
+   helpers (`_read_rgb`, `_parse_args`, `_print_*`, `logits()`).
 
 Keep execution on the model class. Avoid common bases. Never import `tools/` or
 sibling scripts. Only [composed examples](#composing-models) may import a second model.
-Follow the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) for names,
-type hints and docstrings. Document a public input or result by shape, dtype, units, coordinate
-system, label meaning and lifetime when the name and type leave them unclear.
 
 ## The model class
 
-Give the class a one-line purpose. Then, in reading order: shared architecture constants,
-lifecycle methods, `infer()`, other public operations, private helpers. Use `Attributes:` for
-public handles whose roles need explanation.
+Give the class a concise one-line docstring only if helpful. Then, in reading order: shared
+architecture constants, lifecycle methods, `infer()`, other public operations, private helpers.
 
-When a class offers several ways to run it, explain when to use each in the class docstring.
-For example, use `transcribe()` for a recording or `new_state()` and `infer()` for individual windows.
+When a class offers several ways to run it, explain when to use each in 1–2 lines on the class
+docstring (for example, `transcribe()` for a recording vs `new_state()` and `infer()` for
+individual windows).
 
-**Constructor.** `model_package_dir` comes first. Use `_find_mpk` for one archive, `_find_mpks`
-for several or `_find_package_files` for an archive and runtime assets.
-Resolve each component by its role and check
-required files before loading any model. Leave MPKs compressed. Follow `mpk_filename` in
-`tools/model_registry/model.py`: one `<model>_<build>_mpk.tar.gz`, or one
-`<model>_<build>_<role>_mpk.tar.gz` per role with a common build prefix. Reject missing, extra or
-mixed archives with the role and path in the error.
+**Constructor.** `model_package_dir` comes first. Use a 4–8 line `_find_mpk` (glob
+`*_mpk.tar.gz`, require `len == 1`) for single-component packages, or `_find_mpks` matching
+each component suffix (`*_<component>_mpk.tar.gz`, `len == 1` per component) for
+multi-component packages. Leave MPKs compressed. Skip build-prefix matching, mixed-build
+heuristics, and `.zip` hints.
 
 Initialize instance attributes in `__init__`. Keep temporary values local and unpack them directly.
 The constructor owns the model's settings, such as input limits and native thresholds. It
-validates them once, runs no prediction, and leaves runners unbuilt until the first call. These
+runs no prediction and leaves runners unbuilt until the first call. These
 defaults apply to the model being demonstrated and benchmarked. If the host baseline needs the
-same decoder settings, define them once on the class. For example, both the constructor and the
-host decoder read `Yolo26n.TOP_K` and `Yolo26n.SCORE_THRESHOLD`. When a CLI also uses a producer,
-set its options to meet the consumer's input requirements.
+same decoder settings, define them once on the class (for example `Yolo26n.TOP_K` and
+`Yolo26n.SCORE_THRESHOLD`). Keep validation focused on real runtime footguns: HWC `uint8`
+image check, `max_frame_width`/`max_frame_height` capacity, writable positive-stride arrays,
+`MAX_SOURCE_SIDE = 4096`, and `np.isfinite` outputs. Skip defensive library trivia (`bool`
+checks, `labels != floor`, `UNIT_LENGTH_TOLERANCE`, `setflags(write=False)`).
 
 Configure PyNeat directly in the constructor: set the fields of `pyneat.ModelOptions` the model
 needs and pass them to `pyneat.Model`, with no wrapper or settings record in between. Group the
@@ -191,18 +188,20 @@ record for constants.
 
 **Lifecycle.** Own explicit runners or a Graph run. Implement `__enter__` and `__exit__` with an
 idempotent `close()` that releases runners on success, error and early exit. A closed model stays
-configured, so a benchmark can measure its components afterwards. If a run fails or times
-out, close the cached runners before propagating the error. Check that the next call builds
-fresh runners.
+configured, so a benchmark can measure its components afterwards. Wrap runner execution in a `try`
+block whose `except BaseException:` calls `self.close()` and re-raises, so any failure or interrupt
+releases cached runners before propagating.
 
 ## Model operations
 
 `infer()` runs one logical prediction or sequence step synchronously: preprocessing in Python or
 natively, every component transfer, and postprocessing. It returns when the result is ready.
-Expose a step such as RF-DETR's `decode_boxes()` when another caller needs it.
-Keep a step inline when it makes the prediction easier to follow. A test alone is
-no reason to expose a method, add an argument or branch on the environment.
-Exercise the [customer command](../../models-write-tests/references/model-tests.md#standalone-inference)
+Keep baseline-only decoding (such as raw FP32 `decode_boxes()` never called on a DevKit) in
+`baseline_accuracy.py`, not on the inference class. Expose only the thin hooks `performance.py`
+and `accuracy.py` actually import. Keep single-use steps inline when that makes `infer()`
+easier to follow. A test alone is no reason to expose a method, add an argument or branch on
+the environment. Exercise the
+[customer command](../../models-write-tests/references/model-tests.md#standalone-inference)
 and replace unavailable hardware in the test.
 
 Keep semantic inputs in the signature and derive masks, features and other mechanical tensors
@@ -234,7 +233,7 @@ from the raw input, and keep that name at call sites.
 
 Use a frozen dataclass for prepared data, such as `PromptEmbeddings` with ordered names, vectors
 and an active mask. Disable generated equality for array fields unless the type compares arrays.
-Mark owned arrays read-only. The model reads a prepared value and never changes it, and any order
+The model reads a prepared value and never changes it, and any order
 or mask it needs lives in that value.
 
 Give `pyneat.Tensor.from_numpy` a writable C-order array with positive strides,
@@ -299,22 +298,27 @@ sequence. It does not by itself overlap the work.
 
 ## CLI
 
-`main()` reads as parse, read one input, infer, print or save. Keep simple parsing and printing
-inline. Use private helpers when a step needs more explanation. Let the constructor find the
-package files once. After parsing, [YOLO26n](../../../../models/yolo26n/scripts/inference.py)'s
-`main` is:
+`main()` reads as parse, read one input, infer, print or save. Keep simple parsing, image reading
+and printing inline. Use private helpers only when a step needs more explanation. Let the
+constructor find the package files once. After parsing,
+[RF-DETR Nano](../../../../models/rf_detr_nano/scripts/inference.py)'s `main` is:
 
 ```python
-image = _read_rgb(args.input)
-height, width = image.shape[:2]
+bgr = cv2.imread(str(args.input), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+if bgr is None:
+    raise SystemExit(f"could not read image: {args.input}")
+
+frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+# Size the backbone's input buffer to this image.
+height, width = frame.shape[:2]
 
 try:
-    detector = Yolo26n(args.model_package_dir, max_frame_width=width, max_frame_height=height)
+    detector = RfDetrNano(args.model_package_dir, max_frame_width=width, max_frame_height=height)
 except (OSError, ValueError) as error:
     parser.error(str(error))
 
 with detector:
-    boxes = detector.infer(image)
+    boxes = detector.infer(frame)
 
 for x1, y1, x2, y2, score, class_id in boxes:
     print(f"class={int(class_id)} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}]")
@@ -373,10 +377,10 @@ An empty set of matches between two valid inputs is a valid result.
 
 ## Failure
 
-- A missing, extra or mixed archive fails in the constructor with the role and path.
-- An invalid setting fails in the constructor, before any runner is built.
-- A runner that returns no tensors or times out raises with the component name, and `close()`
-  still releases every runner.
+- A missing or ambiguous archive fails in the constructor with the path (and component role
+  for multi-component packages).
+- A runner that returns no tensors or times out closes cached runners via
+  `except BaseException` and propagates with the component name.
 - Compile inputs, including `surgery.py`, `calibration.py`, `quantize.py` and compile helpers, never
   import `inference.py`, because it is outside `compile_fingerprint`.
 

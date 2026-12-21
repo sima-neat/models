@@ -27,7 +27,7 @@ reference is the shipped
 | In | Out |
 |---|---|
 | `--mpk`, `--dataset <id>=<dir>`, `--output`, and `--resources` when declared | `model-report.json` from `model_report.from_performance` |
-| `read_rgb`, `letterbox_to_720p` and the frame size from `model_inputs.frame` | `workload`: one line naming the dataset, the image, the frame, the preprocessing and the decoder settings |
+| `read_rgb`, `letterbox_to_720p`, `load_frame`, and the frame size from `model_inputs.frame`, plus generic CLI and `--mpk` helpers from `model_report.performance` | `workload`: one line naming the dataset, the image, the frame, the preprocessing and the decoder settings |
 | the model class from `inference.py`, with its defaults and its configured `pyneat.Model` | `Not timed:` at the end of `workload`, naming all CPU work outside timing, such as reading the file or restoring masks |
 
 ## What to time
@@ -81,15 +81,17 @@ report = model_report.from_performance(
 
 ## Shape
 
-Name the timed input and what the measurement excludes. Avoid narrating every
-function call or repeating the DevKit setup. Keep the example reproducible.
+Keep the module docstring to 1–2 lines pointing to `docs/getting-started.md` (no duplicated
+setup steps or shell commands). In `workload`, name the timed input and list excluded CPU work
+after `Not timed:`. Avoid narrating every function call.
 
 Image models with `inference.py` select one real input, call `infer()`, measure and save. Prefer
-`load_inputs` for selecting the sample and `benchmark` for configuring and calling Core.
+`model_inputs.frame.load_frame` for standard 720p dataset-frame loading (or `load_inputs` for
+custom input selection) and `benchmark` for configuring and calling Core.
 Use `save_report` only when it does more than forward one call.
 
-- Pick the measured image with a fixed seed and identify it in the report. Keep selection
-  inside `load_inputs` unless another caller needs it.
+- Pick the measured image with a fixed seed and identify it in the report. Reuse `frame.load_frame`
+  for standard image datasets, or keep custom selection inside `load_inputs`.
 - Open the package once and keep it alive through timing. Resolve files with
   `model_inputs.package` outside the measured workload.
 - Inside the model context, call `infer()` once on the selected frame, with any prepared input
@@ -99,8 +101,10 @@ Use `save_report` only when it does more than forward one call.
   idle DevKit. The configured `pyneat.Model` stays usable.
 - Build the benchmark input with the class's own operation, such as `frame_tensor`, `image_inputs` or
   `text_inputs`, so the benchmark and `infer()` run the same tensor.
-- Pack CLI argument and `--mpk` parsing, seeded dataset-frame lookup boilerplate, package staging,
-  report formatting, and overlapped runner/thread mechanics into
+- Reuse `model_report.performance` (`parse_performance_args`, `parse_multi_performance_args`,
+  `parse_mpk`, `parse_mpks`) and `model_inputs.frame.load_frame` for generic CLI, `--mpk`, and 720p
+  frame loading. Pack only remaining model- or pipeline-specific mechanics (such as custom runtime
+  staging or overlapped runner/thread handling for dependent components) into optional
   [`utils/performance_helpers.py`](performance-helpers.md) so `performance.py` stays short and
   shows only the precheck, `BenchmarkOptions` and `model.benchmark()` (or the timed clock with
   `TelemetryMonitor`), sample counts, warmup and exclusions.
@@ -108,13 +112,13 @@ Use `save_report` only when it does more than forward one call.
 
 ## Example
 
-For YOLO26n, the order is: infer once on the selected frame, then benchmark the configured model
-after its runners close, while the package files stay in place:
+For a single-component detector such as YOLO26n, the order is: infer once on the selected frame,
+then benchmark the configured model after its runners close, while the package files stay in place:
 
 ```python
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    image, frame = load_inputs(args.dataset_dir)
+    args = parse_performance_args(__doc__, argv)
+    image, frame = load_frame(args.dataset_dir, IMAGES)
 
     with model_package("yolo26n", {"model": args.mpk}) as model_package_dir:
         with Yolo26n(model_package_dir) as yolo:

@@ -98,12 +98,14 @@ or its own `utils/accuracy_helpers.py`, needs that file beside it. Import from
 `calibration.py` only preprocessing and constants. It must load without the Model
 Compiler, which a DevKit does not have. Keep `accuracy.py` focused on the
 evaluation protocol: dataset split, `subset.sample`, metrics and denominators,
-`load_dataset`, `predict`, `evaluate`, and a short final `main()`. Pack
-supporting mechanics (such as CLI argument parsing, queues, prefetching,
-progress logging, format conversion, dataset and geometry I/O, and report
-assembly) into `utils/accuracy_helpers.py`, keeping it free of `pyneat` and
-Model Compiler imports at module level and never placing it in a compile-side
-file such as `calibration.py`, so that editing it reruns only the accuracy stage.
+`load_dataset`, `predict`, `evaluate`, and a short final `main()`. Reuse
+`model_report.accuracy` for generic CLI and `--mpk` parsing, single-runner
+`RunnerQueue`, `prefetched`, `log_progress`, and `save_accuracy_report`. Put
+only remaining task- or model-specific mechanics (such as format conversion,
+dataset and geometry I/O, or custom multi-component runner queues) into optional
+`utils/accuracy_helpers.py`, keeping it free of `pyneat` and Model Compiler
+imports at module level and never placing it in a compile-side file such as
+`calibration.py`, so that editing it reruns only the accuracy stage.
 
 Use the same class defaults as performance, and score the predictions the
 class's synchronous `infer()` would return. YOLO26n and RF-DETR Nano take each

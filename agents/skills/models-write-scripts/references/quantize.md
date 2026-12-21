@@ -1,13 +1,17 @@
 # `quantize.py`
 
 `quantize.py` is the one place a reader learns how the model is quantized: the AFE configuration
-for each precision the model ships, any profile-specific mixed-precision marks or Q/DQ nodes, and
-the post-quantization precision check (`require_mixed_precision`). Describe what the recipe
-requests. A profile name alone cannot tell you the precision of every compiled operation. This
-module has no command line. [`compile.py`](compile.md) imports it, and no other stage does. It is
-the only file besides `compile.py` that uses the Model Compiler (AFE), building the configuration
-and checking the precision AFE applied. Loading, quantizing, executing and compiling a model happen
-in `compile.py`.
+for each precision the model ships (`quantization_config`), any profile-specific mixed-precision
+marks or Q/DQ nodes (`apply_mixed_precision`), the post-quantization precision check
+(`require_mixed_precision`), and CPU graph quantization (`quantize_cpu_graph`). Describe what the
+recipe requests. A profile name alone cannot tell you the precision of every compiled operation.
+This module has no command line. [`compile.py`](compile.md) imports it, and no other stage does.
+It is the only file besides `compile.py` that uses the Model Compiler (AFE), building the
+configuration and checking the precision AFE applied. Loading, quantizing, executing and compiling
+a model happen in `compile.py`. Follow [`coding-style.md`](../../../coding-style.md#every-script)
+for the 1-line module docstring and comments, and
+[host imports](workflow.md#host-imports-stay-compiler-free) for lazy AFE imports and lean-venv
+safety.
 
 ## Contents
 
@@ -43,7 +47,6 @@ quantization), each with a comment. [YOLO26n](../../../../models/yolo26n/scripts
 
 ```python
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
-    """The compiler's activation and weight formats for one component. Only INT8 activations calibrate."""
     from afe.apis.defines import (
         BiasCorrectionType, HistogramMSEMethod, QuantizationParams, SkipCalibration,
         bfloat16_scheme, quantization_scheme,
@@ -95,7 +98,7 @@ if profile_id in ("w8a8", "w8a8_mixed"):
 ```
 
 ```python
-# Good: SegFormer B0's w8a8 and w8a8_mixed share this branch; the marks are the only difference.
+# Good: SegFormer B0's w8a8 and w8a8_mixed share this branch, and the marks are the only difference.
 if parameters["precision"] == "w8a8":
     method = HistogramMSEMethod(int(parameters["calibration_bins"]))
 ```
@@ -172,12 +175,12 @@ YOLO-World S does for the detector. When several can, pass the component ID as a
 as [RF-DETR Seg](../../../../models/rf_detr_seg_nano/scripts/quantize.py) does. Each call still
 takes and returns one graph.
 
-Pack generic ONNX graph indexing, layout-op traversal and precision-hint insertion mechanics
-(`GraphIndex`, `readers`, `upstream`, `insert_precision_hints` or `annotate_precision`) into
+Reuse `GraphIndex` and `index_graph` from `model_utils.onnx_graph` directly. Put only
+model-specific layout-op traversal and precision-hint insertion mechanics into optional
 [`utils/compile_helpers.py`](compile-helpers.md), or reuse
 [`utils/surgery_helpers.py`](surgery-helpers.md) for lookups shared with `surgery.py`. Keep
-`quantization_config`, `apply_mixed_precision`, `quantize_cpu_graph`, and the named BF16 region
-definitions, anchors and expected counts visible in `quantize.py`.
+`quantization_config`, `apply_mixed_precision`, `require_mixed_precision`, `quantize_cpu_graph`,
+and the named BF16 region definitions, anchors and expected counts visible in `quantize.py`.
 
 ## `quantize_cpu_graph`
 

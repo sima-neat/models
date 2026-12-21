@@ -1,10 +1,9 @@
 # `utils/surgery_helpers.py`
 
-This helper holds the low-level ONNX graph plumbing behind [`surgery.py`](surgery.md): indexing,
-pattern matching, shape inference, extraction, splicing, pruning, constant folding and post-rewrite
-validation. `surgery.py` then reads cleanly as interface constants, `prepare_model`, `split_model`
-and a list of named rewrites explaining why the SiMa compiler needs each change. Only omit it for
-a minimal single-cut script whose entire body is already a handful of clear lines.
+This optional helper holds architecture-specific ONNX graph plumbing behind [`surgery.py`](surgery.md)
+beyond `model_utils.onnx_graph` ([helpers.md](helpers.md#where-code-goes)): custom pattern
+matchers, subgraph extraction, splicing, and custom post-rewrite validation. `surgery.py` then
+reads cleanly as interface constants, `prepare_model`, `split_model` and named rewrites.
 
 ## Interface
 
@@ -12,7 +11,7 @@ a minimal single-cut script whose entire body is already a handful of clear line
 |---|---|
 | Callers | `surgery.py`. A host script that imports `surgery.py` reaches it too |
 | Import | `from utils import surgery_helpers as graph`, so a call site reads `graph.extract(...)` |
-| May import | NumPy and ONNX at module level. No `torch`, AFE, `convert_helpers` or `compile_helpers` |
+| May import | NumPy, ONNX, and `model_utils.onnx_graph` at module level. No `torch`, `afe`, `sima_utils`, `convert_helpers`, or `compile_helpers` |
 | Takes | an `onnx.ModelProto`, tensor names and expected shapes or counts |
 | Returns | lookups, a new model, or the model it edited. State in the docstring which one |
 | Reruns | every build, and conversion when `convert.py` reaches it |
@@ -23,16 +22,18 @@ agree.
 
 ## What goes here
 
-| Move | Name in D-FINE Nano |
+Generic ONNX utilities live in `tools/model_utils/onnx_graph.py`
+([helpers.md](helpers.md#where-code-goes)). Keep only architecture-specific graph support here:
+
+| Move | Example name |
 |---|---|
-| producers, readers, shapes and constants of one graph | `index` returning `GraphIndex` |
 | a check that raises `Unsupported <model> graph: ...` | `require` |
-| shape inference and freezing | `infer_and_freeze_shapes` |
-| cutting out a subgraph | `extract` |
-| replacing or removing nodes | `splice`, `prune` |
+| architecture-specific shape freezing | `infer_and_freeze_shapes` |
+| cutting out a multi-component subgraph | `extract` |
+| architecture-specific node replacement and rewiring | `splice` |
 | recognizing a long operator pattern | `attention_layers`, `integral_projections` |
-| checking the finished component, opset and tensor interface | `validate_graph`, `validate_split`, `validate_decoder` |
-| constant folding and external-data saving of rebuilt graphs | `fold_constants`, `save_export` |
+| checking a split or architecture-specific post-rewrite invariant | `validate_split`, `validate_decoder` |
+| external-data saving of rebuilt large graphs | `save_export` |
 
 ## What stays in `surgery.py`
 
@@ -59,9 +60,12 @@ graph.validate_decoder(decoder, DECODER_LAYERS)
 
 ## When to omit it
 
-- The lookup is one dictionary, such as `producers = {name: node for node in model.graph.node for name in node.output}`.
+- `model_utils.onnx_graph` already covers every graph utility `surgery.py` needs
+  ([helpers.md](helpers.md#where-code-goes)).
+- The helper would only wrap functions from `model_utils.onnx_graph`, or the lookup is one
+  dictionary such as `producers = {name: node for node in model.graph.node for name in node.output}`.
 - The code marks precision. That belongs to [`quantize.py`](quantize.md#apply_mixed_precision), which
-  may import this helper for its lookups.
+  may import `model_utils.onnx_graph` or this helper for its lookups.
 - The rewrite runs in PyTorch before export. Keep its modules in `surgery.py`, or in a named domain
   module when they are a component of their own, as [YOLO-World S](../../../../models/yolo_world_s/scripts/clip.py)
   does for its text encoder.

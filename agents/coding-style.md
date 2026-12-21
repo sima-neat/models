@@ -162,16 +162,13 @@ to follow how things are done at SiMa from `main()`, `infer()`, `compile_model()
 selects inputs, runs inference and prints results. Keep buffer sizing and runner setup
 together in the step that runs inference.
 
-Pack every supporting function that does not teach a customer how things are done at SiMa
-(such as CLI argument parsing, config and export validation, ONNX graph indexing and
-annotation plumbing, MPK byte-size tables and audits, subprocess management, dataset I/O,
-queues, runner plumbing, and report assembly) into that stage's `scripts/utils/<stage>_helpers.py`
-so every stage script stays short, crisp, and crystal clear. Keep direct AFE calls, named
-graph rewrites, `Model.benchmark()`, clocks and `TelemetryMonitor`, `subset.sample`, and
-model or precision choices visible in the stage script. Never add a one-line forwarding
-wrapper that only passes identical arguments to one function, and keep `inference.py`
-standalone with no `utils/` imports. When a new step mixes SiMa workflow and supporting
-mechanics, separate them in the same change.
+Reuse shared generic utilities from `tools/model_utils/` directly before adding local helper code,
+and pack any remaining model-specific support mechanics into that stage's optional
+`scripts/utils/<stage>_helpers.py` ([helpers.md](skills/models-write-scripts/references/helpers.md#when-to-extract)).
+Keep SiMa workflow calls (direct AFE calls, named graph rewrites, `Model.benchmark()`, clocks and
+`TelemetryMonitor`, `subset.sample`, and model or precision choices) visible in the stage script.
+Keep `inference.py` standalone with no `tools/` or `utils/` imports. When a new step mixes SiMa
+workflow and supporting mechanics, separate them in the same change.
 
 ```python
 # Bad: the reader has to find where each step starts and ends.
@@ -230,10 +227,9 @@ def convert(source, output_dir):
 
 ### Keep each operation easy to trace
 
-Keep a helper when it owns supporting mechanics outside the SiMa workflow, owns a distinct
-decision or resource, or keeps two callers consistent. Put stage-specific supporting mechanics
-in `scripts/utils/<stage>_helpers.py` instead of cluttering the stage script, and inline a
-one-use wrapper that only forwards identical arguments to one function.
+Keep a helper when it owns model-specific support mechanics beyond `tools/model_utils/`
+([helpers.md](skills/models-write-scripts/references/helpers.md)), owns a distinct decision or
+resource, or keeps two callers consistent. Inline any trivial forwarding wrapper.
 In RF-DETR, `select_top_proposals` owns ranking and tie breaking. Let
 `decoder_inputs` show both transfers to the decoder together.
 
@@ -388,11 +384,13 @@ a step is there. Say first what the value or step does, then the reason. Put the
 number or a source, beside the value it explains. Use plain words. One line when it fits, two
 when the reason needs them. Leave code that reads on its own without one.
 
-- Never restate what the code does or what a name says. Do not use semicolons in comments.
-  Put units in the name when they clarify a value, such as `SAMPLE_RATE_HZ`. Put any
+- Never restate what the code does or what a name says. Do not use semicolons in prose or code
+  comments. Put units in the name when they clarify a value, such as `SAMPLE_RATE_HZ`. Put any
   explanation beside the constant.
-- A function gets a docstring only when its name and signature leave something unclear. Every
-  script keeps its module docstring, because `argparse` prints it as the help text.
+- Write no Google-style `Args:`, `Returns:`, `Raises:`, or `Attributes:` blocks. Give a
+  function a 1–2 line docstring only when its name and type annotations hide a non-obvious
+  contract (tensor shape, dtype, coordinates, units, or ownership). Every script keeps a
+  short 1–3 line module docstring, because `argparse` prints it as the help header.
 - Comment a constraint the reader would otherwise break, such as a rewrite that must run
   before another.
 - A failure the script tolerates by design, such as a sample it skips, carries a one-line
@@ -435,21 +433,15 @@ changes only `model.yaml`. A test alone does not reach it.
 
 ## Every script
 
-- The module docstring opens with one sentence that says what the script does to which model:
-  `"""Cut YOLO26n at its raw one-to-one Detect heads, before the in-graph box decode and TopK."""`.
-  A script with a command line passes it to `argparse.ArgumentParser(description=__doc__)`, and
-  its docstring then shows one usable command and the output it writes. An import-only module,
-  such as `surgery.py`, `quantize.py` or a file under `scripts/utils/`, names its caller and
-  what it provides.
-- Keep a command copyable from both the Python file and its help. Use a raw docstring
-  with single backslashes for shell continuations. Explain unusual inputs in a sentence
-  before the command. For benchmarks, point to the DevKit setup in
-  [steps 7 and 8](../docs/getting-started.md#7-measure-performance) once. Leave the
-  installation instructions there. Keep the command, output path and model-specific
-  choices that affect reproduction. Omit example logs and scores. Use the same build
-  and paths across examples unless the stage needs a different one. Keep downloads outside
-  the source tree. Use quoted shell variables for local paths, such as
-  `--dataset "coco-2017-val=$dataset"`. A shell reads `<directory>` as redirection.
+- Keep the module docstring to 1–3 lines: one sentence saying what the script does to which
+  model, plus a pointer to `docs/getting-started.md` for setup and commands. An import-only
+  module names its caller and what it provides (`surgery.py` keeps its 1-line cut/rewrite
+  summary, `quantize.py` keeps its 1-line summary, and a file under `scripts/utils/` names its
+  caller). Do not repeat setup steps, shell commands, or example logs in module docstrings. Let
+  `argparse` and per-flag `help=` own CLI usage. Two concise exceptions keep extra
+  module-docstring lines: `accuracy.py` keeps its short evaluation-protocol summary, and
+  `baseline_accuracy.py` states which steps it shares with `accuracy.py` and which host steps
+  replace Neat.
 - Put imports, constants and types first. Follow them with the [entry functions](skills/models-write-scripts/references/workflow.md#names-ci-checks)
   and their helpers in call order.
 - In an executable script, put `main()` last, just above `if __name__ == "__main__":`.

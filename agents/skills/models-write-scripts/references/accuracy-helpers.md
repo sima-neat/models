@@ -1,20 +1,22 @@
 # `utils/accuracy_helpers.py`
 
-This helper holds all non-SiMa plumbing behind [`accuracy.py`](accuracy.md): CLI argument and
-`--mpk` parsing, `RunnerQueue`, CPU prefetching, progress logging, report assembly, dataset file
-parsing, format conversion (such as COCO row/stat builders), and scoring geometry (such as DOTA
-label parsing, Shapely overlap indexing, or YFCC100M intrinsics/pair readers). Pack those
-mechanics here across simple and complex models alike so `accuracy.py` stays short and shows only
-the evaluation protocol: dataset selection with `subset.sample`, the Neat prediction loop on the
-inference class's graph, scoring, and `main()`. It queues work on the graph `inference.py`
-configured and never configures one.
+This optional helper holds task- or model-specific non-SiMa plumbing behind
+[`accuracy.py`](accuracy.md) beyond `model_report.accuracy`: format conversion (such as COCO
+row/stat builders), dataset file parsing, scoring geometry (such as DOTA tiling/merge, Shapely
+overlap indexing, or YFCC100M intrinsics/pair readers), and custom multi-component queue plumbing.
+Reuse `model_report.accuracy` (`parse_accuracy_args`, `parse_mpk`, `parse_mpks`, `RunnerQueue`,
+`prefetched`, `log_progress`, `save_accuracy_report`) directly for generic CLI, `--mpk`, queue,
+prefetch, progress, and report mechanics so `accuracy.py` stays short and shows only the evaluation
+protocol: dataset selection with `subset.sample`, the Neat prediction loop on the inference class's
+graph, scoring, and `main()`. It queues work on the graph `inference.py` configured and never
+configures one.
 
 ## Interface
 
 | | |
 |---|---|
 | Callers | `accuracy.py` and [`baseline_accuracy.py`](baseline-accuracy.md) |
-| Import | `from utils.accuracy_helpers import RunnerQueue, coco_rows, parse_args, prefetched, save_report` |
+| Import | `from model_report.accuracy import RunnerQueue, log_progress, parse_accuracy_args, parse_mpk, prefetched, save_accuracy_report` plus `from utils.accuracy_helpers import coco_rows, coco_stats` when needed |
 | May import | the standard library, NumPy, `model_report`, and pure-host geometry packages such as Shapely. No PyNeat, ONNX, Torch or AFE at module level, because the baseline loads it on a host |
 | Takes | component handles, run options, loaders, classes, metric names and counts as arguments |
 | Returns | ordered results, parsed arguments, dataset records, converted rows or a saved report |
@@ -22,17 +24,18 @@ configured and never configures one.
 
 ## What goes here
 
+Reuse `model_report.accuracy` for standard CLI/`--mpk` parsing, single-runner `RunnerQueue`,
+`prefetched`, `log_progress`, and `save_accuracy_report`. Put only task- or model-specific
+plumbing here:
+
 | Move | Preferred name |
 |---|---|
-| CLI argument parsing and `--mpk` validation | `parse_args`, `parse_mpks` |
-| push, pull and pair results with their samples on one runner | `RunnerQueue` |
-| ordered loading on a bounded worker pool | `prefetched(load, items)` |
-| progress on stderr | `log_progress(count, total, started)` |
-| report assembly and stdout summary | `save_report` |
 | dataset file/manifest parsing, row conversion and low-level scoring geometry | `coco_rows`, `coco_stats`, `ground_truth`, `best_overlaps`, `window_image`, `merge`, `read_pairs`, `read_images` |
+| custom multi-component queue or buffer-pool plumbing beyond `model_report.accuracy.RunnerQueue` | named for what it coordinates |
 
-`RunnerQueue` takes the configured component and the `RunOptions` as arguments. It never builds a
-`ModelOptions` or imports PyNeat.
+`RunnerQueue` (from `model_report.accuracy`, or a custom multi-component variant) takes the
+configured component and `RunOptions` as arguments. It never builds a `ModelOptions` or imports
+PyNeat.
 
 ```python
 # Bad, in accuracy_helpers.py: a second graph whose settings can drift from inference.py's.
@@ -69,13 +72,15 @@ stats = run_evaluation(model, args)
 def collect_boxes() -> None:
     """Decode the oldest decoder result into COCO rows."""
     record, sample = decoder.pull()
-    boxes = model.decode_boxes(sample.tensors, record["width"], record["height"])
+    boxes = model.detections(sample.tensors, record["width"], record["height"])
     rows.append(coco_rows(boxes, record["id"]))
     log_progress(len(rows), len(records), started)
 ```
 
 ## When to omit it
 
+- `model_report.accuracy` already covers every non-SiMa mechanic `accuracy.py` needs. Omit
+  `utils/accuracy_helpers.py` altogether rather than adding a forwarding wrapper.
 - Several models need the same metric calculation without model-specific branches. It belongs in
   `tools/model_report/`, as `speech_error_rates` does. The dataset loop that calls it stays in the script.
 - `performance.py` needs the code. Each benchmark keeps its own helper, even when a few lines

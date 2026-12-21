@@ -33,11 +33,15 @@ lists their inputs. Read the code and that table before you change what a stage
 depends on.
 
 - A tooling change reruns a stage only when the changed file is in that stage's
-  tooling list in `fingerprints.py`. Conversion also hashes `tools/model_utils/convert.py`
-  for recipes that import it, because its `parse_arguments` selects the declared conversion
-  source and output directory, and `fetch_source` returns the verified file to the exporter.
-  A change needs a new conversion selection. Its output digest determines whether the
-  build can reuse a previous compilation.
+  tooling list in `fingerprints.py` or imported under an import-scoped rule. Conversion
+  hashes `tools/model_utils/convert.py` for recipes that import it, because its
+  `parse_arguments` selects the declared conversion source and output directory, and
+  `fetch_source` returns the verified file to the exporter. Both conversion and ONNX
+  compilation hash `tools/model_utils/onnx_graph.py` (`ONNX_GRAPH_TOOLING`) only for
+  models whose scripts import it, so editing it reruns only those conversions and ONNX
+  compiles and never LLiMa or Whisper. A conversion change needs a new conversion
+  selection. Its output digest determines whether the build can reuse a previous
+  compilation.
 - The ONNX opset, `onnx.opset` in `deps/manifest.json`, is a conversion input and
   an ONNX compile input. Changing it means Vulcan Model Convert for every
   conversion-backed model, and every ONNX build then recompiles.
@@ -166,21 +170,15 @@ later or never. Apply them while you write.
   fewer, because each sample adds compile time to every build. Check the quantization
   configuration to decide which components need a count. Validation checks only that a
   declared ONNX count is a positive integer.
-- **A stage script shows the SiMa workflow, and local helpers hold the rest.**
-  Each stage script (`convert.py`, `surgery.py`, `compile.py`, `quantize.py`, `accuracy.py`,
-  `performance.py`) exists to show customers how things are done at SiMa with the Model Compiler,
-  Neat Core and PyNeat, graph surgery, and the evaluation protocol. Pack supporting functions that
-  do not teach that SiMa workflow (such as config/export validation, ONNX graph indexing and
-  annotation plumbing, MPK byte-size tables and `audit_mpk`, fidelity report plumbing, subprocess
-  management, CLI argument parsing, dataset I/O, queues, runner plumbing, and report assembly) into
-  the stage's `scripts/utils/<stage>_helpers.py`. Keep direct AFE calls, `quantization_config`,
-  `apply_mixed_precision` region names, named graph rewrites, `Model.benchmark()`, clocks and
-  `TelemetryMonitor`, `subset.sample`, and evaluation choices visible in the stage script. Never
-  add a one-line wrapper that merely forwards identical arguments to one function.
-  A shared helper under `tools/` holds what every recipe does the same way, never a per-model
-  branch or flag, because editing a shared file recompiles or remeasures every model that hashes
-  it. [Shared and local helpers](references/architecture.md#shared-and-local-helpers) names the
-  shared modules and the stage each local helper belongs to.
+- **A stage script shows the SiMa workflow, and shared or optional local helpers hold the rest.**
+  Keep SiMa API calls, named graph rewrites, quantization and precision choices, `Model.benchmark()`,
+  clocks and `TelemetryMonitor`, and `subset.sample` visible in each stage script. Reuse generic
+  utilities in `tools/model_utils/` first, and add an optional `scripts/utils/<stage>_helpers.py`
+  only for remaining model-specific support mechanics, never as a trivial forwarding wrapper
+  ([shared and local helpers](references/architecture.md#shared-and-local-helpers),
+  [helpers.md](skills/models-write-scripts/references/helpers.md)). Delete `scripts/utils/__init__.py`
+  when no stage helper remains. Shared helpers under `tools/` hold zero per-model switches or flags,
+  because editing a shared file recompiles or remeasures every model that hashes it.
 - **Each size of a family is independent.** A size imports nothing from another size's folder.
   Its scripts and local helpers repeat a sibling's code where the steps agree, so a change to one
   size reruns that size alone. When a sibling needs the same fix, make it there too and count
@@ -204,13 +202,16 @@ later or never. Apply them while you write.
 - **Only `compile.py` and `quantize.py` use the Model Compiler.** Among a model's scripts, they
   hold every `afe` and `sima_utils` import and every use of a compiler object: wrapping
   calibration arrays in `InputName` and `DataGenerator`, running a quantized component, and
-  reading the precision it got. `calibration.py` returns plain arrays. `surgery.py` and the files
-  under `scripts/utils/` stay compiler-free too, so a reader finds each compiler step in two
-  files and accuracy, the baseline and host tests load the rest without the compiler. Host tests
-  also load `quantize.py`, so import the compiler inside its functions
-  ([host imports](skills/models-write-scripts/references/workflow.md#host-imports-stay-compiler-free)).
-  CI checks imports. Trace objects too. A [fidelity helper](skills/models-write-scripts/references/compile-helpers.md)
-  may pass a quantized model unchanged to `compare_with_onnx`.
+  reading the precision it got. `calibration.py` returns plain arrays. Follow
+  [host imports](skills/models-write-scripts/references/workflow.md#host-imports-stay-compiler-free)
+  for compiler-free modules, lazy AFE imports in `quantize.py`, and lean-venv top-level import
+  boundaries. `tests/test_script_interfaces.py` enforces both `afe`/`sima_utils` rules and
+  top-level `calibration`, `PIL`, `onnxsim`, and `onnxruntime` bans in `quantize.py` and
+  `utils/compile_helpers.py`. Review still checks transitive reachability and compiler objects
+  passed across calls: a
+  [fidelity helper](skills/models-write-scripts/references/compile-helpers.md) or
+  `model_utils.fidelity.measure_fidelity` may pass a quantized model unchanged to
+  `compare_with_onnx`.
 - **Every model exports at the opset `deps/manifest.json` sets.** An export passes
   `onnx_opset_version()` as its opset, and `validate_export` calls
   `require_onnx_opset_version(model)`, both from `model_registry.dependencies`. A model
@@ -221,8 +222,8 @@ later or never. Apply them while you write.
   of a failed compile and a local compile stays readable. A hard-coded level loses one of
   the two.
 - **Name a shared module once.** A fingerprint hashes a shared file's path with its
-  content, so renaming or moving `fidelity.py`, `images.py`, or `frame.py` recompiles or
-  remeasures every model that reads it.
+  content, so renaming or moving `onnx_graph.py`, `fidelity.py`, `images.py`, or `frame.py`
+  reruns every stage that hashes it.
 - **`tools/model_inputs/__init__.py` holds only its docstring.** `calibration.py` imports
   the package where OpenCV may be absent, and no fingerprint or test reads that file, so
   nothing reruns or catches an import added there.
@@ -236,8 +237,10 @@ later or never. Apply them while you write.
 ### Benchmark
 
 - **Board-only code stays in `inference.py`, `performance.py`, `accuracy.py`, or that
-  benchmark's own helper under `scripts/utils/`.** Pack non-SiMa benchmark mechanics (argument
-  parsing, dataset/file I/O, queues, runner/thread plumbing, and report assembly) into
+  benchmark's own helper under `scripts/utils/`.** Reuse `tools/model_report/accuracy.py`,
+  `tools/model_report/performance.py`, and
+  `frame.load_frame` for generic CLI, `--mpk`, 720p frame loading, queue, prefetch, progress, and
+  report plumbing, and pack remaining task- or pipeline-specific mechanics into optional
   `scripts/utils/accuracy_helpers.py` or `scripts/utils/performance_helpers.py` so the stage script
   keeps `subset.sample`, the evaluation protocol, `Model.benchmark()`, clocks, and
   `TelemetryMonitor` crisp and visible. Board-only code in a compile-stage module
@@ -263,11 +266,11 @@ later or never. Apply them while you write.
   needs another model to prepare an input, only the consuming CLI's `main()` runs the producer.
   Pass the prepared result explicitly to `infer()`. Keep the consumer usable
   and measurable without the producer. Follow the [composition guide](skills/models-write-scripts/references/inference.md#composing-models).
-- **Load one extracted package per class.** Each constructor takes one directory.
-  Keep the benchmark flags above. Use the exact verified component paths and
-  runtime files to present the same layout to the constructor. Keep that setup
-  outside timing and retain the files through the last runner or benchmark.
-  Never pick an arbitrary sibling archive. See [package loading](references/architecture.md#one-inference-pipeline).
+- **Load one extracted package per class.** Each constructor takes one directory and finds
+  its compressed MPK(s) with a short glob (`*_mpk.tar.gz` for one component, or per-component
+  `*_<component>_mpk.tar.gz` when a package ships multiple components). Keep the benchmark
+  flags above, stage verified paths outside timing, and retain the files through the last
+  runner or benchmark. See [package loading](references/architecture.md#one-inference-pipeline).
 - **Use one inference pipeline for the application and both benchmarks.** When
   adding or migrating a model, configure preprocessing, execution and decoding
   in the class ([one inference pipeline](references/architecture.md#one-inference-pipeline)).
@@ -310,10 +313,12 @@ later or never. Apply them while you write.
     end-to-end measurement: latency one frame at a time, throughput with the stages overlapped
     under `pyneat.TelemetryMonitor`, then `Model.benchmark` on each component
     ([dependent components](skills/models-write-scripts/references/performance.md#dependent-components)).
-- **Validate what the model owns.** Check customer inputs, package contents and model-specific
-  results that could silently corrupt predictions. Rely on a documented runtime guarantee
-  when it covers the same case. Keep a check if removing it would hide or delay a failure
-  or make the error harder to understand.
+- **Validate only real runtime footguns.** Guard against silent corruption and PyNeat
+  requirements: HWC `uint8` image layout, `max_frame_width`/`max_frame_height` capacity,
+  writable C-contiguous positive-stride arrays, `np.isfinite` outputs, and hardware source
+  limits (`4096 px`). Skip defensive library trivia (`.zip` hints, build-prefix parsing,
+  `bool` subclass checks, `setflags(write=False)`). Rely on PyNeat and standard libraries for
+  ordinary argument errors.
 - **Keep the baseline a separate reference run.** Every ONNX model that declares `accuracy`
   has `baseline_accuracy.py`, even before `model.yaml` records a baseline score. It scores
   the converted ONNX graph, or the pinned graph when there is no conversion. Its docstring
@@ -324,7 +329,7 @@ later or never. Apply them while you write.
   unchanged unless the change is about them. A person reviews `baseline_accuracy.py`'s
   `reference.json` and `reference-metrics.yaml` before the entry enters `model.yaml`
   with `origin: baseline`. That entry is an ONNX model's only reference score, for the
-  model browser and the 8% check; a published score never stands in for it. Published
+  model browser and the 8% check. A published score never stands in for it. Published
   scores may stay as diagnostics of conversion, surgery or runtime differences.
   `tests/tests.yaml` takes its expected values from the build's DevKit reports instead.
   Keep the evaluation steps and settings in each `baseline_accuracy.py`. Reuse the sample

@@ -66,20 +66,20 @@ model.yaml + verified upstream source
 ```
 
 A model with a pinned compiler-ready ONNX and no conversion starts at the checked graph. CI checks
-only the generic public names each file defines; review judges the engineering
+only the generic public names each file defines, and review judges the engineering
 ([names CI checks](../skills/models-write-scripts/references/workflow.md#names-ci-checks)).
 
 | File | Owns | Reruns when edited |
 |---|---|---|
-| `convert.py`, `utils/convert_helpers.py` | Selecting and verifying the source, the upstream export, export checks, the call to `surgery.prepare_model`, the comparison with the upstream outputs, and writing `conversion.outputs` in order | conversion |
-| `surgery.py`, `utils/surgery_helpers.py` | Structural rewrites, cuts and component splits, their tensor interfaces, and checks before and after each mutation. A PyTorch rewrite can load the verified checkpoint before export. No command line in the pipeline; CLIP ViT-B/16 and SigLIP 2 keep a maintenance command that regenerates their committed text-encoder check file | conversion and compile |
+| `convert.py`, optional `utils/convert_helpers.py` | Selecting and verifying the source, the upstream export, export checks, the call to `surgery.prepare_model`, the comparison with the upstream outputs, and writing `conversion.outputs` in order. Reuses `model_utils.onnx_graph` before creating a local helper | conversion |
+| `surgery.py`, optional `utils/surgery_helpers.py` | Structural rewrites, cuts and component splits, their tensor interfaces, and checks before and after each mutation. A PyTorch rewrite can load the verified checkpoint before export. No command line in the pipeline. CLIP ViT-B/16 and SigLIP 2 keep a maintenance command that regenerates their committed text-encoder check file. Reuses `model_utils.onnx_graph` before creating a local helper | conversion and compile |
 | `calibration.py` | Sample selection and preprocessing. `prepare_calibration_data` returns plain arrays and never touches the compiler. Host preprocessing other stages share, such as an image transform a conversion check or a benchmark reuses | compile, and each conversion or benchmark that imports it |
-| `quantize.py` | `quantization_config(parameters)`, optional `apply_mixed_precision(model, profile_id)` (marks a copy and returns the model unchanged for any other profile) or Q/DQ graph quantization, `require_mixed_precision` (post-quantization AFE precision verification), and `quantize_cpu_graph`. Import-only | compile |
-| `compile.py`, `utils/compile_helpers.py` | One build profile: its component parameters, the compiler load, quantize, verify and compile calls, wrapping calibration arrays in compiler input types, and `quantized.execute`. Only `compile.py` and `quantize.py` [use the compiler](../rules.md#compile). `utils/compile_helpers.py` holds MPK byte-size tables and `audit_mpk`, fidelity report plumbing, subprocess and file handoff, and generic ONNX graph indexing and precision-hint helpers for `quantize.py` | compile |
+| `quantize.py` | `quantization_config(parameters)`, optional `apply_mixed_precision(model, profile_id)` (marks a copy and returns the model unchanged for any other profile) or Q/DQ graph quantization, `require_mixed_precision` (post-quantization AFE precision verification with lazy `QuantizationPrecision` import), and `quantize_cpu_graph`. Import-only | compile |
+| `compile.py`, optional `utils/compile_helpers.py` | One build profile: its component parameters, the compiler load, quantize, verify and compile calls, wrapping calibration arrays in compiler input types, and `quantized.execute`. Only `compile.py` and `quantize.py` [use the compiler](../rules.md#compile). Reuses `tools/model_utils/` directly ([module map](#toolsmodel_utils)). Optional `utils/compile_helpers.py` holds only model-specific support beyond them | compile |
 | `inference.py` | The standalone class and CLI ([one inference pipeline](#one-inference-pipeline)) | each benchmark that imports it |
-| `accuracy.py`, `utils/accuracy_helpers.py` | Dataset split, `subset.sample`, metrics, denominators, `load_dataset`, `predict`, and `evaluate`. `utils/accuracy_helpers.py` holds CLI argument parsing, queues, prefetching, progress logging, format conversion, dataset/geometry I/O, and report assembly | accuracy |
-| `performance.py`, `utils/performance_helpers.py` | Constants, sample input choice, untimed `infer()` precheck, `BenchmarkOptions` and `model.benchmark()` (or `perf_counter()` and `TelemetryMonitor` for dependent pipelines), and `workload` with `Not timed:`. `utils/performance_helpers.py` holds CLI argument parsing, frame loading boilerplate, runner/thread plumbing, and report assembly | performance |
-| `baseline_accuracy.py` | The source-model reference run on a host; `baseline_accuracy.py` writes a candidate `reference_metrics` entry for review | nothing |
+| `accuracy.py`, optional `utils/accuracy_helpers.py` | Dataset split, `subset.sample`, metrics, denominators, `load_dataset`, `predict`, and `evaluate`. Reuses `model_report.accuracy` for generic CLI, `--mpk`, queue, prefetch, progress, and report plumbing. Optional `utils/accuracy_helpers.py` holds only task- or model-specific mechanics beyond it (such as format conversion, dataset parsers, or scoring geometry) | accuracy |
+| `performance.py`, optional `utils/performance_helpers.py` | Constants, sample input choice, untimed `infer()` precheck, `BenchmarkOptions` and `model.benchmark()` (or `perf_counter()` and `TelemetryMonitor` for dependent pipelines), and `workload` with `Not timed:`. Reuses `model_report.performance` and `frame.load_frame` for generic CLI, `--mpk`, and 720p frame loading. Optional `utils/performance_helpers.py` holds only model- or pipeline-specific mechanics beyond them (such as runtime staging or dependent runner threads) | performance |
+| `baseline_accuracy.py` | The source-model reference run on a host, writing a candidate `reference_metrics` entry for review | nothing |
 
 Before moving code between these files, list every consumer of what moves: `calibration.py`
 can serve a conversion check, the compile, a benchmark and the baseline at once. The
@@ -94,43 +94,22 @@ Three places hold code that is not a recipe step:
 - **`tools/model_registry`** owns the lifecycle: `model.yaml` loading, source verification,
   fetching, fingerprints, CI and publication. Board scripts never import it.
 - **`tools/model_utils`** holds the script mechanics every recipe shares
-  ([module map](#toolsmodel_utils)): conversion argument parsing and source and output
-  handling, compile argument parsing, component parameters, the compiler log level,
-  `temporary_build_dir()`, `find_one_mpk(directory)` and the MPK manifest, and the fidelity
-  comparison and report. It runs in the conversion or Model Compiler environment, never on a
-  DevKit.
-- **`models/<model_id>/scripts/utils/`** holds local helpers, one file per stage
-  (`convert_helpers.py`, `surgery_helpers.py`, `compile_helpers.py`, `accuracy_helpers.py`,
-  `performance_helpers.py`) beside an `__init__.py` that holds only its docstring. A stage script
-  exists to show customers how things are done at SiMa (using SiMa's Model Compiler, Neat Core
-  and PyNeat, graph surgery, and the evaluation protocol). Pack every supporting function that
-  does not teach that SiMa workflow into that stage's helper file so the stage script stays
-  short, crisp, and crystal clear:
-  - `convert_helpers.py`: config validation, synthetic-input generation, `onnxsim.simplify`
-    constant folding, `validate_export`, ONNX Runtime session plumbing, output comparison and
-    pairing, and checkpoint key remapping.
-  - `surgery_helpers.py`: ONNX graph indexing (`GraphIndex`), `require` guards, node/pattern
-    matching, shape inference and freezing, subgraph extraction, `splice`/`prune`/wiring,
-    constant-folding plumbing, and post-rewrite graph validation. Reruns the same stages as
-    `surgery.py`.
-  - `compile_helpers.py`: MPK byte-size tables and `audit_mpk`, `measure_fidelity` (passing an
-    opaque quantized model unchanged to `compare_with_onnx` and `write_fidelity_report`),
-    `run_in_subprocess`, sample/reference/output handoff, prompt caching, and generic ONNX graph
-    indexing and precision-hint insertion mechanics used by `quantize.py`. Contains zero `afe`
-    or `sima_utils` imports and zero `.quantize()`, `.compile()`, or `.execute()` calls.
-  - `accuracy_helpers.py`: `parse_args`, `parse_mpks`, `save_report`, `RunnerQueue`, `prefetched`,
-    `log_progress`, format conversion, and file/dataset/geometry I/O. Zero `pyneat` or AFE at
-    module level.
-  - `performance_helpers.py`: `parse_args`, `parse_mpks`, seeded frame loading boilerplate,
-    `save_report`, `queued_runners`, `push`, `drain`, `run_together`, `Throughput`, `core_report`,
-    and package/runner staging.
-  Each file is an input of its own stage only (and `surgery_helpers.py` of conversion and
-  compile), so editing an accuracy helper remeasures accuracy and nothing else. Never add a
-  one-line forwarding wrapper, and never hide direct AFE calls, `Model.benchmark()`,
-  `perf_counter()`/`TelemetryMonitor`, or `subset.sample` inside a helper. `inference.py` stays
-  standalone and imports none of them.
-  [helpers.md](../skills/models-write-scripts/references/helpers.md) owns which script may
-  import which helper and how to move one.
+  ([module map](#toolsmodel_utils)): conversion CLI and source handling (`convert.py`), compiler-free
+  ONNX graph and export utilities (`onnx_graph.py`), compile CLI, parameters, log level, build dir,
+  MPK audits, and subprocess workers (`compile.py`), and fidelity comparison and reporting
+  (`fidelity.py`). It runs in the conversion or Model Compiler environment, never on a DevKit.
+- **`models/<model_id>/scripts/utils/`** holds **optional** stage helpers (`convert_helpers.py`,
+  `surgery_helpers.py`, `compile_helpers.py`, `accuracy_helpers.py`, `performance_helpers.py`)
+  beside a docstring-only `__init__.py`, deleted when no stage helper remains. Create a helper only
+  for model- or task-specific support beyond `tools/model_utils/`, `model_report.accuracy`,
+  `model_report.performance`, and
+  `frame.load_frame`, never as a trivial forwarding wrapper. Each file is an
+  input of its own stage only (and `surgery_helpers.py` of conversion and compile), so editing an
+  accuracy helper remeasures accuracy and nothing else. Follow
+  [helpers.md](../skills/models-write-scripts/references/helpers.md) for the exact boundaries and
+  [host imports](../skills/models-write-scripts/references/workflow.md#host-imports-stay-compiler-free)
+  for compiler-free and lean-venv import rules. `inference.py` stays standalone and imports none of
+  them.
 
 A shared helper holds identical semantics with real consumers. It takes no model-specific
 switch, forwarding layer, base class or registration framework, because a branch for one model
@@ -223,8 +202,9 @@ tests/                     repository-wide tests, browser tests in tests/browser
 tools/model_registry/      the model-registry command and the shared lifecycle code
 tools/model_utils/         conversion, compile, and fidelity mechanics that model scripts share
 tools/model_report/        the report writer and metric vocabulary used on the DevKit
-tools/model_inputs/        the image listing, subset draw, package staging, benchmark frame,
-                           and FLEURS, LibriSpeech, and GenAI transcription helpers model scripts share
+tools/model_inputs/        the image listing, subset draw, package staging, benchmark frame and
+                           plumbing, and FLEURS, LibriSpeech, and GenAI transcription helpers model
+                           scripts share
 website/                   the Docusaurus site and the scripts that assemble the portal
 ```
 
@@ -291,14 +271,17 @@ stage of every model that hashes it.
 | Module | Owns |
 | --- | --- |
 | `convert.py` | What every model's `convert.py` shares: its command line and verified source path. Each conversion that imports this module fingerprints it. Other shared conversion tooling follows the version rule in [rules.md](../rules.md#stages-and-fingerprints). |
-| `compile.py` | What every model's `compile.py` shares: its command line (`parse_arguments`), one component's build parameters (`component_parameters`), the log level it passes to the Model Compiler (`compiler_log_level`), `temporary_build_dir()`, `find_one_mpk(directory)`, the MPK member names and manifest (`read_mpk_manifest`), and the single-MLA-segment check a model calls with its own interface and output kernel (`audit_single_mla_mpk`). It runs in the Model Compiler environment, and every ONNX compile fingerprint hashes it. |
-| `fidelity.py` | The numerical fidelity measurement: running samples through the ONNX source and the quantized graph (`compare_with_onnx`), and the report's metrics and `fidelity.json` (`write_fidelity_report`, `fidelity_report`). It runs in the Model Compiler environment, and the compile fingerprint hashes it only for a model that declares `numerical_fidelity`. |
+| `onnx_graph.py` | Generic, compiler-free ONNX graph and export utilities (`shapes`, `rename_value`, `prune`, `finalize_graph`, `fold_constants`, `validate_export`, `open_session`, `synthetic_input`, `GraphIndex`, `index_graph`). Zero `afe` or `sima_utils` imports, and lazy-imports `onnxsim` and `onnxruntime` inside `fold_constants` and `open_session`. Hashed import-scoped (`ONNX_GRAPH_TOOLING`) in both conversion and ONNX compile fingerprints (never LLiMa or Whisper). |
+| `compile.py` | What every model's `compile.py` shares: its command line (`parse_arguments`), one component's build parameters (`component_parameters`), the log level it passes to the Model Compiler (`compiler_log_level`), `temporary_build_dir()`, `find_one_mpk(directory)`, the MPK member names and manifest (`read_mpk_manifest`), single-MLA audits (`audit_single_mla_mpk`, `audit_float32_single_mla_mpk`), and spawned compile subprocesses (`run_in_subprocess`). It runs in the Model Compiler environment, and every ONNX compile fingerprint hashes it. |
+| `fidelity.py` | The numerical fidelity measurement: running samples through the ONNX source and the quantized graph (`compare_with_onnx`), writing `fidelity.json` (`write_fidelity_report`, `fidelity_report`), and the single-input combined wrapper (`measure_fidelity`). It runs in the Model Compiler environment, and the compile fingerprint hashes it only for a model that declares `numerical_fidelity`. |
 
 ### `tools/model_report`
 
 | Module | Owns |
 | --- | --- |
 | `__init__.py` | Building `model-report.json` from what Core returned: `from_performance`, which also takes each component measured alone, `from_component_performance`, `from_accuracy`, which takes the runtime MoLE reports for an LLM or VLM, and `from_generation` for LLiMa. Also `log`, which a benchmark script prints its progress with. |
+| `accuracy.py` | Generic accuracy-stage CLI (`parse_accuracy_args`), `--mpk` validation (`parse_mpk`, `parse_mpks`), `RunnerQueue`, `prefetched`, `log_progress`, and `save_accuracy_report`. Imports only the Python standard library and `model_report`, so host baselines can import `accuracy.py` without PyNeat, OpenCV, or NumPy. Hashed import-scoped (`ACCURACY_HELPER_TOOLING`) into `accuracy` fingerprints only. |
+| `performance.py` | Generic performance-stage CLI (`parse_performance_args`, `parse_multi_performance_args`) and `--mpk` validation (`parse_mpk`, `parse_mpks`). Imports only the Python standard library. Hashed import-scoped (`PERFORMANCE_HELPER_TOOLING`) into `performance` fingerprints only. |
 | `board_telemetry.py` | Sentinel traces around measured inference, summarized like Core's telemetry, and stopping a recording a killed benchmark left active (`stop_active_recording`). |
 | `onnx_baseline.py` | Host inputs, ONNX Runtime provider, file hashes and candidate reference scores. |
 | `preproc.py`, `boxdecode.py` | Generic host versions of Neat's preprocessing and BoxDecode for baselines. The model's script passes the parameters. No stage fingerprint includes them, so [refresh the affected references](ci-flow.md#reference-accuracy) by hand. |
@@ -309,7 +292,7 @@ stage of every model that hashes it.
 | `speech_performance.py` | Timing a speech recognition model: warm-up and timed passes over the recordings with board telemetry (`measure_transcription`), and the performance report with `rtfx`, the latency of one step, and the feature, encoder, and decoder latency of that step when the model times them, without throughput (`report`). `ModelWithoutExecutionPlan` stands in for a component Core can export no plan for. Hashed only into the performance fingerprints of models with the task `automatic_speech_recognition`. |
 | `speech_accuracy.py` | The loop a speech model's `accuracy.py` runs over its recordings (`transcribe_recordings`). Hashed with the scorer. |
 | `speech_transcript.py` | What the shared speech modules ask of a model: `transcribe(audio)` yields a `Step` after each step, with the text so far, the seconds it took, and the seconds of its `STAGES`. `StageClock` times the stages inside the model's `transcribe`, or the whole step for a model that cannot time them apart (`step_without_stages`), and `final_transcript` reads the last step's text. Hashed into both speech tooling lists. |
-| `speech_timing.py` | `timed_transcribe` wraps the plain-text `transcribe(audio, *, on_stage_end=None)` of an ONNX speech model's `scripts/inference.py` in timed `Step` values, with one `StageClock` per recording; a model that reports no stage boundary gets whole-step time only. Hashed into both benchmark fingerprints of the stage scripts that import it (`SPEECH_TIMING_TOOLING`), and no other. |
+| `speech_timing.py` | `timed_transcribe` wraps the plain-text `transcribe(audio, *, on_stage_end=None)` of an ONNX speech model's `scripts/inference.py` in timed `Step` values, with one `StageClock` per recording. A model that reports no stage boundary gets whole-step time only. Hashed into both benchmark fingerprints of the stage scripts that import it (`SPEECH_TIMING_TOOLING`), and no other. |
 | `speech_error_rates.py` | Scoring speech recognition transcripts: one text normalization per language, then corpus word and character error rates (`wer`, `wer_as_written`, `cer`), which `error_rates` returns together. Hashed only into the accuracy fingerprints of models that must report `wer`, `wer_as_written` or `cer`. |
 | `english_normalizer.py`, `english_spelling.json` | Whisper's English text normalizer and its British-American spelling map, which `speech_error_rates.py` scores English with. Hashed with it. |
 | `metrics.json` | The one metric vocabulary: each metric's stage, label, unit, direction, Vulcan measurement name (`registry_name`), and whether a performance report requires it. A speech recognition report requires `REQUIRED_SPEECH_PERFORMANCE_METRICS` in `report_publication.py` instead. |
@@ -321,7 +304,7 @@ stage of every model that hashes it.
 | `images.py` | Listing a dataset's images from its directory or tar archive (`image_names`) and reading the named ones (`read_images`). It needs only the Python standard library. It is in `COMPILE_TOOLING`, so an edit recompiles every ONNX build, including those whose `calibration.py` does not import it. |
 | `subset.py` | `sample` selects all items or a seeded draw in population order. Every accuracy stage hashes this module. |
 | `package.py` | `runtime_directory` finds runtime files in supplied resources, a package or a local build. `model_package` reuses a matching folder or temporarily links the selected files into one package through the last measurement. |
-| `frame.py` | The 720p benchmark frame of an image model: `read_rgb`, `letterbox_to_720p`, and the frame size. It needs OpenCV and NumPy, and a performance fingerprint hashes it for a model that PyNeat measures. |
+| `frame.py` | The 720p benchmark frame of an image model: `read_rgb`, `letterbox_to_720p`, `load_frame`, and the frame size. It needs OpenCV and NumPy, and a performance fingerprint hashes it for a model that PyNeat measures. |
 | `genai_transcription.py` | Transcribing with a deployment loaded in Neat's GenAI server: `TranscriptionServer` starts the server on a free local port and sends each recording as one PCM16 WAV request (`wav_upload`, `transcription_request`). It imports PyNeat when it starts the server. Hashed into both benchmark fingerprints of a speech model packaged as a deployment folder (`GENAI_TRANSCRIPTION_TOOLING`). |
 | `fleurs.py` | The test split of a FLEURS dataset: its recordings in filename order (`recordings`), the seeded `--limit` sample (`sample`), which draws the way `subset.sample` does, the first recordings that hold 30 s for a performance run (`performance_recordings`), the clips of consecutive recordings that fit a fixed window, for a model that transcribes one window per request (`window_clips`), and a recording's samples from its PCM16 or float32 WAV (`read_audio`). It needs NumPy. Hashed into both speech tooling lists. |
 | `librispeech.py` | The test-other split of a LibriSpeech dataset in its own layout: its recordings in utterance order with each chapter's transcripts (`recordings`) and a recording's samples from its 16 kHz mono PCM16 WAV (`read_audio`). It needs NumPy. Hashed into the accuracy fingerprint of a model whose accuracy datasets include `librispeech` (`DATASET_READER_TOOLING`), and no other. |
@@ -350,11 +333,11 @@ the truth for what each fingerprint hashes:
 
 | Fingerprint | Built from |
 | --- | --- |
-| ONNX compile | The profile's projection of `model.yaml` (sources, parameters, calibration pin, `numerical_fidelity`, `resources`), the compiler identity, the files in `COMPILE_TOOLING`, `tools/model_utils/fidelity.py` for a model that declares `numerical_fidelity`, and the model's compile-stage scripts: `compile.py`, `surgery.py`, `calibration.py`, `quantize.py`, `utils/compile_helpers.py`, `utils/surgery_helpers.py`, and any other compile-only file under `scripts/` ([model scripts](#model-scripts)). |
+| ONNX compile | The profile's projection of `model.yaml` (sources, parameters, calibration pin, `numerical_fidelity`, `resources`), the compiler identity, the files in `COMPILE_TOOLING`, `tools/model_utils/fidelity.py` for a model that declares `numerical_fidelity`, `tools/model_utils/onnx_graph.py` (`ONNX_GRAPH_TOOLING`) when imported by the model's compile-stage scripts (never LLiMa or Whisper), and the model's compile-stage scripts: `compile.py`, `surgery.py`, `calibration.py`, `quantize.py`, optional `utils/compile_helpers.py` and `utils/surgery_helpers.py`, and any other compile-only file under `scripts/` ([model scripts](#model-scripts)). |
 | LLiMa compile | Checkpoint content, target, the component's `parameters`, and the compiler identity. No script or shared file. |
-| performance | Also `PERFORMANCE_TOOLING`, the profile's optional `benchmark_baseline` and its compile fingerprint, plus conditional `PACKAGE_INPUT_TOOLING` (`package.py`) and `SPEECH_TIMING_TOOLING` (`speech_timing.py`) when imported. PyNeat adds `FRAME_TOOLING` and, for profiles selected for accuracy, the name and digest of the first accuracy dataset, including for Whisper. MoLE adds `LLIMA_PERFORMANCE_TOOLING` and uses no dataset. Speech recognition adds `SPEECH_PERFORMANCE_TOOLING`. |
-| accuracy | Also `ACCURACY_TOOLING`, the metrics each dataset requires for the model's tasks, the applicable readers in `DATASET_READER_TOOLING`, and conditional `PACKAGE_INPUT_TOOLING` (`package.py`) and `SPEECH_TIMING_TOOLING` (`speech_timing.py`) when imported. A dataset that requires `wer`, `wer_as_written` or `cer` adds `SPEECH_ACCURACY_TOOLING`. MoLE adds `LLIMA_ACCURACY_TOOLING`. |
-| conversion | `conversion.source`, `conversion.outputs`, `onnx.opset`, `FINGERPRINT_VERSION`, `convert.py`, `requirements-convert.txt`, `utils/convert_helpers.py`, each model script `convert.py` imports (including nested local helpers such as `utils/surgery_helpers.py`, `surgery.py` or `calibration.py`), and `tools/model_utils/convert.py` when imported. |
+| performance | Also `PERFORMANCE_TOOLING`, the profile's optional `benchmark_baseline` and its compile fingerprint, plus conditional `PACKAGE_INPUT_TOOLING` (`package.py`), `PERFORMANCE_HELPER_TOOLING` (`model_report/performance.py`), and `SPEECH_TIMING_TOOLING` (`speech_timing.py`) when imported. PyNeat adds `FRAME_TOOLING` and, for profiles selected for accuracy, the name and digest of the first accuracy dataset, including for Whisper. MoLE adds `LLIMA_PERFORMANCE_TOOLING` and uses no dataset. Speech recognition adds `SPEECH_PERFORMANCE_TOOLING`. |
+| accuracy | Also `ACCURACY_TOOLING`, the metrics each dataset requires for the model's tasks, the applicable readers in `DATASET_READER_TOOLING`, and conditional `PACKAGE_INPUT_TOOLING` (`package.py`), `ACCURACY_HELPER_TOOLING` (`model_report/accuracy.py`), and `SPEECH_TIMING_TOOLING` (`speech_timing.py`) when imported. A dataset that requires `wer`, `wer_as_written` or `cer` adds `SPEECH_ACCURACY_TOOLING`. MoLE adds `LLIMA_ACCURACY_TOOLING`. |
+| conversion | `conversion.source`, `conversion.outputs`, `onnx.opset`, `FINGERPRINT_VERSION`, `convert.py`, `requirements-convert.txt`, optional `utils/convert_helpers.py`, each model script `convert.py` imports (including nested local helpers such as `utils/surgery_helpers.py`, `surgery.py` or `calibration.py`), and `tools/model_utils/convert.py` and `tools/model_utils/onnx_graph.py` (`ONNX_GRAPH_TOOLING`) when imported. |
 
 [What a change reruns](../../docs/adding-a-model.md#9-know-what-a-change-reruns) lists each
 kind of change and the stages it reruns. Keep it in step with the code.

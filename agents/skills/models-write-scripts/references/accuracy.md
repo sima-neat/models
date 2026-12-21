@@ -35,10 +35,10 @@ as a single call to `infer()`. Compare both paths on the same input before scori
 
 ## Evaluation protocol
 
-After the command, give a short protocol and its source. Omit setup steps and
-implementation details like function names. Keep the training
-conventions that affect evaluation, the split and sampling unit, the transforms, the decoding,
-the metric definitions, and every intentional deviation from the reference protocol.
+Keep the module docstring short: one sentence on what the script scores, a pointer to
+`docs/getting-started.md`, and a concise protocol summary (split, sampling unit, transforms,
+decoding, metrics, and any intentional deviation from the reference protocol). Omit duplicated
+setup steps, shell commands, and function names.
 
 Choose the inference defaults from the original evaluation protocol. Check that the
 candidate limit and score threshold preserve recall before comparing precision profiles.
@@ -58,11 +58,13 @@ EdgeTAM does in `score_sequences`. COCO evaluation needs all detections together
 Keep scoring helpers available to the baseline on hosts without PyNeat.
 
 Parse arguments and verified component paths → load and sample the dataset → open the model on
-the staged package → predict → evaluate → save. Pack non-SiMa plumbing (`parse_args`, `parse_mpks`,
-`save_report`, `RunnerQueue`, `prefetched`, `log_progress`, format conversion such as `coco_rows`
-and `coco_stats`, dataset file parsers, and low-level scoring geometry such as Shapely overlap
-lookups or camera intrinsics) into [`utils/accuracy_helpers.py`](accuracy-helpers.md) and import
-them in `accuracy.py`. Keep these steps visible in `accuracy.py`:
+the staged package → predict → evaluate → save. Reuse `model_report.accuracy`
+(`parse_accuracy_args`, `parse_mpk`, `parse_mpks`, `RunnerQueue`, `prefetched`, `log_progress`,
+`save_accuracy_report`) for generic CLI, `--mpk`, queue, prefetch, progress, and report plumbing,
+and pack only remaining task- or model-specific mechanics (format conversion such as `coco_rows`
+and `coco_stats`, dataset file parsers, DOTA tiling, or low-level scoring geometry such as Shapely
+overlap lookups or camera intrinsics) into optional [`utils/accuracy_helpers.py`](accuracy-helpers.md).
+Keep these steps visible in `accuracy.py`:
 
 - `load_dataset(...)` builds the population the protocol scores, in a fixed order, and draws from
   it with `subset.sample` ([sampling](#sampling)).
@@ -183,8 +185,8 @@ Use every sampled image ID when scoring, including images for which the model fo
 
 ```python
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    mpk = parse_mpks(args.mpk)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
     ground_truth, image_ids, available, categories = load_dataset(args.dataset_dir, args.limit)
     records = ground_truth.loadImgs(image_ids)
@@ -194,15 +196,18 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    save_report(
-        args,
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
         stats,
         split=IMAGES,
         evaluated_samples=len(image_ids),
         available_samples=available,
-        detections=len(detections),
-        inference_seconds=inference_seconds,
-        scoring_seconds=scoring_seconds,
+        details={
+            "detections": len(detections),
+            "inference_seconds": round(inference_seconds, 1),
+            "scoring_seconds": round(scoring_seconds, 1),
+        },
     )
 
     return 0

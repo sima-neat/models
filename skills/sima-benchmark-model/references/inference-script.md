@@ -5,9 +5,9 @@ For [image matching](#match-two-images), keep both scripts and use the module
 command below, including for `--help`. For one model, [get the matching
 script](#get-the-matching-script). Unzip one
 build into an empty folder. Pass that folder as `--model-package-dir` or
-as the first argument of the Python class. Leave the MPKs compressed with
-their original names and keep the runtime folders in place, because each class
-finds its MPKs by name. Copy the script
+as the first argument of the Python class. Leave the MPKs compressed (for
+multi-component models keep each component suffix such as `_backbone_mpk.tar.gz`)
+and keep the runtime folders in place. Copy the script
 separately. Each example uses the script for that model. You do not need
 the Models tools, a dataset or a report writer.
 

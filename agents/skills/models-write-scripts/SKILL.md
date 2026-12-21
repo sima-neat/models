@@ -13,14 +13,11 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
 
 1. Read [`coding-style.md`](../../coding-style.md) through
    [Every script](../../coding-style.md#every-script). It applies to every file below.
-2. For an ONNX model, read [workflow.md](references/workflow.md) to see which script owns each
-   step and which stages a file reruns. Before editing a script or moving code, read
-   [helpers.md](references/helpers.md#when-to-extract). Keep each stage script focused on how
-   things are done at SiMa (upstream export, compiler surgery, AFE quantization and compilation,
-   Neat graph setup, Core benchmarking, and evaluation scoring). Pack mechanics that do not teach
-   that flow into the stage's `scripts/utils/<stage>_helpers.py` and import them. Only
-   `compile.py` and `quantize.py` use the Model Compiler (AFE). Check which stages and models a
-   future edit would affect.
+2. For an ONNX model, read [workflow.md](references/workflow.md) for stage ownership and reruns,
+   and [helpers.md](references/helpers.md) for shared `tools/model_utils/` utilities, optional
+   `scripts/utils/<stage>_helpers.py`, and import boundaries. Keep each stage script focused on the
+   SiMa workflow. Only `compile.py` and `quantize.py` use the Model Compiler (AFE). Check which
+   stages and models a future edit would affect.
 3. Read the guide for each script you will touch:
 
    | Script | Guide |
@@ -84,18 +81,14 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
      and asynchronous throughput. Check [which calls to measure](references/performance.md#what-to-time).
    - **Host baseline** keeps the evaluation steps and model choices in `baseline_accuracy.py`.
      [Share the math and ONNX utilities](references/baseline-accuracy.md#sharing-host-code).
-2. Keep `main()` short and last. Use the [standard step names](references/workflow.md#standard-step-names)
-   for the steps the model has. Keep every stage script concise by packing CLI parsing, file and
-   dataset I/O, ONNX validation and indexing plumbing, subprocess or thread management, MPK byte
-   tables, format conversion, and report assembly into `scripts/utils/<stage>_helpers.py`. Skip
-   1-line wrappers that only forward identical arguments.
-3. Keep each decision in the script that owns it ([workflow.md](references/workflow.md)):
-   precision marks, Q/DQ range overrides, and post-quantization precision verification
-   (`require_mixed_precision`) in `quantize.py`, never in `surgery.py` or `compile.py`, sample
-   choice in `calibration.py`, and wrapping, quantizing, executing and compiling with AFE in
-   `compile.py`. `calibration.py` returns plain arrays. It, `surgery.py` and every helper contain
-   no compiler import. `quantize.py` imports AFE only inside functions (`quantization_config`,
-   `require_mixed_precision`).
+2. Keep `main()` short and last, and use the [standard step names](references/workflow.md#standard-step-names)
+   for the steps the model has. Reuse `tools/model_utils/` before adding an optional
+   `scripts/utils/<stage>_helpers.py` ([helpers.md](references/helpers.md#when-to-extract)).
+3. Keep each decision in its owning script ([workflow.md](references/workflow.md)):
+   precision marks, Q/DQ overrides, `require_mixed_precision`, and `quantize_cpu_graph` in
+   `quantize.py`, sample choice in `calibration.py` (returning plain arrays), and AFE wrapping,
+   quantization, execution, and compilation in `compile.py`. Keep compiler and heavy imports out of
+   host and conversion paths ([host imports](references/workflow.md#host-imports-stay-compiler-free)).
 4. When a helper moves, update every caller in the same change, including baselines,
    siblings and tests, and search for the old name afterwards. Import a helper only from its own
    stage ([stage ownership](references/helpers.md#stage-ownership)).
