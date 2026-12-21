@@ -64,6 +64,11 @@ export const ACCURACY_METRIC_LABELS = {
   wer: "WER",
   wer_as_written: "WER as written",
   cer: "CER",
+  gsm8k_exact_match: "GSM8K exact match",
+  realworldqa_accuracy: "RealWorldQA accuracy",
+  ifeval_prompt_strict_accuracy: "IFEval prompt-level strict accuracy",
+  ocrbench_accuracy: "OCRBench score",
+  mmstar_accuracy: "MMStar accuracy",
 };
 
 // Accuracy metrics with non-default units, directions or display settings; matches metrics.json.
@@ -126,10 +131,11 @@ export function orderedMetricNames(names) {
   return [...names].sort((left, right) => rank(left) - rank(right));
 }
 
-// Who measured a reference score: the source model's authors, or the model's FP32 baseline script on the
+// Who measured a reference score: the source model's authors, or the model's baseline script on the
 // package's own inputs. Each is labelled apart, so a baseline never reads as the authors' claim.
 export const REFERENCE_ORIGINS = {
   published: { label: "Published", phrase: "published score", title: "Published scores", id: "published-scores" },
+  baseline: { label: "Baseline", phrase: "baseline", title: "Baseline", id: "baseline-scores" },
   fp32_baseline: { label: "FP32 baseline", phrase: "FP32 baseline", title: "FP32 baseline", id: "fp32-baseline-scores" },
 };
 
@@ -150,10 +156,10 @@ export function referenceScores(reference, datasetId, origin = "published") {
   return scores;
 }
 
-// The reference a dataset's scores are compared with: its FP32 baseline when the model has one, because the
+// The reference a dataset's scores are compared with: its measured baseline when the model has one, because the
 // baseline ran on the package's own inputs, otherwise its published scores. Null when it has neither.
 export function comparisonOrigin(scoresByOrigin) {
-  return ["fp32_baseline", "published"].find((origin) => Object.keys(scoresByOrigin[origin] || {}).length) || null;
+  return ["baseline", "fp32_baseline", "published"].find((origin) => Object.keys(scoresByOrigin[origin] || {}).length) || null;
 }
 
 // A dataset as readers know it: the name datasets/<id>.yaml gives it, such as "COCO 2017". A dataset without

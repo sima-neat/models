@@ -1,5 +1,5 @@
 // Accuracy section of the model page: one table of measured scores per dataset, each beside its difference from
-// the FP32 baseline or the published score, then coverage and the reference scores.
+// the baseline or the published score, then coverage and the reference scores.
 import {
   REFERENCE_ORIGINS, accuracyDisplay, accuracyMetricDisplay, accuracyMetricLabel, comparisonOrigin, datasetName,
   formatAccuracy, formatAccuracyDifference, orderedMetricNames, referenceOrigin, referenceScores, registryArchive,
@@ -41,7 +41,7 @@ export function accuracyHeadline(variant) {
   };
 }
 
-// The build profile's accuracy run, with the published and FP32 baseline scores on the same dataset.
+// The build profile's accuracy run, with the published and baseline scores on the same dataset.
 export function accuracyPanel(variant, modelId) {
   const reference = variant.reference || [];
   const referenceMarkup = shows.referenceTables ? referenceDisclosures(reference) : "";
@@ -190,8 +190,8 @@ function accuracyTable(results, columns) {
   return `<div class="accuracy-table"><table${caption ? ' aria-describedby="accuracy-caption"' : ""}><thead><tr><th scope="col">Dataset</th><th scope="col">Samples</th>${headings}</tr></thead><tbody>${rows}</tbody></table>${caption}</div>`;
 }
 
-// The metrics the accuracy table has no column for. The Published column always shows; the FP32 baseline column
-// only when the model has a baseline here.
+// The metrics the accuracy table has no column for. The Published column always shows; a baseline column only
+// when the model has that baseline here.
 function additionalMetricTable(metrics, scores, columns) {
   const origins = Object.keys(REFERENCE_ORIGINS).filter((origin) => origin === "published" || Object.keys(scores[origin]).length);
   const rows = orderedAccuracyMetrics(metrics).filter(([name]) => !columns.includes(name)).map(([name, value]) => (
@@ -237,6 +237,7 @@ function referenceTables(reference) {
 // A build without an accuracy result still shows its reference scores, each origin under its own explanation.
 const REFERENCE_SCOPES = {
   published: "The model's authors published these scores for the source model.",
+  baseline: "The baseline script measures the source model on the package's own inputs.",
   fp32_baseline: "The FP32 source model scores these on the package's own inputs.",
 };
 
