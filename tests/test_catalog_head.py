@@ -1,0 +1,107 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+from model_registry import registry
+from model_registry.errors import ValidationError
+from model_registry.registry import publish_catalog, remote_branch_head, require_catalog_head
+
+CURRENT = "c" * 40
+OLDER = "a" * 40
+
+
+def test_head_check_refuses_an_older_develop_revision() -> None:
+    with pytest.raises(ValidationError, match=f"develop is now at {CURRENT}"):
+        require_catalog_head("develop", OLDER, lambda branch: CURRENT)
+    require_catalog_head("develop", CURRENT.upper(), lambda branch: CURRENT)
+
+
+def test_head_check_only_guards_develop() -> None:
+    def unreachable(branch):
+        raise AssertionError(f"read the {branch} head")
+
+    for branch in ("main", "feature/x", "develop-old"):
+        require_catalog_head(branch, OLDER, unreachable)
+
+
+def test_remote_head_reads_the_branch_from_github(monkeypatch) -> None:
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=f"{CURRENT.upper()}\trefs/heads/develop\n", stderr="")
+
+    monkeypatch.setattr(registry.subprocess, "run", run)
+    assert remote_branch_head("develop") == CURRENT
+    assert calls == [["git", "ls-remote", "--exit-code", "https://github.com/sima-neat/models", "refs/heads/develop"]]
+
+
+@pytest.mark.parametrize("outcome", [
+    subprocess.CalledProcessError(2, "git"),
+    subprocess.TimeoutExpired("git", 60),
+    OSError("git not found"),
+    "",
+    "not-a-sha\trefs/heads/develop\n",
+])
+def test_remote_head_fails_closed(monkeypatch, outcome) -> None:
+    def run(command, **kwargs):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return subprocess.CompletedProcess(command, 0, stdout=outcome, stderr="")
+
+    monkeypatch.setattr(registry.subprocess, "run", run)
+    with pytest.raises(ValidationError):
+        remote_branch_head("develop")
+
+
+def _publish(monkeypatch, catalog_revision, git_sha):
+    monkeypatch.setattr(registry, "require_catalog_head", require_catalog_head)
+    monkeypatch.setattr(registry, "load_models", lambda root: {})
+    monkeypatch.setattr(registry, "_head_matrix", lambda *args: [])
+    target = {"catalog_revision": catalog_revision, "canonical_sha256": "0" * 64, "document": {"models": []}}
+    monkeypatch.setattr(registry, "read_catalog_sources", lambda *args: (target, [target["document"]]))
+
+    def request(*args):
+        raise AssertionError("posted a snapshot")
+
+    return publish_catalog(
+        repository=".", api_url="https://registry.example.invalid", read_api_url="https://registry.example.invalid",
+        aws_region="us-west-2", branch="develop", git_sha=git_sha, request=request,
+        read_request=lambda url: {}, branch_head=lambda branch: CURRENT,
+    )
+
+
+def test_a_delayed_develop_run_cannot_initialize_over_the_current_catalog(monkeypatch) -> None:
+    # The current catalog holds a license correction made in CURRENT; a re-run of OLDER would undo it.
+    with pytest.raises(ValidationError, match="refusing to initialize the develop catalog"):
+        _publish(monkeypatch, CURRENT, OLDER)
+
+
+def test_the_head_run_still_initializes(monkeypatch) -> None:
+    # It gets past the head check and reaches the snapshot it would post.
+    with pytest.raises(AssertionError, match="posted a snapshot"):
+        _publish(monkeypatch, OLDER, CURRENT)
+
+
+DEVELOP_ROLE = (
+    "${{ github.ref == 'refs/heads/develop' && vars.VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN "
+    "|| vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}"
+)
+
+
+@pytest.mark.parametrize("workflow", [
+    "vulcan-model-orchestrator.yml", "vulcan-model-compile.yml",
+    "vulcan-model-benchmarking.yml", "vulcan-model-convert.yml",
+])
+def test_develop_runs_assume_the_develop_publisher_role(workflow) -> None:
+    # Only that role may update the develop catalog once Vulcan enforces restricted downloads. Until the
+    # variable is set, the expression falls back to the shared role.
+    path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / workflow
+    roles = [
+        step["with"]["role-to-assume"]
+        for job in yaml.safe_load(path.read_text())["jobs"].values()
+        for step in job.get("steps", [])
+        if "PUBLISHER_ROLE_ARN" in str(step.get("with", {}).get("role-to-assume", ""))
+    ]
+    assert roles and set(roles) == {DEVELOP_ROLE}

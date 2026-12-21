@@ -85,7 +85,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: ${{ needs.config.outputs.aws_region }}
-          role-to-assume: ${{ vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
+          role-to-assume: ${{ github.ref == 'refs/heads/develop' && vars.VULCAN_ARTIFACT_REGISTRY_DEVELOP_PUBLISHER_ROLE_ARN || vars.VULCAN_ARTIFACT_REGISTRY_PUBLISHER_ROLE_ARN }}
       - name: Publish validated conversion to the registry
         run: |
           "$EXPORT_VENV/bin/python" -E -s -m model_registry publish-conversion "$MODEL_ID" "$EXPORT_DIR" \

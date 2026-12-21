@@ -1070,6 +1070,43 @@ def _without_selections(model: JsonObject) -> JsonObject:
     return entry
 
 
+# The develop catalog decides which models' weights are public, so an older revision must not replace it.
+PROTECTED_CATALOG_BRANCH = "develop"
+CATALOG_HEAD_REMOTE = "https://github.com/sima-neat/models"
+
+
+def remote_branch_head(branch: str) -> str:
+    """Return the branch tip on GitHub; a delayed run's own checkout cannot show that it is stale."""
+    try:
+        completed = subprocess.run(
+            ["git", "ls-remote", "--exit-code", CATALOG_HEAD_REMOTE, f"refs/heads/{branch}"],
+            check=True, capture_output=True, text=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValidationError(f"cannot read the {branch} head from {CATALOG_HEAD_REMOTE}: {exc}") from exc
+    fields = completed.stdout.split()
+    head = fields[0].lower() if fields else ""
+    if re.fullmatch(r"[0-9a-f]{40}", head) is None:
+        raise ValidationError(f"{CATALOG_HEAD_REMOTE} returned no {branch} head")
+    return head
+
+
+def require_catalog_head(branch: str, git_sha: str, branch_head: Callable[[str], str] | None = None) -> None:
+    """Refuse to initialize the protected catalog from any revision but the branch's current head.
+
+    A manual dispatch, a re-run or a late compile of an older revision would otherwise replace the current
+    revision's catalog and undo license corrections made since.
+    """
+    if branch != PROTECTED_CATALOG_BRANCH:
+        return
+    head = (branch_head or remote_branch_head)(branch)
+    if head != git_sha.lower():
+        raise ValidationError(
+            f"refusing to initialize the {branch} catalog at {git_sha.lower()}: {branch} is now at {head}, "
+            "whose own run publishes it"
+        )
+
+
 def publish_catalog(
     *,
     repository: str | Path,
@@ -1090,6 +1127,7 @@ def publish_catalog(
     request: Request | None = None,
     read_request: ReadRequest | None = None,
     artifact_store: S3ArtifactStore | None = None,
+    branch_head: Callable[[str], str] | None = None,
 ) -> JsonObject:
     client = SigV4RegistryClient(api_url, aws_region, request=request)
     read = read_request or _public_registry_json
@@ -1141,6 +1179,8 @@ def publish_catalog(
         target_catalog, sources = read_catalog_sources(read, read_api_url, branch, base_branches)
         target_revision = target_catalog.get("catalog_revision") if isinstance(target_catalog, dict) else None
         continuing_revision = target_revision == git_sha.lower()
+        if not continuing_revision:
+            require_catalog_head(branch, git_sha, branch_head)
         if continuing_revision and documentation_receipts is not None and sources:
             # A concurrent publisher may have initialized this revision while we were preparing it.
             documentation_receipts.update({

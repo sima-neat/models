@@ -187,7 +187,12 @@ One orchestrator run publishes the catalog at three points:
    ([branch catalogs](branch-catalogs.md)) and lists each build whose compile fingerprint
    is out of date as pending, including the builds of models the run does not plan. A
    pending profile keeps its prior builds and their benchmark fingerprints, so the
-   previous build stays visible.
+   previous build stays visible. On `develop`, any publication that initializes a revision
+   first reads the branch tip with `git ls-remote` and fails unless the revision is that tip.
+   A manual dispatch, a re-run or a late Publish job of an older revision would otherwise
+   replace the current catalog and undo license corrections made since. Push runs on
+   `develop` already publish in order, because they share one concurrency group that does
+   not cancel.
 2. Each build's Publish job adds its builds and package and clears its pending entry.
 3. `publish-catalog` writes the final snapshot. It carries metadata-only changes, and when
    nothing compiles it is the catalog the reused builds' benchmarks read.
