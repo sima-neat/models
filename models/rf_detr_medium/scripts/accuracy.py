@@ -1,32 +1,58 @@
-"""Measure RF-DETR Medium COCO bounding-box AP and AR with both MPKs on a Modalix board."""
+"""Measure RF-DETR Medium COCO bounding-box AP and AR with both MPKs on a Modalix board.
+
+See docs/getting-started.md for DevKit setup and accuracy commands.
+
+Evaluation protocol, after RF-DETR's COCO evaluation (https://github.com/roboflow/rf-detr) and the COCO detection
+evaluation (https://cocodataset.org/#detection-eval):
+
+- Split: COCO 2017 val, one image per sample, drawn by `subset.sample` when `--limit` is set.
+- Transforms: decode to RGB with OpenCV ignoring EXIF orientation, as the annotations do. Neat stretches each
+  frame to the 576x576 input with ImageNet normalization.
+- Decoding: the class's `infer()` path. The CPU passes the backbone's 300 best proposals to the decoder,
+  Neat's DetrFocal box decoder keeps the 300 best sigmoid box-class pairs on a 65,536x65,536 canvas, and the CPU
+  rescales them to original pixels.
+- Metrics: COCOeval bbox AP and AR at maxDets 1, 10 and 100, over every sampled image, including images without
+  a detection.
+- Deviation: of those 300 pairs, the class drops pairs scoring below 0.001 and the logit slots that are not COCO
+  categories, which COCOeval would not score.
+"""
+
+# Copied from models/rf_detr_nano/scripts/accuracy.py
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import io
-import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
-import model_report
 import numpy as np
-import pyneat
-from calibration import IMAGE_SIZE, MEAN, QUERY_COUNT, STD, select_top_proposals
 from faster_coco_eval import COCO, COCOeval_faster
 from model_inputs import subset
+from model_inputs.package import model_package
 from model_report import log
-from PIL import Image
+from model_report.accuracy import (
+    RunnerQueue,
+    log_progress,
+    parse_accuracy_args,
+    parse_mpks,
+    prefetched,
+    save_accuracy_report,
+)
+from utils.accuracy_helpers import coco_rows, coco_stats, read_rgb
 
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import RfDetrMedium
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+
+COMPONENTS = ("backbone", "decoder")
 ANNOTATIONS = "annotations/instances_val2017.json"
 IMAGES = "val2017"
-CLASSES = 91
-TOP_K = 300
-SCORE_THRESHOLD = 0.001
 # Metric name in model.yaml -> COCOeval_faster.stats_as_dict label. With maxDets [1, 10, 100], AR_all,
 # AR_second and AR_third are the recall at 1, 10 and 100 detections per image.
 METRICS = {
@@ -44,153 +70,128 @@ METRICS = {
     "coco_ar_large": "AR_large",
 }
 MAX_DETECTIONS = [1, 10, 100]
-# Images decode on worker threads while the MPKs run; Pillow releases the GIL while it decodes and resizes.
-WORKERS = 4
-PREFETCH = 8
-# calibration.preprocess_image's per-channel arithmetic, tabulated for every uint8 value and laid out HWC.
-NORMALIZE = ((np.arange(256, dtype=np.float32)[:, None] / 255.0 - MEAN.ravel()) / STD.ravel()).reshape(1, 256, 3)
+# Frames each runner keeps in flight, as in performance.py.
+QUEUE_DEPTH = 4
+# RfDetrMedium.infer()'s default per-component timeout.
+PULL_TIMEOUT_MS = 120_000
 
 
-def preprocess(content: bytes) -> np.ndarray:
-    """Return the same values as calibration.preprocess_image, in the backbone's HWC layout."""
-    with Image.open(io.BytesIO(content)) as image:
-        resized = image.convert("RGB").resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BILINEAR)
-    return cv2.LUT(np.asarray(resized), NORMALIZE)
-
-
-def prefetched(load: Callable, items: Sequence) -> Iterator:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-        while pending:
-            yield pending.popleft().result()
-
-
-class ModelArtifact:
-    def __init__(self, path: Path) -> None:
-        self.model = pyneat.Model(str(path))
-        self.runner = None
-
-    def __call__(self, *inputs: np.ndarray | pyneat.Tensor) -> list[pyneat.Tensor]:
-        # Inputs stay alive until run() returns, so NumPy arrays are wrapped without a copy.
-        tensors = [
-            item if isinstance(item, pyneat.Tensor) else pyneat.Tensor.from_numpy(item, copy=False) for item in inputs
-        ]
-        if self.runner is None:
-            self.runner = self.model.build(tensors)
-        return self.runner.run(tensors, timeout_ms=120000)
-
-
-def view(tensor: pyneat.Tensor) -> np.ndarray:
-    """Read-only view of an output; valid until its MPK runs again."""
-    array = tensor.to_numpy(copy=False)
-    if array.dtype != np.float32:
-        raise ValueError(f"expected a float32 MPK output, got {tensor.dtype}")
-    return array
-
-
-def decode(
-    dets: np.ndarray, labels: np.ndarray, image_id: int, width: int, height: int, valid: np.ndarray
-) -> np.ndarray:
-    """Return COCO result rows [image_id, x, y, w, h, score, category_id] for one image."""
-    if dets.shape != (1, QUERY_COUNT, 4) or labels.shape != (1, QUERY_COUNT, CLASSES):
-        raise ValueError(f"unexpected decoder outputs: dets={dets.shape}, labels={labels.shape}")
-    if not (np.isfinite(dets).all() and np.isfinite(labels).all()):
-        raise ValueError("MPK output contains non-finite values")
-    scores = (1.0 / (1.0 + np.exp(-np.clip(labels[0], -80, 80)))).ravel()
-    order = np.argsort(-scores, kind="stable")[:TOP_K]
-    # RF-DETR keeps the 91 original COCO slots; 11 of them are unused.
-    order = order[(scores[order] >= SCORE_THRESHOLD) & valid[order % CLASSES]]
-    cx, cy, w, h = dets[0, order // CLASSES].T
-    x1, x2 = np.clip((cx - w / 2) * width, 0, width), np.clip((cx + w / 2) * width, 0, width)
-    y1, y2 = np.clip((cy - h / 2) * height, 0, height), np.clip((cy + h / 2) * height, 0, height)
-    keep = (x2 > x1) & (y2 > y1)
-    ids = np.full(order.shape, image_id)
-    return np.stack([ids, x1, y1, x2 - x1, y2 - y1, scores[order], order % CLASSES], axis=1)[keep]
-
-
-def coco_stats(scorer: COCOeval_faster) -> dict[str, float]:
-    """Return every declared metric by its COCOeval label; COCOeval reports -1 for an empty object-size range."""
-    if list(scorer.params.maxDets) != MAX_DETECTIONS:
-        raise ValueError(f"expected COCOeval maxDets {MAX_DETECTIONS}, got {scorer.params.maxDets}")
-    labelled = scorer.stats_as_dict
-    stats = {name: float(labelled[label]) for name, label in METRICS.items()}
-    empty = [name for name, value in stats.items() if value < 0]
-    if empty:
-        raise SystemExit(f"no ground-truth objects to score for: {', '.join(empty)}")
-    return stats
-
-
-def parse_mpks(values: list[str]) -> dict[str, Path]:
-    mpks = dict(value.split("=", 1) for value in values)
-    if set(mpks) != {"backbone", "decoder"}:
-        raise SystemExit("--mpk must name exactly backbone=<path> and decoder=<path>")
-    return {name: Path(path) for name, path in mpks.items()}
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True, help="component=path, for backbone and decoder")
-    parser.add_argument("--dataset", required=True, help="coco-2017-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument("--limit", type=int, help="score a seeded sample of this many images")
-    args = parser.parse_args(argv)
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    dataset = Path(dataset_dir)
-
-    mpks = parse_mpks(args.mpk)
+def load_dataset(dataset_dir: Path, limit: int | None) -> tuple[COCO, list[int], int]:
     with contextlib.redirect_stdout(io.StringIO()):
-        ground_truth = COCO(str(dataset / ANNOTATIONS))
-    available = sorted(ground_truth.getImgIds())
-    image_ids = subset.sample(available, args.limit)
-    records = ground_truth.loadImgs(image_ids)
-    valid = np.isin(np.arange(CLASSES), ground_truth.getCatIds())
+        ground_truth = COCO(str(dataset_dir / ANNOTATIONS))
 
-    backbone, decoder = ModelArtifact(mpks["backbone"]), ModelArtifact(mpks["decoder"])
-    rows: list[np.ndarray] = []
+    available = sorted(ground_truth.getImgIds())
+    image_ids = subset.sample(available, limit)
+
+    return ground_truth, image_ids, len(available)
+
+
+def predict(model: RfDetrMedium, image_dir: Path, records: list[dict]) -> tuple[np.ndarray, float]:
+    """Queue frames through the class's backbone and decoder, collect rows in dataset order and time the loop.
+
+    Each step of infer() runs on the class's configured models, but on local queued runners, so the backbone works
+    on the next frames while the decoder works on the current one. The timed loop includes image loading, runner
+    builds, inference and decoding.
+    """
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
+    rows = []
+
+    def load_image(record: dict) -> np.ndarray:
+        path = image_dir / record["file_name"]
+        return read_rgb(path, record)
+
+    def start_decoder() -> None:
+        record, sample = backbone.pull()
+        inputs = model.decoder_inputs(sample.tensors)
+        if decoder.full:
+            collect_boxes()
+        decoder.push(inputs, record)
+
+    def collect_boxes() -> None:
+        record, sample = decoder.pull()
+        boxes = model.detections(sample.tensors, record["width"], record["height"])
+        rows.append(coco_rows(boxes, record["id"]))
+        log_progress(len(rows), len(records), started)
+
     started = time.monotonic()
-    images = prefetched(lambda record: preprocess((dataset / IMAGES / record["file_name"]).read_bytes()), records)
-    for count, (record, image) in enumerate(zip(records, images), start=1):
-        features, scores, boxes = backbone(image)
-        # The decoder's EV74 input stage needs the features in EV74 memory; only the proposals pass through NumPy.
-        proposals = select_top_proposals(view(scores), view(boxes))
-        dets, labels = (view(output) for output in decoder(features.cvu(), proposals))
-        rows.append(decode(dets, labels, record["id"], record["width"], record["height"], valid))
-        if count == 1 or count % 250 == 0 or count == len(records):
-            log(f"{count}/{len(records)} images, {(time.monotonic() - started) / count * 1000:.0f} ms/image")
-    inference_seconds = time.monotonic() - started
+    with (
+        RunnerQueue(model.backbone, options, timeout_ms=PULL_TIMEOUT_MS) as backbone,
+        RunnerQueue(model.decoder, options, timeout_ms=PULL_TIMEOUT_MS) as decoder,
+    ):
+        with contextlib.closing(prefetched(load_image, records)) as images:
+            for record, image in zip(records, images, strict=True):
+                inputs = [model.frame_tensor(image)]
+                if backbone.full:
+                    start_decoder()
+                backbone.push(inputs, record)
+
+        backbone.close_input()
+        while backbone.in_flight:
+            start_decoder()
+
+        decoder.close_input()
+        while decoder.in_flight:
+            collect_boxes()
+
+        elapsed = time.monotonic() - started
+
+    if not any(len(row) for row in rows):
+        raise SystemExit("the model produced no detections")
 
     detections = np.concatenate(rows)
-    if not len(detections):
-        raise SystemExit("the model produced no detections")
+
+    return detections, elapsed
+
+
+def evaluate(ground_truth: COCO, detections: np.ndarray, image_ids: list[int]) -> tuple[dict[str, float], float]:
+    """Score COCO result rows on the sampled images, including those with no detection."""
     started = time.monotonic()
     with contextlib.redirect_stdout(io.StringIO()):
         results = ground_truth.loadRes(detections)
+
     scorer = COCOeval_faster(ground_truth, results, "bbox", print_function=log)
     scorer.params.imgIds = image_ids
     scorer.evaluate()
     scorer.accumulate()
     scorer.summarize()
-    stats = coco_stats(scorer)
+
+    stats = coco_stats(scorer, METRICS, MAX_DETECTIONS)
     scoring_seconds = time.monotonic() - started
 
-    report = model_report.from_accuracy({
-        dataset_id: {
-            "metrics": stats,
-            "split": IMAGES, "evaluated_samples": len(image_ids), "available_samples": len(available),
-            "details": {
-                "detections": len(detections),
-                "inference_seconds": round(inference_seconds, 1),
-                "scoring_seconds": round(scoring_seconds, 1),
-            },
-        },
-    })
-    report.save(args.output)
-    measured = report.document["datasets"][dataset_id]["metrics"]
-    print(json.dumps({name: round(value, 4) for name, value in measured.items()}))
+    return stats, scoring_seconds
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_accuracy_args(__doc__, argv)
+    mpks = parse_mpks(args.mpk, COMPONENTS)
+
+    log(f"COCO image decoding with OpenCV {cv2.__version__}, NumPy {np.__version__}")
+
+    ground_truth, image_ids, available = load_dataset(args.dataset_dir, args.limit)
+    records = ground_truth.loadImgs(image_ids)
+
+    with model_package("rf_detr_medium", mpks) as model_package_dir, RfDetrMedium(model_package_dir) as model:
+        detections, inference_seconds = predict(model, args.dataset_dir / IMAGES, records)
+
+    stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
+
+    details = {
+        "detections": len(detections),
+        "inference_seconds": round(inference_seconds, 1),
+        "scoring_seconds": round(scoring_seconds, 1),
+    }
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        stats,
+        split=IMAGES,
+        evaluated_samples=len(image_ids),
+        available_samples=available,
+        details=details,
+    )
+
     return 0
 
 

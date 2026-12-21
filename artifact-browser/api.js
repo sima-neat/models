@@ -310,8 +310,8 @@ function loadComponentPipeline(modelId) {
   return componentPipelines.then((pipelines) => pipelines[modelId] || null);
 }
 
-// The scores each source model's authors published, generated from model.yaml when the portal is built.
-// Without it the accuracy section shows measurements alone, so a failed fetch is not an error.
+// Each model's reference_metrics, generated from model.yaml when the portal is built. The accuracy section shows
+// only their measured baselines. Without them it shows measurements alone, so a failed fetch is not an error.
 let referenceMetrics = null;
 function loadReferenceMetrics(modelId) {
   referenceMetrics ||= fetch(new URL("./reference-metrics.json", import.meta.url))
@@ -359,7 +359,7 @@ export function loadPackageRun(runId) {
 }
 
 // A variant's performance and accuracy each measure the whole model, once per build profile.
-// What Compare reads of a build profile: its two benchmark results and the model's published scores. It skips
+// What Compare reads of a build profile: its two benchmark results and the model's reference scores. It skips
 // the compile and package runs a model page loads, which Compare never shows.
 export async function loadBenchmarkResults(model, profile) {
   const fingerprints = model.benchmark_fingerprints?.[profile] || {};

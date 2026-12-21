@@ -56,20 +56,42 @@ build_profiles:
         parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 
   # No w8a16: w16a16 scores 0.3047 mask and 0.3666 box mAP at 233.9 FPS on CI's DevKit against its 0.3023 and
-  # 0.3637 at 231.3 FPS, so it offers no trade-off. compile.py keeps its recipe.
+  # 0.3637 at 231.3 FPS, so it offers no trade-off. quantize.py retains the settings.
   # w8a16:
   #   components:
   #     model:
   #       parameters: {precision: w8a16}
 
 accuracy:
-  # The reference uses padded rectangular batches; accuracy.py runs a square 640x640 input.
+  # The published score uses padded rectangular batches. Both benchmarks here use square 640x640 inputs.
   datasets:
   - {id: coco-2017, variant: val, sha256: a40de1caf42b47c5a8976eb97efe3c83f3a41337c4d16d318eb15d65c293f2da, size_bytes: 898368520}
 
 performance: {}
 
 reference_metrics:
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: FP32 ONNX Runtime, 5000 samples, 640x640 letterbox, threshold 0.001,
+    best 30000 anchor/class pairs, class-aware NMS at IoU 0.7, top 300
+  metrics:
+    coco_mask_map: 0.30490331114807134
+    coco_mask_ap50: 0.48998287214197694
+    coco_mask_ap75: 0.3214349654557492
+    coco_mask_ap_small: 0.12354635828767718
+    coco_mask_ap_medium: 0.33639724326610204
+    coco_mask_ap_large: 0.46147475214279504
+    coco_mask_ar1: 0.27288316066176405
+    coco_mask_ar10: 0.43896658585611986
+    coco_mask_ar100: 0.4744356697097847
+    coco_mask_ar_small: 0.2558471335118174
+    coco_mask_ar_medium: 0.5330853168864224
+    coco_mask_ar_large: 0.6740102438369658
+    coco_box_map: 0.366680709657274
+    coco_box_ap50: 0.5209197272288494
 - source: https://github.com/ultralytics/ultralytics/blob/f2d3aed634a5b0e4828024718d4a61ab2f83fb19/docs/en/models/yolov8.md
   dataset: {id: coco-2017, split: val}
   conditions: 640x640, NMS at IoU 0.7

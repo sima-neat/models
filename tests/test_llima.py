@@ -451,7 +451,7 @@ def test_candidate_upload_retry_reuses_saved_exact_s3_version(tmp_path, monkeypa
 ])
 def test_llima_runner_passes_yaml_settings_to_the_recipe(tmp_path, model_id, image_input, group_size):
     root = tmp_path / "repository"
-    for folder in ("schemas", "taxonomies", "deps", "scripts", "tools", f"models/{model_id}"):
+    for folder in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools", f"models/{model_id}"):
         shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
     model_dir = root / "models" / model_id
     path = model_dir / "model.yaml"
