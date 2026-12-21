@@ -1,16 +1,4 @@
-"""Build DINOv3 ConvNeXt Small for the MLA from its timm checkpoint and export it to ONNX.
-
-The network is timm's convnext_small written out in plain PyTorch, with timm's module names so the checkpoint loads
-strictly, and the outputs of Meta's DINOv3 ConvNeXt that convert.py checks the export against. One change is for
-the compiler: each GELU is its tanh approximation, x * sigmoid(x * (x * x * b + a)). The Model Compiler fuses the
-exact erf GELU into one operation whose BF16 erf loses fidelity: quantized to w16a16 by Model Compiler
-3.0.0.dev0+develop.2291, the Large model's outputs keep cosine similarity 0.9951 (class) and 0.9758 (patches) with the
-exact reference on 16 of the imagenet-2012 cal images at positions 51 to 100 of the seed-42 shuffled order, and 0.9999
-and 0.9995 with the tanh form. The tanh form runs as BF16 multiplies, one multiply-add and a sigmoid. In float, on the
-seeded inputs convert.py checks, its least cosine similarity with the exact reference is 0.999960.
-
-convert.py calls prepare_model and publishes the graph it returns, which compile.py compiles.
-"""
+"""Rebuild DINOv3 ConvNeXt Small with tanh-form GELUs and export ONNX for convert.py."""
 
 from __future__ import annotations
 
@@ -18,9 +6,8 @@ import math
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import onnx
-from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
+from model_registry.dependencies import onnx_opset_version
+from model_utils.onnx_graph import fold_constants, synthetic_input, validate_export
 
 DEPTHS = (3, 3, 27, 3)
 WIDTHS = (96, 192, 384, 768)
@@ -31,11 +18,41 @@ OUTPUTS = ("class_embedding", "patch_embeddings")
 INTERFACE = {INPUT: [1, 3, 224, 224], OUTPUTS[0]: [1, HIDDEN_SIZE], OUTPUTS[1]: [1, PATCHES, HIDDEN_SIZE]}
 # timm's LayerNorm and LayerNorm2d default.
 EPSILON = 1e-6
-# GELU's tanh approximation 0.5 * x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3))), written as
-# x * sigmoid(GELU_SCALE (x + GELU_CUBIC x^3)).
+# GELU's tanh approximation, x * sigmoid(GELU_SCALE * (x + GELU_CUBIC * x^3)), avoids BF16 erf fidelity loss
+# in the compiler (0.9999/0.9995 vs 0.9951/0.9758 on ConvNeXt Large w16a16).
 GELU_SCALE = 2 * math.sqrt(2 / math.pi)
 GELU_CUBIC = 0.044715
-SEEDS = range(123, 127)
+# The seed of the input torch traces the export with.
+EXPORT_SEED = 123
+
+
+def prepare_model(source: Path, output_dir: Path) -> Path:
+    import torch
+
+    network = load_network(source)
+    output = output_dir / "model.onnx"
+    with torch.inference_mode():
+        torch.onnx.export(
+            network,
+            (torch.from_numpy(synthetic_input(EXPORT_SEED, INTERFACE[INPUT])),),
+            str(output),
+            input_names=[INPUT],
+            output_names=list(OUTPUTS),
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+        )
+    fold_constants(output, {INPUT: INTERFACE[INPUT]})
+    validate_export(output, {INPUT: INTERFACE[INPUT]}, {name: INTERFACE[name] for name in OUTPUTS})
+    return output
+
+
+def load_network(checkpoint: Path) -> Any:
+    from safetensors.torch import load_file
+
+    network = build_network()
+    # strict=True raises on any missing or unexpected weight.
+    network.load_state_dict(load_file(checkpoint), strict=True)
+    return network.eval()
 
 
 def build_network() -> Any:
@@ -58,7 +75,7 @@ def build_network() -> Any:
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             x = self.fc1(x)
             # In this order the compiler fuses x * x * (GELU_CUBIC * GELU_SCALE) + GELU_SCALE into one multiply-add.
-            # Spelled x * sigmoid(x * (a + b * x * x)) instead, it quantizes to one operation more; on the board
+            # Spelled x * sigmoid(x * (a + b * x * x)) instead, it quantizes to one operation more. On the board
             # the ConvNeXt Tiny w16a16 MLA stage took 3116 us with either spelling, measured alternately in one
             # session, so the shorter form stays.
             return self.fc2(x * torch.sigmoid(x * (x * x * (GELU_CUBIC * GELU_SCALE) + GELU_SCALE)))
@@ -111,68 +128,3 @@ def build_network() -> Any:
             return class_embedding, self.head.norm(features).flatten(2).transpose(1, 2)
 
     return ConvNeXt()
-
-
-def load_network(checkpoint: Path) -> Any:
-    from safetensors.torch import load_file
-
-    network = build_network()
-    # strict=True raises on any missing or unexpected weight.
-    network.load_state_dict(load_file(checkpoint), strict=True)
-    return network.eval()
-
-
-def validate_export(path: Path) -> None:
-    model = onnx.load(path, load_external_data=False)
-    onnx.checker.check_model(model)
-    require_onnx_opset_version(model)
-    values = [*model.graph.input, *model.graph.output]
-    if [value.name for value in values] != list(INTERFACE):
-        raise ValueError(f"Expected the input {INPUT} and the outputs {OUTPUTS}")
-    for value in values:
-        tensor = value.type.tensor_type
-        shape = [d.dim_value for d in tensor.shape.dim]
-        if tensor.elem_type != onnx.TensorProto.FLOAT or shape != INTERFACE[value.name]:
-            raise ValueError(f"Unexpected dtype or shape for {value.name}: {shape}")
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL for tensor in model.graph.initializer):
-        raise ValueError("The export must be one self-contained ONNX file")
-
-
-def fold_constants(path: Path) -> None:
-    from onnxsim import simplify
-
-    model, valid = simplify(
-        onnx.load(path),
-        perform_optimization=False,
-        overwrite_input_shapes={INPUT: INTERFACE[INPUT]},
-        dynamic_input_shape=False,
-    )
-    if not valid:
-        raise RuntimeError("onnxsim could not validate the folded export")
-    onnx.save(model, path)
-
-
-def synthetic(seed: int) -> np.ndarray:
-    return np.random.RandomState(seed).standard_normal(INTERFACE[INPUT]).astype(np.float32)
-
-
-def prepare_model(source: Path, output_dir: Path) -> Path:
-    """Rebuild the network from the checkpoint, export it to model.onnx in output_dir with its constants folded, and
-    check its interface. Returns the graph's path."""
-    import torch
-
-    network = load_network(source)
-    graph = output_dir / "model.onnx"
-    with torch.inference_mode():
-        torch.onnx.export(
-            network,
-            (torch.from_numpy(synthetic(SEEDS.start)),),
-            str(graph),
-            input_names=[INPUT],
-            output_names=list(OUTPUTS),
-            opset_version=onnx_opset_version(),
-            dynamo=False,
-        )
-    fold_constants(graph)
-    validate_export(graph)
-    return graph

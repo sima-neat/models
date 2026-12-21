@@ -1,24 +1,35 @@
-"""Measure NetVLAD Pittsburgh 30k test Recall@1/5/10 with its MPK on a Modalix board, as Patch-NetVLAD evaluates."""
+"""Measure NetVLAD Pittsburgh 30k test Recall@1/5/10 with its MPK on a Modalix DevKit.
+
+See docs/getting-started.md for setup and commands. Protocol (after Patch-NetVLAD): Pittsburgh 30k test
+database and queries in pitts30k_test.mat order (`subset.sample` draws queries under `--limit`, matched against
+the whole database), Pillow RGB decode, Neat 640x480 stretch and ImageNet normalization, 4,096-value descriptors,
+and L2 Recall@1/5/10/20/50/100 at 25 m tolerance (publishing 1, 5, and 10).
+"""
 
 from __future__ import annotations
 
-import argparse
-import json
+import contextlib
 import time
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Sequence
 from pathlib import Path
-from typing import NamedTuple, TypeVar
 
-import model_report
 import numpy as np
-import pyneat
-from calibration import preprocess_image
 from model_inputs import subset
+from model_inputs.package import model_package
 from model_report import log
+from model_report.accuracy import RunnerQueue, parse_accuracy_args, parse_mpk, prefetched, save_accuracy_report
+from PIL import Image
+from utils.accuracy_helpers import Listing, max_image_size, read_listing
 
-# pitts30k-val holds the official test split; pitts30k_test.tsv lists role, image path, UTM easting and northing
+# Host scoring can load without the DevKit runtime.
+try:
+    import pyneat
+    from inference import Netvlad
+except ModuleNotFoundError as error:
+    if error.name != "pyneat" or __name__ == "__main__":
+        raise
+
+# pitts30k-val holds the official test split. pitts30k_test.tsv lists role, image path, UTM easting and northing
 # in pitts30k_test.mat order.
 LISTING = "pitts30k_test.tsv"
 IMAGES = "images"
@@ -26,79 +37,26 @@ SPLIT = "test"
 DESCRIPTOR_SIZE = 4096
 # pitts30k_test.mat posDistThr: a retrieved database image within 25 m of the query is correct.
 POSITIVE_METERS = 25.0
-# Patch-NetVLAD's performance.ini n_values_all; the papers publish N = 1, 5 and 10.
+# Patch-NetVLAD's performance.ini n_values_all. The papers publish N = 1, 5 and 10.
 RECALL_AT = (1, 5, 10, 20, 50, 100)
 PUBLISHED = (1, 5, 10)
-# Images decode on worker threads while the MPK runs; Pillow releases the GIL while it decodes and resizes.
-WORKERS = 4
-PREFETCH = 8
+# Overlap transfers with execution while retaining at most four submitted inputs.
+QUEUE_DEPTH = 4
 
 
-def tensor_options() -> pyneat.ModelOptions:
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Tensor
-    # The script already resized and normalized the image; Neat still quantizes and tessellates.
-    options.preprocess.resize.enable = pyneat.AutoFlag.Off
-    options.preprocess.color_convert.enable = pyneat.AutoFlag.Off
-    options.preprocess.normalize.enable = pyneat.AutoFlag.Off
-    return options
+def load_dataset(dataset: Path, limit: int | None) -> tuple[Listing, list[int]]:
+    listing = read_listing(dataset, LISTING)
+    measured = subset.sample(range(len(listing.queries)), limit)
 
-
-Item = TypeVar("Item")
-Loaded = TypeVar("Loaded")
-
-
-class Listing(NamedTuple):
-    """The test split's database and query image paths with their UTM positions, in the official order."""
-
-    database: list[str]
-    database_utm: np.ndarray
-    queries: list[str]
-    query_utm: np.ndarray
-
-
-def prefetched(load: Callable[[Item], Loaded], items: Sequence[Item]) -> Iterator[Loaded]:
-    """Yield load(item) in order, keeping at most PREFETCH items in flight."""
-    with ThreadPoolExecutor(WORKERS) as pool:
-        pending = deque(pool.submit(load, item) for item in items[:PREFETCH])
-        for item in items[PREFETCH:]:
-            yield pending.popleft().result()
-            pending.append(pool.submit(load, item))
-        while pending:
-            yield pending.popleft().result()
-
-
-def parse_mpks(values: list[str]) -> Path:
-    mpks = dict(value.split("=", 1) for value in values)
-    if set(mpks) != {"model"}:
-        raise SystemExit("--mpk must name exactly model=<path>")
-    return Path(mpks["model"])
-
-
-def read_listing(dataset: Path) -> Listing:
-    rows = [line.split("\t") for line in (dataset / LISTING).read_text(encoding="utf-8").splitlines()]
-    split = {role: [row for row in rows if row[0] == role] for role in ("database", "query")}
-    if not split["database"] or not split["query"] or len(rows) != len(split["database"]) + len(split["query"]):
-        raise ValueError(f"{LISTING} must list database and query rows only")
-    positions = {role: np.asarray([row[2:4] for row in items], dtype=np.float64) for role, items in split.items()}
-    return Listing(
-        database=[row[1] for row in split["database"]],
-        database_utm=positions["database"],
-        queries=[row[1] for row in split["query"]],
-        query_utm=positions["query"],
-    )
+    return listing, measured
 
 
 def positives(database: np.ndarray, queries: np.ndarray) -> list[np.ndarray]:
-    """Database indices within POSITIVE_METERS of each query, as scikit-learn's radius_neighbors returns them."""
     return [np.flatnonzero(np.linalg.norm(database - query, axis=1) <= POSITIVE_METERS) for query in queries]
 
 
 def nearest(database: np.ndarray, queries: np.ndarray, count: int) -> np.ndarray:
-    """The count database indices closest to each query in squared L2 distance, nearest first (faiss IndexFlatL2).
-
-    The query's own squared norm is the same for every database image, so the ranking leaves it out.
-    """
+    # The query's own squared norm is constant across database images, so omit it when ranking.
     norms = np.einsum("ij,ij->i", database, database)
     ranked = []
     for start in range(0, len(queries), 512):
@@ -107,71 +65,91 @@ def nearest(database: np.ndarray, queries: np.ndarray, count: int) -> np.ndarray
         top = np.argpartition(distances, count - 1, axis=1)[:, :count]
         order = np.argsort(np.take_along_axis(distances, top, axis=1), axis=1, kind="stable")
         ranked.append(np.take_along_axis(top, order, axis=1))
+
     return np.concatenate(ranked)
 
 
 def recall_at(predictions: np.ndarray, truth: list[np.ndarray]) -> dict[int, float]:
-    """Share of queries with a true match among their first N predictions, for each N in RECALL_AT."""
     hits = [np.isin(ranked, matches) for ranked, matches in zip(predictions, truth, strict=True)]
+
     return {n: float(np.mean([found[:n].any() for found in hits])) for n in RECALL_AT}
 
 
-def describe(model: pyneat.Model, dataset: Path, names: Sequence[str], label: str) -> np.ndarray:
-    runner = None
+def describe(model: Netvlad, dataset: Path, names: Sequence[str], label: str) -> np.ndarray:
+    def load_image(name: str) -> np.ndarray:
+        with Image.open(dataset / IMAGES / name) as source:
+            return np.array(source.convert("RGB"), dtype=np.uint8)
+
+    def collect() -> None:
+        (index, _), sample = queue.pull()
+        descriptors[index] = model.descriptor(sample.tensors)
+
+        count = index + 1
+        if count == 1 or count % 1000 == 0 or count == len(names):
+            ms_per_image = (time.monotonic() - started) * 1000 / count
+            log(f"{label}: {count}/{len(names)}, {ms_per_image:.0f} ms/image")
+
+    options = pyneat.RunOptions()
+    options.queue_depth = QUEUE_DEPTH
+
     descriptors = np.empty((len(names), DESCRIPTOR_SIZE), dtype=np.float32)
     started = time.monotonic()
-    images = prefetched(lambda name: preprocess_image((dataset / IMAGES / name).read_bytes()), names)
-    for index, (name, image) in enumerate(zip(names, images, strict=True)):
-        tensor = pyneat.Tensor.from_numpy(image, copy=False)
-        if runner is None:
-            runner = model.build([tensor])
-        descriptor = runner.run([tensor], timeout_ms=120000)[0].to_numpy(copy=False).reshape(-1)
-        if descriptor.shape != (DESCRIPTOR_SIZE,) or not np.isfinite(descriptor).all():
-            raise ValueError(f"unexpected descriptor for {name}: shape {descriptor.shape}")
-        descriptors[index] = descriptor
-        if index == 0 or (index + 1) % 1000 == 0 or index + 1 == len(names):
-            log(f"{label}: {index + 1}/{len(names)}, {(time.monotonic() - started) / (index + 1) * 1000:.0f} ms/image")
+
+    with (
+        RunnerQueue(model.model, options) as queue,
+        contextlib.closing(prefetched(load_image, names)) as images,
+    ):
+        for index, image in enumerate(images):
+            tensor = model.frame_tensor(image)
+            if queue.full:
+                collect()
+            queue.push(tensor, (index, names[index]))
+
+        queue.close_input()
+        while queue.in_flight:
+            collect()
+
     return descriptors
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
-    parser.add_argument("--dataset", required=True, help="pitts30k-val=<extracted directory>")
-    parser.add_argument("--output", type=Path, required=True, help="directory for model-report.json")
-    parser.add_argument(
-        "--limit", type=int, help="score a seeded sample of this many queries, against the whole database"
-    )
-    args = parser.parse_args(argv)
-    dataset_id, dataset_dir = args.dataset.split("=", 1)
-    dataset = Path(dataset_dir)
+    args = parse_accuracy_args(__doc__, argv)
+    mpk = parse_mpk(args.mpk)
 
-    listing = read_listing(dataset)
-    measured = subset.sample(range(len(listing.queries)), args.limit)
-    model = pyneat.Model(str(parse_mpks(args.mpk)), tensor_options())
+    listing, measured = load_dataset(args.dataset_dir, args.limit)
+    queries = [listing.queries[index] for index in measured]
+    minimum = Netvlad.FRAME_WIDTH, Netvlad.FRAME_HEIGHT
+    names = [*listing.database, *queries]
+    max_width, max_height = max_image_size(args.dataset_dir, IMAGES, names, minimum)
+
     started = time.monotonic()
-    database_descriptors = describe(model, dataset, listing.database, "database")
-    query_descriptors = describe(model, dataset, [listing.queries[index] for index in measured], "queries")
+    with (
+        model_package("netvlad", {"model": mpk}) as model_package_dir,
+        Netvlad(model_package_dir, max_frame_width=max_width, max_frame_height=max_height) as model,
+    ):
+        descriptors = describe(model, args.dataset_dir, names, "Pitts30k")
+
+    database_descriptors = descriptors[: len(listing.database)]
+    query_descriptors = descriptors[len(listing.database) :]
+
     predictions = nearest(database_descriptors, query_descriptors, max(RECALL_AT))
     recalls = recall_at(predictions, positives(listing.database_utm, listing.query_utm[measured]))
+    elapsed = time.monotonic() - started
 
-    report = model_report.from_accuracy(
-        {
-            dataset_id: {
-                "metrics": {f"recall_at_{n}": recalls[n] for n in PUBLISHED},
-                "split": SPLIT,
-                "evaluated_samples": len(predictions),
-                "available_samples": len(listing.queries),
-                "details": {
-                    "database_images": len(listing.database),
-                    "recall_at": {str(n): round(value, 4) for n, value in recalls.items()},
-                    "inference_seconds": round(time.monotonic() - started, 1),
-                },
-            },
-        }
+    save_accuracy_report(
+        args.output,
+        args.dataset_id,
+        {f"recall_at_{n}": recalls[n] for n in PUBLISHED},
+        split=SPLIT,
+        evaluated_samples=len(predictions),
+        available_samples=len(listing.queries),
+        details={
+            "database_images": len(listing.database),
+            "recall_at": {str(n): round(value, 4) for n, value in recalls.items()},
+            "inference_seconds": round(elapsed, 1),
+        },
     )
-    report.save(args.output)
-    print(json.dumps({str(n): round(value, 4) for n, value in recalls.items()}))
+
     return 0
 
 

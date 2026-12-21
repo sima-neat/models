@@ -2,23 +2,22 @@ conversion:
   run_tests: true
 compile:
   run_tests: true
-# Provisional acceptance targets until the first current-recipe reports are available.
-# Replace these targets with each profile's reviewed measurements after its first CI run.
+# DevKit run 50662806468 measured accuracy on 458 DOTA validation images.
 accuracy:
   run_tests: true
   expected:
     w16a16:
       dota-v1-0-val:
-        dota_obb_map50: 0.5
-        dota_obb_map: 0.25
+        dota_obb_map50: 0.7838
+        dota_obb_map: 0.5225
     w8a8:
       dota-v1-0-val:
-        dota_obb_map50: 0.5
-        dota_obb_map: 0.25
+        dota_obb_map50: 0.7766
+        dota_obb_map: 0.5136
 performance:
   run_tests: true
   expected:
     w16a16:
-      throughput_fps: 1.0
+      throughput_fps: 10.0
     w8a8:
-      throughput_fps: 1.0
+      throughput_fps: 42.7

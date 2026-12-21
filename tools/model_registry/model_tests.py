@@ -16,7 +16,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from model_report import METRICS
 
-from .benchmark_declarations import BASELINE_SCRIPTS, benchmarked_profiles, recognizes_speech
+from .benchmark_declarations import benchmarked_profiles, recognizes_speech
 from .errors import ValidationError
 
 # How far a measured value may fall below the value tests.yaml expects and still pass, relative to that value.
@@ -77,7 +77,8 @@ def skip_reason(tests: dict[str, Any], stage: str) -> str | None:
 def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, report: dict[str, Any]) -> list[str]:
     """Each value tests.yaml expects of a build profile's report that it misses by more than the stage's allowed
     drop. Accuracy expects values per dataset, named as in model.yaml, and a dataset's measured score also misses
-    when it falls below the model's reference score by more than ACCURACY_ALLOWED_REFERENCE_DROP."""
+    when it falls below the model's reference score by more than ACCURACY_ALLOWED_REFERENCE_DROP. An ONNX model's
+    report also misses when it scored another sample than the live run accepts (accuracy_sample_shortfalls)."""
     expected = load_model_tests(model_dir)[stage]["expected"].get(profile_id, {})
     if not expected:
         return [f"{TESTS_FILE} expects no {stage} values of {profile_id}"]
@@ -114,22 +115,40 @@ def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, repo
         shortfalls += _shortfalls(f"{dataset}: ", values, metrics, ACCURACY_ALLOWED_DROP)
         if reference := _reference_shortfall(model, dataset, values, metrics):
             shortfalls.append(f"{dataset}: {reference}")
+    if model["components"][0]["interface"]["format"] == "onnx":
+        shortfalls += _sample_shortfalls(model, report)
     return shortfalls
 
 
 def accuracy_sample_shortfalls(model_dir: str | Path, report: dict[str, Any]) -> list[str]:
-    """Each dataset of an accuracy report that scored fewer samples than it holds while its pin in model.yaml declares
-    no samples, so the published score covers a subset model.yaml does not show."""
+    """Check that each dataset scored the samples its pin in model.yaml declares, or its full split without any."""
     # model.py imports this module.
     from .model import load_model
 
-    declared = load_model(model_dir)["accuracy"]["datasets"]
-    return [
-        f"{name}: evaluated {result['evaluated_samples']} of {result['available_samples']} samples; "
-        "its samples in model.yaml must declare a subset"
-        for name, result in report["datasets"].items()
-        if "samples" not in declared.get(name, {}) and result["evaluated_samples"] != result["available_samples"]
-    ]
+    return _sample_shortfalls(load_model(model_dir), report)
+
+
+def _sample_shortfalls(model: dict[str, Any], report: dict[str, Any]) -> list[str]:
+    datasets = model["accuracy"]["datasets"]
+    onnx = model["components"][0]["interface"]["format"] == "onnx"
+    shortfalls = []
+    for name, result in report["datasets"].items():
+        declared = datasets.get(name, {}).get("samples")
+        if declared is not None and not onnx:
+            # A deployment may exclude recordings outside its input window. Its own tests check those counts.
+            continue
+
+        evaluated, available = result["evaluated_samples"], result["available_samples"]
+        expected = available if declared is None else declared
+        if evaluated != expected or evaluated > available:
+            reason = (
+                "its samples in model.yaml must declare a subset"
+                if declared is None
+                else f"its samples in model.yaml is {declared}"
+            )
+            shortfalls.append(f"{name}: evaluated {evaluated} of {available} samples; {reason}")
+
+    return shortfalls
 
 
 def _shortfalls(label: str, expected: dict[str, float], metrics: dict[str, float], drop: float) -> list[str]:
@@ -168,21 +187,24 @@ def _reference_shortfall(
 
 
 def _reference_score(model: dict[str, Any], dataset_name: str, expected: dict[str, float]) -> tuple[str, float] | None:
-    """The metric and reference score a build profile's accuracy on one dataset is compared with, or None. The
-    reference is the model's baseline on the dataset, else the score published for the split the model
-    evaluates, and the metric is the first of that reference that tests.yaml expects. Entries with
-    accuracy_gate: false are skipped."""
+    """Use the first baseline metric the build expects on this dataset.
+
+    Only non-ONNX formats can fall back to a published score for the evaluated split.
+    """
     dataset = model["accuracy"]["datasets"][dataset_name]
     on_dataset = [
         entry
         for entry in model.get("reference_metrics", [])
         if entry["dataset"]["id"] == dataset["id"] and entry.get("accuracy_gate", True)
     ]
-    baselines = [entry for entry in on_dataset if entry.get("origin") in BASELINE_SCRIPTS]
+    allow_published = model["components"][0]["interface"]["format"] != "onnx"
+    baselines = [entry for entry in on_dataset if entry.get("origin") == "baseline"]
     published = [
         entry
         for entry in on_dataset
-        if entry.get("origin", "published") == "published" and entry["dataset"]["split"] == dataset["variant"]
+        if allow_published
+        and entry.get("origin", "published") == "published"
+        and entry["dataset"]["split"] == dataset["variant"]
     ]
     reference = next(iter([*baselines, *published]), None)
     if reference is None:

@@ -7,6 +7,11 @@ several components, which one download package holds. `model.yaml` declares
 the product, and the model's `scripts/` directory holds the code that compiles
 and measures it.
 
+The `model-registry` commands on this page come with this repository. In a Python 3.12
+virtual environment, run `python -m pip install '.[dev]'` from the repository root. To
+compile, [install the tools into the Model Compiler
+environment](local-development.md#install-the-contributor-tool) instead.
+
 This guide ends when the contract validates. Then follow [Qualify
 locally](local-development.md) to compile and measure every build before you
 open a pull request.
@@ -46,14 +51,26 @@ models/<model-id>/
   hero.png                        # 1200x480 catalog card image
   model.yaml                      # the model's only configuration file
   scripts/
-    compile.py                    # compile stage: writes one MPK per component
+    compile.py                    # compile stage of an ONNX model: writes one MPK per component
+    compile.sh                    # compile stage of a LLiMa model, in place of compile.py
+    inference.py                  # standalone PyNeat example, when provided
     performance.py                # performance stage, when model.yaml declares performance
     requirements-performance.txt  # optional wheels for performance.py
     accuracy.py                   # accuracy stage, when model.yaml declares accuracy
     requirements-accuracy.txt     # optional wheels for accuracy.py
+    baseline_accuracy.py          # scores the source model on a host, for reference_metrics
     convert.py                    # only when model.yaml declares a conversion
     requirements-convert.txt      # required with convert.py
-    <helper>.py                   # model-specific surgery, calibration, or shared code
+    requirements-convert-nodeps.txt # optional, installed with pip --no-deps
+    surgery.py                    # structural graph changes, imported by convert.py
+    calibration.py                # calibration samples as plain arrays, imported by compile.py
+    quantize.py                   # quantization settings and precision marks, imported by compile.py
+    utils/                        # optional helpers for the scripts above
+      convert_helpers.py
+      surgery_helpers.py
+      compile_helpers.py
+      accuracy_helpers.py
+      performance_helpers.py
   tests/                          # the model's tests; see step 10
     tests.yaml                    # which stage tests run, and the expected DevKit values
     build/test_conversion.py      # only with convert.py
@@ -63,13 +80,114 @@ models/<model-id>/
     fixtures/                     # optional test data
 ```
 
-Put every model-specific setting in `model.yaml`, not in separate
-configuration files. [Step 11](#11-write-the-readme) describes the README.
+Declare the sources, build profiles, datasets and benchmark stages in
+`model.yaml`. [Step 11](#11-write-the-readme) describes the README.
 
-Keep board-only code inside `performance.py` or `accuracy.py`. For ONNX, any other
-`.py` or `.sh` file under `scripts/` is a compile input, so a helper that
-`accuracy.py` imports recompiles the model when it changes. See [step
-9](#9-know-what-a-change-reruns).
+Use only the files the model needs. Keep each script's module docstring to 1–3
+lines pointing to [Getting started](getting-started.md) (keeping `surgery.py`'s
+1-line summary, `quantize.py`'s 1-line summary, `accuracy.py`'s protocol
+summary, and `baseline_accuracy.py`'s shared-vs-replaced note), with no
+copyable CLI/setup blocks, no Google `Args:`/`Returns:` blocks, `#` comments
+only for *why*, and no semicolons in prose or comments.
+
+Keep SiMa workflow steps and model choices visible in each stage script (what
+is exported and cut, named graph rewrites, quantization policy, direct AFE
+calls, calibration sample choice, `Model.benchmark()`, clocks and
+`TelemetryMonitor`, `subset.sample`, and evaluation metrics). First reuse the
+shared utilities in `tools/model_utils/` listed in [step 6](#6-define-build-profiles)
+along with `model_report.accuracy`, `model_report.performance`, and `model_inputs.frame.load_frame` for generic
+benchmark plumbing. Create an optional `scripts/utils/<stage>_helpers.py` only for
+remaining model- or task-specific support mechanics (such as framework checks, custom
+ONNX matchers, custom manifest audits, multi-component handoff, or task-specific
+dataset I/O, format conversion, and dependent runner threads), never as a trivial
+forwarding wrapper. Delete `scripts/utils/__init__.py` (and `scripts/utils/`) when no
+stage helper remains, and keep `utils/__init__.py` and
+`tools/model_utils/__init__.py` docstring-only or empty because no fingerprint
+hashes them.
+
+Keep each helper to its own stage: only conversion imports `convert_helpers.py`,
+only `compile.py`, `quantize.py` and `calibration.py` import `compile_helpers.py`,
+each benchmark imports only its own helper (`baseline_accuracy.py` can reuse
+`accuracy_helpers.py`), `surgery.py` uses only `surgery_helpers.py`, and
+`inference.py` stays standalone with no `tools/` or `utils/` imports.
+`tools/model_utils/onnx_graph.py`, `surgery.py`, `calibration.py`, and all
+files under `scripts/utils/` stay free of `afe` and `sima_utils` (and zero
+`.quantize()`, `.compile()`, or `.execute()` calls in `scripts/utils/`). For
+lean conversion environment safety, `quantize.py`, `utils/compile_helpers.py`,
+and `tools/model_utils/onnx_graph.py` never import `calibration.py`, `PIL`,
+`onnxsim`, or `onnxruntime` at module top level.
+
+Share code in `tools/` when the same fix should reach every caller, with zero
+per-model switches or flags. Each size of a family keeps its own scripts and
+helpers so a change to one size reruns only that size. See
+[step 9](#9-know-what-a-change-reruns) for which stages each shared module
+reruns.
+
+### Share the inference pipeline
+
+For a new PyNeat model, follow the [YOLO26n example](getting-started.md#how-a-model-produces-a-result).
+Define the prediction defaults once in the model class. Use them in the example
+and each benchmark the model declares. For several components, see how
+[RF-DETR Nano](benchmarking.md#multi-component-models) shares proposal
+selection and the transfer to the decoder.
+
+| File | What it owns |
+| --- | --- |
+| `inference.py` | The class owns the graph, loads the components and releases their runners. Prefer native Neat preprocessing, resize, crop, normalization and BoxDecode where supported, and use a CPU fallback only when a native operation is missing or a measured CPU path is faster including CPU cost and accuracy holds. Its `infer()` method prepares the input, runs one step and returns the decoded result. Keep file handling and display filters in the example outside the class. |
+| `performance.py` | Import the inference class, run one untimed `infer()` check, then call `Model.benchmark()` on each configured graph for synchronous latency and asynchronous throughput. For components that depend on each other, also [measure the pipeline](benchmarking.md#multi-component-models). Name the input unit and the steps outside timing in `workload`. |
+| `accuracy.py` | Import the inference class and score its predictions before any display filter so display top-K does not reduce recall. You may [prefetch samples and queue predictions](local-accuracy-development.md#schedule-predictions) on the same configured components. |
+| `baseline_accuracy.py` | Reuse `accuracy.py`'s sample selection and scorer, run the converted graph, match the deployment transforms with portable OpenCV, Pillow or NumPy code, and match native BoxDecode ranking, top-K and NMS where upstream differs. Share common ONNX, math and report utilities, and keep evaluation steps and model choices here. |
+
+Give the constructor one directory, `model_package_dir`. It holds one unzipped
+build with the original compressed MPKs and runtime folders. Match one archive
+per component role (`*_mpk.tar.gz` for one component, or `*_<component>_mpk.tar.gz`
+for several) and reject missing or duplicate matches. `model_inputs.package.model_package`
+validates named build consistency for benchmarks. The standalone
+script takes `--model-package-dir`. Keep defaults on the constructor or the
+operation that uses them. Forward only options the caller supplied.
+
+Benchmark scripts keep their `--mpk` and `--resources` arguments. Use
+`model_inputs.package.model_package` to present those files as one folder.
+It reuses a matching folder or temporarily links the selected files together.
+Keep the folder available until the last measurement finishes.
+
+Trace two inputs through the class. Put fixed configuration in the constructor.
+Pass each sample and any reusable inputs to `infer()`. If preparation is
+expensive, let the caller prepare the value once and choose when to replace it.
+For example, YOLO-World S prepares `prompt_embeddings = model.encode_prompts(names)`
+once and passes them to `model.infer(image, prompt_embeddings)` for each image.
+Keep history for one sequence in its own state. Start fresh for the next sequence.
+For stateful speech, use a recording method such as `transcribe()` to pass state
+between successive calls to `infer()`.
+
+`infer()` is synchronous. It takes one logical input and returns a result the caller
+owns, which stays valid after later calls and after the class closes. The standalone
+`main()` reads one input, calls `infer()` once and prints or saves the result. Its
+command line takes `--model-package-dir` and the input, as `--input` or `--audio`, and
+only the other arguments the model needs, such as `--prompts`, `--language` or `--output`.
+Keep detection limits and other settings on the constructor. An application that
+processes several inputs opens the class once and calls `infer()` in a loop.
+`accuracy.py` may instead [schedule predictions](local-accuracy-development.md#schedule-predictions)
+across samples, with the same results.
+`performance.py` [runs its benchmark frame through `infer()` once](benchmarking.md#check-inference-before-timing)
+before timing.
+
+If an example needs two models, put the steps that join them in `main()`.
+Import the first model there and pass its results directly to the second.
+Give `--model-package-dir` both folders in execution order. Each constructor
+still takes one folder. For example, [match two images](getting-started.md#match-two-images)
+uses an extractor and a matcher. The matcher also works on stored features,
+so its benchmarks run without the extractor.
+
+When replacing a pipeline, compare the old and new predictions and performance
+on a DevKit for each build. Use the same package and inputs for each comparison.
+Explain any processing differences from the [baseline](local-accuracy-development.md#baseline).
+Keep conversion, surgery, calibration and compilation independent of
+`inference.py`. See [step 9](#9-know-what-a-change-reruns).
+
+If you start from another model's script, leave a comment such as
+`# Copied from models/yolo26n/scripts/inference.py` near the top. It tells
+readers where the code came from. Each model keeps its own editable script.
 
 ## 3. Pin every input
 
@@ -133,7 +251,7 @@ files [`conversion.outputs`](conversion-artifacts.md#publish-other-files) names.
 `scripts/run_model_conversion.sh` runs it in a fresh Python 3.12 environment:
 
 ```bash
-scripts/run_model_conversion.sh models/<model-id> default /tmp/<model-id>-export
+scripts/run_model_conversion.sh models/<model-id> default build/<model-id>/onnx
 ```
 
 To omit an upstream package's unused dependencies, pin it in the optional
@@ -144,11 +262,8 @@ the exporter uses in `requirements-convert.txt`.
 In CI, the **Vulcan Model Convert** workflow runs the same script and
 publishes its outputs. Declare `compilation.source: conversion` once they are
 published. `compile.py` receives one `--model` per output in `conversion.outputs`.
-After you edit `convert.py` or `requirements-convert.txt`, run the workflow again,
-and the model recompiles only when `conversion.outputs` change. After you edit
-`surgery.py` or another `.py` file under `scripts/` that `convert.py` imports, run
-the workflow again, and the model always recompiles because it is also a compile
-input. See [conversion artifacts](conversion-artifacts.md).
+[Converted ONNX artifacts](conversion-artifacts.md) says what belongs in each script
+and [when to run Convert again](conversion-artifacts.md#when-to-run-convert-again).
 
 ## 4. Declare the compilation
 
@@ -187,11 +302,16 @@ every component's compiler parameters, keyed by component ID:
 ```yaml
 build_profiles:
   w8a8:
-    calibration_dataset: imagenet-2012-cal
+    calibration_dataset: coco-2017-cal
     components:
       model:
-        parameters: {precision: w8a8}
+        parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
 ```
+
+This is YOLO26n's `w8a8` profile. `calibration_samples` is how many images
+calibrate the component, and `calibration_bins` is the histogram size its
+calibration method uses. Declare a positive integer sample count for each component
+that uses calibration data. The recipe decides which components need it.
 
 Name the profile by its variant ID: the precision token of each component from
 [`naming-conventions.yaml`](../naming-conventions.yaml), in component order,
@@ -201,8 +321,12 @@ with a repeated token written once, such as `w8a8`, `w16a16`, or
 for the full rules.
 
 A profile compiles all its components in one compile invocation, named after
-the profile. The recipe calibrates the first component on the profile's
-`calibration_dataset` and later components on its outputs. The build target is
+the profile. Each component calibrates only when its parameters name
+`calibration_samples`, whatever its precision. A later component that
+calibrates uses inputs the recipe prepares from the earlier components'
+results on the profile's `calibration_dataset`. RF-DETR Nano's `w8a16_w16a16`
+skips calibration for its W8A16 backbone and calibrates its W16A16 decoder on
+the compiled backbone's results, after the top proposals are selected. The build target is
 `modalix`; keep runner class and graph-changing parameters explicit.
 Profiles whose components differ in precision still declare each component's
 precision rather than deriving it from the profile ID.
@@ -215,9 +339,14 @@ ONNX recipes use the following interface. For Hugging Face checkpoints, use the
 
 ```text
 scripts/compile.py --model <verified-source> [--model <verified-source> ...] --output-dir <new-directory> \
-  --build-profile <profile-id> --compile-invocation <profile-id> \
+  --build-profile <profile-id> \
   [--dataset <verified-calibration>] [--fidelity-dataset <verified-fidelity-dataset>]
 ```
+
+A build profile compiles in one invocation named after it, so the recipe takes
+no invocation ID. CI's runner still passes `--compile-invocation <profile-id>`;
+the parser accepts it for compatibility, leaves it out of `--help`, and stops on
+any other value.
 
 A model whose `compilation.source` is `conversion` takes one `--model` per
 conversion output, in any order. A model that pins an ONNX under
@@ -227,7 +356,7 @@ declares `numerical_fidelity`. The recipe does this:
 
 - It reads each component's `parameters` from `model.yaml`, so that it
   compiles with the values the compile fingerprint covers. A single-component
-  recipe calls `component_parameters` from `model_registry.compile_script`. A
+  recipe calls `component_parameters` from `model_utils.compile`. A
   recipe that reads every component's parameters at once keeps its own function.
 - It writes exactly one `<model-id>_<profile-id>_mpk.tar.gz` under
   `<output-dir>/<component-id>/` for each component, by passing
@@ -247,24 +376,42 @@ and latency for each MLA stage. Keep download, checksum, MPK validation, and
 publication code out of model code. The shared tooling under `tools/` does
 that work.
 
-Three shared modules under `tools/` hold what every ONNX recipe does the same
-way. Import them instead of copying them:
+Shared modules under `tools/` hold what ONNX conversion, surgery, and compile
+recipes do the same way. Import them directly instead of copying or wrapping
+them:
 
 | Function | Module | What it does |
 | --- | --- | --- |
-| `parse_arguments(__doc__, MODEL_DIR)` | `model_registry.compile_script` | Parses the command line above. It stops when the `--model` file names are not the names in `conversion.outputs`, or not one `.onnx` file for a pinned source, when the compile invocation is not the build profile, when a path does not exist, or when `--fidelity-dataset` is missing while `model.yaml` declares `numerical_fidelity`. It returns `models` in `conversion.outputs` order, `output_dir`, `build_profile`, `dataset`, and `fidelity_dataset` with each path resolved. A dataset the runner did not pass is `None`. |
-| `component_parameters(MODEL_DIR, profile_id, component_id)` | `model_registry.compile_script` | Returns one component's parameters in a build profile. For a profile or component `model.yaml` does not declare, it raises `ValidationError`, such as `unknown build profile: <name>`. |
-| `read_mpk_manifest(archive)` | `model_registry.compile_script` | Returns an MPK's member names and its manifest, and refuses a link or a path outside the archive. |
-| `compiler_log_level()` | `model_registry.compile_script` | Returns the log level a recipe passes to `quantize` and `compile` as `log_level`: `DEBUG` in a GitHub Actions job, so a failed CI compile leaves its full log, and `INFO` anywhere else. |
-| `compare_with_onnx(onnx_path, quantized, samples, input_name, output_names)` | `model_registry.fidelity` | Runs each preprocessed sample through the ONNX source with ONNX Runtime and through the quantized graph, and returns each output's pair of arrays for every sample. Each sample is one float32 array, channels last, without the batch axis. `output_names` names every ONNX output in graph order. It is for a model with one image input. |
-| `write_fidelity_report(MODEL_DIR, profile_id, compared, output_dir)` | `model_registry.fidelity` | Computes each output's agreement over the compared samples and writes `fidelity.json` into `output_dir`, which must exist. A recipe that compares outputs its own way, such as a multi-component model, passes its own `compared` pairs. |
+| `parse_arguments(__doc__, MODEL_DIR)`, `fetch_source(source)` | `model_utils.convert` | Parses `convert.py`'s `--conversion` and `--output-dir`, validates the conversion entry, and fetches the verified source file. |
+| `shapes(values)`, `rename_value(model, old, new)`, `prune(model)`, `finalize_graph(model, *, forbidden_ops=("Constant", "Shape"))`, `GraphIndex`, `index_graph(model)` | `model_utils.onnx_graph` | Compiler-free ONNX graph utilities: read static shapes, rename tensor references, prune dead nodes and initializers, reject forbidden ops with strict shape inference and full validation, and index producers, users, shapes, dtypes, and constants. |
+| `fold_constants(path, input_shapes=None, *, perform_optimization=False, skipped_optimizers=None)`, `validate_export(path, inputs, outputs, *, check_opset=True, dtype=onnx.TensorProto.FLOAT, forbidden_ops=())`, `open_session(graph, *, intra_op_num_threads=4, inter_op_num_threads=None)`, `synthetic_input(seed, shape)` | `model_utils.onnx_graph` | Fold static constants with `onnxsim` (imported lazily), check opset, static interface shapes, dtype, self-contained weights and forbidden ops, open a CPU ONNX Runtime session (imported lazily), and build seeded float32 test inputs. Hashed import-scoped in both conversion and ONNX compile fingerprints, never LLiMa or Whisper. |
+| `parse_arguments(__doc__, MODEL_DIR)` | `model_utils.compile` | Parses the command line above. It stops when the `--model` file names are not the names in `conversion.outputs`, or not one `.onnx` file for a pinned source, when the compile invocation is not the build profile, when a path does not exist, or when `--fidelity-dataset` is missing while `model.yaml` declares `numerical_fidelity`. It returns `models` in `conversion.outputs` order, `output_dir`, `build_profile`, `dataset`, and `fidelity_dataset` with each path resolved. A dataset the runner did not pass is `None`. |
+| `component_parameters(MODEL_DIR, profile_id, component_id)` | `model_utils.compile` | Returns one component's parameters in a build profile. For a profile or component `model.yaml` does not declare, it raises `ValidationError`, such as `unknown build profile: <name>`. |
+| `read_mpk_manifest(archive)` | `model_utils.compile` | Returns an MPK's member names and its manifest, and refuses a link or a path outside the archive. |
+| `audit_single_mla_mpk(archive, *, input_bytes, output_bytes, output_kernel)` | `model_utils.compile` | Checks for one ELF, one MLA plugin, no host plugin or shared object, and the input names, tensor sizes and output kernel the model specifies. For another layout, inspect the manifest with `read_mpk_manifest`. |
+| `audit_float32_single_mla_mpk(archive, input_shapes, output_shapes, *, output_kernel="pass_through")` | `model_utils.compile` | Computes float32 byte sizes from `input_shapes` and `output_shapes` and checks a single-MLA MPK directly through `audit_single_mla_mpk`. |
+| `run_in_subprocess(target, **kwargs)` | `model_utils.compile` | Runs a module-level compile step in a fresh spawned process so compiler memory is released between components, turning compiler `SystemExit` failures into errors. |
+| `temporary_build_dir()` | `model_utils.compile` | Removes intermediate files after the build. If the compiler exits with status zero before returning to the script, the helper raises an error so the build cannot pass without an audited MPK. |
+| `find_one_mpk(directory)` | `model_utils.compile` | Returns the one `*_mpk.tar.gz` the compiler wrote in `directory`, and stops when there is none or more than one. |
+| `compiler_log_level()` | `model_utils.compile` | Returns the log level a recipe passes to `quantize` and `compile` as `log_level`: `DEBUG` in a GitHub Actions job, so a failed CI compile leaves its full log, and `INFO` anywhere else. |
+| `compare_with_onnx(onnx_path, quantized, samples, input_name, output_names)` | `model_utils.fidelity` | Runs each preprocessed sample through the ONNX source with ONNX Runtime and through the quantized graph, and returns each output's pair of arrays for every sample. Each sample is one float32 array, channels last, without the batch axis. `output_names` names every ONNX output in graph order. It is for a model with one image input. |
+| `write_fidelity_report(MODEL_DIR, profile_id, compared, output_dir)` | `model_utils.fidelity` | Computes each output's agreement over the compared samples and writes `fidelity.json` into `output_dir`, which must exist. A recipe that compares outputs its own way, such as a multi-component model, passes its own `compared` pairs. |
+| `measure_fidelity(model_dir, source, quantized, profile_id, samples, input_name, output_names, output_dir)` | `model_utils.fidelity` | Runs `compare_with_onnx` and `write_fidelity_report` in one call for standard single-input models. |
 | `image_names(dataset, suffixes)` | `model_inputs.images` | Lists a dataset's images from its directory or its tar archive, sorted, without the `._` companion files macOS tar writes. `suffixes` is a tuple of lower-case suffixes, such as `(".jpg", ".jpeg")`. |
 | `read_images(dataset, names)` | `model_inputs.images` | Returns the named images' encoded bytes, reading an archive through once. |
 
-The recipe stays in the model's scripts: quantization, the compile call,
-preprocessing, which samples calibrate the model and which measure fidelity,
-and the MPK audit. Graph surgery runs in `convert.py`, so `compile.py` compiles the
-conversion outputs as they are.
+The recipe stays in the model's scripts: `quantize.py` owns
+`quantization_config(parameters)`, optional `apply_mixed_precision(model, profile_id)`
+and `require_mixed_precision` (lazy AFE imports), and `quantize_cpu_graph`.
+`calibration.py` returns plain arrays from `prepare_calibration_data` and
+selects fidelity samples without importing the Model Compiler. `compile.py`
+holds the direct AFE load, wrap, quantize, execute, and compile calls, calling
+the shared utilities above directly and reserving optional
+`scripts/utils/compile_helpers.py` for model-specific non-AFE mechanics
+([step 2](#2-create-the-directory)). Keep `compile_model` near the top in
+execution order and end each executable script with a short `main()`.
+[`models/yolo26n/scripts/compile.py`](../models/yolo26n/scripts/compile.py) is
+one example.
 
 A build compiles on the default runner unless its profile sets `runner_class`
 or `runner_market`. They default independently to `default` and `spot`. A
@@ -313,7 +460,7 @@ restrictions such as INT8-only accuracy.
 | --- | --- | --- |
 | `numerical_fidelity` | `compile.py`, comparing the quantized graph with the source model | compile stage |
 | `accuracy` | `accuracy.py`, running the profile's compiled MPKs | accuracy stage |
-| `performance` | the model's standalone `performance.py` | performance stage |
+| `performance` | `performance.py`, timing the configured model or pipeline | performance stage |
 
 Fidelity is diagnostic numerical agreement, not task accuracy. `accuracy`
 names the datasets it evaluates, and each dataset's
@@ -323,12 +470,16 @@ the metrics [`metrics.json`](../tools/model_report/metrics.json) marks
 `required`. Decoder choices and measurement settings stay in the scripts. See [Quality and
 performance](metadata-schema.md#quality-and-performance).
 
-Record the scores the source model's authors published under
-[`reference_metrics`](metadata-schema.md#reference-metrics), with the dataset,
-conditions, and pinned page of each. Record only numbers the page prints for
-these weights; leave the field out when none are published. Comment out a score
-of a metric the package measures when it comes from a different test, as
-[reference metrics](metadata-schema.md#reference-metrics) says.
+An ONNX model's reference score is its measured FP32 baseline. A push does not measure it.
+Run `scripts/baseline_accuracy.py` on a host with the verified conversion output or pinned graph,
+review its `reference-metrics.yaml`, and copy the entry into
+[`reference_metrics`](metadata-schema.md#reference-metrics) with `origin: baseline`
+([baseline](local-accuracy-development.md#baseline)). Scores the source model's authors
+published may stay beside it, with the dataset, conditions, and pinned page of each,
+for diagnosis. CI and the Model Browser use only the measured baseline for ONNX models. Record only
+numbers the page prints for these weights. An LLM or VLM records the
+[BF16 baseline](local-accuracy-development.md#genai-baseline) of its original checkpoint
+the same way.
 
 Follow [Accuracy and fidelity](local-accuracy-development.md) for the fidelity
 and accuracy scripts, and [DevKit performance](benchmarking.md#the-performance-script)
@@ -349,78 +500,112 @@ separate request. See [on-demand builds](#on-demand-builds).
 
 | Stage | Fingerprint inputs |
 | --- | --- |
-| conversion | the model's own conversion inputs: the pinned official model, `conversion.outputs`, `convert.py` with its requirements and the files it uses, such as `surgery.py`, and the ONNX opset `deps/manifest.json` sets. No shared file is an input. See [when to run Convert again](conversion-artifacts.md#when-to-run-convert-again) |
-| compile (ONNX) | the model and profile IDs, the target, each component's ID and the source identity and layout, each component's `parameters`, the model's pinned `resources`, the profile's calibration pin, the `numerical_fidelity` section, compile/surgery code, the Model Compiler version, the ONNX opset `deps/manifest.json` sets, `scripts/run_model_compilation.sh`, the shared model loader, the shared compile helpers (`tools/model_registry/compile_script.py`), the shared image listing (`tools/model_inputs/images.py`), the MLA stage simulation (`tools/model_registry/mla_stage_simulation.py`), and, for a model that declares `numerical_fidelity`, the fidelity measurement (`tools/model_registry/fidelity.py`) |
-| compile (LLiMa) | checkpoint content hashes, the target, component graph `parameters`, and the pinned Model Compiler identity including its build revision |
-| performance | each component's compile run (plus its MPK digest for ONNX), the `performance` declaration, the optional `benchmark_baseline` and its compile fingerprint, `performance.py` and its requirements, shared benchmark tooling and runner scripts, including `scripts/unpack_benchmark_datasets.sh`, the shared benchmark frame (`tools/model_inputs/frame.py`) for a model that PyNeat measures, the shared speech measurement (`SPEECH_PERFORMANCE_TOOLING`) for a model with the task `automatic_speech_recognition`, and the Core/MoLE runtime pins |
-| accuracy | each component's compile run (plus its MPK digest for ONNX), each `accuracy` dataset's name, pin, `samples`, and the metrics its `datasets/<id>.yaml` requires for the model's tasks, `accuracy.py` and `requirements-accuracy.txt`, the shared benchmark tooling, `scripts/run_model_accuracy.sh`, `scripts/unpack_benchmark_datasets.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py` (verified supporting-file inputs), the shared sample draw (`tools/model_inputs/subset.py`), the shared speech reader, loop and scorer (`SPEECH_ACCURACY_TOOLING`) when a dataset requires `wer`, `wer_as_written` or `cer`, the MoLE scorer and installer (`LLIMA_ACCURACY_TOOLING`) for a model that MoLE measures, and the DevKit runtime pin |
+| conversion | the content of the pinned official model, `conversion.outputs`, `convert.py` with its requirements and the model files it uses, such as `surgery.py`, `tools/model_utils/convert.py` and `tools/model_utils/onnx_graph.py` when imported, and the ONNX opset. See [when to run Convert again](conversion-artifacts.md#when-to-run-convert-again) |
+| compile (ONNX) | the model and profile IDs, the target, each component's ID, source content and `parameters`, the pinned `resources`, the profile's calibration pin, the `numerical_fidelity` section, the model's compile scripts, including `surgery.py`, `tools/model_utils/onnx_graph.py` when imported, the Model Compiler version, the ONNX opset, and the shared compile tooling |
+| compile (LLiMa) | the content of the checkpoint files, the target, the component's `parameters`, and the Model Compiler version |
+| performance | each component's compile run (plus its MPK digest for ONNX), the `performance` declaration, the [benchmark dataset](#the-benchmark-dataset), the optional `benchmark_baseline` and its compile fingerprint, `performance.py`, its requirements and the model scripts it imports, the shared performance tooling for that kind of model, and the DevKit runtime pins |
+| accuracy | each component's compile run (plus its MPK digest for ONNX), each `accuracy` dataset's name, pin, `samples` and required metrics, `accuracy.py`, its requirements and the model scripts it imports, the shared accuracy tooling for that kind of model, and the DevKit runtime pins |
 
-ONNX compile code includes every `.py` and `.sh` under `scripts/` except
-`performance.py`, `accuracy.py`, `baseline_accuracy.py`, `fp32_baseline_accuracy.py`, `convert.py` and
-`requirements-convert.txt`.
-The shared model loader, `tools/model_registry/model.py`, is an input to
-every ONNX compile fingerprint, and so are the shared compile helpers,
-`tools/model_registry/compile_script.py`, and the shared image listing,
-`tools/model_inputs/images.py`. The shared benchmark tooling is
-`BOARD_STAGE_TOOLING`: the benchmarking workflow, Core
-installation/reuse checks in `tools/model_registry/neat_core.py`,
-`tools/model_report/__init__.py`, `schemas/model-report.schema.json`, and
-`tools/model_registry/report_publication.py`.
+The DevKit runtime pins are the platform and Core versions in
+[`deps/manifest.json`](../deps/manifest.json). A model packaged as a deployment folder,
+Whisper included, also depends on the LLiMa version.
 
-A new compile run changes the benchmark fingerprints too, so a recompiled build
-is always benchmarked again.
+A new compile run changes the benchmark fingerprints too. Its previous measurements
+cannot be reused, even if the package contents match.
 
-The table names the stages whose fingerprints a change moves. A push reruns
+### The benchmark dataset
+
+When PyNeat measures both performance and accuracy for a build, CI passes the first
+entry in `accuracy.datasets` to the performance script. Changing its name or SHA-256
+reruns both benchmarks. Changing the sample count, required metrics or a later dataset
+reruns only accuracy. For example, replacing Whisper's FLEURS recordings affects both
+benchmarks. Replacing its LibriSpeech recordings affects only accuracy.
+
+Profiles excluded from accuracy and models that MoLE measures use no performance dataset.
+
+### Changes to one model
+
+Each file under `scripts/` belongs to the stages that run it:
+
+| File | Stages it is an input to |
+| --- | --- |
+| `convert.py`, `requirements-convert.txt`, `utils/convert_helpers.py` | conversion |
+| `surgery.py`, `utils/surgery_helpers.py` | conversion and compile |
+| `compile.py`, `quantize.py`, `utils/compile_helpers.py` | compile |
+| `calibration.py` | compile, and also conversion or a benchmark when `convert.py` or that benchmark imports it |
+| `inference.py` | the benchmarks that import it |
+| `accuracy.py`, `requirements-accuracy.txt`, `utils/accuracy_helpers.py` | accuracy |
+| `performance.py`, `requirements-performance.txt`, `utils/performance_helpers.py` | performance |
+| `baseline_accuracy.py` | none |
+
+For a LLiMa model, no script is a compile input. Put each option that changes the compiled
+model in the component's `parameters`.
+
+After a change to a conversion input, planning fails for a model with
+`compilation.source: conversion` until you run **Vulcan Model Convert** again. The model
+then recompiles if the converted files changed, or if the changed file is also a compile
+input, as `surgery.py` is.
+
+The next table names the stages whose fingerprints a change moves. A push reruns
 them for the models it builds, and for every other model when CI next builds it.
+
+| Change in the model folder | Reruns |
+| --- | --- |
+| the README, `hero.png`, display metadata, `example_app`, `license`, `pipeline`, `reference_metrics`, `runner_class`, `runner_market`, `build-on-demand`, or the model's tests | nothing |
+| the source content, a component's `parameters`, the profile's calibration, `numerical_fidelity`, or a `resources` pin or `install_path` | the affected builds, then their benchmarks. For LLiMa, only the checkpoint content and `parameters` count. |
+| the `performance` declaration, including `scope` | performance |
+| a profile's `benchmark_baseline` | that profile's performance |
+| the first `accuracy` dataset or its SHA-256 | accuracy, and performance for each profile that uses it as [the benchmark dataset](#the-benchmark-dataset) |
+| another `accuracy` dataset or its pin, or any dataset's `samples` | accuracy |
+| `accuracy.build_profiles` | performance for each profile that gains or loses its benchmark dataset. A newly selected profile also runs accuracy if it has no matching result. |
+
+### Changes to shared files
 
 | Change | Reruns |
 | --- | --- |
-| README, display metadata, `example_app`, `license`, `artifact-browser/licenses.json`, `pipeline`, `reference_metrics`, `runner_class`, `runner_market`, `tools/model_report/metrics.json`, registry tooling outside a stage's tooling | nothing |
-| `build-on-demand` | nothing; changes scheduling and catalog metadata only |
-| the pinned official model, `conversion.outputs`, `convert.py`, `requirements-convert.txt`, or a non-Python conversion file under `scripts/` | with `source: conversion`, planning fails until you run Vulcan Model Convert again. The model recompiles only if a file in `conversion.outputs` changes. |
-| `surgery.py` or another `.py` file under `scripts/` that `convert.py` imports | with `source: conversion`, planning fails until you run Vulcan Model Convert again. The model also always recompiles, then its benchmarks run again, because every `.py` file under `scripts/` outside `NON_COMPILE_SCRIPTS` is a compile input. |
-| the ONNX opset, `onnx.opset` in `deps/manifest.json` | planning fails until Vulcan Model Convert has run for every conversion-backed model. Every ONNX build then recompiles, and its benchmarks run again. |
-| the Convert workflow, `scripts/run_model_conversion.sh`, or the registry's conversion, fetch or source code | nothing. When the change alters converted output, raise `FINGERPRINT_VERSION` in `conversion.py`, and every conversion-backed model then needs Convert again. |
-| a model's `resources`: a source pin or an `install_path` | that model's compilation, and the stages after it |
-| a model's tests, or `scripts/run_model_tests.sh` | nothing. The changed test runs the next time its stage runs. |
-| a model's `baseline_accuracy.py` or `fp32_baseline_accuracy.py` | No stage runs either script. |
-| a model's `performance.py`, its requirements, or `performance` declaration, including `scope` | that model's performance stages |
-| a profile's `benchmark_baseline` | that profile's performance; no compilation |
-| `accuracy.py`, its requirements, the `accuracy` datasets, or one of their pins or `samples` | that model's accuracy stages |
-| a task's entry in `datasets/<id>.yaml` | the accuracy stages of models with that task that evaluate the dataset |
-| `accuracy.build_profiles`, a new `datasets/` file, or an entry for a task no such model has | nothing; a newly benchmarked profile runs because it has no run yet |
-| `scripts/run_model_performance.sh` | every performance stage |
-| `scripts/unpack_benchmark_datasets.sh` | every performance and accuracy stage |
-| `scripts/run_model_accuracy.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py` (verified supporting-file inputs), or the shared sample draw `tools/model_inputs/subset.py` | every accuracy stage |
-| the Core runtime target, the benchmarking workflow, `tools/model_registry/neat_core.py`, `tools/model_report/__init__.py`, `schemas/model-report.schema.json`, or `report_publication.py` | every performance and accuracy stage |
-| the MoLE revision (`llima.install_target`) | native LLM/VLM performance and accuracy stages |
-| `LLIMA_PERFORMANCE_TOOLING` in `fingerprints.py` | native LLM/VLM performance stages |
-| `LLIMA_ACCURACY_TOOLING` in `fingerprints.py`: `tools/model_report/genai_accuracy.py` or `scripts/install_mole_benchmark_runtime.sh` | native LLM/VLM accuracy stages |
-| the shared speech accuracy code: `speech_accuracy.py`, `speech_error_rates.py`, `speech_transcript.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/`, or `tools/model_inputs/fleurs.py` (`SPEECH_ACCURACY_TOOLING` in `fingerprints.py`) | the accuracy stages of models whose accuracy datasets require `wer`, `wer_as_written` or `cer` |
-| the shared speech performance code: `speech_performance.py` or `speech_transcript.py` under `tools/model_report/`, or `tools/model_inputs/fleurs.py` (`SPEECH_PERFORMANCE_TOOLING` in `fingerprints.py`) | the performance stages of models with the task `automatic_speech_recognition` |
-| a dataset reader that only some speech models use: `tools/model_inputs/librispeech.py` (`DATASET_READER_TOOLING` in `fingerprints.py`) | the accuracy stages of models whose accuracy datasets include `librispeech` |
-| the GenAI server client `tools/model_inputs/genai_transcription.py` (`GENAI_TRANSCRIPTION_TOOLING` in `fingerprints.py`) | the performance and accuracy stages of models with the task `automatic_speech_recognition` packaged as a deployment folder, such as the Whisper models |
-| a source, a component's `parameters`, the profile's calibration, or `numerical_fidelity` | that model's affected builds, then their benchmarks |
-| an ONNX compile script or other ONNX compile input | that model's affected builds, then their benchmarks |
 | the Model Compiler pin | every build, then every benchmark |
-| `scripts/run_model_compilation.sh` | ONNX builds, then their benchmarks |
-| the shared model loader | ONNX builds, then their benchmarks |
-| `tools/model_registry/compile_script.py` or `tools/model_inputs/images.py` | ONNX builds, then their benchmarks |
-| `tools/model_registry/fidelity.py` | the ONNX builds of models that declare `numerical_fidelity`, then their benchmarks |
-| `tools/model_inputs/frame.py` | every performance stage of a model that PyNeat measures |
-| `tools/model_registry/mla_stage_simulation.py` | ONNX builds, then their benchmarks |
-| LLiMa scripts, registry helpers, checkpoint repository name, job count, logging or runner class/market | no LLiMa compilation |
+| the ONNX opset, `onnx.opset` in `deps/manifest.json` | every conversion, then every ONNX build and its benchmarks |
+| the platform or Core pin | every benchmark |
+| the LLiMa pin | the benchmarks of every model packaged as a deployment folder, Whisper included |
+| `scripts/run_model_compilation.sh`, `tools/model_registry/model.py`, `tools/model_registry/mla_stage_simulation.py`, `tools/model_utils/compile.py`, or `tools/model_inputs/images.py` | every ONNX build, then its benchmarks |
+| `tools/model_utils/fidelity.py` | the ONNX builds of models that declare `numerical_fidelity`, then their benchmarks |
+| `tools/model_utils/onnx_graph.py` | the conversions and ONNX builds (then their benchmarks) whose scripts import it, never LLiMa or Whisper |
+| `tools/model_utils/convert.py` | the conversions of models whose `convert.py` imports it |
+| the benchmarking workflow, `scripts/unpack_benchmark_datasets.sh`, `schemas/model-report.schema.json`, `tools/model_report/__init__.py`, or `neat_core.py` or `report_publication.py` under `tools/model_registry/` | every benchmark |
+| `scripts/run_model_performance.sh` | every performance stage |
+| `scripts/run_model_accuracy.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py`, or `tools/model_inputs/subset.py` | every accuracy stage |
+| `tools/model_inputs/frame.py` | performance of every model that PyNeat measures, Whisper included |
+| `tools/model_inputs/package.py` or `tools/model_report/speech_timing.py` | the benchmark stages whose scripts import it |
+| `tools/model_report/accuracy.py` | accuracy stages whose scripts import it |
+| `tools/model_report/performance.py` | performance stages whose scripts import it |
+| `tools/model_inputs/fleurs.py` or `tools/model_report/speech_transcript.py` | both benchmarks of speech recognition models |
+| `tools/model_report/speech_performance.py` | performance of speech recognition models |
+| `speech_accuracy.py`, `speech_error_rates.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/` | accuracy of speech recognition models |
+| `tools/model_inputs/librispeech.py` | accuracy of models that score LibriSpeech |
+| `tools/model_inputs/genai_transcription.py` | both benchmarks of the Whisper models |
+| `scripts/install_mole_benchmark_runtime.sh` | both benchmarks of LLMs and VLMs |
+| `generation_benchmark.py` or `board_telemetry.py` under `tools/model_report/`, or `scripts/stage_benchmark_inputs.sh` | performance of LLMs and VLMs |
+| `tools/model_report/genai_accuracy.py` | accuracy of LLMs and VLMs |
+| a task's entry in `datasets/<id>.yaml` | accuracy of models with that task that evaluate the dataset |
+| `tools/model_report/metrics.json`, `artifact-browser/licenses.json`, `scripts/run_model_tests.sh`, or any tooling not listed here | nothing |
 
-The fingerprints are computed by `compile_fingerprint` and `benchmark_fingerprint` in
-`tools/model_registry/fingerprints.py`, and the conversion fingerprint by
-`conversion_fingerprint` in `tools/model_registry/conversion.py`.
+The shared conversion tooling, such as `scripts/run_model_conversion.sh`, is no
+fingerprint input either. When a change to it alters converted output, raise
+`FINGERPRINT_VERSION` in `tools/model_registry/conversion.py`, so that every
+conversion-backed model needs Convert again.
 
-To apply a changed test at once, dispatch **Vulcan Model Orchestrator** with
-`models` set to the model and `force_rebuild_all`: it recompiles the model's
-builds, which runs the compile tests and remeasures every build. To run a changed
-conversion test, dispatch **Vulcan Model Convert**. If a selected package is
-already published for the current commit, push a new Git commit first,
-because a published package cannot be replaced.
+[`tools/model_registry/fingerprints.py`](../tools/model_registry/fingerprints.py) and
+[`tools/model_registry/conversion.py`](../tools/model_registry/conversion.py) compute the
+fingerprints.
+
+### Request fresh outputs
+
+Before you request a fresh run, [replay the tests on a saved
+output](#run-the-tests-locally). For fresh conversion outputs, dispatch **Vulcan Model
+Convert**. For fresh build and benchmark outputs, dispatch **Vulcan Model Orchestrator**
+with `models` set to the model and `force_rebuild_all`. It recompiles and remeasures every
+selected build. If a selected package is already published for the current commit, this
+requires a new commit because a published package cannot be replaced.
 
 ## 10. Write the model's tests
 
@@ -432,23 +617,34 @@ output of its stage by taking that output's fixture from the root
 | File | Exercises | Stage-output fixture | That test runs in CI |
 | --- | --- | --- | --- |
 | `build/test_conversion.py` | `convert.py` | `converted`: the path of the first conversion output | after conversion, before the upload |
-| `build/test_compile.py` | `compile.py`, calibration, surgery | `compiled`: the build's output directory | after compilation, before the build is published |
+| `build/test_compile.py` | `compile.py`, `quantize.py`, calibration, surgery | `compiled`: the build's output directory | after compilation, before the build is published |
 | `benchmark/test_accuracy.py` | `accuracy.py` | `accuracy`: the build profile's accuracy report | after the DevKit accuracy stage, before publication |
 | `benchmark/test_performance.py` | `performance.py` | `performance`: the build profile's performance report | after the DevKit performance stage, before publication |
 
-A test without a stage-output fixture runs in `python -m pytest` on every pull
-request. Import a model script with the `load_script` fixture, as in
-`load_script("compile")`; it stubs Model Compiler and DevKit modules the host
-lacks. `build_profile` names the build profile of the given output.
+Check the actual graph, package and reports first. Verify that accuracy covers
+the right samples, throughput measures the declared workload and the Model
+Browser receives the expected results.
+
+The benchmarks call the model class directly. In an enabled test file, run
+`inference.main()` on a small input and check the printed or saved prediction.
+Keep any stand-in for the DevKit inside the test. A customer should be able to
+read the example without encountering test options. Add other host tests when
+a good score could hide a model error, such as dropping images with no detections.
+
+Import the real script with `load_script("compile")`. The fixture supplies
+stand-ins for the compiler and DevKit modules the host lacks. `build_profile`
+names the build profile of the given output.
 
 The tests under `tests/benchmark/` also run on the DevKit, in a separate environment that
 holds only this repository's package, NumPy, and pytest. Import any other package, such as
 `cv2`, `PIL`, `onnx`, or `torch`, inside the test that needs it, with
 `pytest.importorskip("onnx")`. An import at the top of the file stops pytest on the
-DevKit, and the benchmark then publishes no result for that stage. Pull request CI has
-these packages, so it does not catch the mistake.
+DevKit, and the benchmark then publishes no result for that stage. Pull request CI
+installs the development dependencies. It can miss import failures on a DevKit
+and skip cases that require optional packages such as PyTorch. Read the skip reasons.
 
-A failing conversion or compile test stops the ONNX upload or the build's
+An enabled stage needs a test that reads its output. A failing conversion or
+compile test stops the ONNX upload or the build's
 publication. A failing measurement test publishes its report with test status
 `failed`, then fails the run.
 
@@ -550,42 +746,38 @@ def test_performance_records_the_execution_plan_the_browser_draws(performance: d
 
 Update `expected` when a reviewed change moves a published value, such as a
 new compiler or a faster script, in the same pull request or right after its
-reports publish. No fingerprint reads `tests/`, so editing `tests.yaml` reruns
-nothing; the new values apply the next time the stage runs. To apply them
-now, dispatch `Vulcan Model Orchestrator` with `models` set to the model and
-`force_rebuild_all`, which recompiles and remeasures it. When the new value is
-more than 8% below the reference score, comment the profile out instead, as the
+reports publish. Edits to tests and `tests.yaml` rerun no stage. When the new value is
+more than 8% worse than the reference score, comment the profile out instead, as the
 next section describes.
 
 ### Comment out a variant far below its reference score
 
-A build profile ships only when its accuracy is at most 8% below the source
-model's [reference score](concepts.md#reference-score), relative to that score.
-The reference score is the model's measured baseline on the dataset. Without one,
-it is the score its authors published for the split the model evaluates. The
-check uses the first metric of that reference score that `expected` names. A
-dataset with no such reference score passes. Entries with `accuracy_gate: false`
-(which require a `note` explaining the protocol difference and code owner
-approval) appear on the model page without gating this check. Every model uses
-this limit, `ACCURACY_ALLOWED_REFERENCE_DROP` in
+A build's primary accuracy metric must stay within 8% of its
+[reference score](concepts.md#reference-score) in the worse direction. For
+example, mAP may fall by up to 8%, while a depth error may rise by up to 8%.
+The check uses the first reference metric that `expected` names.
+
+Record the matched [baseline](local-accuracy-development.md#baseline) for each
+dataset: FP32 for an ONNX model, BF16 for an LLM or VLM. Until an ONNX model has
+one, CI skips the reference comparison. Only other model formats can fall back to
+the authors' score for the evaluated split. The check ignores entries
+with `accuracy_gate: false`. These require a `note` explaining the protocol
+difference and code owner approval. The model page still shows measured baselines.
+
+The shared limit is `ACCURACY_ALLOWED_REFERENCE_DROP` in
 `tools/model_registry/model_tests.py`.
 
-Two checks apply it:
+Both of these checks apply the limit.
 
-- `model-registry validate` and `model-registry validate-models` fail when a
-  declared profile's `expected` accuracy is further below the reference score.
-  Loading a model does not apply this check, so staging, planning, publication,
-  and promotion still read a branch revision that declares such a profile.
-- The DevKit accuracy test fails when the measured accuracy is further below
-  the reference score, even when it passes against `expected`.
+- `model-registry validate` and `model-registry validate-models` check a
+  declared profile's `expected` accuracy. Staging, planning, publication, and
+  promotion can still load a revision whose expected accuracy fails the check.
+- The DevKit accuracy test checks the measured value, even when it passes
+  the separate 5% regression check against `expected`.
 
-YOLO26l `w8a8` expects a COCO val2017 mAP of 0.4877, and its authors published
-0.544. With `w8a8` declared, `model-registry validate models/yolo26l` prints
-this and exits with status 2:
-
-```text
-error: <repository>/models/yolo26l/tests/tests.yaml: accuracy.expected.w8a8.coco-2017-val: coco_map 0.4877 is below the reference 0.544 by more than 8%; comment the w8a8 profile out in model.yaml
-```
+For example, Depth Anything V2 Small `w8a8_mixed` scored 0.055556 AbsRel on
+NYU Depth V2. That is close to its previous DevKit expectation of 0.0559 but
+8.37% above the FP32 baseline of 0.051266. The reference check fails.
 
 When either check fails, comment the profile out in `model.yaml`, so that CI
 neither compiles nor benchmarks it. Commenting a profile out does not withdraw a
@@ -593,39 +785,49 @@ promoted build of it, and the model browser keeps listing that build while its
 promotion stands. Ask a maintainer to withdraw it on both `develop` and `main`
 ([withdraw a promoted build](model-promotion.md#withdraw-a-promoted-build)).
 
-Above the commented-out profile, write a comment that gives the metric, both
-values, and the gap. Name any setting the measurement used that the profile no
-longer shows, such as the calibration samples here:
+Record the metric, both scores and the gap above the disabled profile. Include
+settings that affected the measurement, such as the number of calibration samples.
 
 ```yaml
 build_profiles:
-  # No w8a8: its COCO val2017 mAP of 0.4877, measured with 50 calibration samples, is 10.3% below the
-  # published 0.544, more than the 8% that model-registry validate allows. compile.py keeps its recipe.
-  # w8a8:
-  #   calibration_dataset: coco-2017-cal
+  # With 10 calibration samples, w8a8_mixed scored 0.055556 AbsRel on NYU Depth V2.
+  # That is 8.37% above the FP32 baseline of 0.051266, beyond the 8% limit.
+  # w8a8_mixed:
+  #   calibration_dataset: nyu-depth-v2-cal
   #   components:
   #     model:
-  #       parameters: {precision: w8a8, calibration_bins: 2048, calibration_samples: 20}
+  #       parameters:
+  #         precision: w8a8
+  #         input_name: pixel_values
+  #         input_shape: [1, 3, 518, 686]
+  #         calibration_samples: 10
+  #         bf16_regions: [normalization_residual, attention]
 ```
 
 Leave the profile's entries in `tests/tests.yaml`. Validation does not check
-the values of a profile `model.yaml` leaves out. Commenting a profile out
-reruns nothing for the model's other profiles.
+the values of a profile `model.yaml` leaves out. Disabling a profile in YAML
+does not invalidate the other profiles. Editing examples inside Python scripts
+changes the fingerprints of the stages that use those files.
 
 ### Run the tests locally
 
-From a virtual environment with this checkout's development extra installed
-(`python -m pip install '.[dev]'`), run the model's tests, and run one stage's
-file on an output you produced:
+In a virtual environment with this checkout's development extra installed
+(`python -m pip install '.[dev]'`), run the model's tests from the repository root:
 
 ```bash
 python -m pytest models/<model-id>/tests
-REGISTRY_PYTHON="$(command -v python)" \
-  scripts/run_model_tests.sh performance models/<model-id> <output>/model-report.json <profile-id>
+```
+
+Then replay one stage's tests on an output you produced. For example, check a saved
+accuracy report of YOLO26n `w8a8`:
+
+```bash
+REGISTRY_PYTHON="$(command -v python)" scripts/run_model_tests.sh accuracy models/yolo26n results/accuracy/model-report.json w8a8
 ```
 
 The accuracy and performance tests need the build profile the report
-measured; the conversion and compile tests take only the output.
+measured. The conversion and compile tests take only the output. A replay checks the
+saved result. To verify a changed recipe, build and measure it again.
 
 `run_model_tests.sh` prints `passed`, `failed`, or `skipped`, as CI publishes
 it.
@@ -741,18 +943,19 @@ Whisper sets `entrypoint: transcribe` and uses a model-specific recipe calling
 and the Whisper mask and log-probe options, without LLM context or image settings.
 The runner forwards boolean parameters as `--name` or `--no-name`.
 
-The native compile fingerprint covers checkpoint content, the target, graph parameters
-and the pinned compiler identity. Declare graph-changing options in component
-`parameters`, including precision, group size, context length and image dimensions.
-Script edits, logging, job counts and runner selection do not invalidate it.
-README and hero changes remain outside compile identities.
+Declare every option that changes the compiled model in component `parameters`, including
+precision, group size, context length and image dimensions. The LLiMa [compile
+fingerprint](#9-know-what-a-change-reruns) excludes script files.
 
 Enable LLM/VLM performance with `performance: {}` and a `scripts/performance.py`
 entry point. Speculative profiles also declare an ordinary `benchmark_baseline`.
 See [LLiMa performance](benchmarking.md#llima-text-and-image-performance).
-Enable accuracy with an `accuracy` block that declares each dataset with the same pin and
-`samples` as the other LLMs and VLMs that score it, and a `scripts/accuracy.py` copied from
+Enable accuracy with an `accuracy` block that declares each dataset with the same pin as
+the other LLMs and VLMs that score it, and a `scripts/accuracy.py` copied from
 another LLM or VLM, which passes the datasets to `evaluate` in
-`tools/model_report/genai_accuracy.py`
-([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). A speculative profile declares
-no accuracy. Omit stages that are not implemented.
+`tools/model_report/genai_accuracy.py`. Each dataset sets its own `samples`, which may
+differ from another model's when the smaller subset falls inside the larger one
+([LLMs and VLMs](local-accuracy-development.md#llms-and-vlms)). Add a
+`scripts/baseline_accuracy.py` that scores the original checkpoint in BF16
+([GenAI baseline](local-accuracy-development.md#genai-baseline)). A speculative profile
+declares no accuracy. Omit stages that are not implemented.

@@ -148,9 +148,7 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     pipelines.add_argument("--repository", type=Path, default=Path.cwd())
     pipelines.add_argument("--output", type=Path, required=True)
 
-    reference = subcommands.add_parser(
-        "reference-metrics", help="write each model's published and baseline scores, for the model browser"
-    )
+    reference = subcommands.add_parser("reference-metrics", help="write measured baselines for the model browser")
     reference.add_argument("--repository", type=Path, default=Path.cwd())
     reference.add_argument("--output", type=Path, required=True)
 
@@ -256,8 +254,9 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     accuracy_dataset.add_argument("--cache-dir", type=Path)
 
     inputs = subcommands.add_parser(
-        "model-component-mpks", aliases=["model-component-artifacts"],
-        help="print component=path for each verified component; the artifacts alias accepts native LLiMa deployments"
+        "model-component-mpks",
+        aliases=["model-component-artifacts"],
+        help="print component=path for each verified component; the artifacts alias accepts native LLiMa deployments",
     )
     inputs.add_argument("compiled_dir", type=Path, help="root holding <model>/<profile>/compile-outputs.json")
     inputs.add_argument("--repository", type=Path, default=Path.cwd())
@@ -453,7 +452,8 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
         help="omit prior packages for build profiles selected for replacement",
     )
     publish_catalog_parser.add_argument(
-        "--force-rebuild-all", action="store_true",
+        "--force-rebuild-all",
+        action="store_true",
         help="reject forced replacement of packages already published in the current revision",
     )
     publish_catalog_parser.add_argument("--api-url", required=True)
@@ -498,8 +498,9 @@ def _parser(*, author_safe: bool = False) -> argparse.ArgumentParser:
     stage_registry.add_argument("--model-id", required=True)
     stage_registry.add_argument("--build-profile-id", required=True)
     stage_registry.add_argument("--compile-invocation-id", required=True)
-    stage_registry.add_argument("--benchmark-baseline", action="store_true",
-                                help="stage only the declared ordinary benchmark baseline")
+    stage_registry.add_argument(
+        "--benchmark-baseline", action="store_true", help="stage only the declared ordinary benchmark baseline"
+    )
     stage_registry.add_argument("--json", action="store_true", dest="json_output")
 
     staged_download = subcommands.add_parser(
@@ -557,7 +558,8 @@ def _validate_models(args: argparse.Namespace) -> int:
     load_representative_models(repository, models)
     automatic_invocations = sum(
         len(compile_invocations_for(profile))
-        for model in models.values() if not model.get("build-on-demand", False)
+        for model in models.values()
+        if not model.get("build-on-demand", False)
         for profile in model["build_profiles"]
     )
     if automatic_invocations > MATRIX_JOB_LIMIT:
@@ -788,7 +790,10 @@ def _check_main_merge(args: argparse.Namespace) -> int:
     from .registry import _public_registry_json
 
     result = find_main_merge_blockers(
-        args.repository, head=args.head, read=_public_registry_json, read_api_url=args.api_url,
+        args.repository,
+        head=args.head,
+        read=_public_registry_json,
+        read_api_url=args.api_url,
     )
     for warning in result["warnings"]:
         print(f"warning: {warning}")
@@ -839,13 +844,16 @@ def _benchmark_job(args: argparse.Namespace) -> int:
     model = load_and_validate_model(args.model_dir)
     profile = build_profile_for(model, args.build_profile)
     native = model["components"][0]["interface"]["format"] == "huggingface"
-    performance = (
-        "performance" in args.stages.split(",") and args.build_profile in benchmarked_profiles(model, "performance")
+    performance = "performance" in args.stages.split(",") and args.build_profile in benchmarked_profiles(
+        model, "performance"
     )
     baseline = performance and bool(profile.get("benchmark_baseline"))
     runner = benchmark_runner(model)
-    genai_accuracy = runner == "mole" and "accuracy" in args.stages.split(",") and (
-        args.build_profile in benchmarked_profiles(model, "accuracy"))
+    genai_accuracy = (
+        runner == "mole"
+        and "accuracy" in args.stages.split(",")
+        and (args.build_profile in benchmarked_profiles(model, "accuracy"))
+    )
     # A speculative performance run takes days. A LLiMa run gets 90 minutes for performance and 4 hours for each
     # accuracy dataset, enough to score a full split such as MMStar's 1,500 questions; every other run gets 45.
     if native and baseline:
@@ -893,8 +901,11 @@ def _verify_mpk(args: argparse.Namespace) -> int:
             pass  # Deployed artifacts can also be verified without installing the compiler.
     verify = verify_artifact if args.command == "verify-artifact" else verify_mpk
     result = verify(args.output_dir, write_manifest=args.write_manifest, provenance=provenance)
-    print(json.dumps(result, sort_keys=True) if args.json_output
-          else f"Valid artifact: {result.get('manifest', result.get('archive'))}")
+    print(
+        json.dumps(result, sort_keys=True)
+        if args.json_output
+        else f"Valid artifact: {result.get('manifest', result.get('archive'))}"
+    )
     return 0
 
 
@@ -903,9 +914,7 @@ def _assemble_package(args: argparse.Namespace) -> int:
 
     explicit = (args.model, args.build_profile, args.package)
     if args.all_packages == any(value is not None for value in explicit):
-        raise ModelRegistryError(
-            "select --all or provide --model, --build-profile, and --package"
-        )
+        raise ModelRegistryError("select --all or provide --model, --build-profile, and --package")
     if args.all_packages:
         results = assemble_available_packages(
             repository=args.repository,
@@ -980,8 +989,12 @@ def _publish_package(args: argparse.Namespace) -> int:
     )
     for package in result["packages"]:
         path = (
-            args.package_dir / package["model_id"] / package["build_profile_id"]
-            / "packages" / package["package_id"] / "registry-publication.json"
+            args.package_dir
+            / package["model_id"]
+            / package["build_profile_id"]
+            / "packages"
+            / package["package_id"]
+            / "registry-publication.json"
         )
         path.write_text(json.dumps({"packages": [package]}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     message = json.dumps(result, sort_keys=True) if args.json_output else f"Published {result['count']} package(s)"
@@ -993,11 +1006,20 @@ def _publish_candidate(args: argparse.Namespace) -> int:
     from .candidates import publish_candidate
 
     result = publish_candidate(
-        repository=args.repository, dist_dir=args.dist_dir, output_dir=args.output_dir,
-        model_id=args.model, build_profile_id=args.build_profile,
-        api_url=args.api_url, aws_region=args.aws_region, bucket=args.bucket, kms_key_id=args.kms_key_id,
-        environment=args.environment, branch=args.branch, git_sha=args.git_sha,
-        github_run_id=args.github_run_id, github_run_attempt=args.github_run_attempt,
+        repository=args.repository,
+        dist_dir=args.dist_dir,
+        output_dir=args.output_dir,
+        model_id=args.model,
+        build_profile_id=args.build_profile,
+        api_url=args.api_url,
+        aws_region=args.aws_region,
+        bucket=args.bucket,
+        kms_key_id=args.kms_key_id,
+        environment=args.environment,
+        branch=args.branch,
+        git_sha=args.git_sha,
+        github_run_id=args.github_run_id,
+        github_run_attempt=args.github_run_attempt,
         github_run_url=args.github_run_url,
     )
     if args.summary:
@@ -1024,12 +1046,17 @@ def _devkit_accuracy_datasets(args: argparse.Namespace) -> int:
     if args.build_profile not in benchmarked_profiles(model, "accuracy"):
         return 0
     for name, dataset in model["accuracy"]["datasets"].items():
-        print(json.dumps({
-            "name": name,
-            "sha256": dataset["sha256"],
-            "size_bytes": dataset["size_bytes"],
-            **({"samples": dataset["samples"]} if "samples" in dataset else {}),
-        }, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "name": name,
+                    "sha256": dataset["sha256"],
+                    "size_bytes": dataset["size_bytes"],
+                    **({"samples": dataset["samples"]} if "samples" in dataset else {}),
+                },
+                sort_keys=True,
+            )
+        )
     return 0
 
 
@@ -1045,8 +1072,13 @@ def _check_report(args: argparse.Namespace) -> int:
 
     report = check_report(args.output_dir / REPORT_FILE, args.repository, args.model, args.build_profile, args.stage)
     (args.output_dir / ENVIRONMENT_FILE).write_text(
-        json.dumps(runner_environment(native=True) if "llima" in report.get("runtime", {}) else runner_environment(),
-                   indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(
+            runner_environment(native=True) if "llima" in report.get("runtime", {}) else runner_environment(),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
     )
     if args.stage == "accuracy":
         for name, result in report["datasets"].items():
@@ -1171,8 +1203,11 @@ def _stage_registry_build(args: argparse.Namespace) -> int:
         build_profile_id=args.build_profile_id,
         **({} if args.benchmark_baseline else {"compile_invocation_id": args.compile_invocation_id}),
     )
-    print(json.dumps(result, sort_keys=True) if args.json_output
-          else f"Staged {result['count']} component(s) of {args.model_id}/{args.build_profile_id} for the DevKit")
+    print(
+        json.dumps(result, sort_keys=True)
+        if args.json_output
+        else f"Staged {result['count']} component(s) of {args.model_id}/{args.build_profile_id} for the DevKit"
+    )
     return 0
 
 
@@ -1197,13 +1232,15 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
         if args.command == "validate-compile-outputs":
             return _validate_compile_outputs(args)
         if args.command == "record-compile-outputs":
-            print(record_compile_outputs(
-                args.output_root,
-                model_id=args.model_id,
-                build_profile_id=args.build_profile_id,
-                compile_invocation_id=args.compile_invocation_id,
-                component_ids=_id_list(args.components, "--components"),
-            ))
+            print(
+                record_compile_outputs(
+                    args.output_root,
+                    model_id=args.model_id,
+                    build_profile_id=args.build_profile_id,
+                    compile_invocation_id=args.compile_invocation_id,
+                    component_ids=_id_list(args.components, "--components"),
+                )
+            )
             return 0
         if args.command == "conversion-entrypoint":
             from .conversion import conversion_outputs
@@ -1215,11 +1252,17 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             from .registry import S3ArtifactStore, SigV4RegistryClient
 
             result = publish_conversion(
-                args.repository.resolve(), args.model_id, args.output_dir.resolve(),
+                args.repository.resolve(),
+                args.model_id,
+                args.output_dir.resolve(),
                 client=SigV4RegistryClient(args.api_url, args.aws_region),
-                store=S3ArtifactStore(args.bucket, kms_key_id=args.kms_key_id), bucket=args.bucket,
-                environment=args.environment, branch=os.environ["GITHUB_REF_NAME"],
-                git_sha=os.environ["GITHUB_SHA"], workflow=os.environ["GITHUB_RUN_ID"], validation=args.validation,
+                store=S3ArtifactStore(args.bucket, kms_key_id=args.kms_key_id),
+                bucket=args.bucket,
+                environment=args.environment,
+                branch=os.environ["GITHUB_REF_NAME"],
+                git_sha=os.environ["GITHUB_SHA"],
+                workflow=os.environ["GITHUB_RUN_ID"],
+                validation=args.validation,
             )
             print(json.dumps(result, sort_keys=True))
             return 0
@@ -1249,10 +1292,17 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
         if args.command == "plan-promoted-benchmarks":
             from .registry import _public_registry_json
 
-            print(json.dumps(plan_promoted_benchmarks(
-                branch=args.branch, stages=args.stages.split(","),
-                read=_public_registry_json, read_api_url=args.api_url,
-            ), sort_keys=True))
+            print(
+                json.dumps(
+                    plan_promoted_benchmarks(
+                        branch=args.branch,
+                        stages=args.stages.split(","),
+                        read=_public_registry_json,
+                        read_api_url=args.api_url,
+                    ),
+                    sort_keys=True,
+                )
+            )
             return 0
         if args.command == "check-main-merge":
             return _check_main_merge(args)
@@ -1270,7 +1320,9 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             from .neat_core import ensure_neat_core
 
             ensure_neat_core(
-                args.repository, environment=args.environment, artifacts_base_url=args.artifacts_base_url,
+                args.repository,
+                environment=args.environment,
+                artifacts_base_url=args.artifacts_base_url,
             )
             return 0
         if args.command == "devkit-accuracy-datasets":
@@ -1310,7 +1362,10 @@ def _main(argv: Sequence[str] | None, *, author_safe: bool) -> int:
             from .candidates import publish_branch_deployment
 
             result = publish_branch_deployment(
-                args.candidate, api_url=args.api_url, read_api_url=args.read_api_url, aws_region=args.aws_region,
+                args.candidate,
+                api_url=args.api_url,
+                read_api_url=args.read_api_url,
+                aws_region=args.aws_region,
             )
             print(json.dumps(result, sort_keys=True))
             return 0

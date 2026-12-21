@@ -55,7 +55,7 @@ accuracy:
         coco_box_ap50: 0.6869
 performance:
   run_tests: false
-  skip_reason: The w8a16 build has no published report to expect values from yet.
+  skip_reason: Remeasure full-frame throughput through the native box and mask decoder before setting the target.
   expected:
     w16a16:
       throughput_fps: 54.0

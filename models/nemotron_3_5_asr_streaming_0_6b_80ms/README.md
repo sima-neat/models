@@ -4,13 +4,13 @@
 
 ## Overview
 
-Nemotron 3.5 ASR Streaming turns speech into text as it arrives, for live captions, voice interfaces, and dictation. It recognizes many languages, chosen with a prompt or detected automatically, and returns punctuated text that grows every 80 ms. The encoder keeps a memory of earlier audio between calls, so feed each recording in order.
+Nemotron 3.5 ASR Streaming turns speech into text as it arrives, for live captions, voice interfaces, and dictation. It recognizes many languages, chosen with a prompt or detected automatically, and returns punctuated text that grows every 80 ms. It keeps a memory of earlier audio, so feed each recording in order.
 
-A predictor and a joiner turn the encoder's output into text on the CPU, because they run once per row or token in a loop whose next step depends on their own output.
+A predictor and a joiner turn the encoder's output into text on the CPU.
 
 ## Inputs
 
-One 80 ms chunk of 16 kHz mono audio without lookahead, as 79 BF16 tensors, which `runtime_config.json` lists.
+One 80 ms chunk of 16 kHz mono audio without lookahead, as 79 BF16 tensors.
 
 | Input | Size | Holds |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ One 80 ms chunk of 16 kHz mono audio without lookahead, as 79 BF16 tensors, whic
 
 Preprocessing:
 
-1. Apply preemphasis 0.97, then a 512-point transform with a 400-sample window and a 160-sample hop, the filters and window of `frontend.npz`, and the log of the 128 mel energies.
+1. Scale the samples to -1 to 1, apply preemphasis 0.97, and pad 256 zeros before the recording. Take the power spectra of 512-sample frames every 160 samples, windowed by `frontend.npz`'s centered `window`, apply its `mel_filters`, add 2^-24, and take the log.
 2. Pass 1 frame after 7 zero frames on a recording's first call, and 8 frames later.
 3. Set `language_one_hot` from the prompts in `processor_config.json`; `auto` detects the language.
 4. On a recording's first call, zero every memory input and rows 0, 1, 2, and 32 of `subsampling_mask`. Set its other rows, and every row later, to 1.
@@ -39,9 +39,9 @@ Preprocessing:
 Postprocessing:
 
 1. Pass each memory output unchanged as the next call's matching input.
-2. Convert `encoded` to float32, and for each row run `joiner_cpu_int8.onnx` until it returns blank, token 13087, or 10 tokens.
-3. After each other token, run `predictor_cpu_int8.onnx` on it with `hidden` and `cell`, and keep `prediction`, `next_hidden`, and `next_cell`.
-4. Turn the tokens into text with `tokenizer.json`.
+2. Run `predictor_cpu_int8.onnx` once per recording on blank, token 13087, with zero 2×1×640 `hidden` and `cell`, then on each other token with the last `next_hidden` and `next_cell`.
+3. Convert `encoded` to float32. For each row, run `joiner_cpu_int8.onnx` with the last `prediction` and take the top token, until blank or 10 tokens.
+4. Decode the tokens with `tokenizer.json`, skipping special tokens.
 
 ## Building applications
 

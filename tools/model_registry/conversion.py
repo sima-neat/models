@@ -25,58 +25,108 @@ REPOSITORY_PATH = "/v1/repositories/sima-neat/models"
 ARTIFACT = "onnx"
 FIELDS = ("s3_bucket", "s3_key", "s3_version_id", "sha256", "size_bytes", "media_type")
 
-# The conversion fingerprint holds a model's own inputs, the ONNX opset and no shared file, so editing shared
-# tooling reconverts nothing. Raise this in the change that makes shared tooling produce a different converted
+# The conversion fingerprint holds a model's own inputs, the ONNX opset and, for a model whose conversion imports
+# it, CONVERT_TOOLING. Raise this in the change that makes other shared tooling produce a different converted
 # model from the same inputs, such as a new Python version in scripts/run_model_conversion.sh or a new bundle
 # layout. Every conversion-backed model then needs Vulcan Model Convert again.
 FINGERPRINT_VERSION = 1
+# The conversion mechanics every convert.py may share: hashed only for a model whose conversion imports it.
+CONVERT_TOOLING = "tools/model_utils/convert.py"
+# Generic ONNX graph and export utilities: hashed only for a conversion or compile that imports them.
+ONNX_GRAPH_TOOLING = "tools/model_utils/onnx_graph.py"
 # Other stages' dependencies, which never reach the conversion environment.
 OTHER_STAGE_REQUIREMENTS = {"requirements-compile.txt", "requirements-accuracy.txt", "requirements-performance.txt"}
+# The low-level graph work of surgery.py, which conversion and compilation share: fingerprinted like surgery.py.
+SURGERY_HELPER = "utils/surgery_helpers.py"
+# The helpers under scripts/: an input of conversion or a benchmark only when that stage's code imports it.
+STAGE_HELPERS = {
+    *(f"utils/{stage}_helpers.py" for stage in ("convert", "compile", "accuracy", "performance")),
+    SURGERY_HELPER,
+}
+# Marks utils/ as a package and holds only its docstring, so no stage hashes it.
+HELPER_PACKAGE = "utils/__init__.py"
 
 
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _imported_modules(scripts: Path) -> set[Path]:
-    """Return convert.py and every module beside it that it imports, directly or through another such module."""
-    modules = set()
-    pending = [scripts / "convert.py"]
+def local_imports(scripts: Path, entry: Path) -> tuple[set[Path], set[str]]:
+    """Return ``entry`` and the modules under ``scripts`` it imports, directly or through one another, with every
+    module name they import.
+
+    A script reaches a sibling by its name (``calibration``) and a stage helper as ``utils.<stage>_helpers``. A
+    script imported as ``models.<id>.scripts`` has that prefix dropped. Other files under ``scripts`` are never
+    looked up, and ``utils/__init__.py`` stays out: it holds only its docstring.
+    """
+    if not entry.is_file():
+        raise ValidationError(f"{entry}: stage script not found")
+    package = f"models.{scripts.parent.name}.scripts."
+    files: set[Path] = set()
+    names: set[str] = set()
+    pending = [entry]
     while pending:
         path = pending.pop()
-        if path in modules:
+        if path in files:
             continue
-        modules.add(path)
+        files.add(path)
         try:
-            nodes = ast.walk(ast.parse(path.read_bytes()))
+            nodes = ast.walk(ast.parse(path.read_bytes(), filename=str(path)))
         except SyntaxError as exc:
             raise ValidationError(f"{path}: cannot read its imports: {exc}") from exc
+        found = []
         for node in nodes:
             if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.level == 0:
-                names = [node.module]
-            else:
-                continue
-            siblings = (scripts / f"{name.partition('.')[0]}.py" for name in names)
-            pending += [sibling for sibling in siblings if sibling.is_file()]
-    return modules
+                found += [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                # "from utils import accuracy_helpers" names the module; "from . import x" in utils/ names utils.x.
+                base = "utils" if node.level == 1 and path.parent.name == "utils" else ""
+                module = ".".join(part for part in (base, node.module or "") if part)
+                found += [module] if module else []
+                found += [f"{module}.{alias.name}" if module else alias.name for alias in node.names]
+        for name in found:
+            name = name.removeprefix(package)
+            names.add(name)
+            first, _, rest = name.partition(".")
+            if first != "utils":
+                sibling = scripts / f"{first}.py"
+                pending += [sibling] if sibling.is_file() else []
+            elif rest:
+                helper = f"utils/{rest.partition('.')[0]}.py"
+                if (scripts / helper).is_file():
+                    pending.append(scripts / helper)
+                elif helper in STAGE_HELPERS:
+                    raise ValidationError(f"{path}: imports {helper}, which is not under {scripts}")
+    return files, names
+
+
+def _imported_only(scripts: Path, path: Path) -> bool:
+    """Whether a file under scripts/ is a conversion input only when conversion imports it."""
+    relative = path.relative_to(scripts)
+    return (relative.parent == Path() and relative.suffix == ".py") or relative.as_posix() in {
+        *STAGE_HELPERS,
+        HELPER_PACKAGE,
+    }
 
 
 def conversion_fingerprint(root: Path, model: dict) -> str:
     """Return the digest of what decides a model's converted output: its source, conversion code and outputs."""
     scripts = root / "models" / model["id"] / "scripts"
-    imported = _imported_modules(scripts)
+    imported, names = local_imports(scripts, scripts / "convert.py")
     paths = [scripts / "requirements-convert.txt"]
-    # A module beside convert.py counts only when imported: surgery.py imported by convert.py counts, while
-    # unimported modules such as compile, benchmark, calibration, and precision code do not. Anything else
-    # under scripts/, such as an exporter patch or a helper package, always counts.
+    if "model_utils.convert" in names:
+        paths.append(root / CONVERT_TOOLING)
+    if "model_utils.onnx_graph" in names:
+        paths.append(root / ONNX_GRAPH_TOOLING)
+    # A module beside convert.py or a stage helper counts only when imported: surgery.py imported by convert.py
+    # counts, while unimported compile, benchmark, calibration and precision code does not. Anything else under
+    # scripts/, such as an exporter patch or another helper package, always counts.
     paths += [
         path
         for path in scripts.rglob("*")
         if path.is_file()
         and path.name not in OTHER_STAGE_REQUIREMENTS
-        and (path.parent != scripts or path.suffix != ".py" or path in imported)
+        and (path in imported or not _imported_only(scripts, path))
     ]
     files = {}
     for path in sorted(set(paths)):
@@ -153,6 +203,23 @@ def _resolve(read, base, run_type, fingerprint):
         raise
 
 
+def select_conversion(read, read_api_url: str, model_id: str, fingerprint: str, producer: str | None = None) -> dict:
+    """Select a validated conversion, keeping the recorded producer on compile retries."""
+    if producer is None:
+        conversion = _resolve(read, read_api_url, "model_conversion", fingerprint)
+        if not conversion:
+            raise ValidationError(f"{model_id}: no matching validated conversion; run Vulcan Model Convert first")
+        producer = conversion["id"]
+    artifact = _artifact(read, read_api_url, producer)
+    return {
+        **{key: artifact[key] for key in FIELDS},
+        "run_id": producer,
+        "artifact_id": artifact["id"],
+        "conversion_fingerprint": fingerprint,
+        "read_api_url": read_api_url.rstrip("/"),
+    }
+
+
 def plan_conversions(root, models, *, read, read_api_url, client=None, branch="") -> dict:
     result = {}
     for model_id, model in models.items():
@@ -183,21 +250,8 @@ def plan_conversions(root, models, *, read, read_api_url, client=None, branch=""
         path = f"/v1/runs/{plan['run_id']}"
         provenance = read(f"{read_api_url.rstrip('/')}{path}/provenance")
         prior = next((i for i in provenance["inputs"] if i["name"] == "conversion"), None)
-        if prior:
-            producer = prior["metadata"]["conversion_run_id"]
-        else:
-            conversion = _resolve(read, read_api_url, "model_conversion", fingerprint)
-            if not conversion:
-                raise ValidationError(f"{model_id}: no matching validated conversion; run Vulcan Model Convert first")
-            producer = conversion["id"]
-        artifact = _artifact(read, read_api_url, producer)
-        selection = {key: artifact[key] for key in FIELDS}
-        selection.update(
-            run_id=producer,
-            artifact_id=artifact["id"],
-            conversion_fingerprint=fingerprint,
-            read_api_url=read_api_url.rstrip("/"),
-        )
+        producer = prior["metadata"]["conversion_run_id"] if prior else None
+        selection = select_conversion(read, read_api_url, model_id, fingerprint, producer)
         if prior and any(prior[field] != selection[field] for field in FIELDS):
             raise ValidationError("Recorded conversion object changed; refusing to reselect latest")
         if provenance["run"]["status"] not in {"running", "completed"}:
@@ -296,11 +350,7 @@ def _verify_bundle(directory: Path, source: dict | None = None) -> None:
             if json.load(archive.extractfile("manifest.json")) != manifest:
                 raise ValidationError("Cached conversion manifest differs from the verified bundle")
     names = [item["path"] for item in manifest["files"]]
-    if (
-        manifest["version"] != 1
-        or manifest["entrypoint"] not in names
-        or len(names) != len(set(names))
-    ):
+    if manifest["version"] != 1 or manifest["entrypoint"] not in names or len(names) != len(set(names)):
         raise ValidationError("Invalid conversion bundle manifest")
     actual = {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()}
     if set(names) | {"manifest.json"} | ({".bundle.tar.gz"} if source else set()) != actual:
