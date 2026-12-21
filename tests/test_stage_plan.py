@@ -21,6 +21,7 @@ from model_registry.fingerprints import (
     FRAME_TOOLING,
     PACKAGE_INPUT_TOOLING,
     PERFORMANCE_TOOLING,
+    PIPELINE_TIMING_TOOLING,
     benchmark_fingerprint,
     compile_fingerprint,
 )
@@ -473,6 +474,7 @@ def stage_repository(tmp_path: Path) -> Path:
         *COMPILE_TOOLING,
         FIDELITY_TOOLING,
         *PERFORMANCE_TOOLING,
+        PIPELINE_TIMING_TOOLING,
         FRAME_TOOLING,
         PACKAGE_INPUT_TOOLING,
         *ACCURACY_TOOLING,

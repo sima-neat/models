@@ -637,6 +637,55 @@ def test_performance_tracks_only_the_dataset_it_uses(tmp_path: Path) -> None:
     assert fingerprint() == without_dataset
 
 
+def test_a_speech_deployments_performance_tracks_the_first_dataset_and_accuracy_tracks_all() -> None:
+    """PyNeat measures a speech deployment on its first accuracy dataset, FLEURS, and scores it on every one."""
+    models = {}
+    for changed in (None, "fleurs", "librispeech"):
+        model = load_and_validate_model(ROOT / "models" / "whisper_small", SCHEMA)
+        for pin in model["accuracy"]["datasets"].values():
+            if pin["id"] == changed:
+                pin["sha256"] = "e" * 64
+        models[changed] = model
+    builds = {"model": {"run_id": "run-model"}}
+
+    def rerun(changed: str) -> set[str]:
+        return {
+            stage
+            for stage in ("performance", "accuracy")
+            if benchmark_fingerprint(ROOT, models[changed], "w8a16", builds, stage)
+            != benchmark_fingerprint(ROOT, models[None], "w8a16", builds, stage)
+        }
+
+    assert rerun("fleurs") == {"performance", "accuracy"}
+    assert rerun("librispeech") == {"accuracy"}
+
+
+@pytest.mark.parametrize("dataset_id", ["fleurs", "librispeech"])
+def test_a_speech_deployments_dataset_pins_do_not_recompile_it(tmp_path: Path, dataset_id: str) -> None:
+    manifest = _copy_repository(tmp_path, "whisper_small") / "model.yaml"
+    before = compile_fingerprint(tmp_path, "whisper_small", "w8a16", "w8a16", COMPILER_VERSION)
+    model = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    next(pin for pin in model["accuracy"]["datasets"] if pin["id"] == dataset_id)["sha256"] = "e" * 64
+    manifest.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
+
+    assert compile_fingerprint(tmp_path, "whisper_small", "w8a16", "w8a16", COMPILER_VERSION) == before
+
+
+def test_mole_performance_ignores_the_accuracy_datasets() -> None:
+    """MoLE's performance reads its own inputs, so an accuracy dataset pin reruns only accuracy."""
+    model = load_and_validate_model(ROOT / "models" / "qwen3_1_7b", SCHEMA)
+    changed = copy.deepcopy(model)
+    next(iter(changed["accuracy"]["datasets"].values()))["sha256"] = "e" * 64
+    builds = {"model": {"run_id": "run-model"}}
+
+    assert {
+        stage
+        for stage in ("performance", "accuracy")
+        if benchmark_fingerprint(ROOT, model, "w4a16", builds, stage)
+        != benchmark_fingerprint(ROOT, changed, "w4a16", builds, stage)
+    } == {"accuracy"}
+
+
 def test_accuracy_fingerprint_covers_the_model_datasets_and_their_requirements(tmp_path: Path) -> None:
     """Accuracy reruns when what the model must report on its datasets changes, and for nothing else there."""
     model_dir = _copy_repository(tmp_path, "rf_detr_small")
@@ -868,6 +917,33 @@ RERUN_CASES = {
         {("resnet_18", "compile"), ("yolo26n", "compile")},
     ),
     "shared fidelity": ([], "tools/model_utils/fidelity.py", _resnet("compile")),
+    "shared pipeline timing": (
+        [
+            ("tools/model_report/pipeline.py", "\nVALUE = 1\n"),
+            (f"{RESNET}/performance.py", "\nfrom model_report.pipeline import measure\n"),
+        ],
+        "tools/model_report/pipeline.py",
+        _resnet("performance"),
+    ),
+    "shared pipeline timing through a helper": (
+        [
+            ("tools/model_report/pipeline.py", "\nVALUE = 1\n"),
+            *_helper(RESNET, "performance", "performance.py", "from model_report.pipeline import benchmark_pipeline\n"),
+        ],
+        "tools/model_report/pipeline.py",
+        _resnet("performance"),
+    ),
+    **{
+        f"host FP32 {name}": (
+            [
+                (f"tools/model_report/{name}.py", "\nVALUE = 1\n"),
+                (f"{RESNET}/baseline_accuracy.py", f"\nfrom model_report import {name}\n"),
+            ],
+            f"tools/model_report/{name}.py",
+            set(),
+        )
+        for name in ("preproc", "boxdecode")
+    },
     # Both pilots' convert.py import model_utils.convert; the import through a helper is in test_conversion.py.
     "shared convert mechanics": (
         [],

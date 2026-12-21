@@ -19,6 +19,7 @@ from model_registry.fingerprints import (
     LLIMA_PERFORMANCE_TOOLING,
     PACKAGE_INPUT_TOOLING,
     PERFORMANCE_TOOLING,
+    PIPELINE_TIMING_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_PERFORMANCE_TOOLING,
     SPEECH_TIMING_TOOLING,
@@ -1425,6 +1426,9 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
         ("tools/model_inputs/subset.py", "llima", True),
         ("tools/model_inputs/genai_transcription.py", "core", True),
         ("tools/model_report/speech_timing.py", "core", True),
+        ("tools/model_report/pipeline.py", "core", True),
+        ("tools/model_report/preproc.py", "core", False),
+        ("tools/model_report/boxdecode.py", "core", False),
     ],
 )
 def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, backend, rejected) -> None:
@@ -1445,6 +1449,7 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
         FRAME_TOOLING,
         GENAI_TRANSCRIPTION_TOOLING,
         SPEECH_TIMING_TOOLING,
+        *([PIPELINE_TIMING_TOOLING] if (ROOT / PIPELINE_TIMING_TOOLING).is_file() else []),
         "tools/model_registry/benchmark_declarations.py",
         "tools/model_registry/model.py",
     }:
@@ -1468,7 +1473,9 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
 
     assert check().returncode == 0
     changed = source / relative
-    changed.write_text(changed.read_text(encoding="utf-8") + "# newer\n", encoding="utf-8")
+    # Appending creates a module the copied tooling lacks.
+    with changed.open("a", encoding="utf-8") as stream:
+        stream.write("# newer\n")
     result = check()
     assert (result.returncode != 0) == rejected
     if rejected:
