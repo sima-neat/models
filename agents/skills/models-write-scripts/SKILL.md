@@ -14,9 +14,13 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
 1. Read [`coding-style.md`](../../coding-style.md) through
    [Every script](../../coding-style.md#every-script). It applies to every file below.
 2. For an ONNX model, read [workflow.md](references/workflow.md) to see which script owns each
-   step and which stages a file reruns. Before moving code between files or adding a shared
-   function, [choose between the script, a local helper and shared tooling](references/helpers.md#when-to-extract).
-   Check which stages and models a future edit would affect.
+   step and which stages a file reruns. Before editing a script or moving code, read
+   [helpers.md](references/helpers.md#when-to-extract). Keep each stage script focused on how
+   things are done at SiMa (upstream export, compiler surgery, AFE quantization and compilation,
+   Neat graph setup, Core benchmarking, and evaluation scoring). Pack mechanics that do not teach
+   that flow into the stage's `scripts/utils/<stage>_helpers.py` and import them. Only
+   `compile.py` and `quantize.py` use the Model Compiler (AFE). Check which stages and models a
+   future edit would affect.
 3. Read the guide for each script you will touch:
 
    | Script | Guide |
@@ -31,13 +35,22 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
    | `accuracy.py` | [accuracy.md](references/accuracy.md) |
    | `performance.py` | [performance.md](references/performance.md) |
    | `baseline_accuracy.py` | [baseline-accuracy.md](references/baseline-accuracy.md) |
+   | `utils/convert_helpers.py` | [convert-helpers.md](references/convert-helpers.md) |
+   | `utils/surgery_helpers.py` | [surgery-helpers.md](references/surgery-helpers.md) |
+   | `utils/compile_helpers.py` | [compile-helpers.md](references/compile-helpers.md) |
+   | `utils/accuracy_helpers.py` | [accuracy-helpers.md](references/accuracy-helpers.md) |
+   | `utils/performance_helpers.py` | [performance-helpers.md](references/performance-helpers.md) |
 
 4. Open a reference model for the operation you are writing. For a step none covers, look in a
    model of the same family, then one with the same task, and check that its inputs and outputs
    match before reusing its approach.
    - [YOLO26n](../../../models/yolo26n/scripts): one component with Neat's `YoloV26` box decoder.
+   - [D-FINE Nano](../../../models/dfine_n/scripts): two components, named graph rewrites and all
+     five stage helpers.
    - [RF-DETR Nano](../../../models/rf_detr_nano/scripts): the detector CLI, two components with
-     a CPU step between them, and a timed pipeline that overlaps them.
+     a CPU step between them, and end-to-end timing that overlaps them.
+   - [YOLO26n-obb](../../../models/yolo26n_obb/scripts/performance.py): one 720p frame through Neat's
+     letterbox and oriented box decoder, measured by Core.
    - [YOLO-World S](../../../models/yolo_world_s/scripts): a caller-held prepared input.
    - [SegFormer B0](../../../models/segformer_b0_ade_512/scripts): a native class map,
      incremental scoring, and BF16 regions marked for one profile and checked after quantization.
@@ -60,19 +73,27 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
 
 ## Implement
 
-1. Follow one input from the caller to the result: `infer()` takes one logical input and returns
-   an owned result synchronously. For a stateful model, also trace a second input and a reset.
-   Keep the class's defaults in the CLI and both benchmarks. `accuracy.py` may queue the class's
-   configured handles instead of calling `infer()` per sample, keeping prediction and graph parity
-   ([scheduling](references/accuracy.md#scheduling)). If another model prepares
-   an input, follow [Composing models](references/inference.md#composing-models).
-2. Give each script the stage shape its guide shows, with `main()` reading as its steps. When
-   simplifying a loop, check that the same operations stay inside the timer. Keep a helper
-   when it owns a decision, a resource or shared work. Avoid wrappers that only forward arguments.
+1. Check the [Core version and graph](references/inference.md#check-the-graph) first.
+   Prefer native Neat kernels. Check the cost and accuracy of any CPU replacement.
+   Define the graph and prediction defaults in
+   `inference.py`. Trace a real input through the CLI and both benchmarks. For stateful models,
+   also check the next input and a reset. For two models, see [Composing models](references/inference.md#composing-models).
+   - **Accuracy** can [prefetch and queue](references/accuracy.md#scheduling) independent samples.
+     Compare their predictions with synchronous `infer()` on the same inputs.
+   - **Performance** passes the configured graph to `model.benchmark()` for synchronous latency
+     and asynchronous throughput. Check [which calls to measure](references/performance.md#what-to-time).
+   - **Host baseline** keeps the evaluation steps and model choices in `baseline_accuracy.py`.
+     [Share the math and ONNX utilities](references/baseline-accuracy.md#sharing-host-code).
+2. Keep `main()` short and last. Use the [standard step names](references/workflow.md#standard-step-names)
+   for the steps the model has. Keep every stage script concise by packing CLI parsing, file and
+   dataset I/O, ONNX validation and indexing plumbing, subprocess or thread management, MPK byte
+   tables, format conversion, and report assembly into `scripts/utils/<stage>_helpers.py`. Skip
+   1-line wrappers that only forward identical arguments.
 3. Keep each decision in the script that owns it ([workflow.md](references/workflow.md)):
    precision marks in `quantize.py`, never in `surgery.py`; sample choice in `calibration.py`;
-   the AFE calls in `compile.py`. Keep modules a host imports, such as `calibration.py`,
-   `surgery.py` and `quantize.py`, free of module-level compiler imports.
+   wrapping, quantizing, executing, inspecting and compiling with AFE in `compile.py`.
+   `calibration.py` returns plain arrays. It, `surgery.py` and every helper contain no compiler
+   import. `quantize.py` imports AFE only inside `quantization_config`.
 4. When a helper moves, update every caller in the same change, including baselines,
    siblings and tests, and search for the old name afterwards. Import a helper only from its own
    stage ([stage ownership](references/helpers.md#stage-ownership)).

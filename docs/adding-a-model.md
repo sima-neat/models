@@ -63,10 +63,11 @@ models/<model-id>/
     requirements-convert.txt      # required with convert.py
     requirements-convert-nodeps.txt # optional, installed with pip --no-deps
     surgery.py                    # structural graph changes, imported by convert.py
-    calibration.py                # calibration samples and preprocessing, imported by compile.py
+    calibration.py                # calibration samples as plain arrays, imported by compile.py
     quantize.py                   # quantization settings and precision marks, imported by compile.py
-    utils/                        # optional helpers, one file per stage
+    utils/                        # optional helpers for the scripts above
       convert_helpers.py
+      surgery_helpers.py
       compile_helpers.py
       accuracy_helpers.py
       performance_helpers.py
@@ -84,22 +85,36 @@ Declare the sources, build profiles, datasets and benchmark stages in
 
 Use only the files the model needs. Each script opens with what it does. A
 script you run also gives an example command and what it writes, and an
-imported module names who imports it. Keep the decisions a reader needs
-to follow in the scripts: what is exported and cut, how each precision
-quantizes, which samples calibrate, what is predicted and what is timed. Move
-code to a file in `scripts/utils/` only when it hides those steps, such as
-subprocess management or a custom fidelity comparison, and keep each helper to
-the stage its name gives. Only conversion imports `convert_helpers.py`. Only
-`compile.py`, `quantize.py` and `calibration.py` import `compile_helpers.py`.
-Each benchmark imports only its own helper, and `surgery.py` imports none.
-`scripts/utils/` is optional. When a model has it, it must also hold a
-`utils/__init__.py` that is empty or holds only a docstring, because no stage
-fingerprint hashes that file. Keep `tools/model_utils/__init__.py` inert for the same reason.
+imported module names who imports it. Each stage script exists to show
+customers how things are done at SiMa (using the Model Compiler, Neat Core and
+PyNeat, graph surgery, and the evaluation protocol). Keep those workflow steps
+and model choices visible in the stage script: what is exported and cut, named
+graph rewrites, how each precision quantizes, direct AFE calls, which samples
+calibrate, `Model.benchmark()`, clocks and `TelemetryMonitor`, `subset.sample`,
+and evaluation metrics. Pack supporting functions that do not teach that SiMa
+workflow (such as CLI parsing, config and export checks, ONNX graph indexing
+and precision-hint plumbing, MPK byte-size tables and `audit_mpk`, fidelity
+report plumbing, subprocess management, dataset I/O, queues, runner plumbing,
+and report assembly) into that stage's `scripts/utils/<stage>_helpers.py`,
+skipping one-line forwarding wrappers. Keep each helper to the stage its name
+gives. Only conversion imports `convert_helpers.py`. Only `compile.py`,
+`quantize.py` and `calibration.py` import `compile_helpers.py`. Each benchmark
+imports only its own helper, and `baseline_accuracy.py` can reuse
+`accuracy_helpers.py`. `surgery.py` keeps low-level ONNX graph code in
+`surgery_helpers.py`, and imports no other helper. Keep `inference.py`
+standalone with no `tools/` or `utils/` imports. Helper files under
+`scripts/utils/` hold mechanics only, with zero Model Compiler imports or
+`.quantize()`, `.compile()`, or `.execute()` calls. `scripts/utils/` is
+optional. When a model has it, it must also hold a `utils/__init__.py` that is
+empty or holds only a docstring, because no stage fingerprint hashes that file.
+Keep `tools/model_utils/__init__.py` inert for the same reason.
 
 Share code in `tools/` when the same fix should reach every caller. For example,
 the archive reader is shared. Each model still supplies its expected tensor sizes
 and output kernel. Keep a few repeated lines in the models if sharing would need
-a switch on model names. A change to `tools/model_utils/compile.py` affects
+a switch on model names. Each size of a family also keeps its own scripts and
+helpers, so a change to one size reruns only that size. A change to
+`tools/model_utils/compile.py` affects
 [every ONNX compile fingerprint](#9-know-what-a-change-reruns).
 
 ### Share the inference pipeline
@@ -112,9 +127,10 @@ selection and the transfer to the decoder.
 
 | File | What it owns |
 | --- | --- |
-| `inference.py` | The class loads the components and releases their runners. Its `infer()` method prepares the input, runs one step and returns the decoded result. Keep file handling and display filters in the example outside the class. |
-| `performance.py` | Time one [complete result](benchmarking.md#what-one-sample-covers) from the frame to the final predictions. Measure the configured model with Core when it covers that path. Otherwise time the class's own operations. Name any work outside the timed interval in `workload`. |
-| `accuracy.py` | Score the predictions the class's `infer()` returns, with its defaults. It may prefetch samples or queue them on the class's configured components ([schedule predictions](local-accuracy-development.md#schedule-predictions)). Map predictions to the evaluator's format and score them before any display filter. |
+| `inference.py` | The class owns the graph, loads the components and releases their runners. Prefer native Neat preprocessing, resize, crop, normalization and BoxDecode where supported, and use a CPU fallback only when a native operation is missing or a measured CPU path is faster including CPU cost and accuracy holds. Its `infer()` method prepares the input, runs one step and returns the decoded result. Keep file handling and display filters in the example outside the class. |
+| `performance.py` | Import the inference class, run one untimed `infer()` check, then call `Model.benchmark()` on each configured graph for synchronous latency and asynchronous throughput. For components that depend on each other, also [measure the pipeline](benchmarking.md#multi-component-models). Name the input unit and the steps outside timing in `workload`. |
+| `accuracy.py` | Import the inference class and score its predictions before any display filter so display top-K does not reduce recall. You may [prefetch samples and queue predictions](local-accuracy-development.md#schedule-predictions) on the same configured components. |
+| `baseline_accuracy.py` | Reuse `accuracy.py`'s sample selection and scorer, run the converted graph, match the deployment transforms with portable OpenCV, Pillow or NumPy code, and match native BoxDecode ranking, top-K and NMS where upstream differs. Share common ONNX, math and report utilities, and keep evaluation steps and model choices here. |
 
 Give the constructor one directory, `model_package_dir`. It holds one unzipped
 build with the original compressed MPKs and runtime folders. Reject missing
@@ -374,17 +390,21 @@ The recipe stays in the model's scripts. `quantize.py` holds
 model supports, and, for a model with precision marks,
 `apply_mixed_precision(model, profile_id)`, which marks a copy of the graph for
 the profiles that need it and returns the graph unchanged for the others.
-For a single input, `calibration.py` exposes `prepare_calibration_data(dataset, sample_count, input_name)`.
-With multiple inputs it can accept prepared tensors keyed by name, as RF-DETR does. It imports Model
-Compiler modules only inside that function, so `accuracy.py` can import its
-preprocessing on a DevKit. `calibration.py` also selects the fidelity samples.
-`compile.py` holds the compile call, runs the fidelity comparison, writes its
-report, and audits the MPK. Graph surgery runs in `convert.py`, so
+`calibration.py` exposes `prepare_calibration_data`, which returns the selected samples as plain
+arrays, keyed by input name when the graph has several inputs. It imports nothing from the Model
+Compiler, so `accuracy.py` can import its preprocessing on a DevKit. It also selects the fidelity
+samples. `compile.py` wraps the calibration arrays in the Model Compiler's input types, holds the
+direct AFE quantize, execute, precision-check, and compile calls, and calls `measure_fidelity` and
+`audit_mpk`. Supporting compile and quantization mechanics such as MPK byte-size tables,
+`audit_mpk`, fidelity report plumbing, subprocess handoff, and generic ONNX graph indexing live in
+`scripts/utils/compile_helpers.py` without any Model Compiler import or method call. Use the Model
+Compiler only in `compile.py` and `quantize.py`. Graph surgery runs in `convert.py`, so
 `compile.py` compiles the conversion outputs as they are, apart from the
 temporary marked copy. Keep `compile_model` near the top of `compile.py`, in
 the order the compiler runs: read the component's parameters, prepare
 calibration data when the parameters name `calibration_samples`, load the ONNX,
 quantize with `quantization_config`, compile, then audit and copy each MPK.
+End each script you run with a short `main()` that shows its steps.
 [`models/yolo26n/scripts/compile.py`](../models/yolo26n/scripts/compile.py) is
 one example.
 
@@ -505,7 +525,7 @@ Each file under `scripts/` belongs to the stages that run it:
 | File | Stages it is an input to |
 | --- | --- |
 | `convert.py`, `requirements-convert.txt`, `utils/convert_helpers.py` | conversion |
-| `surgery.py` | conversion and compile |
+| `surgery.py`, `utils/surgery_helpers.py` | conversion and compile |
 | `compile.py`, `quantize.py`, `utils/compile_helpers.py` | compile |
 | `calibration.py` | compile, and also conversion or a benchmark when `convert.py` or that benchmark imports it |
 | `inference.py` | the benchmarks that import it |
@@ -549,7 +569,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | `scripts/run_model_performance.sh` | every performance stage |
 | `scripts/run_model_accuracy.sh`, `scripts/cache_accuracy_dataset.sh`, `scripts/install_dataset_registry.sh`, `tools/model_registry/runtime_files.py`, or `tools/model_inputs/subset.py` | every accuracy stage |
 | `tools/model_inputs/frame.py` | performance of every model that PyNeat measures, Whisper included |
-| `tools/model_inputs/package.py`, `tools/model_report/pipeline.py`, or `tools/model_report/speech_timing.py` | the benchmark stages whose scripts import it |
+| `tools/model_inputs/package.py` or `tools/model_report/speech_timing.py` | the benchmark stages whose scripts import it |
 | `tools/model_inputs/fleurs.py` or `tools/model_report/speech_transcript.py` | both benchmarks of speech recognition models |
 | `tools/model_report/speech_performance.py` | performance of speech recognition models |
 | `speech_accuracy.py`, `speech_error_rates.py`, `english_normalizer.py` or `english_spelling.json` under `tools/model_report/` | accuracy of speech recognition models |

@@ -26,7 +26,7 @@ link in both folders. A repository skill's name starts with `models-` and a cust
 with `sima-`, because Claude Code lets a personal skill of the same name hide a project skill.
 
 - [Add or qualify a model](agents/skills/models-add-model/SKILL.md).
-- [Write or refactor scripts](agents/skills/models-write-scripts/SKILL.md).
+- [Write or refactor scripts](agents/skills/models-write-scripts/SKILL.md) and [check the inference graph](agents/skills/models-write-scripts/references/inference.md#check-the-graph).
 - [Write model or repository tests](agents/skills/models-write-tests/SKILL.md).
 - [Update the public guides](agents/skills/models-update-docs/SKILL.md) whenever developer steps or results change.
 - [Review a change](agents/skills/models-review-pr/SKILL.md).

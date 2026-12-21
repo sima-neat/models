@@ -24,5 +24,5 @@ description: Updates the public developer guides in docs/ when a command, model 
    commands you could only check against source.
 
 For example, “the detector makes eight predictions per second” leaves the unit unclear.
-“The detector processes eight frames per second, including both crops and the merge”
+“The detector processes eight 1280x720 frames per second, from Neat's letterbox to the decoded boxes”
 tells a reader which results they can compare.

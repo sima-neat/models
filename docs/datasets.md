@@ -30,7 +30,7 @@ catalog names it. Before starting model work:
    `model-registry`.
 
 ```bash
-sima-cli neat install --stg dataset/dataset-registry@main:latest
+sima-cli neat install --prod dataset/dataset-registry@main:latest
 activate-model-compiler
 dataset-registry --version
 ```

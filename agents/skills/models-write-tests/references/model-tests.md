@@ -24,7 +24,12 @@ one place. Avoid separate tests for each step of the same decision.
 # Bad. A mock that returns a canned configuration tests itself.
 assert configure(params) is configure.return_value
 
-# Good. Exercise the model's real decision with only the compiler stubbed.
+# Bad. Asserting source text, a local variable spelling, or a default option breaks on cleanups
+# without catching a broken prediction.
+assert "scores = sigmoid(logits)" in inference_path.read_text()
+
+# Good. Exercise the model's real decision with only the compiler stubbed, or run the standard CLI
+# and judge its output; leave stable interface checks to the shared repository tests.
 quantize.quantization_config(params)
 options = defines.QuantizationParams.call_args.kwargs
 assert options["calibration_method"] is defines.SkipCalibration.return_value
@@ -70,11 +75,11 @@ and observable results where possible.
 | Script | Stage file | Useful evidence |
 |---|---|---|
 | `convert.py`, `surgery.py` | `build/test_conversion.py` or `build/test_compile.py` | Open the converted graph and its companion files. Check the actual interface, reference comparison and any fragile graph cut or split. |
-| `calibration.py`, `quantize.py` | `build/test_compile.py` | Verify a sample from the right split reaches the right input. Check the real profile's configuration and any graph markings. Preserve the source graph. |
+| `calibration.py`, `quantize.py` | `build/test_compile.py` | Call `prepare_calibration_data` without the compiler and check the arrays: samples from the right split, in order, with the expected layout and dtype. Check that `compile.py` feeds them to the right input. Check the real profile's configuration and any graph markings. Preserve the source graph. |
 | `compile.py` | `build/test_compile.py` | Check the package a customer receives, including component interfaces, precision and declared fidelity. Exercise model-specific failure paths such as a missing calibration dataset. |
 | `inference.py` | An enabled benchmark file | [Standalone inference](#standalone-inference). |
 | `accuracy.py`, `baseline_accuracy.py` | `benchmark/test_accuracy.py` | Check measured metrics, population, scorer inputs, baseline differences and any [scheduling](#accuracy-scheduling) that can change results. |
-| `performance.py` | `benchmark/test_performance.py` | Check throughput, the input actually timed and [MLA statistics](../../../../docs/benchmarking.md#mla-profiling). For an image model, one sample is a whole 720p frame through to the final prediction. Leave the choice of kernel and timing loop to review. A failed prediction must prevent timing. Serialization can reorder the saved `components` mapping, so check its IDs by name with `set(...)` and test execution order in a functional test. |
+| `performance.py` | `benchmark/test_performance.py` | Check throughput, the input actually timed and [MLA statistics](../../../../docs/benchmarking.md#mla-profiling). For an image model, one sample is one 1280x720 RGB frame through the configured Neat graph, and `workload` names the CPU work outside it. Leave the choice of kernel to review. A failed prediction must prevent timing. Serialization can reorder the saved `components` mapping, so check its IDs by name with `set(...)` and test execution order in a functional test. |
 
 Test the shared MPK parser's malformed archives once in the
 [repository tests](repository-tests.md). In a model, check its own archive.
@@ -166,8 +171,8 @@ such as RF-DETR timing two stages concurrently.
 When scheduling could change a score, use one uneven batch with input-dependent
 predictions. Compare the IDs and results with synchronous `infer()`. A dropped
 sample, a stale prediction or a stalled pipeline that still reports a rate is
-worth catching. For timing, use distinguishable inputs. Two identical tiles
-cannot reveal which one was timed.
+worth catching. For a tiled evaluation, such as DOTA's, give each window different
+content. Identical windows cannot reveal a wrong offset or a swapped result.
 See the [scheduling contract](../../models-write-scripts/references/accuracy.md#scheduling).
 
 ## Verify

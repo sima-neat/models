@@ -888,10 +888,15 @@ RERUN_CASES = {
         f"{RESNET}/utils/convert_helpers.py",
         _resnet("conversion"),
     ),
-    "unimported accuracy helper": (
-        [(f"{RESNET}/utils/accuracy_helpers.py", "VALUE = 1\n")],
-        f"{RESNET}/utils/accuracy_helpers.py",
-        set(),
+    # convert.py and accuracy.py import surgery.py here, and performance.py does not.
+    "surgery helper through surgery": (
+        [
+            *_helper(RESNET, "surgery", "surgery.py"),
+            (f"{RESNET}/convert.py", "\nimport surgery\n"),
+            (f"{RESNET}/accuracy.py", "\nimport surgery\n"),
+        ],
+        f"{RESNET}/utils/surgery_helpers.py",
+        _resnet("conversion", "compile", "accuracy"),
     ),
     "calibration imported by accuracy": ([], f"{RESNET}/calibration.py", _resnet("compile", "accuracy")),
     "calibration through a performance helper": (
@@ -917,22 +922,6 @@ RERUN_CASES = {
         {("resnet_18", "compile"), ("yolo26n", "compile")},
     ),
     "shared fidelity": ([], "tools/model_utils/fidelity.py", _resnet("compile")),
-    "shared pipeline timing": (
-        [
-            ("tools/model_report/pipeline.py", "\nVALUE = 1\n"),
-            (f"{RESNET}/performance.py", "\nfrom model_report.pipeline import measure\n"),
-        ],
-        "tools/model_report/pipeline.py",
-        _resnet("performance"),
-    ),
-    "shared pipeline timing through a helper": (
-        [
-            ("tools/model_report/pipeline.py", "\nVALUE = 1\n"),
-            *_helper(RESNET, "performance", "performance.py", "from model_report.pipeline import benchmark_pipeline\n"),
-        ],
-        "tools/model_report/pipeline.py",
-        _resnet("performance"),
-    ),
     **{
         f"host FP32 {name}": (
             [
@@ -1004,6 +993,19 @@ def test_an_edit_reruns_only_the_stages_that_read_it(
 
 
 @pytest.mark.parametrize("stage", ["performance", "accuracy"])
+def test_an_unimported_benchmark_helper_reruns_nothing(tmp_path: Path, stage: str) -> None:
+    _stage_repository(tmp_path)
+    (tmp_path / RESNET / f"{stage}.py").write_text("VALUE = 0\n", encoding="utf-8")
+    helper = tmp_path / RESNET / f"utils/{stage}_helpers.py"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_text("VALUE = 1\n", encoding="utf-8")
+    before = _stage_fingerprints(tmp_path)
+    helper.write_text("VALUE = 2\n", encoding="utf-8")
+
+    assert _stage_fingerprints(tmp_path) == before
+
+
+@pytest.mark.parametrize("stage", ["performance", "accuracy"])
 def test_adding_a_benchmark_helper_and_its_package_reruns_only_that_benchmark(tmp_path: Path, stage: str) -> None:
     _stage_repository(tmp_path)
     before = _stage_fingerprints(tmp_path)
@@ -1015,6 +1017,7 @@ def test_adding_a_benchmark_helper_and_its_package_reruns_only_that_benchmark(tm
 
 def test_a_stage_import_of_a_missing_helper_names_it(tmp_path: Path) -> None:
     _stage_repository(tmp_path)
+    (tmp_path / RESNET / "utils/accuracy_helpers.py").unlink(missing_ok=True)
     _append(tmp_path, [(f"{RESNET}/accuracy.py", "\nfrom utils.accuracy_helpers import VALUE\n")])
     model = load_and_validate_model(tmp_path / "models/resnet_18")
     builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
@@ -1151,7 +1154,6 @@ def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_reposito
         "scripts/utils/accuracy_helpers.py",
         "scripts/utils/performance_helpers.py",
         "scripts/requirements-accuracy.txt",
-        "scripts/requirements-performance.txt",
         "scripts/convert.py",
         "scripts/requirements-convert.txt",
     ],
@@ -1457,10 +1459,8 @@ def test_a_benchmark_that_imports_a_missing_sibling_fails_and_no_other_stage_doe
 
 def test_a_benchmark_that_imports_no_inference_needs_none(tmp_path: Path) -> None:
     _stage_repository(tmp_path)
-    accuracy = tmp_path / RESNET / "accuracy.py"
-    accuracy.write_text(accuracy.read_text(encoding="utf-8").replace("    from inference import Resnet18\n", ""))
-    performance = tmp_path / RESNET / "performance.py"
-    performance.write_text(performance.read_text(encoding="utf-8").replace("from inference import Resnet18\n", ""))
+    for stage in ("accuracy", "performance"):
+        (tmp_path / RESNET / f"{stage}.py").write_text("import json\n", encoding="utf-8")
     (tmp_path / RESNET / "inference.py").unlink()
     model = load_and_validate_model(tmp_path / "models/resnet_18")
     builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}

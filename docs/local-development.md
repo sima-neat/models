@@ -440,7 +440,7 @@ uses Pillow to resize and crop the input.
 site=$(mktemp -d)
 ~/pyneat/bin/python -m pip install --no-deps --only-binary=:all: --target "$site" \
   -r models/resnet_50/scripts/requirements-performance.txt
-PYTHONPATH="tools:$site" ~/pyneat/bin/python models/resnet_50/scripts/performance.py \
+PYTHONPATH="$PWD/tools:$site${PYTHONPATH:+:$PYTHONPATH}" ~/pyneat/bin/python models/resnet_50/scripts/performance.py \
   --mpk /workspace/resnet_50_w8a8_mpk.tar.gz \
   --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
   --output /workspace/performance 2>&1 | tee /workspace/performance.log

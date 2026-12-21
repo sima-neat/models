@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import importlib.util
 import inspect
 import shutil
 import sys
@@ -23,7 +24,17 @@ from model_registry.model import compile_invocations_for, load_model, load_model
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_TOP_LEVEL_IMPORTS = sys.stdlib_module_names | {"numpy", "pyneat"}
-FORBIDDEN_ANYWHERE_IMPORTS = {"tools", "models", "model_report", "model_registry", "model_inputs"}
+FORBIDDEN_ANYWHERE_IMPORTS = {
+    "tools",
+    "models",
+    "model_report",
+    "model_registry",
+    "model_inputs",
+    "model_utils",
+    "utils",
+    "afe",
+    "sima_utils",
+}
 INFERENCE_SCRIPTS = sorted(ROOT.glob("models/*/scripts/inference.py"))
 
 
@@ -158,29 +169,74 @@ def test_stage_imports_restore_siblings_on_failure(tmp_path, monkeypatch, isolat
     assert "performance" not in sys.modules
 
 
+def test_same_named_inference_modules_stay_isolated_between_model_loads(tmp_path, monkeypatch, isolated_script_dir):
+    monkeypatch.delitem(sys.modules, "inference", raising=False)
+    for model_id in ("first", "second"):
+        scripts = tmp_path / model_id / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "inference.py").write_text(f"MODEL_ID = {model_id!r}\n", encoding="utf-8")
+        with isolated_script_dir(scripts):
+            assert importlib.import_module("inference").MODEL_ID == model_id
+    assert "inference" not in sys.modules
+
+
+def _load_standalone_module(source: Path, tmp_path: Path, name: str) -> ModuleType:
+    copied = tmp_path / "inference.py"
+    copied.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(name, copied)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(name, None)
+    return module
+
+
 @pytest.mark.parametrize("model_id", [path.parents[1].name for path in INFERENCE_SCRIPTS])
-def test_customer_interface_from_repository_root(model_id, monkeypatch, capsys):
+def test_customer_interface_from_repository_root(model_id, tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(ROOT))
     profiles = SimpleNamespace(MagicLeapDemoV1="MagicLeapDemoV1", LightGlueV1="LightGlueV1")
     monkeypatch.setitem(sys.modules, "pyneat", SimpleNamespace(SuperPointProfile=profiles))
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=object))
-    script = importlib.import_module(f"models.{model_id}.scripts.inference")
-    model = getattr(script, class_name_for(model_id))
-    assert callable(script.main)
+    module_name = f"models.{model_id}.scripts.inference"
+    monkeypatch.delitem(sys.modules, module_name, raising=False)
+    script = importlib.import_module(module_name)
+    monkeypatch.delitem(sys.modules, module_name, raising=False)
+
+    # The same script must also load standalone from an extracted copy without the repository tree.
+    standalone = _load_standalone_module(
+        ROOT / "models" / model_id / "scripts" / "inference.py",
+        tmp_path,
+        f"_standalone_inference_{model_id}",
+    )
+    model = getattr(standalone, class_name_for(model_id))
+    assert getattr(script, class_name_for(model_id)).__name__ == model.__name__
+    assert callable(standalone.main)
     for method in (model.infer, model.close, model.__enter__, model.__exit__):
         assert callable(method)
-    # A caller can open an extracted package without any other configuration.
+    # A caller can open an extracted package without any other configuration, and an empty folder fails cleanly.
     constructor = inspect.signature(model)
     constructor.bind(Path("package"))
     constructor.bind(model_package_dir=Path("package"))
+    empty_package = tmp_path / "empty_package"
+    empty_package.mkdir()
+    with pytest.raises((FileNotFoundError, ValueError, RuntimeError)):
+        model(empty_package)
 
     with pytest.raises(SystemExit) as result:
-        script.main(["--help"])
+        standalone.main(["--help"])
     assert result.value.code == 0
     help_text = capsys.readouterr().out
     assert "--model-package-dir" in help_text
     assert any(flag in help_text for flag in ("--input", "--audio", "--text"))
     assert not any(flag in help_text for flag in ("--top-k", "--score-threshold", "--queue-depth", "--async"))
+
+    with pytest.raises(SystemExit) as missing_args:
+        standalone.main([])
+    assert missing_args.value.code != 0
+    capsys.readouterr()
 
 
 @pytest.mark.parametrize(
@@ -193,7 +249,8 @@ def test_customer_interface_from_repository_root(model_id, monkeypatch, capsys):
     ids=lambda p: p.name,
 )
 def test_accuracy_and_baseline_import_without_pyneat(model_dir, load_script, monkeypatch):
-    monkeypatch.setitem(sys.modules, "pyneat", None)
+    for module in ("pyneat", "afe", "sima_utils"):
+        monkeypatch.setitem(sys.modules, module, None)
     load_script("accuracy")
     load_script("baseline_accuracy")
 

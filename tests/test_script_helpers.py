@@ -2,7 +2,8 @@
 
 An ONNX model's scripts/utils/ holds an inert __init__.py and the stage helpers. A stage script may reach,
 directly or through the siblings and helpers it imports, only its own stage's helper, so a helper edit reruns
-only that stage and a benchmark never loads compiler code through calibration.py. The shared
+only that stage and a benchmark never loads compiler code through calibration.py. The exception is
+surgery_helpers.py, which conversion, compilation and the baseline reach through surgery.py. The shared
 tools/model_utils/__init__.py is inert too, because no stage fingerprint hashes it.
 """
 
@@ -15,22 +16,23 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from model_registry.conversion import STAGE_HELPERS, local_imports
+from model_registry.conversion import STAGE_HELPERS, SURGERY_HELPER, local_imports
 from model_registry.model import load_model
 
 ROOT = Path(__file__).resolve().parents[1]
-# The helper each stage script may reach. surgery.py takes none, because compile.py may import it.
+# The helpers each stage script may reach. Those that import surgery.py also reach its helper, which never runs on a
+# DevKit.
 ALLOWED_HELPERS = {
-    "convert.py": "utils/convert_helpers.py",
-    "surgery.py": None,
-    "compile.py": "utils/compile_helpers.py",
-    "quantize.py": "utils/compile_helpers.py",
-    "calibration.py": "utils/compile_helpers.py",
-    "accuracy.py": "utils/accuracy_helpers.py",
+    "convert.py": {"utils/convert_helpers.py", SURGERY_HELPER},
+    "surgery.py": {SURGERY_HELPER},
+    "compile.py": {"utils/compile_helpers.py", SURGERY_HELPER},
+    "quantize.py": {"utils/compile_helpers.py", SURGERY_HELPER},
+    "calibration.py": {"utils/compile_helpers.py", SURGERY_HELPER},
+    "accuracy.py": {"utils/accuracy_helpers.py"},
     # The baseline imports the steps of accuracy.py.
-    "baseline_accuracy.py": "utils/accuracy_helpers.py",
-    "performance.py": "utils/performance_helpers.py",
-    "inference.py": None,
+    "baseline_accuracy.py": {"utils/accuracy_helpers.py", SURGERY_HELPER},
+    "performance.py": {"utils/performance_helpers.py"},
+    "inference.py": set(),
 }
 
 
@@ -64,7 +66,7 @@ def helper_violations(model_dir: Path) -> list[str]:
         if (scripts / name).is_file():
             files, _ = local_imports(scripts, scripts / name)
             reached = {path.relative_to(scripts).as_posix() for path in files} & STAGE_HELPERS
-            violations += [f"{name}: reaches {helper}" for helper in sorted(reached - {allowed})]
+            violations += [f"{name}: reaches {helper}" for helper in sorted(reached - allowed)]
     return violations
 
 
@@ -98,12 +100,12 @@ def test_each_stage_may_reach_its_own_helper(tmp_path: Path) -> None:
         {
             **HELPER_FILES,
             "convert.py": "from surgery import prepare_model\nfrom utils.convert_helpers import run\n",
-            "surgery.py": "def prepare_model():\n    pass\n",
+            "surgery.py": "from utils.surgery_helpers import run\n",
             "calibration.py": "def decode_image():\n    pass\n",
             "quantize.py": "import utils.compile_helpers\n",
             "compile.py": "from calibration import decode_image\nfrom surgery import prepare_model\nimport quantize\n",
             "accuracy.py": "from calibration import decode_image\nfrom utils import accuracy_helpers\n",
-            "baseline_accuracy.py": "from accuracy import decode_image\n",
+            "baseline_accuracy.py": "from accuracy import decode_image\nimport surgery\n",
             "performance.py": "from models.detector.scripts.utils.performance_helpers import run\nimport inference\n",
             "inference.py": "import numpy\n",
         },
@@ -144,6 +146,11 @@ def test_each_stage_may_reach_its_own_helper(tmp_path: Path) -> None:
             {"compile.py": "from surgery import prepare_model\n", "surgery.py": "from utils import convert_helpers\n"},
             ["surgery.py: reaches utils/convert_helpers.py", "compile.py: reaches utils/convert_helpers.py"],
             id="compile-through-surgery",
+        ),
+        pytest.param(
+            {"accuracy.py": "import surgery\n", "surgery.py": "from utils import surgery_helpers\n"},
+            ["accuracy.py: reaches utils/surgery_helpers.py"],
+            id="benchmark-through-surgery",
         ),
         pytest.param(
             {
@@ -213,6 +220,11 @@ def test_utils_package_needs_its_initializer(tmp_path: Path, files: dict[str, st
 def test_model_utils_initializer_holds_only_its_docstring() -> None:
     # No stage fingerprint hashes tools/model_utils/__init__.py, so code in it could change a build unnoticed.
     assert holds_only_a_docstring(ROOT / "tools" / "model_utils" / "__init__.py")
+
+
+def test_model_inputs_initializer_holds_only_its_docstring() -> None:
+    # No stage fingerprint hashes tools/model_inputs/__init__.py, and calibration imports it where OpenCV may be absent.
+    assert holds_only_a_docstring(ROOT / "tools" / "model_inputs" / "__init__.py")
 
 
 def test_scripts_import_their_own_utils_submodules(tmp_path: Path, monkeypatch, isolated_script_dir) -> None:

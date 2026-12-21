@@ -7,6 +7,7 @@
 - [What to time](#what-to-time)
 - [Shape](#shape)
 - [Example](#example)
+- [Dependent components](#dependent-components)
 - [Preprocessing options](#preprocessing-options)
 - [Exceptions](#exceptions)
 - [Failure](#failure)
@@ -14,7 +15,8 @@
 
 ## Purpose
 
-`performance.py` measures how fast a customer gets a final prediction from a real input. It follows the [canonical script](../../../../docs/benchmarking.md#the-performance-script)
+`performance.py` measures how fast the model's configured Neat graph turns a real input into its result.
+It follows the [canonical script](../../../../docs/benchmarking.md#the-performance-script)
 and the [benchmark input](../../../../docs/benchmarking.md#benchmark-input), or the
 [multi-component script](../../../../docs/benchmarking.md#multi-component-models). The customer
 reference is the shipped
@@ -26,49 +28,56 @@ reference is the shipped
 |---|---|
 | `--mpk`, `--dataset <id>=<dir>`, `--output`, and `--resources` when declared | `model-report.json` from `model_report.from_performance` |
 | `read_rgb`, `letterbox_to_720p` and the frame size from `model_inputs.frame` | `workload`: one line naming the dataset, the image, the frame, the preprocessing and the decoder settings |
-| the model class from `inference.py`, with its defaults | `Not timed:` at the end of `workload`, naming what runs outside timing, such as reading the file |
+| the model class from `inference.py`, with its defaults and its configured `pyneat.Model` | `Not timed:` at the end of `workload`, naming all CPU work outside timing, such as reading the file or restoring masks |
 
 ## What to time
 
-Time every step of `infer()`, from the input in memory to the final prediction. An image model
-starts from one 1280x720 RGB frame, so resizing, tiling, decoding and merging all count. One
-sample is one whole frame. For an oriented detector that cuts the frame into two windows, it is
-both windows and their merge.
+Measure the Neat graph that `inference.py` configures. The script imports the model class and passes
+its `pyneat.Model` to Core with one real input. It builds no `ModelOptions`, graph or timer of its
+own.
 
-| Prediction | Measure it with |
+`Model.benchmark(options)` returns everything the report needs:
+
+- **Latency:** a warmed-up loop with one input in flight.
+- **Throughput:** a separate asynchronous pass, so preprocessing, the MLA and decoding overlap.
+- **Telemetry:** power and board readings over the throughput pass.
+- **MLA stats:** layer and stage times, when both `include_mla_*_stats` options are set.
+
+| Model | Measure it with |
 |---|---|
-| Neat runs every step, from the frame to the decoded result, as in YOLO26n | `model.benchmark` |
-| the CPU prepares, connects or decodes, or one frame takes several runs | a timed loop over the class's own operations |
+| one component, such as YOLO26n, a classifier, a segmenter or an oriented detector | `model.benchmark` on one real input |
+| independent components, such as CLIP's and SigLIP 2's encoders or YOLO-World's text encoder and detector | `model.benchmark` on each one's real tensors, joined with `from_component_performance` and no combined rate |
+| components that feed each other in one prediction, such as RF-DETR's | an [overlapped end-to-end measurement](#dependent-components), then `model.benchmark` on each component |
+| speech recognition | RTFx and step latency from the [shared speech module](#exceptions) |
 
-A timed loop reports the same metrics as Core:
-
-- **Latency:** one frame at a time, with nothing else in flight.
-- **Throughput:** independent frames overlapped across the stages where the model allows it,
-  counted as finished predictions. Without overlap, say so in `workload`.
-- **Telemetry:** sampled over the throughput span and passed to `from_performance`, as
-  [RF-DETR Nano](../../../../models/rf_detr_nano/scripts/performance.py) does with
-  `pyneat.TelemetryMonitor`.
-
-`model.benchmark` on one component can add that component's own numbers and MLA stats. They
-never stand in for the whole prediction.
+Prefer Neat preprocessing and decoding. Keep any [necessary CPU step](inference.md#check-the-graph)
+in the inference class. List it after `Not timed:` in `workload` when it runs outside the graph.
 
 ```python
-# Bad: times one of the frame's two windows, without the letterbox, the decode or the merge.
-options.inputs = [obb.window_tensor(frame[y0:y1, x0:x1])]
-benchmark = obb.model.benchmark(options)
+# Bad: the benchmark alone skips the resize that customers run.
+options.inputs = [cpu_crop(frame)]
+
+# Good: the same class prepares inputs for infer(), accuracy and Core's benchmark.
+options.inputs = [model.frame_tensor(frame)]
 ```
 
 ```python
-# Good: one sample is the whole frame, from RGB pixels to merged boxes.
-from model_report.pipeline import benchmark_pipeline
-
-report = benchmark_pipeline(lambda: obb.infer(frame), obb.model, close=obb.close, workload=workload)
+# Bad: predictions run one after another, so the rate is 1 / latency and hides the overlap Neat provides.
+started = time.perf_counter()
+for _ in range(1_000):
+    segmenter.infer(frame)
+fps = 1_000 / (time.perf_counter() - started)
 ```
 
-Leave outside timing only what is not part of a prediction: reading the file, building the
-benchmark frame, inputs a caller prepares once such as prompt embeddings, scoring and display.
-After `model.benchmark`, copying the decoded result to NumPy is also outside. Name each one
-after `Not timed:`.
+```python
+# Good, as YOLO26n-seg does: Core measures the configured graph, and the CPU work left is named.
+options.inputs = [segmenter.frame_tensor(frame)]
+report = model_report.from_performance(
+    segmenter.model.benchmark(options),
+    {"model": segmenter.model},
+    workload=f"{image_name} in a 1280x720 RGB frame, ... Not timed: ... restoring masks to frame pixels on the CPU.",
+)
+```
 
 ## Shape
 
@@ -76,8 +85,8 @@ Name the timed input and what the measurement excludes. Avoid narrating every
 function call or repeating the DevKit setup. Keep the example reproducible.
 
 Image models with `inference.py` select one real input, call `infer()`, measure and save. Prefer
-`load_inputs` and `benchmark` when they name a real step. There is no mandatory helper list and no
-generic dataset runner. Use a `save_report` only when it does more than forward one call.
+`load_inputs` for selecting the sample and `benchmark` for configuring and calling Core.
+Use `save_report` only when it does more than forward one call.
 
 - Pick the measured image with a fixed seed and identify it in the report. Keep selection
   inside `load_inputs` unless another caller needs it.
@@ -86,13 +95,16 @@ generic dataset runner. Use a `save_report` only when it does more than forward 
 - Inside the model context, call `infer()` once on the selected frame, with any prepared input
   built once. The class's own output checks run, so a runner failure, a wrong shape or a nonfinite
   value stops the stage before timing. This call is outside the report.
-- Close the class's runners before Core's benchmark or a pipeline that owns its runners. A loop
-  that times `infer()` itself keeps them open. An overlapped loop calls the class's operations,
-  such as `decoder_inputs`, and never a second copy of them.
-- Move support code to `scripts/utils/performance_helpers.py` only when it hides the timing
-  boundary, such as the threads, pushes and drains behind RF-DETR's overlapped throughput.
-  Keep the helper private to performance and [test stage isolation](helpers.md#stage-ownership).
-- Put the command in `main()` so a caller can import the model without starting a benchmark.
+- Close the class's runners after that call. Core builds its own runners, and the MLA stats need an
+  idle DevKit. The configured `pyneat.Model` stays usable.
+- Build the benchmark input with the class's own operation, such as `frame_tensor`, `image_inputs` or
+  `text_inputs`, so the benchmark and `infer()` run the same tensor.
+- Pack CLI argument and `--mpk` parsing, seeded dataset-frame lookup boilerplate, package staging,
+  report formatting, and overlapped runner/thread mechanics into
+  [`utils/performance_helpers.py`](performance-helpers.md) so `performance.py` stays short and
+  shows only the precheck, `BenchmarkOptions` and `model.benchmark()` (or the timed clock with
+  `TelemetryMonitor`), sample counts, warmup and exclusions.
+- Put the command in `main()`, last in the file, so a caller can import the model without starting a benchmark.
 
 ## Example
 
@@ -114,17 +126,99 @@ def main(argv: list[str] | None = None) -> None:
     report.save(args.output)
 ```
 
+`benchmark` hands Core the real tensor and asks for both MLA stats:
+
+```python
+def benchmark(yolo: Yolo26n, frame: np.ndarray, image_name: str) -> model_report.Report:
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 1_000
+    options.min_duration_ms = 60_000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [yolo.frame_tensor(frame)]
+
+    postprocess = yolo.model.info().selection.selected_post_kind
+
+    return model_report.from_performance(
+        yolo.model.benchmark(options),
+        {"model": yolo.model},
+        workload=(
+            f"{image_name} in a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame, Neat preprocessing, "
+            f"YoloV26 box decoder, top {yolo.top_k} above {yolo.score_threshold}, {postprocess} post-processing. "
+            "Not timed: CPU image decoding and 720p letterboxing, unpacking detections, copying them to NumPy and "
+            "validating them."
+        ),
+    )
+```
+
+```python
+# Bad: a second topology. It can drift from the one customers run and accuracy.py scores.
+options = pyneat.ModelOptions()
+options.decode_type = pyneat.BoxDecodeType.YoloV26
+model = pyneat.Model(str(args.mpk), options)
+```
+
+```python
+# Good: the class owns the topology.
+yolo.model.benchmark(options)
+```
+
 `model_package` uses the supplied directory when it matches the package layout. Otherwise it
 stages a temporary directory. Keep it open through Core's benchmark.
 
+## Dependent components
+
+Core benchmarks one `pyneat.Model` at a time. When one prediction needs several components with work
+between them, the script measures the whole prediction itself, as
+[RF-DETR Nano](../../../../models/rf_detr_nano/scripts/performance.py) does.
+RF-DETR warms up for 100 frames and measures at least 1,000 frames over at least 60 seconds
+per pass. Its throughput queue holds four frames.
+
+1. **Latency.** Time `infer()` on one frame at a time, after a warm-up. Use these times for latency
+   only.
+2. **Throughput.** Run the stages at the same time on different frames: Neat preprocessing and the
+   backbone, the proposal selection on the CPU, the decoder, and the final box decoding. For
+   two-output RF-DETR and D-FINE models, the decoder runs native `BoxDecodeType.DetrFocal` on a
+   `65536x65536` virtual canvas (whereas DETR `detr_resnet_50` and `detr_resnet_101` use
+   `BoxDecodeType.Detr` with no virtual canvas). For `rf_detr_seg_*`, keep full-frame CPU mask
+   resizing outside the timed pipeline loop and name it under `Not timed:` so pipeline throughput
+   matches `yolo*_seg` consistently. Push and pull on the class's configured components and call
+   its own operations, such as `decoder_inputs`. Count a frame when its final result exists.
+3. **Telemetry.** Start `pyneat.TelemetryMonitor` with the throughput clock and stop it with the last
+   counted frame. Pass the result to `from_performance` as `telemetry`.
+4. **Components.** After those runners close, call `model.benchmark` on each component with real
+   sample inputs (`options.inputs = ...`) and both MLA stats on, and pass the reports as
+   `components` (`dfine_n`, `rf_detr_*`, `rf_detr_seg_*`). Never rely on synthetic inputs for
+   detector or segmenter components, because synthetic inputs can fail `DetrFocal` box decode and
+   hide input-size resize cliffs. Only stateful or diffusion components whose isolated inputs
+   cannot be fed directly (`edgetam` for 3 of 4 stateful components and `supertonic_3` for both
+   components) use synthetic inputs in isolated component benchmarks. When copying real
+   intermediate tensors between components for isolated decoder benchmarking, strip mismatched
+   image metadata while preserving layout with
+   `pyneat.Tensor.from_numpy(tensor.to_numpy(copy=True), copy=True, layout=tensor.layout)`. Name
+   the input in each component's `workload`. Keep the pipeline rate separate.
+
+```python
+# Bad: the rate comes from the latency loop, although the two components can run at the same time.
+fps = len(latencies) / sum(latencies)
+```
+
+```python
+# Good: the overlapped pass gives the rate, and each component is measured alone on real inputs afterwards.
+latencies, throughput = benchmark(detector, frame)
+inputs = component_inputs(detector, frame, timeout_ms=TIMEOUT_MS)
+components = {name: measure_component(name, model, inputs[name]) for name, model in models.items()}
+```
+
+The runner and thread mechanics can move to [performance helpers](performance-helpers.md). A model
+whose components share no data in one prediction does not use this form.
+
 ## Preprocessing options
 
-The Neat options here and in `accuracy.py` ask for each preprocessing step with the settings that
-describe it: a color format, a preset or `normalize.has_explicit_stats = True`, and `resize.mode` or
-`pad_value` with `resize.enable = AutoFlag.On`. They set no `preprocess.enable`, no
-`color_convert.enable` or `normalize.enable` On, no resize size (Neat reads it from the MPK), and no
-`scaling_type`. On the image route, normalization with neither a preset nor explicit statistics
-stays off, so a model that takes raw pixels says so with `normalize.enable = AutoFlag.Off`.
+Set preprocessing once in `inference.py`. Use the source color format, a normalization
+preset or explicit statistics, and the required resize mode. Enable the resize and let
+Neat read its target size from the MPK. Leave redundant switches at their defaults.
+For raw pixels, check that the graph applies no normalization.
 
 ```python
 # Bad: legacy switches and a fixed size that can disagree with the MPK.
@@ -143,34 +237,64 @@ options.preprocess.normalize.has_explicit_stats = True  # pixels / 255
 
 ## Exceptions
 
-- A dual image-text encoder answers two independent requests. Measure image to embedding and
-  text to embedding separately, each with its own preprocessing.
+- An oriented detector takes one 1280x720 RGB frame. On INT8 builds, Neat letterboxes it to
+  1024x1024 inside the graph, runs the MPK and decodes the rotated boxes. On BF16 builds (detected
+  via `preprocess_requirements().output_dtype == "EVXX_BFLOAT16"`), `frame_tensor()` letterboxes on
+  the CPU to 1024x1024, Neat normalizes, runs the MPK and decodes the rotated boxes, and `workload`
+  lists CPU letterboxing under `Not timed:`. YOLO26 Pose follows the same BF16 rule at 640x640.
+  One sample is that one run. Cutting a DOTA image into windows and merging them belongs to the
+  [evaluation](accuracy.md#exceptions).
+
+  ```python
+  # Bad: an evaluation step becomes part of the speed. One frame costs several runs and a CPU merge.
+  model_input = [detector.frame_tensor(tile) for tile in tiles(frame)]
+  ```
+
+  ```python
+  # Good, as YOLO26n-obb does: the whole frame is one input.
+  options.inputs = [detector.frame_tensor(frame)]
+  ```
+- A dual image-text encoder, such as CLIP or SigLIP 2, answers two independent requests.
+  Set `performance: {scope: components}` in `model.yaml`. Benchmark each encoder on real tensors, `model.image_inputs(frame)` and `model.text_inputs(TEXT_PROMPT)`. Name
+  the CPU resize, crop, tokenization, token lookup and embedding normalization that remain under
+  `Not timed:`.
+
+  ```python
+  # Good: options holds the counts and both MLA stats, as in the example above.
+  options.inputs = model.text_inputs(TEXT_PROMPT)
+  text_encoder = model_report.from_performance(
+      model.text_encoder.benchmark(options), {"text_encoder": model.text_encoder}, workload=text_workload
+  )
+  report = model_report.from_component_performance({"image_encoder": image_encoder, "text_encoder": text_encoder})
+  ```
 - A tracker checks a prompted frame and the next frame before timing.
-  Only the image encoder may work ahead of state updates.
-- For synthesis, use real text and a packaged voice. Feed predicted durations
-  and masks into denoising and the vocoder. State whether timing includes WAV output.
-- A multi-component pipeline such as RF-DETR Nano overlaps Neat's preprocessing and the backbone,
-  the proposal selection on the CPU, the decoder, and the final CPU box decoding. It then
-  measures each component alone with Core.
-- When another model supplies the inputs, check one prepared sample with
-  `infer()` and time the consumer alone, including its own CPU steps. For example, a matcher
-  takes a pair of stored feature sets and its timing ends at the matches. Its benchmark needs
-  no extractor.
-- A prepared input, such as YOLO-World S's `prompt_embeddings`, is built once before the single
-  `infer()` call and the timed passes. The detector's timing runs from the 720p frame to the
-  boxes. Measure the text encoder separately.
+  Its components [depend on each other](#dependent-components), and only the image encoder may work
+  ahead of state updates.
+- Synthesis is also a dependent pipeline. Use real text and a packaged voice. Feed predicted
+  durations and masks into denoising and the vocoder. Overlap different sentences for throughput, and
+  state whether timing includes WAV output.
+- When another model supplies the inputs, check one prepared sample with `infer()` and benchmark the
+  consumer alone. For example, a matcher passes the tensors of one stored pair of feature sets to
+  `model.benchmark` and names its match extraction under `Not timed:`. Its benchmark needs no
+  extractor.
+- YOLO-World builds its `prompt_embeddings` once before the `infer()` check. Benchmark the detector on
+  the prepared image, prompt vectors and mask from `detector_inputs`, and the text encoder on
+  `text_inputs`. Name the CPU letterbox and box mapping under `Not timed:`.
 - An LLM or VLM that MoLE measures has no model class. Its `main(argv=None) -> int` parses
   `--deployment` and `--output`, a speculative one also `--baseline`, calls `measure` from
   `model_report.generation_benchmark`, and returns 0 to `raise SystemExit(main())`, because no
   `runpy` test reads its options. Every ordinary and every speculative one holds the same code,
   which `tests/test_llima_benchmark.py` checks ([the shared module rule](../../../rules.md#benchmark)).
 - Speech recognition skips the image check. The shared measurement warms up on recordings
-  and starts each transcription from fresh state. The script reads recordings with
+  and starts each transcription from fresh state. It reports RTFx and the latency of one step, never
+  frames per second, because a step holds a different amount of audio in each model. The script reads recordings with
   `model_inputs.fleurs` and measures with
   `measure_transcription` and `report` from `model_report.speech_performance`. It wraps the class's `transcribe` with
   `speech_timing.timed_transcribe()` and binds per-recording options such as the language with
   `functools.partial`. Its `pipeline` sentence names the dataset and what runs on each recording,
-  with each size read from the runtime files.
+  with each size read from the runtime files. Parakeet and Fluid Speech also pass the first
+  recording's real encoder inputs to `Model.benchmark` for MLA statistics. Keep the encoder
+  timing separate from transcription speed.
 - A script runs each MPK through `pyneat.Model`. A hand-built `Graph` names a checkable reason in
   the module docstring, as Nemotron's names Core's missing execution plan and MLA stats.
 
@@ -182,13 +306,19 @@ through the standalone class with the same package and defaults.
 - A failure of the single `infer()` call fails the stage, even when `tests.yaml` skips the report
   test.
 - An empty dataset directory fails with the directory and the expected subfolder.
-- A specialized pipeline that pulls fewer outputs than it pushed fails with the component and the
+- An overlapped measurement that pulls fewer outputs than it pushed fails with the component and the
   count, rather than reporting a rate from a stalled run.
 - A missing telemetry value is reported with its reason, as Nemotron reports MLA stats it cannot
   collect, never dropped silently.
 
 ## Checks
 
+- Follow the tensor into the configured model. Check that the report uses Core's latency and
+  throughput from separate passes. For [dependent components](#dependent-components), check
+  when a complete prediction counts and when the telemetry monitor starts and stops.
+- For a real-input Core run, inspect the saved input mode, both MLA statistics and telemetry.
+  Explain any unavailable readings.
+- Every CPU step of `infer()` is either inside the measured graph or named after `Not timed:`.
 - Check the saved report with `tests/test_model_report.py`. Confirm that a failed prediction
   stops the benchmark before it writes a result.
 - `tests/test_speech_models.py` enforces both speech shapes.

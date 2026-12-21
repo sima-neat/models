@@ -25,10 +25,11 @@ Choose the path that matches the request.
   [Run inference](references/inference-script.md) with the unzipped model package and
   Python dependencies. Otherwise check the model README for entry points.
   For predictions alone, skip clock setup, datasets and reports.
-- **Write a benchmark.** When the model provides an [inference class](references/inference-script.md#measure-performance-or-accuracy),
-  time its path from the input to the final predictions for
-  [performance](references/performance-script.md#what-one-sample-covers) and score those
-  predictions for [accuracy](references/accuracy.md). Keep display filters outside scoring. For a script-only request, skip DevKit setup and measurement.
+- **Write a benchmark.** Import the [inference class](references/inference-script.md#measure-performance-or-accuracy).
+  Prefer native Neat operations supported by the installed Core. Use
+  [`Model.benchmark()`](references/performance-script.md#what-one-sample-covers) for synchronous
+  latency and asynchronous throughput. For [accuracy](references/accuracy.md), score the same
+  graph's predictions before display filters. For a script-only request, skip setup and measurement.
 - **Reproduce a result.** Use the scripts from the measured revision. Follow
   the steps for the requested stage. For accuracy alone, go from step 1 to
   step 5. For performance alone, stop after step 4. To read a saved report,
@@ -186,7 +187,7 @@ Choose the path that matches the request.
    own. [Comparable measurements](references/comparability.md) lists what must
    match and the fields to compare, and
    [why your own timing disagrees](references/comparability.md#when-your-own-timing-disagrees)
-   explains a hand-written loop's lower number. Done when each compared pair matches on MPK,
+   explains why a hand-written loop gives a lower number. Done when each compared pair matches on MPK,
    runtime, clocks, workload, prediction settings and dataset samples, or the mismatch is named
    beside the numbers, and each result states what it measured, in the form
    `<model-id> <profile>: throughput_fps <value>, MLA 1 GHz, CPU 1.4 GHz, PyNeat <version>`,

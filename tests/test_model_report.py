@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
-from model_report import pipeline
 
 from tests.test_inference_scripts import class_name_for
 
@@ -31,13 +30,6 @@ class Saved:
     def save(self, path):
         Path(path).write_text(json.dumps(self.document), encoding="utf-8")
         return path
-
-
-class CoreReport(types.SimpleNamespace):
-    """The pyneat.BenchmarkReport a script fills in itself."""
-
-    def save(self, path):
-        Path(path).write_text(json.dumps(vars(self)), encoding="utf-8")
 
 
 class Model:
@@ -581,7 +573,7 @@ class Benchmark:
     """Runs a model's performance.py command with PyNeat and the class's infer() replaced.
 
     The model's own tests cover what infer() does. The rest is real: the arguments, the dataset image, the package,
-    the class's constructor, the shared timing loop and the report.
+    the class's constructor, the benchmark request and the report.
     """
 
     def __init__(self, script, tmp_path, monkeypatch, isolated_script_dir):
@@ -612,9 +604,17 @@ class Benchmark:
         class ScriptModel(Model):
             def __init__(self, path, options=None):
                 super().__init__("model")
-                benchmark.packages.append((Path(path), Path(path).read_text(encoding="utf-8")))
-                if options is not None and options.preprocess.kind == "InputKind.Image":
-                    assert_turns_each_step_on(options)
+                archive = Path(path)
+                self._output_dtype = (
+                    "EVXX_BFLOAT16" if ("w16a16" in archive.name or "w8a16" in archive.name) else "INT8"
+                )
+                if options is not None:
+                    benchmark.packages.append((archive, archive.read_text(encoding="utf-8")))
+                    if options.preprocess.kind == "InputKind.Image":
+                        assert_turns_each_step_on(options)
+
+            def preprocess_requirements(self):
+                return types.SimpleNamespace(output_dtype=self._output_dtype)
 
             def benchmark(self, options):
                 assert benchmark.events[0] == "infer" and benchmark.events[-1] == "close"
@@ -625,7 +625,8 @@ class Benchmark:
             def info(self):
                 return types.SimpleNamespace(selection=types.SimpleNamespace(selected_post_kind="boxdecode"))
 
-        def infer(_, *inputs, **options):
+        def infer(model, *inputs, **options):
+            self.preflight_model = model
             self.events.append("infer")
             self.images.append([image.copy() for image in inputs if isinstance(image, np.ndarray)])
             if self.failure:
@@ -637,17 +638,11 @@ class Benchmark:
             Model=ScriptModel,
             ModelOptions=ModelOptions,
             BenchmarkOptions=BenchmarkOptions,
-            BenchmarkReport=CoreReport,
-            TelemetryMonitor=lambda: types.SimpleNamespace(
-                start=lambda: None, stop=lambda: Saved(CORE_REPORT["telemetry"])
-            ),
             Tensor=types.SimpleNamespace(from_numpy=lambda array, **options: array.copy()),
             **{name: Enum(name) for name in PYNEAT_ENUMS},
         )
         self.monkeypatch.setitem(sys.modules, "pyneat", pyneat)
         self.monkeypatch.setattr(sys, "argv", [str(self.script), *self.arguments])
-        for name, value in (("WARMUP_PREDICTIONS", 1), ("MIN_PREDICTIONS", 2), ("MIN_PASS_SECONDS", 0)):
-            self.monkeypatch.setattr(pipeline, name, value)
 
         with self.isolated_script_dir(self.script.parent):
             inference = importlib.import_module("inference")
@@ -662,25 +657,28 @@ def benchmark(script, tmp_path, monkeypatch, isolated_script_dir):
     return Benchmark(script, tmp_path, monkeypatch, isolated_script_dir)
 
 
-def assert_measured_whole_prediction(benchmark):
-    """Core times the pixels infer() took, or the script times infer() itself. A smaller input, such as one window or
-    a tensor the CPU prepared, leaves part of the prediction out."""
+def assert_core_benchmark(benchmark):
     (package,) = benchmark.packages
     assert package[1] == "model" and not package[0].exists()
 
     (request,) = benchmark.requests
     assert request.include_mla_layer_stats and request.include_mla_stage_stats
-    images = benchmark.images[0]
-    if benchmark.events.count("infer") > 1:
-        for timed in benchmark.images[1:]:
-            np.testing.assert_equal(timed, images)
+    assert request.num_samples >= 1000 and request.min_duration_ms >= 60_000
+    (timed,) = request.inputs if isinstance(request.inputs, list) else [request.inputs]
+    (images,) = benchmark.images
+    # Stereo joins both views. Some classifiers crop the frame and feature extractors use grayscale.
+    if len(images) == 2:
+        np.testing.assert_array_equal(timed, np.concatenate(images, axis=1))
+    elif timed.size == images[0].size:
+        np.testing.assert_array_equal(timed.reshape(images[0].shape), images[0], strict=True)
     else:
-        assert request.num_samples >= 1000 and request.min_duration_ms >= 60_000
-        (timed,) = request.inputs if isinstance(request.inputs, list) else [request.inputs]
-        (frame,) = images
-        np.testing.assert_array_equal(timed.reshape(frame.shape), frame, strict=True)
+        model = benchmark.preflight_model
+        expected = model.image_inputs(images[0])[0] if hasattr(model, "image_inputs") else model.frame_tensor(images[0])
+        np.testing.assert_array_equal(timed, expected, strict=True)
 
     report = saved_report(benchmark.output)
+    assert report["metrics"]["throughput_fps"] == CORE_REPORT["fps"]
+    assert report["metrics"]["latency_avg_ms"] == CORE_REPORT["latency_ms"]
     assert list(report["components"]) == ["model"]
     assert report["components"]["model"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
     assert report["components"]["model"]["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
@@ -693,10 +691,10 @@ def assert_measured_whole_prediction(benchmark):
     [path for path in performance_scripts(components=False) if takes_images(path) and first_accuracy_dataset(path)],
     ids=lambda path: path.parents[1].name,
 )
-def test_single_component_benchmark_times_a_whole_dataset_image(script, benchmark):
+def test_single_component_benchmark_uses_a_dataset_image(script, benchmark):
     benchmark.run()
 
-    report = assert_measured_whole_prediction(benchmark)
+    report = assert_core_benchmark(benchmark)
     images = benchmark.images[0]
     if first_accuracy_dataset(script)["id"] == "scene-flow":
         left, right = images
@@ -721,7 +719,7 @@ def test_single_component_benchmark_without_a_dataset_times_a_fixed_frame(
         (tmp_path / name).mkdir()
         benchmark = Benchmark(script, tmp_path / name, monkeypatch, isolated_script_dir)
         benchmark.run()
-        assert assert_measured_whole_prediction(benchmark)["workload"]
+        assert assert_core_benchmark(benchmark)["workload"]
         frames += benchmark.images[0]
 
     first, second = frames
@@ -789,15 +787,18 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
     # Core's synthetic inputs on the Model the whole model ran, with its options, for as long as a single-component
     # benchmark; the MPK is not loaded again.
     assert loaded == [("backbone.tar.gz", "the whole model's options")]
-    assert [
-        (r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests
-    ] == [(1000, 60000, True, True)]
-    assert not hasattr(requests[0], "inputs")
+    (request,) = requests
+    assert request.num_samples >= 1000 and request.min_duration_ms >= 60_000
+    assert request.include_mla_layer_stats and request.include_mla_stage_stats
+    assert not hasattr(request, "inputs")
     document = report.document
+    SCHEMA.validate(document)
     assert list(document["components"]) == ["backbone"]
     assert document["metrics"]["throughput_fps"] == CORE_REPORT["fps"]
-    assert document["workload"].startswith("backbone alone: Core's synthetic inputs")
+    assert document["metrics"]["latency_avg_ms"] == CORE_REPORT["latency_ms"]
+    assert "backbone" in document["workload"] and "synthetic" in document["workload"].lower()
     assert document["components"]["backbone"]["mla_layer_stats"] == CORE_REPORT["mla_layer_stats"]
+    assert document["components"]["backbone"]["mla_stage_stats"] == CORE_REPORT["mla_stage_stats"]
 
 
 def test_model_code_uses_cores_mla_stats_names():
@@ -833,20 +834,28 @@ def image_route_settings(path):
     """Each image-route ModelOptions a script builds, as its preprocessing settings by field, per function or module."""
     import ast
 
-    def scopes(tree):
-        yield [node for node in tree.body if not isinstance(node, (ast.FunctionDef, ast.ClassDef))]
-        yield from (node.body for node in ast.walk(tree) if isinstance(node, ast.FunctionDef))
-
-    for body in scopes(ast.parse(path.read_text(encoding="utf-8"))):
-        settings = {}
-        for node in (child for statement in body for child in ast.walk(statement)):
-            if isinstance(node, ast.FunctionDef) and node not in body:
+    def scope_nodes(statements):
+        for statement in statements:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
+            yield statement
+            for child in ast.iter_child_nodes(statement):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                yield from scope_nodes([child])
+
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    bodies = [tree.body] + [
+        node.body for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    for body in bodies:
+        settings = {}
+        for node in scope_nodes(body):
             for target in getattr(node, "targets", []) if isinstance(node, ast.Assign) else []:
                 name, _, field = ast.unparse(target).partition(".preprocess.")
                 if field:
                     settings.setdefault(name, {})[field] = ast.unparse(node.value)
-        yield from (fields for fields in settings.values() if fields.get("kind") == "pyneat.InputKind.Image")
+        yield from (fields for fields in settings.values() if fields.get("kind", "").endswith("InputKind.Image"))
 
 
 def test_image_routes_enable_configured_resize_modes_and_specify_normalization():
@@ -856,11 +865,11 @@ def test_image_routes_enable_configured_resize_modes_and_specify_normalization()
         f"{path.relative_to(REPOSITORY)}: {fields}"
         for path in sorted(REPOSITORY.glob("models/*/scripts/*.py"))
         for fields in image_route_settings(path)
-        if ("resize.mode" in fields and fields.get("resize.enable") != "pyneat.AutoFlag.On")
+        if ("resize.mode" in fields and not fields.get("resize.enable", "").endswith("AutoFlag.On"))
         or not (
             "preset" in fields
             or fields.get("normalize.has_explicit_stats") == "True"
-            or fields.get("normalize.enable") == "pyneat.AutoFlag.Off"
+            or fields.get("normalize.enable", "").endswith("AutoFlag.Off")
         )
     ]
     assert missing == []

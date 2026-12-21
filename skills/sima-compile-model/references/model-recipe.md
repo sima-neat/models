@@ -25,19 +25,19 @@ Contents: [the path](#the-path-every-model-takes), [the folder](#the-folder),
 
 ```text
 model.yaml + pinned official checkpoint or ONNX
-  → convert.py → [surgery.prepare_model] → floating-point ONNX, no precision marks, + assets
-  → compile.py, one build profile
-       ← quantize.quantization_config            how each precision quantizes
-       ← quantize.apply_mixed_precision          optional: marks a copy of the graph
-       ← calibration.prepare_calibration_data    when a component declares calibration_samples
-       → Model Compiler: load, quantize, verify, compile
+  → convert.py ⇄ [surgery.prepare_model]
+  → checked floating-point ONNX, no precision marks, + assets
+       ├─ host: baseline_accuracy.py scores it with the same defaults,
+       │        preprocessing, decoding and scoring as accuracy.py
+       └─ compile.py, one build profile
+            ← calibration.prepare_calibration_data    plain arrays, when a component declares calibration_samples
+            ← quantize.quantization_config            how each precision quantizes
+            ← quantize.apply_mixed_precision          optional: marks a copy of the graph
+            → Model Compiler: load, quantize, verify, compile
   → audited MPKs, one per component
   → inference.py, the standalone model class
        ├─ accuracy.py     scores its predictions
-       └─ performance.py  times the same path, from input to final predictions
-
-host: baseline_accuracy.py scores the unquantized model with the same
-      defaults, preprocessing, decoding and scoring as accuracy.py
+       └─ performance.py  benchmarks the configured graph with Model.benchmark()
 ```
 
 Each box is a file in the model's `scripts/` folder, except the Model Compiler.
@@ -45,16 +45,28 @@ Brackets mark a step only some models have. A model without precision marks
 has no `apply_mixed_precision`, and a profile without a `calibration_dataset`
 reads no calibration data.
 
+Only `compile.py` and `quantize.py` import `afe` or `sima_utils` or call Model
+Compiler methods. Helper files under `scripts/utils/` hold supporting mechanics
+that do not show the SiMa workflow (such as config and export checks, ONNX graph
+indexing and precision-hint plumbing, MPK byte-size tables and `audit_mpk`,
+fidelity report plumbing, subprocess management, CLI parsing, dataset I/O,
+queues, runner plumbing, and report assembly), and must not import the Model
+Compiler or call `.quantize()`, `.compile()`, or `.execute()`. Every other
+script and helper runs on plain files and arrays, so you can inspect the
+conversion and the calibration samples, or run the baseline, without it.
+
 The repository's CI checks only a few public names, so a reader finds each
 step in the same place in every model: `validate_source`, `convert` and `main`
 in `convert.py`; `prepare_model` in `surgery.py`; at least one of
 `prepare_calibration_data`, `preprocess_image` or `fidelity_samples` in
 `calibration.py`; at least one of `quantization_config` or
 `apply_mixed_precision` in `quantize.py`; `compile_model` and `main` in
-`compile.py`; and `main` in every other script you run. It never checks
-whether a model needs a step or how a function works. Precision, build
-parameters, runtime settings and decoding thresholds are engineering choices
-that measurements on this model justify.
+`compile.py`; and `main` in every other script you run. It also checks that
+`main` is a script's last function and that only `compile.py` and `quantize.py`
+import `afe` or `sima_utils`. It never checks whether a
+model needs a step or how a function works. Precision, build parameters, runtime
+settings and decoding thresholds are engineering choices that measurements on
+this model justify.
 
 For a new recipe, compare each graph with a reference independent of the
 rewrite, such as the official model or an export checked against it. For an
@@ -90,10 +102,12 @@ models/<model-id>/
     inference.py                  # standalone PyNeat example, when provided
     performance.py                # performance stage, when model.yaml declares performance
     accuracy.py                   # accuracy stage, when model.yaml declares accuracy
-    utils/                        # optional, each helper serves one stage
+    baseline_accuracy.py          # with accuracy.py: scores the source model on a host
+    utils/                        # optional, only the helpers this model needs
       convert_helpers.py          #   used only by conversion
+      surgery_helpers.py          #   used only by surgery.py
       compile_helpers.py          #   used by compile.py, quantize.py, calibration.py
-      accuracy_helpers.py         #   used only by accuracy.py
+      accuracy_helpers.py         #   used by accuracy.py and baseline_accuracy.py
       performance_helpers.py      #   used only by performance.py
   tests/                          # the model's tests
 ```
@@ -106,22 +120,29 @@ Code that several models share the same way lives in the Models repository's
 `tools/` folder, not in a model's `scripts/`. `tools/model_utils/` holds the
 conversion, compile, and fidelity mechanics: parsing the command line, reading
 a component's parameters, the compiler log level, and reading an MPK's
-manifest. A model's `scripts/utils/` holds code that only that model needs,
-moved out of a script only when it hides the script's main steps, such as
-managing a subprocess or pairing outputs for a custom fidelity check. Keep the
-decisions in the scripts: what is exported, how each precision quantizes, which
-samples calibrate, and what is timed.
+manifest. A model's `scripts/utils/` holds supporting mechanics that do not teach
+how things are done at SiMa, such as config and export validation, ONNX graph
+indexing and precision-hint plumbing, MPK byte-size tables and `audit_mpk`,
+subprocess management, fidelity report plumbing, CLI parsing, dataset I/O,
+queues, runner plumbing, and report assembly. Packing those mechanics into
+`scripts/utils/<stage>_helpers.py` keeps every stage script short, crisp, and
+focused on the SiMa workflow. Keep AFE imports and compiler method calls out of
+`scripts/utils/`, skip one-line forwarding wrappers, and keep `inference.py`
+standalone with no `tools/` or `utils/` imports. Keep the SiMa workflow and
+decisions visible in the stage scripts: what is exported and cut, named graph
+rewrites, how each precision quantizes, direct AFE calls, which samples
+calibrate, `Model.benchmark()`, clocks, and `subset.sample`. Each size of a
+family has its own copy of its scripts and helpers, so you can read or change
+one size without the others.
 
 Each stage tracks its inputs. Conversion code and
-`convert_helpers.py` are conversion inputs. `surgery.py` is a conversion and a
-compile input. `compile.py`, `quantize.py`, `calibration.py` and
+`convert_helpers.py` are conversion inputs. `surgery.py` and
+`surgery_helpers.py` are conversion and compile inputs. `compile.py`, `quantize.py`, `calibration.py` and
 `compile_helpers.py` are compile inputs, and `calibration.py` is also an input
 to any conversion or benchmark that imports it. `inference.py` is an input to the benchmarks
 that import it, and each benchmark's own helper is an input to that benchmark
 only. So never import `inference.py`, `accuracy_helpers.py` or
-`performance_helpers.py` from conversion or compilation code, and keep compiler
-imports out of the module level of anything a benchmark imports: a benchmark on
-a DevKit has no Model Compiler.
+`performance_helpers.py` from conversion or compilation code.
 
 ## `model.yaml`
 
@@ -374,26 +395,23 @@ makes.
 
 `calibration.py` holds the model's calibration data: which samples, how they
 are picked with a fixed seed, and how each is preprocessed. Its entry point
-returns the data ready for the Model Compiler, so `compile.py` passes it to
-`quantize` unchanged:
+returns plain arrays, and [`compile.py`](#compilepy) wraps them in the Model
+Compiler's input types:
 
 ```python
-def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str):
-    from afe.apis.defines import InputName
-    from afe.core.utils import convert_data_generator_to_iterable
-    from sima_utils.data.data_generator import DataGenerator
-
-    samples = calibration_images(dataset, sample_count)
-    return convert_data_generator_to_iterable(DataGenerator({InputName(input_name): samples}))
+def prepare_calibration_data(dataset: Path, sample_count: int) -> np.ndarray:
+    """Return the seeded calibration images as one NHWC float32 batch."""
+    names = calibration_names(dataset, sample_count)
+    images = read_images(dataset, names)
+    return np.stack([preprocess_image(images[name]) for name in names])
 ```
 
-Pass the input name from `compile.py` for one input. For several inputs, build a feed
-for each name, using the previous component’s outputs when the graph requires them.
-Keep the Model Compiler imports inside this function. `accuracy.py` and a
-floating-point baseline script may import the same preprocessing on a machine
-without the Model Compiler. State each input's name, shape, layout, dtype and
-normalization in the module, and say where the ONNX layout and the layout the
-compiler takes differ.
+For several inputs, return the arrays by input name, using the previous
+component's outputs when the graph requires them. The module imports nothing
+from the Model Compiler, because `accuracy.py` and `baseline_accuracy.py` may
+import the same preprocessing on a machine without it. State each input's name,
+shape, layout, dtype and normalization in the module, and say where the ONNX
+layout and the layout the compiler takes differ.
 
 In the Models repository it lists and reads the dataset's images with `image_names`
 and `read_images` from `model_inputs.images`, a shared module under `tools/`
@@ -453,7 +471,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
     if "calibration_samples" in parameters:
         if dataset is None:
             raise ValueError(f"{profile_id} requires --dataset")
-        calibration_data = prepare_calibration_data(dataset, int(parameters["calibration_samples"]), INPUT)
+        images = prepare_calibration_data(dataset, int(parameters["calibration_samples"]))
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): images}))
 
     component_dir = output_dir / COMPONENT_ID
     component_dir.mkdir(parents=True)  # fails before a long compile when the directory exists
@@ -476,17 +495,22 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
         return Path(shutil.copy2(archive, component_dir / archive.name))
 ```
 
+`InputName` comes from `afe.apis.defines`, `convert_data_generator_to_iterable`
+from `afe.core.utils`, and `DataGenerator` from `sima_utils.data.data_generator`.
 `temporary_build_dir()` and `find_one_mpk(directory)` come from
-`model_utils.compile`. `audit_mpk` states the model's own acceptance criteria
-for the MPK's segments and interface, so it stays in `compile.py`. YOLO26n's
-calls `audit_single_mla_mpk` from `model_utils.compile` with its input and
-output byte sizes and `output_kernel="pass_through"`. That check accepts one
-ELF and one MLA plugin, no host plugin and no shared object, and the
-exact interface and last kernel the caller names. A model with another layout
-reads the manifest with `read_mpk_manifest` and checks its own criteria.
+`model_utils.compile`. `audit_mpk` checks the MPK's segments and interface
+using `audit_single_mla_mpk` or `read_mpk_manifest` from `model_utils.compile`.
+Pack `INPUT_BYTES`, `OUTPUT_BYTES`, `COMPONENT_INTERFACES`, and `audit_mpk`
+into `scripts/utils/compile_helpers.py` and call `audit_mpk(archive)` from
+`compile.py` so the recipe stays focused on the AFE workflow. YOLO26n's audit
+calls `audit_single_mla_mpk` with its input and output byte sizes and
+`output_kernel="pass_through"`, accepting one ELF and one MLA plugin, no host
+plugin and no shared object, and the exact interface and last kernel it names.
+A model with another layout inspects the manifest with `read_mpk_manifest` in
+`utils/compile_helpers.py`.
 
-`main` only parses the command line, calls `compile_model`, and reports the
-MPK path. A model with precision marks calls `apply_mixed_precision` on the
+`main`, the last function in the file, only parses the command line, calls
+`compile_model`, and reports the MPK path. A model with precision marks calls `apply_mixed_precision` on the
 loaded ONNX and saves the marked copy in the temporary directory before
 `onnx_source` reads it. A model with several components, such as RF-DETR Nano,
 compiles them in order. A later component that calibrates uses inputs the
@@ -521,12 +545,14 @@ derives the invocation from `--build-profile`. The recipe does this:
   `compare_with_onnx` float32 samples, channels last and without the batch
   axis, for a model with one input, and give `write_fidelity_report` an output
   directory that exists. The recipe does not copy any of them. The recipe
-  itself stays in the model's scripts. `quantize.py` holds quantization.
-  `calibration.py` holds preprocessing and the choice of calibration and
-  fidelity samples. `compile.py` holds the compile call, runs the fidelity
-  comparison, writes its report, and audits the MPK. A recipe whose step
-  differs from a helper keeps its own code, such as one that compares outputs
-  between several components.
+  itself stays in the model's scripts. `quantize.py` holds quantization settings
+  and named BF16 regions. `calibration.py` holds preprocessing and the choice of
+  calibration and fidelity samples. `compile.py` holds direct AFE calls,
+  `quantized.execute`, precision checks, and calls to `measure_fidelity` and
+  `audit_mpk`. Supporting mechanics such as MPK byte-size tables, `audit_mpk`,
+  fidelity report plumbing, subprocess handoff, and generic ONNX graph indexing
+  live in `utils/compile_helpers.py` without any compiler import or AFE method
+  call.
 - The MPK audit identifies the model's outputs by their order and byte sizes,
   not by their names. The MPK's outputs are the plugin outputs in `*_mpk.json`
   that no other plugin reads, and the compiler names them after its last
@@ -651,7 +677,8 @@ calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(I
 # Good: compile.py
 calibration_data = None
 if "calibration_samples" in parameters:
-    calibration_data = prepare_calibration_data(dataset, int(parameters["calibration_samples"]), INPUT)
+    images = prepare_calibration_data(dataset, int(parameters["calibration_samples"]))
+    calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): images}))
 ```
 
 ### Formats and scales
@@ -757,8 +784,7 @@ DevKit measurements use PyNeat's Python.
 
    `compile.py` imports `model_utils` and `model_registry`, which read
    `model.yaml`, and `calibration.py` imports `model_inputs`, all from the
-   install above. The compiler's summary ends with a line that starts with
-   `Compiled model:`, and `compile.py` then logs the path of
+   install above. Its last line reads `Compiled MPK:`, followed by the path of
    `build/yolo26n/w8a8/model/yolo26n_w8a8_mpk.tar.gz`.
 
    To build `w16a16` instead, pass `--build-profile w16a16` with a new output

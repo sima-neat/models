@@ -1,12 +1,17 @@
 # `compile.py`
 
 `compile.py` lets a reader follow the whole Model Compiler (AFE) workflow for one build profile in
-one file: load the ONNX, quantize, check, compile and audit the MPK. Customers run it directly. It
-imports the decisions it applies: `quantization_config` and, where a profile marks regions,
-`apply_mixed_precision` from [`quantize.py`](quantize.md), and `prepare_calibration_data` from
-[`calibration.py`](calibration.md). The AFE calls stay here. Shared mechanics come from
-`model_utils.compile` and `model_utils.fidelity` ([helpers.md](helpers.md)). For compiler options,
-read [`compile.py` in the model recipe](../../../../skills/sima-compile-model/references/model-recipe.md#compilepy).
+one clean file: load the ONNX, quantize, check, compile and audit the MPK. Customers run it
+directly. It imports the decisions it applies: `quantization_config` and, where a profile marks
+regions, `apply_mixed_precision` from [`quantize.py`](quantize.md), and plain calibration arrays
+from [`calibration.py`](calibration.md). `quantize.py` builds the AFE configuration. Every other
+AFE import, wrapper, execution and read of a quantized model stays here. Shared mechanics come from
+`model_utils.compile` and `model_utils.fidelity` ([helpers.md](helpers.md)). Pack every non-AFE
+mechanic (subprocess management, MPK byte-size tables and custom manifest checks, reference ONNX
+runs, fidelity reporting, layout helpers and output packaging) into
+[`utils/compile_helpers.py`](compile-helpers.md) so `compile.py` stays short and shows only the
+SiMa compiler steps. For compiler options, read
+[`compile.py` in the model recipe](../../../../skills/sima-compile-model/references/model-recipe.md#compilepy).
 A model deployed through LLiMa uses `compile.sh` instead
 ([LLiMa builds](../../../references/llima-builds.md)).
 
@@ -14,6 +19,9 @@ A model deployed through LLiMa uses `compile.sh` instead
 
 - [Interfaces](#interfaces)
 - [Shape](#shape)
+- [Step names](#step-names)
+- [Calibration data](#calibration-data)
+- [Mistakes to avoid](#mistakes-to-avoid)
 - [Audit the MPK](#audit-the-mpk)
 - [Exceptions](#exceptions)
 - [Failure](#failure)
@@ -40,10 +48,18 @@ and fidelity share a directory), and name the MPK or component folder to use nex
 build needs assembling, point to "Prepare a local build for inference" in
 `docs/local-development.md`.
 
-The file reads top to bottom: imports, constants, `compile_model`, `main`, then the audit and other
-support. [YOLO26n](../../../../models/yolo26n/scripts/compile.py), one component:
+The file reads top to bottom: imports, constants, `compile_model`, its steps and the audit, then
+`main` last. [YOLO26n](../../../../models/yolo26n/scripts/compile.py), one component:
 
 ```python
+from afe.apis.defines import InputName, gen2_target
+from afe.apis.loaded_net import load_model
+from afe.core.utils import convert_data_generator_to_iterable
+from afe.load.importers.general_importer import onnx_source
+from sima_utils.data.data_generator import DataGenerator
+from utils.compile_helpers import audit_mpk
+
+
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
     """Quantize and compile the converted YOLO26n graph for one build profile and return its audited MPK."""
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
@@ -52,7 +68,8 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
     if "calibration_samples" in parameters:
         if dataset is None:
             raise ValueError(f"{profile_id} requires --dataset: a dataset-registry archive or an equivalent directory")
-        calibration_data = prepare_calibration_data(dataset, int(parameters["calibration_samples"]), INPUT)
+        samples = prepare_calibration_data(dataset, int(parameters["calibration_samples"]))
+        calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
 
     component_dir = output_dir / COMPONENT_ID
     component_dir.mkdir(parents=True, exist_ok=False)
@@ -85,7 +102,12 @@ def main() -> int:
     (model,) = arguments.models
     archive = compile_model(model, arguments.output_dir, arguments.build_profile, arguments.dataset)
     print(f"Compiled MPK: {archive}")
+
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 ```
 
 - Print the final path in the CLI. The compiler can install a log handler before
@@ -112,10 +134,59 @@ def main() -> int:
   INT8 boundary marks in the returned graph. Preserve both checks.
 - Measure fidelity only when `model.yaml` declares `numerical_fidelity`. `fidelity_samples` in
   `calibration.py` selects the declared samples.
-  [ResNet-50](../../../../models/resnet_50/scripts/compile.py) compares the unmarked ONNX with the
-  reloaded candidate in `main`, then writes the report.
+  [ResNet-50](../../../../models/resnet_50/scripts/compile.py) calls `measure_fidelity` with the
+  pinned ONNX and the reloaded model. Its helper runs the shared comparison and saves the report.
 
-### Mistakes to avoid
+## Step names
+
+Use these names when the model has the step. Omit the others.
+
+| Name | Step |
+|---|---|
+| `compile_model` | the whole recipe for one build profile, in order |
+| `prepare_graphs` | write the marked copy and the FP32 reference before any quantization |
+| `compile_backbone`, `compile_decoder` | one component whose recipe differs from the others |
+| `compile_component` | the shared steps of components that follow the same recipe |
+| `require_mixed_precision` | check the precision AFE applied against the marks |
+| `audit_mpk` | check one compiled archive |
+
+## Calibration data
+
+`calibration.py` returns arrays. Wrap them immediately before `quantize()`, where the reader sees
+which input receives which data. The code below matches each
+[return value](calibration.md#return-value).
+
+```python
+# One input: an array, samples on the first axis.
+data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
+
+# Several inputs: a dictionary of arrays by input name.
+data = convert_data_generator_to_iterable(DataGenerator({InputName(name): samples[name] for name in samples}))
+
+# One dictionary per sample, as YOLO-World's detector takes them.
+data = [{InputName(name): value for name, value in feed.items()} for feed in feeds]
+```
+
+When a later component calibrates on the outputs of an earlier one, execute the earlier component
+here, pass its arrays to the host step in `calibration.py`, and wrap the result here:
+
+```python
+features, scores, boxes = execute_backbone(backbone, image)
+proposals = select_top_proposals(scores, boxes)
+```
+
+## Mistakes to avoid
+
+```python
+# Bad: the wrapping is hidden in calibration.py, so the reader cannot see what quantize() receives.
+calibration_data = prepare_calibration_data(dataset, sample_count, INPUT)
+```
+
+```python
+# Good: calibration.py chooses the images. compile.py shows how the compiler receives them.
+samples = prepare_calibration_data(dataset, sample_count)
+calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): samples}))
+```
 
 ```python
 # Bad: the conversion output is overwritten, so fidelity and every later build read this profile's marks.
@@ -127,6 +198,39 @@ onnx.save(apply_mixed_precision(onnx.load(source), profile_id), source)
 graph = build_dir / "model.onnx"
 onnx.save(apply_mixed_precision(onnx.load(source), profile_id), graph)
 importer = onnx_source(str(graph), ...)
+```
+
+```python
+# Bad: a generic helper hides the compiler steps and the MPK check behind one call.
+archive = compile_and_check(loaded, calibration_data, parameters, output_dir)
+```
+
+```python
+# Good: the AFE calls and archive check stay visible in compile.py.
+quantized = loaded.quantize(
+    calibration_data=calibration_data,
+    quantization_config=quantization_config(parameters),
+    model_name=f"{MODEL_ID}_{profile_id}",
+    log_level=compiler_log_level(),
+)
+quantized.compile(output_path=str(build_dir / "mpk"), log_level=compiler_log_level())
+compiled = find_one_mpk(build_dir / "mpk")
+audit_mpk(compiled)
+```
+
+```python
+# Bad: raw MPK manifest parsing and fidelity-report plumbing copied into compile.py hide the recipe.
+with tarfile.open(compiled) as tar:
+    manifest = json.loads(tar.extractfile("manifest.json").read())
+    ...
+```
+
+```python
+# Good: use audit_single_mla_mpk for a single-MLA archive, or put custom manifest checks (with
+# read_mpk_manifest) and measure_fidelity (with compare_with_onnx and write_fidelity_report) in
+# utils/compile_helpers.py.
+measure_fidelity(source, quantized, profile_id, samples, output_dir)
+audit_mpk(compiled)
 ```
 
 ```python
@@ -144,20 +248,19 @@ shutil.copyfile(compiled, component_dir / compiled.name)
 
 ## Audit the MPK
 
-The model states its acceptance criteria in `compile.py`; `model_utils.compile` holds the
-mechanics. `read_mpk_manifest` returns an archive's member names and manifest.
+Call `audit_mpk` before copying each archive into the output directory. Reuse
+`audit_single_mla_mpk` or `read_mpk_manifest` from `model_utils.compile` rather than parsing tar
+members directly.
 `audit_single_mla_mpk(archive, *, input_bytes, output_bytes, output_kernel)` accepts only one ELF
 and one MLA plugin, no host plugin, no shared object, each input once with the byte size
 `input_bytes` gives, and a last plugin that runs `output_kernel` and returns `output_bytes` in
 order.
 
-- A network that runs on one MLA segment calls `audit_single_mla_mpk` with its own interface and
-  kernel. [YOLO26n's `audit_mpk`](../../../../models/yolo26n/scripts/compile.py) passes
-  `output_kernel="pass_through"`, as every detector with that layout does.
-  [ResNet-50](../../../../models/resnet_50/scripts/compile.py) and the other classifiers pass
-  `dequantization_transform` for `w8a8` and `cast_transform` otherwise.
-- Any other layout, such as several segments, host stages or a split output, reads the manifest
-  with `read_mpk_manifest` and checks its own segment count, host plugins and interface here.
+- Pack `INPUT_BYTES`, `OUTPUT_BYTES`, `COMPONENT_INTERFACES`, `float32_bytes`, and `audit_mpk`
+  (wrapping `audit_single_mla_mpk` or `read_mpk_manifest`) into `utils/compile_helpers.py` and
+  import `audit_mpk` in `compile.py`, as [YOLO26n](../../../../models/yolo26n/scripts/compile.py),
+  [ResNet-50](../../../../models/resnet_50/scripts/compile.py) and
+  [D-FINE Nano](../../../../models/dfine_n/scripts/compile.py) do.
 
 Take the interface sizes from the model's declared inputs and outputs. A pinned ONNX model such as
 ResNet-50 reads the input shape from the component parameters.
@@ -167,20 +270,22 @@ ResNet-50 reads the input shape from the component parameters.
 - **Pinned ONNX, no conversion.** [ResNet-50](../../../../models/resnet_50/scripts/compile.py)
   compiles the verified source directly and saves and reloads the quantized model before
   `compile`. Keep that cycle until a comparison shows it changes nothing.
-- **Several components.** [RF-DETR Nano](../../../../models/rf_detr_nano/scripts/compile.py) runs
-  each phase in a `multiprocessing.get_context("spawn")` process so the compiler frees memory
-  between components, and calibrates the decoder on the quantized backbone's outputs after the
-  host proposal selection in `calibration.py`. Keep that sequence visible in `compile_model`; a
-  local `utils/compile_helpers.py` may hold the process and temporary-file management.
+- **Several components.** Keep the order visible in `compile_model`. Name distinct steps
+  `compile_backbone` and `compile_decoder`, as in [D-FINE Nano](../../../../models/dfine_n/scripts/compile.py).
+  Use a loop when the components follow the same recipe. [RF-DETR Nano](../../../../models/rf_detr_nano/scripts/compile.py)
+  calibrates the decoder on the quantized backbone's outputs after CPU proposal selection.
+  Both run the components in [separate processes](compile-helpers.md#child-processes) to free
+  compiler memory between them. The helper starts the process, and the AFE calls stay here.
 - **Own fidelity pairing.** A recipe that pairs outputs its own way writes the same schema with
   `write_fidelity_report`, or with `fidelity_report` and its own `fidelity.json`. Component
-  processes that accumulate error sums can write the schema directly.
+  processes that accumulate error sums can write the schema directly. For example, CLIP
+  compares different numbers of images and prompts. Keep a separate count for each encoder.
 - **AFE builder.** RAFT-Stereo's chained `default_quantization.with_...()` configuration stays in
   its `quantization_config` ([quantize.md](quantize.md#quantization_config)).
 - **Package manifests.** Preserve ordered component IDs, all runtime files and their hashes in
   `compile-outputs.json`. Read all component parameters together when decisions span components.
-  Nemotron 320 ms packages CPU graphs beside the encoder MPK; keep their ONNX Runtime quantization
-  in `quantize.py` and show the call in `compile.py`.
+  Nemotron 80 ms packages CPU graphs beside the encoder MPK. Their ONNX Runtime quantization is
+  [`quantize_cpu_graph`](quantize.md#quantize_cpu_graph) in `quantize.py`, and `compile.py` shows the call.
 
 ## Failure
 
@@ -193,7 +298,9 @@ needs a change, fix it in [`surgery.py`](surgery.md).
 ## Checks
 
 - Read `compile_model` top to bottom: load, quantize, check, compile and audit appear in that
-  order, and no AFE call hides in another file.
+  order. `grep -nE "InputName|DataGenerator|\.execute\(|\.quantize\(" models/<id>/scripts -r` finds
+  the direct calls. Check that only `compile.py` and `quantize.py` use compiler APIs.
+  [Compile helpers](compile-helpers.md) may pass a model to the shared fidelity comparison.
 - `tests/build/test_compile.py` checks that each declared profile is read, an undeclared one is
   rejected, and, where profiles differ in calibration, the method and data that reach
   `quantize()`, as [YOLO26n's compile tests](../../../../models/yolo26n/tests/build/test_compile.py)

@@ -224,8 +224,8 @@ For RGB images, check [the tensor input requirements](performance-script.md#copy
 A read-only NumPy view or a one-row image made with `row[None]` can fail even with `copy=True`.
 
 Use the matching `inference.py` and extracted package for each example.
-For CLIP, SigLIP 2, ResNet-50, DenseNet, Inception v3 and
-Supertonic 3, install the model's
+For CLIP, SigLIP 2, ImageNet classifiers that crop on the CPU with Pillow (such as
+ResNet-18, ResNet-50, DenseNet and Inception v3), and Supertonic 3, install the model's
 `requirements-performance.txt` as in [Transcribe a recording](#transcribe-a-recording)
 and set `PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}"` to keep OpenCV available.
 
@@ -314,14 +314,23 @@ overlap and final padding. This script has no live capture mode.
 ## Measure performance or accuracy
 
 When writing a benchmark, keep model initialization, preprocessing and
-decoding in the class. Use its defaults for both stages. The benchmark
-scripts still accept `--mpk` and, where needed, `--resources`. They make
-the selected files available to the class as one package for the entire run.
+decoding in the class. Prefer native Neat preprocessing, resize, crop,
+normalization and BoxDecode where supported, and use a CPU fallback only when
+a native operation is missing or a measured CPU path is faster including CPU
+cost and accuracy holds. Never parse build-profile names from MPK filenames:
+probe `pyneat.Model(str(mpk)).preprocess_requirements().output_dtype == "EVXX_BFLOAT16"`
+(then `del probe`) when a model distinguishes BF16 from INT8 input behavior.
+Two-output RF-DETR and D-FINE decoders use `BoxDecodeType.DetrFocal` on a
+`65536x65536` virtual canvas and rescale boxes to `(width, height)`. DETR
+(`detr_resnet_50`, `detr_resnet_101`) uses `BoxDecodeType.Detr` with no virtual
+canvas. Use the class's defaults for both stages. The benchmark scripts still accept `--mpk`
+and, where needed, `--resources`. They make the selected files available to the
+class as one package for the entire run.
 
-- In the [performance script](performance-script.md), time one
-  [complete result](performance-script.md#what-one-sample-covers). Measure the configured
-  `model` when it covers that path, or reuse the class's operations.
-  In `workload`, name any steps outside the timed interval.
+- In the [performance script](performance-script.md), pass the class's configured `model` and
+  one real input to Core's `Model.benchmark()`
+  ([what one sample covers](performance-script.md#what-one-sample-covers)).
+  In `workload`, name the CPU steps outside the graph.
 - In the [accuracy script](accuracy.md), score the predictions `infer()`
   would return. Call it per input, or [queue independent samples](accuracy.md#schedule-predictions)
   on the class's configured components. Speech keeps the recording method.

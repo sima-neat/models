@@ -5,6 +5,18 @@ one such as a cut at an inner tensor ([`rules.md` "Conversion"](../../../rules.m
 It also owns the component interface that `compile.py`, the tests and the README read. For which
 rewrite to make, use [`sima-compile-model`](../../../../skills/sima-compile-model/SKILL.md).
 
+Keep evaluation seeds and tolerances in `convert.py`. A seed used only to trace a replacement
+graph stays beside that trace, as in DINOv3.
+
+## Contents
+
+- [Interfaces](#interfaces)
+- [Shape](#shape)
+- [Mistakes to avoid](#mistakes-to-avoid)
+- [Exceptions](#exceptions)
+- [Failure](#failure)
+- [Checks](#checks)
+
 ## Interfaces
 
 | In | Out |
@@ -25,15 +37,29 @@ and [SigLIP 2](../../../../models/siglip2_vit_b_16/scripts/surgery.py) writes
 
 ## Shape
 
-1. Check the source's inputs and outputs first with `_require(condition, message)`, which raises
-   `ValueError("Unsupported <model> graph: ...")`, so an upstream change fails here and not in
-   the compiler.
+1. Check the source's inputs and outputs first with `graph.require(condition, message)` (from
+   `utils/surgery_helpers.py`), which raises `ValueError("Unsupported <model> graph: ...")`, so an
+   upstream change fails here and not in the compiler.
 2. Find each node by tensor name and check its operator type before changing it.
 3. A split names the tensors that cross between components and checks their shapes on both
    sides, as RF-DETR's `BOUNDARY_SHAPES` do.
 4. Each written graph passes `onnx.checker.check_model` before `prepare_model` returns.
-5. Keep the whole rewrite here. Only `convert.py` imports
-   [conversion helpers](helpers.md#stage-ownership), because compilation can also import surgery.
+5. Keep the interface constants and named rewrites in `surgery.py`. If the graph needs a split,
+   make the cut in `split_model`.
+6. Pack ONNX graph indexing, pattern matching, shape inference, extraction, splicing, pruning,
+   constant folding and post-rewrite validation into
+   [`utils/surgery_helpers.py`](surgery-helpers.md) so `surgery.py` stays concise and readable.
+   Keep [conversion helpers](convert-helpers.md) out of surgery because compilation imports it too.
+
+In [D-FINE Nano](../../../../models/dfine_n/scripts/surgery.py), the order is visible in `prepare_model`.
+
+```python
+backbone, decoder = split_model(onnx.load(source))
+decoder = per_head_attention(decoder)
+decoder = batch_preserving_integral(decoder)
+decoder = bounded_reference_logits(decoder)
+graph.validate_decoder(decoder, DECODER_LAYERS)
+```
 
 Comment why each rewrite is needed, which rewrite must run before another, and any compiler
 workaround in the words of the compiler's output.
@@ -48,7 +74,7 @@ head = model.graph.node[-3]
 ```python
 # Good, as YOLO26n finds its heads.
 producers = {name: node for node in model.graph.node for name in node.output}
-_require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
+graph.require(head in producers and producers[head].op_type == "Conv", f"no Conv produces {head}")
 ```
 
 ```python
@@ -83,7 +109,7 @@ enclosing function keeps it in memory after `del` until the garbage collector ru
 
 ## Failure
 
-A source that fails `_require`, a node with the wrong operator type, or a graph that fails
+A source that fails `graph.require`, a node with the wrong operator type, or a graph that fails
 `onnx.checker` raises before any file is returned. Never relax a check to accept a new upstream
 graph without reading what changed.
 
@@ -92,4 +118,5 @@ graph without reading what changed.
 - `tests/build/test_compile.py` runs each rewrite on a fixture graph built with `onnx.helper`.
 - A test that takes the `converted` fixture checks the opset and interface against these
   constants and reads every `.json`, `.npy` and `.npz` output.
-- `surgery.py` is a conversion and compile input: an edit reruns conversion and every build.
+- `surgery.py` and `utils/surgery_helpers.py` are conversion and compile inputs: an edit reruns
+  conversion and every build.

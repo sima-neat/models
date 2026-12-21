@@ -157,14 +157,21 @@ def predict(infer: Inference, image_dir: Path, records: list[dict]) -> tuple[np.
 ### The main function reads as its steps
 
 Keep orchestration functions at one level of abstraction. A reader should be able
-to follow the workflow from `main()`, `infer()`, `compile_model()` or `convert()`
-without opening the helpers. For example, an image CLI selects inputs, runs
-inference and prints results. Keep buffer sizing and runner setup together in
-the step that runs inference.
+to follow how things are done at SiMa from `main()`, `infer()`, `compile_model()`,
+`prepare_model()`, or `convert()` without opening the helpers. For example, an image CLI
+selects inputs, runs inference and prints results. Keep buffer sizing and runner setup
+together in the step that runs inference.
 
-Extract a step when it has a name the reader would use, such as "read the build
-profile". Keep a line inline when a function name would only restate it. When a
-new step mixes workflow and implementation details, separate them in the same change.
+Pack every supporting function that does not teach a customer how things are done at SiMa
+(such as CLI argument parsing, config and export validation, ONNX graph indexing and
+annotation plumbing, MPK byte-size tables and audits, subprocess management, dataset I/O,
+queues, runner plumbing, and report assembly) into that stage's `scripts/utils/<stage>_helpers.py`
+so every stage script stays short, crisp, and crystal clear. Keep direct AFE calls, named
+graph rewrites, `Model.benchmark()`, clocks and `TelemetryMonitor`, `subset.sample`, and
+model or precision choices visible in the stage script. Never add a one-line forwarding
+wrapper that only passes identical arguments to one function, and keep `inference.py`
+standalone with no `utils/` imports. When a new step mixes SiMa workflow and supporting
+mechanics, separate them in the same change.
 
 ```python
 # Bad: the reader has to find where each step starts and ends.
@@ -184,7 +191,9 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
     parameters = component_parameters(MODEL_DIR, profile_id, COMPONENT_ID)
     model = load_model(onnx_source(str(source), shape_dict={INPUT: tuple(INPUT_SHAPE)}), target=gen2_target)
 
-    calibration_data = prepare_calibration_data(dataset, parameters["calibration_samples"], input_name)
+    images = prepare_calibration_data(dataset, parameters["calibration_samples"])
+    calibration_data = convert_data_generator_to_iterable(DataGenerator({InputName(INPUT): images}))
+
     quantized = model.quantize(
         calibration_data=calibration_data,
         quantization_config=quantization_config(parameters),
@@ -221,8 +230,10 @@ def convert(source, output_dir):
 
 ### Keep each operation easy to trace
 
-Keep a helper when it owns a distinct decision or resource, or keeps two
-callers consistent. Inline a one-use wrapper that only forwards arguments.
+Keep a helper when it owns supporting mechanics outside the SiMa workflow, owns a distinct
+decision or resource, or keeps two callers consistent. Put stage-specific supporting mechanics
+in `scripts/utils/<stage>_helpers.py` instead of cluttering the stage script, and inline a
+one-use wrapper that only forwards identical arguments to one function.
 In RF-DETR, `select_top_proposals` owns ranking and tie breaking. Let
 `decoder_inputs` show both transfers to the decoder together.
 
@@ -329,9 +340,11 @@ raise ValueError(f"cannot select {count} calibration images from {len(names)} {C
 ### Each fact has one owner
 
 `model.yaml` owns build parameters, `surgery.py` owns the component interface,
-`calibration.py` owns calibration preprocessing and sample selection, and `quantize.py` owns
-how those parameters become a quantization configuration and precision marks. When a model has
-`inference.py`, its class owns the inference settings shared by the application and benchmarks.
+`calibration.py` owns calibration preprocessing and sample selection, `quantize.py` owns
+how those parameters become a quantization configuration and precision marks, and `compile.py`
+owns the compiler calls. When a model has
+`inference.py`, its class owns the configured Neat graph and its options, which the application and
+both benchmarks share.
 
 ```python
 # Bad: compile.py repeats what surgery.py defines, and the two copies drift.
@@ -437,13 +450,12 @@ changes only `model.yaml`. A test alone does not reach it.
   and paths across examples unless the stage needs a different one. Keep downloads outside
   the source tree. Use quoted shell variables for local paths, such as
   `--dataset "coco-2017-val=$dataset"`. A shell reads `<directory>` as redirection.
-- A file reads in this order: imports, then the constants and types the code needs, then the
-  script's entry functions (`convert`, `prepare_model`, `prepare_calibration_data`,
-  `quantization_config` or `compile_model`; CI requires
-  [these generic names](skills/models-write-scripts/references/workflow.md#names-ci-checks)),
-  then `main()` in an executable script, then helpers
-  in the order they are called, and `if __name__ == "__main__":` last. Define something earlier
-  only when Python needs it first, such as a type or decorator used at import time.
+- Put imports, constants and types first. Follow them with the [entry functions](skills/models-write-scripts/references/workflow.md#names-ci-checks)
+  and their helpers in call order.
+- In an executable script, put `main()` last, just above `if __name__ == "__main__":`.
+  Keep it short enough to follow the whole task. Parse arguments, call the
+  [standard steps](skills/models-write-scripts/references/workflow.md#standard-step-names)
+  and report the result. Keep the details inside each step.
 - The entry function takes what its caller already holds, such as the verified path or the
   component's `parameters`, and returns what the caller uses next. Name the caller once in
   the module docstring, for example `"""Provide compile.py with YOLO26n's quantization settings."""`.

@@ -4,13 +4,16 @@
 for each precision the model ships and, for a model with mixed-precision regions, which operations
 a build profile marks. Describe what the recipe requests. A profile name alone cannot tell you
 the precision of every compiled operation. This module has no command line.
-[`compile.py`](compile.md) imports it, and no other stage does.
+[`compile.py`](compile.md) imports it, and no other stage does. It is the only file besides
+`compile.py` that uses the Model Compiler (AFE), and only to build the configuration. Quantizing,
+executing and inspecting a model happen in `compile.py`.
 
 ## Contents
 
 - [Interfaces](#interfaces)
 - [`quantization_config`](#quantization_config)
 - [`apply_mixed_precision`](#apply_mixed_precision)
+- [`quantize_cpu_graph`](#quantize_cpu_graph)
 - [Exceptions](#exceptions)
 - [Failure](#failure)
 - [Checks](#checks)
@@ -21,10 +24,11 @@ the precision of every compiled operation. This module has no command line.
 |---|---|---|---|
 | `quantization_config(parameters)` | one component's parameters from `component_parameters` | the AFE quantization configuration for that component | always |
 | `apply_mixed_precision(model, profile_id)` | the marked component's `onnx.ModelProto` and the build profile ID | one `onnx.ModelProto`, a marked copy or the input unchanged | a profile needs explicit precision marks |
+| `quantize_cpu_graph(source, destination)` | a converted graph that runs on the CPU | the ONNX Runtime quantized graph at `destination` | the package ships such a graph |
 
-CI requires at least one of the two names and never which one a model needs
+CI requires at least one of the first two names and never which one a model needs
 ([names CI checks](workflow.md#names-ci-checks)). Review decides what the model needs: the
-column above is the preferred shape.
+last column is the preferred shape. Never add an empty function for a step the model lacks.
 
 Constants that tests read, such as region names and their expected operation counts, sit at the
 top of the module.
@@ -85,11 +89,13 @@ calibration_method=HistogramMSEMethod(int(parameters["calibration_bins"]))
 ```python
 # Bad: the configuration follows the profile name, so every new profile needs a branch.
 if profile_id in ("w8a8", "w8a8_mixed"):
+    method = HistogramMSEMethod(int(parameters["calibration_bins"]))
 ```
 
 ```python
 # Good: SegFormer B0's w8a8 and w8a8_mixed share this branch; the marks are the only difference.
 if parameters["precision"] == "w8a8":
+    method = HistogramMSEMethod(int(parameters["calibration_bins"]))
 ```
 
 Settings beyond the plain fields stay in their branch with their reason: YOLO-World S's BF16 text
@@ -125,21 +131,21 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
         return model
 
     marked = copy.deepcopy(model)
-    _annotate(marked, precision_marks(marked, regions))
+    annotate_precision(marked, precision_marks(marked, regions))
     onnx.checker.check_model(marked)
     return marked
 ```
 
 ```python
 # Bad: the conversion output fidelity compares against, and every other build, now carry the marks.
-_annotate(model, precision_marks(model, regions))
+annotate_precision(model, precision_marks(model, regions))
 return model
 ```
 
 ```python
 # Good: mark a copy the function owns.
 marked = copy.deepcopy(model)
-_annotate(marked, precision_marks(marked, regions))
+annotate_precision(marked, precision_marks(marked, regions))
 return marked
 ```
 
@@ -161,6 +167,24 @@ When only one component takes marks, call the function with that graph and the p
 YOLO-World S does for the detector. When several can, pass the component ID as a third argument,
 as [RF-DETR Seg](../../../../models/rf_detr_seg_nano/scripts/quantize.py) does. Each call still
 takes and returns one graph.
+
+Pack generic ONNX graph indexing, layout-op traversal and precision-hint insertion mechanics
+(`GraphIndex`, `readers`, `upstream`, `insert_precision_hints` or `annotate_precision`) into
+[`utils/compile_helpers.py`](compile-helpers.md), or reuse
+[`utils/surgery_helpers.py`](surgery-helpers.md) for lookups shared with `surgery.py`. Keep
+`quantization_config`, `apply_mixed_precision`, `quantize_cpu_graph`, and the named BF16 region
+definitions, anchors and expected counts visible in `quantize.py`.
+
+## `quantize_cpu_graph`
+
+The speech models ship predictor and joiner graphs that ONNX Runtime runs on the CPU, as
+[Nemotron 80 ms](../../../../models/nemotron_3_5_asr_streaming_0_6b_80ms/scripts/quantize.py) does.
+Keep the ONNX Runtime settings here, because they are a quantization choice. Call the function in
+`compile.py`, so the reader sees that these graphs never reach the MLA compiler:
+
+```python
+quantize_cpu_graph(converted[graph], cpu_graphs_dir / int8_graph)
+```
 
 ## Exceptions
 

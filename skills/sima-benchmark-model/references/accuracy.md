@@ -2,8 +2,8 @@
 
 Accuracy asks how well the compiled model does its task, such as top-1 accuracy
 for a classifier or COCO mAP for a detector. It scores the final predictions of
-the path `inference.py` runs, the same path
-[performance](performance-script.md#what-one-sample-covers) times. A model's
+the class in `inference.py`, whose Neat graph
+[performance](performance-script.md#what-one-sample-covers) measures. A model's
 `scripts/accuracy.py` runs every compiled MPK of a build on the DevKit with PyNeat. A language or vision-language model is scored
 with MoLE instead ([accuracy of an LLM or VLM](generation-accuracy.md)). Two
 other measurements are not accuracy:
@@ -95,17 +95,23 @@ install into a separate folder beside PyNeat's environment and never into it.
 A script that imports another file under `scripts/`, such as `inference.py`
 (see [the inference script](inference-script.md)), ResNet-18's `calibration.py`,
 or its own `utils/accuracy_helpers.py`, needs that file beside it. Import from
-`calibration.py` only preprocessing and constants that load without the Model
-Compiler, which a DevKit does not have. Put accuracy-only support code in
-`utils/accuracy_helpers.py`, never in a compile-side file such as
-`calibration.py`, so that editing it reruns only the accuracy stage.
+`calibration.py` only preprocessing and constants. It must load without the Model
+Compiler, which a DevKit does not have. Keep `accuracy.py` focused on the
+evaluation protocol: dataset split, `subset.sample`, metrics and denominators,
+`load_dataset`, `predict`, `evaluate`, and a short final `main()`. Pack
+supporting mechanics (such as CLI argument parsing, queues, prefetching,
+progress logging, format conversion, dataset and geometry I/O, and report
+assembly) into `utils/accuracy_helpers.py`, keeping it free of `pyneat` and
+Model Compiler imports at module level and never placing it in a compile-side
+file such as `calibration.py`, so that editing it reruns only the accuracy stage.
 
 Use the same class defaults as performance, and score the predictions the
 class's synchronous `infer()` would return. YOLO26n and RF-DETR Nano take each
 original RGB image, and Neat handles resizing. Both classes
 return corners in original image pixels. Convert them to COCO
-`x, y, width, height` and keep all detections for scoring. A second resize
-correction or display filter changes the result.
+`x, y, width, height` and keep all detections for scoring so display top-K or
+score filters do not reduce recall. A second resize correction or display filter
+changes the result.
 
 ```python
 # Bad: the display threshold and the extra rescale change what COCO scores.
@@ -168,7 +174,7 @@ verified model package (--mpk, --resources)
             ├─ accuracy.py     bounded CPU prefetch in sample order
             │                    → push() / pull() on runners built from those handles
             │                    → results in sample order → the model's own metrics
-            └─ performance.py  its own timed passes, unchanged by accuracy work
+            └─ performance.py  Core's benchmark of the same handles, unchanged by accuracy work
 ```
 
 Accuracy may overlap reading and preparing the next samples, device execution,
@@ -232,6 +238,11 @@ scores. Choose the boundary per model:
   both box and mask metrics with the synchronous loop. Check memory across
   all the workers and their parent. A single process's peak memory misses
   buffers held by other workers.
+- **Tile only for the evaluation.** DOTA scores large aerial images, so an oriented
+  detector's evaluation cuts each image into overlapping windows, runs them as independent
+  inputs and merges their boxes once all of an image's windows have returned. The
+  [performance script](performance-script.md#what-one-sample-covers) runs one whole
+  1280x720 frame instead.
 - **Keep stateful order.** A speech model still calls the class's
   `transcribe()` once per recording, in order, with fresh state, and only
   reading the next recordings may run ahead. A tracker keeps each sequence's
@@ -272,9 +283,10 @@ report.save(args.output)
 
 ResNet-18's
 [`accuracy.py`](https://github.com/sima-neat/models/blob/main/models/resnet_18/scripts/accuracy.py)
-prepares each image with `classifier.image_inputs()` on a worker thread.
-Its local `queued_logits()` builds a runner on `classifier.model`, pairs
-each output with its filename and uses `classifier.logits()` to read it.
+prepares each image with `model.image_inputs()` (CPU Pillow bilinear resize and center crop,
+followed by Neat normalization) on a worker thread.
+Its helper `queued_logits()` in `utils/accuracy_helpers.py` builds a runner on `model.model`, pairs
+each output with its filename and uses `model.logits()` to read it.
 The scoring loop uses a stable sort so equal scores favor the lower class index.
 
 When scoring one sample on the CPU takes longer than running the model, score finished
@@ -382,11 +394,14 @@ writes `reference.json`, which records each graph's sha256 and the evaluated
 sample count, and `reference-metrics.yaml`, a candidate `reference_metrics` entry.
 Check both before trusting the score; the script does not edit `model.yaml`.
 
-The baseline runs no Neat code. It uses generic host preprocessing matched to the model's
-settings and a decoder that follows BoxDecode's selection rules, not a copy of the DevKit
-pipeline. Follow `accuracy.py` as closely as possible when selecting samples, preprocessing
-inputs, decoding predictions and scoring results. Report any differences that
-could affect the scores. The gap alone cannot isolate quantization loss.
+Keep the evaluation steps and model choices in `baseline_accuracy.py`, while reusing
+`accuracy.py`'s sample selection and scorer together with shared ONNX, math and report
+utilities in `model_report`. Use portable OpenCV, Pillow or NumPy transforms matching
+the evaluation protocol, and match native BoxDecode ranking, top-K and NMS where
+upstream evaluators differ. Check interpolation, antialiasing, padding and normalization:
+plain bilinear downsampling can differ from an antialiased resize. Evaluate before any
+display top-K filter so recall stays intact, and report material differences before
+interpreting the gap as quantization loss.
 
 For example, YOLO26 S, M, L and X use native BoxDecode on the DevKit. Their host baseline picks
 one class per cell, ranks candidates across all three scales and keeps up to 300

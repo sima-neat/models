@@ -20,8 +20,9 @@ It owns dataset selection, conversion to the scorer's format and scoring. The mo
 prediction ([`rules.md` "Benchmark"](../../../rules.md#benchmark)). The customer reference is
 [the accuracy script](../../../../skills/sima-benchmark-model/references/accuracy.md#the-accuracy-script).
 
-Use the Neat preprocessing and decoder selected in `inference.py` wherever supported.
-A queue can overlap predictions. It must keep the same transforms, thresholds and postprocessing
+Import the class from `inference.py` and run its configured Neat graph, with the same preprocessing
+and decoder. Images load ahead on CPU threads, and independent inputs are pushed and pulled
+asynchronously, so the graph's stages overlap. The queue must keep the same transforms, thresholds and postprocessing
 as a single call to `infer()`. Compare both paths on the same input before scoring a full split.
 
 ## Interfaces
@@ -43,36 +44,40 @@ Choose the inference defaults from the original evaluation protocol. Check that 
 candidate limit and score threshold preserve recall before comparing precision profiles.
 For example, limiting a detector to one displayed box can hide most objects in a crowded
 scene. Use the same settings for performance and the host baseline. Document any
-difference from the published evaluation.
+difference from the published evaluation. When the transform or decoder changes, compare
+the previous and new predictions on the same images and package. Report recall changes in
+the PR even if the new baseline passes. Keep the existing tolerances.
 
 ## Shape
+
+Keep scoring incremental when the metric allows it. For ImageNet, count top-1 and top-5 hits
+while reading logits and divide by the number of images scored. Saving each sorted index array
+until the end wastes memory. For tracking, score each frame while its state is live, as
+EdgeTAM does in `score_sequences`. COCO evaluation needs all detections together.
 
 Keep scoring helpers available to the baseline on hosts without PyNeat.
 
 Parse arguments and verified component paths → load and sample the dataset → open the model on
-the staged package → predict → evaluate → save. Prefer these functions, each named for its step:
+the staged package → predict → evaluate → save. Pack non-SiMa plumbing (`parse_args`, `parse_mpks`,
+`save_report`, `RunnerQueue`, `prefetched`, `log_progress`, format conversion such as `coco_rows`
+and `coco_stats`, dataset file parsers, and low-level scoring geometry such as Shapely overlap
+lookups or camera intrinsics) into [`utils/accuracy_helpers.py`](accuracy-helpers.md) and import
+them in `accuracy.py`. Keep these steps visible in `accuracy.py`:
 
-- `parse_args(argv)` and `parse_mpks(values)`. `parse_mpks` accepts exactly the component IDs
-  `model.yaml` declares and exits with them:
-  `--mpk must name exactly backbone=<path> and decoder=<path>`.
 - `load_dataset(...)` builds the population the protocol scores, in a fixed order, and draws from
-  it ([sampling](#sampling)).
-- `prefetched(...)`, where useful, prepares the next samples on a local bounded CPU pool
-  ([scheduling](#scheduling)).
+  it with `subset.sample` ([sampling](#sampling)).
 - `predict(model, ...)` runs the model's predictions on every sampled ID, including those with no
-  prediction, and reports progress. It schedules them as [scheduling](#scheduling) describes.
+  prediction, using the inference class's configured graph and operations ([scheduling](#scheduling)).
   For speech, transcribe one recording at a time with fresh state (see [Exceptions](#exceptions)).
-- `evaluate(...)` applies the evaluation policy. Convert results to the dataset format once, either as predictions arrive or before scoring.
-- A short `main(argv=None) -> int` that returns 0 to `raise SystemExit(main())`. `performance.py`
+- `evaluate(...)` applies the evaluation policy, metric definitions and denominators, and calls
+  the scorer.
+- A short `main(argv=None) -> int` at the end of the file that returns 0 to `raise SystemExit(main())`. `performance.py`
   differs: its `main()` returns `None` ([shape](performance.md#shape)).
 
-Keep the inference loop and the scorer call in this file, so a reader follows the evaluation in
-one place. Dataset mapping, progress, category conversion and evaluation policy stay local, not in
-a shared helper. Preserve seeded limits, counts and score semantics.
-
-Move support code to `scripts/utils/accuracy_helpers.py` only when it hides the evaluation, such as
-custom result pairing or runner failure handling. Keep the helper private to accuracy and
-[test stage isolation](helpers.md#stage-ownership).
+Keep the split, `subset.sample`, metric names, empty-prediction checks, denominators, inference
+loop and scorer call visible in `accuracy.py`. When `baseline_accuracy.py` or a shared baseline
+module reads a moved helper such as `accuracy.coco_rows`, importing that symbol in `accuracy.py`
+from `utils.accuracy_helpers` preserves the attribute cleanly while keeping `accuracy.py` short.
 
 ## Scheduling
 
@@ -80,7 +85,7 @@ custom result pairing or runner failure handling. Keep the helper private to acc
 verified package → inference class → configured component handles
     ├─ infer()          synchronous, one input: the customer path
     ├─ accuracy.py      local CPU prefetch → local bounded push/pull → ordered metrics
-    └─ performance.py   times the same steps
+    └─ performance.py   Core benchmarks the same handles
 ```
 
 Accuracy scores the predictions a customer gets from `infer()`, but need not call `infer()` per
@@ -115,7 +120,7 @@ blocks a full queue under the default preset. Keep the frame
 tensor and its image ID together until the corresponding output arrives. At the bound, pull
 one result before pushing another. After the last push, close input and collect the remaining
 results. Pass the tensors to `model.detections` and the boxes to `coco_rows`. Close the runner
-in a `finally` block.
+with a context manager or a `finally` block.
 
 `pull()` returns nothing both at the end of the stream and on a timeout, so the pushed count
 decides when the loop ends:
@@ -127,12 +132,34 @@ while (sample := runner.pull(PULL_TIMEOUT_MS)) is not None:
 ```
 
 ```python
-# Good: YOLO26n's collect() pairs each result with the oldest frame in flight and fails on a gap.
+# Good: YOLO26n's RunnerQueue.pull() pairs each result with the oldest frame in flight and fails on a gap.
 sample = runner.pull(PULL_TIMEOUT_MS)
 record, _ = in_flight.popleft()  # the tensor stayed referenced until now
 if sample is None or not sample.tensors:
     raise RuntimeError(f"no result for image {record['id']} within {PULL_TIMEOUT_MS} ms")
-rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories))
+```
+
+The whole loop then reads as load ahead, push, pull and score:
+
+```python
+# Bad: each image waits for the one before it, and nothing loads ahead.
+for record in records:
+    boxes = model.infer(decode_image((image_dir / record["file_name"]).read_bytes()))
+```
+
+```python
+# Good, from YOLO26n's predict(): model.model is the graph infer() runs.
+with RunnerQueue(model.model, options) as queue:
+    with contextlib.closing(prefetched(load_image, records)) as images:
+        for record, image in zip(records, images, strict=True):
+            tensor = model.frame_tensor(image)
+            if queue.full:
+                collect()
+            queue.push(tensor, record)
+
+    queue.close_input()
+    while queue.in_flight:
+        collect()
 ```
 
 For a multi-component model, draw the dependencies for one sample first. RF-DETR can
@@ -167,12 +194,17 @@ def main(argv: list[str] | None = None) -> int:
 
     stats, scoring_seconds = evaluate(ground_truth, detections, image_ids)
 
-    details = {
-        "detections": len(detections),
-        "inference_seconds": round(inference_seconds, 1),
-        "scoring_seconds": round(scoring_seconds, 1),
-    }
-    save_report(args, stats, len(image_ids), available, details)
+    save_report(
+        args,
+        stats,
+        split=IMAGES,
+        evaluated_samples=len(image_ids),
+        available_samples=available,
+        detections=len(detections),
+        inference_seconds=inference_seconds,
+        scoring_seconds=scoring_seconds,
+    )
+
     return 0
 ```
 
@@ -183,8 +215,8 @@ The class's decoder returns boxes in image pixels, the same boxes `model.infer(i
 applies no second decoder, resize undo or display filter.
 
 ```python
-# Bad: a display threshold and a second resize undo change what COCO scores.
-boxes = boxes[boxes[:, 4] >= 0.25]
+# Bad: a display threshold, a display top-K cap and a second resize undo reduce recall and change what COCO scores.
+boxes = boxes[boxes[:, 4] >= 0.25][:20]
 boxes[:, :4] *= scale
 ```
 
@@ -215,6 +247,26 @@ rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories
 
 ## Exceptions
 
+- **Tiled evaluation belongs here, not in `infer()` or the benchmark.** DOTA scores whole aerial images
+  that are cut into overlapping 1024x1024 windows. `accuracy.py` cuts them with
+  `calibration.tile_windows`, so calibration and scoring share one geometry. It queues the windows as
+  independent inputs on the class's graph, adds each window's offset, and merges an image's detections
+  once all of its windows have returned. The baseline imports the same functions. Use the same padding and window offsets
+  in both evaluations to restore boxes in the original image coordinates.
+
+  ```python
+  # Bad: the inference class carries the dataset's protocol, and windows run one after another.
+  detections[name] = model.infer_tiled(image)
+  ```
+
+  ```python
+  # Good: accuracy.py owns the tile loop and the merge, and the shared graph runs each window.
+  for window in tile_windows(width, height):
+      tile, origin = window_image(image, window)
+      if queue.full:
+          collect()
+      queue.push(model.frame_tensor(tile), (name, origin))
+  ```
 - Segmentation keeps incremental scoring: SegFormer accumulates a confusion matrix per image
   instead of holding every map.
 - RF-DETR Nano starts from original RGB frames and keeps its COCO category IDs unchanged.
@@ -235,8 +287,7 @@ rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories
   `tests/test_genai_accuracy.py` checks, and `tests/test_accuracy_selection.py` accepts the
   `evaluate` call as its draw ([the shared module rule](../../../rules.md#benchmark)).
 - When accuracy needs the same host processing as calibration, import it from
-  [`calibration.py`](calibration.md). Its compiler imports stay inside `prepare_calibration_data`,
-  so the import works on a DevKit.
+  [`calibration.py`](calibration.md). It contains no compiler import, so the import works on a DevKit.
 
 ## Failure
 

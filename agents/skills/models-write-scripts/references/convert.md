@@ -26,50 +26,96 @@ draws the line between export and surgery.
 
 ## Shape
 
+[YOLO26n](../../../../models/yolo26n/scripts/convert.py), with the preferred step names:
+
 ```python
-from model_utils.convert import fetch_source, parse_arguments
+def convert(source: Path, output_dir: Path) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output_graph = output_dir / "model.onnx"
+
+    with tempfile.TemporaryDirectory(prefix="yolo26n-") as temporary:
+        detector = load_model(source, Path(temporary))
+        export = export_model(detector)
+        validate_export(export)
+
+        # The conversion output is the export cut at its raw heads, which is the graph compile.py compiles.
+        cut_graph = prepare_model(export, Path(temporary) / "graphs")
+        compare_outputs(detector, cut_graph)
+        shutil.move(cut_graph, output_graph)
+
+    print(f"Seeded PyTorch/ONNX head check passed with seeds {SEEDS.start}-{SEEDS.stop - 1}: {output_graph}")
+
+    return output_graph
 
 
-def convert(source: Path, output_dir: Path) -> list[Path]:
-    model = load_model(source)
-    with tempfile.TemporaryDirectory(prefix=f"{MODEL_ID}-") as temporary:
-        exported = export_model(model, Path(temporary) / "export.onnx")
-        validate_export(exported)
-
-        prepared = prepare_model(exported, Path(temporary) / "prepared")  # only with surgery.py
-        compare_outputs(model, prepared)
-
-        return move_outputs(prepared, output_dir)
+# validate_source, load_model, export_model, validate_export and compare_outputs follow in this order.
 
 
-def main():
+def main() -> None:
     source, output_dir = parse_arguments(__doc__, MODEL_DIR)
     validate_source(source)
     convert(fetch_source(source), output_dir)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Several outputs move together after every check, in the order `conversion.outputs` declares, as
+[D-FINE Nano](../../../../models/dfine_n/scripts/convert.py) does:
+
+```python
+output_graphs = [output_dir / name for name in conversion_outputs(MODEL_DIR)]
+...
+for split_graph, output_graph in zip(split_graphs, output_graphs, strict=True):
+    shutil.move(split_graph, output_graph)
 ```
 
 Keep `validate_source`, `convert` and `main`, which CI checks
-([names CI checks](workflow.md#names-ci-checks)). The other names are the preferred ones: adapt
-them only when the step differs, and omit `prepare_model` when nothing changes the graph. Use shared mechanics
-only when behavior matches ([helpers.md](helpers.md)).
+([names CI checks](workflow.md#names-ci-checks)). The other names are the preferred ones. Use a more
+precise name when a step has two forms, such as D-FINE's `compare_with_pytorch` and
+`compare_split_with_export`. Omit `prepare_model` when nothing changes the graph.
 
 1. `validate_source` rejects any source other than the checkpoint or official ONNX this
    conversion expects.
-2. `validate_export` checks the written file: `require_onnx_opset_version(model)`, input and
+2. `load_model` loads the pinned checkpoint offline and fails on missing or unexpected weights.
+3. `export_model` writes the upstream forward pass to ONNX.
+4. Call `validate_export` after export, before surgery. Keep it inside an export step only when
+   the export and rewrite are inseparable. Check the written file for `require_onnx_opset_version(model)`, input and
    output names in order, float dtypes, static shapes, and every tensor inside the file.
-3. `prepare_model` takes the file `convert` already has: the checked export, or the checkpoint
-   when the rewrite runs in PyTorch.
-4. `compare_outputs` runs seeded inputs (`SEEDS`) through each graph after surgery and
+5. `prepare_model` takes the file `convert` already has: the checked export, or the checkpoint
+   when the rewrite runs in PyTorch. Preserve the order of graph operations. For example, if
+   a cut depends on the original node names, cut before folding constants. An exporter that
+   only folds constants can keep that step in `convert.py`, as ResNet-18 does.
+6. `compare_outputs` runs seeded inputs (`SEEDS`) through each graph after surgery and
    `np.testing.assert_allclose`s them against a reference the rewrite did not build. It proves
    agreement only on those inputs and outputs
    ([what a conversion check proves](../../../../docs/conversion-artifacts.md#what-a-conversion-check-proves)).
    For a cut graph, compare the matching intermediate outputs. [RF-DETR Nano](../../../../models/rf_detr_nano/scripts/convert.py)
    checks its two split graphs against the export they came from.
-5. The output directory must not exist. Work in a temporary directory and move the outputs after
-   the checks, or create it with `exist_ok=False` and check in place, as
-   [DenseNet-121](../../../../models/densenet_121/scripts/convert.py) does.
+7. The output directory must not exist. Export, rewrite and check in temporary storage, then move
+   the outputs. A failed check then leaves no graph a later command could mistake for a result.
+
+Pack configuration checks, `onnxsim.simplify` constant folding, `validate_export` interface loops,
+synthetic-input generation, ONNX Runtime session plumbing and array comparison or pairing mechanics
+into [`utils/convert_helpers.py`](convert-helpers.md) so `convert.py` stays focused on loading the
+checkpoint, exporting, calling `surgery.prepare_model`, checking against the reference on `SEEDS`
+within tolerances, and publishing outputs. Keep `validate_source`, `load_model`, `export_model`,
+`SEEDS`, tolerances, `compare_outputs` intent, `convert` and a short final `main()` visible here.
 
 ## Mistakes to avoid
+
+```python
+# Bad: the checks run on published files, so a failed check leaves a wrong graph in the output directory.
+export_model(detector, output_dir / "model.onnx")
+compare_outputs(detector, output_dir / "model.onnx")
+```
+
+```python
+# Good: check in temporary storage and publish last.
+compare_outputs(detector, cut_graph)
+shutil.move(cut_graph, output_graph)
+```
 
 ```python
 # Bad: the opset drifts from the one deps/manifest.json sets for every model.
@@ -110,7 +156,7 @@ print(f"Check passed within {TOLERANCE}: {output_graph}")
 ```
 
 ```python
-# Good, as models/vit_b_16 prints it.
+# Good. Name the reference and seeds. Include the largest difference when the check computes it.
 print(f"Seeded ... check against the official ONNX passed with seeds {SEEDS.start}-{SEEDS.stop - 1}, "
       f"largest difference {largest_difference:.2e}: {output_graph}")
 ```
@@ -132,8 +178,8 @@ print(f"Seeded ... check against the official ONNX passed with seeds {SEEDS.star
 ## Failure
 
 An existing output directory, an unexpected source or a failed comparison exits nonzero. A failed
-check can leave files behind: discard the directory and retry in a new one. CI publishes nothing
-from a failed conversion.
+check can leave an empty output directory: remove it and retry. CI publishes nothing from a failed
+conversion.
 
 ## Checks
 

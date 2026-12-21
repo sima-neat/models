@@ -134,19 +134,14 @@ from model_inputs.package import model_package
 
 labels, names, available = load_dataset(args.dataset_dir, args.limit)
 mpk = parse_mpks(args.mpk)
-with model_package("resnet_18", {"model": mpk}) as package:
-    with Resnet18(
-        package,
-        max_frame_width=Resnet18.MAX_SOURCE_SIDE,
-        max_frame_height=Resnet18.MAX_SOURCE_SIDE,
-    ) as model:
-        metrics, seconds = predict(model, args.dataset_dir, names, labels)
+with model_package("resnet_18", {"model": mpk}) as package, Resnet18(package) as model:
+    metrics, seconds = predict(model, args.dataset_dir, names, labels)
 
-save_report(args, metrics, len(names), available, seconds)
+save_report(args, VALIDATION_SPLIT, metrics, len(names), available, seconds)
 ```
 
-The frame limits matter because ImageNet holds images larger than the class's default of
-1280×720.
+`Resnet18` resizes and center-crops each image to 224×224 on the CPU with Pillow before Neat
+normalizes it, so any ImageNet image size fits the class's default constructor.
 
 ### Schedule predictions
 
@@ -432,6 +427,19 @@ you compiled. The host runs it in FP32 with ONNX Runtime. It uses CUDA with TF32
 when `onnxruntime-gpu` is installed, otherwise it uses the CPU. No DevKit or PyNeat is
 required. Host preprocessing and decoding approximate the Neat kernels. Check the sample
 IDs, transforms, decoder settings and scorer before attributing a difference to quantization.
+
+Keep the evaluation steps and model choices in the model's `baseline_accuracy.py`,
+and reuse `accuracy.py`'s sample selection and scorer together with shared ONNX,
+math and report utilities in `model_report`. Use portable OpenCV, Pillow or NumPy
+transforms that match the evaluation protocol, and match native BoxDecode ranking,
+top-K and NMS where upstream evaluators differ. For example, YOLO26n keeps the
+best class per cell and the top 300 detections without NMS, as its native decoder
+does. An upstream evaluator that keeps several classes per cell answers a
+different question. Score predictions before any display top-K or score filter
+so display limits do not reduce recall.
+
+Host-only changes do not rerun DevKit benchmarks. When shared math changes
+predictions, rerun the affected baselines and review their saved references.
 
 For YOLO26n, start in the repository root in a fresh host shell. Use the
 [converted graph](getting-started.md#4-convert-the-checkpoint-to-onnx) at

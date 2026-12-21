@@ -3,6 +3,7 @@
 ## Contents
 
 - [Purpose](#purpose)
+- [Check the graph](#check-the-graph)
 - [Interfaces](#interfaces)
 - [Shape of the file](#shape-of-the-file)
 - [The model class](#the-model-class)
@@ -15,22 +16,75 @@
 
 ## Purpose
 
-`inference.py` is the one prediction path. A customer copies it with the extracted model package to
-a DevKit and runs it without repository tooling, and `accuracy.py` and `performance.py` import the
-same class ([`rules.md` "Benchmark"](../../../rules.md#benchmark)).
+`inference.py` is the one prediction path. Its class owns the configured Neat graph: the
+`pyneat.Model` objects, their `ModelOptions`, preprocessing and decoding. A customer copies it with the extracted model package to
+a DevKit and runs it without repository tooling. `accuracy.py` and `performance.py` import the
+same class and never configure a second graph ([`rules.md` "Benchmark"](../../../rules.md#benchmark)).
 
 ```text
 extracted model_package_dir → standalone model → infer(one logical input) → owned result
 main()         → read one input → infer → print or save
-accuracy.py    → load samples → public predictions → score
-performance.py → image or features: infer on one selected sample → time the same steps
+accuracy.py    → prefetch samples → queue them on the class's configured models → score
+performance.py → infer once on one real input → close → Core benchmarks the class's configured models
                → speech: warm up on recordings → measure transcription
 ```
 
-`infer()` starts from the input a customer has, such as an RGB image, and returns the final
-prediction. Let Neat preprocess and run BoxDecode when they support what the checkpoint needs.
-Do the rest on the CPU inside the class, such as a center crop, mask decoding or a window merge.
-A model needs no particular kernel: a step Neat cannot reproduce stays on the CPU.
+## Check the graph
+
+Start with the model's evaluation recipe and a real input. Check color order, value range,
+resize, crop, padding, normalization and how the output heads encode predictions.
+
+1. Find the Core version in [the manifest](../../../../deps/manifest.json). Use the Application
+   Builder and Optimizer guides when available to identify candidate APIs. Verify the Python
+   binding, defaults and supported input layout in the pinned release or its installed package.
+   A newer example alone cannot establish support.
+2. Prefer native Neat kernels wherever supported. For a detector, check that the decoder
+   matches the head order, score activation, ranking, suppression and coordinates. For a
+   segmenter, check whether it also returns the mask or query indices you need.
+3. Inspect the execution plan and a real prediction. Keep unsupported steps, such as restoring
+   masks to image size, in the class. Name work outside Core's timer in `performance.py`.
+4. If a native step looks slow, check the board clocks first. On the same board, package and
+   inputs, vary one operation at a time. Compare completed predictions, including CPU work
+   and transfers. A faster graph on a prepared tensor alone proves nothing about that cost.
+   For full-frame single-pass workloads (such as BF16 OBB and YOLO26 Pose letterboxing), move a
+   preprocessing step to the CPU in this class only if real end-to-end inclusive throughput
+   improves and accuracy holds. For fast cropped classifiers (`resnet_18`, `resnet_50`,
+   `densenet_*`, `inception_v3`), where native `ResizeMode.Crop` bottlenecks far below model
+   speed or lacks bicubic interpolation, `prepare_image()` / `image_inputs()` prepares the
+   `CROP x CROP` crop on the CPU and `performance.py` discloses that CPU work under `Not timed:`.
+   Run the CLI, queued accuracy and performance again. Report graph and full-path timings separately.
+
+Verified Core 0.6.2 graph patterns:
+
+- **Antialiased bilinear horizontal downscale limit (`width > 4 * model_width`).**
+  `ResizeInterpolation.BilinearAntialiased` drops sharply in throughput when horizontal
+  downscaling exceeds `4x` (such as `1280 -> 224` or `1280 -> 312`). Use
+  `ResizeInterpolation.Bilinear` where accuracy holds (`vit_b_16`, DINO and DINOv3), or clamp
+  input width below `4 * IMAGE_SIZE` with `cv2.INTER_AREA` before native `BilinearAntialiased`
+  where antialiasing preserves accuracy (`rf_detr_seg_{nano,small,medium}`).
+- **Shorter-side resize and center crop on fast classifiers.** Where native `ResizeMode.Crop`
+  bottlenecks fast classifiers below model speed or lacks bicubic interpolation (`resnet_18`,
+  `resnet_50`, `densenet_*`, `inception_v3` and the other cropped ImageNet classifiers), run the
+  shorter-side resize and center crop on the CPU in `prepare_image()` / `image_inputs()`, feed
+  the exact `CROP x CROP` uint8 RGB crop to Neat (`input_max_width = CROP`,
+  `input_max_height = CROP`, `preset = NormalizePreset.ImageNet`), pin `pillow` in
+  `requirements-performance.txt`, and list the CPU resize and crop under `Not timed:` in
+  `performance.py`.
+- **BF16 vs INT8 letterbox selection.** Never parse build-profile names from MPK filenames.
+  Probe `probe = pyneat.Model(str(mpk))` and check
+  `probe.preprocess_requirements().output_dtype == "EVXX_BFLOAT16"`, then `del probe`. Where BF16
+  native letterboxing bottlenecks high-resolution models and CPU uint8 letterboxing improves
+  real end-to-end inclusive throughput and accuracy (OBB `1024x1024` and YOLO26 Pose `640x640`),
+  letterbox non-target frames on the CPU in `frame_tensor()`, un-letterbox decoded coordinates in
+  `detections()` or `people()`, and list CPU letterboxing under `Not timed:` in `performance.py`
+  when active. Keep native letterboxing on INT8 (`w8a8`) builds and on YOLO-Seg models, where
+  CPU letterboxing lowers inclusive throughput.
+- **Native `BoxDecodeType.DetrFocal`, `BoxDecodeType.Detr` and mask deduplication.** Two-output
+  RF-DETR and D-FINE decoders use `BoxDecodeType.DetrFocal` on a `65536x65536` virtual canvas
+  (`boxdecode_original_width = 65536`, `boxdecode_original_height = 65536`, `ResizeMode.Stretch`)
+  and rescale decoded boxes to `(width, height)`. DETR (`detr_resnet_50`, `detr_resnet_101`) uses
+  `BoxDecodeType.Detr` with no virtual canvas. In `rf_detr_seg_*` `decode()`, deduplicate
+  repeated query indices with `np.unique` before resizing float32 mask logits.
 
 ```python
 # Bad: the customer gets raw heads and must write the decoder.
@@ -39,6 +93,24 @@ return [output.to_numpy(copy=True) for output in outputs]
 # Good: Neat decodes these heads, so the constructor selects its decoder and infer() returns boxes.
 options.decode_type = pyneat.BoxDecodeType.YoloV26
 ```
+
+`infer()` runs one frame through the graph once. YOLO26n-obb takes one RGB frame, such as 1280x720.
+Neat letterboxes it to 1024x1024, runs the MPK and decodes the rotated boxes:
+
+```python
+# Bad: infer() cuts the frame, runs the graph once per window and merges on the CPU.
+detections = merge([run(window) for window in tile_windows(width, height)])
+```
+
+```python
+# Good: preprocessing and the oriented decoder are part of the graph.
+options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
+options.preprocess.resize.enable = pyneat.AutoFlag.On
+options.decode_type = pyneat.BoxDecodeType.YoloV26Obb
+```
+
+A dataset protocol that tiles its images, such as DOTA's, does so in
+[`accuracy.py`](accuracy.md#exceptions).
 
 [One inference pipeline](../../../references/architecture.md#one-inference-pipeline) shows how the
 class and both benchmarks connect.
@@ -72,7 +144,7 @@ regression test where it catches a distinct model failure.
 2. One public model class named by `class_name_for(model_id)` in
    `tests/test_inference_scripts.py`.
 3. Supporting records and private types, with postponed annotations.
-4. Private CLI helpers, a short `main(argv=None) -> int`, and the entry guard.
+4. Private CLI helpers, then a short `main(argv=None) -> int` last, and the entry guard.
 
 Keep execution on the model class. Avoid common bases. Never import `tools/` or
 sibling scripts. Only [composed examples](#composing-models) may import a second model.
@@ -100,8 +172,10 @@ mixed archives with the role and path in the error.
 Initialize instance attributes in `__init__`. Keep temporary values local and unpack them directly.
 The constructor owns the model's settings, such as input limits and native thresholds. It
 validates them once, runs no prediction, and leaves runners unbuilt until the first call. These
-defaults apply to the model being demonstrated and benchmarked. When a CLI also
-uses a producer, set its options to meet the consumer's input requirements.
+defaults apply to the model being demonstrated and benchmarked. If the host baseline needs the
+same decoder settings, define them once on the class. For example, both the constructor and the
+host decoder read `Yolo26n.TOP_K` and `Yolo26n.SCORE_THRESHOLD`. When a CLI also uses a producer,
+set its options to meet the consumer's input requirements.
 
 Configure PyNeat directly in the constructor: set the fields of `pyneat.ModelOptions` the model
 needs and pass them to `pyneat.Model`, with no wrapper or settings record in between. Group the
@@ -227,7 +301,24 @@ sequence. It does not by itself overlap the work.
 
 `main()` reads as parse, read one input, infer, print or save. Keep simple parsing and printing
 inline. Use private helpers when a step needs more explanation. Let the constructor find the
-package files once.
+package files once. After parsing, [YOLO26n](../../../../models/yolo26n/scripts/inference.py)'s
+`main` is:
+
+```python
+image = _read_rgb(args.input)
+height, width = image.shape[:2]
+
+try:
+    detector = Yolo26n(args.model_package_dir, max_frame_width=width, max_frame_height=height)
+except (OSError, ValueError) as error:
+    parser.error(str(error))
+
+with detector:
+    boxes = detector.infer(image)
+
+for x1, y1, x2, y2, score, class_id in boxes:
+    print(f"class={int(class_id)} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}]")
+```
 
 - Take `--model-package-dir` and one input. Use `--input` for an image,
   a stereo pair or a video, `--audio` for a recording and `--text` for synthesis.
@@ -294,6 +385,9 @@ An empty set of matches between two valid inputs is a valid result.
 - Run `tests/test_inference_scripts.py`. It discovers each `models/*/scripts/inference.py` and
   checks naming, imports, lifecycle methods and standalone loading. Test the model's own behavior
   as [Standalone inference](../../models-write-tests/references/model-tests.md#standalone-inference) says.
+- `grep -nE "from utils|import (calibration|surgery|model_utils|model_inputs|model_report)" inference.py`
+  prints nothing. The file runs alone, so it has no helper module.
+- Each CPU step has a reason. For a speedup, show the matched timings and accuracy results.
 - Trace one input and, for a stateful model, a second input and a reset through `infer()`, the
   CLI and both benchmarks. Compare defaults, color handling, resize, thresholds, coordinates and
   category mapping on each path.

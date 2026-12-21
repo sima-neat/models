@@ -47,7 +47,8 @@ depends on.
 - Each file under `models/<id>/scripts/` is an input of the stages that run it, as
   [model scripts](references/architecture.md#model-scripts) lists: `surgery.py`,
   `calibration.py`, `quantize.py`, `compile.py` and compile helpers are compile inputs, and a
-  helper under `scripts/utils/` is an input of its own stage only. Editing a comment in a
+  helper under `scripts/utils/` is an input of its own stage only. The optional
+  `utils/surgery_helpers.py` reruns the same stages as `surgery.py`. Editing a comment in a
   compile input recompiles and then remeasures the model. Before moving code between files,
   list every stage that imports it, because `calibration.py` can feed a conversion check,
   the compile, and a benchmark.
@@ -165,13 +166,25 @@ later or never. Apply them while you write.
   fewer, because each sample adds compile time to every build. Check the quantization
   configuration to decide which components need a count. Validation checks only that a
   declared ONNX count is a positive integer.
-- **A shared helper holds what every recipe does the same way, never a recipe step.**
-  Quantization, the compile calls, preprocessing, which samples calibrate the model and which
-  measure fidelity, graph surgery, and the MPK audit stay in the model's scripts, because they
-  show how the model reaches its MPK. A script whose step differs from a helper keeps its
-  own code, because a per-model branch or flag in a helper recompiles every ONNX build
-  when one model changes. [Shared and local helpers](references/architecture.md#shared-and-local-helpers)
-  names the shared modules and the stage each local helper belongs to.
+- **A stage script shows the SiMa workflow, and local helpers hold the rest.**
+  Each stage script (`convert.py`, `surgery.py`, `compile.py`, `quantize.py`, `accuracy.py`,
+  `performance.py`) exists to show customers how things are done at SiMa with the Model Compiler,
+  Neat Core and PyNeat, graph surgery, and the evaluation protocol. Pack supporting functions that
+  do not teach that SiMa workflow (such as config/export validation, ONNX graph indexing and
+  annotation plumbing, MPK byte-size tables and `audit_mpk`, fidelity report plumbing, subprocess
+  management, CLI argument parsing, dataset I/O, queues, runner plumbing, and report assembly) into
+  the stage's `scripts/utils/<stage>_helpers.py`. Keep direct AFE calls, `quantization_config`,
+  `apply_mixed_precision` region names, named graph rewrites, `Model.benchmark()`, clocks and
+  `TelemetryMonitor`, `subset.sample`, and evaluation choices visible in the stage script. Never
+  add a one-line wrapper that merely forwards identical arguments to one function.
+  A shared helper under `tools/` holds what every recipe does the same way, never a per-model
+  branch or flag, because editing a shared file recompiles or remeasures every model that hashes
+  it. [Shared and local helpers](references/architecture.md#shared-and-local-helpers) names the
+  shared modules and the stage each local helper belongs to.
+- **Each size of a family is independent.** A size imports nothing from another size's folder.
+  Its scripts and local helpers repeat a sibling's code where the steps agree, so a change to one
+  size reruns that size alone. When a sibling needs the same fix, make it there too and count
+  that model's reruns.
 - **`quantize.py` owns the quantization decisions.** `quantization_config(parameters)` states
   each supported precision explicitly from the component's build parameters, and
   `compile.py` passes its result to the compiler. A model with mixed-precision regions adds
@@ -179,17 +192,24 @@ later or never. Apply them while you write.
   `model.yaml`, marks a copy, and returns the model unchanged for any other profile. Add no
   placeholder function, unused precision option, or configuration framework. Custom QDQ waits
   for [PR #1680](https://github.com/sima-neat/models/pull/1680).
-- **CI checks script names; review checks the engineering.** CI requires only a few generic
-  public names per script, such as `compile_model` and `main` in `compile.py`, and the minimal
+- **CI checks interfaces. Review checks model decisions.** CI requires only a few generic
+  public names per script, such as `compile_model` and `main` in `compile.py`, `main()` as the
+  last function, `afe` and `sima_utils` imports only in `compile.py` and `quantize.py`, and the minimal
   command line ([names CI checks](skills/models-write-scripts/references/workflow.md#names-ci-checks)).
   It never decides whether a model needs a feature or reads how a helper works. Architecture,
   precision, build parameters, non-default runtime settings, reference decoding and parity
   are review decisions
   ([what engineering review decides](skills/models-write-scripts/references/workflow.md#what-engineering-review-decides)).
-- **Keep compiler imports off host paths.** Accuracy, the baseline, and host tests import
-  constants, preprocessing, decoding and scoring from `surgery.py`, `calibration.py` and
-  `quantize.py` where the Model Compiler is absent. In those modules, import the compiler
-  inside the function that needs it ([host imports](skills/models-write-scripts/references/workflow.md#host-imports-stay-compiler-free)).
+- **Only `compile.py` and `quantize.py` use the Model Compiler.** Among a model's scripts, they
+  hold every `afe` and `sima_utils` import and every use of a compiler object: wrapping
+  calibration arrays in `InputName` and `DataGenerator`, running a quantized component, and
+  reading the precision it got. `calibration.py` returns plain arrays. `surgery.py` and the files
+  under `scripts/utils/` stay compiler-free too, so a reader finds each compiler step in two
+  files and accuracy, the baseline and host tests load the rest without the compiler. Host tests
+  also load `quantize.py`, so import the compiler inside its functions
+  ([host imports](skills/models-write-scripts/references/workflow.md#host-imports-stay-compiler-free)).
+  CI checks imports. Trace objects too. A [fidelity helper](skills/models-write-scripts/references/compile-helpers.md)
+  may pass a quantized model unchanged to `compare_with_onnx`.
 - **Every model exports at the opset `deps/manifest.json` sets.** An export passes
   `onnx_opset_version()` as its opset, and `validate_export` calls
   `require_onnx_opset_version(model)`, both from `model_registry.dependencies`. A model
@@ -215,11 +235,16 @@ later or never. Apply them while you write.
 ### Benchmark
 
 - **Board-only code stays in `inference.py`, `performance.py`, `accuracy.py`, or that
-  benchmark's own helper under `scripts/utils/`.** Board-only code in a compile-stage module
-  recompiles the model whenever it changes. `inference.py` is excluded from `compile_fingerprint`
-  (so compile inputs must never import it) and is hashed into `benchmark_fingerprint` only for a
-  stage that imports it. Put maintainer explanations in `model.yaml` comments or in the docstrings
-  of `convert.py`, `inference.py`, `performance.py`, and `accuracy.py`.
+  benchmark's own helper under `scripts/utils/`.** Pack non-SiMa benchmark mechanics (argument
+  parsing, dataset/file I/O, queues, runner/thread plumbing, and report assembly) into
+  `scripts/utils/accuracy_helpers.py` or `scripts/utils/performance_helpers.py` so the stage script
+  keeps `subset.sample`, the evaluation protocol, `Model.benchmark()`, clocks, and
+  `TelemetryMonitor` crisp and visible. Board-only code in a compile-stage module
+  recompiles the model whenever it changes. `inference.py` stays standalone with zero `tools/` or
+  `utils/` imports, is excluded from `compile_fingerprint` (so compile inputs must never import it),
+  and is hashed into `benchmark_fingerprint` only for a stage that imports it. Put maintainer
+  explanations in `model.yaml` comments or in the docstrings of `convert.py`, `inference.py`,
+  `performance.py`, and `accuracy.py`.
 - **`inference.py` needs nothing from `tools/`, and benchmark scripts need only `tools/model_report`
   and `tools/model_inputs`.** Keep the model class standalone on a DevKit.
   Declare extra runtime dependencies in each stage that imports them, including through
@@ -248,8 +273,7 @@ later or never. Apply them while you write.
   Expose one synchronous `infer` per logical input. Keep the example to one
   input and put iteration in the caller. Keep sequence state in task methods
   such as `transcribe`. Use the same defaults for both benchmarks. `infer` returns the final
-  prediction. It uses Neat's preprocessing and BoxDecode where they support the model, and the
-  CPU for the steps they do not.
+  prediction. Prefer Neat preprocessing and BoxDecode when they match the model.
   Keep dataset selection and scoring in `accuracy.py`, which scores the public predictions before any display filter,
   timing in the benchmark scripts, and display filters in the application. Keep
   a second prediction path out of the benchmark scripts: `accuracy.py` may
@@ -257,20 +281,43 @@ later or never. Apply them while you write.
   operations, but never rebuilds `ModelOptions` or a graph, copies a decoder or
   adds a model method for it ([scheduling](skills/models-write-scripts/references/accuracy.md#scheduling)). A migration changes no
   conversion, surgery, calibration or compile input.
-- **Time the whole prediction.** `performance.py` times what `infer` does, from the input in
-  memory to the final prediction. An image model starts from a 1280x720 RGB frame, and one
-  sample is one whole frame with all its windows and their merge. Use `Model.benchmark` only
-  when Neat runs every one of those steps. Otherwise time the prediction with its CPU work
+- **Let Core time the configured graph.** The class in `inference.py` owns the Neat graph and
+  its options. Keep a step on the CPU if Core cannot express it or a [matched comparison](skills/models-write-scripts/references/inference.md#check-the-graph)
+  shows that the CPU improves the full prediction without losing accuracy.
+  `performance.py` imports the class and passes
+  its `pyneat.Model` one real input. `Model.benchmark` then measures latency with one input in
+  flight, throughput in a separate asynchronous pass, telemetry and both MLA stats. Name the
+  CPU work outside timing after `Not timed:` in `workload`
   ([what to time](skills/models-write-scripts/references/performance.md#what-to-time)).
+
+  ```python
+  # Bad: one prediction at a time, so the rate hides the overlap Neat provides.
+  fps = len(latencies) / sum(latencies)
+
+  # Good: Core measures the graph the application runs.
+  options.inputs = [detector.frame_tensor(frame)]
+  benchmark = detector.model.benchmark(options)
+  ```
+
+  - An image model takes one 1280x720 RGB frame per sample. For an oriented detector, INT8 builds
+    letterbox that frame to 1024x1024 inside Neat and decode the rotated boxes, while BF16 builds
+    letterbox on the CPU before timing (disclosed under `Not timed:`) and decode inside Neat.
+    Cutting DOTA images into windows and merging the results belong to `accuracy.py` and the baseline.
+  - Benchmark independent components separately on their real inputs, as CLIP, SigLIP 2 and
+    YOLO-World do, and never combine their rates.
+  - Only components that feed each other in one prediction, such as RF-DETR's, need their own
+    end-to-end measurement: latency one frame at a time, throughput with the stages overlapped
+    under `pyneat.TelemetryMonitor`, then `Model.benchmark` on each component
+    ([dependent components](skills/models-write-scripts/references/performance.md#dependent-components)).
 - **Validate what the model owns.** Check customer inputs, package contents and model-specific
   results that could silently corrupt predictions. Rely on a documented runtime guarantee
   when it covers the same case. Keep a check if removing it would hide or delay a failure
   or make the error harder to understand.
 - **Keep the baseline a separate reference run.** Every ONNX model that declares `accuracy`
   has `baseline_accuracy.py`, even before `model.yaml` records a baseline score. It scores
-  the source model, and its docstring names the steps it shares with the compiled path
-  and the steps it replaces, as Nemotron 320 ms's names its shared windowing, frontend
-  and decoding.
+  the converted ONNX graph, or the pinned graph when there is no conversion. Its docstring
+  names the steps it shares with the DevKit and those it replaces. For example, Nemotron
+  320 ms shares windowing, the audio frontend and decoding.
   Before changing or removing a helper in `accuracy.py` or `inference.py`, check
   whether a baseline script imports it. Keep the baseline's methodology and results
   unchanged unless the change is about them. A person reviews `baseline_accuracy.py`'s
@@ -279,20 +326,17 @@ later or never. Apply them while you write.
   model browser and the 8% check; a published score never stands in for it. Published
   scores may stay as diagnostics of conversion, surgery or runtime differences.
   `tests/tests.yaml` takes its expected values from the build's DevKit reports instead.
-  Reuse dataset and scoring functions from `accuracy.py`. Approximate Neat's preprocessing
-  and BoxDecode with the generic host versions in `tools/model_report/preproc.py` and
-  `boxdecode.py`, with parameters the model's script chooses, and document what differs. A
-  difference between pipelines cannot by itself establish quantization loss. No stage
-  fingerprint includes these host files, so no push reruns a baseline. After changing one,
-  rerun the reference of every model that imports it
-  ([reference accuracy](references/ci-flow.md#reference-accuracy)).
+  Keep the evaluation steps and settings in each `baseline_accuracy.py`. Reuse the sample
+  selection and scoring from `accuracy.py`. [Share common math, ONNX and report utilities](skills/models-write-scripts/references/baseline-accuracy.md#sharing-host-code).
+  Host-only edits do not trigger DevKit work or a new baseline. When a change affects
+  predictions, identify all callers, including indirect imports, and [refresh the affected
+  references](references/ci-flow.md#reference-accuracy).
 - **Check the selected input before timing.** For image and feature models with
   `inference.py`, run `infer()` once on the selected frame or
   feature sample. For tracking, check the prompt and the next frame. For synthesis,
-  run one sentence with a packaged voice. Close the class's runners before a benchmark that
-  builds its own. A failed prediction stops the stage
-  even if saved report tests are disabled. Keep specialized overlap inside the
-  timed benchmark. Speech recognition uses the shared transcription warm-up
+  run one sentence with a packaged voice. Close the class's runners before timing, because
+  Core and an overlapped pipeline build their own. A failed prediction stops the stage
+  even if saved report tests are disabled. Speech recognition uses the shared transcription warm-up
   and starts each recording from fresh state.
 - **Measure a pipeline change before adopting it.** A change to what a model
   predicts or how it is timed is measured on a DevKit for every declared build,

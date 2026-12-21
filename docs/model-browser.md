@@ -208,17 +208,15 @@ in this order:
 2. **Performance.** One whole-model result for the selected build profile,
    read from the profile's [model report](benchmarking.md#workload-and-measurements).
    The tiles of a model that Core measures are:
-   - **Pipeline throughput**: the mean number of complete results per second, from the
-     model's input to its final predictions, CPU work included. The workload line in the CSV
-     names each timed step and what is not timed
-     ([what one sample covers](benchmarking.md#what-one-sample-covers)). A result measured
-     with an earlier script can cover fewer steps.
+   - **Pipeline throughput** counts results per second with several inputs in flight.
+     The [workload](benchmarking.md#what-one-sample-covers) in the CSV names the
+     timed steps. Earlier scripts may have run one input at a time.
    - **Accelerator-only latency**: the mean time the MLA spends executing the compiled
      model, the sum of the stages' `latency_us` values
      ([MLA profiling](benchmarking.md#mla-profiling)). A model measured as a whole across
      several components, such as RF-DETR, has no single value, and a result can lack
-     the MLA timings. Both show **Pipeline latency** here: the mean time for one
-     complete result through the whole pipeline.
+     the MLA timings. Both show **Pipeline latency** here: the mean time for a single input
+     to pass through the measured steps.
    - **SoC power**: the MLA rail plus the SoC VDD rail, both measured, plus a
      fixed 0.5 W estimate for the SoC's interfaces, such as PCIe, Ethernet, DDR,
      and camera. The estimate stands in for the rails that feed them, which SoC

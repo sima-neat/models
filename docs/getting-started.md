@@ -188,8 +188,9 @@ For YOLO26n it leaves out these costs, which your application pays:
   you can reuse your array right away.
 - The Python steps after decoding: unpacking the detections, copying them to NumPy and checking them.
 
-A model that needs CPU work for its result, such as YOLOv8n Seg's mask restoration,
-includes that work in its published numbers.
+Check the workload for other models too. For example, YOLOv8n Seg measures
+native mask decoding. Restoring those masks to the original image size in
+Python happens after the timed graph.
 
 For YOLO26n, the benchmark also keeps several frames in flight to measure throughput.
 The loop above waits for each result, so its frame rate can be lower.
@@ -300,7 +301,7 @@ unchanged. Here the package was unzipped into `nemotron/`.
 site=$(mktemp -d)
 ~/pyneat/bin/python -m pip install --no-deps --only-binary=:all: \
   --target "$site" -r requirements-performance.txt
-PYTHONPATH="$site" ~/pyneat/bin/python inference.py --model-package-dir nemotron --audio recording.wav
+PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}" ~/pyneat/bin/python inference.py --model-package-dir nemotron --audio recording.wav
 ```
 
 The script prints the final transcript. It uses the same `en-US` prompt as both
@@ -334,7 +335,7 @@ alongside its `inference.py` and install the pinned packages on the DevKit.
 site=$(mktemp -d)
 ~/pyneat/bin/python -m pip install --no-deps --only-binary=:all: \
   --target "$site" -r requirements-performance.txt
-PYTHONPATH="$site" ~/pyneat/bin/python inference.py --model-package-dir clip_vit_b_16 \
+PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}" ~/pyneat/bin/python inference.py --model-package-dir clip_vit_b_16 \
   --input frame.jpg --prompts '["a photo of a cat", "a photo of a dog"]'
 ```
 
@@ -370,7 +371,7 @@ beside both MPKs. Install the model's own `requirements-performance.txt`
 as in [the CLIP example](#compare-a-photo-with-text).
 
 ```bash
-PYTHONPATH="$site" ~/pyneat/bin/python inference.py --model-package-dir supertonic_3 \
+PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}" ~/pyneat/bin/python inference.py --model-package-dir supertonic_3 \
   --text "Hello from SiMa." --voice F1 --output speech.wav
 ```
 
@@ -440,10 +441,12 @@ Every model follows the same path. The diagram fills it in for YOLO26n.
 model.yaml + official checkpoint
   │ convert.py, which calls surgery.prepare_model to cut the graph at the raw heads
   ▼
-ONNX model, still floating point, with no precision marks
+ONNX model, checked against PyTorch, still floating point, with no precision marks
+  ├── baseline_accuracy.py, run by hand on a host + COCO validation → FP32 score → reference_metrics in model.yaml
+  │
   │ compile.py, for one build profile
+  │   ← calibration.prepare_calibration_data    20 seeded images as arrays, for w8a8 only
   │   ← quantize.quantization_config            the build profile's precision
-  │   ← calibration.prepare_calibration_data    20 seeded images, for w8a8 only
   │   → Model Compiler: load, quantize, compile, then audit the MPK
   ▼
 Model package folder: the MPK of each component and any runtime files
@@ -451,9 +454,6 @@ Model package folder: the MPK of each component and any runtime files
   ├── main() or your code + one image       → infer()                       → detections
   ├── performance.py      + one COCO image  → infer() once, then timing     → performance report
   └── accuracy.py         + COCO validation → read ahead, queue predictions → COCO score
-
-On a host, by hand:
-ONNX model → baseline_accuracy.py + COCO validation → FP32 score → reference_metrics in model.yaml
 ```
 
 All three callers use the class with the same defaults, so the benchmarks
@@ -739,10 +739,11 @@ shared modules its scripts import, and the MPK:
 
 ```bash
 devkit=sima@YOUR_DEVKIT_IP
-tar -czf - models/yolo26n tools/model_report tools/model_inputs build/yolo26n/w8a8/model \
+COPYFILE_DISABLE=1 tar -czf - models/yolo26n tools/model_report tools/model_inputs build/yolo26n/w8a8/model \
   | ssh "$devkit" 'mkdir -p /media/nvme/neat-tests/yolo26n && tar -xzf - -C /media/nvme/neat-tests/yolo26n'
 ```
 
+On macOS, `COPYFILE_DISABLE=1` keeps metadata files such as `._model.mpk` out of the archive.
 Copy the whole model folder because `performance.py` and `accuracy.py` both
 import `Yolo26n` from `inference.py`. Use `/media/nvme`
 because the NVMe drive keeps large files off the root filesystem.

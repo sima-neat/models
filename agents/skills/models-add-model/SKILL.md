@@ -22,7 +22,9 @@ reported reason, and run it to confirm it fails.
 Start in the model's folder. Before extracting a [helper](../models-write-scripts/references/helpers.md#when-to-extract),
 ask whether every caller should receive the next change together. For example, changing
 `scripts/run_model_compilation.sh` affects every ONNX compile fingerprint
-([before a push](../../rules.md#before-a-push)).
+([before a push](../../rules.md#before-a-push)). For another size of a published family, copy the
+closest size's scripts and check every constant against the new checkpoint. Keep the copies
+([each size is independent](../../rules.md#compile)).
 
 Before a change to what a model publishes, such as its license's `downloadable`, a catalog field,
 or the files in its package, check how [`sima-cli`](https://github.com/sima-neat/sima-cli) reads it
@@ -43,12 +45,12 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    published scores in `reference_metrics` as diagnostics. The step is
    done when `model-registry validate models/<model_id>` passes.
 3. When upstream publishes a checkpoint, or an ONNX graph the compiler needs rewritten, write
-   `convert.py` and its requirements. Add `surgery.py` only for structural changes. Follow the [conversion](../models-write-scripts/references/convert.md)
-   and [surgery](../models-write-scripts/references/surgery.md) guides and [what
-   `convert.py` exports](../../../docs/conversion-artifacts.md#what-convertpy-exports)
-   describe, with every rewrite in `surgery.py` ([`rules.md`
-   "Conversion"](../../rules.md#conversion)). Run `scripts/run_model_conversion.sh`, then run
-   **Vulcan Model Convert** in each environment that builds the model ([publish a
+   `convert.py` and its requirements. Add `surgery.py` only for structural changes, and put every
+   rewrite there ([`rules.md` "Conversion"](../../rules.md#conversion)). Follow the
+   [conversion](../models-write-scripts/references/convert.md) and
+   [surgery](../models-write-scripts/references/surgery.md) guides and [what `convert.py`
+   exports](../../../docs/conversion-artifacts.md#what-convertpy-exports).
+   Run `scripts/run_model_conversion.sh`, then run **Vulcan Model Convert** in each environment that builds the model ([publish a
    conversion](../../../docs/conversion-artifacts.md#publish-a-conversion)). The step is done
    when the conversion tests pass and a published conversion matches the current conversion
    inputs.
@@ -57,7 +59,8 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    [compile](../models-write-scripts/references/compile.md) guides, and
    [helpers](../models-write-scripts/references/helpers.md) before adding a file under
    `scripts/utils/`.
-   Apply the [compile limits](../../rules.md#compile) to each component.
+   Apply the [compile rules](../../rules.md#compile) to each component, including the sample
+   limit and the two scripts that may use the compiler.
    Judge each rewrite and quantization choice with
    [`sima-compile-model`](../../../skills/sima-compile-model/SKILL.md). The step is done when
    each rewrite has a purpose the description can state under `Surgery`, each choice away

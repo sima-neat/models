@@ -161,7 +161,8 @@ the introduction says, and check the change against every requirement they state
   default ([`compile.md`](../models-write-scripts/references/compile.md),
   [`quantize.md`](../models-write-scripts/references/quantize.md),
   [`calibration.md`](../models-write-scripts/references/calibration.md)). `compile.py` shows
-  the compiler load, quantize, verify and compile calls, takes shared mechanics such as
+  the compiler load, quantize, verify and compile calls, wraps the plain arrays
+  `calibration.py` returns, takes shared mechanics such as
   `temporary_build_dir()` and `find_one_mpk()` from `tools/model_utils/compile.py`, passes
   `compiler_log_level()` to every
   `quantize` and `compile` call, takes its quantization configuration from `quantize.py`, and
@@ -242,25 +243,36 @@ the introduction says, and check the change against every requirement they state
 - **Benchmark scripts.** Check [`rules.md` "Benchmark"](../../rules.md#benchmark),
   [`performance.md`](../models-write-scripts/references/performance.md), and
   [`accuracy.md`](../models-write-scripts/references/accuracy.md):
+  - [Check the graph](../models-write-scripts/references/inference.md#check-the-graph) against
+    the pinned Core release. Trace each affected variant from input to the value saved in the
+    report. A common import alone says nothing about which stages were timed.
   - Verify actual calls, tensor transfers, ranking order, crop/resize, presets, and decoder
     options, including options selected through an imported class, and compare original and
     new timer boundaries.
   - For image and feature models with `inference.py`, check that `performance.py`
     selects a real frame or prepared feature sample, runs
-    `infer()` once with any prepared input, then times every step of that prediction
-    ([what to time](../models-write-scripts/references/performance.md#what-to-time)). Report
-    `Model.benchmark` as the headline when the CPU prepares, connects or decodes, and a sample
-    smaller than one whole 720p frame, such as a single window. A timed loop keeps serial
-    latency, overlapped throughput where possible, and telemetry over the same span.
-    Flag any leftover queue comparison (`validate_inference`, `run_sync`, or `run_async`). A
+    `infer()` once with any prepared input, closes the class's runners, and passes the class's
+    configured `pyneat.Model` one real input through `Model.benchmark` with both MLA stats on
+    ([what to time](../models-write-scripts/references/performance.md#what-to-time)). Report:
+    - a second `ModelOptions` or graph in the benchmark
+    - a throughput derived from a serial loop, the latency or a component's own rate
+    - a supported step moved to the CPU without [evidence](../models-write-scripts/references/inference.md#check-the-graph)
+      that the full path, including CPU work, improves at comparable accuracy
+    - an oriented detector timed on windows of the frame, or with their merge
+    - a combined rate for independent components, or synthetic inputs for an independent encoder
+  - Accept the script's own timing only where components feed each other in one prediction, such
+    as RF-DETR's. Check serial latency, throughput with the stages overlapped,
+    `pyneat.TelemetryMonitor` over the same span, and `Model.benchmark` on each component.
+  - Flag any leftover queue comparison (`validate_inference`, `run_sync`, or `run_async`). A
     reused performance result provides no new execution evidence, and a single-frame precheck
     does not replace ground-truth accuracy.
   - When processing changes, compare DevKit results from before and after the change on the
     same packages and inputs for every affected build. When image loading changes, check RGB
     and EXIF behavior, the library versions used, and the recorded score changes. Keep
     saved-report replay checks separate from fresh runs.
-  - Follow the timer from the input in memory to the final prediction. Naming a CPU
-    preprocessing, decoding or merging step after `Not timed:` does not excuse leaving it out.
+  - Follow the input from the file to the final prediction and mark what Core times. Each CPU
+    step outside the graph, such as a crop, mask restoration or match extraction, must appear
+    after `Not timed:`. Report one that is missing.
     Keep `model_package` alive through
     timing, check `performance.py` compatibility with `runpy` tests, and flag pass-through
     wrappers that hide what runs.
@@ -302,12 +314,24 @@ the introduction says, and check the change against every requirement they state
   For a readability finding, name the step a reader could miss and show a clearer
   version that preserves behavior and timing.
 - **Script ownership.** Each step sits in the file
-  [model scripts](../../references/architecture.md#model-scripts) assigns it. Report a recipe
-  decision moved into a helper, a helper imported by a stage it does not belong to, an edit
-  that reruns a stage it should not, a compiler import on a host import path, and a shared
-  helper with a model-specific switch, forwarding layer, or base class. When code moves, list
-  every consumer, such as a conversion check, benchmark or baseline that imports
-  `calibration.py`, and check that each still imports what it uses.
+  [model scripts](../../references/architecture.md#model-scripts) assigns it. Check that
+  supporting functions that do not teach a customer how things are done at SiMa (such as CLI
+  parsing, config and export validation, ONNX graph indexing and precision-hint plumbing, MPK
+  byte-size tables and `audit_mpk`, fidelity report plumbing, subprocess management, dataset I/O,
+  queues, runner plumbing, and report assembly) are packed into `scripts/utils/<stage>_helpers.py`
+  so every stage script stays short, crisp, and focused on the SiMa workflow. Flag non-SiMa
+  bookkeeping left cluttering a stage script as well as one-line forwarding wrappers that hide
+  nothing. Report any SiMa workflow step hidden in a helper: direct AFE calls, `Model.benchmark`,
+  `perf_counter()` and `TelemetryMonitor`, `subset.sample`, named graph rewrites, or model and
+  precision choices. Report a helper imported by a stage it does not belong to, an edit that
+  reruns a stage it should not, `inference.py` importing from `tools/` or `utils/`, and a shared
+  helper with a model-specific switch, forwarding layer, or base class. Report any use of the
+  compiler outside `compile.py` and `quantize.py` ([`rules.md` "Compile"](../../rules.md#compile)),
+  and trace each loaded or quantized model into its helpers. A helper may pass an opaque model
+  unchanged to the shared `compare_with_onnx`, never import `afe` or `sima_utils`, and never call
+  `.quantize()`, `.compile()`, or `.execute()` or read compiler metadata. When code moves, list
+  every consumer, such as a conversion check, benchmark or baseline that imports `calibration.py`,
+  and check that each still imports what it uses.
 - **Shared code.** A change outside `models/` follows its reference, and Python under `tools/`
   follows [How the code reads](../../coding-style.md#how-the-code-reads). A browser change
   passed the [checks before a push](../../../artifact-browser/README.md#checks-before-a-push).
@@ -318,11 +342,14 @@ the introduction says, and check the change against every requirement they state
   description that does not name the code its author read.
 - **Simplest form.** For each guard, fallback, option, and helper, name the build profile,
   command, or workflow input that reaches it, and report the ones nothing reaches. Keep the
-  checks the script guides prescribe, such as `_require` in `surgery.py`, and guards for
+  checks the script guides prescribe, such as `graph.require` in `surgery.py`, and guards for
   failures a run can hit. For each simplification you propose, show the code to change, the
   behavior it keeps, and the stages it reruns
   ([`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints)).
-- **Repeated code.** Flag duplication only when there is an appropriate shared owner.
+- **Repeated code.** Flag duplication only when there is an appropriate shared owner. Copies
+  between sizes of a family are deliberate ([`rules.md` "Compile"](../../rules.md#compile)).
+  Report a script that imports a sibling size's folder, and a fix one size got that a sibling
+  still needs.
   Look for repeated host tests that can exercise each variant through one
   [parametrized family test](../models-write-tests/references/model-tests.md).
   Keep family details out of root `conftest.py` and real output checks in each model.
@@ -358,7 +385,8 @@ the introduction says, and check the change against every requirement they state
 - **Variants.** A profile is commented out, as `rules.md` says, only after it is proven
   unusable
   ([review and merge expectations](../../../docs/contributing.md#review-and-merge-expectations)),
-  because its accuracy is more than 8% below its reference score, or because another declared
+  because its accuracy metric is more than 8% worse than the measured baseline (an error can rise),
+  or because another declared
   profile makes it redundant. Its comment gives the metric, both values, and the gap, or for a
   redundant profile both profiles' measured accuracy and throughput and why the difference
   does not justify a separate variant. While `accuracy` in `tests/tests.yaml` sets

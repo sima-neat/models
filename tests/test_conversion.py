@@ -672,19 +672,21 @@ def test_other_files_under_scripts_invalidate_saved_selection(repository, relati
     assert conversion.conversion_fingerprint(repository, model) != baseline
 
 
-@pytest.mark.parametrize("stage", ["compile", "accuracy", "performance", "convert"])
+@pytest.mark.parametrize("stage", ["compile", "accuracy", "performance", "convert", "surgery"])
 def test_a_stage_helper_reconverts_only_when_conversion_imports_it(repository, stage):
     scripts = repository / "models/yolo26x/scripts"
     model = load_and_validate_model(repository / "models/yolo26x")
+    (scripts / "convert.py").write_text("import surgery\n")
+    surgery = scripts / "surgery.py"
+    surgery.write_text("VALUE = 0\n")
     helper = scripts / f"utils/{stage}_helpers.py"
-    helper.parent.mkdir()
+    helper.parent.mkdir(exist_ok=True)
     helper.write_text("VALUE = 1\n")
     unimported = conversion.conversion_fingerprint(repository, model)
     helper.write_text("VALUE = 2\n")
     assert conversion.conversion_fingerprint(repository, model) == unimported
 
     # surgery.py, which convert.py imports, reaches the helper.
-    surgery = scripts / "surgery.py"
     surgery.write_text(surgery.read_text() + f"\nfrom utils import {stage}_helpers\n")
     imported = conversion.conversion_fingerprint(repository, model)
     helper.write_text("VALUE = 3\n")
@@ -696,8 +698,10 @@ def test_an_imported_helper_must_not_be_a_symbolic_link(repository, tmp_path):
     model = load_and_validate_model(repository / "models/yolo26x")
     target = tmp_path / "outside.py"
     target.write_text("VALUE = 1\n")
-    (scripts / "utils").mkdir()
-    (scripts / "utils/convert_helpers.py").symlink_to(target)
+    (scripts / "utils").mkdir(exist_ok=True)
+    helper = scripts / "utils/convert_helpers.py"
+    helper.unlink(missing_ok=True)
+    helper.symlink_to(target)
     convert = scripts / "convert.py"
     convert.write_text(convert.read_text() + "\nfrom utils.convert_helpers import VALUE\n")
     with pytest.raises(ValidationError, match="regular file"):
@@ -716,7 +720,7 @@ def test_shared_convert_mechanics_reconvert_only_the_models_that_import_them(rep
     assert conversion.conversion_fingerprint(repository, model) == unimported
 
     if through_helper:
-        (scripts / "utils").mkdir()
+        (scripts / "utils").mkdir(exist_ok=True)
         (scripts / "utils/convert_helpers.py").write_text("from model_utils import convert\n")
         convert.write_text("from utils.convert_helpers import convert\n")
     else:

@@ -202,8 +202,9 @@ the failed workflow after Convert publishes the matching conversion.
 
 The compile fingerprint uses the content of the converted files, so editing `convert.py`
 or `requirements-convert.txt` recompiles nothing when the published bytes stay
-identical. Editing `surgery.py` always recompiles the model because `surgery.py` is
-also a compile input.
+identical. Some exporters include a timestamp, so two equivalent graphs can still have
+different file hashes. Changes to `surgery.py` or `utils/surgery_helpers.py` also affect
+compilation directly.
 
 ### When to run Convert again
 
@@ -212,7 +213,7 @@ converted files:
 
 - the checkpoint pin under `conversion.source`, or `conversion.outputs`
 - `scripts/convert.py`, or a module that `convert.py` imports from `scripts/`,
-  such as `surgery.py` or `utils/convert_helpers.py`, directly or through
+  such as `surgery.py`, `utils/surgery_helpers.py` or `utils/convert_helpers.py`, directly or through
   another such module
 - any other file directly in `scripts/` that is not a `.py` file, such as
   `requirements-convert.txt` or an exporter patch

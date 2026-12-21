@@ -123,9 +123,11 @@ evidence:
   preprocessing, image reader, crop, Neat preset, ranking, or decoder settings, and any
   difference from the separate baseline run (`baseline_accuracy.py`) (including host-op
   substitutions).
-- **Timing:** what input check or warm-up runs before timing, whether `Model.benchmark` or a
-  timed loop measures the whole prediction, what one sample is, and what `workload` names after
-  `Not timed:`, matching the note under the flowgraph.
+- **Timing:** what input check or warm-up runs before timing, the input `Model.benchmark`
+  measures, what one sample is, and the CPU work `workload` names after `Not timed:`, matching
+  the note under the flowgraph. For components that feed each other, say how the end-to-end
+  pass overlaps them. When a change replaces a serial measurement with Core's, or moves a step
+  into or out of the graph, say so: the old and new rates measure different things.
 - **Measured deltas and expected values:** per-build deltas against the base branch and, when
   processing or decoding changed, paired before/after DevKit deltas on the same MPKs and
   inputs (with image library versions when image loading changed), plus the effect on
@@ -163,7 +165,7 @@ its line.
 | Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the baseline when `reference_metrics` declares one for that dataset; otherwise an ONNX model has none and another format uses the published score ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
 | Other changes | each changed file outside `models/`, from the diff |
 | Surgery | the rewrites `prepare_model` in `surgery.py` runs, each with the purpose its docstring or comment states |
-| Components | `components` and `pipeline` in `model.yaml`. Trace host steps in the scripts that run them, including `inference.py` when present, and note under the flowgraph what timing covers. |
+| Components | `components` and `pipeline` in `model.yaml`. Trace host steps in the scripts that run them, including `inference.py` when present, and note under the flowgraph which steps timing covers and which CPU steps it leaves out. |
 | Compile | each component's `parameters` in the build profile and the quantization configuration `quantization_config` in `quantize.py` builds from them, the regions `apply_mixed_precision` marks for that profile, and the profile's `calibration_dataset` |
 | Builds | `build-on-demand: true` in `model.yaml` is `on demand`. Otherwise `every push` when `representative-models.yaml` lists the model, and `when it changes` when it does not ([which models a push plans](../../references/branch-catalogs.md#which-models-a-push-plans)) |
 | Compile time | **Compile recipe duration** in the build's Details in the [model browser](../../../docs/model-browser.md)'s developer view. It shows the compile run's `compile_timing`, which `scripts/run_model_compilation.sh` records around the recipe alone ([duration reporting](../../../artifact-browser/README.md#duration-reporting)). Components compiled together share one value. |

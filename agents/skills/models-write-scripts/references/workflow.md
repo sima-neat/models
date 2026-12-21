@@ -9,6 +9,7 @@ the detail. This page covers models whose `compilation.format` is `onnx`. For LL
 
 - [The workflow](#the-workflow)
 - [Names CI checks](#names-ci-checks)
+- [Standard step names](#standard-step-names)
 - [What engineering review decides](#what-engineering-review-decides)
 - [Boundaries that decide reruns](#boundaries-that-decide-reruns)
 - [Host imports stay compiler-free](#host-imports-stay-compiler-free)
@@ -18,48 +19,70 @@ the detail. This page covers models whose `compilation.format` is `onnx`. For LL
 
 ```text
 model.yaml + verified source
-  → convert.py → optional surgery.prepare_model → unmarked ONNX and assets
-                                                  ↓
-pinned ONNX without conversion (ResNet-50) → compile.py, one profile
-  → optional quantize.apply_mixed_precision on a copy
-  → AFE load
-  → calibration.prepare_calibration_data when calibration_samples is declared
-  → AFE quantize with quantize.quantization_config
-  → check precision when applicable → compile → audit MPKs
-  → package MPKs and runtime assets
-  → inference.py class: customer input → Neat preprocessing where supported → model
-      → Neat BoxDecode where supported → required CPU work → final prediction
-      ├─ standalone CLI returns one prediction
-      ├─ accuracy.py scores those predictions
-      └─ performance.py times those same steps
-
-host: baseline_accuracy.py scores the original FP32 model through host
-      stand-ins for Neat's steps and accuracy.py's scoring
+  │
+  ▼
+convert.py ◄──► surgery.prepare_model      export, rewrite, compare with the reference
+  │
+  ▼
+checked ONNX and assets                    or the pinned ONNX itself (ResNet-50)
+  │
+  ├──► baseline_accuracy.py                host: the FP32 graphs, Neat's steps approximated in Python
+  ▼
+compile.py, one build profile ◄── calibration.py   plain arrays
+  │                           ◄── quantize.py      quantization policy, optional precision marks
+  │  load → wrap samples → quantize → check precision → compile → audit
+  ▼
+MPKs and runtime assets
+  │
+  ▼
+inference.py                               the configured Neat graph: one input → final prediction
+  ├──► accuracy.py                         same graph, prefetch and async push/pull, dataset scoring
+  └──► performance.py                      same graph, one real input, Core's Model.benchmark
 ```
 
-Read it as one chain: verified source → convert (+ surgery) → compile (+ calibration and
-quantization) → standalone inference → accuracy and performance. The baseline sits beside
-the chain on a host. Reuse the same defaults and scoring steps where possible. Before attributing
-a score gap to quantization, compare the sample IDs, preprocessing, decoding and scoring. Document
-any differences, such as a host resize that interpolates logits before choosing a class.
+Only `compile.py` and `quantize.py` use the Model Compiler (AFE). `quantize.py` builds the
+quantization configuration. `compile.py` wraps the calibration arrays, quantizes, executes, inspects
+and compiles. Every other script and helper must import without the compiler installed.
+
+One class configures the graph, and both benchmarks import it:
+
+```python
+# Bad, in performance.py: a second topology.
+model = pyneat.Model(str(args.mpk), options)
+
+# Good
+yolo.model.benchmark(options)
+```
+
+The baseline sits beside the chain on a host. Reuse the same defaults and scoring steps where
+possible. Before attributing a score gap to quantization, compare the sample IDs, preprocessing,
+decoding and scoring. Document any differences, such as a host resize that interpolates logits
+before choosing a class.
 
 | Script | Owns | Guide |
 |---|---|---|
 | `convert.py` | loading the verified source, export, export checks, comparison with the upstream model, writing `conversion.outputs` | [convert.md](convert.md) |
 | `surgery.py` | every structural graph change and the component interface constants | [surgery.md](surgery.md) |
-| `calibration.py` | calibration and fidelity sample selection, host preprocessing, host steps between components | [calibration.md](calibration.md) |
-| `quantize.py` | the quantization configuration per precision and profile-specific precision marks | [quantize.md](quantize.md) |
-| `compile.py` | the AFE workflow for one build profile, precision and fidelity checks, the MPK audit | [compile.md](compile.md) |
-| `inference.py` | the configured model and one prediction | [inference.md](inference.md) |
-| `accuracy.py` | the scored protocol | [accuracy.md](accuracy.md) |
-| `performance.py` | timing the whole prediction | [performance.md](performance.md) |
+| `calibration.py` | calibration and fidelity sample selection, host preprocessing, host steps between components, all as plain arrays | [calibration.md](calibration.md) |
+| `quantize.py` | the quantization configuration per precision, profile-specific precision marks and CPU graph quantization | [quantize.md](quantize.md) |
+| `compile.py` | the AFE workflow for one build profile: wrapping, quantization, execution, precision and fidelity checks, the MPK audit | [compile.md](compile.md) |
+| `inference.py` | the configured Neat graph, its options, and one prediction | [inference.md](inference.md) |
+| `accuracy.py` | the scored protocol, including any dataset tiling and merge, and the queue that feeds the class's graph | [accuracy.md](accuracy.md) |
+| `performance.py` | the benchmark input and settings passed to Core, and overlapped timing only for components that depend on each other | [performance.md](performance.md) |
+| `baseline_accuracy.py` | the host evaluation of the FP32 graphs: its steps and model choices, with accuracy's dataset and scorer | [baseline-accuracy.md](baseline-accuracy.md) |
+| `utils/<stage>_helpers.py` | all non-SiMa support mechanics for one stage (CLI parsing, file/dataset I/O, export/graph checks, indexing, subprocess/thread/queue plumbing, MPK byte tables, format conversion, report assembly), never SiMa API calls or model decisions | [helpers.md](helpers.md) |
 
-Shared and local helpers follow [helpers.md](helpers.md). Each file puts its entry function first, then `main()`, then helpers ([every script](../../../coding-style.md#every-script)).
+Each file puts its entry functions first, then helpers, and an executable script ends with `main()`
+([every script](../../../coding-style.md#every-script)).
 
 ## Names CI checks
 
 The [shared interface test](../../../../tests/test_script_interfaces.py) checks names on existing
-ONNX scripts. The [inference checks](../../../../tests/test_inference_scripts.py) exercise the
+ONNX scripts. It also requires `main` as the last function of an executable script, rejects
+`afe` or `sima_utils` imports (and `.quantize()`, `.compile()`, or `.execute()` calls) outside
+`compile.py` and `quantize.py`, and rejects module-level compiler imports in `quantize.py`. It
+still cannot see arbitrary compiler metadata read on an object passed to a helper, so review checks
+that. The [inference checks](../../../../tests/test_inference_scripts.py) exercise the
 constructor, context manager, `infer` interface and CLI help. Review decides which operations a
 model needs.
 
@@ -75,6 +98,26 @@ model needs.
 Use the names in each guide for steps the model needs. For example, a recipe with only
 `quantization_config` already satisfies the quantization rule. Adding an empty
 `apply_mixed_precision` would mislead a reader.
+
+## Standard step names
+
+When a model has one of these steps, give it this name, so a reader finds the same step in every
+model. CI checks only the names in the table above. Omit a step the model does not need, and never
+add a function that only forwards its arguments to fill a name. Use a more precise name when the plain one
+would hide a difference, such as `compare_split_with_export`. An executable script ends with a short
+`main` that reads as these steps.
+
+| Script | Steps |
+|---|---|
+| `convert.py` | `validate_source`, `convert`, `load_model`, `export_model`, `validate_export`, `compare_outputs` |
+| `surgery.py` | `prepare_model`, `split_model`, then one function per rewrite, named for what it changes |
+| `calibration.py` | `calibration_names`, `preprocess_image`, `prepare_calibration_data`, `fidelity_samples` |
+| `quantize.py` | `quantization_config`, `apply_mixed_precision`, `quantize_cpu_graph` |
+| `compile.py` | `compile_model`, `prepare_graphs`, `compile_<component>` for distinct recipes, `compile_component` for identical ones, `require_mixed_precision`, `audit_mpk` |
+| `inference.py` | the model class with `infer` and `close`, then read the input, call `infer`, print or save the prediction |
+| `accuracy.py` | `parse_args`, `load_dataset`, `predict`, `evaluate`, `save_report` |
+| `performance.py` | `parse_args`, `load_inputs`, `benchmark`, `save_report` |
+| `baseline_accuracy.py` | its own prediction functions and `main`, calling `accuracy.load_dataset`, `accuracy.evaluate` and `onnx_baseline.save` |
 
 ## What engineering review decides
 
@@ -92,7 +135,7 @@ The names say where a step lives. Whether the step is right is an engineering ju
   explicit enables pixel scaling with the default mean and standard deviation.
 - **Predictions.** Choose preprocessing and decoder settings from the checkpoint's evaluation
   protocol. Keep them on the inference class. Check that accuracy and performance use the
-  same settings and describe the actual timed work.
+  same configured graph, and that `workload` names the CPU work Core does not time.
 - **FP32.** Share host operations and score the same samples. Record unavoidable differences in
   native kernels, sampling or decoding before interpreting a gap as quantization loss.
 
@@ -112,20 +155,21 @@ boundaries keep a change from rerunning stages it does not affect:
 
 ## Host imports stay compiler-free
 
-Accuracy, the baseline and host tests import constants and preprocessing from `surgery.py`
-and `calibration.py`, as
-[`detr_resnet_50`'s baseline](../../../../models/detr_resnet_50/scripts/baseline_accuracy.py)
-imports `calibration` and `surgery`. Those modules, and `quantize.py`, load without AFE, PyNeat or the
-exporter:
+Host tests and [DETR's baseline](../../../../models/detr_resnet_50/scripts/baseline_accuracy.py)
+import `calibration.py` and `surgery.py`. Keep both modules, their helpers and `quantize.py`
+importable without AFE, PyNeat or the exporter.
 
-- Import `afe.*`, `sima_utils.*`, `torch` and exporter packages inside the function that needs
-  them.
+- `calibration.py`, `surgery.py` and every helper contain no `afe.*` or `sima_utils.*` import, not even
+  inside a function. `calibration.py` returns arrays, and `compile.py` wraps them.
+- `quantize.py` imports AFE inside `quantization_config`, and its types under `TYPE_CHECKING`.
+- Import `torch` and exporter packages inside the function that needs them.
 - Module-level imports stay to what the repository's development environment installs, such as
   NumPy, ONNX, OpenCV and Pillow.
 - Install the checkout from the repository root with `python -m pip install -e '.[dev]'`, then
   run `python -c "import calibration, surgery, quantize"` from the model's `scripts/` directory,
-  removing any module the model omits. A `ModuleNotFoundError` for `afe`, `sima_utils`, `pyneat` or `torch` means
-  that import belongs inside the function that needs it.
+  removing any module the model omits. A `ModuleNotFoundError` for `afe` or `sima_utils` means a
+  compiler import is in the wrong file or at module level in `quantize.py`. For `pyneat` or `torch`,
+  move the import inside the function that needs it.
 
 ## Customer walkthrough
 
