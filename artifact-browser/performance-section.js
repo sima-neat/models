@@ -19,7 +19,7 @@ function metricRow({ label, text, unit }) {
 // pipeline latency.
 const KPI_METRICS = ["throughput_fps", "latency_avg_ms"];
 const PIPELINE_STEPS = "through the measured pipeline. The workload describes which steps are timed.";
-const THROUGHPUT_INFO = `Mean inferences completed per second ${PIPELINE_STEPS} Several inputs run at the same time.`;
+const THROUGHPUT_INFO = `Mean inferences completed per second ${PIPELINE_STEPS}`;
 const LATENCY_INFO = `Time for one inference ${PIPELINE_STEPS}`;
 const PIPELINE_GRAPH_INFO = "See the Execution Graph below for the graph that is measured.";
 const KPI_INFO = {
