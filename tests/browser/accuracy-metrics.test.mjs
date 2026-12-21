@@ -3,7 +3,7 @@ import {test} from 'node:test';
 
 const {
   accuracyDisplay, accuracyMetricLabel, comparisonOrigin, formatAccuracy, formatAccuracyDifference, orderedMetricNames,
-  referenceScores,
+  referenceOrigin, referenceScores, shownReferences,
 } = await import(new URL('../../artifact-browser/accuracy-metrics.js', import.meta.url));
 
 test('detection metrics follow the label order whatever order the registry returns', () => {
@@ -40,8 +40,8 @@ test('segmentation metrics lead with mask mAP', () => {
 });
 
 const reference = [
-  {dataset: {id: 'coco-2017', split: 'val'}, metrics: {coco_map: 0.53, coco_ap50: 0.721}},
-  {dataset: {id: 'coco-2014', split: 'minival'}, metrics: {coco_ap75: 0.6}},
+  {origin: 'baseline', dataset: {id: 'coco-2017', split: 'val'}, metrics: {coco_map: 0.53, coco_ap50: 0.721}},
+  {origin: 'baseline', dataset: {id: 'coco-2014', split: 'minival'}, metrics: {coco_ap75: 0.6}},
 ];
 
 test('reference scores sit beside measurements of the same dataset only', () => {
@@ -50,27 +50,29 @@ test('reference scores sit beside measurements of the same dataset only', () => 
   assert.deepEqual(referenceScores(undefined, 'coco-2017'), {});
 });
 
-test('a measured baseline keeps its label separate from the published score and FP32 baselines', () => {
-  const baseline = {origin: 'baseline', dataset: {id: 'gsm8k', split: 'test'}, metrics: {gsm8k_exact_match: 0.85}};
-  const scores = referenceScores([baseline], 'gsm8k', 'baseline');
-  assert.deepEqual(scores, {gsm8k_exact_match: 0.85});
-  assert.deepEqual(referenceScores([baseline], 'gsm8k'), {});
-  assert.deepEqual(referenceScores([baseline], 'gsm8k', 'fp32_baseline'), {});
+test('published scores are never reference scores, and a legacy FP32 baseline reads as a baseline', () => {
+  const published = {dataset: {id: 'coco-2017', split: 'val'}, metrics: {coco_map: 0.99, coco_ar1: 0.4}, source: 'https://example.com'};
+  const legacy = {origin: 'fp32_baseline', dataset: {id: 'coco-2017', split: 'val'}, metrics: {coco_map: 0.51}};
+  assert.deepEqual(referenceScores([published], 'coco-2017'), {});
+  assert.deepEqual(referenceScores([published, legacy], 'coco-2017'), {coco_map: 0.51});
+  assert.equal(referenceOrigin(legacy), 'baseline');
+  assert.equal(referenceOrigin(published), 'published');
+  assert.deepEqual(shownReferences([published, legacy, ...reference]), [legacy, ...reference]);
+  assert.deepEqual(shownReferences(undefined), []);
 });
 
-test('published and FP32 baseline scores stay apart', () => {
-  const baseline = {origin: 'fp32_baseline', dataset: {id: 'coco-2017', split: 'val'}, metrics: {coco_map: 0.51}};
-  assert.deepEqual(referenceScores([...reference, baseline], 'coco-2017'), {coco_map: 0.53, coco_ap50: 0.721});
-  assert.deepEqual(referenceScores([...reference, baseline], 'coco-2017', 'fp32_baseline'), {coco_map: 0.51});
-  assert.deepEqual(referenceScores(reference, 'coco-2017', 'fp32_baseline'), {});
+test('a GenAI baseline is compared on its own dataset, whatever its precision', () => {
+  const gsm8k = {origin: 'baseline', dataset: {id: 'gsm8k', split: 'test'}, metrics: {gsm8k_exact_match: 0.85}, conditions: 'BF16 on GPU'};
+  assert.deepEqual(referenceScores([...reference, gsm8k], 'gsm8k'), {gsm8k_exact_match: 0.85});
+  assert.deepEqual(referenceScores([gsm8k], 'gsm8k', 'published'), {});
+  assert.deepEqual(shownReferences([gsm8k]), [gsm8k]);
 });
 
-test('a dataset compares with its FP32 baseline, and with its published scores only without one', () => {
-  const published = {pose_auc_5: 0.3902};
-  assert.equal(comparisonOrigin({published, fp32_baseline: {matching_score: 0.2783}}), 'fp32_baseline');
-  assert.equal(comparisonOrigin({published, fp32_baseline: {}}), 'published');
-  assert.equal(comparisonOrigin({published, baseline: {exact_match: 0.8}, fp32_baseline: {}}), 'baseline');
-  assert.equal(comparisonOrigin({published: {}, fp32_baseline: {}}), null);
+test('a dataset compares with its baseline only', () => {
+  assert.equal(comparisonOrigin({baseline: {matching_score: 0.28}}), 'baseline');
+  assert.equal(comparisonOrigin({baseline: {}}), null);
+  assert.equal(comparisonOrigin({published: {pose_auc_5: 0.3902}}), null);
+  assert.equal(comparisonOrigin({published: {pose_auc_5: 0.3902}, baseline: {matching_score: 0.28}}), 'baseline');
 });
 
 test('a difference is signed and in the score\'s display unit', () => {

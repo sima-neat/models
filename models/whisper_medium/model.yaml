@@ -54,16 +54,16 @@ performance: {}
 # The model card's model-index scores LibriSpeech test-other with decoding and normalization not stated, on the
 # whole split, while the package scores a seeded sample in one 30 s window, so it is kept below and not shown.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   # Disabled: FP32 uses OpenAI beam decoding with fallback while Modalix uses greedy decoding.
   accuracy_gate: false
   dataset: {id: fleurs, split: test}
   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
   metrics: {wer: 0.0438, wer_as_written: 0.0493, cer: 0.0191}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   # Disabled: FP32 uses OpenAI beam decoding with fallback while Modalix uses greedy decoding.
   accuracy_gate: false
   dataset: {id: librispeech, split: test-other}

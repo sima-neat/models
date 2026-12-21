@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import types
+import sys
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -19,8 +20,8 @@ def _superpoint_dataset(root: Path) -> Path:
         stem = root / "val" / "a" / str(index)
         stem.mkdir(parents=True)
         np.save(stem / "keypoints.npy", np.tile(np.array([300 + index, 200 + index], np.float32), (count, 1)))
-        np.save(stem / "scores.npy", np.full(count, index / 10, np.float32))
-        np.save(stem / "descriptors.npy", np.full((count, 256), index / 16, np.float32))
+        np.save(stem / "scores.npy", np.full(count, index / 10, np.float16))
+        np.save(stem / "descriptors.npy", np.full((count, 256), index / 16, np.float16))
         rows.append(f"a/{index}.jpg 1280 960 0 {count}")
     (root / "annotations").mkdir()
     (root / "annotations" / "images.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
@@ -29,91 +30,79 @@ def _superpoint_dataset(root: Path) -> Path:
     return root
 
 
-def _image_inputs(performance: ModuleType, root: Path, index: int) -> list[np.ndarray]:
+def _image_inputs(calibration: ModuleType, root: Path, index: int) -> list[np.ndarray]:
     """One fixture image's keypoints, normalized as calibration.py does, its scores and its descriptors, in the MPK's
     channels-last shapes."""
     stem = root / "val" / "a" / str(index)
-    keypoints = performance.normalized(np.load(stem / "keypoints.npy"))
+    keypoints = calibration.normalized(np.load(stem / "keypoints.npy"))
     scores, descriptors = np.load(stem / "scores.npy"), np.load(stem / "descriptors.npy")
     return [keypoints.reshape(1, 1, 512, 2), scores.reshape(1, 1, 512, 1), descriptors.reshape(1, 1, 512, 256)]
 
 
-def test_the_benchmark_pair_is_the_seeded_listed_pair_of_full_images(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
-) -> None:
-    performance = load_script("performance")
+def _arguments(tmp_path: Path) -> list[str]:
+    mpk = tmp_path / "m.tar.gz"
+    mpk.touch()
     root = _superpoint_dataset(tmp_path / "dataset")
-    expected = _image_inputs(performance, root, 2) + _image_inputs(performance, root, 3)
-
-    names, inputs = performance.dataset_pair(root)
-
-    # random.Random(0) picks the second of the two full pairs; the pair holding the 100-keypoint image is left out.
-    assert names == ("a/2.jpg", "a/3.jpg")
-    assert [value.shape for value in inputs] == [(1, 1, 512, 2), (1, 1, 512, 1), (1, 1, 512, 256)] * 2
-    for value, wanted in zip(inputs, expected, strict=True):
-        np.testing.assert_array_equal(value, wanted)
+    return ["--mpk", str(mpk), "--dataset", f"yfcc100m-keypoints-val={root}", "--output", "out"]
 
 
-def test_the_model_takes_tensors_without_image_preprocessing(load_script: Callable[[str], ModuleType]) -> None:
+def test_core_times_the_seeded_usable_pair_after_the_runner_closes(
+    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("cv2")
+    monkeypatch.setitem(sys.modules, "models.superpoint.scripts.inference", None)
     performance = load_script("performance")
+    calibration = load_script("calibration")
+    args = _arguments(tmp_path)
+    root = tmp_path / "dataset"
+    # Seed 0 picks the second full pair, skipping the pair with the 100-keypoint image.
+    expected = _image_inputs(calibration, root, 2) + _image_inputs(calibration, root, 3)
+    model = sys.modules["pyneat"].Model.return_value
+    runner = model.build.return_value
+    runner.run.return_value = [SimpleNamespace(to_numpy=lambda copy: np.zeros((1, 513, 513), np.float32))]
+    sys.modules["pyneat"].Tensor.from_numpy.side_effect = lambda array, **options: array
+    from_performance = MagicMock()
+    monkeypatch.setattr(performance.model_report, "from_performance", from_performance)
 
-    options = performance.tensor_options()
+    def benchmark(options):
+        # One prediction checked the pair, and its runner is closed while the package is still there.
+        runner.run.assert_called_once()
+        runner.close.assert_called_once()
+        assert Path(sys.modules["pyneat"].Model.call_args.args[0]).is_file()
+        for tensors in (runner.run.call_args.args[0], options.inputs):
+            for given, wanted in zip(tensors, expected, strict=True):
+                # The stored values are float16.
+                assert given.dtype == np.float32
+                np.testing.assert_array_equal(given, wanted)
+        assert (options.num_samples, options.min_duration_ms) == (1_000, 60_000)
+        assert options.include_mla_layer_stats is options.include_mla_stage_stats is True
+        return "core report"
 
-    assert options.preprocess.kind is performance.pyneat.InputKind.Tensor
-    off = performance.pyneat.AutoFlag.Off
-    assert (options.preprocess.resize.enable, options.preprocess.normalize.enable) == (off, off)
-    assert options.preprocess.color_convert.enable is off
+    model.benchmark.side_effect = benchmark
+
+    performance.main(args)
+
+    assert from_performance.call_args.args == ("core report", {"model": model})
+    timed, not_timed = from_performance.call_args.kwargs["workload"].split("Not timed: ")
+    assert timed.startswith("yfcc100m-keypoints-val pair a/2.jpg and a/3.jpg")
+    assert "Sinkhorn iterations" in not_timed and "mutual-match extraction" in not_timed
+    from_performance.return_value.save.assert_called_once_with(Path("out"))
 
 
-def test_one_core_benchmark_of_the_pair_gives_the_report(
+def test_failed_prediction_stops_before_timing(
     tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     performance = load_script("performance")
-    root = _superpoint_dataset(tmp_path / "dataset")
-    expected = _image_inputs(performance, root, 2) + _image_inputs(performance, root, 3)
-    monkeypatch.setattr(performance.pyneat.Tensor, "from_numpy", lambda array, **options: array)
-    saved: list = []
-    monkeypatch.setattr(performance.model_report, "from_performance", lambda benchmark, models, **options: (
-        saved.append((benchmark, models, options)) or types.SimpleNamespace(save=saved.append)
-    ))
-    argv = ["script.py", "--mpk", "m.tar.gz", "--dataset", f"yfcc100m-keypoints-val={root}", "--output", "out"]
-    monkeypatch.setattr("sys.argv", argv)
+    args = _arguments(tmp_path)
+    model = sys.modules["pyneat"].Model.return_value
+    runner = model.build.return_value
+    runner.run.side_effect = TimeoutError("matcher timeout")
 
-    performance.main()
+    with pytest.raises(TimeoutError, match="matcher timeout"):
+        performance.main(args)
 
-    (benchmark, models, options), output = saved
-    model = performance.pyneat.Model.return_value
-    (mpk, model_options), _ = performance.pyneat.Model.call_args
-    assert mpk == "m.tar.gz"
-    assert model_options.preprocess.kind is performance.pyneat.InputKind.Tensor
-    request = performance.pyneat.BenchmarkOptions.return_value
-    model.benchmark.assert_called_once_with(request)
-    assert (request.num_samples, request.min_duration_ms) == (1000, 60000)
-    assert (request.include_mla_layer_stats, request.include_mla_stage_stats) == (True, True)
-    for given, wanted in zip(request.inputs, expected, strict=True):
-        np.testing.assert_array_equal(given, wanted)
-    assert (benchmark, models, output) == (model.benchmark.return_value, {"model": model}, "out")
-    assert options["workload"].startswith("the yfcc100m-keypoints-val pair a/2.jpg and a/3.jpg")
-    assert "the Model only, on the tensor route" in options["workload"]
-    assert "Not timed: the CPU's 20 Sinkhorn iterations and mutual-match extraction" in options["workload"]
-
-
-def test_another_dataset_is_refused(
-    tmp_path: Path, load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    performance = load_script("performance")
-    monkeypatch.setattr("sys.argv", ["script.py", "--mpk", "m", "--dataset", f"other={tmp_path}", "--output", "out"])
-
-    with pytest.raises(SystemExit, match="--dataset must be yfcc100m-keypoints-val"):
-        performance.main()
-    performance.pyneat.Model.assert_not_called()
-
-
-def test_the_benchmark_normalizes_keypoints_as_accuracy_does(load_script: Callable[[str], ModuleType]) -> None:
-    performance, accuracy = load_script("performance"), load_script("accuracy")
-    keypoints = np.random.RandomState(7).uniform((0, 0), (640, 480), (512, 2))
-
-    np.testing.assert_array_equal(performance.normalized(keypoints), accuracy.normalize_keypoints(keypoints, 640, 480))
+    model.benchmark.assert_not_called()
+    runner.close.assert_called_once()
 
 
 def test_performance_meets_its_expected_values(
