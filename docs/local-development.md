@@ -130,9 +130,12 @@ where each test runs.
 
 ### Check Python formatting
 
-Before compiling or measuring, stage any new Python files and run both Ruff
-checks. If your pull request targets another branch, replace `origin/develop`
-with its remote branch, such as `origin/main`.
+On a feature branch push, the orchestrator runs both Ruff checks before
+catalog validation and build planning. Manual runs and pushes to `develop`,
+`main`, `release-*` and `integration/*` skip this step. Pull requests also
+check formatting against their target branch.
+
+Stage new Python files before running these checks locally.
 
 ```bash
 .venv/bin/python -m ruff check .
