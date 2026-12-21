@@ -197,10 +197,12 @@ passes each dataset's language, so FLEURS Japanese (`fleurs-ja-jp-test`, the
 FLEURS layout read by `model_inputs.fleurs`) is scored with `ja` beside the
 English datasets with `en`. A model that takes a language prompt runs each
 dataset with its own, such as Nemotron's `ja-JP` for FLEURS Japanese beside
-`en-US` for the English sets, and records it in the dataset's `details`. A
-model whose job cannot fit one dataset whole beside the others caps that
-dataset alone in its script, below `--limit`, and says so beside the dataset in
-`model.yaml`: Nemotron 320 ms scores a seeded 200 of FLEURS Japanese's 650.
+`en-US` for the English sets, and records it in the dataset's `details`.
+`accuracy.samples` caps every dataset of a model at once, so a dataset added
+beside the others can take the job past its time limit. Lower the cap until it
+fits, and keep the smaller sets whole where it allows: the Whisper packages
+score a seeded 650 of LibriSpeech test-other, so both FLEURS sets stay whole,
+and Nemotron 320 ms scores a seeded 500 of each dataset.
 
 FLEURS and LibriSpeech references are word for word. A model mode that edits its text, for
 example one that rewrites numbers and units and drops asides, therefore scores
