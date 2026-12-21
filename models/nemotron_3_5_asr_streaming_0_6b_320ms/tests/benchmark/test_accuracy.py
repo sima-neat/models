@@ -18,17 +18,15 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
     assert measured_shortfalls(model_dir, "accuracy", build_profile, accuracy) == []
 
 
-def test_accuracy_scores_every_fleurs_recording(accuracy: dict[str, Any]) -> None:
-    fleurs = accuracy["datasets"]["fleurs-en-us-test"]
-    assert fleurs["evaluated_samples"] == fleurs["available_samples"]
-
-
-def test_accuracy_scores_the_seeded_200_of_the_650_japanese_recordings_by_character_error_rate_alone(
-    accuracy: dict[str, Any],
+@pytest.mark.parametrize(("name", "available"), [("fleurs-en-us-test", 647), ("fleurs-ja-jp-test", 650)])
+def test_accuracy_scores_the_declared_sample_of_fleurs(
+    accuracy: dict[str, Any], declared_sample_scored, name: str, available: int
 ) -> None:
+    declared_sample_scored(accuracy, name, available=available)
+
+
+def test_accuracy_scores_japanese_by_character_error_rate_alone_with_its_prompt(accuracy: dict[str, Any]) -> None:
     japanese = accuracy["datasets"]["fleurs-ja-jp-test"]
-    # accuracy.py's DATASET_SAMPLES caps FLEURS Japanese at 200.
-    assert (japanese["evaluated_samples"], japanese["available_samples"]) == (200, 650)
     assert set(japanese["metrics"]) == {"cer"}
     assert japanese["details"]["language"] == "ja-JP"
 
@@ -140,12 +138,6 @@ def test_accuracy_scores_each_transcript_against_its_own_raw_transcription(
     with pytest.raises(SystemExit):
         accuracy.main([*arguments, "--limit", "0"])
     assert sampled["datasets"]["librispeech-val"]["evaluated_samples"] == 2
-    # A dataset with a cap of its own is scored on that many, below --limit.
-    monkeypatch.setitem(accuracy.DATASET_SAMPLES, "fleurs-en-us-test", 1)
-    assert accuracy.main([*arguments, "--output", str(tmp_path / "capped"), "--limit", "2"]) == 0
-    capped = json.loads((tmp_path / "capped/model-report.json").read_text(encoding="utf-8"))
-    assert capped["datasets"]["fleurs-en-us-test"]["evaluated_samples"] == 1
-    assert capped["datasets"]["librispeech-val"]["evaluated_samples"] == 2
 
 
 @pytest.mark.parametrize("values", [["encoder.tar.gz"], ["encoder=encoder.tar.gz"], ["model=a", "decoder=b"]])
