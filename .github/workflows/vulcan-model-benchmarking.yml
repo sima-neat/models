@@ -397,8 +397,9 @@ jobs:
           "$REGISTRY_PYTHON" -m model_registry download-build _compiled --model "$MODEL_ID" --build-profile "$BUILD_PROFILE_ID"
 
       - name: Install trusted dataset tooling
-        # Both stages read the accuracy dataset: accuracy scores it, and performance benchmarks a sample of it.
-        if: env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || steps.stages.outputs.performance == 'true')
+        # Accuracy scores the accuracy dataset. Performance benchmarks a sample of it, except on a model that MoLE
+        # measures, whose performance reads its own datasets.
+        if: steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && steps.stages.outputs.performance == 'true')
         env:
           DATASET_REGISTRY_ENVIRONMENT: ${{ inputs.environment != 'default' && inputs.environment || vars.VULCAN_ENV || 'staging' }}
         run: |
@@ -406,7 +407,7 @@ jobs:
 
       - name: Configure dataset reader credentials
         id: dataset-credentials
-        if: env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || steps.stages.outputs.performance == 'true')
+        if: steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && steps.stages.outputs.performance == 'true')
         uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: ${{ fromJSON(needs.stage.outputs.vulcan_config).dataset_aws_region }}
@@ -417,7 +418,7 @@ jobs:
 
       - name: Cache the accuracy dataset on NVMe
         id: dataset-cache
-        if: env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || steps.stages.outputs.performance == 'true')
+        if: steps.stages.outputs.accuracy == 'true' || (env.BENCHMARK_RUNNER == 'pyneat' && steps.stages.outputs.performance == 'true')
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.dataset-credentials.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.dataset-credentials.outputs.aws-secret-access-key }}
@@ -447,7 +448,8 @@ jobs:
         id: performance
         if: >-
           ${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' &&
-          (steps.dataset-cache.outcome == 'success' || steps.mole.outcome == 'success') &&
+          (env.BENCHMARK_RUNNER == 'mole' && steps.mole.outcome == 'success' ||
+          env.BENCHMARK_RUNNER != 'mole' && steps.dataset-cache.outcome == 'success') &&
           steps.stages.outputs.performance == 'true' }}
         run: scripts/run_model_performance.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _performance
 
@@ -464,7 +466,8 @@ jobs:
         id: accuracy
         if: >-
           ${{ !cancelled() && steps.build.outcome == 'success' && steps.core.outcome == 'success' &&
-          steps.dataset-cache.outcome == 'success' && steps.stages.outputs.accuracy == 'true' }}
+          steps.dataset-cache.outcome == 'success' && (env.BENCHMARK_RUNNER != 'mole' || steps.mole.outcome == 'success') &&
+          steps.stages.outputs.accuracy == 'true' }}
         run: scripts/run_model_accuracy.sh "_source/models/$MODEL_ID" "$BUILD_PROFILE_ID" _compiled _accuracy
 
       - name: Test the accuracy report with the model's accuracy tests

@@ -49,7 +49,7 @@ accuracy:
         coco_person_box_ap50: 0.7192
 performance:
   run_tests: false
-  skip_reason: The w8a16 build has no published report to expect values from yet.
+  skip_reason: Remeasure full-frame throughput including keypoint decoding before setting the target.
   expected:
     w16a16:
       throughput_fps: 78.1

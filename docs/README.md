@@ -2,18 +2,24 @@ import ContributionPath from '@site/src/components/ContributionPath';
 
 # Reproduce or contribute a model
 
-The Model Browser lists models that run on SiMa.ai platforms, each with its
-measured performance and accuracy. This repository holds what produces a model:
-its pinned source, its compile recipe, and the scripts that measure it. You can
-run those scripts yourself and reproduce every step on your own machine.
+Use these guides to run a model on a Modalix DevKit, reproduce the results you see
+in the Model Browser or contribute a new model. Each model folder includes the
+source version, the build recipe and the scripts that measure it.
+
+For ONNX models, `convert.py` prepares the graph unless the recipe already provides it.
+Then `compile.py` compiles the graph for the DevKit. After you unpack the model package,
+`inference.py` runs it. The [workflow diagram](getting-started.md#how-a-model-produces-a-result)
+shows how the accuracy and performance scripts use the same prediction.
 
 ## Start here
 
-Read [Getting started](getting-started.md) first. It shows the path every model
-takes, from the official model to the measured results, and walks through it once with
-real commands. A contributor follows the same path, so read it before the contribution
-guides below. [Concepts](concepts.md) defines the terms both use, such as build, build
-profile, stage, and fingerprint.
+With a compiled model, [run inference on one image](getting-started.md#run-inference-on-one-image)
+and [use the model in a Python loop](getting-started.md#run-several-frames).
+[Try another model](getting-started.md#try-another-model) shows how to select
+classes with text prompts, save segmentation maps or transcribe a recording.
+To build the model yourself and compare its speed
+and accuracy with the model page, follow the [full walkthrough](getting-started.md#before-you-start).
+[Concepts](concepts.md) defines build, build profile, stage and fingerprint.
 
 ## Contribute a model
 
@@ -27,7 +33,7 @@ locally, and submit it for review, and what CI does after the merge.
 | Phase | What runs | What it shows |
 | --- | --- | --- |
 | Local development | Validation, verified downloads, the compile of each build, MPK checks, and the performance and accuracy stages on a DevKit. | You have reproducible results for every build you submit. |
-| Pull request | `Target Branch Checks`: lint, the repository tests and model tests, the `model-registry` package build, and the model browser checks. `PR Sanitization`: the target branch, and a GitHub issue reference in the description. | The committed files are valid on the merge result. Pull requests do **not** run recipe or surgery code to compile or measure a model. |
+| Pull request | `Target Branch Checks`: [Python lint and formatting](local-development.md#check-python-formatting), the repository tests and model tests, the `model-registry` package build, and the model browser checks. `PR Sanitization`: the target branch, and a GitHub issue reference in the description. | The committed files are valid on the merge result. Pull requests do **not** run recipe or surgery code to compile or measure a model. |
 | After a push | On every push to this repository, CI compiles and benchmarks each changed build of the [models the push builds](contributing.md#which-models-a-push-builds) and publishes the results. | The results come from the pushed revision. Customers see the `main` catalog. |
 
 The pinned Model Compiler and a compatible Modalix DevKit are submission
@@ -47,8 +53,10 @@ Select a step to open its guide.
 
 You need a checkout of this repository, `sima-cli`, and the repository-pinned
 Model Compiler from the NEAT SDK or a standalone installation. The DevKit
-stages need a compatible Modalix DevKit. Models that use calibration,
-fidelity, or accuracy data also need private Artifactory access.
+stages need a compatible Modalix DevKit. Contributing a model that uses calibration,
+fidelity, or accuracy data also needs [dataset access](datasets.md) from SiMa.ai.
+Without it, you can still [reproduce a model with the original
+datasets](getting-started.md#3-get-the-datasets).
 
 Start with [Define the model contract](adding-a-model.md). The [local
 qualification guide](local-development.md) owns the tool installation and

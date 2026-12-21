@@ -21,6 +21,11 @@ def converter(load_script: Callable[[str], ModuleType]) -> ModuleType:
 
 
 @pytest.fixture
+def convert_helpers(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("utils.convert_helpers")
+
+
+@pytest.fixture
 def surgery(load_script: Callable[[str], ModuleType]) -> ModuleType:
     return load_script("surgery")
 
@@ -57,11 +62,13 @@ def interface_fixture(surgery: ModuleType, case: str) -> onnx.ModelProto:
 def test_fixed_onnx_interface(tmp_path: Path, case: str, surgery: ModuleType) -> None:
     path = tmp_path / "model.onnx"
     onnx.save(interface_fixture(surgery, case), path)
+    inputs = {surgery.INPUT: surgery.INTERFACE[surgery.INPUT]}
+    outputs = {name: surgery.INTERFACE[name] for name in surgery.OUTPUTS}
     if case == "valid":
-        surgery.validate_export(path)
+        surgery.validate_export(path, inputs, outputs)
     else:
         with pytest.raises(ValueError):
-            surgery.validate_export(path)
+            surgery.validate_export(path, inputs, outputs)
 
 
 def test_source_must_be_the_single_dino_checkpoint(converter: ModuleType) -> None:
@@ -72,7 +79,9 @@ def test_source_must_be_the_single_dino_checkpoint(converter: ModuleType) -> Non
 
 
 @pytest.mark.parametrize("case", ["valid", "shape", "nan", "low cosine"])
-def test_output_comparison_rejects_shape_nan_and_a_low_cosine(case: str, converter: ModuleType) -> None:
+def test_output_comparison_rejects_shape_nan_and_a_low_cosine(
+    case: str, converter: ModuleType, convert_helpers: ModuleType
+) -> None:
     expected = np.random.default_rng(0).normal(size=converter.INTERFACE["class_embedding"])
     actual, message = {
         "valid": (2 * expected, None),
@@ -81,10 +90,14 @@ def test_output_comparison_rejects_shape_nan_and_a_low_cosine(case: str, convert
         "low cosine": (expected + np.random.default_rng(1).normal(size=expected.shape), "cosine similarity"),
     }[case]
     if message is None:
-        assert converter.compare_outputs("class_embedding", expected, actual) == pytest.approx(1.0)
+        assert convert_helpers.compare_outputs(
+            "class_embedding", expected, actual, interface=converter.INTERFACE, min_cosine=converter.MIN_COSINE
+        ) == pytest.approx(1.0)
     else:
         with pytest.raises(ValueError, match=message):
-            converter.compare_outputs("class_embedding", expected, actual)
+            convert_helpers.compare_outputs(
+                "class_embedding", expected, actual, interface=converter.INTERFACE, min_cosine=converter.MIN_COSINE
+            )
 
 
 def test_converted_graph_has_the_embedding_interface(converted: Path, surgery: ModuleType) -> None:

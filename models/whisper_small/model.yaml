@@ -46,26 +46,25 @@ build_profiles:
 accuracy:
   # A seeded 2,000 of LibriSpeech test-other's 2,939 (Parakeet's sample) keeps the job in time; FLEURS's 647 stay whole.
   # Greedy FP32 wer 0.1148 on the split, 0.0957 on the sample (loops on a few outside it); the DevKit is judged on it.
-  samples: 2000
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
-  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591}
+  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591, samples: 2000}
 
 performance: {}
 
 # The model card's model-index scores LibriSpeech test-other with decoding and normalization not stated, on the
 # whole split, while the package scores a seeded sample in one 30 s window, so it is kept below and not shown.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   # Disabled: FP32 uses OpenAI beam decoding with fallback while Modalix uses greedy decoding.
   accuracy_gate: false
   dataset: {id: fleurs, split: test}
   conditions: FP32 checkpoint on PyTorch through transformers; OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection); one 30-second window per recording; the 647 recordings of the fleurs-en-us-test dataset; wer and cer after Whisper's English text normalization
   note: The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes decoding differences as well as quantization.
   metrics: {wer: 0.0594, wer_as_written: 0.0648, cer: 0.0242}
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
+- origin: baseline
+  script: scripts/baseline_accuracy.py
   # Disabled: FP32 uses OpenAI beam decoding with fallback while Modalix uses greedy decoding.
   accuracy_gate: false
   dataset: {id: librispeech, split: test-other}

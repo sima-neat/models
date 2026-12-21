@@ -52,7 +52,7 @@ build_profiles:
         parameters: {precision: w16a16}
 
   # INT8 backbone; the transformer (attention, LayerNorms and residual sums, feed-forward networks) and the class and
-  # box heads run BF16. surgery.BF16_REGIONS lists each region's operations. BF16 heads alone lost 3 to 4 COCO mAP
+  # box heads run BF16. quantize.BF16_REGIONS lists each region's operations. BF16 heads alone lost 3 to 4 COCO mAP
   # points to w16a16; keeping the transformer BF16 too recovers most of them, while the saturating backbone
   # convolutions stay INT8.
   w8a8_mixed:
@@ -71,13 +71,29 @@ performance: {}
 
 # No published score is comparable to this package. The paper scores each image with its shortest side at 800, its
 # longest at most 1333 and the padding masked, while this package stretches every image to 640x640.
-# scripts/fp32_baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
+# scripts/baseline_accuracy.py measures the FP32 baseline on this package's own inputs instead.
 reference_metrics:
-- origin: fp32_baseline
-  script: scripts/fp32_baseline_accuracy.py
-  dataset: {id: coco-2017, split: val}
-  conditions: FP32 ONNX on ONNX Runtime CPU; each image stretched to 640x640, ImageNet-normalized; all 100 queries scored; 5000 images
-  metrics: {coco_map: 0.3801, coco_ap50: 0.5732, coco_ap75: 0.4012, coco_ap_small: 0.1446, coco_ap_medium: 0.416, coco_ap_large: 0.5976, coco_ar1: 0.313, coco_ar10: 0.4867, coco_ar100: 0.5246, coco_ar_small: 0.2381, coco_ar_medium: 0.5801, coco_ar_large: 0.7879}
+- origin: baseline
+  script: scripts/baseline_accuracy.py
+  dataset:
+    id: coco-2017
+    split: val
+  conditions: 'FP32 ONNX Runtime, 5000 samples, 640x640 stretch, ImageNet normalization,
+    host DETR decode: softmax with no-object class, top 100 queries, threshold 0.0,
+    whole-pixel boxes'
+  metrics:
+    coco_map: 0.37884622466252205
+    coco_ap50: 0.5721554925844077
+    coco_ap75: 0.4016915771043234
+    coco_ap_small: 0.14323166642513832
+    coco_ap_medium: 0.4141670260221835
+    coco_ap_large: 0.59695912426497
+    coco_ar1: 0.3121969370637918
+    coco_ar10: 0.4850245483174863
+    coco_ar100: 0.523533524592294
+    coco_ar_small: 0.23771275568355393
+    coco_ar_medium: 0.5794785716545654
+    coco_ar_large: 0.7871729482792734
 
 # The published table, kept for reference and not shown:
 # reference_metrics:

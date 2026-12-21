@@ -4,27 +4,28 @@
 
 ## Overview
 
-Fluid Speech Pro Clean turns speech into edited text for notes, dictation, and subtitles. It drops fillers such as "um" and repeated words, recognizes 25 European languages without being told which, and returns punctuated text. Every 2 seconds it reads a 14-second window, 10 seconds before and 2 seconds after the new audio, and keeps the text for the new 2 seconds only, so the first text arrives about 4 seconds after speech starts.
+Fluid Speech Pro Clean turns speech into edited text for notes, dictation, and subtitles. It drops fillers such as "um" and repeated words, recognizes 25 European languages without being told which, and returns punctuated text. Text for each 2 seconds of speech arrives about 4 seconds after it starts.
 
-The package holds one compiled encoder and two small models, a predictor and a joiner, that turn its output into text. Those two run on the CPU, because each runs once per row or token in a loop that depends on its own output.
+A predictor and a joiner turn the encoder's output into text on the CPU.
 
 ## Inputs
 
-One 14-second window of 16 kHz mono audio as three float32 tensors.
+One 14-second window of 16 kHz mono audio, moved forward 2 seconds per call, as three float32 tensors.
 
 | Input | Size | Holds |
 | --- | --- | --- |
-| `features` | 1×1400×128×1 (batch, frame, mel bin, channel) | Log-mel features, one frame per 10 ms |
+| `features` | 1×1400×128×1 (batch, frame, mel bin, channel) | Log-mel features |
 | `padding_masks` | 1×1232×1×1 (batch, row, 1, channel) | 1 for audio and 0 for padding, in three parts from rows 0, 704, and 1056 |
-| `attention_bias` | 1×1×176×1 (batch, 1, row, channel) | 0 for each output row of audio, -10000 for the others |
+| `attention_bias` | 1×1×176×1 (batch, 1, row, channel) | 0 for rows of audio, -10000 for the others |
 
 Preprocessing:
 
-1. Apply preemphasis 0.97, then a 512-point transform with a 400-sample symmetric Hann window and a 160-sample hop, using the filters and window in `frontend.npz`.
-2. Take the log of the 128 mel energies, and normalize each bin over the window's frames.
-3. Pad a shorter window's n frames to 1,400 with zeros.
-4. Set the first n/2, n/4, and n/8 values, rounded up, of the three `padding_masks` parts to 1, and `attention_bias` to -10000 from row n/8, rounded up.
-5. Move the window forward by 2 seconds for each call.
+1. Scale the samples to -1 to 1, then subtract 0.97 times the previous sample from each later sample.
+2. Pad 256 zeros at each end, and take the power spectra of 512-sample frames every 160 samples, windowed by `frontend.npz`'s centered `window`.
+3. Apply its `mel_filters`, add 2^-24, take the log, and keep the first n = ⌊samples ÷ 160⌋ frames.
+4. Subtract each bin's mean over the n frames, and divide by its sample standard deviation plus 0.00001.
+5. Pad the n frames to 1,400 with zeros.
+6. Set the first ⌈n/2⌉, ⌈n/4⌉, and ⌈n/8⌉ values of the three `padding_masks` parts to 1, and `attention_bias` to -10000 from row ⌈n/8⌉.
 
 ## Outputs
 
@@ -34,11 +35,11 @@ Preprocessing:
 
 Postprocessing:
 
-1. Keep the 25 rows of `encoded` that cover the new 2 seconds.
-2. For each kept row, run `joiner_cpu_int8.onnx`, and read `token_logits` and `duration_logits`.
-3. After each token other than blank, token 8192, run `predictor_cpu_int8.onnx` on it with `hidden` and `cell`, and keep `prediction`, `next_hidden`, and `next_cell`.
-4. Move forward by the predicted number of rows, and carry what is left over into the next window.
-5. Turn the tokens into text with `tokenizer.json`.
+1. Run `predictor_cpu_int8.onnx` once per recording on blank, token 8192, with zero `hidden` and `cell`, then on each other token with the last `next_hidden` and `next_cell`.
+2. Keep the 25 rows for the new 2 seconds, from row (new audio start − window start) ÷ 1,280, fewer at the end.
+3. Run `joiner_cpu_int8.onnx` on each row with the last `prediction`; take the top token and top duration, 0 to 4 rows.
+4. Repeat step 3 on the row while the token is not blank and the duration 0, at most `max_symbols_per_step` of `runtime_config.json` times. Then advance by the duration, at least 1 row, even into the next window.
+5. Decode the tokens with `tokenizer.json`, skipping special tokens.
 
 ## Building applications
 
