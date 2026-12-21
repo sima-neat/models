@@ -8,7 +8,7 @@ Run from /media/nvme/neat-tests/dinov3_convnext_small on a DevKit set up as in s
         --limit 5000 \
         --output results/accuracy
 
-It writes results/accuracy/model-report.json. --limit 5000 is accuracy.samples in model.yaml, which CI passes.
+It writes results/accuracy/model-report.json. --limit 5000 is the dataset's samples in model.yaml, which CI passes.
 
 The model returns embeddings, not classes. Each evaluated image takes the class its most similar other evaluated images
 vote for: leave-one-out k-NN on the class embeddings, with the 20 neighbours and the 0.07 temperature of DINO's k-NN

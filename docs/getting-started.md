@@ -441,7 +441,7 @@ Model package folder: the MPK of each component and any runtime files
 All three callers use the class with the same defaults, so the benchmarks
 measure the predictions your application gets. A model with
 `scripts/baseline_accuracy.py` also scores the source model without an MPK,
-as a separate reference for the accuracy of the compiled model. YOLO26n has none.
+as a separate reference for the accuracy of the compiled model.
 
 1. `model.yaml` names the official model and pins its files, so everyone starts from the
    same bytes.
@@ -852,7 +852,7 @@ Other models differ here:
 - A model without `scripts/accuracy.py` has no accuracy stage. Skip this step.
 - A model without `scripts/requirements-accuracy.txt` needs no `pip` command.
 - A model with several components takes one `--mpk <component>=<archive>` per component.
-- When a model's `model.yaml` sets `accuracy.samples`, CI scores at most that many samples of each dataset. Pass the same number as `--limit` to compare with the model page. Check the reference conditions in `model.yaml` before comparing scores. The reference may use a different sample.
+- When a dataset in a model's `model.yaml` sets `samples`, CI scores that many samples of it. Pass the same number as `--limit` to compare with the model page. Check the reference conditions in `model.yaml` before comparing scores. The reference may use a different sample.
 - [Accuracy and fidelity](local-accuracy-development.md) describes the arguments of `accuracy.py`.
 
 ### 9. Compare with the model page
@@ -884,16 +884,16 @@ compiles the pinned Hugging Face checkpoint, and `scripts/run_llima_compilation.
 that script:
 
 ```bash
-PYTHONPATH=tools scripts/run_llima_compilation.sh models/gemma_4_e2b_it w4a16 w4a16 build
+scripts/run_llima_compilation.sh models/gemma_4_e2b_it w4a16 w4a16 build
 ```
 
 The arguments are the model folder, the build profile, the compile invocation, which
 repeats the build profile, and the output folder. Run it in a Model Compiler environment
-that has `llima-compile` and `llima-deploy`. `PYTHONPATH=tools` lets the runner call
-`model_registry` from your clone. The runner downloads the checkpoint, compiles it, and
-writes a `deployment/` folder under `build/gemma_4_e2b_it/w4a16/model/`. [LLiMa language and
-vision-language models](adding-a-model.md#llima-language-and-vision-language-models) has
-the details.
+that has `llima-compile` and `llima-deploy`, with your clone installed as in [step
+5](#5-compile-the-model) so that the runner can call `model_registry`. The runner
+downloads the checkpoint, compiles it, and writes a `deployment/` folder under
+`build/gemma_4_e2b_it/w4a16/model/`. [LLiMa language and vision-language
+models](adding-a-model.md#llima-language-and-vision-language-models) has the details.
 
 The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder,
 pass `--deployment` to `performance.py` and choose the report directory with

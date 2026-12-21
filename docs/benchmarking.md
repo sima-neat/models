@@ -733,8 +733,9 @@ per workload and deployment. Failed requests prevent publication.
 The benchmark assumes exclusive use of the DevKit and stops any existing
 Sentinel recording once at startup.
 
-For local runs, use MoLE with `PYTHONPATH=tools` and the model's `performance.py`
-with `--deployment`, `--output` and, for speculative models, `--baseline` pointing
-to the staged baseline receipt. A speculative run needs the dataset share at
-`SHARED_DATASET_ARCHIVES`. Results use `model-report.json`; raw reports
-retain request and token timings.
+For local runs, export `PYTHONPATH` as for [multi-component
+models](#multi-component-models). Then run the model's `performance.py` with
+MoLE's Python and `--deployment`, `--output` and, for speculative models,
+`--baseline` pointing to the staged baseline receipt. A speculative run needs
+the dataset share at `SHARED_DATASET_ARCHIVES`. Results use `model-report.json`;
+raw reports retain request and token timings.

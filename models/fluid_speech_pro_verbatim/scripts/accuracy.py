@@ -9,7 +9,7 @@ Run from /media/nvme/neat-tests/fluid_speech_pro_verbatim on a DevKit set up as 
         --limit 2000 \
         --output results/accuracy
 
-It writes results/accuracy/model-report.json. --limit 2000 is accuracy.samples in model.yaml, which CI passes.
+It writes results/accuracy/model-report.json. --limit 2000 is LibriSpeech's samples in model.yaml, which CI passes.
 
 Each recording of a split is transcribed on its own, in filename order, and scored against the dataset's own
 transcriptions with model_report.speech_error_rates: word and character error rates after the shared English

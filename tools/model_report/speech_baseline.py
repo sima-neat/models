@@ -65,8 +65,7 @@ def parse_args(script: str, description: str, argv: list[str] | None) -> argpars
 
     args.model_id = model_dir.name
     args.pins = pins
-    # accuracy.py caps every dataset at accuracy.samples, which CI passes as --limit.
-    args.limits = {name: pins[name].get("samples", declaration.get("samples")) for name in args.datasets}
+    args.limits = {name: pins[name].get("samples") for name in args.datasets}
 
     if not args.validate_only:
         for filename in OUTPUTS:

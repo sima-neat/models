@@ -140,6 +140,11 @@ options.preprocess.normalize.has_explicit_stats = True  # pixels / 255
   `infer()` call and the timed passes. The CPU work it needs, such as tokenization, is named after
   `Not timed:`. YOLO-World S reads the selected RGB image at its original size,
   prepares a 640×640 tensor on the CPU and times the text encoder and detector separately.
+- An LLM or VLM that MoLE measures has no model class. Its `main(argv=None) -> int` parses
+  `--deployment` and `--output`, a speculative one also `--baseline`, calls `measure` from
+  `model_report.generation_benchmark`, and returns 0 to `raise SystemExit(main())`, because no
+  `runpy` test reads its options. Every ordinary and every speculative one holds the same code,
+  which `tests/test_llima_benchmark.py` checks ([the shared module rule](../../../rules.md#benchmark)).
 - Speech recognition skips the image check. The shared measurement warms up on recordings
   and starts each transcription from fresh state. The script reads recordings with
   `model_inputs.fleurs` and measures with

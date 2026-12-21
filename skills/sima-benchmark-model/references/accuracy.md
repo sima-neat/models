@@ -3,7 +3,9 @@
 Accuracy asks how well the compiled model does its task, such as top-1 accuracy
 for a classifier or COCO mAP for a detector. It needs the model's own decoding
 and scoring, so a model's `scripts/accuracy.py` runs every compiled MPK of a
-build on the DevKit with PyNeat. Two other measurements are not accuracy:
+build on the DevKit with PyNeat. A language or vision-language model is scored
+with MoLE instead ([accuracy of an LLM or VLM](generation-accuracy.md)). Two
+other measurements are not accuracy:
 
 - Numerical fidelity compares the quantized model's numbers with the source
   model's during compilation, before the MLA compile. It is a numerical
@@ -14,7 +16,8 @@ build on the DevKit with PyNeat. Two other measurements are not accuracy:
 holds the full rules.
 
 [Dataset](#get-the-dataset) · [Script](#the-accuracy-script) ·
-[Metrics](#required-metrics) · [Baseline](#baseline)
+[Metrics](#required-metrics) · [Baseline](#baseline) ·
+[GenAI baseline](#genai-baseline)
 
 Build each input tensor as
 [Copy arrays into Neat tensors](performance-script.md#copy-arrays-into-neat-tensors)
@@ -62,9 +65,10 @@ folders, that folder is the dataset directory to pass.
 | `--resources <directory>` | when the compile declared supporting `runtime_files`, the profile's output folder with the same relative paths as the package |
 | `--output <directory>` | where the report goes |
 
-Every script also accepts `--limit <samples>` to score a subset, such as for a
-quick check. CI passes it only when `model.yaml` sets `accuracy.samples`, so
-compare a run with the same limit, or none when the field is unset.
+Every PyNeat script also accepts one `--limit <samples>` to score a subset, such
+as for a quick check. A MoLE script takes `--limit <source id>=<samples>` for
+each dataset. CI passes it only when the datasets in `model.yaml` set `samples`,
+so compare a run with the same limit, or none when the field is unset.
 
 The script lists the population its evaluation protocol scores, such as each
 image that has keypoint labels, in a fixed order. It passes the population and
@@ -78,8 +82,8 @@ size (speech recognition, below). A protocol that counts classes or pairs passes
 and scores each drawn one whole, so a DINO model's limit is a multiple of the
 50 images in an ImageNet class. Draw no subset any other way, such as the first
 n samples or a fixed number of classes, because `model.yaml` then no longer
-declares what the published score covers. Without `accuracy.samples`, CI fails
-an accuracy run when a dataset's `evaluated_samples` is below its
+declares what the published score covers. When a dataset sets no `samples`, CI fails
+an accuracy run when its `evaluated_samples` is below its
 `available_samples`, so count in `available_samples` the population the script
 draws from. Keep the limit at or below the dataset's sample count, because
 `sample` stops with an error when the dataset holds fewer; only the clamped
@@ -310,10 +314,15 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | FLEURS | automatic speech recognition | `wer` |
+| GSM8K | text generation | `gsm8k_exact_match` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
+| IFEval | text generation | `ifeval_prompt_strict_accuracy` |
 | LibriSpeech | automatic speech recognition | `wer` |
+| MMStar | visual question answering | `mmstar_accuracy` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
+| OCRBench | visual question answering | `ocrbench_accuracy` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
+| RealWorldQA | visual question answering | `realworldqa_accuracy` |
 | Scene Flow | depth estimation | `epe` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 | YFCC100M (SuperPoint Open keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
@@ -390,20 +399,20 @@ score uses a different protocol, declare a matched baseline before the first run
 
 A model packaged as a deployment folder has no ONNX to run on a host. Its
 `baseline_accuracy.py` takes no `--model-dir` and runs the pinned checkpoint in
-the precision the checkpoint declares, such as FP32 for Whisper or BF16 for a
-generative checkpoint published in BF16, and writes the same two files. Record
-that precision and the device type that ran it in `conditions`; a score from one
-device type does not establish the score on others. For free-running seq2seq speech models such as Whisper, bare
-greedy decoding can get trapped in a repetition loop on isolated recordings:
-in Whisper Medium on FLEURS, one of 647 recordings repeated until the decoder's
-last position, adding 216 errors and raising corpus WER from 0.048 to 0.062
-(above the quantized DevKit build's 0.048). Whisper's `baseline_accuracy.py`
-therefore uses OpenAI's standard decoding (beam size 5, timestamps, automatic
-language detection, and temperature fallback) over the same 30 s window and
-scorer, and sets `accuracy_gate: false` with a `note` because the deployment
-uses greedy decoding.
+the precision the checkpoint declares, such as FP32 for Whisper, and writes the
+same two files. An LLM or VLM runs in BF16 ([GenAI baseline](#genai-baseline)).
+Record that precision and the device type that ran it in `conditions`; a score
+from one device type does not establish the score on others. For free-running
+seq2seq speech models such as Whisper, bare greedy decoding can get trapped in a
+repetition loop on isolated recordings: in Whisper Medium on FLEURS, one of 647
+recordings repeated until the decoder's last position, adding 216 errors and
+raising corpus WER from 0.048 to 0.062 (above the quantized DevKit build's
+0.048). Whisper's `baseline_accuracy.py` therefore uses OpenAI's standard
+decoding (beam size 5, timestamps, automatic language detection, and temperature
+fallback) over the same 30 s window and scorer, and sets `accuracy_gate: false`
+with a `note` because the deployment uses greedy decoding.
 
-Run the baseline with the package versions `scripts/requirements-accuracy.txt`
+Run an ONNX baseline with the package versions `scripts/requirements-accuracy.txt`
 pins. A library that decodes or resizes images can change the pixels between
 releases. With Pillow 13.0.0 in place of 12.3.0 and every other package equal,
 the baseline of
@@ -420,3 +429,14 @@ The area under the pose error curve at 20° rose from 0.66475024 to 0.66489674.
 
 Before you record a speech baseline, read the transcripts with the most errors
 to verify that no recording hit a decoding failure or truncation.
+
+## GenAI baseline
+
+Run the model's `scripts/baseline_accuracy.py` on a BF16 GPU with the original
+source checkpoint. The deployment's quantized weights would measure a different
+reference. Supply one `--dataset name=directory` per declared dataset. Each
+directory holds the extracted archive and its `source.json`. The script reads
+the sample counts from `model.yaml`. Check the pinned revision before passing
+a local `--checkpoint`. Follow the [host setup and example](https://github.com/sima-neat/models/blob/main/docs/local-accuracy-development.md#genai-baseline).
+Check the sample counts and versions in `reference.json` before comparing
+with the DevKit. A run with `--validate-only` produces no scores.

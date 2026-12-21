@@ -68,7 +68,13 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    describes instead.
 5. For a new PyNeat model or an inference migration, follow
    [one inference pipeline](../../references/architecture.md#one-inference-pipeline).
-   Leave MoLE generation scripts on their existing benchmark path.
+   Leave MoLE generation scripts on their existing benchmark path: `performance.py` calls
+   `generation_benchmark.measure`, and `accuracy.py` passes the `--dataset` and `--limit` values
+   it receives to `genai_accuracy.evaluate` and names no dataset, split or sample count of its
+   own ([LLMs and VLMs](../../../docs/local-accuracy-development.md#llms-and-vlms)).
+
+   For every model, declare the accuracy datasets and each one's `samples` only in
+   `model.yaml`'s `accuracy` block ([sampling](../models-write-scripts/references/accuracy.md#sampling)).
 
    Write the [standalone class and CLI](../models-write-scripts/references/inference.md),
    with [Composing models](../models-write-scripts/references/inference.md#composing-models)

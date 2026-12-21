@@ -138,7 +138,7 @@ a DevKit has no Model Compiler.
 | `build_profiles` | the variants you can build, with each component's compiler `parameters` |
 | `numerical_fidelity` | optional comparison of the quantized model with its source during the build |
 | `accuracy`, `performance` | the DevKit stages the model declares |
-| `reference_metrics` | the scores the official model publishes |
+| `reference_metrics` | the source model's measured baseline scores, and any scores its authors published |
 
 ### Pin every input
 

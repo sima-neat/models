@@ -292,10 +292,12 @@ the introduction says, and check the change against every requirement they state
     `ModelOptions` that sets neither a preset nor `normalize.has_explicit_stats` nor
     `normalize.enable = AutoFlag.Off` (because Neat then does not normalize).
   - Verify `accuracy.py` and the baseline script draw samples through `subset.sample`
-    (or `fleurs.sample` for FLEURS alone). Check the limit for each dataset. Flag any hidden reduction in the
-    population, even when copied from another model. Report a script that, without `--limit`,
-    scores fewer samples than it writes as `available_samples` while `model.yaml` sets no
-    `accuracy.samples`.
+    (or `fleurs.sample` for FLEURS alone), or through `genai_accuracy.evaluate` for an LLM or
+    VLM. Check each dataset's `samples` against
+    [the sampling rules](../models-write-scripts/references/accuracy.md#sampling). Flag any
+    hidden reduction in the population, even when copied from another model. Report a script
+    that, without `--limit`, scores fewer samples than it writes as `available_samples`,
+    because `check-accuracy-samples` fails that run while the dataset sets no `samples`.
 - **Code.** Each changed script follows the [coding style](../../coding-style.md) and its guide under
   `../models-write-scripts/references/`. Model-specific code sits under
   `models/<model_id>/scripts/` and shared code under `tools/`
@@ -426,6 +428,8 @@ the introduction says, and check the change against every requirement they state
   comes with its command and output. Compare `reference.json` with the declared dataset, sample selection and `reference-metrics.yaml`.
   Verify the graph or checkpoint as described in the
   [baseline guide](../../../docs/local-accuracy-development.md#baseline).
+- **GenAI baseline.** Check the [baseline command](../../../docs/local-accuracy-development.md#genai-baseline)
+  and its output against the original checkpoint revision, dataset pins, sample counts and generation settings.
 - **Runner.** An elevated class or the on-demand market links the first run's
   **Compile runner** summary
   ([verify the result](../../../docs/runner-class-requests.md#verify-the-result-and-diagnose-failures)).

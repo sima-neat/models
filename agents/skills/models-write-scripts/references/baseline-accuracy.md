@@ -41,6 +41,12 @@ same `--dataset`, `--output` and `--validate-only` and writes the same two files
 precision and the device type that ran it in `conditions`; one run on one device does not
 establish the score on other GPUs.
 
+An LLM or VLM baseline pins its checkpoint's repository and revision and calls `run` from
+[`genai_reference.py`](../../../../tools/model_report/genai_reference.py), which reads the sample
+counts and image size from `model.yaml` and scores the same questions as `genai_accuracy.py`.
+It also takes `--checkpoint` for a local copy of the pinned revision. Follow the
+[GenAI baseline](../../../../docs/local-accuracy-development.md#genai-baseline) steps.
+
 When migrating a model's baseline, read its `--help` and docstring first. Preserve its dataset
 arguments, dependencies, sample count and any prepared inputs such as prompt embeddings. Check
 the sample IDs before attributing a score difference to quantization. A full split and a seeded

@@ -121,36 +121,33 @@ def measured_shortfalls(model_dir: str | Path, stage: str, profile_id: str, repo
 
 
 def accuracy_sample_shortfalls(model_dir: str | Path, report: dict[str, Any]) -> list[str]:
-    """Check that the run used the full split or the declared ONNX sample. Only a speech recognition model with
-    several datasets caps the sample at each split's size, as docs/metadata-schema.md describes."""
+    """Check that each dataset scored the samples its pin in model.yaml declares, or its full split without any."""
+    # model.py imports this module.
     from .model import load_model
 
     return _sample_shortfalls(load_model(model_dir), report)
 
 
 def _sample_shortfalls(model: dict[str, Any], report: dict[str, Any]) -> list[str]:
-    declared = model["accuracy"].get("samples")
-    if declared is not None and model["components"][0]["interface"]["format"] != "onnx":
-        # A deployment may exclude recordings outside its input window. Its own tests check those counts.
-        return []
-
-    # Speech models that score LibriSpeech beside FLEURS cap the sample so FLEURS stays whole; any other script
-    # stops when a dataset holds fewer than the sample.
-    capped = recognizes_speech(model) and len(model["accuracy"]["datasets"]) > 1
+    datasets = model["accuracy"]["datasets"]
+    onnx = model["components"][0]["interface"]["format"] == "onnx"
     shortfalls = []
     for name, result in report["datasets"].items():
+        declared = datasets.get(name, {}).get("samples")
+        if declared is not None and not onnx:
+            # A deployment may exclude recordings outside its input window. Its own tests check those counts.
+            continue
+
         evaluated, available = result["evaluated_samples"], result["available_samples"]
-        if declared is None:
-            expected = available
-        else:
-            expected = min(declared, available) if capped else declared
+        expected = available if declared is None else declared
         if evaluated != expected or evaluated > available:
             reason = (
-                "accuracy.samples in model.yaml must declare a subset"
+                "its samples in model.yaml must declare a subset"
                 if declared is None
-                else f"accuracy.samples in model.yaml declares {declared}"
+                else f"its samples in model.yaml is {declared}"
             )
             shortfalls.append(f"{name}: evaluated {evaluated} of {available} samples; {reason}")
+
     return shortfalls
 
 

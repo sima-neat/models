@@ -61,10 +61,18 @@ test('published scores are never reference scores, and a legacy FP32 baseline re
   assert.deepEqual(shownReferences(undefined), []);
 });
 
+test('a GenAI baseline is compared on its own dataset, whatever its precision', () => {
+  const gsm8k = {origin: 'baseline', dataset: {id: 'gsm8k', split: 'test'}, metrics: {gsm8k_exact_match: 0.85}, conditions: 'BF16 on GPU'};
+  assert.deepEqual(referenceScores([...reference, gsm8k], 'gsm8k'), {gsm8k_exact_match: 0.85});
+  assert.deepEqual(referenceScores([gsm8k], 'gsm8k', 'published'), {});
+  assert.deepEqual(shownReferences([gsm8k]), [gsm8k]);
+});
+
 test('a dataset compares with its baseline only', () => {
   assert.equal(comparisonOrigin({baseline: {matching_score: 0.28}}), 'baseline');
   assert.equal(comparisonOrigin({baseline: {}}), null);
   assert.equal(comparisonOrigin({published: {pose_auc_5: 0.3902}}), null);
+  assert.equal(comparisonOrigin({published: {pose_auc_5: 0.3902}, baseline: {matching_score: 0.28}}), 'baseline');
 });
 
 test('a difference is signed and in the score\'s display unit', () => {

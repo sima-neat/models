@@ -10,7 +10,7 @@ Set up the DevKit as in step 8 of docs/getting-started.md, then run from /media/
         --limit 2000 \
         --output results/accuracy
 
---limit 2000 is model.yaml's accuracy.samples, which CI passes. It writes results/accuracy/model-report.json.
+--limit 2000 is the dataset's samples in model.yaml, which CI passes. It writes results/accuracy/model-report.json.
 
 Evaluation protocol, after RF-DETR's COCO evaluation (https://github.com/roboflow/rf-detr) and the COCO detection
 evaluation (https://cocodataset.org/#detection-eval):

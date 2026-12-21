@@ -79,7 +79,7 @@ how it meets that need. Say what changed only where the reason does not already 
 - **Surgery:** <each rewrite and why the compiler or the MLA needs it, or none>
 - **Compile:** <weights, activations, and calibration per build profile, and each compiler option away from its default with its reason>
 - **Variants:** <each build profile and what sets it apart. A commented-out profile with its reason.>
-- **Accuracy:** <dataset and split scored>, judged against <the baseline | the published score (not ONNX) | no reference>. <For an ONNX model, the baseline's command and reviewed `reference-metrics.yaml`.> Published score, as a diagnostic, from [<page>](<pinned source URL>), measured at <its conditions>. <Whether the source model reports its score on this dataset.>
+- **Accuracy:** <dataset and split scored>, judged against <the baseline | the published score (not ONNX) | no reference>. <For a baseline, its command and reviewed `reference-metrics.yaml`.> Published score, as a diagnostic, from [<page>](<pinned source URL>), measured at <its conditions>. <Whether the source model reports its score on this dataset.>
 - **Builds:** every push | when it changes | on demand
 
 ```text

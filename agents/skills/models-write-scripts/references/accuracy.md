@@ -196,17 +196,21 @@ rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories
 
 - Score `subset.sample(population, args.limit)` from `model_inputs`. Without `--limit` that is the
   whole population. With it, every model draws the same seeded sample, and CI passes
-  `accuracy.samples` as `--limit`, so the draw decides the published score.
+  the datasets' `samples` as `--limit`, so the draw decides the published score.
+- Each entry of `accuracy.datasets` in `model.yaml` declares its own `samples`. A PyNeat script
+  takes one `--limit`, so every dataset that declares `samples` declares the same number
+  (`validate_benchmark_declarations` checks it), and a dataset without `samples` must be no larger
+  than that. A MoLE script takes one `--limit <name>=<count>` per dataset, so each may differ.
 - The population is every sample the protocol scores. A constant such as a fixed number of classes
   hides a subset from `model.yaml`.
 - A protocol that counts larger units passes those units to `subset.sample` and scores each drawn
-  unit whole. DINO draws ImageNet classes, so `accuracy.samples: 5000` scores 100 classes of 50
+  unit whole. DINO draws ImageNet classes, so `samples: 5000` scores 100 classes of 50
   images. Check the units before setting a limit. For example, SuperPoint's local `--limit`
   counts sequences and its report counts five pairs per sequence. Its declared run uses every
   sequence. A declared subset must use the same unit as `evaluated_samples`.
 - `available_samples` counts the population and `evaluated_samples` what was scored. A model whose
-  full split would run past the job limit sets
-  [`accuracy.samples`](../../../../docs/metadata-schema.md#accuracy).
+  full split would run past the job limit sets `samples` on its
+  [accuracy datasets](../../../../docs/metadata-schema.md#accuracy).
 
 ## Exceptions
 
@@ -222,6 +226,13 @@ rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories
   `speech_error_rates.error_rates`. It wraps the class's `transcribe` with
   `speech_timing.timed_transcribe()`. Bind the language with `functools.partial` only when
   the benchmark requires a specific prompt, as Nemotron does.
+- An LLM or VLM that MoLE scores has no model class. It parses `--deployment`, one
+  `--dataset <name>=<path>` per dataset, `--output`, and one `--limit <name>=<count>` per dataset
+  that sets `samples`, and passes them to `evaluate` from `model_report.genai_accuracy`. That
+  module draws each dataset's seeded subset with `subset.sample`, prompts, scores and saves the
+  report, so the script writes nothing on stdout. Every such script holds the same code, which
+  `tests/test_genai_accuracy.py` checks, and `tests/test_accuracy_selection.py` accepts the
+  `evaluate` call as its draw ([the shared module rule](../../../rules.md#benchmark)).
 - When accuracy needs the same host processing as calibration, import it from
   [`calibration.py`](calibration.md). Its compiler imports stay inside `prepare_calibration_data`,
   so the import works on a DevKit.
@@ -241,15 +252,16 @@ rows.append(coco_rows(model.detections(sample.tensors), record["id"], categories
 
 - `tests/test_accuracy_selection.py` fails a script that slices the first n or seeds its own
   `random.Random`.
-- `model-registry check-accuracy-samples` fails a run that scored fewer than `available_samples`
-  without `accuracy.samples`.
+- `model-registry check-accuracy-samples` fails a run when a dataset without `samples` scored
+  fewer than `available_samples`, or when an ONNX model's dataset scored a different number than
+  its `samples` declares.
 - Compare the old and new paths on the same package and inputs for every declared build before
   adopting a change ([`rules.md` "Benchmark"](../../../rules.md#benchmark)). For a scheduling
   change, compare ordered predictions with the synchronous path, every metric and report field,
   and end-to-end stage wall time including startup, preparation and scoring. Report prediction
   time and peak memory too. Keep the change only for equal predictions and a reproducible net gain.
 - Test the scheduling contract as [Accuracy scheduling](../../models-write-tests/references/model-tests.md#accuracy-scheduling)
-  says, and the [host imports](../../models-write-tests/references/model-tests.md#host-imports) the FP32
+  says, and the [host imports](../../models-write-tests/references/model-tests.md#host-imports) the
   baseline and a DevKit rely on.
 - Before changing a helper, check whether the [baseline script](baseline-accuracy.md)
   imports it.
