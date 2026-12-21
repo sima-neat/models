@@ -149,7 +149,8 @@ Choose the path before step 2:
    ignores the aspect ratio, and calibrating on images the DevKit never sends
    shifts the INT8 ranges.
 
-   [Quantize and compile](references/quantize_compile.md) covers PyTorch, dynamic
+   [Quantize and compile](references/quantize_compile.md) covers PyTorch,
+   fixed INT8 ranges for chosen outputs, dynamic
    shapes, calibration images, precision, QAT QDQ exports, memory errors, and the
    import API for other inputs. Done when `<build_dir>/<model_basename>/` holds
    the compiled `*_mpk.tar.gz` archive and `quantization_manifest.json`.
