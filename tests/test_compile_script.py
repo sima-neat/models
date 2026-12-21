@@ -14,12 +14,14 @@ import yaml
 from model_registry.errors import ValidationError
 from model_utils.compile import (
     CompileArguments,
+    audit_float32_single_mla_mpk,
     audit_single_mla_mpk,
     compiler_log_level,
     component_parameters,
     find_one_mpk,
     parse_arguments,
     read_mpk_manifest,
+    run_in_subprocess,
     temporary_build_dir,
 )
 
@@ -531,3 +533,37 @@ def test_audit_single_mla_mpk_rejects_another_layout_or_interface(tmp_path: Path
     with pytest.raises(RuntimeError) as raised:
         audit_single_mla_mpk(archive, input_bytes=INPUT_BYTES, output_bytes=OUTPUT_BYTES, output_kernel="pass_through")
     assert str(raised.value) == message
+
+
+def _subprocess_ok(marker: Path, value: str) -> None:
+    marker.write_text(value, encoding="utf-8")
+
+
+def _subprocess_fail() -> None:
+    raise ValueError("boom")
+
+
+def _subprocess_system_exit(code: int | None) -> None:
+    raise SystemExit(code)
+
+
+def test_audit_float32_single_mla_mpk_derives_float32_byte_sizes(tmp_path: Path) -> None:
+    files = {"model.elf": b"elf", "model_mpk.json": json.dumps(_single_mla_manifest("pass_through")).encode()}
+    archive = _write_mpk(tmp_path / "model_mpk.tar.gz", [], files)
+
+    audit_float32_single_mla_mpk(archive, {"images": [1, 3, 4, 4]}, [[1, 8], [1, 2]])
+    with pytest.raises(RuntimeError, match="MPK output interface mismatch"):
+        audit_float32_single_mla_mpk(archive, {"images": [1, 3, 4, 4]}, [[1, 9], [1, 2]])
+
+
+def test_run_in_subprocess_succeeds_and_turns_errors_or_zero_exit_into_runtime_error(tmp_path: Path) -> None:
+    marker = tmp_path / "done.txt"
+    run_in_subprocess(_subprocess_ok, marker=marker, value="ok")
+    assert marker.read_text(encoding="utf-8") == "ok"
+
+    with pytest.raises(RuntimeError, match="_subprocess_fail failed with exit code"):
+        run_in_subprocess(_subprocess_fail)
+
+    for code in (0, None):
+        with pytest.raises(RuntimeError, match="_subprocess_system_exit failed with exit code"):
+            run_in_subprocess(_subprocess_system_exit, code=code)

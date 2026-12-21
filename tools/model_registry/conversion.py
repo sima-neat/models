@@ -32,6 +32,8 @@ FIELDS = ("s3_bucket", "s3_key", "s3_version_id", "sha256", "size_bytes", "media
 FINGERPRINT_VERSION = 1
 # The conversion mechanics every convert.py may share: hashed only for a model whose conversion imports it.
 CONVERT_TOOLING = "tools/model_utils/convert.py"
+# Generic ONNX graph and export utilities: hashed only for a conversion or compile that imports them.
+ONNX_GRAPH_TOOLING = "tools/model_utils/onnx_graph.py"
 # Other stages' dependencies, which never reach the conversion environment.
 OTHER_STAGE_REQUIREMENTS = {"requirements-compile.txt", "requirements-accuracy.txt", "requirements-performance.txt"}
 # The low-level graph work of surgery.py, which conversion and compilation share: fingerprinted like surgery.py.
@@ -114,6 +116,8 @@ def conversion_fingerprint(root: Path, model: dict) -> str:
     paths = [scripts / "requirements-convert.txt"]
     if "model_utils.convert" in names:
         paths.append(root / CONVERT_TOOLING)
+    if "model_utils.onnx_graph" in names:
+        paths.append(root / ONNX_GRAPH_TOOLING)
     # A module beside convert.py or a stage helper counts only when imported: surgery.py imported by convert.py
     # counts, while unimported compile, benchmark, calibration and precision code does not. Anything else under
     # scripts/, such as an exporter patch or another helper package, always counts.

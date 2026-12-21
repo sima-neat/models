@@ -6,8 +6,10 @@ the run fingerprint, so a registry run with the same fingerprint means that stag
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,7 @@ from .benchmark_declarations import (
     benchmarked_profiles,
     recognizes_speech,
 )
-from .conversion import HELPER_PACKAGE, STAGE_HELPERS, SURGERY_HELPER, local_imports
+from .conversion import HELPER_PACKAGE, ONNX_GRAPH_TOOLING, STAGE_HELPERS, SURGERY_HELPER, local_imports
 from .dependencies import onnx_opset_version, resolve_benchmark_runtime, resolve_model_compiler
 from .errors import ValidationError
 from .model import CONVERSION_FILES, SCRIPTS_DIR, build_profile_for, compile_invocations_for, load_and_validate_model
@@ -46,6 +48,8 @@ INFERENCE_SCRIPT = "scripts/inference.py"
 # another module of that name.
 BENCHMARK_SIBLINGS = ("inference", "calibration")
 PACKAGE_INPUT_TOOLING = "tools/model_inputs/package.py"
+ACCURACY_HELPER_TOOLING = "tools/model_report/accuracy.py"
+PERFORMANCE_HELPER_TOOLING = "tools/model_report/performance.py"
 # Conversion produces the pinned source, the benchmarks and inference script consume the MPK, the baseline scripts
 # run the source on a host, the conversion, accuracy and performance helpers serve only their stages, and
 # utils/__init__.py holds only its docstring; none changes compilation. utils/compile_helpers.py and
@@ -159,6 +163,25 @@ def _file_digests(root: Path, required: list[str], optional: list[str] = ()) -> 
     return digests
 
 
+def _imports_module(paths: Iterable[Path], target: str) -> bool:
+    """Whether any Python file in paths imports the dotted module name target."""
+    for path in paths:
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except SyntaxError as exc:
+            raise ValidationError(f"{path}: cannot read its imports: {exc}") from exc
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                if any(alias.name == target or alias.name.startswith(f"{target}.") for alias in node.names):
+                    return True
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                if node.module == target or node.module.startswith(f"{target}."):
+                    return True
+                if any(f"{node.module}.{alias.name}" == target for alias in node.names):
+                    return True
+    return False
+
+
 def _compile_input_files(root: Path, model: dict[str, Any]) -> list[Path]:
     """Code the compile runs: the shared runner and the model's scripts."""
     candidates: list[Path] = []
@@ -168,13 +191,19 @@ def _compile_input_files(root: Path, model: dict[str, Any]) -> list[Path]:
             raise ValidationError(f"model compile input not found: {path}")
         candidates.append(path)
     model_dir = root / "models" / model["id"]
-    candidates.extend(
+    model_scripts = [
         item
         for item in (model_dir / SCRIPTS_DIR).rglob("*")
         if item.is_file()
         and item.suffix in {".py", ".sh"}
         and item.relative_to(model_dir).as_posix() not in NON_COMPILE_SCRIPTS
-    )
+    ]
+    candidates.extend(model_scripts)
+    if _imports_module((item for item in model_scripts if item.suffix == ".py"), "model_utils.onnx_graph"):
+        onnx_graph = root / ONNX_GRAPH_TOOLING
+        if not onnx_graph.is_file():
+            raise ValidationError(f"model compile input not found: {onnx_graph}")
+        candidates.append(onnx_graph)
     symlinks = sorted(item for item in candidates if item.is_symlink())
     if symlinks:
         relative = ", ".join(item.relative_to(root).as_posix() for item in symlinks)
@@ -331,6 +360,10 @@ def benchmark_fingerprint(
     required.extend(PERFORMANCE_TOOLING if stage == "performance" else ACCURACY_TOOLING)
     if "model_inputs.package" in imports:
         required.append(PACKAGE_INPUT_TOOLING)
+    if stage == "accuracy" and "model_report.accuracy" in imports:
+        required.append(ACCURACY_HELPER_TOOLING)
+    if stage == "performance" and "model_report.performance" in imports:
+        required.append(PERFORMANCE_HELPER_TOOLING)
     if "model_report.speech_timing" in imports:
         required.append(SPEECH_TIMING_TOOLING)
     native = model["components"][0]["interface"]["format"] == "huggingface"

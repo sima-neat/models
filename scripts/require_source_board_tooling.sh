@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 from model_registry.fingerprints import (
+    ACCURACY_HELPER_TOOLING,
     ACCURACY_TOOLING,
     DATASET_READER_TOOLING,
     FRAME_TOOLING,
@@ -28,6 +29,7 @@ from model_registry.fingerprints import (
     LLIMA_ACCURACY_TOOLING,
     LLIMA_PERFORMANCE_TOOLING,
     PACKAGE_INPUT_TOOLING,
+    PERFORMANCE_HELPER_TOOLING,
     PERFORMANCE_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_PERFORMANCE_TOOLING,
@@ -45,6 +47,8 @@ if sys.argv[2] == "llima":
 else:
     tooling.add(FRAME_TOOLING)
     tooling.add(PACKAGE_INPUT_TOOLING)
+    tooling.add(ACCURACY_HELPER_TOOLING)
+    tooling.add(PERFORMANCE_HELPER_TOOLING)
 
 
 def content(path: Path) -> bytes | None:

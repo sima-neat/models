@@ -93,11 +93,13 @@ def test_builds_author_wheel_and_vulcan_payload(tmp_path: Path) -> None:
         assert "model_registry/registry_http.py" in names
         assert "model_report/metrics.json" in names
         assert {"model_inputs/images.py", "model_inputs/frame.py"} <= names
+        assert {"model_report/accuracy.py", "model_report/performance.py"} <= names
         assert {
             "model_utils/__init__.py",
             "model_utils/compile.py",
             "model_utils/convert.py",
             "model_utils/fidelity.py",
+            "model_utils/onnx_graph.py",
         } <= names
         assert "model_registry/compile_script.py" not in names
         assert "model_registry/fidelity.py" not in names
@@ -128,8 +130,8 @@ import hashlib, io, json, sys, tarfile, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from model_registry import conversion, fetch
-import model_utils.compile, model_utils.convert, model_utils.fidelity
-for module in (model_utils.compile, model_utils.convert, model_utils.fidelity):
+import model_utils.compile, model_utils.convert, model_utils.fidelity, model_utils.onnx_graph
+for module in (model_utils.compile, model_utils.convert, model_utils.fidelity, model_utils.onnx_graph):
     assert Path(module.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve()), module.__file__
 assert 'model_registry.registry' not in sys.modules
 with tempfile.TemporaryDirectory() as tmp:

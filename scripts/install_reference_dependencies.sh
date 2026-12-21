@@ -12,7 +12,7 @@ case "$1" in
       sed '/^onnxruntime==/d' "$requirements" > "$RUNNER_TEMP/accuracy.txt"
       extra=(-r "$RUNNER_TEMP/accuracy.txt")
     fi
-    python -m pip install . -r tools/model_report/requirements-onnx-baseline.txt "${extra[@]}"
+    python -m pip install . -r tools/model_report/requirements-onnx-baseline.txt ${extra[@]+"${extra[@]}"}
     python - <<'PYTHON'
 import onnxruntime as ort
 if "CUDAExecutionProvider" not in ort.get_available_providers():

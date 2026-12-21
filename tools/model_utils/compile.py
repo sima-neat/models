@@ -12,10 +12,12 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
+import multiprocessing
 import os
 import tarfile
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -131,11 +133,7 @@ def _model_paths(
 
 
 def component_parameters(model_dir: Path, profile_id: str, component_id: str) -> dict[str, Any]:
-    """One component's parameters in a build profile, as model.yaml declares them.
-
-    Raises:
-        ValidationError: model.yaml declares no such build profile, or the profile has no such component.
-    """
+    """Return one component's parameters in a build profile, raising ValidationError if undeclared."""
     _, binding = profile_component_for(load_model(model_dir), profile_id, component_id)
     return binding["parameters"]
 
@@ -154,11 +152,7 @@ def temporary_build_dir() -> Iterator[Path]:
 
 
 def find_one_mpk(directory: Path) -> Path:
-    """The one *_mpk.tar.gz the compiler wrote into directory.
-
-    Raises:
-        RuntimeError: directory holds no MPK or more than one.
-    """
+    """Return the one *_mpk.tar.gz the compiler wrote into directory, raising RuntimeError otherwise."""
     archives = sorted(directory.glob("*_mpk.tar.gz"))
     if len(archives) != 1:
         raise RuntimeError(f"expected one MPK in {directory}, found {[archive.name for archive in archives]}")
@@ -186,15 +180,7 @@ def read_mpk_manifest(archive: Path) -> tuple[list[str], dict[str, Any]]:
 def audit_single_mla_mpk(
     archive: Path, *, input_bytes: dict[str, int], output_bytes: list[int], output_kernel: str
 ) -> None:
-    """Require the whole network on one MLA segment, with no host code, and the declared interface.
-
-    The MPK must hold one MLA plugin and one ELF, no host plugin, and no shared object. Its manifest must
-    name each input once with the size input_bytes gives it, and its last plugin must run output_kernel and
-    return output_bytes in order. The caller states its interface and the kernel its precision ends in.
-
-    Raises:
-        RuntimeError: the archive is unsafe or has another layout or interface.
-    """
+    """Require one MLA plugin, one ELF, no host plugin or shared object, and the declared interface and kernel."""
     names, manifest = read_mpk_manifest(archive)
     elfs = [name for name in names if name.endswith(".elf")]
     shared_objects = [name for name in names if name.endswith(".so") or ".so." in name]
@@ -221,3 +207,39 @@ def audit_single_mla_mpk(
     outputs = [node.get("size") for node in terminal.get("output_nodes", [])]
     if outputs != output_bytes:
         raise RuntimeError(f"MPK output interface mismatch: {outputs}")
+
+
+def audit_float32_single_mla_mpk(
+    archive: Path,
+    input_shapes: Mapping[str, Sequence[int]],
+    output_shapes: Sequence[Sequence[int]],
+    *,
+    output_kernel: str = "pass_through",
+) -> None:
+    """Require one MLA segment with no host fallback and the float32 interface implied by input_shapes/output_shapes."""
+    input_bytes = {name: math.prod(shape) * 4 for name, shape in input_shapes.items()}
+    output_bytes = [math.prod(shape) * 4 for shape in output_shapes]
+    audit_single_mla_mpk(archive, input_bytes=input_bytes, output_bytes=output_bytes, output_kernel=output_kernel)
+
+
+def _run_subprocess_worker(target: Callable[..., Any], arguments: dict[str, Any]) -> None:
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s", force=True)
+    # AFE can raise SystemExit(None) or SystemExit(0) on fatal error, which must not make the worker exit 0.
+    try:
+        target(**arguments)
+    except BaseException as error:
+        raise RuntimeError(f"{target.__name__} failed") from error
+
+
+def run_in_subprocess(target: Callable[..., Any], **kwargs: Any) -> None:
+    """Run a module-level compile step in a fresh spawned process so compiler memory is released on exit."""
+    name = target.__name__
+    logging.info("Starting %s", name)
+    process = multiprocessing.get_context("spawn").Process(
+        name=name, target=_run_subprocess_worker, args=(target, kwargs)
+    )
+    process.start()
+    process.join()
+    if process.exitcode != 0:
+        raise RuntimeError(f"{name} failed with exit code {process.exitcode}")
+    logging.info("Completed %s", name)

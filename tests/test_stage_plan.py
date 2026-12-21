@@ -13,6 +13,7 @@ from model_registry.compile_matrix import build_matrix
 from model_registry.dependencies import resolve_model_compiler
 from model_registry.errors import ValidationError
 from model_registry.fingerprints import (
+    ACCURACY_HELPER_TOOLING,
     ACCURACY_TOOLING,
     BENCHMARK_RUN_TYPES,
     BOARD_STAGE_TOOLING,
@@ -20,6 +21,7 @@ from model_registry.fingerprints import (
     FIDELITY_TOOLING,
     FRAME_TOOLING,
     PACKAGE_INPUT_TOOLING,
+    PERFORMANCE_HELPER_TOOLING,
     PERFORMANCE_TOOLING,
     benchmark_fingerprint,
     compile_fingerprint,
@@ -475,6 +477,8 @@ def stage_repository(tmp_path: Path) -> Path:
         *PERFORMANCE_TOOLING,
         FRAME_TOOLING,
         PACKAGE_INPUT_TOOLING,
+        ACCURACY_HELPER_TOOLING,
+        PERFORMANCE_HELPER_TOOLING,
         *ACCURACY_TOOLING,
     ):
         destination = repository / relative

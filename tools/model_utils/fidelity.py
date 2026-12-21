@@ -27,23 +27,7 @@ def compare_with_onnx(
     input_name: str,
     output_names: Sequence[str],
 ) -> list[dict[str, tuple[np.ndarray, np.ndarray]]]:
-    """Run each sample through the ONNX source and the quantized graph, and pair their outputs.
-
-    Args:
-        onnx_path: The ONNX the quantized graph is compared with.
-        quantized: The quantized Model Compiler model.
-        samples: The preprocessed samples as the compiler takes them: float32, channels last, without the batch
-            axis. The ONNX receives each one channels first.
-        input_name: The graph's one input.
-        output_names: The name the report gives each ONNX output, in the graph's output order.
-
-    Returns:
-        One entry per sample, in order. Each maps an output name to its ONNX value and its quantized value.
-
-    Raises:
-        ValueError: output_names does not name every ONNX output.
-        RuntimeError: no quantized output, or more than one, matches an ONNX output.
-    """
+    """Run each NHWC float32 sample through the NCHW ONNX source and quantized graph and pair outputs by name."""
     import onnxruntime
     from afe.apis.defines import InputName
 
@@ -90,19 +74,7 @@ def write_fidelity_report(
     reference: str = "ONNX source (ONNX Runtime)",
     candidate: str = "Quantized AFE graph (JAX execute)",
 ) -> dict[str, Any]:
-    """Write the build's fidelity.json into output_dir, which must exist, and print each output's agreement.
-
-    Args:
-        model_dir: The model's folder. Its model.yaml declares numerical_fidelity.
-        profile_id: The build profile that was compiled.
-        compared: One entry per fidelity sample, as compare_with_onnx returns them.
-        output_dir: The build's output directory.
-        reference: What computed the expected values.
-        candidate: What computed the actual values.
-
-    Returns:
-        The report it wrote.
-    """
+    """Write fidelity.json into output_dir, print each output's agreement, and return the report."""
     model = load_model(model_dir)
     report = fidelity_report(
         model["id"], profile_id, model["numerical_fidelity"], compared, reference=reference, candidate=candidate
@@ -120,6 +92,24 @@ def write_fidelity_report(
     return report
 
 
+def measure_fidelity(
+    model_dir: Path,
+    source: Path,
+    quantized: Any,
+    profile_id: str,
+    samples: Iterable[np.ndarray],
+    input_name: str,
+    output_names: Sequence[str],
+    output_dir: Path,
+    *,
+    reference: str = "ONNX source (ONNX Runtime)",
+    candidate: str = "Quantized AFE graph (JAX execute)",
+) -> dict[str, Any]:
+    """Compare a single-input quantized graph with its ONNX source and write fidelity.json into output_dir."""
+    compared = compare_with_onnx(source, quantized, samples, input_name, output_names)
+    return write_fidelity_report(model_dir, profile_id, compared, output_dir, reference=reference, candidate=candidate)
+
+
 def fidelity_report(
     model_id: str,
     profile_id: str,
@@ -129,25 +119,7 @@ def fidelity_report(
     reference: str,
     candidate: str,
 ) -> dict[str, Any]:
-    """The numerical fidelity report of one build, laid out as schemas/numerical-fidelity.schema.json requires.
-
-    Each metric covers one output over every sample: the cosine similarity, the RMS error divided by the
-    expected values' RMS, and the mean and the largest absolute error.
-
-    Args:
-        model_id: The model the build belongs to.
-        profile_id: The build profile that was compiled.
-        fidelity: The numerical_fidelity section of model.yaml.
-        compared: One entry per fidelity sample, in selection order. Each maps an output name, in the order the
-            report lists the metrics, to its expected value from the reference and its actual value from the
-            candidate.
-        reference: What computed the expected values, such as "ONNX source (ONNX Runtime)".
-        candidate: What computed the actual values, such as "Quantized AFE graph (JAX execute)".
-
-    Raises:
-        ValueError: compared is empty, or its samples name different outputs.
-        RuntimeError: an output's expected and actual values differ in shape or hold a non-finite value.
-    """
+    """Compute per-output cosine similarity, normalized RMSE, MAE, and max error per numerical-fidelity.schema.json."""
     if not compared:
         raise ValueError("a fidelity report needs at least one compared sample")
     names = list(compared[0])

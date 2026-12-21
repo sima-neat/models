@@ -23,6 +23,7 @@ ALTERNATIVES = {
     "quantize.py": {"quantization_config", "apply_mixed_precision"},
 }
 COMPILER_PACKAGES = {"afe", "sima_utils"}
+LEAN_CONVERSION_BLOCKED = {"calibration", "PIL", "onnxsim", "onnxruntime"}
 COMPILER_METHODS = {"quantize", "compile", "execute"}
 NON_COMPILER_COMPILE_OWNERS = {"re", "regex", "torch"}
 
@@ -93,12 +94,19 @@ def interface_violations(scripts_dir: Path) -> list[str]:
         if relative == "quantize.py":
             if imports_compiler_at_module_level(tree):
                 violations.append(f"{relative}: keep compiler imports inside functions or TYPE_CHECKING")
+            leaked = sorted(_imported_roots(tree.body) & LEAN_CONVERSION_BLOCKED)
+            if leaked:
+                violations.append(f"{relative}: defer lean-conversion-unsafe top-level imports {leaked}")
         elif relative != "compile.py":
             if imports_compiler(tree):
                 violations.append(f"{relative}: keep compiler imports in compile.py or quantize.py")
             calls = compiler_method_calls(tree)
             if calls:
                 violations.append(f"{relative}: keep compiler calls ({', '.join(calls)}) in compile.py or quantize.py")
+            if relative == "utils/compile_helpers.py":
+                leaked = sorted(_imported_roots(tree.body) & LEAN_CONVERSION_BLOCKED)
+                if leaked:
+                    violations.append(f"{relative}: defer lean-conversion-unsafe top-level imports {leaked}")
 
         functions = [node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
         has_guard = any(_is_main_guard(node) for node in tree.body)

@@ -560,3 +560,152 @@ def test_package_stages_renamed_archives_of_several_components(tmp_path):
     with model_package("demo", {"text_encoder": encoder, "detector": detector}) as package:
         assert (package / "demo_staged_text_encoder_mpk.tar.gz").samefile(encoder)
         assert (package / "demo_staged_detector_mpk.tar.gz").samefile(detector)
+
+
+def test_load_frame_picks_a_reproducible_720p_frame(tmp_path: Path) -> None:
+    import cv2
+    from model_inputs.frame import load_frame
+
+    images_dir = tmp_path / "val2017"
+    images_dir.mkdir()
+    for name, color in (("a.jpg", (255, 0, 0)), ("b.jpg", (0, 255, 0))):
+        assert cv2.imwrite(str(images_dir / name), np.full((240, 320, 3), color, np.uint8))
+
+    first_path, first_frame = load_frame(tmp_path, "val2017")
+    second_path, second_frame = load_frame(tmp_path, "val2017")
+    assert first_path == second_path
+    assert first_frame.shape == (FRAME_HEIGHT, FRAME_WIDTH, 3)
+    np.testing.assert_array_equal(first_frame, second_frame)
+
+    with pytest.raises(SystemExit, match="has no \\*.png images"):
+        load_frame(tmp_path, "val2017", "*.png")
+
+
+def test_report_stage_helpers_import_without_pyneat_cv2_or_numpy() -> None:
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    code = """
+import builtins
+blocked = {"pyneat", "cv2", "numpy", "afe", "sima_utils"}
+real_import = builtins.__import__
+def guard(name, *args, **kwargs):
+    if name.partition(".")[0] in blocked:
+        raise ImportError(f"blocked import: {name}")
+    return real_import(name, *args, **kwargs)
+builtins.__import__ = guard
+import model_report.accuracy as a
+import model_report.performance as p
+assert hasattr(a, "RunnerQueue") and hasattr(a, "prefetched") and hasattr(a, "save_accuracy_report")
+assert hasattr(p, "parse_performance_args") and hasattr(p, "parse_multi_performance_args")
+"""
+    env = {**os.environ, "PYTHONPATH": str(root / "tools")}
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_report_stage_helpers_parsers_mpks_queue_prefetch_and_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    from model_report.accuracy import (
+        RunnerQueue,
+        log_progress,
+        parse_accuracy_args,
+        parse_mpk,
+        prefetched,
+        save_accuracy_report,
+    )
+    from model_report.performance import (
+        parse_mpks,
+        parse_multi_performance_args,
+        parse_performance_args,
+    )
+
+    perf = parse_performance_args(
+        "Perf.", ["--mpk", "m.tar.gz", "--dataset", f"coco={tmp_path}", "--output", str(tmp_path / "out")]
+    )
+    assert perf.mpk == Path("m.tar.gz") and perf.dataset_id == "coco" and perf.dataset_dir == tmp_path
+
+    multi = parse_multi_performance_args(
+        "Multi.",
+        [
+            "--mpk",
+            "backbone=a.tar.gz",
+            "--mpk",
+            "decoder=b.tar.gz",
+            "--dataset",
+            f"coco={tmp_path}",
+            "--output",
+            str(tmp_path),
+        ],
+    )
+    assert parse_mpks(multi.mpk, ("backbone", "decoder")) == {
+        "backbone": Path("a.tar.gz"),
+        "decoder": Path("b.tar.gz"),
+    }
+
+    acc = parse_accuracy_args(
+        "Acc.", ["--mpk", "model=m.tar.gz", "--dataset", f"coco={tmp_path}", "--output", str(tmp_path), "--limit", "5"]
+    )
+    assert parse_mpk(acc.mpk) == Path("m.tar.gz") and acc.limit == 5
+
+    with pytest.raises(SystemExit, match="model=<path>"):
+        parse_mpk(["other=m.tar.gz"])
+    with pytest.raises(SystemExit, match="duplicate"):
+        parse_mpks(["a=1", "a=2"], ("a",))
+
+    assert list(prefetched(lambda x: x * 2, [1, 2, 3, 4], workers=2, prefetch=2)) == [2, 4, 6, 8]
+
+    closed = []
+
+    class FakeRunner:
+        def __init__(self) -> None:
+            self.items: list[list[int]] = []
+
+        def push(self, tensors: list[int]) -> bool:
+            self.items.append(tensors)
+            return True
+
+        def pull(self, timeout_ms: int) -> SimpleNamespace:
+            return SimpleNamespace(tensors=self.items.pop(0))
+
+        def close_input(self) -> None:
+            pass
+
+        def close(self) -> None:
+            closed.append(True)
+
+    fake_model = SimpleNamespace(build=lambda tensors, run_options: FakeRunner())
+    options = SimpleNamespace(queue_depth=2)
+    with RunnerQueue(fake_model, options) as queue:
+        queue.push(10, "first")
+        queue.push([20, 30], "second")
+        assert queue.full
+        assert queue.pull()[0] == "first"
+        item, sample = queue.pull()
+        assert item == "second" and sample.tensors == [20, 30]
+        queue.close_input()
+    assert closed == [True]
+
+    log_progress(1, 2, 0.0)
+    monkeypatch.setitem(sys.modules, "pyneat", SimpleNamespace(__version__="0.6.2", build_info=lambda: {}))
+    report = save_accuracy_report(
+        tmp_path / "rep",
+        "coco-2017-val",
+        {"coco_map": 0.4},
+        split="val2017",
+        evaluated_samples=10,
+        available_samples=5000,
+        details={"inference_seconds": 1.5},
+    )
+    doc = json.loads((tmp_path / "rep" / "model-report.json").read_text(encoding="utf-8"))
+    assert report.document == doc
+    assert doc["datasets"]["coco-2017-val"]["metrics"]["coco_map"] == 0.4

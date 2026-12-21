@@ -1080,3 +1080,23 @@ def test_convert_calls_the_surgery_of_a_model_that_has_one():
             surgery_outside_conversion.add(scripts.parent.name)
 
     assert not surgery_outside_conversion
+
+
+def test_onnx_graph_tooling_invalidates_only_importing_conversions(repository):
+    model = load_and_validate_model(repository / "models/yolo26x")
+    onnx_graph = repository / conversion.ONNX_GRAPH_TOOLING
+
+    # Without importing model_utils.onnx_graph, editing it does not change conversion_fingerprint.
+    convert_path = repository / "models/yolo26x/scripts/convert.py"
+    surgery_path = repository / "models/yolo26x/scripts/surgery.py"
+    convert_path.write_text("def validate_source(s): pass\ndef convert(s, o): pass\ndef main(): pass\n")
+    surgery_path.write_text("def prepare_model(s, o): pass\n")
+    before_plain = conversion.conversion_fingerprint(repository, model)
+    onnx_graph.write_text(onnx_graph.read_text(encoding="utf-8") + "\n# edit 1\n", encoding="utf-8")
+    assert conversion.conversion_fingerprint(repository, model) == before_plain
+
+    # Once convert.py (or an imported surgery.py) imports model_utils.onnx_graph, editing it invalidates conversion.
+    convert_path.write_text("from model_utils.onnx_graph import validate_export\n" + convert_path.read_text())
+    before_imported = conversion.conversion_fingerprint(repository, model)
+    onnx_graph.write_text(onnx_graph.read_text(encoding="utf-8") + "\n# edit 2\n", encoding="utf-8")
+    assert conversion.conversion_fingerprint(repository, model) != before_imported

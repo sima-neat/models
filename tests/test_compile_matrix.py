@@ -1467,3 +1467,64 @@ def test_a_benchmark_that_imports_no_inference_needs_none(tmp_path: Path) -> Non
 
     for stage in ("performance", "accuracy"):
         benchmark_fingerprint(tmp_path, model, "w8a8", builds, stage)
+
+
+def test_onnx_graph_tooling_invalidates_only_importing_onnx_compiles(model_repository: Path) -> None:
+    from model_registry.conversion import ONNX_GRAPH_TOOLING
+
+    onnx_graph = model_repository / ONNX_GRAPH_TOOLING
+    onnx_graph.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / ONNX_GRAPH_TOOLING, onnx_graph)
+
+    # alpha imports model_utils.onnx_graph from compile.py; bravo does not.
+    (model_repository / "models/alpha/scripts/compile.py").write_text(
+        "from model_utils.onnx_graph import GraphIndex\n", encoding="utf-8"
+    )
+    # Also stage a huggingface (LLiMa) model to prove it is never affected.
+    shutil.copytree(ROOT / "models/qwen3_5_0_8b", model_repository / "models/qwen3_5_0_8b")
+
+    alpha_before = _fingerprint(model_repository, "alpha", COMPILER_VERSION)
+    bravo_before = _fingerprint(model_repository, "bravo", COMPILER_VERSION)
+    llama_before = _fingerprint(model_repository, "qwen3_5_0_8b", COMPILER_VERSION)
+
+    onnx_graph.write_text(onnx_graph.read_text(encoding="utf-8") + "\n# graph util edit\n", encoding="utf-8")
+
+    assert _fingerprint(model_repository, "alpha", COMPILER_VERSION) != alpha_before
+    assert _fingerprint(model_repository, "bravo", COMPILER_VERSION) == bravo_before
+    assert _fingerprint(model_repository, "qwen3_5_0_8b", COMPILER_VERSION) == llama_before
+
+
+def test_stage_helper_tooling_invalidates_only_its_own_importing_stage(tmp_path: Path) -> None:
+    from model_registry.fingerprints import ACCURACY_HELPER_TOOLING, PERFORMANCE_HELPER_TOOLING
+
+    _stage_repository(tmp_path)
+    for rel in (ACCURACY_HELPER_TOOLING, PERFORMANCE_HELPER_TOOLING):
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / rel, dst)
+
+    # Clear yolo26n imports of the shared helpers so yolo26n acts as the non-importing control model.
+    (tmp_path / "models/yolo26n/scripts/performance.py").write_text("import json\n", encoding="utf-8")
+    (tmp_path / "models/yolo26n/scripts/accuracy.py").write_text("import json\n", encoding="utf-8")
+
+    before = _stage_fingerprints(tmp_path)
+
+    acc_file = tmp_path / ACCURACY_HELPER_TOOLING
+    acc_file.write_text(acc_file.read_text(encoding="utf-8") + "\n# accuracy helper edit\n", encoding="utf-8")
+    after_acc = _stage_fingerprints(tmp_path)
+    assert after_acc["resnet_18", "accuracy"] != before["resnet_18", "accuracy"]
+    assert after_acc["resnet_18", "performance"] == before["resnet_18", "performance"]
+    assert after_acc["resnet_18", "compile"] == before["resnet_18", "compile"]
+    assert after_acc["resnet_18", "conversion"] == before["resnet_18", "conversion"]
+    assert after_acc["yolo26n", "accuracy"] == before["yolo26n", "accuracy"]
+    assert after_acc["yolo26n", "performance"] == before["yolo26n", "performance"]
+
+    perf_file = tmp_path / PERFORMANCE_HELPER_TOOLING
+    perf_file.write_text(perf_file.read_text(encoding="utf-8") + "\n# performance helper edit\n", encoding="utf-8")
+    after_perf = _stage_fingerprints(tmp_path)
+    assert after_perf["resnet_18", "performance"] != after_acc["resnet_18", "performance"]
+    assert after_perf["resnet_18", "accuracy"] == after_acc["resnet_18", "accuracy"]
+    assert after_perf["resnet_18", "compile"] == after_acc["resnet_18", "compile"]
+    assert after_perf["resnet_18", "conversion"] == after_acc["resnet_18", "conversion"]
+    assert after_perf["yolo26n", "performance"] == after_acc["yolo26n", "performance"]
+    assert after_perf["yolo26n", "accuracy"] == after_acc["yolo26n", "accuracy"]

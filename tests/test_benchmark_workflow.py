@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from model_registry.fingerprints import (
+    ACCURACY_HELPER_TOOLING,
     ACCURACY_TOOLING,
     DATASET_READER_TOOLING,
     FRAME_TOOLING,
@@ -18,6 +19,7 @@ from model_registry.fingerprints import (
     LLIMA_ACCURACY_TOOLING,
     LLIMA_PERFORMANCE_TOOLING,
     PACKAGE_INPUT_TOOLING,
+    PERFORMANCE_HELPER_TOOLING,
     PERFORMANCE_TOOLING,
     SPEECH_ACCURACY_TOOLING,
     SPEECH_PERFORMANCE_TOOLING,
@@ -1417,6 +1419,10 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
         ("scripts/install_mole_benchmark_runtime.sh", "llima", True),
         ("tools/model_inputs/frame.py", "core", True),
         ("tools/model_inputs/package.py", "core", True),
+        ("tools/model_report/accuracy.py", "core", True),
+        ("tools/model_report/accuracy.py", "llima", False),
+        ("tools/model_report/performance.py", "core", True),
+        ("tools/model_report/performance.py", "llima", False),
         ("tools/model_inputs/frame.py", "llima", False),
         ("tools/model_report/speech_error_rates.py", "core", True),
         ("tools/model_report/speech_performance.py", "core", True),
@@ -1444,6 +1450,8 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
         *SPEECH_PERFORMANCE_TOOLING,
         *DATASET_READER_TOOLING.values(),
         PACKAGE_INPUT_TOOLING,
+        ACCURACY_HELPER_TOOLING,
+        PERFORMANCE_HELPER_TOOLING,
         FRAME_TOOLING,
         GENAI_TRANSCRIPTION_TOOLING,
         SPEECH_TIMING_TOOLING,
