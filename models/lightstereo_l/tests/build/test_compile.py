@@ -286,10 +286,12 @@ def test_bf16_regions_belong_to_a_w8a8_profile_named_mixed(
 
 @pytest.mark.parametrize(("bf16_softmaxes", "accepted"), [(2, True), (1, False)])
 def test_mixed_build_fails_when_the_compiler_ignores_the_bf16_marks(
-    bf16_softmaxes: int, accepted: bool, load_script: Callable[[str], ModuleType]
+    bf16_softmaxes: int, accepted: bool, quantize: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    compile_module = load_script("compile")
-    bf16 = compile_module.QuantizationPrecision.BFLOAT_16
+    bf16 = "bfloat16"
+    monkeypatch.setitem(
+        sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=SimpleNamespace(BFLOAT_16=bf16))
+    )
 
     def node(operation: str, precision: object) -> SimpleNamespace:
         config = SimpleNamespace(quantization_precision=SimpleNamespace(value=precision))
@@ -300,10 +302,10 @@ def test_mixed_build_fails_when_the_compiler_ignores_the_bf16_marks(
     quantized = SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: nodes))
 
     if accepted:
-        compile_module.require_mixed_precision(quantized)
+        quantize.require_mixed_precision(quantized)
     else:
         with pytest.raises(RuntimeError, match="both read-out softmaxes"):
-            compile_module.require_mixed_precision(quantized)
+            quantize.require_mixed_precision(quantized)
 
 
 def _mpk_manifest(compile_module: ModuleType) -> dict:

@@ -1,5 +1,5 @@
-"""How NetVLAD is quantized: the Model Compiler configuration for each precision, and the INT8 encoder a W8A8 build
-marks.
+"""How NetVLAD is quantized: the Model Compiler configuration for each precision, the INT8 encoder a W8A8 build marks,
+and the post-quantization check that verifies AFE kept those encoder convolutions in INT8.
 
 compile.py imports this module, and no other stage does. Every build calibrates: AFE has no BF16 Sqrt, so even with
 BF16 activations the VLAD norm's Sqrt runs as an INT8 lookup table whose input range Histogram MSE measures.
@@ -12,19 +12,25 @@ bf16_regions: [pooling]). INT8 activations from conv5_3 on drop the descriptor t
 from __future__ import annotations
 
 import copy
+import logging
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import onnx
 from model_utils.compile import component_parameters
-from surgery import ENCODER_SCOPE
+from surgery import ENCODER_CONFIG, ENCODER_SCOPE
 from utils.compile_helpers import annotate_precision
 
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
 
+# Importing afe installs a root handler at WARNING, so the recipe logs through its own INFO logger.
+LOG = logging.getLogger("netvlad.quantize")
+LOG.setLevel(logging.INFO)
 MODEL_DIR = Path(__file__).resolve().parents[1]
 COMPONENT_ID = "model"
+ENCODER_CONVOLUTIONS = sum(item != "M" for item in ENCODER_CONFIG)
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
@@ -96,3 +102,22 @@ def encoder_marks(model: onnx.ModelProto) -> dict[str, str]:
     marks[encoder[-1].name] = "bfloat16"
 
     return marks
+
+
+def require_mixed_precision(quantized: Any) -> None:
+    """Fail unless AFE ran exactly the encoder's convolutions before conv5_3 in INT8, as the marks ask."""
+    from afe.core.configs import QuantizationPrecision
+
+    # The quantized model keeps its network private, and AFE renames every node, so count by operation.
+    counts = Counter(
+        type(node.ir.operation).__name__
+        for node in quantized._net.iter_nodes_recursive()
+        if getattr(node.ir, "quant_config", None) is not None
+        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.INT_8
+    )
+    LOG.info("INT8 operations: %s", dict(sorted(counts.items())))
+    if counts["ConvAddActivationOp"] != ENCODER_CONVOLUTIONS - 1:
+        raise RuntimeError(
+            f"expected the encoder's {ENCODER_CONVOLUTIONS - 1} convolutions before conv5_3 in INT8, "
+            f"found {dict(counts)}"
+        )

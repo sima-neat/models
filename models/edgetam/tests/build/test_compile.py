@@ -363,11 +363,16 @@ def test_calibration_data_stacks_each_input_channels_last_in_sample_order(calibr
         assert data[name][:, ..., 0].reshape(3, -1)[:, 0].tolist() == [0, 1, 2]
 
 
-def test_a_build_fails_when_a_listed_gelu_does_not_run_in_int8(compiler: ModuleType) -> None:
-    gelu, count = type("GeluOp", (), {}), compiler.INT8_GELUS["image_encoder"][1]
+def test_a_build_fails_when_a_listed_gelu_does_not_run_in_int8(
+    quantize: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=SimpleNamespace(INT_8="int8"))
+    )
+    gelu, count = type("GeluOp", (), {}), quantize.INT8_GELUS["image_encoder"][1]
 
     def quantized(int8: int) -> SimpleNamespace:
-        precisions = [compiler.QuantizationPrecision.INT_8] * int8 + ["bfloat16"] * (count - int8)
+        precisions = ["int8"] * int8 + ["bfloat16"] * (count - int8)
         nodes = [
             SimpleNamespace(
                 ir=SimpleNamespace(
@@ -379,9 +384,9 @@ def test_a_build_fails_when_a_listed_gelu_does_not_run_in_int8(compiler: ModuleT
         ]
         return SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: iter(nodes)))
 
-    compiler.require_int8_gelus(quantized(count), "image_encoder")
+    quantize.require_int8_gelus(quantized(count), "image_encoder")
     with pytest.raises(RuntimeError, match=f"{count - 1} of {count} image_encoder GELUs"):
-        compiler.require_int8_gelus(quantized(count - 1), "image_encoder")
+        quantize.require_int8_gelus(quantized(count - 1), "image_encoder")
 
 
 def _mpk_manifest(compiler: ModuleType, component: str) -> dict:

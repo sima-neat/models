@@ -2,10 +2,11 @@
 
 `compile.py` lets a reader follow the whole Model Compiler (AFE) workflow for one build profile in
 one clean file: load the ONNX, quantize, check, compile and audit the MPK. Customers run it
-directly. It imports the decisions it applies: `quantization_config` and, where a profile marks
-regions, `apply_mixed_precision` from [`quantize.py`](quantize.md), and plain calibration arrays
-from [`calibration.py`](calibration.md). `quantize.py` builds the AFE configuration. Every other
-AFE import, wrapper, execution and read of a quantized model stays here. Shared mechanics come from
+directly. It imports the decisions it applies: `quantization_config`, and where a profile marks
+regions, `apply_mixed_precision` and `require_mixed_precision` from [`quantize.py`](quantize.md),
+and plain calibration arrays from [`calibration.py`](calibration.md). `quantize.py` builds the AFE
+configuration and verifies post-quantization precision marks. Every other AFE import, wrapper,
+execution and compile call stays here. Shared mechanics come from
 `model_utils.compile` and `model_utils.fidelity` ([helpers.md](helpers.md)). Pack every non-AFE
 mechanic (subprocess management, MPK byte-size tables and custom manifest checks, reference ONNX
 runs, fidelity reporting, layout helpers and output packaging) into
@@ -129,9 +130,10 @@ if __name__ == "__main__":
   MPK and fidelity.
 - For a profile with marks, call `apply_mixed_precision` on the loaded graph and save the result
   in the build directory for the importer. In a multi-component model, call it only for the
-  component it marks. After `quantize()`, check the precision AFE applied, counting operations
-  after fusion. SegFormer B0 also checks each AFE operation's source names against the BF16 and
-  INT8 boundary marks in the returned graph. Preserve both checks.
+  component it marks. After `quantize()`, call `require_mixed_precision` from `quantize.py` to
+  check the precision AFE applied, counting operations after fusion. SegFormer B0 also checks each
+  AFE operation's source names against the BF16 and INT8 boundary marks in the returned graph.
+  Preserve both checks.
 - Measure fidelity only when `model.yaml` declares `numerical_fidelity`. `fidelity_samples` in
   `calibration.py` selects the declared samples.
   [ResNet-50](../../../../models/resnet_50/scripts/compile.py) calls `measure_fidelity` with the
@@ -147,7 +149,6 @@ Use these names when the model has the step. Omit the others.
 | `prepare_graphs` | write the marked copy and the FP32 reference before any quantization |
 | `compile_backbone`, `compile_decoder` | one component whose recipe differs from the others |
 | `compile_component` | the shared steps of components that follow the same recipe |
-| `require_mixed_precision` | check the precision AFE applied against the marks |
 | `audit_mpk` | check one compiled archive |
 
 ## Calibration data

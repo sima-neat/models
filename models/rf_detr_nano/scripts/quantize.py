@@ -1,8 +1,9 @@
 """How RF-DETR Nano is quantized: the Model Compiler configuration for each component's precision, and the BF16
 regions a mixed build profile marks in an otherwise INT8 backbone.
 
-compile.py imports quantization_config for each component and apply_mixed_precision for the backbone; no other
-stage imports this module. It loads without the Model Compiler, so the build tests read it on a host.
+compile.py imports quantization_config for each component, and apply_mixed_precision and require_mixed_precision for
+the backbone; no other stage imports this module. It loads without the Model Compiler, so the build tests read it on a
+host.
 
 A fully INT8 backbone scored 0.4186 COCO val2017 mAP with 50 calibration samples, 13.5% below the published 0.484
 (model.yaml). w8a8_mixed_w16a16 keeps the backbone's residual stream, global attention, projector, proposal head and
@@ -13,11 +14,13 @@ from __future__ import annotations
 
 import copy
 import logging
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import onnx
 from model_utils.compile import component_parameters
+from surgery import GLOBAL_ATTENTION_BLOCKS
 from utils.compile_helpers import LAYOUT_OPS, insert_precision_hints, precision_marks, region_operations
 
 if TYPE_CHECKING:
@@ -101,6 +104,25 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
     logging.info("Marked %d backbone operations BF16 and %d INT8 for %s", bf16_marks, int8_marks, regions)
 
     return marked
+
+
+def require_mixed_precision(quantized: Any, regions: list[str]) -> None:
+    """Fail when AFE ignored the BF16 annotations, which would silently build a W8A8 backbone."""
+    from afe.core.configs import QuantizationPrecision
+
+    # The quantized model keeps its network private, and AFE renames every node, so count by operation.
+    counts = Counter(
+        type(node.ir.operation).__name__
+        for node in quantized._net.iter_nodes_recursive()
+        if getattr(node.ir, "quant_config", None) is not None
+        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
+    )
+    logging.info("BF16 backbone operations: %s", dict(sorted(counts.items())))
+
+    # Softmax stays one AFE node, unlike LayerNorm, whose scale and bias AFE splits off.
+    softmaxes = GLOBAL_ATTENTION_BLOCKS if "attention_global" in regions else 0
+    if not counts or counts["SoftmaxOp"] != softmaxes:
+        raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")
 
 
 def backbone_bf16_regions(profile_id: str, backbone: dict[str, Any], decoder: dict[str, Any]) -> list[str]:

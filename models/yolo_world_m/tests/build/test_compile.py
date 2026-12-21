@@ -1,3 +1,4 @@
+import importlib
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
@@ -522,8 +523,8 @@ MARKS = {
 
 
 def test_precision_check_accepts_marked_operations_at_their_precision(load_script, monkeypatch):
-    compiler = load_script("compile")
-    monkeypatch.setattr(compiler, "QuantizationPrecision", _Precision)
+    quantize = load_script("quantize")
+    monkeypatch.setattr(importlib.import_module("afe.core.configs"), "QuantizationPrecision", _Precision)
     int8, bf16 = _Precision.INT_8, _Precision.BFLOAT_16
     quantized = _quantized(
         ("attention", bf16, ["/neck/attn_block/Mul"]),
@@ -534,12 +535,12 @@ def test_precision_check_accepts_marked_operations_at_their_precision(load_scrip
         ("reshape", None, ["/neck/attn_block/Mul"]),
     )
 
-    compiler.require_mixed_precision(quantized, MARKS)
+    quantize.require_mixed_precision(quantized, MARKS)
 
 
 def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypatch):
-    compiler = load_script("compile")
-    monkeypatch.setattr(compiler, "QuantizationPrecision", _Precision)
+    quantize = load_script("quantize")
+    monkeypatch.setattr(importlib.import_module("afe.core.configs"), "QuantizationPrecision", _Precision)
     int8, bf16 = _Precision.INT_8, _Precision.BFLOAT_16
     # AFE ignored a BF16 mark and an INT8 boundary mark.
     quantized = _quantized(
@@ -549,7 +550,7 @@ def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="marked precision") as failed:
-        compiler.require_mixed_precision(quantized, MARKS)
+        quantize.require_mixed_precision(quantized, MARKS)
 
     assert str(failed.value).splitlines()[1:] == [
         "attention (Op): int8, expected ['bfloat16'] from ['/neck/attn_block/Mul']",
@@ -569,9 +570,9 @@ def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypa
     ],
 )
 def test_precision_check_fails_when_no_bf16_mark_matches(load_script, monkeypatch, nodes):
-    compiler = load_script("compile")
-    monkeypatch.setattr(compiler, "QuantizationPrecision", _Precision)
+    quantize = load_script("quantize")
+    monkeypatch.setattr(importlib.import_module("afe.core.configs"), "QuantizationPrecision", _Precision)
     quantized = _quantized(*((name, _Precision(precision), sources) for name, precision, sources in nodes))
 
     with pytest.raises(RuntimeError, match="no quantized detector operation came from a BF16-marked source"):
-        compiler.require_mixed_precision(quantized, MARKS)
+        quantize.require_mixed_precision(quantized, MARKS)

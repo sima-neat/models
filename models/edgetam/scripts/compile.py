@@ -41,12 +41,11 @@ import numpy as np
 import onnx
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import CalibrationSet, channels_last, prepare_calibration_data
 from model_utils.compile import compiler_log_level, find_one_mpk, parse_arguments, temporary_build_dir
-from quantize import INT8_GELUS, apply_mixed_precision, int8_gelus, quantization_config
+from quantize import apply_mixed_precision, int8_gelus, quantization_config, require_int8_gelus
 from sima_utils.data.data_generator import DataGenerator
 from surgery import COMPONENTS, INTERFACES
 from utils.compile_helpers import (
@@ -179,18 +178,6 @@ def quantize_component(
         model_name=f"{MODEL_ID}_{profile_id}_{component}",
         log_level=compiler_log_level(),
     )
-
-
-def require_int8_gelus(quantized: Any, component: str) -> None:
-    """Fail unless every listed GELU runs in INT8; ignored annotations would silently build the BF16 erf."""
-    gelus = sum(
-        getattr(node.ir, "quant_config", None) is not None
-        and type(node.ir.operation).__name__ == "GeluOp"
-        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.INT_8
-        for node in quantized._net.iter_nodes_recursive()
-    )
-    if gelus != INT8_GELUS[component][1]:
-        raise RuntimeError(f"{gelus} of {INT8_GELUS[component][1]} {component} GELUs run in INT8")
 
 
 def compare_with_fp32(quantized: Any, component: str, graph: Path, checks: list[dict[str, np.ndarray]]) -> None:

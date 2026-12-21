@@ -34,7 +34,6 @@ import numpy as np
 import onnx
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import fidelity_samples, prepare_calibration_data
@@ -47,9 +46,8 @@ from model_utils.compile import (
     temporary_build_dir,
 )
 from model_utils.fidelity import fidelity_report
-from quantize import apply_mixed_precision, quantization_config
+from quantize import apply_mixed_precision, quantization_config, require_mixed_precision
 from sima_utils.data.data_generator import DataGenerator
-from surgery import ENCODER_CONFIG
 from utils.compile_helpers import (
     INPUT,
     INPUT_SHAPE,
@@ -66,7 +64,6 @@ LOG.setLevel(logging.INFO)
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "netvlad"
 COMPONENT_ID = "model"
-ENCODER_CONVOLUTIONS = sum(item != "M" for item in ENCODER_CONFIG)
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
@@ -125,23 +122,6 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
         shutil.copyfile(compiled, archive)
 
     return archive, quantized
-
-
-def require_mixed_precision(quantized: Any) -> None:
-    """Fail unless AFE ran exactly the encoder's convolutions before conv5_3 in INT8, as the marks ask."""
-    # The quantized model keeps its network private, and AFE renames every node, so count by operation.
-    counts = Counter(
-        type(node.ir.operation).__name__
-        for node in quantized._net.iter_nodes_recursive()
-        if getattr(node.ir, "quant_config", None) is not None
-        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.INT_8
-    )
-    LOG.info("INT8 operations: %s", dict(sorted(counts.items())))
-    if counts["ConvAddActivationOp"] != ENCODER_CONVOLUTIONS - 1:
-        raise RuntimeError(
-            f"expected the encoder's {ENCODER_CONVOLUTIONS - 1} convolutions before conv5_3 in INT8, "
-            f"found {dict(counts)}"
-        )
 
 
 def measure_fidelity(

@@ -189,9 +189,10 @@ later or never. Apply them while you write.
   each supported precision explicitly from the component's build parameters, and
   `compile.py` passes its result to the compiler. A model with mixed-precision regions adds
   `apply_mixed_precision(model, profile_id)`, which reads the selected component parameters for the profile in
-  `model.yaml`, marks a copy, and returns the model unchanged for any other profile. Add no
+  `model.yaml`, marks a copy, and returns the model unchanged for any other profile, together with
+  `require_mixed_precision(...)` to verify the precision AFE applied after `.quantize()`. Add no
   placeholder function, unused precision option, or configuration framework. Custom QDQ waits
-  for [PR #1680](https://github.com/sima-neat/models/pull/1680).
+  for [PR #1680](https://github.com/sima-neat/models/pull/1680) and belongs in `quantize.py`.
 - **CI checks interfaces. Review checks model decisions.** CI requires only a few generic
   public names per script, such as `compile_model` and `main` in `compile.py`, `main()` as the
   last function, `afe` and `sima_utils` imports only in `compile.py` and `quantize.py`, and the minimal

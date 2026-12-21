@@ -90,10 +90,12 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
    tables, format conversion, and report assembly into `scripts/utils/<stage>_helpers.py`. Skip
    1-line wrappers that only forward identical arguments.
 3. Keep each decision in the script that owns it ([workflow.md](references/workflow.md)):
-   precision marks in `quantize.py`, never in `surgery.py`; sample choice in `calibration.py`;
-   wrapping, quantizing, executing, inspecting and compiling with AFE in `compile.py`.
-   `calibration.py` returns plain arrays. It, `surgery.py` and every helper contain no compiler
-   import. `quantize.py` imports AFE only inside `quantization_config`.
+   precision marks, Q/DQ range overrides, and post-quantization precision verification
+   (`require_mixed_precision`) in `quantize.py`, never in `surgery.py` or `compile.py`, sample
+   choice in `calibration.py`, and wrapping, quantizing, executing and compiling with AFE in
+   `compile.py`. `calibration.py` returns plain arrays. It, `surgery.py` and every helper contain
+   no compiler import. `quantize.py` imports AFE only inside functions (`quantization_config`,
+   `require_mixed_precision`).
 4. When a helper moves, update every caller in the same change, including baselines,
    siblings and tests, and search for the old name afterwards. Import a helper only from its own
    stage ([stage ownership](references/helpers.md#stage-ownership)).

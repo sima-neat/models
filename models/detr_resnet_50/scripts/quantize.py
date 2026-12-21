@@ -1,4 +1,5 @@
-"""How DETR ResNet-50 is quantized: the AFE configuration for each precision, and the BF16 regions a W8A8 build marks.
+"""How DETR ResNet-50 is quantized: the AFE configuration for each precision, the BF16 regions a W8A8 build marks, and
+the post-quantization check that verifies AFE kept the attention BF16.
 
 compile.py imports this module, and no other stage does. w8a8_mixed marks a copy of the converted graph; the
 converted graph stays unmarked.
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -50,6 +52,10 @@ BF16_REGIONS = {
 }
 # Operations that move values without computing: a region ends at the first other operation that reads it.
 LAYOUT_OPS = {"Reshape", "Transpose", "Split", "Concat"}
+# What AFE lowers the attention blocks' BF16 operations to: one softmax per block, and a slice-concat for each of the
+# 50 Q, K and V head splits and 17 head merges. The input projection's flatten into tokens is one more, which stays
+# INT8 with the backbone.
+ATTENTION_BF16_OPERATIONS = {"SoftmaxOp": 17, "SliceConcatOp": 67}
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
@@ -160,3 +166,31 @@ def _region_operations(lookup: graph.GraphIndex, region: str) -> list[onnx.NodeP
         return head_operations(lookup, OUTPUTS)
 
     raise ValueError(f"unknown BF16 region {region!r}; choose from {list(BF16_REGIONS)}")
+
+
+def operation_counts(quantized: Any) -> tuple[Counter[str], Counter[str]]:
+    """Count the quantized operations by type: all of them, and those that run BF16."""
+    from afe.core.configs import QuantizationPrecision
+
+    # The quantized model keeps its network private, and AFE renames every node, so count by operation.
+    operations, bf16 = Counter(), Counter()
+    for node in quantized._net.iter_nodes_recursive():
+        config = getattr(node.ir, "quant_config", None)
+        if config is None:
+            continue
+
+        kind = type(node.ir.operation).__name__
+        operations[kind] += 1
+        if config.quantization_precision.value == QuantizationPrecision.BFLOAT_16:
+            bf16[kind] += 1
+
+    return operations, bf16
+
+
+def require_mixed_precision(bf16: Counter[str], regions: list[str]) -> None:
+    """Fail when AFE ignored a BF16 annotation, which would silently requantize the attention to INT8."""
+    logging.info("BF16 operations: %s", dict(sorted(bf16.items())))
+    expected = {kind: count if "attention" in regions else 0 for kind, count in ATTENTION_BF16_OPERATIONS.items()}
+    found = {kind: bf16[kind] for kind in ATTENTION_BF16_OPERATIONS}
+    if not bf16 or found != expected:
+        raise RuntimeError(f"expected BF16 attention operations {expected}, found {found}")

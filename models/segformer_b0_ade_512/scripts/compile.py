@@ -37,7 +37,6 @@ import onnx
 import onnxruntime as ort
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import INPUT, fidelity_samples, prepare_calibration_data
@@ -50,7 +49,7 @@ from model_utils.compile import (
     temporary_build_dir,
 )
 from model_utils.fidelity import fidelity_report
-from quantize import apply_mixed_precision, quantization_config
+from quantize import apply_mixed_precision, quantization_config, require_mixed_precision
 from sima_utils.data.data_generator import DataGenerator
 from utils.compile_helpers import (
     INPUT_SHAPE,
@@ -63,14 +62,6 @@ from utils.compile_helpers import (
 MODEL_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "segformer_b0_ade_512"
 COMPONENT_ID = "model"
-# In the mixed build, four patch-embedding LayerNorms normalize INT8 inputs, while the other 20 normalize BF16 inputs.
-# AFE lowers all 24 marked LayerNorms' scale and shift as BF16 convolutions.
-# Unfused GELUs are identified by their Erf operation.
-REGION_BF16_OPERATIONS = {
-    "attention_core": {("SoftmaxOp",): 8},
-    "norms": {("LayerNormOp",): 20, ("ConvAddActivationOp",): 24},
-    "gelu": {("GeluOp", "ErfOp"): 8},
-}
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> tuple[Path, Any]:
@@ -120,50 +111,6 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
         shutil.copyfile(compiled, archive)
 
     return archive, quantized
-
-
-def require_mixed_precision(quantized: Any, marks: dict[str, str], regions: list[str]) -> None:
-    """Verify source precision marks and the BF16 operation counts after AFE lowering."""
-    bf16, mismatches = Counter(), []
-    for node in quantized._net.iter_nodes_recursive():
-        config = getattr(node.ir, "quant_config", None)
-        if config is None or config.quantization_precision.value is None:
-            continue
-
-        precision = config.quantization_precision.value
-        kind = type(node.ir.operation).__name__
-        if precision == QuantizationPrecision.BFLOAT_16:
-            bf16[kind] += 1
-
-        # LayerNorm's mark applies to its affine convolution, and its normalization is checked by count.
-        if kind == "LayerNormOp":
-            continue
-
-        marked = {QuantizationPrecision(marks[name]) for name in node.source_node_names or () if name in marks}
-        if marked and marked != {precision}:
-            mismatches.append(
-                f"{node.name} ({kind}): {getattr(precision, 'value', '-')}, "
-                f"expected {sorted(item.value for item in marked)} from {node.source_node_names}"
-            )
-
-    if mismatches:
-        raise RuntimeError("Operations did not quantize at their marked precision:\n" + "\n".join(mismatches))
-
-    _require_bf16_regions(bf16, regions)
-
-
-def _require_bf16_regions(bf16: Counter[str], regions: list[str]) -> None:
-    """Fail when AFE ignored a BF16 mark, which would silently requantize the region to INT8."""
-    logging.info("BF16 operations: %s", dict(sorted(bf16.items())))
-    expected, found = {}, {}
-    for region, counts in REGION_BF16_OPERATIONS.items():
-        for kinds, count in counts.items():
-            key = f"{region}:{'|'.join(kinds)}"
-            expected[key] = count if region in regions else 0
-            found[key] = sum(bf16[kind] for kind in kinds)
-
-    if found != expected:
-        raise RuntimeError(f"expected BF16 operations by region {expected}, found {found}")
 
 
 def measure_fidelity(source: Path, candidate: Any, dataset: Path, config: dict[str, Any], profile_id: str) -> dict:

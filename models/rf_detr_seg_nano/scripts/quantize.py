@@ -1,9 +1,9 @@
 """How RF-DETR Seg Nano is quantized: the Model Compiler configuration for each component's precision, and the BF16
 regions a mixed build profile marks in an otherwise INT8 backbone or decoder.
 
-compile.py imports quantization_config for each component, and component_bf16_regions and apply_mixed_precision for
-the components a profile marks; no other stage imports this module. It loads without the Model Compiler, so the build
-tests read it on a host.
+compile.py imports quantization_config for each component, and component_bf16_regions, apply_mixed_precision and
+require_mixed_precision for the components a profile marks; no other stage imports this module. It loads without the
+Model Compiler, so the build tests read it on a host.
 
 w8a16_w8a8_mixed keeps the decoder's transformer, which computes the boxes and class logits, and its outputs in BF16
 and runs the mask head and mask product INT8. It scored 0.3926 COCO val2017 mask mAP at 87.2 FPS, against
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -120,6 +121,26 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str, component_id:
     logging.info("Marked %d %s operations BF16 and %d INT8 for %s", bf16_marks, component_id, int8_marks, regions)
 
     return marked
+
+
+def require_mixed_precision(quantized: Any, component_id: str, regions: list[str]) -> None:
+    """Fail when AFE ignored the BF16 annotations, which would silently build a W8A8 component."""
+    from afe.core.configs import QuantizationPrecision
+
+    # The quantized model keeps its network private, and AFE renames every node, so count by operation.
+    counts = Counter(
+        type(node.ir.operation).__name__
+        for node in quantized._net.iter_nodes_recursive()
+        if getattr(node.ir, "quant_config", None) is not None
+        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
+    )
+    logging.info("BF16 %s operations: %s", component_id, dict(sorted(counts.items())))
+
+    # Softmax stays one AFE node, unlike LayerNorm, whose scale and bias AFE splits off.
+    region_softmaxes = {"attention_global": GLOBAL_ATTENTION_BLOCKS, "transformer": DECODER_SOFTMAXES}
+    softmaxes = sum(region_softmaxes.get(region, 0) for region in regions)
+    if not counts or counts["SoftmaxOp"] != softmaxes:
+        raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")
 
 
 def component_bf16_regions(profile_id: str, profile_parameters: dict[str, dict[str, Any]]) -> dict[str, list[str]]:

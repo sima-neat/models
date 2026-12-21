@@ -1,5 +1,5 @@
-"""How SuperGlue outdoor's matcher is quantized: the Model Compiler configuration for each precision, and the BF16
-regions a W8A8 build marks.
+"""How SuperGlue outdoor's matcher is quantized: the Model Compiler configuration for each precision, the BF16 regions
+a W8A8 build marks, and the post-quantization check that verifies the compiler kept the attention softmaxes BF16.
 
 compile.py imports this module, and no other stage does. w8a8_mixed quantizes with the W8A8 configuration and marks
 the operations of its bf16_regions on a copy of the converted graph to run BF16; the converted graph stays unmarked,
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +38,8 @@ BF16_REGIONS = {
 }
 # Operations that move values without computing: a region ends at the first other operation that reads it.
 LAYOUT_OPS = {"Reshape", "Transpose", "Split", "Concat"}
+# Softmaxes in the matcher: one per attention, in 18 layers on two images.
+SOFTMAXES = 36
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
@@ -124,3 +127,20 @@ def precision_marks(model: onnx.ModelProto, regions: list[str]) -> dict[str, str
                 if reader.name not in promoted:
                     marks.setdefault(fused_operation(reader, readers).name, "int8")
     return marks
+
+
+def require_mixed_precision(quantized: Any, regions: list[str]) -> None:
+    """Fail when the compiler ignored the BF16 annotations, which would silently build plain W8A8."""
+    from afe.core.configs import QuantizationPrecision
+
+    # The quantized model keeps its network private, and the compiler renames every node, so count by operation.
+    counts = Counter(
+        type(node.ir.operation).__name__
+        for node in quantized._net.iter_nodes_recursive()
+        if getattr(node.ir, "quant_config", None) is not None
+        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
+    )
+    print(f"BF16 operations: {dict(sorted(counts.items()))}", flush=True)
+    softmaxes = SOFTMAXES if "attention" in regions else 0
+    if not counts or counts["SoftmaxOp"] != softmaxes:
+        raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")

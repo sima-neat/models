@@ -41,8 +41,9 @@ inference.py                               the configured Neat graph: one input 
 ```
 
 Only `compile.py` and `quantize.py` use the Model Compiler (AFE). `quantize.py` builds the
-quantization configuration. `compile.py` wraps the calibration arrays, quantizes, executes, inspects
-and compiles. Every other script and helper must import without the compiler installed.
+quantization configuration, marks precision regions or Q/DQ, and verifies post-quantization
+precision (`require_mixed_precision`). `compile.py` wraps the calibration arrays, quantizes,
+executes and compiles. Every other script and helper must import without the compiler installed.
 
 One class configures the graph, and both benchmarks import it:
 
@@ -64,8 +65,8 @@ before choosing a class.
 | `convert.py` | loading the verified source, export, export checks, comparison with the upstream model, writing `conversion.outputs` | [convert.md](convert.md) |
 | `surgery.py` | every structural graph change and the component interface constants | [surgery.md](surgery.md) |
 | `calibration.py` | calibration and fidelity sample selection, host preprocessing, host steps between components, all as plain arrays | [calibration.md](calibration.md) |
-| `quantize.py` | the quantization configuration per precision, profile-specific precision marks and CPU graph quantization | [quantize.md](quantize.md) |
-| `compile.py` | the AFE workflow for one build profile: wrapping, quantization, execution, precision and fidelity checks, the MPK audit | [compile.md](compile.md) |
+| `quantize.py` | the quantization configuration per precision, profile-specific precision marks or Q/DQ, post-quantization precision verification (`require_mixed_precision`), and CPU graph quantization | [quantize.md](quantize.md) |
+| `compile.py` | the AFE workflow for one build profile: wrapping, quantization, execution, fidelity checks, the MPK audit | [compile.md](compile.md) |
 | `inference.py` | the configured Neat graph, its options, and one prediction | [inference.md](inference.md) |
 | `accuracy.py` | the scored protocol, including any dataset tiling and merge, and the queue that feeds the class's graph | [accuracy.md](accuracy.md) |
 | `performance.py` | the benchmark input and settings passed to Core, and overlapped timing only for components that depend on each other | [performance.md](performance.md) |
@@ -112,8 +113,8 @@ would hide a difference, such as `compare_split_with_export`. An executable scri
 | `convert.py` | `validate_source`, `convert`, `load_model`, `export_model`, `validate_export`, `compare_outputs` |
 | `surgery.py` | `prepare_model`, `split_model`, then one function per rewrite, named for what it changes |
 | `calibration.py` | `calibration_names`, `preprocess_image`, `prepare_calibration_data`, `fidelity_samples` |
-| `quantize.py` | `quantization_config`, `apply_mixed_precision`, `quantize_cpu_graph` |
-| `compile.py` | `compile_model`, `prepare_graphs`, `compile_<component>` for distinct recipes, `compile_component` for identical ones, `require_mixed_precision`, `audit_mpk` |
+| `quantize.py` | `quantization_config`, `apply_mixed_precision`, `require_mixed_precision`, `quantize_cpu_graph` |
+| `compile.py` | `compile_model`, `prepare_graphs`, `compile_<component>` for distinct recipes, `compile_component` for identical ones, `audit_mpk` |
 | `inference.py` | the model class with `infer` and `close`, then read the input, call `infer`, print or save the prediction |
 | `accuracy.py` | `parse_args`, `load_dataset`, `predict`, `evaluate`, `save_report` |
 | `performance.py` | `parse_args`, `load_inputs`, `benchmark`, `save_report` |
@@ -161,7 +162,7 @@ importable without AFE, PyNeat or the exporter.
 
 - `calibration.py`, `surgery.py` and every helper contain no `afe.*` or `sima_utils.*` import, not even
   inside a function. `calibration.py` returns arrays, and `compile.py` wraps them.
-- `quantize.py` imports AFE inside `quantization_config`, and its types under `TYPE_CHECKING`.
+- `quantize.py` imports AFE inside functions (`quantization_config`, `require_mixed_precision`), and its types under `TYPE_CHECKING`.
 - Import `torch` and exporter packages inside the function that needs them.
 - Module-level imports stay to what the repository's development environment installs, such as
   NumPy, ONNX, OpenCV and Pillow.

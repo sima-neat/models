@@ -1,16 +1,19 @@
-"""How LightStereo-S is quantized: the AFE configuration for each precision, and the read-out a mixed W8A8 build runs
-BF16.
+"""How LightStereo-S is quantized: the AFE configuration for each precision, the read-out a mixed W8A8 build runs
+BF16, and the post-quantization check that verifies AFE kept both read-out softmaxes BF16.
 
 compile.py imports this module, and no other stage does. apply_mixed_precision marks a copy of the converted graph, so
 the converted graph stays unmarked for the fidelity comparison in ONNX Runtime, which cannot run the marks. The
 read-out is the two softmaxes and every operation after them: the disparity regression over the 48 bins and the
 context upsampling to full resolution. Their INT8 rounding cost LightStereo-S most of the accuracy its plain W8A8
-build lost. AFE is imported inside quantization_config, so the module loads on a host without the Model Compiler.
+build lost. AFE is imported inside quantization_config and require_mixed_precision, so the module loads on a host
+without the Model Compiler.
 """
 
 from __future__ import annotations
 
 import copy
+import logging
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +24,9 @@ from utils.compile_helpers import annotate_bf16, downstream_operations
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
 
+# Importing afe leaves the root logger at WARNING, so the recipe logs through its own INFO logger.
+LOG = logging.getLogger("lightstereo_s.quantize")
+LOG.setLevel(logging.INFO)
 MODEL_DIR = Path(__file__).resolve().parents[1]
 COMPONENT_ID = "model"
 # The parts of the network an INT8 build can run BF16.
@@ -93,3 +99,19 @@ def _bf16_regions(profile_id: str, parameters: dict[str, Any]) -> list[str]:
 def readout_operations(graph: onnx.GraphProto) -> list[onnx.NodeProto]:
     """The two softmaxes and every operation after them, in graph order."""
     return downstream_operations(graph, [node for node in graph.node if node.op_type == "Softmax"])
+
+
+def require_mixed_precision(quantized: Any) -> None:
+    """Fail when the Model Compiler ignored the read-out's BF16 marks, which would silently build plain W8A8."""
+    from afe.core.configs import QuantizationPrecision
+
+    # The quantized model keeps its network private, and the compiler renames every node, so count by operation.
+    counts = Counter(
+        type(node.ir.operation).__name__
+        for node in quantized._net.iter_nodes_recursive()
+        if getattr(node.ir, "quant_config", None) is not None
+        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
+    )
+    LOG.info("BF16 operations: %s", dict(sorted(counts.items())))
+    if counts["SoftmaxOp"] != 2:
+        raise RuntimeError(f"expected both read-out softmaxes in BF16, found {dict(counts)}")

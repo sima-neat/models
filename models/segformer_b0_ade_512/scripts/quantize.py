@@ -1,4 +1,5 @@
-"""How SegFormer-B0 is quantized: the AFE configuration for each precision, and the BF16 regions a W8A8 build marks.
+"""How SegFormer-B0 is quantized: the AFE configuration for each precision, and the BF16 regions a W8A8 build marks
+and verifies.
 
 compile.py imports this module, and no other stage does. Both W8A8 profiles share one configuration; w8a8_mixed also
 marks regions of a copy of the converted graph to run BF16, while the converted graph stays unmarked.
@@ -13,6 +14,8 @@ cannot silently mark the wrong operations.
 from __future__ import annotations
 
 import copy
+import logging
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -50,6 +53,14 @@ BF16_REGIONS = {
 }
 # Operations that move values without computing: a region ends at the first other operation that reads it.
 LAYOUT_OPS = {"Reshape", "Transpose", "Split", "Concat"}
+# In the mixed build, four patch-embedding LayerNorms normalize INT8 inputs, while the other 20 normalize BF16 inputs.
+# AFE lowers all 24 marked LayerNorms' scale and shift as BF16 convolutions.
+# Unfused GELUs are identified by their Erf operation.
+REGION_BF16_OPERATIONS = {
+    "attention_core": {("SoftmaxOp",): 8},
+    "norms": {("LayerNormOp",): 20, ("ConvAddActivationOp",): 24},
+    "gelu": {("GeluOp", "ErfOp"): 8},
+}
 
 
 def quantization_config(parameters: dict[str, Any]) -> QuantizationParams:
@@ -95,6 +106,52 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
     onnx.checker.check_model(marked)
 
     return marked
+
+
+def require_mixed_precision(quantized: Any, marks: dict[str, str], regions: list[str]) -> None:
+    """Verify source precision marks and the BF16 operation counts after AFE lowering."""
+    from afe.core.configs import QuantizationPrecision
+
+    bf16, mismatches = Counter(), []
+    for node in quantized._net.iter_nodes_recursive():
+        config = getattr(node.ir, "quant_config", None)
+        if config is None or config.quantization_precision.value is None:
+            continue
+
+        precision = config.quantization_precision.value
+        kind = type(node.ir.operation).__name__
+        if precision == QuantizationPrecision.BFLOAT_16:
+            bf16[kind] += 1
+
+        # LayerNorm's mark applies to its affine convolution, and its normalization is checked by count.
+        if kind == "LayerNormOp":
+            continue
+
+        marked = {QuantizationPrecision(marks[name]) for name in node.source_node_names or () if name in marks}
+        if marked and marked != {precision}:
+            mismatches.append(
+                f"{node.name} ({kind}): {getattr(precision, 'value', '-')}, "
+                f"expected {sorted(item.value for item in marked)} from {node.source_node_names}"
+            )
+
+    if mismatches:
+        raise RuntimeError("Operations did not quantize at their marked precision:\n" + "\n".join(mismatches))
+
+    _require_bf16_regions(bf16, regions)
+
+
+def _require_bf16_regions(bf16: Counter[str], regions: list[str]) -> None:
+    """Fail when AFE ignored a BF16 mark, which would silently requantize the region to INT8."""
+    logging.info("BF16 operations: %s", dict(sorted(bf16.items())))
+    expected, found = {}, {}
+    for region, counts in REGION_BF16_OPERATIONS.items():
+        for kinds, count in counts.items():
+            key = f"{region}:{'|'.join(kinds)}"
+            expected[key] = count if region in regions else 0
+            found[key] = sum(bf16[kind] for kind in kinds)
+
+    if found != expected:
+        raise RuntimeError(f"expected BF16 operations by region {expected}, found {found}")
 
 
 def precision_marks(model: onnx.ModelProto, regions: list[str]) -> dict[str, str]:

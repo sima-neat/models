@@ -34,7 +34,6 @@ regions marked by quantize.apply_mixed_precision.
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +41,6 @@ import numpy as np
 import onnx
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import (
@@ -62,9 +60,9 @@ from model_utils.compile import (
     temporary_build_dir,
 )
 from model_utils.fidelity import write_fidelity_report
-from quantize import DECODER_SOFTMAXES, apply_mixed_precision, component_bf16_regions, quantization_config
+from quantize import apply_mixed_precision, component_bf16_regions, quantization_config, require_mixed_precision
 from sima_utils.data.data_generator import DataGenerator
-from surgery import BOUNDARY_SHAPES, FEATURES, GLOBAL_ATTENTION_BLOCKS, INPUT, INPUT_SHAPE, OUTPUTS, PROPOSALS
+from surgery import BOUNDARY_SHAPES, FEATURES, INPUT, INPUT_SHAPE, OUTPUTS, PROPOSALS
 from utils.compile_helpers import (
     BACKBONE_OUTPUTS,
     BackboneOutputs,
@@ -277,23 +275,6 @@ def quantize_component(
         model_name=name,
         log_level=compiler_log_level(),
     )
-
-
-def require_mixed_precision(quantized: Any, component_id: str, regions: list[str]) -> None:
-    """Fail when AFE ignored the BF16 annotations, which would silently build a W8A8 component."""
-    counts = Counter(
-        type(node.ir.operation).__name__
-        for node in quantized._net.iter_nodes_recursive()
-        if getattr(node.ir, "quant_config", None) is not None
-        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
-    )
-    logging.info("BF16 %s operations: %s", component_id, dict(sorted(counts.items())))
-
-    # Softmax stays one AFE node, unlike LayerNorm, whose scale and bias AFE splits off.
-    region_softmaxes = {"attention_global": GLOBAL_ATTENTION_BLOCKS, "transformer": DECODER_SOFTMAXES}
-    softmaxes = sum(region_softmaxes.get(region, 0) for region in regions)
-    if not counts or counts["SoftmaxOp"] != softmaxes:
-        raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")
 
 
 def compile_component(quantized: Any, build_dir: Path, component_id: str, precision: str) -> Path:

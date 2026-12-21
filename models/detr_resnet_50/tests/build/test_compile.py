@@ -519,14 +519,14 @@ def test_bf16_check_requires_every_attention_softmax_and_head_split_and_merge(
 ) -> None:
     from collections import Counter
 
-    recipe = load_script("compile")
-    recipe.require_mixed_precision(Counter(SoftmaxOp=17, SliceConcatOp=67, LayerNormOp=30), ["attention", "residual"])
-    recipe.require_mixed_precision(Counter(MatMulOp=4), ["heads"])
+    quantize = load_script("quantize")
+    quantize.require_mixed_precision(Counter(SoftmaxOp=17, SliceConcatOp=67, LayerNormOp=30), ["attention", "residual"])
+    quantize.require_mixed_precision(Counter(MatMulOp=4), ["heads"])
     # The head splits and merges stayed INT8: AFE requantizes every attention's Q, K, V and values.
     with pytest.raises(RuntimeError, match="expected BF16 attention operations"):
-        recipe.require_mixed_precision(Counter(SoftmaxOp=17), ["attention", "heads"])
+        quantize.require_mixed_precision(Counter(SoftmaxOp=17), ["attention", "heads"])
     with pytest.raises(RuntimeError, match="expected BF16 attention operations"):
-        recipe.require_mixed_precision(Counter(), ["heads"])
+        quantize.require_mixed_precision(Counter(), ["heads"])
 
 
 @pytest.mark.parametrize(

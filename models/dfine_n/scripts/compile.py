@@ -23,14 +23,12 @@ reorder the top 300 proposals, so use COCO accuracy to judge the model and fidel
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import onnx
 from afe.apis.defines import InputName
 from afe.apis.loaded_net import load_model
-from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import (
@@ -44,7 +42,13 @@ from calibration import (
 from model_registry.model import load_model as load_metadata
 from model_utils.compile import compiler_log_level, find_one_mpk, parse_arguments, temporary_build_dir
 from model_utils.fidelity import write_fidelity_report
-from quantize import apply_mixed_precision, calibrates, profile_parameters, quantization_config
+from quantize import (
+    apply_mixed_precision,
+    calibrates,
+    profile_parameters,
+    quantization_config,
+    require_mixed_precision,
+)
 from sima_utils.data.data_generator import DataGenerator
 from surgery import BACKBONE_OUTPUTS, DECODER_INPUTS, MODEL_ID, OUTPUTS
 from utils.compile_helpers import (
@@ -179,22 +183,6 @@ def quantize_component(graph, name, parameters, data):
     if "bf16_regions" in parameters:
         require_mixed_precision(quantized)
     return quantized
-
-
-def require_mixed_precision(quantized):
-    """Require INT8 and BF16 convolutions in the backbone, so its marked regions reached the quantized model.
-
-    Only fused convolutions count. An INT8 input adapter says nothing about the arithmetic.
-    """
-    counts = Counter(
-        node.ir.quant_config.quantization_precision.value
-        for node in quantized._net.iter_nodes_recursive()
-        if type(getattr(node.ir, "operation", None)).__name__ == "ConvAddActivationOp"
-        and getattr(node.ir, "quant_config", None) is not None
-    )
-    logging.info("Mixed backbone convolution precisions: %s", dict(counts))
-    if not counts[QuantizationPrecision.BFLOAT_16] or not counts[QuantizationPrecision.INT_8]:
-        raise RuntimeError(f"Expected BF16 and INT8 convolutions in the mixed backbone, found {dict(counts)}")
 
 
 def compile_component(model, root, component):

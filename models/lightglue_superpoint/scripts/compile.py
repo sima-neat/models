@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +38,6 @@ import numpy as np
 import onnx
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import KEYPOINTS, fidelity_samples, prepare_calibration_data
@@ -52,7 +50,7 @@ from model_utils.compile import (
     temporary_build_dir,
 )
 from model_utils.fidelity import fidelity_report
-from quantize import apply_mixed_precision, quantization_config
+from quantize import apply_mixed_precision, quantization_config, require_mixed_precision
 from sima_utils.data.data_generator import DataGenerator
 from surgery import INPUTS
 from utils.compile_helpers import annotated_precisions, audit_mpk, match_overlap, onnx_reference_assignments
@@ -66,8 +64,6 @@ OUTPUT_NAME = "assignment"
 # keep most matches and INT8 ones may lose more but must not collapse. A broken operator or a collapsed build shows up
 # as a low overlap. The floors are per precision.
 MATCH_OVERLAP_FLOORS = {"w16a16": 0.9, "w8a16": 0.9, "w8a8": 0.6}
-# Softmaxes in the attention region: one per attention, in nine layers of self and cross attention on two images.
-ATTENTION_SOFTMAXES = 36
 
 
 def compile_model(
@@ -156,21 +152,6 @@ def _metadata() -> dict[str, Any]:
 def _bf16_activations(precision: str) -> bool:
     """w16a16 and w8a16 keep activations in BF16, which need no calibrated ranges; w8a8's INT8 activations do."""
     return precision in ("w16a16", "w8a16")
-
-
-def require_mixed_precision(quantized: Any, regions: list[str]) -> None:
-    """Fail when the compiler ignored the BF16 annotations, which would silently build plain W8A8."""
-    # The quantized model keeps its network private, and the compiler renames every node, so count by operation.
-    counts = Counter(
-        type(node.ir.operation).__name__
-        for node in quantized._net.iter_nodes_recursive()
-        if getattr(node.ir, "quant_config", None) is not None
-        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
-    )
-    print(f"BF16 operations: {dict(sorted(counts.items()))}", flush=True)
-    softmaxes = ATTENTION_SOFTMAXES if "attention" in regions else 0
-    if not counts or counts["SoftmaxOp"] != softmaxes:
-        raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")
 
 
 def require_match_overlap(precision: str, overlap: float) -> None:

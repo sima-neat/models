@@ -790,8 +790,10 @@ def test_bf16_regions_require_the_mixed_token(load_script: Callable[[str], Modul
 def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    compile_module = load_script("compile")
-    bf16 = compile_module.QuantizationPrecision.BFLOAT_16
+    quantize = load_script("quantize")
+    from afe.core.configs import QuantizationPrecision
+
+    bf16 = QuantizationPrecision.BFLOAT_16
     softmax, add = type("SoftmaxOp", (), {}), type("AddActivationOp", (), {})
 
     def node(operation: type, precision: object) -> SimpleNamespace:
@@ -801,15 +803,15 @@ def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
     def quantized(*nodes: SimpleNamespace) -> SimpleNamespace:
         return SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: iter(nodes)))
 
-    blocks = compile_module.GLOBAL_ATTENTION_BLOCKS
+    blocks = quantize.GLOBAL_ATTENTION_BLOCKS
     global_softmaxes = [node(softmax, bf16) for _ in range(blocks)]
 
     def require(nodes: list[SimpleNamespace], component_id: str, regions: list[str]) -> None:
-        compile_module.require_mixed_precision(quantized(*nodes), component_id, regions)
+        quantize.require_mixed_precision(quantized(*nodes), component_id, regions)
 
     require([*global_softmaxes, node(softmax, "int8")], "backbone", ["attention_global"])
     require([node(add, bf16), node(softmax, "int8")], "backbone", ["residual"])
-    decoder_softmaxes = [node(softmax, bf16) for _ in range(compile_module.DECODER_SOFTMAXES)]
+    decoder_softmaxes = [node(softmax, bf16) for _ in range(quantize.DECODER_SOFTMAXES)]
     require(decoder_softmaxes, "decoder", ["transformer", "outputs"])
     with pytest.raises(RuntimeError, match=f"including {blocks} softmaxes"):
         require(global_softmaxes[:-1], "backbone", ["attention_global"])
@@ -817,7 +819,7 @@ def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
         require([node(add, "int8")], "backbone", ["residual"])
     with pytest.raises(RuntimeError, match="including 0 softmaxes"):
         require([node(add, bf16), node(softmax, bf16)], "backbone", ["residual"])
-    with pytest.raises(RuntimeError, match=f"including {compile_module.DECODER_SOFTMAXES} softmaxes"):
+    with pytest.raises(RuntimeError, match=f"including {quantize.DECODER_SOFTMAXES} softmaxes"):
         require(decoder_softmaxes[:-1], "decoder", ["transformer"])
 
 

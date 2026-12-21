@@ -1,5 +1,5 @@
-"""How Depth Anything V2 Small is quantized: the AFE configuration for each precision, and the BF16 regions a W8A8
-build marks.
+"""How Depth Anything V2 Small is quantized: the AFE configuration for each precision, the BF16 regions a W8A8 build
+marks, and the post-quantization check that verifies AFE kept the marked precisions.
 
 compile.py imports this module, and no other stage does. The w8a8_mixed build marks a copy of the converted graph
 with batched attention projections, model_batched.onnx, so the converted graph stays unmarked for the fidelity check.
@@ -13,6 +13,8 @@ wrong operations.
 from __future__ import annotations
 
 import copy
+import logging
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +26,7 @@ from utils.compile_helpers import annotate_precisions, boundary_precision_marks
 if TYPE_CHECKING:
     from afe.apis.defines import QuantizationParams
 
+LOG = logging.getLogger("depth_anything_v2_small.quantize")
 MODEL_DIR = Path(__file__).resolve().parents[1]
 COMPONENT_ID = "model"
 BF16_REGIONS = ("normalization_residual", "attention")
@@ -136,3 +139,46 @@ def precision_marks(model: onnx.ModelProto, names: list[str]) -> dict[str, str]:
     available = regions(model)
     selected = set().union(*(available[name] for name in names))
     return boundary_precision_marks(model, selected, LAYOUT)
+
+
+def require_mixed_precision(quantized: Any, marks: dict[str, str], region_sources: dict[str, set[str]]) -> None:
+    """Fail when AFE quantized a marked operation at another precision, or kept no operation of a region BF16.
+
+    Each quantized operation is matched to the marks of the source operations it names. One AFE fused from sources
+    on both sides of a region boundary may take either precision; one with sources on one side must take that side's
+    precision. Operations without a precision of their own, such as layout operations, are not checked.
+    """
+    from afe.core.configs import QuantizationPrecision
+
+    matched, kept_bf16, mismatches = Counter(), set(), []
+    for node in quantized._net.iter_nodes_recursive():
+        config = getattr(node.ir, "quant_config", None)
+        precision = getattr(getattr(config, "quantization_precision", None), "value", None)
+        if not isinstance(precision, QuantizationPrecision):
+            continue
+
+        sources = set(node.source_node_names or ())
+        marked = {QuantizationPrecision(marks[name]) for name in sources if name in marks}
+        if not marked:
+            continue
+        if precision not in marked:
+            mismatches.append(
+                f"{node.name} ({type(node.ir.operation).__name__}): {precision.value}, "
+                f"expected {sorted(item.value for item in marked)} from {node.source_node_names}"
+            )
+            continue
+
+        matched[precision.value] += 1
+        # Only an operation whose marked sources are all BF16 shows that its region stayed BF16.
+        if marked == {QuantizationPrecision.BFLOAT_16}:
+            kept_bf16.update(region for region, names in region_sources.items() if sources & names)
+
+    if mismatches:
+        raise RuntimeError("Operations did not quantize at their marked precision:\n" + "\n".join(mismatches))
+
+    # A region whose operations AFE renamed or lowered without naming their sources would otherwise pass unchecked.
+    missing = sorted(set(region_sources) - kept_bf16)
+    if missing:
+        raise RuntimeError(f"no quantized operation of BF16 regions {missing} kept BF16: {dict(matched)}")
+
+    LOG.info("Quantized operations matched to precision marks: %s", dict(matched))

@@ -681,8 +681,10 @@ def test_bf16_regions_require_the_mixed_token(load_script: Callable[[str], Modul
 def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
     load_script: Callable[[str], ModuleType],
 ) -> None:
-    compile_module = load_script("compile")
-    bf16 = compile_module.QuantizationPrecision.BFLOAT_16
+    quantize = load_script("quantize")
+    from afe.core.configs import QuantizationPrecision
+
+    bf16 = QuantizationPrecision.BFLOAT_16
     softmax, add = type("SoftmaxOp", (), {}), type("AddActivationOp", (), {})
 
     def node(operation: type, precision: object) -> SimpleNamespace:
@@ -693,14 +695,14 @@ def test_the_bf16_guard_requires_the_operations_afe_quantized_in_bf16(
         return SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: iter(nodes)))
 
     global_softmaxes = [node(softmax, bf16) for _ in range(3)]
-    compile_module.require_mixed_precision(quantized(*global_softmaxes, node(softmax, "int8")), ["attention_global"])
-    compile_module.require_mixed_precision(quantized(node(add, bf16), node(softmax, "int8")), ["residual"])
+    quantize.require_mixed_precision(quantized(*global_softmaxes, node(softmax, "int8")), ["attention_global"])
+    quantize.require_mixed_precision(quantized(node(add, bf16), node(softmax, "int8")), ["residual"])
     with pytest.raises(RuntimeError, match="including 3 softmaxes"):
-        compile_module.require_mixed_precision(quantized(*global_softmaxes[:2]), ["attention_global"])
+        quantize.require_mixed_precision(quantized(*global_softmaxes[:2]), ["attention_global"])
     with pytest.raises(RuntimeError, match="including 0 softmaxes"):
-        compile_module.require_mixed_precision(quantized(node(add, "int8")), ["residual"])
+        quantize.require_mixed_precision(quantized(node(add, "int8")), ["residual"])
     with pytest.raises(RuntimeError, match="including 0 softmaxes"):
-        compile_module.require_mixed_precision(quantized(node(add, bf16), node(softmax, bf16)), ["residual"])
+        quantize.require_mixed_precision(quantized(node(add, bf16), node(softmax, bf16)), ["residual"])
 
 
 def test_an_afe_system_exit_fails_the_step(

@@ -213,10 +213,16 @@ def test_bf16_regions_must_be_known_regions_of_a_mixed_w8a8_profile(
     ],
 )
 def test_a_mixed_build_must_hold_its_regions_bf16_softmaxes(
-    load_script: Callable[[str], ModuleType], regions: list[str], softmaxes: int, accepted: bool
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    regions: list[str],
+    softmaxes: int,
+    accepted: bool,
 ) -> None:
-    recipe = load_script("compile")
-    recipe.QuantizationPrecision.BFLOAT_16 = "bfloat16"
+    quantize = load_script("quantize")
+    monkeypatch.setitem(
+        sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=SimpleNamespace(BFLOAT_16="bfloat16"))
+    )
 
     def node(operation: str, precision: str) -> SimpleNamespace:
         config = SimpleNamespace(quantization_precision=SimpleNamespace(value=precision))
@@ -226,10 +232,10 @@ def test_a_mixed_build_must_hold_its_regions_bf16_softmaxes(
     quantized = SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: nodes))
 
     if accepted:
-        recipe.require_mixed_precision(quantized, regions)
+        quantize.require_mixed_precision(quantized, regions)
     else:
         with pytest.raises(RuntimeError, match="softmaxes"):
-            recipe.require_mixed_precision(quantized, regions)
+            quantize.require_mixed_precision(quantized, regions)
 
 
 def _attention_graph() -> onnx.ModelProto:

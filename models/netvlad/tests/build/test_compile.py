@@ -6,7 +6,7 @@ import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -169,9 +169,18 @@ def test_only_a_mixed_w8a8_profile_runs_its_pooling_bf16(
 
 @pytest.mark.parametrize(("int8_convolutions", "honored"), [(12, True), (0, False), (13, False)])
 def test_a_mixed_build_fails_unless_afe_runs_exactly_the_marked_convolutions_int8(
-    int8_convolutions: int, honored: bool, load_script: Callable[[str], ModuleType]
+    int8_convolutions: int,
+    honored: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    load_script: Callable[[str], ModuleType],
 ) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
+    int8, bf16 = "int8", "bfloat16_int8"
+    monkeypatch.setitem(
+        sys.modules,
+        "afe.core.configs",
+        SimpleNamespace(QuantizationPrecision=SimpleNamespace(INT_8=int8, BFLOAT_16_INT8_WEIGHTS=bf16)),
+    )
 
     class ConvAddActivationOp:
         pass
@@ -183,15 +192,14 @@ def test_a_mixed_build_fails_unless_afe_runs_exactly_the_marked_convolutions_int
         return item
 
     quantized = MagicMock()
-    int8, bf16 = recipe.QuantizationPrecision.INT_8, recipe.QuantizationPrecision.BFLOAT_16_INT8_WEIGHTS
     quantized._net.iter_nodes_recursive.return_value = [node(int8)] * int8_convolutions + [node(bf16)] * 3
 
     if honored:
-        recipe.require_mixed_precision(quantized)
+        quantize.require_mixed_precision(quantized)
     else:
         # Too few means AFE ignored the marks; too many means INT8 reached conv5_3 or the pooling.
         with pytest.raises(RuntimeError, match="expected the encoder's 12 convolutions before conv5_3 in INT8"):
-            recipe.require_mixed_precision(quantized)
+            quantize.require_mixed_precision(quantized)
 
 
 def test_compile_reads_the_declared_build_parameters(model_dir: Path, load_script: Callable[[str], ModuleType]) -> None:

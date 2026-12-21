@@ -226,8 +226,12 @@ def test_quantization_enforces_applied_precision_only_for_the_mixed_profile(comp
 
 
 @pytest.mark.parametrize("case", ["mixed", "ignored", "all_bf16", "ingress_only", "no_convolutions"])
-def test_mixed_policy_checks_applied_convolutions_not_annotations_or_ingress(compiler, monkeypatch, case):
-    monkeypatch.setattr(compiler, "QuantizationPrecision", SimpleNamespace(BFLOAT_16="bf16", INT_8="int8"))
+def test_mixed_policy_checks_applied_convolutions_not_annotations_or_ingress(quantize, monkeypatch, case):
+    monkeypatch.setitem(
+        sys.modules,
+        "afe.core.configs",
+        SimpleNamespace(QuantizationPrecision=SimpleNamespace(BFLOAT_16="bf16", INT_8="int8")),
+    )
     operations = {
         "mixed": [("ConvAddActivationOp", "bf16"), ("ConvAddActivationOp", "int8")],
         "ignored": [("ConvAddActivationOp", "int8")],
@@ -248,10 +252,10 @@ def test_mixed_policy_checks_applied_convolutions_not_annotations_or_ingress(com
     nodes.append(SimpleNamespace(ir=SimpleNamespace()))
     model = SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: iter(nodes)))
     if case == "mixed":
-        compiler.require_mixed_precision(model)
+        quantize.require_mixed_precision(model)
     else:
         with pytest.raises(RuntimeError, match="Expected BF16 and INT8 convolutions"):
-            compiler.require_mixed_precision(model)
+            quantize.require_mixed_precision(model)
 
 
 @pytest.mark.parametrize("backbone_calibrates", [False, True])

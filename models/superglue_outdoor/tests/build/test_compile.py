@@ -189,10 +189,15 @@ def test_bf16_regions_must_be_known_regions_of_a_mixed_w8a8_profile(
 
 @pytest.mark.parametrize(("softmaxes", "accepted"), [(36, True), (0, False), (35, False)])
 def test_a_mixed_build_must_hold_the_bf16_softmaxes(
-    load_script: Callable[[str], ModuleType], softmaxes: int, accepted: bool
+    load_script: Callable[[str], ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    softmaxes: int,
+    accepted: bool,
 ) -> None:
-    recipe = load_script("compile")
-    recipe.QuantizationPrecision.BFLOAT_16 = "bfloat16"
+    quantize = load_script("quantize")
+    monkeypatch.setitem(
+        sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=SimpleNamespace(BFLOAT_16="bfloat16"))
+    )
 
     class SoftmaxOp:
         pass
@@ -205,10 +210,10 @@ def test_a_mixed_build_must_hold_the_bf16_softmaxes(
     quantized = SimpleNamespace(_net=SimpleNamespace(iter_nodes_recursive=lambda: nodes))
 
     if accepted:
-        recipe.require_mixed_precision(quantized, ["attention"])
+        quantize.require_mixed_precision(quantized, ["attention"])
     else:
         with pytest.raises(RuntimeError, match="36 softmaxes"):
-            recipe.require_mixed_precision(quantized, ["attention"])
+            quantize.require_mixed_precision(quantized, ["attention"])
 
 
 def test_the_int8_activation_build_needs_the_calibration_dataset(

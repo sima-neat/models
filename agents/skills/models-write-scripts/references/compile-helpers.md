@@ -76,7 +76,7 @@ for heads, expected in fidelity_samples(work):
     )
 ```
 
-The same holds for a precision check: count the operations in `compile.py`'s
+The same holds for a precision check: count the operations in `quantize.py`'s
 `require_mixed_precision`, beside the counts it accepts.
 
 When [`compare_with_onnx`](../../../../tools/model_utils/fidelity.py) already runs the full comparison,

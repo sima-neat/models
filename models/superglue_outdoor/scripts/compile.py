@@ -25,7 +25,6 @@ calibration pairs: leave out --dataset and use a fresh output directory.
 from __future__ import annotations
 
 import shutil
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +32,6 @@ import numpy as np
 import onnx
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import prepare_calibration_data
@@ -44,7 +42,7 @@ from model_utils.compile import (
     parse_arguments,
     temporary_build_dir,
 )
-from quantize import apply_mixed_precision, quantization_config
+from quantize import apply_mixed_precision, quantization_config, require_mixed_precision
 from sima_utils.data.data_generator import DataGenerator
 from surgery import INPUTS, KEYPOINTS
 from utils.compile_helpers import annotated_precisions, audit_mpk, onnx_reference_couplings, synthetic_pair
@@ -55,8 +53,6 @@ COMPONENT_ID = "model"
 # Share of re-observed keypoints whose quantized best match must equal FP32's. W8A8 with its BF16 regions keeps
 # 0.926, while plain W8A8 keeps 0.641 and does not pass.
 MIN_MATCH_AGREEMENT = {"w16a16": 0.95, "w8a16": 0.95, "w8a8": 0.85}
-# Softmaxes in the matcher: one per attention, in 18 layers on two images.
-SOFTMAXES = 36
 
 
 def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path | None) -> Path:
@@ -118,21 +114,6 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
         shutil.copyfile(compiled, archive)
 
     return archive
-
-
-def require_mixed_precision(quantized: Any, regions: list[str]) -> None:
-    """Fail when the compiler ignored the BF16 annotations, which would silently build plain W8A8."""
-    # The quantized model keeps its network private, and the compiler renames every node, so count by operation.
-    counts = Counter(
-        type(node.ir.operation).__name__
-        for node in quantized._net.iter_nodes_recursive()
-        if getattr(node.ir, "quant_config", None) is not None
-        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
-    )
-    print(f"BF16 operations: {dict(sorted(counts.items()))}", flush=True)
-    softmaxes = SOFTMAXES if "attention" in regions else 0
-    if not counts or counts["SoftmaxOp"] != softmaxes:
-        raise RuntimeError(f"expected BF16 operations including {softmaxes} softmaxes, found {dict(counts)}")
 
 
 def check_quantized_matches(source: Path, quantized: Any, minimum: float = MIN_MATCH_AGREEMENT["w16a16"]) -> float:

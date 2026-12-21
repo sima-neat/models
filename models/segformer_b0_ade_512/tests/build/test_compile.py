@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import random
@@ -163,15 +164,15 @@ def test_bf16_regions_belong_to_a_w8a8_profile_marked_mixed(
 
 
 def test_bf16_check_requires_each_marked_region_to_quantize_bf16(load_script: Callable[[str], ModuleType]) -> None:
-    recipe = load_script("compile")
+    quantize = load_script("quantize")
 
     regions = ["attention_core", "norms", "gelu"]
     # Twenty LayerNorm normalizations and the 24 marked LayerNorms' scale and shift convolutions.
     norms = {"LayerNormOp": 20, "ConvAddActivationOp": 24}
-    recipe._require_bf16_regions(Counter({"SoftmaxOp": 8, **norms, "GeluOp": 8, "AddOp": 16}), regions)
+    quantize._require_bf16_regions(Counter({"SoftmaxOp": 8, **norms, "GeluOp": 8, "AddOp": 16}), regions)
     # A GELU that AFE does not fuse is identified by its Erf.
-    recipe._require_bf16_regions(Counter({"SoftmaxOp": 8, **norms, "ErfOp": 8, "DivideOp": 8}), regions)
-    recipe._require_bf16_regions(Counter(norms), ["norms"])
+    quantize._require_bf16_regions(Counter({"SoftmaxOp": 8, **norms, "ErfOp": 8, "DivideOp": 8}), regions)
+    quantize._require_bf16_regions(Counter(norms), ["norms"])
     # AFE ignored the softmax marks, left some residual-stream LayerNorms INT8, ran a Linear layer BF16, or ran an
     # unmarked region BF16.
     for bf16, marked in [
@@ -182,7 +183,7 @@ def test_bf16_check_requires_each_marked_region_to_quantize_bf16(load_script: Ca
         (Counter(), regions),
     ]:
         with pytest.raises(RuntimeError, match="expected BF16 operations"):
-            recipe._require_bf16_regions(bf16, marked)
+            quantize._require_bf16_regions(bf16, marked)
 
 
 def _quantized_node(name: str, kind: str, precision: Any, sources: list[str]) -> Any:
@@ -203,8 +204,8 @@ class _Precision(Enum):
 def test_marked_precision_check_names_each_operation_off_its_mark(
     load_script: Callable[[str], ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "QuantizationPrecision", _Precision)
+    quantize = load_script("quantize")
+    monkeypatch.setattr(importlib.import_module("afe.core.configs"), "QuantizationPrecision", _Precision)
     int8, bf16 = _Precision.INT_8, _Precision.BFLOAT_16
     # A marked LayerNorm lowered as its normalization, which takes its INT8 input's precision, and its BF16 scale and
     # shift, which AFE names no source for. AFE then ran the Linear layer reading it BF16 despite its INT8 mark, and the
@@ -223,7 +224,7 @@ def test_marked_precision_check_names_each_operation_off_its_mark(
     marks = {"/model/embed/LayerNormalization": "bfloat16", "/model/query/Add": "int8", "/model/Softmax": "bfloat16"}
 
     with pytest.raises(RuntimeError, match="marked precision") as failed:
-        recipe.require_mixed_precision(quantized, marks, ["attention_core", "norms", "gelu"])
+        quantize.require_mixed_precision(quantized, marks, ["attention_core", "norms", "gelu"])
 
     assert str(failed.value).splitlines()[1:] == [
         "query (ConvAddActivationOp): bfloat16, expected ['int8'] from ['/model/query/MatMul', '/model/query/Add']",

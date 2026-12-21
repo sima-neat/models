@@ -1,8 +1,9 @@
 """How D-FINE Nano is quantized: each build profile's component precisions, the Model Compiler configuration for
-each precision, and the BF16 regions a mixed build profile marks in an otherwise INT8 backbone.
+each precision, the BF16 regions a mixed build profile marks in an otherwise INT8 backbone, and the post-quantization
+check that verifies the quantized backbone kept mixed convolutions.
 
-compile.py imports profile_parameters, quantization_config and apply_mixed_precision; no other stage imports this
-module. It loads without the Model Compiler, so the build tests read it on a host.
+compile.py imports profile_parameters, quantization_config, apply_mixed_precision and require_mixed_precision; no
+other stage imports this module. It loads without the Model Compiler, so the build tests read it on a host.
 
 Only W8A8 backbones calibrate. BF16-activation components, including every decoder, skip calibration: the W16A16
 decoder keeps no INT8 lookup after surgery, so its BF16 activations need no ranges.
@@ -188,3 +189,21 @@ def region_precision_map(model, regions):
     if set(nodes.values()) != {"int8", "bfloat16"}:
         raise ValueError("BF16 regions must retain mixed arithmetic")
     return {"graph_sha256": graph_sha256(model), "nodes": nodes}
+
+
+def require_mixed_precision(quantized):
+    """Require INT8 and BF16 convolutions in the backbone, so its marked regions reached the quantized model.
+
+    Only fused convolutions count. An INT8 input adapter says nothing about the arithmetic.
+    """
+    from afe.core.configs import QuantizationPrecision
+
+    counts = Counter(
+        node.ir.quant_config.quantization_precision.value
+        for node in quantized._net.iter_nodes_recursive()
+        if type(getattr(node.ir, "operation", None)).__name__ == "ConvAddActivationOp"
+        and getattr(node.ir, "quant_config", None) is not None
+    )
+    logging.info("Mixed backbone convolution precisions: %s", dict(counts))
+    if not counts[QuantizationPrecision.BFLOAT_16] or not counts[QuantizationPrecision.INT_8]:
+        raise RuntimeError(f"Expected BF16 and INT8 convolutions in the mixed backbone, found {dict(counts)}")

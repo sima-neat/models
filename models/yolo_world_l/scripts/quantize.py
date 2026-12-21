@@ -16,6 +16,8 @@ marks the first operations that read the region or the text embeddings INT8, so 
 from __future__ import annotations
 
 import copy
+import logging
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -90,6 +92,44 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
     onnx.checker.check_model(marked)
 
     return marked
+
+
+def require_mixed_precision(quantized: Any, marks: dict[str, str]) -> None:
+    """Fail when AFE quantized a marked detector operation at another precision, or matched no BF16 mark at all.
+
+    Each AFE operation is matched to the marks of the source operations it names. An operation AFE fused from
+    sources on both sides of a region boundary must take one of their precisions; one with sources on one side must
+    take that side's precision.
+    """
+    from afe.core.configs import QuantizationPrecision
+
+    matched, mismatches = Counter(), []
+    for node in quantized._net.iter_nodes_recursive():
+        config = getattr(node.ir, "quant_config", None)
+        if config is None or config.quantization_precision.value is None:
+            continue
+
+        marked = {QuantizationPrecision(marks[name]) for name in node.source_node_names or () if name in marks}
+        if not marked:
+            continue
+
+        precision = config.quantization_precision.value
+        if precision in marked:
+            matched[precision.value] += 1
+            continue
+        mismatches.append(
+            f"{node.name} ({type(node.ir.operation).__name__}): {getattr(precision, 'value', '-')}, "
+            f"expected {sorted(item.value for item in marked)} from {node.source_node_names}"
+        )
+
+    if mismatches:
+        raise RuntimeError("Detector operations did not quantize at their marked precision:\n" + "\n".join(mismatches))
+
+    # A region no AFE operation names would otherwise pass unchecked.
+    if not matched[QuantizationPrecision.BFLOAT_16.value]:
+        raise RuntimeError(f"no quantized detector operation came from a BF16-marked source operation: {dict(matched)}")
+
+    logging.info("Quantized detector operations matched to marks: %s", dict(matched))
 
 
 def _bf16_regions(profile_id: str, text_parameters: dict[str, Any], parameters: dict[str, Any]) -> list[str]:

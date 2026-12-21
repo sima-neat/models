@@ -416,8 +416,8 @@ REGION_SOURCES = {"normalization_residual": {"/blocks.0/Add"}, "attention": {"/b
 
 
 def test_precision_check_accepts_each_region_kept_at_its_marked_precision(load_script, monkeypatch):
-    recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "QuantizationPrecision", _Precision)
+    quantize = load_script("quantize")
+    monkeypatch.setitem(sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=_Precision))
     int8, bf16 = _Precision.INT_8, _Precision.BFLOAT_16
     quantized = _quantized(
         ("residual", bf16, ["/blocks.0/Add"]),
@@ -431,12 +431,12 @@ def test_precision_check_accepts_each_region_kept_at_its_marked_precision(load_s
         ("transpose", SimpleNamespace(empty=""), ["/blocks.0/attn/Softmax"]),
     )
 
-    recipe.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
+    quantize.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
 
 
 def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypatch):
-    recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "QuantizationPrecision", _Precision)
+    quantize = load_script("quantize")
+    monkeypatch.setitem(sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=_Precision))
     int8, bf16 = _Precision.INT_8, _Precision.BFLOAT_16
     # AFE requantized the softmax INT8 and kept the learned projection reading attention BF16.
     quantized = _quantized(
@@ -446,7 +446,7 @@ def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="marked precision") as failed:
-        recipe.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
+        quantize.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
 
     assert str(failed.value).splitlines()[1:] == [
         "softmax (Op): int8, expected ['bfloat16'] from ['/blocks.0/attn/Softmax']",
@@ -478,12 +478,12 @@ def test_precision_check_names_each_operation_off_its_mark(load_script, monkeypa
     ],
 )
 def test_precision_check_fails_when_a_region_kept_nothing_bf16(load_script, monkeypatch, nodes, missing):
-    recipe = load_script("compile")
-    monkeypatch.setattr(recipe, "QuantizationPrecision", _Precision)
+    quantize = load_script("quantize")
+    monkeypatch.setitem(sys.modules, "afe.core.configs", SimpleNamespace(QuantizationPrecision=_Precision))
     quantized = _quantized(*((name, _Precision(precision), sources) for name, precision, sources in nodes))
 
     with pytest.raises(RuntimeError, match=re.escape(f"no quantized operation of BF16 regions {missing} kept BF16")):
-        recipe.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
+        quantize.require_mixed_precision(quantized, MARKS, REGION_SOURCES)
 
 
 @pytest.mark.parametrize("profile_id", ["w8a8_mixed"])

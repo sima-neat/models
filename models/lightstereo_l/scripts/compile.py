@@ -33,7 +33,6 @@ from __future__ import annotations
 import gc
 import logging
 import shutil
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +40,6 @@ import numpy as np
 import onnx
 from afe.apis.defines import InputName, gen2_target
 from afe.apis.loaded_net import load_model
-from afe.core.configs import QuantizationPrecision
 from afe.core.utils import convert_data_generator_to_iterable
 from afe.load.importers.general_importer import onnx_source
 from calibration import prepare_calibration_data, read_pairs, selected_pairs
@@ -53,7 +51,7 @@ from model_utils.compile import (
     parse_arguments,
     temporary_build_dir,
 )
-from quantize import apply_mixed_precision, quantization_config
+from quantize import apply_mixed_precision, quantization_config, require_mixed_precision
 from scene_flow import INPUT
 from sima_utils.data.data_generator import DataGenerator
 from surgery import INTERFACE
@@ -135,20 +133,6 @@ def compile_model(
         shutil.copyfile(compiled, archive)
 
     return archive
-
-
-def require_mixed_precision(quantized: Any) -> None:
-    """Fail when the Model Compiler ignored the read-out's BF16 marks, which would silently build plain W8A8."""
-    # The quantized model keeps its network private, and the compiler renames every node, so count by operation.
-    counts = Counter(
-        type(node.ir.operation).__name__
-        for node in quantized._net.iter_nodes_recursive()
-        if getattr(node.ir, "quant_config", None) is not None
-        and node.ir.quant_config.quantization_precision.value == QuantizationPrecision.BFLOAT_16
-    )
-    LOG.info("BF16 operations: %s", dict(sorted(counts.items())))
-    if counts["SoftmaxOp"] != 2:
-        raise RuntimeError(f"expected both read-out softmaxes in BF16, found {dict(counts)}")
 
 
 def measure_fidelity(

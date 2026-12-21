@@ -604,8 +604,9 @@ derives the invocation from `--build-profile`. The recipe does this:
 ## `quantize.py`
 
 `quantize.py` is the one place that shows how a model quantizes. It is a module
-that `compile.py` imports, with no command line. It holds one function, and a
-second one only for a model with precision marks:
+that `compile.py` imports, with no command line. It holds `quantization_config`,
+and for a model with precision marks or Q/DQ overrides, `apply_mixed_precision`
+and `require_mixed_precision`:
 
 ```python
 def quantization_config(parameters: dict) -> QuantizationParams:
@@ -614,6 +615,10 @@ def quantization_config(parameters: dict) -> QuantizationParams:
 
 def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.ModelProto:
     """A marked copy of the component's graph for a mixed profile, or the graph unchanged."""
+
+
+def require_mixed_precision(quantized, ...) -> None:
+    """Verify that the Model Compiler kept the marked operations at their requested precision."""
 ```
 
 - `quantization_config` takes the component's `parameters` from `model.yaml` and
@@ -621,11 +626,13 @@ def apply_mixed_precision(model: onnx.ModelProto, profile_id: str) -> onnx.Model
   correction, and per-token setting. Each supported precision gets its own
   explicit branch, and any other value raises an error.
 - `apply_mixed_precision` marks the operations of a region, such as attention,
-  normalization or GELU, to run in another precision. It works on a copy, picks
-  regions from the selected component’s parameters or the actual profile ID, and returns the graph unchanged for a profile without marks. The
-  published ONNX stays as `convert.py` wrote it. `compile.py` saves the marked
-  copy in its temporary directory before the Model Compiler loads it, and after
-  quantization checks that the marked operations came out at their precision.
+  normalization or GELU, to run in another precision (or inserts profile-specific
+  Q/DQ range pairs). It works on a copy, picks regions from the selected
+  component's parameters or the actual profile ID, and returns the graph unchanged
+  for a profile without marks. The published ONNX stays as `convert.py` wrote it.
+  `compile.py` saves the marked copy in its temporary directory before the Model
+  Compiler loads it, and after quantization calls `require_mixed_precision` from
+  `quantize.py` to check that the marked operations came out at their precision.
   SegFormer B0's `w8a8_mixed` profile keeps attention, normalization and GELU
   in BF16 this way, while its `w8a8` profile, with the same precision
   parameter, has no marks.

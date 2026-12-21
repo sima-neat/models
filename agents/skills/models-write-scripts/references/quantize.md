@@ -1,12 +1,13 @@
 # `quantize.py`
 
 `quantize.py` is the one place a reader learns how the model is quantized: the AFE configuration
-for each precision the model ships and, for a model with mixed-precision regions, which operations
-a build profile marks. Describe what the recipe requests. A profile name alone cannot tell you
-the precision of every compiled operation. This module has no command line.
-[`compile.py`](compile.md) imports it, and no other stage does. It is the only file besides
-`compile.py` that uses the Model Compiler (AFE), and only to build the configuration. Quantizing,
-executing and inspecting a model happen in `compile.py`.
+for each precision the model ships, any profile-specific mixed-precision marks or Q/DQ nodes, and
+the post-quantization precision check (`require_mixed_precision`). Describe what the recipe
+requests. A profile name alone cannot tell you the precision of every compiled operation. This
+module has no command line. [`compile.py`](compile.md) imports it, and no other stage does. It is
+the only file besides `compile.py` that uses the Model Compiler (AFE), building the configuration
+and checking the precision AFE applied. Loading, quantizing, executing and compiling a model happen
+in `compile.py`.
 
 ## Contents
 
@@ -23,7 +24,8 @@ executing and inspecting a model happen in `compile.py`.
 | Function | In | Out | Present when |
 |---|---|---|---|
 | `quantization_config(parameters)` | one component's parameters from `component_parameters` | the AFE quantization configuration for that component | always |
-| `apply_mixed_precision(model, profile_id)` | the marked component's `onnx.ModelProto` and the build profile ID | one `onnx.ModelProto`, a marked copy or the input unchanged | a profile needs explicit precision marks |
+| `apply_mixed_precision(model, profile_id)` | the marked component's `onnx.ModelProto` and the build profile ID | one `onnx.ModelProto`, a marked copy or the input unchanged | a profile needs explicit precision marks or Q/DQ |
+| `require_mixed_precision(quantized, ...)` | the quantized AFE model (and marks or region list) | raises `RuntimeError` if AFE dropped a precision mark | a profile marks mixed-precision regions |
 | `quantize_cpu_graph(source, destination)` | a converted graph that runs on the CPU | the ONNX Runtime quantized graph at `destination` | the package ships such a graph |
 
 CI requires at least one of the first two names and never which one a model needs
@@ -156,8 +158,10 @@ return marked
 2. Find each region from known anchor operations. Check operator types and counts before editing,
    and fail with the region, the expected count and the found count.
 3. Mark a region's boundaries as well as its inside. SegFormer B0 marks the first operations that
-   read each BF16 region's outputs so they run INT8. `compile.py` reads the marks back from the
-   returned graph to verify source precision and fused operation counts.
+   read each BF16 region's outputs so they run INT8. `compile.py` calls `require_mixed_precision`
+   from `quantize.py` right after `.quantize()` to verify source precision and fused operation
+   counts. Import `QuantizationPrecision` inside `require_mixed_precision` (never at module top
+   level) so host and conversion tests import `quantize.py` without AFE installed.
 4. Keep input and output names, order, shapes and dtypes, and run `onnx.checker.check_model` on
    the result.
 5. Say what each region protects, with a measurement when one is recorded. For an inherited
