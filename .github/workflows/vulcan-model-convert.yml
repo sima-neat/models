@@ -20,23 +20,7 @@ on:
 permissions:
   contents: read
 jobs:
-  reference:
-    if: >-
-      github.repository == 'sima-neat/models' &&
-      github.ref == 'refs/heads/test/onnx-baseline-validation' &&
-      inputs.model == 'yolo11n_obb' &&
-      ((inputs.conversion == 'reference-datasets' && inputs.environment == 'staging') ||
-       (inputs.conversion == 'reference-validate' && inputs.environment == 'production'))
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/vulcan-model-reference-accuracy.yml
-    with:
-      environment: ${{ inputs.environment }}
-      model: ${{ inputs.model }}
-      mode: ${{ inputs.conversion == 'reference-datasets' && 'datasets' || 'validate' }}
   config:
-    if: ${{ !startsWith(inputs.conversion, 'reference-') }}
     permissions:
       contents: read
       id-token: write

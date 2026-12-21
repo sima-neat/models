@@ -22,20 +22,6 @@ on:
         description: Use a 48 GB GPU for checkpoints with 8 billion parameters or more
         type: boolean
         default: false
-  workflow_call:
-    inputs:
-      environment:
-        type: string
-        required: true
-      model:
-        type: string
-        required: true
-      mode:
-        type: string
-        required: true
-      large_gpu:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -52,13 +38,14 @@ jobs:
   reference:
     needs: config
     environment: ${{ inputs.environment }}
-    # Checking dataset access needs no GPU, so it runs on the ARM64 CPU runner that Vulcan Model Convert uses.
-    runs-on: >-
-      ${{ fromJSON(format(inputs.mode == 'datasets' &&
-          '["self-hosted","linux","arm64","{0}","ubuntu","default"]' ||
-          '["self-hosted","linux","amd64","{0}","gpu","runner-market-on-demand","{1}"]',
-          inputs.environment == 'staging' && 'vulcan-stg' || 'vulcan-production',
-          inputs.large_gpu && 'most-expensive' || 'default')) }}
+    runs-on:
+      - self-hosted
+      - linux
+      - amd64
+      - ${{ inputs.environment == 'staging' && 'vulcan-stg' || 'vulcan-production' }}
+      - gpu
+      - runner-market-on-demand
+      - ${{ inputs.mode != 'datasets' && inputs.large_gpu && 'most-expensive' || 'default' }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -96,13 +83,10 @@ jobs:
           AWS_DEFAULT_REGION: ${{ needs.config.outputs.dataset_aws_region }}
           SIMA_DATASET_S3_URI: s3://${{ needs.config.outputs.dataset_bucket }}
           REGISTRY_PYTHON: ${{ runner.temp }}/registry/bin/python
-          # The CPU runner's root disk cannot hold the largest archive beside its unpacked copy.
-          DATASET_STORAGE: ${{ inputs.mode == 'datasets' && format('/mnt/nvme/reference-{0}-{1}', github.run_id, github.run_attempt) || runner.temp }}
+          DATASET_CACHE: ${{ runner.temp }}/cache
           DATASET_LOCK: ${{ runner.temp }}/prepare.lock
           PROFILE: ${{ steps.selection.outputs.profile }}
-        run: |
-          export DATASET_CACHE="$DATASET_STORAGE/cache"
-          scripts/unpack_benchmark_datasets.sh "models/$MODEL_ID" "$PROFILE" "$DATASET_STORAGE/datasets" > "$RUNNER_TEMP/pins.jsonl"
+        run: scripts/unpack_benchmark_datasets.sh "models/$MODEL_ID" "$PROFILE" "$RUNNER_TEMP/datasets" > "$RUNNER_TEMP/pins.jsonl"
       - name: Record verified dataset pins
         run: jq -er '"Verified " + .name + " (" + .sha256 + ")"' "$RUNNER_TEMP/pins.jsonl" >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare the same ONNX input as compilation
