@@ -40,6 +40,16 @@ def resize_align_corners(image: np.ndarray, height: int, width: int) -> np.ndarr
     return upper * (1 - down) + lower * down
 
 
+def decode(outputs: list[np.ndarray]) -> np.ndarray:
+    """The model's one output as a HEIGHT x WIDTH inverse-depth map, its singleton dimensions removed."""
+    if len(outputs) != 1:
+        raise ValueError(f"expected one output, got {len(outputs)}")
+    disparity = np.squeeze(outputs[0])
+    if disparity.shape != (HEIGHT, WIDTH) or not np.isfinite(disparity).all():
+        raise ValueError(f"expected a finite {HEIGHT}x{WIDTH} inverse-depth map, got shape {outputs[0].shape}")
+    return disparity
+
+
 def score(disparity: np.ndarray, depth: np.ndarray) -> tuple[float, float]:
     """AbsRel and delta1 of a relative disparity map against metric depth, after scale-and-shift alignment."""
     if disparity.ndim != 2 or not np.isfinite(disparity).all():
@@ -78,6 +88,7 @@ def parse_mpks(values: list[str]) -> Path:
 def main(argv: list[str] | None = None) -> int:
     import model_report
     import pyneat
+    from model_report import log
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", action="append", required=True, help="model=<path>")
@@ -105,19 +116,24 @@ def main(argv: list[str] | None = None) -> int:
     model = pyneat.Model(str(parse_mpks(args.mpk)), options)
     runner = None
     totals = np.zeros(2)
+    inference_seconds = 0.0
     started = time.monotonic()
     for count, image in enumerate(images, start=1):
         tensor_data, depth = load_sample(root, image)
         tensor = pyneat.Tensor.from_numpy(tensor_data, copy=False, layout=pyneat.TensorLayout.HWC)
         if runner is None:
             runner = model.build([tensor])
-        output = runner.run([tensor], timeout_ms=120000)[0].to_numpy(copy=False)
-        if output.size != HEIGHT * WIDTH or not np.isfinite(output).all():
-            raise ValueError(f"unexpected depth for {image.name}: shape {output.shape}")
-        totals += score(output.reshape(HEIGHT, WIDTH), depth)
+        inference_started = time.perf_counter()
+        outputs = runner.run([tensor], timeout_ms=120000)
+        inference_seconds += time.perf_counter() - inference_started
+        try:
+            disparity = decode([output.to_numpy(copy=False) for output in outputs])
+        except ValueError as error:
+            raise ValueError(f"{image.name}: {error}") from error
+        totals += score(disparity, depth)
         if count == 1 or count % 100 == 0 or count == len(images):
             elapsed_ms = (time.monotonic() - started) / count * 1000
-            print(f"{count}/{len(images)} images, {elapsed_ms:.0f} ms/image", flush=True)
+            log(f"{count}/{len(images)} images, {elapsed_ms:.0f} ms/image")
 
     abs_rel, delta1 = totals / len(images)
     report = model_report.from_accuracy(
@@ -128,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
                 "evaluated_samples": len(images),
                 "available_samples": len(available),
                 "details": {
+                    "inference_seconds": round(inference_seconds, 1),
                     "alignment": "per-image least-squares scale and shift in inverse depth",
                     "crop": "none; all valid ground-truth pixels",
                 },

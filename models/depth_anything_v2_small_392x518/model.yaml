@@ -1,6 +1,5 @@
 display_name: Depth Anything V2 Small 518×392
 description: Estimates relative depth for every pixel of a 392×518 (4:3) image with a ViT-S encoder and DPT head.
-example_app: https://developer.sima.ai/examples/app/depth-estimation%2Fdepth-estimator
 model_type: vision
 tasks: [depth_estimation]
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import accuracy
 import numpy as np
 import onnxruntime as ort
-from calibration import HEIGHT, VALIDATION_SPLIT, WIDTH
+from calibration import VALIDATION_SPLIT
 from model_inputs import subset
 
 
@@ -42,8 +42,7 @@ def main(argv=None):
     for count, image in enumerate(images, start=1):
         tensor, depth = accuracy.load_sample(root, image)
         inputs = {input_name: np.ascontiguousarray(tensor.transpose(2, 0, 1)[None])}
-        output = session.run(None, inputs)[0]
-        totals += accuracy.score(output.reshape(HEIGHT, WIDTH), depth)
+        totals += accuracy.score(accuracy.decode(session.run(None, inputs)), depth)
         if count == 1 or count % 100 == 0 or count == len(images):
             print(f"{count}/{len(images)} images; {(time.monotonic() - started) / count:.2f} s/image", flush=True)
     abs_rel, delta1 = totals / len(images)

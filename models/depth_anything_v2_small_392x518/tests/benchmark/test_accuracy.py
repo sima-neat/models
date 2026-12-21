@@ -76,6 +76,30 @@ def test_score_rejects_ground_truth_without_depth(load_script: Callable[[str], M
         accuracy.score(np.full((4, 4), np.nan), np.ones((4, 4)))
 
 
+def test_decode_drops_singleton_dimensions_and_keeps_the_pixel_order(load_script: Callable[[str], ModuleType]) -> None:
+    accuracy = load_script("accuracy")
+    height, width = accuracy.HEIGHT, accuracy.WIDTH
+    disparity = np.arange(height * width, dtype=np.float32).reshape(height, width)
+
+    for shape in [(1, height, width), (1, height, width, 1), (height, width)]:
+        decoded = accuracy.decode([disparity.reshape(shape)])
+        assert decoded.shape == (height, width)
+        np.testing.assert_array_equal(decoded, disparity)
+
+
+def test_decode_rejects_a_transposed_or_non_finite_map(load_script: Callable[[str], ModuleType]) -> None:
+    accuracy = load_script("accuracy")
+    height, width = accuracy.HEIGHT, accuracy.WIDTH
+
+    # Same element count as the model's map, so a reshape would have scrambled it silently.
+    with pytest.raises(ValueError, match=f"{height}x{width}"):
+        accuracy.decode([np.ones((1, width, height), np.float32)])
+    with pytest.raises(ValueError, match="finite"):
+        accuracy.decode([np.full((height, width), np.inf, np.float32)])
+    with pytest.raises(ValueError, match="one output"):
+        accuracy.decode([np.ones((height, width)), np.ones((height, width))])
+
+
 def test_mpk_argument_names_exactly_the_model_component(load_script: Callable[[str], ModuleType]) -> None:
     accuracy = load_script("accuracy")
 
@@ -103,7 +127,7 @@ def test_fp32_baseline_feeds_nchw_and_scores_the_aligned_prediction(
 ) -> None:
     baseline = load_script("fp32_baseline_accuracy")
     scoring = baseline.accuracy
-    height, width = baseline.HEIGHT, baseline.WIDTH
+    height, width = scoring.HEIGHT, scoring.WIDTH
     monkeypatch.setattr(scoring, "FRAMES", 1)
     (tmp_path / "test").mkdir()
     (tmp_path / "test/rgb_0001.jpg").touch()
