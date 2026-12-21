@@ -3,7 +3,9 @@
 Accuracy asks how well the compiled model does its task, such as top-1 accuracy
 for a classifier or COCO mAP for a detector. It needs the model's own decoding
 and scoring, so a model's `scripts/accuracy.py` runs every compiled MPK of a
-build on the DevKit with PyNeat. Two other measurements are not accuracy:
+build on the DevKit with PyNeat. A language or vision-language model is scored
+with MoLE instead ([accuracy of an LLM or VLM](generation-accuracy.md)). Two
+other measurements are not accuracy:
 
 - Numerical fidelity compares the quantized model's numbers with the source
   model's during compilation, before the MLA compile. It is a numerical
@@ -55,7 +57,7 @@ folders, that folder is the dataset directory to pass.
 | `--output <directory>` | where the report goes |
 
 Every script also accepts `--limit <samples>` to score a subset, such as for a
-quick check. CI passes it only when `model.yaml` sets `accuracy.samples`, so
+quick check. CI passes it only when the datasets in `model.yaml` set `samples`, so
 compare a run with the same limit, or none when the field is unset.
 
 The script lists the population its evaluation protocol scores, such as each
@@ -70,8 +72,8 @@ size (speech recognition, below). A protocol that counts classes or pairs passes
 and scores each drawn one whole, so a DINO model's limit is a multiple of the
 50 images in an ImageNet class. Draw no subset any other way, such as the first
 n samples or a fixed number of classes, because `model.yaml` then no longer
-declares what the published score covers. Without `accuracy.samples`, CI fails
-an accuracy run when a dataset's `evaluated_samples` is below its
+declares what the published score covers. When a dataset sets no `samples`, CI fails
+an accuracy run when its `evaluated_samples` is below its
 `available_samples`, so count in `available_samples` the population the script
 draws from. Keep the limit at or below the dataset's sample count, because
 `sample` stops with an error when the dataset holds fewer; only the clamped
@@ -161,10 +163,15 @@ tasks, and may hold other known accuracy metrics. The files list these today:
 | DAVIS 2017 | video object segmentation | `jf_mean`, `j_mean`, `f_mean` |
 | DOTA v1.0 | oriented object detection | `dota_obb_map50` |
 | FLEURS | automatic speech recognition | `wer` |
+| GSM8K | text generation | `gsm8k_exact_match` |
 | HPatches | feature point detection | `keypoint_repeatability`, `homography_accuracy` |
+| IFEval | text generation | `ifeval_prompt_strict_accuracy` |
 | LibriSpeech | automatic speech recognition | `wer` |
+| MMStar | visual question answering | `mmstar_accuracy` |
 | NYU Depth V2 | depth estimation | `abs_rel`, `delta1` |
+| OCRBench | visual question answering | `ocrbench_accuracy` |
 | Pittsburgh 30k | loop closure | `recall_at_1`, `recall_at_5`, `recall_at_10` |
+| RealWorldQA | visual question answering | `realworldqa_accuracy` |
 | Scene Flow | depth estimation | `epe` |
 | YFCC100M | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
 | YFCC100M (SuperPoint Open keypoints) | feature matching | `pose_auc_5`, `pose_auc_10`, `pose_auc_20` |
@@ -197,6 +204,17 @@ editing mode against references edited the same way, or report it beside the
 word-for-word mode. Fluid Speech Pro's FP32 baselines on the 647 English FLEURS
 test recordings show the gap: `wer` 0.0492 in clean mode and 0.0462 in verbatim
 mode.
+
+## GenAI baseline
+
+Run the model's `scripts/baseline_accuracy.py` on a BF16 GPU with the original
+source checkpoint. The deployment's quantized weights would measure a different
+reference. Supply one `--dataset name=directory` per declared dataset. Each
+directory holds the extracted archive and its `source.json`. The script reads
+the sample counts from `model.yaml`. Check the pinned revision before passing
+a local `--checkpoint`. Follow the [host setup and example](https://github.com/sima-neat/models/blob/main/docs/local-accuracy-development.md#genai-baseline).
+Check the sample counts and versions in `reference.json` before comparing
+with the DevKit. A run with `--validate-only` produces no scores.
 
 ## FP32 baseline
 

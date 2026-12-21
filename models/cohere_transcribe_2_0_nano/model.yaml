@@ -71,10 +71,9 @@ pipeline:
 accuracy:
   # At 1.1 s per FLEURS recording, 647 plus 2,000 would take 49 min before performance and setup.
   # Cap LibriSpeech test-other at 1,000 to fit the 45-minute job and keep all 647 FLEURS recordings.
-  samples: 1000
   datasets:
   - {id: fleurs, variant: en-us-test, sha256: c2b7984079a73f169b147f531699af5ffe0eb60bb071277ac9f4a455e786acb2, size_bytes: 289947446}
-  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591}
+  - {id: librispeech, variant: val, sha256: bec1a9a3e49cc1dfee1411dac6f024aa832943e4cf15c7410b74bb91fd9e3778, size_bytes: 490029591, samples: 1000}
 
 performance: {}
 

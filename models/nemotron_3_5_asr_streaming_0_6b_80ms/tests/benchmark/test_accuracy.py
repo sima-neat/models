@@ -19,7 +19,7 @@ def test_accuracy_meets_its_expected_values(accuracy: dict[str, Any], model_dir:
 
 def test_accuracy_scores_the_seeded_200_of_the_647_fleurs_recordings(accuracy: dict[str, Any]) -> None:
     fleurs = accuracy["datasets"]["fleurs-en-us-test"]
-    # model.yaml caps accuracy.samples at 200.
+    # model.yaml caps the dataset's samples at 200.
     assert (fleurs["evaluated_samples"], fleurs["available_samples"]) == (200, 647)
 
 
