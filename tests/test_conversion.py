@@ -25,8 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 def repository(tmp_path):
     root = tmp_path / "repo"
     for name in (
-        "schemas", "taxonomies", "datasets", "scripts", "deps",
-        "tools/model_registry", "tools/model_report", "tools/model_inputs", "tools/model_utils",
+        "schemas",
+        "taxonomies",
+        "datasets",
+        "scripts",
+        "deps",
+        "tools/model_registry",
+        "tools/model_report",
+        "tools/model_inputs",
+        "tools/model_utils",
         ".github/workflows",
     ):
         shutil.copytree(ROOT / name, root / name)
@@ -228,12 +235,16 @@ def test_bundle_is_deterministic_and_fetch_checks_exact_version(tmp_path, monkey
     if private:
         monkeypatch.setenv("MODEL_REGISTRY_IAM_READ_API_URL", source["read_api_url"])
         monkeypatch.setenv("AWS_REGION", "us-west-2")
+
         def signed(self, method, path, body, key):
             calls.append((method, path))
             return {"artifact": artifact}
+
         monkeypatch.setattr("model_registry.registry.SigV4RegistryClient.request", signed)
+
         def unsigned(url):
             pytest.fail("private conversion metadata must use SigV4")
+
         monkeypatch.setattr("model_registry.fetch.read_registry_json", unsigned)
     else:
         monkeypatch.delenv("MODEL_REGISTRY_IAM_READ_API_URL", raising=False)
@@ -261,13 +272,24 @@ def declare_outputs(repository, outputs):
 def fetch_bundle(bundle, cache, monkeypatch):
     sha, size = conversion.sha256_file(bundle)
     source = {
-        "type": "conversion", "run_id": "run", "artifact_id": "artifact", "sha256": sha, "size_bytes": size,
-        "s3_bucket": "bucket", "s3_key": "key", "s3_version_id": "v1", "media_type": "application/gzip",
+        "type": "conversion",
+        "run_id": "run",
+        "artifact_id": "artifact",
+        "sha256": sha,
+        "size_bytes": size,
+        "s3_bucket": "bucket",
+        "s3_key": "key",
+        "s3_version_id": "v1",
+        "media_type": "application/gzip",
         "read_api_url": "https://registry.test",
     }
     artifact = {
-        **source, "id": "artifact", "artifact_type": "model-onnx", "object_status": "available",
-        "metadata": {"validation": "passed"}, "download_url": bundle.as_uri(),
+        **source,
+        "id": "artifact",
+        "artifact_type": "model-onnx",
+        "object_status": "available",
+        "metadata": {"validation": "passed"},
+        "download_url": bundle.as_uri(),
     }
     monkeypatch.delenv("MODEL_REGISTRY_IAM_READ_API_URL", raising=False)
     monkeypatch.setattr("model_registry.fetch.read_registry_json", lambda _: {"artifact": artifact})
@@ -303,7 +325,11 @@ def test_bundle_delivers_every_output_beside_the_first(tmp_path, monkeypatch):
     entrypoint = fetch_bundle(bundle, tmp_path / "cache", monkeypatch)
     assert entrypoint.name == "vector_estimator.onnx"
     assert sorted(p.name for p in entrypoint.parent.iterdir() if p.name[0] != ".") == [
-        "manifest.json", "runtime_data.npz", "vector_estimator.onnx", "vocoder.onnx", "weights.bin",
+        "manifest.json",
+        "runtime_data.npz",
+        "vector_estimator.onnx",
+        "vocoder.onnx",
+        "weights.bin",
     ]
     assert fetch_bundle(bundle, tmp_path / "cache", monkeypatch) == entrypoint
 
@@ -326,9 +352,19 @@ def test_bundle_checks_every_onnx_output(tmp_path):
 
 @pytest.mark.parametrize(
     "outputs",
-    [[], ["model.onnx", "model.onnx"], ["manifest.json"], ["model.onnx", "manifest.json"], ["onnx.tar.gz"],
-     ["nested/model.onnx"], ["model.ONNX"], [".model.onnx"], ["model.onnx", "weights.pth"],
-     ["model.onnx", "weights.pt"], ["tokenizer.json", "model.onnx"]],
+    [
+        [],
+        ["model.onnx", "model.onnx"],
+        ["manifest.json"],
+        ["model.onnx", "manifest.json"],
+        ["onnx.tar.gz"],
+        ["nested/model.onnx"],
+        ["model.ONNX"],
+        [".model.onnx"],
+        ["model.onnx", "weights.pth"],
+        ["model.onnx", "weights.pt"],
+        ["tokenizer.json", "model.onnx"],
+    ],
 )
 def test_schema_rejects_outputs_a_conversion_may_not_declare(repository, outputs):
     with pytest.raises(ValidationError):
@@ -352,8 +388,17 @@ def test_publication_records_declared_outputs(repository, tmp_path):
     registry = Registry()
     store = SimpleNamespace(ensure_native_sha256=lambda path, key, sha: SimpleNamespace(key=key, version_id="v1"))
     conversion.publish_conversion(
-        repository, "yolo26x", directory, client=registry, store=store, bucket="bucket", environment="staging",
-        branch="feature", git_sha="a" * 40, workflow="42", validation="passed",
+        repository,
+        "yolo26x",
+        directory,
+        client=registry,
+        store=store,
+        bucket="bucket",
+        environment="staging",
+        branch="feature",
+        git_sha="a" * 40,
+        workflow="42",
+        validation="passed",
     )
     bodies = {call[1].rsplit("/", 1)[-1]: call[2] for call in registry.calls}
     assert bodies["onnx"]["metadata"]["entrypoint"] == "encoder.onnx"
@@ -439,8 +484,9 @@ def test_targeted_direct_source_plan_needs_no_conversion_credentials(repository)
     from model_registry.stage_plan import plan_stages
 
     shutil.copytree(ROOT / "models/resnet_50", repository / "models/resnet_50")
-    result = plan_stages(repository, compiler_version="test", read=None, read_api_url=None,
-                         branch="feature", model_ids=["resnet_50"])
+    result = plan_stages(
+        repository, compiler_version="test", read=None, read_api_url=None, branch="feature", model_ids=["resnet_50"]
+    )
     assert result["conversion_sources"] == {}
     assert {entry["model_id"] for entry in result["compile"]["include"]} == {"resnet_50"}
 
@@ -457,12 +503,19 @@ def test_targeted_conversion_plan_creates_only_selected_plan(repository, monkeyp
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     monkeypatch.setattr("model_registry.stage_plan.read_catalog_sources", lambda *args: (None, []))
     registry = Registry()
-    result = plan_stages(repository, compiler_version="test", read=registry.read,
-                         read_api_url="https://registry.test", branch="feature",
-                         model_ids=["yolo26x"], conversion_client=registry)
+    result = plan_stages(
+        repository,
+        compiler_version="test",
+        read=registry.read,
+        read_api_url="https://registry.test",
+        branch="feature",
+        model_ids=["yolo26x"],
+        conversion_client=registry,
+    )
     assert set(result["conversion_sources"]) == {"yolo26x"}
-    created = [call[2]["metadata"]["model_id"] for call in registry.calls
-               if call[0] == "POST" and call[1] == "/v1/runs"]
+    created = [
+        call[2]["metadata"]["model_id"] for call in registry.calls if call[0] == "POST" and call[1] == "/v1/runs"
+    ]
     assert created == ["yolo26x"]
 
 
@@ -471,9 +524,15 @@ def test_unknown_model_rejected_before_conversion_registry_requests(repository):
 
     registry = Registry()
     with pytest.raises(ValidationError, match="unknown model id.*missing"):
-        plan_stages(repository, compiler_version="test", read=registry.read,
-                    read_api_url="https://registry.test", branch="feature",
-                    model_ids=["yolo26x", "missing"], conversion_client=registry)
+        plan_stages(
+            repository,
+            compiler_version="test",
+            read=registry.read,
+            read_api_url="https://registry.test",
+            branch="feature",
+            model_ids=["yolo26x", "missing"],
+            conversion_client=registry,
+        )
     assert registry.calls == []
 
 
@@ -502,7 +561,7 @@ def test_conversion_runner_installs_dependencies_before_export(tmp_path, nodeps,
         (scripts / "requirements-convert-nodeps.txt").write_text("upstream==1.0\n")
     calls_file = tmp_path / "calls.jsonl"
     python = tmp_path / "record-python"
-    python.write_text('''#!/usr/bin/env python3
+    python.write_text("""#!/usr/bin/env python3
 import json
 import os
 import sys
@@ -510,7 +569,7 @@ with open(os.environ["MODEL_CONVERSION_TEST_CALLS"], "a") as output:
     output.write(json.dumps(sys.argv[1:]) + "\\n")
 if "--no-deps" in sys.argv and os.environ["MODEL_CONVERSION_TEST_FAIL"] == "1":
     sys.exit(7)
-''')
+""")
     python.chmod(0o755)
     environment = tmp_path / "runner with spaces"
     (environment / "bin").mkdir(parents=True)
@@ -518,10 +577,16 @@ if "--no-deps" in sys.argv and os.environ["MODEL_CONVERSION_TEST_FAIL"] == "1":
     cache = tmp_path / "cache with spaces"
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/run_model_conversion.sh"), str(model), "default", str(tmp_path / "output")],
-        env={**os.environ, "CONVERSION_PYTHON": str(python), "CONVERSION_VENV": str(environment),
-             "PIP_CACHE_DIR": str(cache), "MODEL_CONVERSION_TEST_CALLS": str(calls_file),
-             "MODEL_CONVERSION_TEST_FAIL": "1" if fail_install else "0"},
-        capture_output=True, text=True,
+        env={
+            **os.environ,
+            "CONVERSION_PYTHON": str(python),
+            "CONVERSION_VENV": str(environment),
+            "PIP_CACHE_DIR": str(cache),
+            "MODEL_CONVERSION_TEST_CALLS": str(calls_file),
+            "MODEL_CONVERSION_TEST_FAIL": "1" if fail_install else "0",
+        },
+        capture_output=True,
+        text=True,
     )
     calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
     installs = [call for call in calls if "-r" in call]
@@ -755,6 +820,7 @@ def test_conversion_workflow_uses_shared_environment_and_passed_tests():
 
 def test_on_demand_conversion_resolves_catalog_identity_without_compiling(repository, monkeypatch):
     from model_registry.stage_plan import plan_stages
+
     path = repository / "models/yolo26x/model.yaml"
     doc = yaml.safe_load(path.read_text())
     doc["build-on-demand"] = True
@@ -764,8 +830,14 @@ def test_on_demand_conversion_resolves_catalog_identity_without_compiling(reposi
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     monkeypatch.setattr("model_registry.stage_plan.read_catalog_sources", lambda *args: (None, []))
     registry = Registry()
-    result = plan_stages(repository, compiler_version="test", read=registry.read,
-                         read_api_url="https://registry.test", branch="feature", conversion_client=registry)
+    result = plan_stages(
+        repository,
+        compiler_version="test",
+        read=registry.read,
+        read_api_url="https://registry.test",
+        branch="feature",
+        conversion_client=registry,
+    )
     assert not result["compile"]["include"]
     assert result["conversion_sources"]["yolo26x"]["run_id"] == "conversion-1"
 
@@ -791,7 +863,11 @@ def test_bundle_rejects_reserved_directory_prefix(tmp_path, reserved):
 @pytest.mark.parametrize("has_previous", [False, True])
 @pytest.mark.parametrize("deferred_pending", [False, True])
 def test_targeted_plan_publishes_catalog_with_unselected_conversion(
-    repository, monkeypatch, selected_conversion, has_previous, deferred_pending,
+    repository,
+    monkeypatch,
+    selected_conversion,
+    has_previous,
+    deferred_pending,
 ):
     from model_registry import registry as publication
     from model_registry import stage_plan
@@ -807,34 +883,65 @@ def test_targeted_plan_publishes_catalog_with_unselected_conversion(
     monkeypatch.setattr(stage_plan, "read_catalog_sources", lambda *args: (None, []))
     monkeypatch.setattr(publication, "resolve_model_compiler", lambda root: {"identity": "test", "version": "test"})
     client = Registry()
-    result = stage_plan.plan_stages(repository, compiler_version="test", read=client.read,
-                                   read_api_url="https://registry.test", branch="feature",
-                                   model_ids=["yolo26l"], conversion_client=client)
+    result = stage_plan.plan_stages(
+        repository,
+        compiler_version="test",
+        read=client.read,
+        read_api_url="https://registry.test",
+        branch="feature",
+        model_ids=["yolo26l"],
+        conversion_client=client,
+    )
     import json
+
     monkeypatch.setenv("MODEL_REGISTRY_CONVERSIONS", json.dumps(result["conversion_sources"]))
     matrix = repository / "selected.json"
     matrix.write_text(json.dumps(result["compile"]))
-    prior = {"id": "yolo26x", "builds": [], "packages": [],
-             "build_on_demand": not deferred_pending, "build_requirements": {"unchanged": "requirements"},
-             "documentation": {"source_commit": "b" * 40},
-             # Published under an older taxonomy whose architecture ID was since renamed.
-             "categories": {"architecture": {"id": "yolo", "paradigm": "cnn"}},
-             # Published before catalogs carried `downloadable`.
-             "license": {"spdx": "AGPL-3.0-only"}}
-    documentation = {model_id: {"source_commit": "a" * 40, "run_id": model_id + "-docs"}
-                     for model_id in ("yolo26x", "yolo26l")}
+    prior = {
+        "id": "yolo26x",
+        "builds": [],
+        "packages": [],
+        "build_on_demand": not deferred_pending,
+        "build_requirements": {"unchanged": "requirements"},
+        "documentation": {"source_commit": "b" * 40},
+        # Published under an older taxonomy whose architecture ID was since renamed.
+        "categories": {"architecture": {"id": "yolo", "paradigm": "cnn"}},
+        # Published before catalogs carried `downloadable`.
+        "license": {"spdx": "AGPL-3.0-only"},
+    }
+    documentation = {
+        model_id: {"source_commit": "a" * 40, "run_id": model_id + "-docs"} for model_id in ("yolo26x", "yolo26l")
+    }
     monkeypatch.setattr(publication, "read_current_catalog", lambda *args: (None, None))
     monkeypatch.setattr(publication, "publish_model_documentation", lambda **kwargs: documentation)
-    pending = [{"model_id": "yolo26x", "build_profile_id": "w16a16", "compile_invocation_id": "w16a16",
-                "component_ids": ["model"], "compile_fingerprint": "c" * 64}] if deferred_pending else []
+    pending = (
+        [
+            {
+                "model_id": "yolo26x",
+                "build_profile_id": "w16a16",
+                "compile_invocation_id": "w16a16",
+                "component_ids": ["model"],
+                "compile_fingerprint": "c" * 64,
+            }
+        ]
+        if deferred_pending
+        else []
+    )
     sources = [{"models": [prior], "pending_builds": pending}] if has_previous else []
     monkeypatch.setattr(publication, "read_catalog_sources", lambda *args: (None, sources))
     for _ in range(2):  # Both initialization and subsequent catalog publication.
         published = publication.publish_catalog(
-            repository=repository, api_url="https://registry.test", read_api_url="https://registry.test",
-            aws_region="us-west-2", branch="feature", git_sha="a" * 40,
-            bucket="test-artifacts", environment="staging",
-            selected_matrix=matrix, request=lambda *args: {"stored": True}, read_request=client.read,
+            repository=repository,
+            api_url="https://registry.test",
+            read_api_url="https://registry.test",
+            aws_region="us-west-2",
+            branch="feature",
+            git_sha="a" * 40,
+            bucket="test-artifacts",
+            environment="staging",
+            selected_matrix=matrix,
+            request=lambda *args: {"stored": True},
+            read_request=client.read,
         )["catalog"]
         entries = {model["id"]: model for model in published["models"]}
         assert "yolo26l" in entries
@@ -845,12 +952,15 @@ def test_targeted_plan_publishes_catalog_with_unselected_conversion(
                 load_taxonomy,
                 validate_model_categorization,
             )
+
             taxonomy = canonical_taxonomy_document(load_taxonomy(repository / "taxonomies/model-taxonomy.yaml"))
             model = load_and_validate_model(repository / "models/yolo26x")
             categories = validate_model_categorization(model, taxonomy)
             assert categories["architecture"]["id"] != "yolo"
             assert entries["yolo26x"] == {
-                **prior, "documentation": documentation["yolo26x"], "categories": categories,
+                **prior,
+                "documentation": documentation["yolo26x"],
+                "categories": categories,
                 "license": {**model["license"], "downloadable": True},
             }
         else:
@@ -869,18 +979,28 @@ def test_bundle_many_external_files_under_low_descriptor_limit(tmp_path):
 
     directory = tmp_path / "export"
     directory.mkdir()
-    tensors = [onnx.numpy_helper.from_array(np.ones((2, 2), dtype=np.float32), name=f"weights_{i}")
-               for i in range(100)]
+    tensors = [onnx.numpy_helper.from_array(np.ones((2, 2), dtype=np.float32), name=f"weights_{i}") for i in range(100)]
     graph = onnx.helper.make_graph(
-        [onnx.helper.make_node("Add", ["x", "weights_0"], ["y"])], "many-files",
+        [onnx.helper.make_node("Add", ["x", "weights_0"], ["y"])],
+        "many-files",
         [onnx.helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [2, 2])],
-        [onnx.helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])], tensors,
+        [onnx.helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])],
+        tensors,
     )
-    onnx.save_model(onnx.helper.make_model(graph), directory / "model.onnx",
-                    save_as_external_data=True, all_tensors_to_one_file=False, size_threshold=0)
+    onnx.save_model(
+        onnx.helper.make_model(graph),
+        directory / "model.onnx",
+        save_as_external_data=True,
+        all_tensors_to_one_file=False,
+        size_threshold=0,
+    )
     archive = tmp_path / "bundle.tar.gz"
     # Isolate the low descriptor limit from pytest and its other tests.
-    result = subprocess.run([sys.executable, "-c", """
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
 import resource
 import sys
 from pathlib import Path
@@ -890,7 +1010,13 @@ _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
 limit = 64 if hard == resource.RLIM_INFINITY else min(64, hard)
 resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
 bundle_conversion(Path(sys.argv[1]), Path(sys.argv[2]), ["model.onnx"])
-""", str(directory), str(archive)], capture_output=True, text=True)
+""",
+            str(directory),
+            str(archive),
+        ],
+        capture_output=True,
+        text=True,
+    )
     assert result.returncode == 0, result.stderr
     with tarfile.open(archive) as bundle:
         assert len(bundle.getmembers()) == 102
@@ -937,6 +1063,7 @@ def test_offline_browser_preview_supports_conversion_models(repository, monkeypa
     assert result["revisions"][-1]["document"]["models"][0]["builds"]
     assert result["models"]["yolo26x"]["components"][0]["source"]["sha256"]
     import os
+
     assert os.environ["MODEL_REGISTRY_CONVERSIONS"] == '{"untouched": true}'
 
 

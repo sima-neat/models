@@ -185,8 +185,11 @@ def test_customer_interface_from_repository_root(model_id, monkeypatch, capsys):
 
 @pytest.mark.parametrize(
     "model_dir",
-    [path.parents[1] for path in sorted(ROOT.glob("models/*/scripts/accuracy.py"))
-     if load_model(path.parents[1])["components"][0]["interface"]["format"] == "onnx"],
+    [
+        path.parents[1]
+        for path in sorted(ROOT.glob("models/*/scripts/accuracy.py"))
+        if load_model(path.parents[1])["components"][0]["interface"]["format"] == "onnx"
+    ],
     ids=lambda p: p.name,
 )
 def test_accuracy_and_baseline_import_without_pyneat(model_dir, load_script, monkeypatch):

@@ -84,12 +84,18 @@ def test_parse_arguments_resolves_each_path_the_runner_passes(tmp_path: Path) ->
     (tmp_path / "cal.tar.gz").touch()
     (tmp_path / "fidelity").mkdir()
     argv = [
-        "--model", str(tmp_path / "work" / ".." / "model.onnx"),
-        "--output-dir", str(tmp_path / "out"),
-        "--build-profile", "fixture",
-        "--compile-invocation", "fixture",
-        "--dataset", str(tmp_path / "cal.tar.gz"),
-        "--fidelity-dataset", str(tmp_path / "fidelity"),
+        "--model",
+        str(tmp_path / "work" / ".." / "model.onnx"),
+        "--output-dir",
+        str(tmp_path / "out"),
+        "--build-profile",
+        "fixture",
+        "--compile-invocation",
+        "fixture",
+        "--dataset",
+        str(tmp_path / "cal.tar.gz"),
+        "--fidelity-dataset",
+        str(tmp_path / "fidelity"),
     ]
 
     arguments = parse_arguments("Compile the fixture.", model_dir, argv)
@@ -420,7 +426,6 @@ def test_early_compiler_exit_cannot_report_success(code: int | None) -> None:
 
     assert isinstance(stopped.value.__cause__, SystemExit)
     assert not build_dir.exists()
-
 
 
 @pytest.mark.parametrize(

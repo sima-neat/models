@@ -447,8 +447,17 @@ def test_compile_requires_the_calibration_dataset(
     model.touch()
     profile = "w8a8_mixed"
     argv = [
-        "compile.py", "--model", str(model), "--output-dir", str(tmp_path / "out"),
-        "--build-profile", profile, "--compile-invocation", profile, "--fidelity-dataset", str(tmp_path),
+        "compile.py",
+        "--model",
+        str(model),
+        "--output-dir",
+        str(tmp_path / "out"),
+        "--build-profile",
+        profile,
+        "--compile-invocation",
+        profile,
+        "--fidelity-dataset",
+        str(tmp_path),
     ]
     monkeypatch.setattr("sys.argv", argv)
     with pytest.raises(ValueError, match="--dataset"):
@@ -472,7 +481,10 @@ def test_compile_reads_the_declared_build_parameters(load_script: Callable[[str]
     [("w8a8", "quantization_scheme", "quantization_scheme"), ("w16a16", "bfloat16_scheme", "bfloat16_scheme")],
 )
 def test_every_precision_calibrates_its_histogram_ranges(
-    precision: str, activations: str, weights: str, monkeypatch: pytest.MonkeyPatch,
+    precision: str,
+    activations: str,
+    weights: str,
+    monkeypatch: pytest.MonkeyPatch,
     quantize: ModuleType,
 ) -> None:
     defines = MagicMock()
@@ -574,7 +586,11 @@ def test_compile_measures_fidelity_on_the_unmarked_graph_before_the_mla_compile(
     assert importer == {"shape_dict": {"stereo": (1, 3, 540, 1920)}, "layout": "NCHW", "flexible_batch_size": True}
     assert afe_build.fidelity_source == afe_build.source
     assert afe_build.events == [
-        "quantize", *(["bf16 check"] if mixed else []), "fidelity", "compile", "audit model_mpk.tar.gz"
+        "quantize",
+        *(["bf16 check"] if mixed else []),
+        "fidelity",
+        "compile",
+        "audit model_mpk.tar.gz",
     ]
     quantize = afe_build.load_model.return_value.quantize.call_args.kwargs
     assert quantize["calibration_data"] == "calibration data"

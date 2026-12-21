@@ -70,8 +70,14 @@ def prepare_model(source, output_dir):
         exported = Path(temporary) / output.name
         with torch.inference_mode():
             torch.onnx.export(
-                encoder, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(exported), input_names=list(INPUTS),
-                output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+                encoder,
+                (torch.from_numpy(synthetic_pixels(SEEDS.start)),),
+                str(exported),
+                input_names=list(INPUTS),
+                output_names=list(OUTPUTS),
+                opset_version=onnx_opset_version(),
+                do_constant_folding=True,
+                dynamo=False,
             )
         del encoder
         save_export(exported, output)
@@ -92,14 +98,21 @@ def weight_shapes():
     }
     for index in range(DEPTH):
         block = {
-            "norm1.weight": [HIDDEN_SIZE], "norm1.bias": [HIDDEN_SIZE],
+            "norm1.weight": [HIDDEN_SIZE],
+            "norm1.bias": [HIDDEN_SIZE],
             "attn.qkv.weight": [3 * HIDDEN_SIZE, HIDDEN_SIZE],
-            "attn.proj.weight": [HIDDEN_SIZE, HIDDEN_SIZE], "attn.proj.bias": [HIDDEN_SIZE],
-            "gamma_1": [HIDDEN_SIZE], "gamma_2": [HIDDEN_SIZE],
-            "norm2.weight": [HIDDEN_SIZE], "norm2.bias": [HIDDEN_SIZE],
-            "mlp.fc1_g.weight": [MLP_SIZE, HIDDEN_SIZE], "mlp.fc1_g.bias": [MLP_SIZE],
-            "mlp.fc1_x.weight": [MLP_SIZE, HIDDEN_SIZE], "mlp.fc1_x.bias": [MLP_SIZE],
-            "mlp.fc2.weight": [HIDDEN_SIZE, MLP_SIZE], "mlp.fc2.bias": [HIDDEN_SIZE],
+            "attn.proj.weight": [HIDDEN_SIZE, HIDDEN_SIZE],
+            "attn.proj.bias": [HIDDEN_SIZE],
+            "gamma_1": [HIDDEN_SIZE],
+            "gamma_2": [HIDDEN_SIZE],
+            "norm2.weight": [HIDDEN_SIZE],
+            "norm2.bias": [HIDDEN_SIZE],
+            "mlp.fc1_g.weight": [MLP_SIZE, HIDDEN_SIZE],
+            "mlp.fc1_g.bias": [MLP_SIZE],
+            "mlp.fc1_x.weight": [MLP_SIZE, HIDDEN_SIZE],
+            "mlp.fc1_x.bias": [MLP_SIZE],
+            "mlp.fc2.weight": [HIDDEN_SIZE, MLP_SIZE],
+            "mlp.fc2.bias": [HIDDEN_SIZE],
         }
         shapes.update({f"blocks.{index}.{name}": shape for name, shape in block.items()})
     return shapes
@@ -124,8 +137,9 @@ def load_weights(checkpoint):
 
     weights = {**load_file(checkpoint), ROTARY_EMBEDDING: rotary_embedding()}
     expected = weight_shapes()
-    differing = sorted(name for name in {*weights, *expected}
-                       if name not in weights or list(weights[name].shape) != expected.get(name))
+    differing = sorted(
+        name for name in {*weights, *expected} if name not in weights or list(weights[name].shape) != expected.get(name)
+    )
     if differing:
         raise ValueError(f"the checkpoint is not timm's DINOv3 ViT-H+/16; it differs at {differing[:4]}")
     # Convert in place so the 3.4 GB float32 tensors do not live alongside the 6.8 GB float64 copy.
@@ -174,8 +188,11 @@ def build_encoder(weights):
     class Block(nn.Module):
         def __init__(self, state, index, sines, cosines):
             super().__init__()
-            weight = {name.removeprefix(f"blocks.{index}."): value for name, value in state.items()
-                      if name.startswith(f"blocks.{index}.")}
+            weight = {
+                name.removeprefix(f"blocks.{index}."): value
+                for name, value in state.items()
+                if name.startswith(f"blocks.{index}.")
+            }
             query, key, value = weight["attn.qkv.weight"].chunk(3)
             query = query * HEAD_SIZE**-0.5
             self.norm1, self.norm2 = Norm(state, f"blocks.{index}.norm1"), Norm(state, f"blocks.{index}.norm2")
@@ -224,8 +241,10 @@ def build_encoder(weights):
             for block in self.blocks:
                 hidden = block(hidden)
             hidden = self.norm(hidden)
-            return (hidden[..., 0].reshape(1, HIDDEN_SIZE),
-                    hidden[..., PREFIX:].reshape(1, HIDDEN_SIZE, PATCHES).transpose(1, 2))
+            return (
+                hidden[..., 0].reshape(1, HIDDEN_SIZE),
+                hidden[..., PREFIX:].reshape(1, HIDDEN_SIZE, PATCHES).transpose(1, 2),
+            )
 
     return Encoder(weights).eval()
 
@@ -254,8 +273,9 @@ def save_export(exported, path):
     torch has folded the constants. onnxsim in the conversion environment cannot read a model above 2 GB; on ViT-S+/16
     it only turns torch's Constant nodes into initializers and drops its Identity nodes, and changes no output.
     """
-    onnx.save(onnx.load(exported), path, save_as_external_data=True, all_tensors_to_one_file=True,
-              location=WEIGHTS_FILE)
+    onnx.save(
+        onnx.load(exported), path, save_as_external_data=True, all_tensors_to_one_file=True, location=WEIGHTS_FILE
+    )
 
 
 def cosine(expected, actual):

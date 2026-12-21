@@ -289,9 +289,7 @@ class Supertonic3:
 
             value = np.asarray(data[key]["data"], dtype=np.float32).reshape(data[key]["dims"])
             if value.shape != expected_shape or not np.isfinite(value).all():
-                raise ValueError(
-                    f"voice {name!r} {key} has shape {value.shape}, expected finite {expected_shape}"
-                )
+                raise ValueError(f"voice {name!r} {key} has shape {value.shape}, expected finite {expected_shape}")
 
             value = np.ascontiguousarray(value, dtype=np.float32)
             value.flags.writeable = False
@@ -341,9 +339,7 @@ class Supertonic3:
         text_emb = np.asarray(raw_text_emb, dtype=np.float32)
         expected_emb_shape = (1, self.TEXT_CHANNELS, characters)
         if text_emb.shape != expected_emb_shape or not np.isfinite(text_emb).all():
-            raise RuntimeError(
-                f"text encoder returned shape {text_emb.shape}, expected finite {expected_emb_shape}"
-            )
+            raise RuntimeError(f"text encoder returned shape {text_emb.shape}, expected finite {expected_emb_shape}")
 
         return self._build_prepared_sentence(duration_s, frames, text_emb, voice)
 
@@ -450,9 +446,7 @@ class Supertonic3:
     def pack_rope(cls, rope_bank: np.ndarray, frames: int, characters: int) -> np.ndarray:
         """Selects rows (frames - 1) and (characters - 1) of the RoPE bank and returns HWC [1, 192, 128]."""
         if not 1 <= frames <= cls.MAX_LENGTH or not 1 <= characters <= cls.MAX_LENGTH:
-            raise ValueError(
-                f"RoPE lengths frames={frames}, characters={characters} must be in 1..{cls.MAX_LENGTH}"
-            )
+            raise ValueError(f"RoPE lengths frames={frames}, characters={characters} must be in 1..{cls.MAX_LENGTH}")
 
         packed = np.concatenate([rope_bank[frames - 1], rope_bank[characters - 1]], axis=1)
         return np.ascontiguousarray(packed.transpose(0, 2, 3, 1).reshape(1, cls.MAX_LENGTH, 128), dtype=np.float32)
@@ -739,9 +733,7 @@ class Supertonic3:
             for key, expected_shape in cls._RUNTIME_SHAPES.items():
                 value = np.ascontiguousarray(archive[key], dtype=np.float32)
                 if value.shape != expected_shape or not np.isfinite(value).all():
-                    raise ValueError(
-                        f"{path.name}:{key} has shape {value.shape}, expected finite {expected_shape}"
-                    )
+                    raise ValueError(f"{path.name}:{key} has shape {value.shape}, expected finite {expected_shape}")
                 value.flags.writeable = False
                 arrays[key] = value
 

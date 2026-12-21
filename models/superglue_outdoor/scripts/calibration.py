@@ -93,10 +93,14 @@ def image_inputs(root: Path, name: str) -> list[np.ndarray]:
     keypoints = np.load(directory / "keypoints.npy", allow_pickle=False)
     scores = np.load(directory / "scores.npy", allow_pickle=False)
     descriptors = np.load(directory / "descriptors.npy", allow_pickle=False)
-    if keypoints.shape != (KEYPOINTS, 2) or scores.shape != (KEYPOINTS,) or descriptors.shape != (
-            KEYPOINTS, DESCRIPTOR_SIZE):
-        raise ValueError(f"{name}: unexpected keypoints {keypoints.shape}, scores {scores.shape} or descriptors "
-                         f"{descriptors.shape}")
+    if (
+        keypoints.shape != (KEYPOINTS, 2)
+        or scores.shape != (KEYPOINTS,)
+        or descriptors.shape != (KEYPOINTS, DESCRIPTOR_SIZE)
+    ):
+        raise ValueError(
+            f"{name}: unexpected keypoints {keypoints.shape}, scores {scores.shape} or descriptors {descriptors.shape}"
+        )
     values = (normalized(keypoints), scores[:, None], descriptors)
     return [np.ascontiguousarray(value, dtype=np.float32)[None, None] for value in values]
 

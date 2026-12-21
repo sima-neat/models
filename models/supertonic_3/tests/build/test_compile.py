@@ -106,11 +106,13 @@ def test_recipe_quantizes_with_the_declared_name_and_audits_the_mpk(
                     {"name": name, "size": int(np.prod(shape)) * 4 * batch_size}
                     for name, shape in contract["inputs"].items()
                 ],
-                "plugins": [{
-                    "processor": "MLA",
-                    "sequence": 0,
-                    "output_nodes": [{"size": size + int(wrong_output_size)} for size in output_sizes],
-                }],
+                "plugins": [
+                    {
+                        "processor": "MLA",
+                        "sequence": 0,
+                        "output_nodes": [{"size": size + int(wrong_output_size)} for size in output_sizes],
+                    }
+                ],
             }
             _fixture_mpk(Path(output_path), f"{model_name}_mpk.tar.gz", manifest)
 
@@ -162,8 +164,17 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
     estimator_name, vocoder_name, runtime_data_name = conversion_outputs(recipe.MODEL_DIR)
     phases: list[tuple[str, Path, Path]] = []
 
-    def run_phase(_name: str, _target: Any, *, graph: Path, runtime_data: Path, temporary_dir: Path,
-                  profile_id: str, component_id: str, parameters: dict[str, Any]) -> None:
+    def run_phase(
+        _name: str,
+        _target: Any,
+        *,
+        graph: Path,
+        runtime_data: Path,
+        temporary_dir: Path,
+        profile_id: str,
+        component_id: str,
+        parameters: dict[str, Any],
+    ) -> None:
         phases.append((component_id, graph, runtime_data))
         work_dir = temporary_dir / component_id
         (work_dir / "compiled").mkdir(parents=True)
@@ -175,8 +186,8 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
     monkeypatch.setattr(recipe, "_run_phase", run_phase)
     converted = tmp_path / "converted"
     converted.mkdir()
-    input_names = ("sha256_a", "sha256_b", "sha256_c") if content_addressed else (
-        estimator_name, vocoder_name, runtime_data_name
+    input_names = (
+        ("sha256_a", "sha256_b", "sha256_c") if content_addressed else (estimator_name, vocoder_name, runtime_data_name)
     )
     estimator, vocoder, runtime_data = (converted / name for name in input_names)
     estimator.write_bytes(b"vector")
@@ -192,7 +203,9 @@ def test_one_invocation_writes_both_mpks_and_compile_outputs(
         assert archives[component_id].is_file()
     outputs = json.loads((output / "compile-outputs.json").read_text(encoding="utf-8"))
     assert (outputs["model_id"], outputs["build_profile_id"], outputs["compile_invocation_id"]) == (
-        "supertonic_3", PROFILE_ID, PROFILE_ID
+        "supertonic_3",
+        PROFILE_ID,
+        PROFILE_ID,
     )
     assert [item["component_id"] for item in outputs["outputs"]] == list(COMPONENT_IDS)
     assert [item["mpk_path"] for item in outputs["outputs"]] == [
@@ -260,8 +273,12 @@ def test_build_holds_both_mpks_at_their_batch_sizes_and_the_runtime_data(
     with np.load(compiled / runtime_data_name) as archive:
         rope_bank = runtime.validate_rope_bank(archive[runtime.ROPE_TABLE_KEY])
         assert rope_bank.shape == runtime.ROPE_BANK_SHAPE
-        for name in ("conditional_style_key", "unconditional_text", "unconditional_style_key",
-                     "unconditional_style_value"):
+        for name in (
+            "conditional_style_key",
+            "unconditional_text",
+            "unconditional_style_key",
+            "unconditional_style_value",
+        ):
             assert np.isfinite(archive[name]).all(), name
     outputs = json.loads((compiled / "compile-outputs.json").read_text(encoding="utf-8"))
     digest = hashlib.sha256((compiled / runtime_data_name).read_bytes()).hexdigest()

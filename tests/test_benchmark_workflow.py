@@ -83,7 +83,13 @@ def test_manual_benchmarks_keep_their_actions_identity() -> None:
     )
     assert workflow["concurrency"]["cancel-in-progress"] == "false"
     assert list(workflow["jobs"]) == [
-        "resolve-vulcan-config", "resolve-benchmark-runner", "promoted", "stage", "benchmark", "publish", "check",
+        "resolve-vulcan-config",
+        "resolve-benchmark-runner",
+        "promoted",
+        "stage",
+        "benchmark",
+        "publish",
+        "check",
     ]
 
 
@@ -147,10 +153,17 @@ def test_promoted_batch_is_manual_and_does_not_claim_a_devkit():
 @pytest.mark.parametrize("case", ["valid", "missing_model", "wrong_branch"])
 def test_single_model_dispatch_validates_fields_before_reading_the_registry(tmp_path, case):
     source = step(load_workflow()["jobs"]["stage"]["steps"], "Validate the benchmark request")
-    environment = {**os.environ, "SOURCE_SHA": "a" * 40,
-                   "SOURCE_BRANCH": "main" if case == "wrong_branch" else "develop", "GITHUB_REF_NAME": "develop",
-                   "MODEL_ID": "" if case == "missing_model" else "resnet_50", "BUILD_PROFILE_ID": "w8a8",
-                   "COMPILE_INVOCATION_ID": "w8a8", "STAGES": "performance", "GITHUB_OUTPUT": str(tmp_path / "output")}
+    environment = {
+        **os.environ,
+        "SOURCE_SHA": "a" * 40,
+        "SOURCE_BRANCH": "main" if case == "wrong_branch" else "develop",
+        "GITHUB_REF_NAME": "develop",
+        "MODEL_ID": "" if case == "missing_model" else "resnet_50",
+        "BUILD_PROFILE_ID": "w8a8",
+        "COMPILE_INVOCATION_ID": "w8a8",
+        "STAGES": "performance",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+    }
     result = subprocess.run(["bash", "-c", source["run"]], env=environment, capture_output=True, text=True)
     assert (result.returncode == 0) == (case == "valid")
 
@@ -160,10 +173,18 @@ def test_promoted_batch_dispatches_single_profile_runs_and_reports_skips(monkeyp
     import runpy
 
     queued = []
-    build = {"model_id": "hrnet_w32", "build_profile_id": "w8a8", "compile_invocation_id": "w8a8",
-             "stages": ["accuracy"]}
-    plan = {"source_branch": "main", "source_sha": "a" * 40, "include": [build] if missing else [],
-            "skipped": [{"model_id": "measured", "build_profile_id": "w8a8", "reason": "already measured"}]}
+    build = {
+        "model_id": "hrnet_w32",
+        "build_profile_id": "w8a8",
+        "compile_invocation_id": "w8a8",
+        "stages": ["accuracy"],
+    }
+    plan = {
+        "source_branch": "main",
+        "source_sha": "a" * 40,
+        "include": [build] if missing else [],
+        "skipped": [{"model_id": "measured", "build_profile_id": "w8a8", "reason": "already measured"}],
+    }
 
     def read(command, **kwargs):
         assert command[:2] == ["model-registry", "plan-promoted-benchmarks"]
@@ -173,9 +194,14 @@ def test_promoted_batch_dispatches_single_profile_runs_and_reports_skips(monkeyp
         assert command[:4] == ["gh", "api", "--method", "POST"]
         queued.append(json.loads(kwargs["input"]))
 
-    environment = {"REGISTRY_API_URL": "https://registry.example.invalid", "GITHUB_REF_NAME": "main",
-                   "STAGES": "performance,accuracy", "VULCAN_ENV": "production",
-                   "GITHUB_REPOSITORY": "sima-neat/models", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    environment = {
+        "REGISTRY_API_URL": "https://registry.example.invalid",
+        "GITHUB_REF_NAME": "main",
+        "STAGES": "performance,accuracy",
+        "VULCAN_ENV": "production",
+        "GITHUB_REPOSITORY": "sima-neat/models",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
     for key, value in environment.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(subprocess, "check_output", read)
@@ -183,9 +209,18 @@ def test_promoted_batch_dispatches_single_profile_runs_and_reports_skips(monkeyp
     runpy.run_path(str(ROOT / "scripts/benchmark_promoted_models.py"), run_name="__main__")
     assert len(queued) == int(missing)
     if missing:
-        assert queued[0] == {"ref": "main", "inputs": {"environment": "production", "source_sha": "a" * 40,
-            "source_branch": "main", "model_id": "hrnet_w32", "build_profile_id": "w8a8",
-            "compile_invocation_id": "w8a8", "stages": "accuracy"}}
+        assert queued[0] == {
+            "ref": "main",
+            "inputs": {
+                "environment": "production",
+                "source_sha": "a" * 40,
+                "source_branch": "main",
+                "model_id": "hrnet_w32",
+                "build_profile_id": "w8a8",
+                "compile_invocation_id": "w8a8",
+                "stages": "accuracy",
+            },
+        }
         assert "promoted_missing" not in queued[0]["inputs"]  # Child dispatches use the single-model default.
     summary = (tmp_path / "summary").read_text()
     assert "already measured" in summary and f"Queued {int(missing)}" in summary
@@ -260,7 +295,13 @@ def test_benchmark_runs_on_the_devkit_its_caller_resolved() -> None:
 
     assert resolver["uses"].endswith("/vulcan-resolve-modalix-runner.yml@main")
     assert json.loads(resolver["with"]["runner-labels"]) == [
-        "self-hosted", "Linux", "ARM64", "modalix", "modalix-som-16gig", "model-registry", "vulcan-staging",
+        "self-hosted",
+        "Linux",
+        "ARM64",
+        "modalix",
+        "modalix-som-16gig",
+        "model-registry",
+        "vulcan-staging",
     ]
     assert benchmark["needs"] == "stage"
     assert benchmark["environment"] == ENVIRONMENT
@@ -316,15 +357,19 @@ def test_devkit_job_runs_only_on_a_staged_build(branch, expected) -> None:
 
     # A skipped resolver would skip the board under the implicit success(), so the board names the stage's result.
     assert benchmark["needs"] == "stage"
-    values = {"inputs.source_branch": branch, "github.ref_name": "develop", "needs.stage.result": "success",
-              "cancelled()": False}
+    values = {
+        "inputs.source_branch": branch,
+        "github.ref_name": "develop",
+        "needs.stage.result": "success",
+        "cancelled()": False,
+    }
     assert evaluate(condition[3:-3], values) is expected
     assert evaluate(condition[3:-3], {**values, "needs.stage.result": "skipped"}) is False
 
 
 def test_performance_runs_only_at_the_full_mla_clock() -> None:
     script = (ROOT / "scripts/run_model_performance.sh").read_text(encoding="utf-8")
-    clock = script.index('MLA_DEVFREQ=/sys/class/devfreq/5000000.mla')
+    clock = script.index("MLA_DEVFREQ=/sys/class/devfreq/5000000.mla")
 
     assert clock < script.index('"$PYNEAT_PYTHON" "$MODEL_DIR/scripts/performance.py"')
     assert 'if (( $(cat "$MLA_DEVFREQ/cur_freq") < MLA_FREQUENCY_HZ )); then' in script
@@ -363,8 +408,9 @@ def test_performance_runs_the_model_owned_script() -> None:
     assert script.index('scripts/performance.py"') < script.index("model_registry check-report")
 
 
-def performance_runner(tmp_path: Path, performance_script: str, *, settings: str = "core pyneat",
-                       extra_wheels: bool = False) -> tuple[Path, Path, Path]:
+def performance_runner(
+    tmp_path: Path, performance_script: str, *, settings: str = "core pyneat", extra_wheels: bool = False
+) -> tuple[Path, Path, Path]:
     """Run run_model_performance.sh on a fixture model with stand-in tools.
 
     settings is the backend and runner the script reads from model.yaml. Returns the report folder, the scratch
@@ -398,14 +444,23 @@ def performance_runner(tmp_path: Path, performance_script: str, *, settings: str
     )
     cat.chmod(0o755)
     work, output, pip_call = (tmp_path / name for name in ("scratch", "report", "pip.json"))
-    env = {**os.environ, "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
-           "REGISTRY_PYTHON": str(python), "PYNEAT_PYTHON": str(python),
-           "WORK_DIR": str(work), "DATASET_CACHE": str(tmp_path / "cache"),
-           "DATASET_LOCK": str(tmp_path / "prepare.lock"), "PIP_CALL": str(pip_call),
-           "EXTRA_WHEELS": str(extra_wheels).lower()}
+    env = {
+        **os.environ,
+        "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
+        "REGISTRY_PYTHON": str(python),
+        "PYNEAT_PYTHON": str(python),
+        "WORK_DIR": str(work),
+        "DATASET_CACHE": str(tmp_path / "cache"),
+        "DATASET_LOCK": str(tmp_path / "prepare.lock"),
+        "PIP_CALL": str(pip_call),
+        "EXTRA_WHEELS": str(extra_wheels).lower(),
+    }
     subprocess.run(
         [ROOT / "scripts/run_model_performance.sh", scripts.parent, "profile", tmp_path / "compiled", output],
-        env=env, check=True, capture_output=True, text=True,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return output, work, pip_call
 
@@ -461,12 +516,11 @@ def test_native_setup_reuses_matching_mole_on_nvme(tmp_path, installed):
     (venv / "bin").mkdir(parents=True)
     python = venv / "bin/python"
     python.write_text(
-        '#!/bin/sh\n[ -f "$MOLE_STATE" ] && [ "$(cat "$MOLE_STATE")" != broken ] || exit 1\n'
-        'cat "$MOLE_STATE"\n'
+        '#!/bin/sh\n[ -f "$MOLE_STATE" ] && [ "$(cat "$MOLE_STATE")" != broken ] || exit 1\ncat "$MOLE_STATE"\n'
     )
     python.chmod(0o755)
     for name, body in {
-        "sima-cli": '''import json, os, sys
+        "sima-cli": """import json, os, sys
 from pathlib import Path
 if "--json" in sys.argv:
     print("sima-cli is up-to-date")
@@ -478,31 +532,51 @@ else:
         "cache": os.environ["PIP_CACHE_DIR"], "tmp": os.environ["TMPDIR"],
     }))
     Path(os.environ["MOLE_STATE"]).write_text(os.environ["EXPECTED_VERSION"])
-''',
+""",
         "dpkg-query": "pass",
     }.items():
         command = binaries / name
         command.write_text(f"#!{sys.executable}\n{body}\n")
         command.chmod(0o755)
     runtime = {"llima": {"install_target": "llima@v0.6.2"}}
-    env = {**os.environ, "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
-           "REGISTRY_PYTHON": sys.executable, "SIMA_MOLE_VENV_PATH": str(venv),
-           "PIP_CACHE_DIR": str(tmp_path / "nvme/pip-cache"), "TMPDIR": str(tmp_path / "nvme/tmp"),
-           "WORK_DIR": str(tmp_path / "nvme/work"), "MOLE_STATE": str(state),
-           "METADATA_URL": metadata.as_uri(), "INSTALL_CALLS": str(calls), "EXPECTED_VERSION": expected}
+    env = {
+        **os.environ,
+        "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
+        "REGISTRY_PYTHON": sys.executable,
+        "SIMA_MOLE_VENV_PATH": str(venv),
+        "PIP_CACHE_DIR": str(tmp_path / "nvme/pip-cache"),
+        "TMPDIR": str(tmp_path / "nvme/tmp"),
+        "WORK_DIR": str(tmp_path / "nvme/work"),
+        "MOLE_STATE": str(state),
+        "METADATA_URL": metadata.as_uri(),
+        "INSTALL_CALLS": str(calls),
+        "EXPECTED_VERSION": expected,
+    }
     env.pop("LLIMA_MOLE_PYTHON", None)
     result = subprocess.run(
         [ROOT / "scripts/install_mole_benchmark_runtime.sh", json.dumps(runtime)],
-        env=env, check=True, capture_output=True, text=True,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     assert calls.exists() == (installed != expected)
     if installed == expected:
         assert "Skipping install" in result.stdout
     else:
         assert json.loads(calls.read_text()) == {
-            "args": ["neat", "install", "--env", "production", "llima/mole@v0.6.2",
-                     "--install-dir", str(tmp_path / "nvme/work/mole")],
-            "venv": str(venv), "cache": env["PIP_CACHE_DIR"], "tmp": env["TMPDIR"],
+            "args": [
+                "neat",
+                "install",
+                "--env",
+                "production",
+                "llima/mole@v0.6.2",
+                "--install-dir",
+                str(tmp_path / "nvme/work/mole"),
+            ],
+            "venv": str(venv),
+            "cache": env["PIP_CACHE_DIR"],
+            "tmp": env["TMPDIR"],
         }
     assert state.read_text() == expected
 
@@ -539,8 +613,11 @@ def test_benchmarks_run_only_when_requested() -> None:
     assert accuracy_evidence["if"] == "always() && steps.stages.outputs.accuracy == 'true'"
     assert accuracy_evidence["with"]["name"] == f"accuracy-{artifact_suffix}"
     assert accuracy_evidence["with"]["if-no-files-found"] == "error"
-    for name in ("Install trusted dataset tooling", "Configure dataset reader credentials",
-                 "Cache the accuracy dataset on NVMe"):
+    for name in (
+        "Install trusted dataset tooling",
+        "Configure dataset reader credentials",
+        "Cache the accuracy dataset on NVMe",
+    ):
         assert step(steps, name)["if"] == (
             "env.BENCHMARK_RUNNER == 'pyneat' && (steps.stages.outputs.accuracy == 'true' || "
             "steps.stages.outputs.performance == 'true')"
@@ -559,12 +636,17 @@ def test_benchmarks_run_only_when_requested() -> None:
 def test_benchmarks_run_only_the_requested_stages_the_profile_declares(
     tmp_path: Path, profile: str, stages: str, selected: str
 ) -> None:
-    run = step(load_workflow()["jobs"]["benchmark"]["steps"],
-               "Select the requested stages the profile declares")["run"]
+    run = step(load_workflow()["jobs"]["benchmark"]["steps"], "Select the requested stages the profile declares")["run"]
     (tmp_path / "_source").symlink_to(repository_without_w16a16_accuracy(tmp_path))
     output = tmp_path / "github-output"
-    env = {**os.environ, "REGISTRY_PYTHON": sys.executable, "MODEL_ID": "resnet_50", "BUILD_PROFILE_ID": profile,
-           "STAGES": stages, "GITHUB_OUTPUT": str(output)}
+    env = {
+        **os.environ,
+        "REGISTRY_PYTHON": sys.executable,
+        "MODEL_ID": "resnet_50",
+        "BUILD_PROFILE_ID": profile,
+        "STAGES": stages,
+        "GITHUB_OUTPUT": str(output),
+    }
     subprocess.run(["bash", "-c", run], cwd=tmp_path, env=env, check=True)
     assert output.read_text(encoding="utf-8") == selected
 
@@ -583,9 +665,7 @@ def test_each_benchmark_runs_and_publishes_on_its_own_outcome() -> None:
         "${{ !cancelled() && steps.runtime.outcome == 'success' }}"
     )
     mole = step(benchmark["steps"], "Install selected MoLE")
-    assert mole["if"] == (
-        "${{ !cancelled() && steps.core.outcome == 'success' && env.BENCHMARK_RUNNER == 'mole' }}"
-    )
+    assert mole["if"] == ("${{ !cancelled() && steps.core.outcome == 'success' && env.BENCHMARK_RUNNER == 'mole' }}")
     assert mole["run"] == 'scripts/install_mole_benchmark_runtime.sh "$BENCHMARK_RUNTIME"'
     assert mole["env"] == {
         "SIMA_MOLE_VENV_PATH": "/media/nvme/llima/mole-venv",
@@ -716,8 +796,13 @@ def test_accuracy_dataset_is_cached_on_nvme_under_a_shared_lock() -> None:
     for runner in ("cache_accuracy_dataset.sh", "run_model_accuracy.sh", "run_model_performance.sh"):
         text = (ROOT / "scripts" / runner).read_text(encoding="utf-8")
         assert "unpack_benchmark_datasets.sh" in text
-        for owned in ("unpack-shared-dataset", "resolve-accuracy-dataset", "devkit-accuracy-datasets", "tar -xzf",
-                      "flock"):
+        for owned in (
+            "unpack-shared-dataset",
+            "resolve-accuracy-dataset",
+            "devkit-accuracy-datasets",
+            "tar -xzf",
+            "flock",
+        ):
             assert owned not in text, (runner, owned)
 
 
@@ -728,14 +813,20 @@ def _dataset(directory: Path, name: str, member: str, content: bytes) -> tuple[d
         info = tarfile.TarInfo(member)
         info.size = len(content)
         archive.addfile(info, io.BytesIO(content))
-    return {"name": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "size_bytes": path.stat().st_size}, path
+    return {
+        "name": name,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "size_bytes": path.stat().st_size,
+    }, path
 
 
 def _board_paths(tmp_path: Path) -> dict[str, str]:
     """The archive cache and lock under tmp_path, and a share that is not mounted."""
-    return {"DATASET_CACHE": str(tmp_path / "cache"), "DATASET_LOCK": str(tmp_path / "locks/prepare.lock"),
-            "SHARED_DATASET_ARCHIVES": str(tmp_path / "unmounted/current")}
+    return {
+        "DATASET_CACHE": str(tmp_path / "cache"),
+        "DATASET_LOCK": str(tmp_path / "locks/prepare.lock"),
+        "SHARED_DATASET_ARCHIVES": str(tmp_path / "unmounted/current"),
+    }
 
 
 def _stand_in_registry(tmp_path: Path, pins: list[dict], shared: dict[str, str], registry: dict[str, str]) -> Path:
@@ -782,8 +873,18 @@ def _unpack(tmp_path: Path, registry_python: Path, *flags: str, **environment: s
     """Run unpack_benchmark_datasets.sh into tmp_path/datasets; return its JSON lines."""
     env = {**os.environ, "REGISTRY_PYTHON": str(registry_python), **_board_paths(tmp_path), **environment}
     result = subprocess.run(
-        [ROOT / "scripts/unpack_benchmark_datasets.sh", ROOT / "models/resnet_50", "w8a8", tmp_path / "datasets",
-         *flags], env=env, check=True, capture_output=True, text=True, timeout=60,
+        [
+            ROOT / "scripts/unpack_benchmark_datasets.sh",
+            ROOT / "models/resnet_50",
+            "w8a8",
+            tmp_path / "datasets",
+            *flags,
+        ],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -811,9 +912,17 @@ def test_a_share_that_gives_no_listing_is_left_out(tmp_path: Path) -> None:
 
     result = subprocess.run(
         [ROOT / "scripts/unpack_benchmark_datasets.sh", ROOT / "models/resnet_50", "w8a8", tmp_path / "datasets"],
-        env={**os.environ, "REGISTRY_PYTHON": str(registry), **_board_paths(tmp_path), "SHARE_LISTING_SECONDS": "1",
-             "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}"},
-        check=True, capture_output=True, text=True, timeout=30,
+        env={
+            **os.environ,
+            "REGISTRY_PYTHON": str(registry),
+            **_board_paths(tmp_path),
+            "SHARE_LISTING_SECONDS": "1",
+            "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
 
     assert "The shared dataset archive share gave no listing in 1 s." in result.stderr
@@ -830,7 +939,11 @@ def test_a_share_unpack_that_does_not_finish_in_time_falls_back_without_its_part
 
     result = subprocess.run(
         [ROOT / "scripts/unpack_benchmark_datasets.sh", ROOT / "models/resnet_50", "w8a8", tmp_path / "datasets"],
-        env=env, check=True, capture_output=True, text=True, timeout=60,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
 
     assert "The shared dataset archive share did not give data in 1 s." in result.stderr
@@ -841,8 +954,9 @@ def test_a_share_unpack_that_does_not_finish_in_time_falls_back_without_its_part
 def test_one_job_unpacks_each_dataset_once_for_its_three_steps(tmp_path: Path) -> None:
     first, first_archive = _dataset(tmp_path, "first", "val/a.jpg", b"one")
     second, second_archive = _dataset(tmp_path, "second", "b.jpg", b"two")
-    registry = _stand_in_registry(tmp_path, [first, second], {"first": str(first_archive)},
-                                  {"second": str(second_archive)})
+    registry = _stand_in_registry(
+        tmp_path, [first, second], {"first": str(first_archive)}, {"second": str(second_archive)}
+    )
     datasets = tmp_path / "datasets"
     lines = [
         {**first, "directory": str(datasets / "first/val"), "source": "share"},
@@ -852,8 +966,11 @@ def test_one_job_unpacks_each_dataset_once_for_its_three_steps(tmp_path: Path) -
     # The credentialed dataset step unpacks every dataset, the first from the share, looking through its single
     # top-level folder.
     assert _unpack(tmp_path, registry) == lines
-    assert _calls(tmp_path) == ["unpack-shared-dataset first", "unpack-shared-dataset second",
-                                "resolve-accuracy-dataset second"]
+    assert _calls(tmp_path) == [
+        "unpack-shared-dataset first",
+        "unpack-shared-dataset second",
+        "resolve-accuracy-dataset second",
+    ]
     # Performance reads only the first dataset, and accuracy reads both, from that unpack. Neither reads an
     # archive, so both work with the archives gone.
     first_archive.unlink()
@@ -892,22 +1009,37 @@ def test_a_profile_without_accuracy_datasets_unpacks_nothing(tmp_path: Path) -> 
 def test_the_job_summary_names_where_each_dataset_came_from(tmp_path: Path) -> None:
     first, first_archive = _dataset(tmp_path, "first", "val/a.jpg", b"one")
     second, second_archive = _dataset(tmp_path, "second", "b.jpg", b"two")
-    registry = _stand_in_registry(tmp_path, [first, second], {"first": str(first_archive)},
-                                  {"second": str(second_archive)})
+    registry = _stand_in_registry(
+        tmp_path, [first, second], {"first": str(first_archive)}, {"second": str(second_archive)}
+    )
     binaries = tmp_path / "bin"
     binaries.mkdir()
     (binaries / "mountpoint").write_text("#!/bin/sh\nexit 0\n")
     (binaries / "mountpoint").chmod(0o755)
     summary = tmp_path / "summary.md"
-    env = {**os.environ, "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}", "REGISTRY_PYTHON": str(registry),
-           "NVME_MOUNT": str(tmp_path), "GITHUB_STEP_SUMMARY": str(summary), **_board_paths(tmp_path)}
+    env = {
+        **os.environ,
+        "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
+        "REGISTRY_PYTHON": str(registry),
+        "NVME_MOUNT": str(tmp_path),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        **_board_paths(tmp_path),
+    }
     datasets = tmp_path / "datasets"
 
-    subprocess.run([ROOT / "scripts/cache_accuracy_dataset.sh", ROOT / "models/resnet_50", "w8a8", datasets],
-                   env=env, check=True, capture_output=True, text=True)
+    subprocess.run(
+        [ROOT / "scripts/cache_accuracy_dataset.sh", ROOT / "models/resnet_50", "w8a8", datasets],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
     assert summary.read_text(encoding="utf-8").splitlines() == [
-        "### Accuracy datasets", "", "| Dataset | SHA-256 | Bytes | Source | Directory |", "|---|---|---|---|---|",
+        "### Accuracy datasets",
+        "",
+        "| Dataset | SHA-256 | Bytes | Source | Directory |",
+        "|---|---|---|---|---|",
         f"| first | `{first['sha256']}` | {first['size_bytes']} | shared dataset archive share | "
         f"`{datasets / 'first/val'}` |",
         f"| second | `{second['sha256']}` | {second['size_bytes']} | Dataset Registry | `{datasets / 'second'}` |",
@@ -935,9 +1067,15 @@ def test_the_job_unpacks_from_the_share_or_else_the_dataset_registry(tmp_path: P
         # The share's index lists the pin. The other archive has the pin's size but other bytes.
         shared = archive.read_bytes() if source == "share" else bytes(size)
         (share / "imagenet/val.tgz").write_bytes(shared)
-        (share / "_release.json").write_text(json.dumps({"archives": [
-            {"key": "datasets/artifactory/imagenet/val.tgz", "sha256": digest, "size": size},
-        ]}))
+        (share / "_release.json").write_text(
+            json.dumps(
+                {
+                    "archives": [
+                        {"key": "datasets/artifactory/imagenet/val.tgz", "sha256": digest, "size": size},
+                    ]
+                }
+            )
+        )
     binaries = tmp_path / "bin"
     binaries.mkdir()
     calls = tmp_path / "registry-calls"
@@ -945,14 +1083,23 @@ def test_the_job_unpacks_from_the_share_or_else_the_dataset_registry(tmp_path: P
         f"#!/bin/sh\necho \"$*\" >> '{calls}'\necho '{json.dumps({'path': str(archive)})}'\n"
     )
     (binaries / "dataset-registry").chmod(0o755)
-    env = {**os.environ, **board, "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
-           "REGISTRY_PYTHON": sys.executable,
-           "PYTHONPATH": os.pathsep.join([str(ROOT / "tools"), *filter(None, [os.environ.get("PYTHONPATH")])])}
+    env = {
+        **os.environ,
+        **board,
+        "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
+        "REGISTRY_PYTHON": sys.executable,
+        "PYTHONPATH": os.pathsep.join([str(ROOT / "tools"), *filter(None, [os.environ.get("PYTHONPATH")])]),
+    }
     datasets = tmp_path / "datasets"
 
     def unpack() -> tuple[dict, str]:
-        result = subprocess.run([ROOT / "scripts/unpack_benchmark_datasets.sh", model_dir, "w8a8", datasets],
-                                env=env, check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            [ROOT / "scripts/unpack_benchmark_datasets.sh", model_dir, "w8a8", datasets],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         [line] = result.stdout.splitlines()
         return json.loads(line), result.stderr
 
@@ -962,8 +1109,13 @@ def test_the_job_unpacks_from_the_share_or_else_the_dataset_registry(tmp_path: P
 
     origin = "share" if source == "share" else "registry"
     directory = datasets / "imagenet-2012-val" / "val2012"
-    assert resolution == {"name": "imagenet-2012-val", "sha256": digest, "size_bytes": size,
-                          "directory": str(directory), "source": origin}
+    assert resolution == {
+        "name": "imagenet-2012-val",
+        "sha256": digest,
+        "size_bytes": size,
+        "directory": str(directory),
+        "source": origin,
+    }
     assert sorted(path.name for path in directory.parent.iterdir()) == ["val2012"]
     assert (directory / "image.JPEG").read_bytes() == b"img"
     assert (datasets / "imagenet-2012-val.unpacked").read_text() == f"{digest} {origin}\n"
@@ -976,8 +1128,9 @@ def test_the_job_unpacks_from_the_share_or_else_the_dataset_registry(tmp_path: P
         assert "shared dataset archive share" not in messages
     if source == "share_with_another_archive":
         assert messages.count("\n") == 1
-        assert messages.startswith("The shared dataset archive share cannot give imagenet-2012 val (dataset SHA-256 "
-                                   "mismatch")
+        assert messages.startswith(
+            "The shared dataset archive share cannot give imagenet-2012 val (dataset SHA-256 mismatch"
+        )
     # A later step of the job reuses the unpack and reads neither source.
     archive.unlink()
     shutil.rmtree(tmp_path / "unmounted", ignore_errors=True)
@@ -996,19 +1149,20 @@ def test_the_devkit_downloads_the_build_files_without_credentials() -> None:
         '"$REGISTRY_PYTHON" -m model_registry download-build _compiled --model "$MODEL_ID" '
         '--build-profile "$BUILD_PROFILE_ID"'
     )
-    assert download["if"] == (
-        "steps.stages.outputs.performance == 'true' || steps.stages.outputs.accuracy == 'true'"
-    )
+    assert download["if"] == ("steps.stages.outputs.performance == 'true' || steps.stages.outputs.accuracy == 'true'")
     # The public registry serves the files, so the step takes no credentials.
     assert "env" not in download
-    order = [names.index(name) for name in (
-        "Download the staged build metadata",
-        "Install registry tooling in an isolated environment",
-        "Select the requested stages the profile declares",
-        "Download the build files from the registry",
-        "Measure performance on DevKit",
-        "Measure accuracy on DevKit",
-    )]
+    order = [
+        names.index(name)
+        for name in (
+            "Download the staged build metadata",
+            "Install registry tooling in an isolated environment",
+            "Select the requested stages the profile declares",
+            "Download the build files from the registry",
+            "Measure performance on DevKit",
+            "Measure accuracy on DevKit",
+        )
+    ]
     assert order == sorted(order)
     for name in ("Measure performance on DevKit", "Measure accuracy on DevKit"):
         assert "steps.build.outcome == 'success'" in step(steps, name)["if"], name
@@ -1030,8 +1184,12 @@ def test_the_devkit_removes_the_build_files_and_datasets_however_the_job_ends(tm
     for path in (tmp_path / "_compiled/resnet_50/w8a8/model", work / "site-packages", datasets / "imagenet"):
         path.mkdir(parents=True)
     (datasets / "imagenet.unpacked").write_text("0" * 64 + " share\n")
-    subprocess.run(["bash", "-c", cleanup["run"]], cwd=tmp_path, check=True,
-                   env={**os.environ, "WORK_DIR": str(work), "DATASET_DIR": str(datasets)})
+    subprocess.run(
+        ["bash", "-c", cleanup["run"]],
+        cwd=tmp_path,
+        check=True,
+        env={**os.environ, "WORK_DIR": str(work), "DATASET_DIR": str(datasets)},
+    )
     assert sorted(path.name for path in tmp_path.iterdir()) == []
 
 
@@ -1102,13 +1260,19 @@ def test_each_measured_stage_is_published_under_the_registered_build() -> None:
     assert '[[ -f "_$stage/test-status.txt" ]] || continue' in run
     assert run.count("model-registry publish-report") == 1
     for argument in (
-        'model-registry publish-report "_$stage"', '--stage "$stage"', "--repository _source",
-        "--compiled-dir _compiled", '--model "$MODEL_ID"', '--build-profile "$BUILD_PROFILE_ID"',
-        '--branch "$SOURCE_BRANCH"', '--git-sha "$SOURCE_SHA"', '--test-status "$(<"_$stage/test-status.txt")"',
+        'model-registry publish-report "_$stage"',
+        '--stage "$stage"',
+        "--repository _source",
+        "--compiled-dir _compiled",
+        '--model "$MODEL_ID"',
+        '--build-profile "$BUILD_PROFILE_ID"',
+        '--branch "$SOURCE_BRANCH"',
+        '--git-sha "$SOURCE_SHA"',
+        '--test-status "$(<"_$stage/test-status.txt")"',
     ):
         assert argument in run, argument
     # One stage's failed publication does not stop the other's, but still fails the step.
-    assert '|| failed=1' in run
+    assert "|| failed=1" in run
     assert run.rstrip().endswith('exit "$failed"')
 
 
@@ -1134,11 +1298,17 @@ def test_run_fails_after_publication_on_a_failed_model_test(
         (tmp_path / relative).write_text(f"{status}\n", encoding="utf-8")
     output = tmp_path / "github-output"
 
-    subprocess.run(["bash", "-c", record["run"]], cwd=tmp_path, env={**os.environ, "GITHUB_OUTPUT": str(output)},
-                   check=True)
+    subprocess.run(
+        ["bash", "-c", record["run"]], cwd=tmp_path, env={**os.environ, "GITHUB_OUTPUT": str(output)}, check=True
+    )
     recorded = output.read_text(encoding="utf-8").splitlines()
-    result = subprocess.run(["bash", "-c", check["run"]], env={**os.environ, "FAILED_STAGES": failed},
-                            capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["bash", "-c", check["run"]],
+        env={**os.environ, "FAILED_STAGES": failed},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
     assert record["name"] == "Record the stages whose model tests failed"
     assert record["id"] == "tests"
@@ -1161,9 +1331,16 @@ def test_run_fails_after_publication_on_a_failed_model_test(
 def test_model_tests_are_checked_only_after_publication(cancelled, publish, expected) -> None:
     condition = load_workflow()["jobs"]["check"]["if"]
 
-    assert evaluate(condition[3:-3], {
-        "!cancelled()": not cancelled, "needs.publish.result": publish,
-    }) is expected
+    assert (
+        evaluate(
+            condition[3:-3],
+            {
+                "!cancelled()": not cancelled,
+                "needs.publish.result": publish,
+            },
+        )
+        is expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -1194,50 +1371,74 @@ def test_cleanup_removes_input_and_both_evidence_artifacts(tmp_path: Path) -> No
     (bin_dir / "gh").write_text(
         f'#!/bin/sh\necho "$*" >> {calls}\n'
         'case "$*" in *"--method DELETE"*) ;; *name=benchmark-input-*) echo 1;; *name=performance-*) echo 2;; '
-        '*name=accuracy-*) echo 3;; esac\n',
+        "*name=accuracy-*) echo 3;; esac\n",
         encoding="utf-8",
     )
     (bin_dir / "gh").chmod(0o755)
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r",
-           "GITHUB_RUN_ID": "9", "MODEL_ID": "m", "BUILD_PROFILE_ID": "p", "COMPILE_INVOCATION_ID": "c"}
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "9",
+        "MODEL_ID": "m",
+        "BUILD_PROFILE_ID": "p",
+        "COMPILE_INVOCATION_ID": "c",
+    }
 
     subprocess.run(["bash", "-c", script], env=env, check=True)
 
     # The lookups and deletions run as one pipeline, so their calls interleave.
-    assert sorted(calls.read_text(encoding="utf-8").splitlines()) == sorted([
-        *(f"api /repos/o/r/actions/runs/9/artifacts?name={prefix}-m-p-c --jq .artifacts[].id"
-          for prefix in ("benchmark-input", "performance", "accuracy")),
-        *(f"api --method DELETE /repos/o/r/actions/artifacts/{artifact_id}" for artifact_id in (1, 2, 3)),
-    ])
+    assert sorted(calls.read_text(encoding="utf-8").splitlines()) == sorted(
+        [
+            *(
+                f"api /repos/o/r/actions/runs/9/artifacts?name={prefix}-m-p-c --jq .artifacts[].id"
+                for prefix in ("benchmark-input", "performance", "accuracy")
+            ),
+            *(f"api --method DELETE /repos/o/r/actions/artifacts/{artifact_id}" for artifact_id in (1, 2, 3)),
+        ]
+    )
 
 
-@pytest.mark.parametrize("relative,backend,rejected", [
-    ("tools/model_registry/report_publication.py", "core", True),
-    ("tools/model_registry/benchmark_declarations.py", "core", True),
-    ("tools/model_registry/model.py", "core", True),
-    ("tools/model_report/generation_benchmark.py", "core", False),
-    ("tools/model_report/generation_benchmark.py", "llima", True),
-    ("tools/model_inputs/frame.py", "core", True),
-    ("tools/model_inputs/package.py", "core", True),
-    ("tools/model_inputs/frame.py", "llima", False),
-    ("tools/model_report/speech_error_rates.py", "core", True),
-    ("tools/model_report/speech_performance.py", "core", True),
-    ("tools/model_inputs/fleurs.py", "core", True),
-    ("tools/model_inputs/librispeech.py", "core", True),
-    ("tools/model_inputs/subset.py", "llima", True),
-    ("tools/model_inputs/genai_transcription.py", "core", True),
-    ("tools/model_report/speech_timing.py", "core", True),
-])
+@pytest.mark.parametrize(
+    "relative,backend,rejected",
+    [
+        ("tools/model_registry/report_publication.py", "core", True),
+        ("tools/model_registry/benchmark_declarations.py", "core", True),
+        ("tools/model_registry/model.py", "core", True),
+        ("tools/model_report/generation_benchmark.py", "core", False),
+        ("tools/model_report/generation_benchmark.py", "llima", True),
+        ("tools/model_inputs/frame.py", "core", True),
+        ("tools/model_inputs/package.py", "core", True),
+        ("tools/model_inputs/frame.py", "llima", False),
+        ("tools/model_report/speech_error_rates.py", "core", True),
+        ("tools/model_report/speech_performance.py", "core", True),
+        ("tools/model_inputs/fleurs.py", "core", True),
+        ("tools/model_inputs/librispeech.py", "core", True),
+        ("tools/model_inputs/subset.py", "llima", True),
+        ("tools/model_inputs/genai_transcription.py", "core", True),
+        ("tools/model_report/speech_timing.py", "core", True),
+    ],
+)
 def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, backend, rejected) -> None:
     stage = load_workflow()["jobs"]["stage"]
     guard = step(stage["steps"], "Require the measured revision's board-stage tooling")
     assert guard["run"] == 'scripts/require_source_board_tooling.sh _source "${{ steps.settings.outputs.backend }}"'
     assert stage["steps"].index(step(stage["steps"], "Resolve benchmark job settings")) < stage["steps"].index(guard)
     source = tmp_path / "_source"
-    for item in {*PERFORMANCE_TOOLING, *ACCURACY_TOOLING, *LLIMA_PERFORMANCE_TOOLING, *SPEECH_ACCURACY_TOOLING,
-                 *SPEECH_PERFORMANCE_TOOLING, *DATASET_READER_TOOLING.values(),
-                 PACKAGE_INPUT_TOOLING, FRAME_TOOLING, GENAI_TRANSCRIPTION_TOOLING, SPEECH_TIMING_TOOLING,
-                 "tools/model_registry/benchmark_declarations.py", "tools/model_registry/model.py"}:
+    for item in {
+        *PERFORMANCE_TOOLING,
+        *ACCURACY_TOOLING,
+        *LLIMA_PERFORMANCE_TOOLING,
+        *SPEECH_ACCURACY_TOOLING,
+        *SPEECH_PERFORMANCE_TOOLING,
+        *DATASET_READER_TOOLING.values(),
+        PACKAGE_INPUT_TOOLING,
+        FRAME_TOOLING,
+        GENAI_TRANSCRIPTION_TOOLING,
+        SPEECH_TIMING_TOOLING,
+        "tools/model_registry/benchmark_declarations.py",
+        "tools/model_registry/model.py",
+    }:
         (source / item).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / item, source / item)
     python_bin = tmp_path / "bin"
@@ -1250,7 +1451,10 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
     def check() -> subprocess.CompletedProcess:
         return subprocess.run(
             [ROOT / "scripts" / "require_source_board_tooling.sh", source, backend],
-            cwd=ROOT, env=env, capture_output=True, text=True,
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
         )
 
     assert check().returncode == 0
@@ -1263,61 +1467,83 @@ def test_board_runs_require_the_measured_revisions_tooling(tmp_path, relative, b
 
 
 @pytest.mark.parametrize(
-    ('override', 'default', 'expected'),
-    [('default', 'production', 'production'), ('default', 'staging', 'staging'),
-     ('default', '', 'staging'), ('staging', 'production', 'staging'),
-     ('production', 'staging', 'production')],
+    ("override", "default", "expected"),
+    [
+        ("default", "production", "production"),
+        ("default", "staging", "staging"),
+        ("default", "", "staging"),
+        ("staging", "production", "staging"),
+        ("production", "staging", "production"),
+    ],
 )
 def test_registry_selection_is_independent_of_devkit_placement(override, default, expected):
-    jobs = load_workflow()['jobs']
-    values = {'inputs.environment': override, 'vars.VULCAN_ENV': default}
+    jobs = load_workflow()["jobs"]
+    values = {"inputs.environment": override, "vars.VULCAN_ENV": default}
     # A manual dispatch may pass "default"; the orchestrator passes staging or production.
     assert evaluate(ENVIRONMENT[3:-3], values) == expected
-    assert jobs['resolve-vulcan-config']['with']['vulcan_env'] == ENVIRONMENT
-    assert 'vulcan-staging' in json.loads(jobs['resolve-benchmark-runner']['with']['runner-labels'])
-    resolved = {'inputs.environment': expected, 'vars.VULCAN_ENV': default}
-    for name in ('stage', 'benchmark', 'publish'):
-        assert jobs[name]['environment'] == ENVIRONMENT
-        assert "inputs.environment == 'staging'" not in jobs[name]['if']
-    board = jobs['benchmark']
-    dataset = step(board['steps'], 'Install trusted dataset tooling')['env']['DATASET_REGISTRY_ENVIRONMENT']
+    assert jobs["resolve-vulcan-config"]["with"]["vulcan_env"] == ENVIRONMENT
+    assert "vulcan-staging" in json.loads(jobs["resolve-benchmark-runner"]["with"]["runner-labels"])
+    resolved = {"inputs.environment": expected, "vars.VULCAN_ENV": default}
+    for name in ("stage", "benchmark", "publish"):
+        assert jobs[name]["environment"] == ENVIRONMENT
+        assert "inputs.environment == 'staging'" not in jobs[name]["if"]
+    board = jobs["benchmark"]
+    dataset = step(board["steps"], "Install trusted dataset tooling")["env"]["DATASET_REGISTRY_ENVIRONMENT"]
     assert dataset == ENVIRONMENT
-    reader = step(jobs['stage']['steps'], 'Configure authenticated production registry reads')
+    reader = step(jobs["stage"]["steps"], "Configure authenticated production registry reads")
     # Every benchmark stages its build from the registry, so every production benchmark signs its reads.
-    assert evaluate(reader['if'], resolved) == (expected == 'production')
-    restore = step(jobs['stage']['steps'],
-                   'Stage the current immutable compilation from the registry')
-    urls = {**resolved, 'vars.VULCAN_ARTIFACT_REGISTRY_API_URL': 'https://iam.example',
-            'vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL': 'https://public.example'}
-    assert evaluate(restore['env']['REGISTRY_API_URL'][3:-3], urls) == 'https://public.example'
-    assert evaluate(restore['env']['MODEL_REGISTRY_IAM_READ_API_URL'][3:-3], urls) == (
-        'https://iam.example' if expected == 'production' else ''
+    assert evaluate(reader["if"], resolved) == (expected == "production")
+    restore = step(jobs["stage"]["steps"], "Stage the current immutable compilation from the registry")
+    urls = {
+        **resolved,
+        "vars.VULCAN_ARTIFACT_REGISTRY_API_URL": "https://iam.example",
+        "vars.VULCAN_ARTIFACT_REGISTRY_PUBLIC_READ_URL": "https://public.example",
+    }
+    assert evaluate(restore["env"]["REGISTRY_API_URL"][3:-3], urls) == "https://public.example"
+    assert evaluate(restore["env"]["MODEL_REGISTRY_IAM_READ_API_URL"][3:-3], urls) == (
+        "https://iam.example" if expected == "production" else ""
     )
 
 
-@pytest.mark.parametrize('environment', ['staging', 'production'])
+@pytest.mark.parametrize("environment", ["staging", "production"])
 def test_report_command_publishes_both_stages_to_selected_registry(tmp_path, environment):
-    publication = step(load_workflow()['jobs']['publish']['steps'],
-                       "Publish each measured stage's run")
-    assert publication['env']['VULCAN_ENV'] == ENVIRONMENT
-    selected = evaluate(ENVIRONMENT[3:-3], {'inputs.environment': 'default', 'vars.VULCAN_ENV': environment})
-    executable = tmp_path / 'model-registry'
+    publication = step(load_workflow()["jobs"]["publish"]["steps"], "Publish each measured stage's run")
+    assert publication["env"]["VULCAN_ENV"] == ENVIRONMENT
+    selected = evaluate(ENVIRONMENT[3:-3], {"inputs.environment": "default", "vars.VULCAN_ENV": environment})
+    executable = tmp_path / "model-registry"
     executable.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n')
     executable.chmod(0o755)
-    for stage_name in ('performance', 'accuracy'):
-        directory = tmp_path / f'_{stage_name}'
+    for stage_name in ("performance", "accuracy"):
+        directory = tmp_path / f"_{stage_name}"
         directory.mkdir()
-        (directory / 'test-status.txt').write_text('passed\n')
-    env = {**os.environ, 'PATH': f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-           'CALLS': str(tmp_path / 'calls'), 'VULCAN_ENV': selected,
-           **dict.fromkeys(('MODEL_ID', 'BUILD_PROFILE_ID', 'REGISTRY_API_URL', 'AWS_REGION',
-                            'ARTIFACT_BUCKET', 'KMS_KEY_ID', 'SOURCE_BRANCH', 'SOURCE_SHA',
-                            'GITHUB_SERVER_URL', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID'), 'fixture')}
-    subprocess.run(['bash', '-c', publication['run']], cwd=tmp_path, env=env, check=True)
-    calls = (tmp_path / 'calls').read_text().splitlines()
+        (directory / "test-status.txt").write_text("passed\n")
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "CALLS": str(tmp_path / "calls"),
+        "VULCAN_ENV": selected,
+        **dict.fromkeys(
+            (
+                "MODEL_ID",
+                "BUILD_PROFILE_ID",
+                "REGISTRY_API_URL",
+                "AWS_REGION",
+                "ARTIFACT_BUCKET",
+                "KMS_KEY_ID",
+                "SOURCE_BRANCH",
+                "SOURCE_SHA",
+                "GITHUB_SERVER_URL",
+                "GITHUB_REPOSITORY",
+                "GITHUB_RUN_ID",
+            ),
+            "fixture",
+        ),
+    }
+    subprocess.run(["bash", "-c", publication["run"]], cwd=tmp_path, env=env, check=True)
+    calls = (tmp_path / "calls").read_text().splitlines()
     assert len(calls) == 2
-    assert all(f'--environment {environment} ' in call for call in calls)
-    assert all('--compiled-dir _compiled ' in call for call in calls)
+    assert all(f"--environment {environment} " in call for call in calls)
+    assert all("--compiled-dir _compiled " in call for call in calls)
 
 
 def accuracy_runner(
@@ -1350,7 +1576,7 @@ def accuracy_runner(
         info.size = 3
         archive.addfile(info, io.BytesIO(b"img"))
     registry = tmp_path / "registry-python"
-    registry.write_text(f'''#!{sys.executable}
+    registry.write_text(f"""#!{sys.executable}
 import json, os, sys
 if sys.argv[1] == '-c' or sys.argv[3] == 'model-runtime-directory':
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
@@ -1369,24 +1595,31 @@ elif command in ('check-report', 'check-accuracy-samples'):
         print(' '.join(sys.argv[3:]), file=checks)
 else:
     raise AssertionError(command)
-''')
+""")
     board = tmp_path / "board-python"
     captured = tmp_path / "arguments.json"
-    board.write_text(f'''#!{sys.executable}
+    board.write_text(f"""#!{sys.executable}
 import json, sys
 from pathlib import Path
 if sys.argv[1:3] != ['-m', 'pip']:
     Path({str(captured)!r}).write_text(json.dumps(sys.argv[2:]))
-''')
+""")
     registry.chmod(0o755)
     board.chmod(0o755)
     environment = {
-        **os.environ, "PYTHONPATH": str(ROOT / "tools"), "REGISTRY_PYTHON": str(registry),
-        "PYNEAT_PYTHON": str(board), "WORK_DIR": str(tmp_path / "scratch"), **_board_paths(tmp_path),
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "tools"),
+        "REGISTRY_PYTHON": str(registry),
+        "PYNEAT_PYTHON": str(board),
+        "WORK_DIR": str(tmp_path / "scratch"),
+        **_board_paths(tmp_path),
     }
     run = subprocess.run(
         [ROOT / "scripts/run_model_accuracy.sh", ROOT / "models/clip_vit_b_16", "w8a16", compiled, tmp_path / "report"],
-        cwd=ROOT, env=environment, capture_output=True, text=True,
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
     )
     assert run.returncode == 0, run.stderr
     assert not (tmp_path / "scratch").exists()

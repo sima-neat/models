@@ -31,8 +31,14 @@ CONDITIONS = (
 
 def main(argv: list[str] | None = None) -> int:
     return yolo_instance_baseline.segmentation(
-        __file__, __doc__, argv,
-        accuracy=accuracy, calibration=calibration, surgery=surgery, model=Yolov8lSeg, conditions=CONDITIONS,
+        __file__,
+        __doc__,
+        argv,
+        accuracy=accuracy,
+        calibration=calibration,
+        surgery=surgery,
+        model=Yolov8lSeg,
+        conditions=CONDITIONS,
     )
 
 

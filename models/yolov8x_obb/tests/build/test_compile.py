@@ -105,7 +105,8 @@ def _cal_archive(path: Path, images: dict[str, bytes], labels: dict[str, bytes],
 
 
 def test_calibration_names_are_the_first_listed_images(
-    tmp_path: Path, load_script: Callable[[str], ModuleType],
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
 ) -> None:
     calibration = load_script("calibration")
     archive = tmp_path / "dota.tgz"
@@ -184,9 +185,7 @@ def test_surgery_cuts_at_the_nine_raw_heads_in_order(tmp_path: Path, load_script
     assert [node.op_type for node in cut.graph.node] == ["Conv"] * 9
 
 
-def test_surgery_preserves_head_values(
-    tmp_path: Path, load_script: Callable[[str], ModuleType]
-) -> None:
+def test_surgery_preserves_head_values(tmp_path: Path, load_script: Callable[[str], ModuleType]) -> None:
     import onnxruntime as ort
 
     surgery = load_script("surgery")

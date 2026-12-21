@@ -56,16 +56,15 @@ def _declare_grouped_invocation(model: dict) -> None:
     second["id"] = "second_model"
     model["components"].append(second)
     model["build_profiles"][0]["components"].append({"id": "second_model", "parameters": {}})
-    model["build_profiles"][0]["compile_invocations"] = [
-        {"id": "fixture", "components": ["model", "second_model"]}
-    ]
+    model["build_profiles"][0]["compile_invocations"] = [{"id": "fixture", "components": ["model", "second_model"]}]
 
 
 def _declare_components(model: dict) -> None:
     """Make the authored fixture compile two components."""
     model["compilation"]["components"] = ["backbone", "decoder"]
     model["build_profiles"]["fixture"]["components"] = {
-        "backbone": {"parameters": {}}, "decoder": {"parameters": {}},
+        "backbone": {"parameters": {}},
+        "decoder": {"parameters": {}},
     }
 
 
@@ -78,9 +77,7 @@ def model_repository(tmp_path: Path) -> Path:
     for schema in (SCHEMA, MODEL_TESTS_SCHEMA, ROOT / "schemas" / "dataset-requirements.schema.json"):
         (tmp_path / "schemas" / schema.name).write_text(schema.read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "taxonomies").mkdir()
-    (tmp_path / "taxonomies" / "model-taxonomy.yaml").write_text(
-        TAXONOMY.read_text(encoding="utf-8"), encoding="utf-8"
-    )
+    (tmp_path / "taxonomies" / "model-taxonomy.yaml").write_text(TAXONOMY.read_text(encoding="utf-8"), encoding="utf-8")
     shutil.copytree(ROOT / "datasets", tmp_path / "datasets")
     (tmp_path / "artifact-browser").mkdir()
     shutil.copyfile(ROOT / LICENSES_RELATIVE_PATH, tmp_path / LICENSES_RELATIVE_PATH)
@@ -112,13 +109,17 @@ def test_discovery_and_matrix_are_stable(model_repository: Path) -> None:
 
 
 def test_matrix_entries_carry_the_stages_each_profile_benchmarks() -> None:
-    models = {model_id: load_and_validate_model(ROOT / "models" / model_id, SCHEMA)
-              for model_id in ("resnet_50", "rf_detr_small", "qwen3_5_0_8b")}
+    models = {
+        model_id: load_and_validate_model(ROOT / "models" / model_id, SCHEMA)
+        for model_id in ("resnet_50", "rf_detr_small", "qwen3_5_0_8b")
+    }
 
     matrix = build_matrix(models, sorted(models))
 
-    assert [(entry["model_id"], entry["compile_invocation_id"], entry["component_ids"], entry["stages"])
-            for entry in matrix["include"]] == [
+    assert [
+        (entry["model_id"], entry["compile_invocation_id"], entry["component_ids"], entry["stages"])
+        for entry in matrix["include"]
+    ] == [
         ("qwen3_5_0_8b", "w4a16", ["model"], ["performance"]),
         ("resnet_50", "w16a16", ["model"], ["performance", "accuracy"]),
         ("resnet_50", "w8a16", ["model"], ["performance", "accuracy"]),
@@ -172,9 +173,7 @@ def test_matrix_emits_one_row_per_declared_compile_invocation(model_repository: 
 
 
 @pytest.mark.parametrize("component_id", ["model", "second_model"])
-def test_component_filter_selects_the_full_compile_invocation(
-    model_repository: Path, component_id: str
-) -> None:
+def test_component_filter_selects_the_full_compile_invocation(model_repository: Path, component_id: str) -> None:
     models = load_models(model_repository)
     _declare_grouped_invocation(models["alpha"])
 
@@ -295,11 +294,16 @@ def test_package_resources_invalidate_only_their_models_compile_fingerprint(mode
     manifest = model_repository / "models" / "alpha" / "model.yaml"
     model = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     without = compile_fingerprint(model_repository, "alpha", "fixture", "fixture", "2.1.3")
-    model["resources"] = {"runtime": {
-        "source": {"uri": "hf://models/example/runtime@" + "0" * 40 + "/voices.json", "sha256": "a" * 64,
-                   "size_bytes": 4},
-        "install_path": "runtime/voices.json",
-    }}
+    model["resources"] = {
+        "runtime": {
+            "source": {
+                "uri": "hf://models/example/runtime@" + "0" * 40 + "/voices.json",
+                "sha256": "a" * 64,
+                "size_bytes": 4,
+            },
+            "install_path": "runtime/voices.json",
+        }
+    }
     manifest.write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
     first = compile_fingerprint(model_repository, "alpha", "fixture", "fixture", "2.1.3")
 
@@ -427,8 +431,16 @@ def test_benchmark_fingerprint_requires_a_declared_stage() -> None:
 
 def _copy_repository(repository: Path, model_id: str) -> Path:
     """Copy what the model's fingerprints read into ``repository``; return the copied model directory."""
-    for relative in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools", ".github/workflows",
-                     f"models/{model_id}"):
+    for relative in (
+        "schemas",
+        "taxonomies",
+        "datasets",
+        "deps",
+        "scripts",
+        "tools",
+        ".github/workflows",
+        f"models/{model_id}",
+    ):
         shutil.copytree(ROOT / relative, repository / relative, ignore=shutil.ignore_patterns("__pycache__"))
     return repository / "models" / model_id
 
@@ -444,8 +456,10 @@ def test_only_speech_performance_reruns_when_the_shared_speech_measurement_chang
     transcriber = {**copy.deepcopy(detector), "tasks": ["automatic_speech_recognition"]}
 
     def fingerprints() -> list[str]:
-        return [benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, "performance")
-                for model in (detector, transcriber)]
+        return [
+            benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, "performance")
+            for model in (detector, transcriber)
+        ]
 
     before = fingerprints()
     path = tmp_path / measurement
@@ -463,8 +477,10 @@ def test_only_speech_deployments_rerun_when_the_genai_server_client_changes(tmp_
     _copy_repository(tmp_path, "whisper_small")
     shutil.copytree(ROOT / "models/parakeet_tdt_0_6b_v3", tmp_path / "models/parakeet_tdt_0_6b_v3")
     schema = tmp_path / "schemas" / "model.schema.json"
-    models = [load_and_validate_model(tmp_path / "models" / model_id, schema)
-              for model_id in ("whisper_small", "parakeet_tdt_0_6b_v3")]
+    models = [
+        load_and_validate_model(tmp_path / "models" / model_id, schema)
+        for model_id in ("whisper_small", "parakeet_tdt_0_6b_v3")
+    ]
 
     builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
 
@@ -487,8 +503,10 @@ def test_only_standalone_speech_models_rerun_when_the_timing_adapter_changes(tmp
     _copy_repository(tmp_path, "whisper_small")
     shutil.copytree(ROOT / "models/parakeet_tdt_0_6b_v3", tmp_path / "models/parakeet_tdt_0_6b_v3")
     schema = tmp_path / "schemas" / "model.schema.json"
-    models = [load_and_validate_model(tmp_path / "models" / model_id, schema)
-              for model_id in ("whisper_small", "parakeet_tdt_0_6b_v3")]
+    models = [
+        load_and_validate_model(tmp_path / "models" / model_id, schema)
+        for model_id in ("whisper_small", "parakeet_tdt_0_6b_v3")
+    ]
     builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
 
     def fingerprints() -> list[str]:
@@ -517,8 +535,10 @@ def test_only_speech_accuracy_reruns_when_the_shared_speech_scoring_changes(
         dataset["required_metrics"] = [metric]
 
     def fingerprints() -> list[str]:
-        return [benchmark_fingerprint(tmp_path, model, "w8a8_w16a16", RF_DETR_BUILDS, "accuracy")
-                for model in (detector, transcriber)]
+        return [
+            benchmark_fingerprint(tmp_path, model, "w8a8_w16a16", RF_DETR_BUILDS, "accuracy")
+            for model in (detector, transcriber)
+        ]
 
     before = fingerprints()
     path = tmp_path / scorer
@@ -544,13 +564,20 @@ def test_only_models_that_evaluate_a_dataset_rerun_when_its_reader_changes(
     assert fleurs_only["accuracy"]["datasets"]
     both = copy.deepcopy(fleurs_only)
     both["accuracy"]["datasets"][f"{dataset_id}-test"] = {
-        "id": dataset_id, "variant": "test", "sha256": "c" * 64, "size_bytes": 1, "required_metrics": ["wer"],
+        "id": dataset_id,
+        "variant": "test",
+        "sha256": "c" * 64,
+        "size_bytes": 1,
+        "required_metrics": ["wer"],
     }
     builds = {"model": {"run_id": "run-model", "artifact_sha256": "a" * 64}}
 
     def fingerprints() -> list[str]:
-        return [benchmark_fingerprint(tmp_path, model, "w8a16", builds, stage)
-                for model in (fleurs_only, both) for stage in ("performance", "accuracy")]
+        return [
+            benchmark_fingerprint(tmp_path, model, "w8a16", builds, stage)
+            for model in (fleurs_only, both)
+            for stage in ("performance", "accuracy")
+        ]
 
     before = fingerprints()
     path = tmp_path / reader
@@ -623,8 +650,10 @@ def test_accuracy_fingerprint_covers_the_model_datasets_and_their_requirements(t
         "another task's requirement": edit(
             coco, lambda d: d["required_metrics"]["pose_estimation"].append("coco_keypoint_ap50")
         ),
-        "another dataset file": edit(tmp_path / "datasets" / "imagenet-2012.yaml",
-                                     lambda d: d["required_metrics"]["image_classification"].append("top5_accuracy")),
+        "another dataset file": edit(
+            tmp_path / "datasets" / "imagenet-2012.yaml",
+            lambda d: d["required_metrics"]["image_classification"].append("top5_accuracy"),
+        ),
         "the build profiles": edit(manifest, lambda d: d["accuracy"].update(build_profiles=["w8a8_mixed_w16a16"])),
         # The name is what the model browser shows; it changes no measurement.
         "the dataset's name": edit(coco, lambda d: d.update(name="Common Objects in Context 2017")),
@@ -641,12 +670,19 @@ def test_fingerprints_ignore_the_models_tests(tmp_path: Path) -> None:
 
     def fingerprints() -> list[str]:
         model = load_and_validate_model(model_dir, repository / "schemas" / "model.schema.json")
-        selected = {"rf_detr_small": {
-            "sha256": "a" * 64, "conversion_fingerprint": conversion_fingerprint(repository, model),
-        }}
+        selected = {
+            "rf_detr_small": {
+                "sha256": "a" * 64,
+                "conversion_fingerprint": conversion_fingerprint(repository, model),
+            }
+        }
         return [
             compile_fingerprint(
-                repository, "rf_detr_small", "w8a8_mixed_w16a16", "w8a8_mixed_w16a16", COMPILER_VERSION,
+                repository,
+                "rf_detr_small",
+                "w8a8_mixed_w16a16",
+                "w8a8_mixed_w16a16",
+                COMPILER_VERSION,
                 conversion_sources=selected,
             ),
             benchmark_fingerprint(repository, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, "performance"),
@@ -672,11 +708,17 @@ def test_family_description_keeps_all_stage_fingerprints(tmp_path: Path) -> None
         return {
             "conversion": converted,
             "compile": compile_fingerprint(
-                tmp_path, model["id"], "w8a8_mixed_w16a16", "w8a8_mixed_w16a16", COMPILER_VERSION,
+                tmp_path,
+                model["id"],
+                "w8a8_mixed_w16a16",
+                "w8a8_mixed_w16a16",
+                COMPILER_VERSION,
                 conversion_sources={model["id"]: {"sha256": "a" * 64, "conversion_fingerprint": converted}},
             ),
-            **{stage: benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage)
-               for stage in ("performance", "accuracy")},
+            **{
+                stage: benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, stage)
+                for stage in ("performance", "accuracy")
+            },
         }
 
     before = fingerprints()
@@ -691,19 +733,28 @@ def test_family_description_keeps_all_stage_fingerprints(tmp_path: Path) -> None
 def test_benchmark_requirements_rerun_only_their_stage(tmp_path: Path, stage: str) -> None:
     model_dir = _copy_repository(tmp_path, "rf_detr_small")
     model = load_and_validate_model(model_dir)
-    selected = {"rf_detr_small": {
-        "sha256": "a" * 64, "conversion_fingerprint": conversion_fingerprint(tmp_path, model),
-    }}
+    selected = {
+        "rf_detr_small": {
+            "sha256": "a" * 64,
+            "conversion_fingerprint": conversion_fingerprint(tmp_path, model),
+        }
+    }
 
     def fingerprints() -> dict[str, str]:
         return {
             "conversion": conversion_fingerprint(tmp_path, model),
             "compile": compile_fingerprint(
-                tmp_path, "rf_detr_small", "w8a8_mixed_w16a16", "w8a8_mixed_w16a16", COMPILER_VERSION,
+                tmp_path,
+                "rf_detr_small",
+                "w8a8_mixed_w16a16",
+                "w8a8_mixed_w16a16",
+                COMPILER_VERSION,
                 conversion_sources=selected,
             ),
-            **{name: benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, name)
-               for name in ("performance", "accuracy")},
+            **{
+                name: benchmark_fingerprint(tmp_path, model, "w8a8_mixed_w16a16", RF_DETR_BUILDS, name)
+                for name in ("performance", "accuracy")
+            },
         }
 
     requirements = model_dir / "scripts" / f"requirements-{stage}.txt"
@@ -736,35 +787,67 @@ def _resnet(*stages: str) -> set[tuple[str, str]]:
 
 # (files appended before the first fingerprint, the file edited after it, the fingerprints the edit changes)
 RERUN_CASES = {
-    "accuracy helper": (_helper(RESNET, "accuracy", "accuracy.py"), f"{RESNET}/utils/accuracy_helpers.py",
-                        _resnet("accuracy")),
-    "performance helper": (_helper(RESNET, "performance", "performance.py"), f"{RESNET}/utils/performance_helpers.py",
-                           _resnet("performance")),
-    "compile helper": (_helper(RESNET, "compile", "compile.py"), f"{RESNET}/utils/compile_helpers.py",
-                       _resnet("compile")),
+    "accuracy helper": (
+        _helper(RESNET, "accuracy", "accuracy.py"),
+        f"{RESNET}/utils/accuracy_helpers.py",
+        _resnet("accuracy"),
+    ),
+    "performance helper": (
+        _helper(RESNET, "performance", "performance.py"),
+        f"{RESNET}/utils/performance_helpers.py",
+        _resnet("performance"),
+    ),
+    "compile helper": (
+        _helper(RESNET, "compile", "compile.py"),
+        f"{RESNET}/utils/compile_helpers.py",
+        _resnet("compile"),
+    ),
     # accuracy.py imports calibration.py, so a compile helper calibration.py imports is an accuracy input too.
-    "compile helper through calibration": (_helper(RESNET, "compile", "calibration.py"),
-                                           f"{RESNET}/utils/compile_helpers.py", _resnet("compile", "accuracy")),
-    "convert helper": (_helper(RESNET, "convert", "convert.py"), f"{RESNET}/utils/convert_helpers.py",
-                       _resnet("conversion")),
-    "unimported accuracy helper": ([(f"{RESNET}/utils/accuracy_helpers.py", "VALUE = 1\n")],
-                                   f"{RESNET}/utils/accuracy_helpers.py", set()),
+    "compile helper through calibration": (
+        _helper(RESNET, "compile", "calibration.py"),
+        f"{RESNET}/utils/compile_helpers.py",
+        _resnet("compile", "accuracy"),
+    ),
+    "convert helper": (
+        _helper(RESNET, "convert", "convert.py"),
+        f"{RESNET}/utils/convert_helpers.py",
+        _resnet("conversion"),
+    ),
+    "unimported accuracy helper": (
+        [(f"{RESNET}/utils/accuracy_helpers.py", "VALUE = 1\n")],
+        f"{RESNET}/utils/accuracy_helpers.py",
+        set(),
+    ),
     "calibration imported by accuracy": ([], f"{RESNET}/calibration.py", _resnet("compile", "accuracy")),
     "calibration through a performance helper": (
         _helper(RESNET, "performance", "performance.py", "from calibration import VALIDATION_SPLIT\n"),
-        f"{RESNET}/calibration.py", _resnet("compile", "performance", "accuracy")),
+        f"{RESNET}/calibration.py",
+        _resnet("compile", "performance", "accuracy"),
+    ),
     "inference imported by both benchmarks": ([], f"{RESNET}/inference.py", _resnet("performance", "accuracy")),
-    "baseline accuracy": ([(f"{RESNET}/baseline_accuracy.py", "from calibration import VALIDATION_SPLIT\n")],
-                          f"{RESNET}/baseline_accuracy.py", set()),
+    "baseline accuracy": (
+        [(f"{RESNET}/baseline_accuracy.py", "from calibration import VALIDATION_SPLIT\n")],
+        f"{RESNET}/baseline_accuracy.py",
+        set(),
+    ),
     "model README": ([], "models/resnet_18/README.md", set()),
-    "another model's accuracy helper": (_helper(YOLO, "accuracy", "accuracy.py"), f"{YOLO}/utils/accuracy_helpers.py",
-                                        {("yolo26n", "accuracy")}),
-    "shared compile mechanics": ([], "tools/model_utils/compile.py",
-                                 {("resnet_18", "compile"), ("yolo26n", "compile")}),
+    "another model's accuracy helper": (
+        _helper(YOLO, "accuracy", "accuracy.py"),
+        f"{YOLO}/utils/accuracy_helpers.py",
+        {("yolo26n", "accuracy")},
+    ),
+    "shared compile mechanics": (
+        [],
+        "tools/model_utils/compile.py",
+        {("resnet_18", "compile"), ("yolo26n", "compile")},
+    ),
     "shared fidelity": ([], "tools/model_utils/fidelity.py", _resnet("compile")),
     # Both pilots' convert.py import model_utils.convert; the import through a helper is in test_conversion.py.
-    "shared convert mechanics": ([], "tools/model_utils/convert.py",
-                                 {("resnet_18", "conversion"), ("yolo26n", "conversion")}),
+    "shared convert mechanics": (
+        [],
+        "tools/model_utils/convert.py",
+        {("resnet_18", "conversion"), ("yolo26n", "conversion")},
+    ),
 }
 
 
@@ -777,7 +860,11 @@ def _stage_fingerprints(repository: Path) -> dict[tuple[str, str], str]:
         converted = conversion_fingerprint(repository, model)
         result[model_id, "conversion"] = converted
         result[model_id, "compile"] = compile_fingerprint(
-            repository, model_id, "w8a8", "w8a8", COMPILER_VERSION,
+            repository,
+            model_id,
+            "w8a8",
+            "w8a8",
+            COMPILER_VERSION,
             conversion_sources={model_id: {"sha256": "a" * 64, "conversion_fingerprint": converted}},
         )
         for stage in ("performance", "accuracy"):
@@ -857,6 +944,7 @@ def test_matrix_records_fingerprints_without_catalog_carry_forward(model_reposit
     assert {entry["model_id"] for entry in matrix["include"]} == {"alpha", "bravo"}
     assert all(len(entry["compile_fingerprint"]) == 64 for entry in matrix["include"])
 
+
 @pytest.mark.parametrize("source", ["base", "target", "stale", "missing", "forbidden"])
 def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_repository: Path, source: str) -> None:
     models = load_models(model_repository)
@@ -866,17 +954,26 @@ def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_reposito
         repository=model_repository,
         compiler_version=COMPILER_VERSION,
     )
-    prior = {"models": [
-        {"id": model_id, "builds": [
+    prior = {
+        "models": [
             {
-                "build_profile_id": entry["build_profile_id"], "component_id": component_id,
-                "compile_fingerprint": entry["compile_fingerprint"], "artifact_sha256": "a" * 64,
-                "run_id": f"run-{model_id}-{component_id}",
+                "id": model_id,
+                "builds": [
+                    {
+                        "build_profile_id": entry["build_profile_id"],
+                        "component_id": component_id,
+                        "compile_fingerprint": entry["compile_fingerprint"],
+                        "artifact_sha256": "a" * 64,
+                        "run_id": f"run-{model_id}-{component_id}",
+                    }
+                    for entry in matrix["include"]
+                    if entry["model_id"] == model_id
+                    for component_id in entry["component_ids"]
+                ],
             }
-            for entry in matrix["include"] if entry["model_id"] == model_id
-            for component_id in entry["component_ids"]
-        ]} for model_id in models
-    ]}
+            for model_id in models
+        ]
+    }
     if source == "stale":
         prior["models"][0]["builds"][0]["compile_fingerprint"] = "0" * 64
     reads, writes = [], []
@@ -895,10 +992,15 @@ def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_reposito
 
     def publish():
         return publish_catalog(
-            repository=model_repository, api_url="https://writer.example.invalid",
-            read_api_url="https://reader.example.invalid", aws_region="us-west-2",
-            branch="feat/names", base_branches=["develop"], git_sha="b" * 40,
-            request=write, read_request=read,
+            repository=model_repository,
+            api_url="https://writer.example.invalid",
+            read_api_url="https://reader.example.invalid",
+            aws_region="us-west-2",
+            branch="feat/names",
+            base_branches=["develop"],
+            git_sha="b" * 40,
+            request=write,
+            read_request=read,
         )
 
     if source == "forbidden":
@@ -919,11 +1021,13 @@ def test_publish_fresh_branch_reuses_only_compatible_catalog_runs(model_reposito
                     assert build["run_id"] == old_build["run_id"]
                     assert build["artifact_sha256"] == old_build["artifact_sha256"]
                     assert build["compile_fingerprint"] == old_build["compile_fingerprint"]
-        assert writes == [{
-            "initialize": True,
-            "previous_snapshot": None,
-            "catalog": result["catalog"],
-        }]
+        assert writes == [
+            {
+                "initialize": True,
+                "previous_snapshot": None,
+                "catalog": result["catalog"],
+            }
+        ]
     assert reads[0].endswith("git_ref=refs%2Fheads%2Ffeat%2Fnames")
     if source == "forbidden":
         assert len(reads) == 1
@@ -963,7 +1067,8 @@ def test_compile_fingerprint_ignores_board_stage_and_conversion_files(model_repo
 
 @pytest.mark.parametrize("scope", [None, "components"])
 def test_compile_fingerprint_ignores_performance_and_accuracy_declarations(
-    model_repository: Path, scope: str | None,
+    model_repository: Path,
+    scope: str | None,
 ) -> None:
     manifest = model_repository / "models" / "alpha" / "model.yaml"
     first = _fingerprint(model_repository, "alpha", "2.1.3")
@@ -1027,9 +1132,13 @@ def test_compile_tooling_is_scoped_to_backend(tmp_path, relative, onnx_changed):
     assert (before[1] != after[1]) == onnx_changed
 
 
-@pytest.mark.parametrize(("model_id", "profile_id"), [
-    ("qwen3_5_0_8b", "w4a16"), ("resnet_50", "w16a16"),
-])
+@pytest.mark.parametrize(
+    ("model_id", "profile_id"),
+    [
+        ("qwen3_5_0_8b", "w4a16"),
+        ("resnet_50", "w16a16"),
+    ],
+)
 def test_checkpoint_repository_name_does_not_change_compile_fingerprint(tmp_path, model_id, profile_id):
     for folder in ("schemas", "taxonomies", "datasets", "deps", "scripts", "tools", f"models/{model_id}"):
         shutil.copytree(ROOT / folder, tmp_path / folder, ignore=shutil.ignore_patterns("__pycache__"))
@@ -1044,15 +1153,18 @@ def test_checkpoint_repository_name_does_not_change_compile_fingerprint(tmp_path
     assert compile_fingerprint(tmp_path, model_id, profile_id, profile_id, "compiler") == before
 
 
-@pytest.mark.parametrize(("setting", "value"), [
-    ("source", "a" * 64),
-    ("compiler", "3.0.0+develop.111111111111"),
-    ("precision", "a16w8"),
-    ("max_num_tokens", 8192),
-    ("language_group_size", 64),
-    ("input_height", 512),
-    ("input_width", 640),
-])
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("source", "a" * 64),
+        ("compiler", "3.0.0+develop.111111111111"),
+        ("precision", "a16w8"),
+        ("max_num_tokens", 8192),
+        ("language_group_size", 64),
+        ("input_height", 512),
+        ("input_width", 640),
+    ],
+)
 def test_llima_compile_fingerprint_tracks_source_compiler_and_graph_settings(tmp_path, setting, value):
     model_id = "qwen3_5_0_8b"
     for folder in ("schemas", "taxonomies", "datasets", f"models/{model_id}"):
@@ -1172,9 +1284,10 @@ def test_performance_scope_changes_performance_fingerprint_without_changing_accu
 def test_yolo26x_pose_requests_moderate_on_demand():
     model = load_and_validate_model(ROOT / "models/yolo26x_pose", SCHEMA)
     entries = build_matrix({"yolo26x_pose": model}, ["yolo26x_pose"])["include"]
-    assert {entry["build_profile_id"]: (
-        entry["requested_runner_class"], entry["requested_runner_market"]
-    ) for entry in entries} == {
+    assert {
+        entry["build_profile_id"]: (entry["requested_runner_class"], entry["requested_runner_market"])
+        for entry in entries
+    } == {
         "w8a16": ("moderate", "on-demand"),
         "w8a8": ("default", "spot"),
         "w16a16": ("default", "spot"),
@@ -1199,7 +1312,9 @@ MISSING_SIBLING_CASES = {
     "calibration": ([], "calibration.py", {"accuracy"}),
     "calibration through a performance helper": (
         _helper(RESNET, "performance", "performance.py", "from calibration import VALIDATION_SPLIT\n"),
-        "calibration.py", {"performance", "accuracy"}),
+        "calibration.py",
+        {"performance", "accuracy"},
+    ),
 }
 
 
@@ -1223,8 +1338,14 @@ def test_a_benchmark_that_imports_a_missing_sibling_fails_and_no_other_stage_doe
         assert benchmark_fingerprint(tmp_path, model, "w8a8", builds, stage) == before["resnet_18", stage]
     converted = conversion_fingerprint(tmp_path, model)
     assert converted == before["resnet_18", "conversion"]
-    compiled = compile_fingerprint(tmp_path, "resnet_18", "w8a8", "w8a8", COMPILER_VERSION, conversion_sources={
-        "resnet_18": {"sha256": "a" * 64, "conversion_fingerprint": converted}})
+    compiled = compile_fingerprint(
+        tmp_path,
+        "resnet_18",
+        "w8a8",
+        "w8a8",
+        COMPILER_VERSION,
+        conversion_sources={"resnet_18": {"sha256": "a" * 64, "conversion_fingerprint": converted}},
+    )
     # calibration.py is a compile input, so removing it changes the compile; inference.py is not.
     assert (compiled == before["resnet_18", "compile"]) == (removed == "inference.py")
     yolo = load_and_validate_model(tmp_path / "models/yolo26n")

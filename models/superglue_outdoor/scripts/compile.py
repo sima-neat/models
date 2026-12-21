@@ -102,8 +102,10 @@ def compile_model(source: Path, output_dir: Path, profile_id: str, dataset: Path
             graph = build_dir / "annotated.onnx"
             onnx.save(marked, graph)
             marks = Counter(_annotated_precisions(marked))
-            print(f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for "
-                  f"{parameters['bf16_regions']}", flush=True)
+            print(
+                f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for {parameters['bf16_regions']}",
+                flush=True,
+            )
         importer = onnx_source(
             str(graph),
             shape_dict={name: tuple(shape) for name, shape in INPUT_SHAPES.items()},

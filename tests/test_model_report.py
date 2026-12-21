@@ -89,12 +89,19 @@ def test_energy_per_inference_does_not_depend_on_the_compiled_batch(tmp_path):
     batched = model_report.from_performance(Saved(CORE_REPORT), {"model": Model("m", 4)}, workload="w")
 
     assert batched.document["metrics"]["energy_per_inference_joules"] == pytest.approx(
-        single.document["metrics"]["energy_per_inference_joules"])
+        single.document["metrics"]["energy_per_inference_joules"]
+    )
 
 
 def test_a_value_core_did_not_measure_is_absent(tmp_path):
-    unmeasured = {**CORE_REPORT, "latency_p99_ms": 0.0, "telemetry": {**CORE_REPORT["telemetry"], "power_som_watts": {
-        **CORE_REPORT["telemetry"]["power_som_watts"], "samples": 0}}}
+    unmeasured = {
+        **CORE_REPORT,
+        "latency_p99_ms": 0.0,
+        "telemetry": {
+            **CORE_REPORT["telemetry"],
+            "power_som_watts": {**CORE_REPORT["telemetry"]["power_som_watts"], "samples": 0},
+        },
+    }
 
     metrics = model_report.from_performance(Saved(unmeasured), {"model": Model("m")}, workload="w").document["metrics"]
 
@@ -114,15 +121,20 @@ def test_memory_is_mla_and_ev74_memory_and_never_the_cma_pool():
     earlier = {key: value for key, value in telemetry.items() if key != "ev74_memory_mib"}
     earlier["cma_memory_mib"] = {**telemetry["mla_memory_mib"], "key": "ev74_cma_used_mb", "mean": 863.8}
     metrics = model_report.from_performance(
-        Saved({**CORE_REPORT, "telemetry": earlier}), {"model": Model("m")}, workload="w").document["metrics"]
+        Saved({**CORE_REPORT, "telemetry": earlier}), {"model": Model("m")}, workload="w"
+    ).document["metrics"]
 
     assert not any("ev74" in name or "cma" in name for name in metrics)
 
 
 def test_a_script_timed_model_passes_its_telemetry_and_each_components_mla_stats(tmp_path):
     # A hand-filled BenchmarkReport holds no MLA stats; each component's come from its own Core benchmark.
-    measured = {**CORE_REPORT, "telemetry": {}, "mla_layer_stats": {"status": "not requested", "layers": []},
-                "mla_stage_stats": {"status": "not requested", "stages": []}}
+    measured = {
+        **CORE_REPORT,
+        "telemetry": {},
+        "mla_layer_stats": {"status": "not requested", "layers": []},
+        "mla_stage_stats": {"status": "not requested", "stages": []},
+    }
     layer_stats = {"backbone": CORE_REPORT["mla_layer_stats"], "decoder": {"status": "mla-rt not found", "layers": []}}
     stage_stats = {"backbone": CORE_REPORT["mla_stage_stats"], "decoder": {"status": "mla-rt not found", "stages": []}}
 
@@ -145,24 +157,34 @@ def test_a_script_timed_model_passes_its_telemetry_and_each_components_mla_stats
 
 def alone(component, fps, power=CORE_REPORT["telemetry"]["power_som_watts"]["mean"]):
     """One component's report, measured alone with Core's benchmark."""
-    telemetry = {**CORE_REPORT["telemetry"], "power_som_watts": {**CORE_REPORT["telemetry"]["power_som_watts"],
-                                                                 "mean": power}}
+    telemetry = {
+        **CORE_REPORT["telemetry"],
+        "power_som_watts": {**CORE_REPORT["telemetry"]["power_som_watts"], "mean": power},
+    }
     measured = {**CORE_REPORT, "fps": fps, "telemetry": telemetry}
     return model_report.from_performance(Saved(measured), {component: Model(component)}, workload=f"{component} alone")
 
 
 def pipeline_timing():
     """What a script times of the whole model: no Core telemetry or MLA stats of its own."""
-    return {**CORE_REPORT, "fps": 30.0, "latency_ms": 50.0, "telemetry": {},
-            "mla_layer_stats": {"status": "not requested", "layers": []},
-            "mla_stage_stats": {"status": "not requested", "stages": []}}
+    return {
+        **CORE_REPORT,
+        "fps": 30.0,
+        "latency_ms": 50.0,
+        "telemetry": {},
+        "mla_layer_stats": {"status": "not requested", "layers": []},
+        "mla_stage_stats": {"status": "not requested", "stages": []},
+    }
 
 
 def test_a_whole_model_report_carries_each_component_measured_alone_beside_its_own_metrics(tmp_path):
     components = {"backbone": alone("backbone", 120.0, power=6.0), "decoder": alone("decoder", 300.0, power=4.0)}
     whole = model_report.from_performance(
-        Saved(pipeline_timing()), {"backbone": Model("pipeline-backbone"), "decoder": Model("pipeline-decoder")},
-        workload="Backbone, proposals, decoder", telemetry=Saved(CORE_REPORT["telemetry"]), components=components,
+        Saved(pipeline_timing()),
+        {"backbone": Model("pipeline-backbone"), "decoder": Model("pipeline-decoder")},
+        workload="Backbone, proposals, decoder",
+        telemetry=Saved(CORE_REPORT["telemetry"]),
+        components=components,
     )
     whole.save(tmp_path)
 
@@ -200,13 +222,16 @@ def test_a_whole_model_report_carries_each_component_measured_alone_beside_its_o
 def test_components_measured_alone_must_match_the_whole_model(components, models, extra, message):
     reports = {name: alone(measured, 100.0) for name, measured in components.items()}
     with pytest.raises(ValueError, match=message):
-        model_report.from_performance(Saved(pipeline_timing()), {name: Model(name) for name in models}, workload="w",
-                                      components=reports, **extra)
+        model_report.from_performance(
+            Saved(pipeline_timing()), {name: Model(name) for name in models}, workload="w", components=reports, **extra
+        )
 
 
 def test_components_measured_alone_follow_the_whole_models_order():
     report = model_report.from_performance(
-        Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")}, workload="w",
+        Saved(pipeline_timing()),
+        {"backbone": Model("b"), "decoder": Model("d")},
+        workload="w",
         components={"decoder": alone("decoder", 200.0), "backbone": alone("backbone", 100.0)},
     ).document
     assert list(report["components"]) == ["backbone", "decoder"]
@@ -217,15 +242,20 @@ def test_components_measured_alone_need_the_whole_models_runtime():
     decoder = alone("decoder", 100.0)
     decoder.document["runtime"]["pyneat"] = "another-runtime"
     with pytest.raises(ValueError, match="same runtime"):
-        model_report.from_performance(Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")},
-                                      workload="w", components={"backbone": alone("backbone", 100.0),
-                                                                "decoder": decoder})
+        model_report.from_performance(
+            Saved(pipeline_timing()),
+            {"backbone": Model("b"), "decoder": Model("d")},
+            workload="w",
+            components={"backbone": alone("backbone", 100.0), "decoder": decoder},
+        )
 
 
 @pytest.mark.parametrize("missing", ["metrics", "workload", "telemetry"])
 def test_a_component_measured_alone_gives_metrics_workload_and_telemetry_together(missing):
     report = model_report.from_performance(
-        Saved(pipeline_timing()), {"backbone": Model("b"), "decoder": Model("d")}, workload="w",
+        Saved(pipeline_timing()),
+        {"backbone": Model("b"), "decoder": Model("d")},
+        workload="w",
         components={"backbone": alone("backbone", 100.0), "decoder": alone("decoder", 100.0)},
     ).document
     del report["components"]["decoder"][missing]
@@ -250,17 +280,23 @@ def test_telemetry_in_an_unexpected_unit_is_rejected():
 
 def test_accuracy_report_validates_against_the_schema(tmp_path):
     coco = {"split": "val2017", "evaluated_samples": 5000, "available_samples": 5000}
-    model_report.from_accuracy({
-        "validation": {**coco, "metrics": {"coco_map": 0.4, "coco_ap50": 0.55}, "details": {"detections": 12}},
-        "sampled": {**coco, "evaluated_samples": 500, "metrics": {"coco_map": 0.39}},
-    }).save(tmp_path)
+    model_report.from_accuracy(
+        {
+            "validation": {**coco, "metrics": {"coco_map": 0.4, "coco_ap50": 0.55}, "details": {"detections": 12}},
+            "sampled": {**coco, "evaluated_samples": 500, "metrics": {"coco_map": 0.39}},
+        }
+    ).save(tmp_path)
 
     report = saved_report(tmp_path)
     assert report["stage"] == "accuracy"
     assert list(report["datasets"]) == ["validation", "sampled"]
     assert report["datasets"]["validation"]["metrics"] == {"coco_map": 0.4, "coco_ap50": 0.55}
-    assert report["datasets"]["sampled"] == {**coco, "evaluated_samples": 500, "metrics": {"coco_map": 0.39},
-                                             "details": {}}
+    assert report["datasets"]["sampled"] == {
+        **coco,
+        "evaluated_samples": 500,
+        "metrics": {"coco_map": 0.39},
+        "details": {},
+    }
 
 
 def test_accuracy_report_keeps_disparity_errors_in_their_units(tmp_path):
@@ -321,7 +357,10 @@ def test_every_metric_names_its_stage_unit_direction_and_measurement():
         assert metric["unit"] and metric["label"] and metric["registry_name"], name
         assert not metric.get("required") or metric["stage"] == "performance", name
     assert model_report.REQUIRED_PERFORMANCE_METRICS == [
-        "latency_avg_ms", "throughput_fps", "avg_power_watts", "energy_per_inference_joules"
+        "latency_avg_ms",
+        "throughput_fps",
+        "avg_power_watts",
+        "energy_per_inference_joules",
     ]
 
 
@@ -336,7 +375,9 @@ def test_the_package_needs_only_the_standard_library():
     result = subprocess.run(
         # Exclude site packages and system sitecustomize; the package promises a standard-library-only import.
         [sys.executable, "-I", "-S", "-c", f"import sys; sys.path.insert(0, {str(REPOSITORY / 'tools')!r}); {probe}"],
-        capture_output=True, text=True, check=True,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     assert result.stdout.strip() == "[]"
 
@@ -356,7 +397,12 @@ class BenchmarkOptions:
     """PyNeat's BenchmarkOptions, which rejects a field Core does not have."""
 
     __slots__ = (
-        "num_samples", "min_duration_ms", "include_mla_layer_stats", "include_mla_stage_stats", "resize_mode", "inputs"
+        "num_samples",
+        "min_duration_ms",
+        "include_mla_layer_stats",
+        "include_mla_stage_stats",
+        "resize_mode",
+        "inputs",
     )
 
 
@@ -421,7 +467,15 @@ PYNEAT_ENUMS = {
     "TensorMemory": ("EV74",),
     "TensorLayout": ("HWC", "Unknown"),
     "BoxDecodeType": (
-        "YoloV8", "YoloV8Seg", "YoloV26", "YoloV26Pose", "YoloV26Seg", "YoloV8Obb", "YoloV26Obb", "SuperPoint", "YoloX",
+        "YoloV8",
+        "YoloV8Seg",
+        "YoloV26",
+        "YoloV26Pose",
+        "YoloV26Seg",
+        "YoloV8Obb",
+        "YoloV26Obb",
+        "SuperPoint",
+        "YoloX",
         "Detr",
     ),
     "BoxDecodeTypeOption": ("Split3Interleaved",),
@@ -452,8 +506,11 @@ def assert_turns_each_step_on(options):
     preset or explicit statistics, so only an explicit Off may leave it out."""
     preprocess, normalize = options.preprocess, options.preprocess.normalize
     assert preprocess.resize.enable == "On"
-    assert (hasattr(preprocess, "preset") or getattr(normalize, "has_explicit_stats", False)
-            or getattr(normalize, "enable", None) == "Off")
+    assert (
+        hasattr(preprocess, "preset")
+        or getattr(normalize, "has_explicit_stats", False)
+        or getattr(normalize, "enable", None) == "Off"
+    )
 
 
 def write_image(path, value, size=SOURCE_SIZE):
@@ -533,8 +590,11 @@ def performance_scripts(*, components: bool, accuracy: bool | None = None) -> li
         model = yaml.safe_load(path.read_text(encoding="utf-8"))
         if accuracy is not None and ("accuracy" in model) != accuracy:
             continue
-        if ("performance" in model and model["compilation"]["format"] == "onnx"
-                and ("components" in model["compilation"]) == components):
+        if (
+            "performance" in model
+            and model["compilation"]["format"] == "onnx"
+            and ("components" in model["compilation"]) == components
+        ):
             scripts.append(path.parent / "scripts/performance.py")
     assert scripts
     return scripts
@@ -582,11 +642,13 @@ def test_every_single_component_script_benchmarks_a_dataset_image(
             if fail_prediction:
                 raise RuntimeError("prediction failed")
             if superpoint:
-                return [types.SimpleNamespace(
-                    keypoints=Tensor(np.zeros((1, 2), dtype=np.float32)),
-                    scores=Tensor(np.ones(1, dtype=np.float32)),
-                    descriptors=Tensor(np.eye(1, 256, dtype=np.float32)),
-                )]
+                return [
+                    types.SimpleNamespace(
+                        keypoints=Tensor(np.zeros((1, 2), dtype=np.float32)),
+                        scores=Tensor(np.ones(1, dtype=np.float32)),
+                        descriptors=Tensor(np.eye(1, 256, dtype=np.float32)),
+                    )
+                ]
             if segmentation:
                 return [types.SimpleNamespace(to_numpy=lambda copy: np.zeros((1, 720, 1280), dtype=np.uint8))]
             if classifier:
@@ -628,10 +690,19 @@ def test_every_single_component_script_benchmarks_a_dataset_image(
         def info(self):
             return types.SimpleNamespace(selection=types.SimpleNamespace(selected_post_kind="boxdecode"))
 
-    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
-        __version__="3.0.0", build_info=lambda: {"version": "3.0.0"}, Model=ScriptModel,
-        ModelOptions=ModelOptions, BenchmarkOptions=BenchmarkOptions, Tensor=Tensor, **SCRIPT_PYNEAT,
-    ))
+    monkeypatch.setitem(
+        sys.modules,
+        "pyneat",
+        types.SimpleNamespace(
+            __version__="3.0.0",
+            build_info=lambda: {"version": "3.0.0"},
+            Model=ScriptModel,
+            ModelOptions=ModelOptions,
+            BenchmarkOptions=BenchmarkOptions,
+            Tensor=Tensor,
+            **SCRIPT_PYNEAT,
+        ),
+    )
     dataset = benchmark_dataset(tmp_path / "dataset")
     output = tmp_path / "output"
     declaration = metadata["accuracy"]["datasets"][0]
@@ -640,9 +711,19 @@ def test_every_single_component_script_benchmarks_a_dataset_image(
     # Force the benchmark to stage a single build even when the folder holds several.
     (tmp_path / "other_mpk.tar.gz").touch()
     archive.touch()
-    monkeypatch.setattr(sys, "argv", [
-        str(script), "--mpk", str(archive), "--dataset", f"{source_id}={dataset}", "--output", str(output),
-    ])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(script),
+            "--mpk",
+            str(archive),
+            "--dataset",
+            f"{source_id}={dataset}",
+            "--output",
+            str(output),
+        ],
+    )
 
     with isolated_script_dir(script.parent):
         if fail_prediction:
@@ -655,8 +736,9 @@ def test_every_single_component_script_benchmarks_a_dataset_image(
 
     assert len(loaded) == 1
     assert not Path(loaded[0][0]).exists()
-    assert [(r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats)
-            for r in requests] == [(1000, 60000, True, True)]
+    assert [
+        (r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests
+    ] == [(1000, 60000, True, True)]
     options = loaded[0][1] if len(loaded[0]) > 1 else None
     (frame,) = requests[0].inputs
     height, width = frame.array.shape[:2]
@@ -734,7 +816,8 @@ def test_every_single_component_script_benchmarks_a_dataset_image(
         elif options.decode_type == "YoloX":
             color, normalize = options.preprocess.color_convert, options.preprocess.normalize
             assert (color.input_format, color.output_format) == (
-                "PreprocessColorFormat.RGB", "PreprocessColorFormat.BGR"
+                "PreprocessColorFormat.RGB",
+                "PreprocessColorFormat.BGR",
             )
             assert options.decode_type_option == "Split3Interleaved"
             assert normalize.stddev == [1.0 / 255] * 3
@@ -820,18 +903,28 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
             requests.append(options)
             return Saved(CORE_REPORT)
 
-    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
-        __version__="3.0.0", build_info=lambda: {"version": "3.0.0"}, Model=ScriptModel,
-        ModelOptions=ModelOptions, BenchmarkOptions=BenchmarkOptions, Tensor=Tensor, **SCRIPT_PYNEAT,
-    ))
+    monkeypatch.setitem(
+        sys.modules,
+        "pyneat",
+        types.SimpleNamespace(
+            __version__="3.0.0",
+            build_info=lambda: {"version": "3.0.0"},
+            Model=ScriptModel,
+            ModelOptions=ModelOptions,
+            BenchmarkOptions=BenchmarkOptions,
+            Tensor=Tensor,
+            **SCRIPT_PYNEAT,
+        ),
+    )
     for run in ("first", "second"):
         monkeypatch.setattr(sys, "argv", [str(script), "--mpk", str(archive), "--output", str(tmp_path / run)])
         with isolated_script_dir(script.parent):
             runpy.run_path(str(script), run_name="__main__")
 
     assert len(loaded) == 2 and all(not Path(args[0]).exists() for args in loaded)
-    assert [(r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats)
-            for r in requests] == [(1000, 60000, True, True)] * 2
+    assert [
+        (r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests
+    ] == [(1000, 60000, True, True)] * 2
     assert all(args[1].preprocess.kind == "Tensor" for args in loaded)
     (first,), (second,) = (request.inputs for request in requests)
     assert first.array.shape == (224, 224, 3)
@@ -845,9 +938,12 @@ def test_every_single_component_script_without_a_dataset_benchmarks_a_fixed_fram
 
 
 @pytest.mark.parametrize(
-    "script", [path for path in performance_scripts(components=True)
-               if yaml.safe_load((path.parents[1] / "model.yaml").read_text())["performance"].get("scope")
-               != "components"],
+    "script",
+    [
+        path
+        for path in performance_scripts(components=True)
+        if yaml.safe_load((path.parents[1] / "model.yaml").read_text())["performance"].get("scope") != "components"
+    ],
     ids=lambda path: path.parents[1].name,
 )
 def test_every_multi_component_script_measures_each_component_alone(script, monkeypatch, isolated_script_dir):
@@ -860,13 +956,20 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
 
         def benchmark(self, options):
             requests.append(options)
-            return types.SimpleNamespace(fps=CORE_REPORT["fps"], latency_ms=CORE_REPORT["latency_ms"],
-                                         save=Saved(CORE_REPORT).save)
+            return types.SimpleNamespace(
+                fps=CORE_REPORT["fps"], latency_ms=CORE_REPORT["latency_ms"], save=Saved(CORE_REPORT).save
+            )
 
-    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
-        __version__="3.0.0", build_info=lambda: {"version": "3.0.0"}, Model=ScriptModel,
-        BenchmarkOptions=BenchmarkOptions,
-    ))
+    monkeypatch.setitem(
+        sys.modules,
+        "pyneat",
+        types.SimpleNamespace(
+            __version__="3.0.0",
+            build_info=lambda: {"version": "3.0.0"},
+            Model=ScriptModel,
+            BenchmarkOptions=BenchmarkOptions,
+        ),
+    )
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace())
 
     model = ScriptModel("backbone.tar.gz", "the whole model's options")
@@ -876,8 +979,9 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
     # Core's synthetic inputs on the Model the whole model ran, with its options, for as long as a single-component
     # benchmark; the MPK is not loaded again.
     assert loaded == [("backbone.tar.gz", "the whole model's options")]
-    assert [(r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats)
-            for r in requests] == [(1000, 60000, True, True)]
+    assert [
+        (r.num_samples, r.min_duration_ms, r.include_mla_layer_stats, r.include_mla_stage_stats) for r in requests
+    ] == [(1000, 60000, True, True)]
     assert not hasattr(requests[0], "inputs")
     document = report.document
     assert list(document["components"]) == ["backbone"]
@@ -887,17 +991,26 @@ def test_every_multi_component_script_measures_each_component_alone(script, monk
 
 
 @pytest.mark.parametrize(
-    "script", [path for path in performance_scripts(components=True, accuracy=True)
-               if yaml.safe_load((path.parents[1] / "model.yaml").read_text())["performance"].get("scope")
-               != "components"],
+    "script",
+    [
+        path
+        for path in performance_scripts(components=True, accuracy=True)
+        if yaml.safe_load((path.parents[1] / "model.yaml").read_text())["performance"].get("scope") != "components"
+    ],
     ids=lambda path: path.parents[1].name,
 )
 def test_every_multi_component_script_feeds_its_backbone_a_dataset_frame(
     script, monkeypatch, tmp_path, isolated_script_dir
 ):
-    monkeypatch.setitem(sys.modules, "pyneat", types.SimpleNamespace(
-        ModelOptions=ModelOptions, Tensor=Tensor, **SCRIPT_PYNEAT,
-    ))
+    monkeypatch.setitem(
+        sys.modules,
+        "pyneat",
+        types.SimpleNamespace(
+            ModelOptions=ModelOptions,
+            Tensor=Tensor,
+            **SCRIPT_PYNEAT,
+        ),
+    )
     with isolated_script_dir(script.parent):
         functions = runpy.run_path(str(script))
 
@@ -999,17 +1112,26 @@ def test_every_image_route_script_turns_its_resize_and_normalization_on():
         for path in sorted(REPOSITORY.glob("models/*/scripts/*.py"))
         for fields in image_route_settings(path)
         if fields.get("resize.enable") != "pyneat.AutoFlag.On"
-        or not ("preset" in fields or fields.get("normalize.has_explicit_stats") == "True"
-                or fields.get("normalize.enable") == "pyneat.AutoFlag.Off")
+        or not (
+            "preset" in fields
+            or fields.get("normalize.has_explicit_stats") == "True"
+            or fields.get("normalize.enable") == "pyneat.AutoFlag.Off"
+        )
     ]
     assert missing == []
 
 
 def test_independent_components_keep_their_own_metrics_telemetry_and_evidence(tmp_path):
     image = model_report.from_performance(Saved(CORE_REPORT), {"image_encoder": Model("image")}, workload="image")
-    text_core = {**CORE_REPORT, "fps": 600.0, "latency_ms": 2.0,
-                 "telemetry": {**CORE_REPORT["telemetry"], "power_som_watts": {
-                     **CORE_REPORT["telemetry"]["power_som_watts"], "mean": 4.0}}}
+    text_core = {
+        **CORE_REPORT,
+        "fps": 600.0,
+        "latency_ms": 2.0,
+        "telemetry": {
+            **CORE_REPORT["telemetry"],
+            "power_som_watts": {**CORE_REPORT["telemetry"]["power_som_watts"], "mean": 4.0},
+        },
+    }
     text = model_report.from_performance(Saved(text_core), {"text_encoder": Model("text")}, workload="text")
     model_report.from_component_performance({"image_encoder": image, "text_encoder": text}).save(tmp_path)
     report = saved_report(tmp_path)

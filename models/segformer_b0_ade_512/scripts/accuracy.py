@@ -136,6 +136,7 @@ def predict(model: SegformerB0Ade512, root: Path, images: Sequence[Path]) -> tup
     scored as soon as it arrives, so the run never holds more maps than it has images in flight. The timed loop
     includes image and label loading, the runner build, inference and scoring.
     """
+
     def load_sample(image: Path) -> tuple[np.ndarray, np.ndarray]:
         # Keep the original orientation so the pixels line up with the label map.
         with Image.open(image) as source:

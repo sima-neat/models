@@ -487,8 +487,7 @@ def main(argv: list[str] | None = None) -> int:
         score = segmentations.scores[index]
         mask_pixels = int(segmentations.masks[index].pixels.sum())
         print(
-            f"class={class_id} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}] "
-            f"mask_pixels={mask_pixels}"
+            f"class={class_id} score={score:.3f} box=[{x1:.1f}, {y1:.1f}, {x2:.1f}, {y2:.1f}] mask_pixels={mask_pixels}"
         )
 
     return 0

@@ -36,8 +36,10 @@ def prepare_calibration_data(dataset: Path, sample_count: int, input_name: str) 
 def calibration_images(dataset: Path, count: int) -> np.ndarray:
     """Return a seeded sample of the cal images as one NHWC float32 batch of grayscale model inputs."""
     with tarfile.open(dataset) as archive:
-        members = sorted((member for member in archive.getmembers() if member.isfile()
-                          and _calibration_member(member.name)), key=lambda member: member.name)
+        members = sorted(
+            (member for member in archive.getmembers() if member.isfile() and _calibration_member(member.name)),
+            key=lambda member: member.name,
+        )
         if count < 1 or len(members) < count:
             raise ValueError(f"cannot select {count} calibration images from {len(members)} {CALIBRATION_SPLIT} images")
         selected = random.Random(CALIBRATION_SEED).sample(members, count)

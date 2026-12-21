@@ -97,8 +97,10 @@ def compile_model(
             graph = build_dir / "annotated.onnx"
             onnx.save(marked, graph)
             marks = _annotated_precisions(marked)
-            print(f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for "
-                  f"{parameters['bf16_regions']}", flush=True)
+            print(
+                f"Marked {marks['bfloat16']} operations BF16 and {marks['int8']} INT8 for {parameters['bf16_regions']}",
+                flush=True,
+            )
         shapes = {name: tuple(shape) for name, shape in INPUTS.items()}
         importer = onnx_source(str(graph), shape_dict=shapes, layout="NCHW", flexible_batch_size=True)
         loaded = load_model(importer, target=gen2_target)
@@ -116,8 +118,11 @@ def compile_model(
         print(f"Measuring numerical fidelity on {fidelity['selection']['samples']} pairs", flush=True)
         report, overlap = measure_fidelity(source, quantized, fidelity_dataset, fidelity, profile_id)
         for metric in report["metrics"]:
-            print(f"Fidelity {metric['name']}: cosine {metric['cosine_similarity']:.4f}, "
-                  f"max |error| {metric['max_absolute_error']:.4f}", flush=True)
+            print(
+                f"Fidelity {metric['name']}: cosine {metric['cosine_similarity']:.4f}, "
+                f"max |error| {metric['max_absolute_error']:.4f}",
+                flush=True,
+            )
         print(f"Fidelity matches: overlap {overlap:.4f} with the ONNX's", flush=True)
         require_match_overlap(precision, overlap)
 
@@ -235,14 +240,16 @@ def measure_fidelity(
     for inputs in samples:
         # The inputs are channels-last, as the compiler takes them; the ONNX takes them channels-first.
         (output,) = reference.run(
-            [OUTPUT_NAME], {name: np.ascontiguousarray(value.transpose(0, 3, 1, 2)) for name, value in inputs.items()})
+            [OUTPUT_NAME], {name: np.ascontiguousarray(value.transpose(0, 3, 1, 2)) for name, value in inputs.items()}
+        )
         expected = assignment_matrix(output)
         outputs = quantized.execute(inputs={InputName(name): value for name, value in inputs.items()}, use_jax=True)
         (actual,) = [np.asarray(output) for output in outputs]
         # The compiler returns the assignment channels-last, [1, 1, i, j].
         if actual.shape != (1, 1, KEYPOINTS, KEYPOINTS):
-            raise RuntimeError(f"the quantized graph returns its assignment as {actual.shape}, expected "
-                               f"{(1, 1, KEYPOINTS, KEYPOINTS)}")
+            raise RuntimeError(
+                f"the quantized graph returns its assignment as {actual.shape}, expected {(1, 1, KEYPOINTS, KEYPOINTS)}"
+            )
         assignments.append((expected, actual.reshape(KEYPOINTS, KEYPOINTS)))
     report = fidelity_report(
         MODEL_ID,

@@ -126,32 +126,38 @@ def validate_against_source(source: Path, derived: Path, runtime_data: Path, ste
             ),
         )
         for step in SOURCE_CHECK_STEPS:
-            expected = reference.run(None, {
-                "noisy_latent": latent,
-                "text_emb": text,
-                "style_ttl": style,
-                "latent_mask": np.ones((1, 1, latent_length), np.float32),
-                "text_mask": np.ones((1, 1, text_length), np.float32),
-                "current_step": np.asarray([step], np.float32),
-                "total_step": np.asarray([steps], np.float32),
-            })[0]
+            expected = reference.run(
+                None,
+                {
+                    "noisy_latent": latent,
+                    "text_emb": text,
+                    "style_ttl": style,
+                    "latent_mask": np.ones((1, 1, latent_length), np.float32),
+                    "text_mask": np.ones((1, 1, text_length), np.float32),
+                    "current_step": np.asarray([step], np.float32),
+                    "total_step": np.asarray([steps], np.float32),
+                },
+            )[0]
             conditional, unconditional = (
-                candidate.run(None, {
-                    "noisy_latent": _padded(latent),
-                    "text_emb": text_emb,
-                    "style_ttl": style_nchw(style_value),
-                    "style_key": style_nchw(style_key),
-                    "latent_mask": latent_mask,
-                    "text_mask": text_mask,
-                    "time_sinusoidal": times[step],
-                    "rope_tables": pack_rope_input(rope, latent_mask, text_mask),
-                })[0][:, :, 0, :latent_length]
+                candidate.run(
+                    None,
+                    {
+                        "noisy_latent": _padded(latent),
+                        "text_emb": text_emb,
+                        "style_ttl": style_nchw(style_value),
+                        "style_key": style_nchw(style_key),
+                        "latent_mask": latent_mask,
+                        "text_mask": text_mask,
+                        "time_sinusoidal": times[step],
+                        "rope_tables": pack_rope_input(rope, latent_mask, text_mask),
+                    },
+                )[0][:, :, 0, :latent_length]
                 for text_emb, style_value, style_key in branches
             )
             actual = latent + (4.0 * conditional - 3.0 * unconditional) / steps
-            comparisons.append({
-                "latent_length": latent_length, "text_length": text_length, "step": step, **compare(expected, actual)
-            })
+            comparisons.append(
+                {"latent_length": latent_length, "text_length": text_length, "step": step, **compare(expected, actual)}
+            )
     if not all(item["shape_equal"] and item["finite"] for item in comparisons):
         raise RuntimeError("derived vector estimator output has the wrong shape or a non-finite value")
     worst = {

@@ -75,8 +75,14 @@ def convert(source, output_dir):
     model = load_superpoint(source)
     with torch.inference_mode():
         torch.onnx.export(
-            build_heads(model), torch.zeros(INPUT["image"]), str(output), input_names=list(INPUT),
-            output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+            build_heads(model),
+            torch.zeros(INPUT["image"]),
+            str(output),
+            input_names=list(INPUT),
+            output_names=list(OUTPUTS),
+            opset_version=onnx_opset_version(),
+            do_constant_folding=True,
+            dynamo=False,
         )
     validate_export(output)
 

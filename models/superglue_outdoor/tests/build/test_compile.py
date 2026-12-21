@@ -360,8 +360,7 @@ def test_exported_layout_round_trips(surgery: ModuleType) -> None:
 def test_fixed_onnx_interface(tmp_path: Path, case: str, surgery: ModuleType) -> None:
     helper = onnx.helper
     values = [
-        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-        for name, shape in surgery.INTERFACE.items()
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in surgery.INTERFACE.items()
     ]
     if case == "order":
         values[0], values[1] = values[1], values[0]
@@ -481,9 +480,7 @@ def test_mla_layout_matcher_equals_the_transformers_layers(surgery: ModuleType) 
     with torch.inference_mode():
         reference = surgery.reference_matcher(model)
         expected = reference(*(torch.from_numpy(pair[name])[None] for name in surgery.INPUTS))
-        actual = surgery.build_matcher(model)(
-            *(torch.from_numpy(value) for value in surgery.to_inputs(pair).values())
-        )
+        actual = surgery.build_matcher(model)(*(torch.from_numpy(value) for value in surgery.to_inputs(pair).values()))
 
     np.testing.assert_allclose(surgery.couplings_matrix(actual.numpy()), expected[0].numpy(), atol=1e-4)
 

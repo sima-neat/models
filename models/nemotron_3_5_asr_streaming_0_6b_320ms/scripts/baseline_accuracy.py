@@ -80,8 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     args = speech_baseline.parse_args(__file__, __doc__, argv)
 
     samples = {
-        name: accuracy.load_dataset(name, dataset_dir, args.limits[name])
-        for name, dataset_dir in args.datasets.items()
+        name: accuracy.load_dataset(name, dataset_dir, args.limits[name]) for name, dataset_dir in args.datasets.items()
     }
     if args.validate_only:
         samples = {name: (recordings[:1], available) for name, (recordings, available) in samples.items()}

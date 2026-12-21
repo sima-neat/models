@@ -69,9 +69,7 @@ def transform_ms(image: np.ndarray) -> float:
     return (time.perf_counter() - started) * 1000 / TRANSFORM_RUNS
 
 
-def measure_component(
-    name: str, model: pyneat.Model, inputs: list[pyneat.Tensor] | None = None
-) -> model_report.Report:
+def measure_component(name: str, model: pyneat.Model, inputs: list[pyneat.Tensor] | None = None) -> model_report.Report:
     """One component on its own, after the whole model: Core's benchmark of the Model the whole model ran, with its
     options, on the given inputs when supplied and on Core's synthetic inputs otherwise, giving its latency,
     throughput, power and MLA stats. These never enter the whole model's numbers."""

@@ -121,6 +121,7 @@ def predict(model: Yolo26nPose, image_dir: Path, records: list[dict], category: 
     The runner returns results in push order, so each result belongs to the oldest image in flight. The timed loop
     includes image loading, runner startup, inference and decoding.
     """
+
     def load_image(record: dict) -> np.ndarray:
         image = decode_image((image_dir / record["file_name"]).read_bytes())
 
@@ -240,17 +241,21 @@ def main(argv: list[str] | None = None) -> int:
     stats = score(ground_truth, results, "keypoints", image_ids) | score(ground_truth, results, "bbox", image_ids)
     scoring_seconds = time.monotonic() - started
 
-    report = model_report.from_accuracy({
-        dataset_id: {
-            "metrics": {name: stats[name] for name in METRICS},
-            "split": IMAGES, "evaluated_samples": len(image_ids), "available_samples": len(available),
-            "details": {
-                "detections": len(detections),
-                "inference_seconds": round(inference_seconds, 1),
-                "scoring_seconds": round(scoring_seconds, 1),
+    report = model_report.from_accuracy(
+        {
+            dataset_id: {
+                "metrics": {name: stats[name] for name in METRICS},
+                "split": IMAGES,
+                "evaluated_samples": len(image_ids),
+                "available_samples": len(available),
+                "details": {
+                    "detections": len(detections),
+                    "inference_seconds": round(inference_seconds, 1),
+                    "scoring_seconds": round(scoring_seconds, 1),
+                },
             },
-        },
-    })
+        }
+    )
     report.save(args.output)
     measured = report.document["datasets"][dataset_id]["metrics"]
     print(json.dumps({name: round(value, 4) for name, value in measured.items()}))

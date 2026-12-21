@@ -103,9 +103,7 @@ class Window:
         """The exported encoder's inputs, channel first, in graph order."""
         masks = self.mask_offsets[-1] + _ceil_div(self.encoded_frames, MASK_ALIGNMENT) * MASK_ALIGNMENT
         bias = _ceil_div(self.encoded_frames, MASK_ALIGNMENT) * MASK_ALIGNMENT
-        return dict(
-            zip(INPUTS, ([1, 1, self.mel_frames, MEL_BINS], [1, 1, masks, 1], [1, 1, 1, bias]), strict=True)
-        )
+        return dict(zip(INPUTS, ([1, 1, self.mel_frames, MEL_BINS], [1, 1, masks, 1], [1, 1, 1, bias]), strict=True))
 
     @property
     def output_shape(self) -> list[int]:

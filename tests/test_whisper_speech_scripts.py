@@ -296,8 +296,16 @@ def test_accuracy_takes_each_declared_dataset_once(model, deployment, tmp_path, 
 
 def test_accuracy_refuses_a_cap_below_one_before_loading(model, deployment, tmp_path, capsys):
     accuracy = load_script(model, "accuracy")
-    arguments = ["--deployment", str(deployment), "--dataset", f"fleurs-en-us-test={tmp_path}",
-                 "--output", str(tmp_path), "--limit", "0"]
+    arguments = [
+        "--deployment",
+        str(deployment),
+        "--dataset",
+        f"fleurs-en-us-test={tmp_path}",
+        "--output",
+        str(tmp_path),
+        "--limit",
+        "0",
+    ]
 
     with pytest.raises(SystemExit):
         accuracy.main(arguments)
@@ -458,9 +466,12 @@ def baseline_run(model, load_script, monkeypatch, write_silent_fleurs, write_lib
     source = {"identity": "set", "files": {"config.json": "0" * 64}}
     monkeypatch.setattr(baseline, "fetch_checkpoint", lambda: (tmp_path / "checkpoint", source))
     arguments = [
-        "--dataset", f"fleurs-en-us-test={tmp_path / 'fleurs'}",
-        "--dataset", f"librispeech-val={tmp_path / 'librispeech'}",
-        "--output", str(tmp_path / "reference"),
+        "--dataset",
+        f"fleurs-en-us-test={tmp_path / 'fleurs'}",
+        "--dataset",
+        f"librispeech-val={tmp_path / 'librispeech'}",
+        "--output",
+        str(tmp_path / "reference"),
     ]
     return baseline, state, arguments, tmp_path / "reference"
 

@@ -16,7 +16,10 @@ from .source import HF_URI_RE
 
 
 def save_llima_recipe(
-    scripts: Path, destination: Path, arguments: list[str], checkpoints: dict[str, str],
+    scripts: Path,
+    destination: Path,
+    arguments: list[str],
+    checkpoints: dict[str, str],
 ) -> None:
     """Write a direct reproduction command and copy its Python helpers."""
     header = "#!/usr/bin/env bash\n\n"
@@ -24,13 +27,13 @@ def save_llima_recipe(
         match = HF_URI_RE.fullmatch(uri)
         if not match or match["repo_type"] != "models":
             raise ValidationError("LLiMa reproduction recipes require pinned Hugging Face model sources")
-        repository = f'{match["owner"]}/{match["repo"]}'
-        header += f'# hf download {shlex.quote(repository)} --local-dir {shlex.quote(name)}\n'
+        repository = f"{match['owner']}/{match['repo']}"
+        header += f"# hf download {shlex.quote(repository)} --local-dir {shlex.quote(name)}\n"
     if (scripts / "compile.py").is_file():
         command = 'python3 "$(dirname "$0")/compile.py" ' + shlex.join(arguments[:2])
         jobs = "--num_processes"
     else:
-        command = f'llima-compile {shlex.quote(arguments[0])} \\\n    -o {shlex.quote(arguments[1])}'
+        command = f"llima-compile {shlex.quote(arguments[0])} \\\n    -o {shlex.quote(arguments[1])}"
         if (scripts / "config.py").is_file():
             command += ' \\\n    -c "$(dirname "$0")/config.py"'
         jobs = "--jobs"
@@ -146,9 +149,7 @@ def validate_compile_outputs(
         graph_ids: set[str] = set()
         for index, graph in enumerate(graphs):
             if not isinstance(graph, dict) or set(graph) != {"component_id", "sha256"}:
-                raise ValidationError(
-                    f"{manifest_file}: derived_graphs[{index}] must contain component_id and sha256"
-                )
+                raise ValidationError(f"{manifest_file}: derived_graphs[{index}] must contain component_id and sha256")
             component_id = graph["component_id"]
             digest = graph["sha256"]
             if component_id not in expected_components or component_id in graph_ids:
@@ -203,18 +204,25 @@ def record_compile_outputs(
         if len(archives) != 1:
             raise ValidationError(f"expected one MPK in {root / component_id}, found {len(archives)}")
         native = archives[0].name == "deployment-manifest.json"
-        outputs.append({
-            "component_id": component_id,
-            "artifact_path" if native else "mpk_path": f"{component_id}/{archives[0].name}",
-            "artifact_sha256" if native else "mpk_sha256": sha256_file(archives[0])[0],
-        })
+        outputs.append(
+            {
+                "component_id": component_id,
+                "artifact_path" if native else "mpk_path": f"{component_id}/{archives[0].name}",
+                "artifact_sha256" if native else "mpk_sha256": sha256_file(archives[0])[0],
+            }
+        )
     manifest.write_text(
-        json.dumps({
-            "model_id": model_id,
-            "build_profile_id": build_profile_id,
-            "compile_invocation_id": compile_invocation_id,
-            "outputs": outputs,
-        }, indent=2, sort_keys=True) + "\n",
+        json.dumps(
+            {
+                "model_id": model_id,
+                "build_profile_id": build_profile_id,
+                "compile_invocation_id": compile_invocation_id,
+                "outputs": outputs,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
         encoding="utf-8",
     )
     return manifest
@@ -293,17 +301,27 @@ def deployment_files(manifest: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(name, str):
             raise ValidationError("deployment file path must be a relative POSIX path")
         path = PurePosixPath(name)
-        if (not name or not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != name
-                or any(":" in part or "\\" in part or "\x00" in part or part.endswith((".", " "))
-                       for part in path.parts)
-                or path.parts[0].casefold() == "manifest.json" or name.casefold() in names):
+        if (
+            not name
+            or not path.parts
+            or path.is_absolute()
+            or ".." in path.parts
+            or path.as_posix() != name
+            or any(":" in part or "\\" in part or "\x00" in part or part.endswith((".", " ")) for part in path.parts)
+            or path.parts[0].casefold() == "manifest.json"
+            or name.casefold() in names
+        ):
             raise ValidationError(f"unsafe or duplicate deployment path: {name}")
         names.add(name.casefold())
         digest, size = item["sha256"], item["size_bytes"]
-        if (item["artifact"] != deployment_artifact_name(name)
-                or not isinstance(digest, str) or len(digest) != 64
-                or any(char not in "0123456789abcdef" for char in digest)
-                or type(size) is not int or size < 0):
+        if (
+            item["artifact"] != deployment_artifact_name(name)
+            or not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+            or type(size) is not int
+            or size < 0
+        ):
             raise ValidationError(f"invalid deployment file metadata: {name}")
     if any(parent.as_posix().casefold() in names for name in names for parent in PurePosixPath(name).parents):
         raise ValidationError("deployment file paths overlap")
@@ -320,19 +338,25 @@ def verify_llima(deployment: Path, *, allow_manifest: bool = False) -> list[dict
         relative = path.relative_to(deployment).as_posix()
         if allow_manifest and relative == "manifest.json" and path.is_file() and not path.is_symlink():
             continue
-        if (path.is_symlink() or not (path.is_file() or path.is_dir())
-                or any(":" in part or "\\" in part or part.endswith((".", " "))
-                       for part in path.relative_to(deployment).parts)
-                or path.relative_to(deployment).parts[0].casefold() == "manifest.json"
-                or relative.casefold() in names):
+        if (
+            path.is_symlink()
+            or not (path.is_file() or path.is_dir())
+            or any(
+                ":" in part or "\\" in part or part.endswith((".", " ")) for part in path.relative_to(deployment).parts
+            )
+            or path.relative_to(deployment).parts[0].casefold() == "manifest.json"
+            or relative.casefold() in names
+        ):
             raise ValidationError(f"{deployment}: unsafe or duplicate deployment path: {relative}")
         names.add(relative.casefold())
         if path.is_file():
             digest, size = sha256_file(path)
-            files.append({"path": relative, "artifact": deployment_artifact_name(relative),
-                          "sha256": digest, "size_bytes": size})
-    if not any("elf_files" in PurePosixPath(item["path"]).parts[:-1] and item["path"].endswith(".elf")
-               for item in files):
+            files.append(
+                {"path": relative, "artifact": deployment_artifact_name(relative), "sha256": digest, "size_bytes": size}
+            )
+    if not any(
+        "elf_files" in PurePosixPath(item["path"]).parts[:-1] and item["path"].endswith(".elf") for item in files
+    ):
         raise ValidationError(f"{deployment}: LLiMa deployment contains no ELF files")
     return deployment_files({"files": files})
 
@@ -366,23 +390,26 @@ def llima_compiled_parameters(deployment: Path) -> dict[str, Any]:
     pipeline = config["pipeline_cfg"]
     parameters = {
         name: pipeline[field]
-        for name, field in (("max_num_tokens", "max_num_tokens"),
-                            ("language_group_size", "input_token_group_size"))
+        for name, field in (("max_num_tokens", "max_num_tokens"), ("language_group_size", "input_token_group_size"))
         if field in pipeline
     }
     image_size = (config.get("vm_cfg") or {}).get("image_size")
     if type(image_size) is int and image_size > 0:
         image_size = [image_size, image_size]
-    if (isinstance(image_size, list) and len(image_size) == 2
-            and all(type(value) is int and value > 0 for value in image_size)):
+    if (
+        isinstance(image_size, list)
+        and len(image_size) == 2
+        and all(type(value) is int and value > 0 for value in image_size)
+    ):
         parameters.update(input_height=image_size[0], input_width=image_size[1])
     if speculative.get("method"):
         parameters["speculative_method"] = speculative["method"]
     return parameters
 
 
-def verify_artifact(output_dir: str | Path, *, write_manifest: bool = False,
-                    provenance: dict[str, str] | None = None) -> dict[str, Any]:
+def verify_artifact(
+    output_dir: str | Path, *, write_manifest: bool = False, provenance: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Verify one MPK or complete LLiMa deployment and record its provenance."""
     directory = Path(output_dir).expanduser().resolve()
     deployment = directory / "deployment"
@@ -399,9 +426,16 @@ def verify_artifact(output_dir: str | Path, *, write_manifest: bool = False,
     elif not manifest.is_file() or manifest.read_bytes() != payload:
         raise ValidationError(f"{manifest}: deployment files do not match the manifest")
     digest = hashlib.sha256(payload).hexdigest()
-    result = {"manifest": manifest.name, "format": "llima", "layout": "directory",
-              "built_at": datetime.now(timezone.utc).isoformat(), "provenance": provenance or {},
-              "sha256": digest, "size_bytes": sum(item["size_bytes"] for item in files), "status": "success"}
+    result = {
+        "manifest": manifest.name,
+        "format": "llima",
+        "layout": "directory",
+        "built_at": datetime.now(timezone.utc).isoformat(),
+        "provenance": provenance or {},
+        "sha256": digest,
+        "size_bytes": sum(item["size_bytes"] for item in files),
+        "status": "success",
+    }
     if write_manifest:
         (directory / "compile-result.json").write_text(
             json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"

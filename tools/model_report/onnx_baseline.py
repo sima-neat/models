@@ -98,6 +98,7 @@ def run_heads(session: ort.InferenceSession, surgery: ModuleType, image: np.ndar
 
 def graph_sources(graphs: dict[Path, ort.InferenceSession]) -> dict[str, dict]:
     """Identify the exact converted files and the provider that ran each one."""
+
     def sha256(path: Path) -> str:
         digest = hashlib.sha256()
         with path.open("rb") as stream:

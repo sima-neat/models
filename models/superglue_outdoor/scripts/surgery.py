@@ -9,7 +9,6 @@ convert.py calls prepare_model on the fetched checkpoint, then upstream_parity_e
 seeded synthetic pairs. compile.py compiles the published ONNX; quantize.py marks a mixed build's BF16 regions.
 """
 
-
 import numpy as np
 import onnx
 from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
@@ -55,8 +54,14 @@ def prepare_model(checkpoint, output_dir):
     sample = to_inputs(synthetic_pair(SEEDS.start))
     arguments = tuple(torch.from_numpy(sample[name]) for name in INPUTS)
     torch.onnx.export(
-        matcher, arguments, str(graph), input_names=list(INPUTS), output_names=list(OUTPUT),
-        opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+        matcher,
+        arguments,
+        str(graph),
+        input_names=list(INPUTS),
+        output_names=list(OUTPUT),
+        opset_version=onnx_opset_version(),
+        do_constant_folding=True,
+        dynamo=False,
     )
     fold_constants(graph)
     validate_export(graph)
@@ -209,8 +214,12 @@ def synthetic_pair(seed):
     descriptors1[target] = descriptors0[shared] + rng.normal(0, 0.3, (len(shared), DESCRIPTOR_SIZE))
     unit = lambda values: values / np.linalg.norm(values, axis=-1, keepdims=True)  # noqa: E731
     sample = {
-        "keypoints0": keypoints0, "scores0": rng.uniform(0.005, 0.5, KEYPOINTS), "descriptors0": unit(descriptors0),
-        "keypoints1": keypoints1, "scores1": rng.uniform(0.005, 0.5, KEYPOINTS), "descriptors1": unit(descriptors1),
+        "keypoints0": keypoints0,
+        "scores0": rng.uniform(0.005, 0.5, KEYPOINTS),
+        "descriptors0": unit(descriptors0),
+        "keypoints1": keypoints1,
+        "scores1": rng.uniform(0.005, 0.5, KEYPOINTS),
+        "descriptors1": unit(descriptors1),
     }
     return {name: value.astype(np.float32) for name, value in sample.items()}
 

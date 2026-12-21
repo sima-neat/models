@@ -90,8 +90,12 @@ def _dataset_document(repository: Path, relative: str) -> dict[str, Any]:
         location = ".".join(str(part) for part in errors[0].absolute_path) or relative
         raise ValidationError(f"{path}: {location}: {errors[0].message}")
     unknown = sorted(
-        {name for names in document["required_metrics"].values() for name in names
-         if METRICS.get(name, {}).get("stage") != "accuracy"}
+        {
+            name
+            for names in document["required_metrics"].values()
+            for name in names
+            if METRICS.get(name, {}).get("stage") != "accuracy"
+        }
     )
     if unknown:
         raise ValidationError(f"{path}: requires metrics model_report does not define: {', '.join(unknown)}")

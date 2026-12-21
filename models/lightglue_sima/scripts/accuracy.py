@@ -115,7 +115,8 @@ def read_ground_truth(root: Path) -> dict[Pair, GroundTruth]:
         # images.txt holds each image's rotation; the ground truth is the unrotated images'.
         values = np.asarray(fields[4:], np.float64)
         truths[Pair(fields[0], fields[1])] = GroundTruth(
-            values[:9].reshape(3, 3), values[9:18].reshape(3, 3), values[18:].reshape(4, 4))
+            values[:9].reshape(3, 3), values[9:18].reshape(3, 3), values[18:].reshape(4, 4)
+        )
     return truths
 
 
@@ -144,23 +145,26 @@ def ransac_threshold(truth: GroundTruth, image0: Image, image1: Image) -> float:
     return RANSAC_PIXELS / float(np.mean(focals))
 
 
-def estimate_pose(points0: np.ndarray, points1: np.ndarray, intrinsics0: np.ndarray, intrinsics1: np.ndarray,
-                  threshold: float) -> tuple[np.ndarray, np.ndarray] | None:
+def estimate_pose(
+    points0: np.ndarray, points1: np.ndarray, intrinsics0: np.ndarray, intrinsics1: np.ndarray, threshold: float
+) -> tuple[np.ndarray, np.ndarray] | None:
     """The rotation and unit translation from image 0 to image 1, from matched points in the original images' pixels,
     or None when the matches give no pose. The RANSAC threshold is in normalized image coordinates."""
     if len(points0) < MIN_MATCHES:
         return None
     normalized0 = (points0 - intrinsics0[[0, 1], [2, 2]]) / intrinsics0[[0, 1], [0, 1]]
     normalized1 = (points1 - intrinsics1[[0, 1], [2, 2]]) / intrinsics1[[0, 1], [0, 1]]
-    essential, inliers = cv2.findEssentialMat(normalized0, normalized1, np.eye(3), method=cv2.RANSAC,
-                                              prob=RANSAC_CONFIDENCE, threshold=threshold)
+    essential, inliers = cv2.findEssentialMat(
+        normalized0, normalized1, np.eye(3), method=cv2.RANSAC, prob=RANSAC_CONFIDENCE, threshold=threshold
+    )
     if essential is None:
         return None
     best, pose = 0, None
     # findEssentialMat may return several solutions stacked as 3x3 blocks.
     for candidate in np.split(essential, len(essential) // 3):
-        count, rotation, translation, _ = cv2.recoverPose(candidate, normalized0, normalized1, np.eye(3), 1e9,
-                                                         mask=inliers.copy())[:4]
+        count, rotation, translation, _ = cv2.recoverPose(
+            candidate, normalized0, normalized1, np.eye(3), 1e9, mask=inliers.copy()
+        )[:4]
         if count > best:
             best, pose = count, (rotation, translation[:, 0])
     return pose
@@ -229,6 +233,7 @@ def predict(
     input tensors until its output arrives, because the runner may still read them. The caller closes the runner after
     scoring, outside the prediction timer.
     """
+
     def collect() -> MatchedPair:
         pair, keypoints, _ = in_flight[0]
         sample = runner.pull(PULL_TIMEOUT_MS)
@@ -365,15 +370,17 @@ def main(argv: list[str] | None = None) -> int:
         metrics, mean_matches = score(root, pairs, predict(matcher, root, pairs, runners))
         elapsed = time.monotonic() - started
 
-    report = model_report.from_accuracy({
-        args.dataset_id: {
-            "metrics": metrics,
-            "split": split_of(root),
-            "evaluated_samples": len(pairs),
-            "available_samples": available,
-            "details": {"inference_seconds": round(elapsed, 1), "mean_matches": round(mean_matches, 1)},
-        },
-    })
+    report = model_report.from_accuracy(
+        {
+            args.dataset_id: {
+                "metrics": metrics,
+                "split": split_of(root),
+                "evaluated_samples": len(pairs),
+                "available_samples": available,
+                "details": {"inference_seconds": round(elapsed, 1), "mean_matches": round(mean_matches, 1)},
+            },
+        }
+    )
     report.save(args.output)
 
     measured = report.document["datasets"][args.dataset_id]["metrics"]

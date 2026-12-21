@@ -37,10 +37,7 @@ def _grouped_manifest(outputs: list[dict[str, str]]) -> dict[str, object]:
         "build_profile_id": "w8a8_w16a16",
         "compile_invocation_id": "w8a8_w16a16",
         "outputs": outputs,
-        "derived_graphs": [
-            {"component_id": component, "sha256": "a" * 64}
-            for component in ("backbone", "decoder")
-        ],
+        "derived_graphs": [{"component_id": component, "sha256": "a" * 64} for component in ("backbone", "decoder")],
     }
 
 
@@ -299,20 +296,31 @@ def _grouped_outputs_with_runtime_file(tmp_path: Path, runtime_files: list[dict[
         _archive(directory / f"{component}_mpk.tar.gz", [f"{component}/model.elf", f"{component}/model_mpk.json"])
     (tmp_path / "tables.npz").write_bytes(b"tables")
     manifest = tmp_path / "compile-outputs.json"
-    manifest.write_text(json.dumps({
-        **_grouped_manifest([
-            _output("backbone", tmp_path / "backbone" / "backbone_mpk.tar.gz"),
-            _output("decoder", tmp_path / "decoder" / "decoder_mpk.tar.gz"),
-        ]),
-        "runtime_files": runtime_files,
-    }), encoding="utf-8")
+    manifest.write_text(
+        json.dumps(
+            {
+                **_grouped_manifest(
+                    [
+                        _output("backbone", tmp_path / "backbone" / "backbone_mpk.tar.gz"),
+                        _output("decoder", tmp_path / "decoder" / "decoder_mpk.tar.gz"),
+                    ]
+                ),
+                "runtime_files": runtime_files,
+            }
+        ),
+        encoding="utf-8",
+    )
     return manifest
 
 
 def _validate_grouped(manifest: Path) -> dict[str, object]:
     return validate_compile_outputs(
-        manifest, manifest.parent, model_id="rf_detr_small", build_profile_id="w8a8_w16a16",
-        compile_invocation_id="w8a8_w16a16", component_ids=["backbone", "decoder"],
+        manifest,
+        manifest.parent,
+        model_id="rf_detr_small",
+        build_profile_id="w8a8_w16a16",
+        compile_invocation_id="w8a8_w16a16",
+        component_ids=["backbone", "decoder"],
     )
 
 
@@ -343,8 +351,16 @@ def test_validate_compile_outputs_rejects_unverified_runtime_files(
 
 
 IDENTITY = {"model_id": "rf_detr_small", "build_profile_id": "w8a8_w16a16", "compile_invocation_id": "w8a8_w16a16"}
-CLI_IDENTITY = ["--model-id", "rf_detr_small", "--build-profile-id", "w8a8_w16a16",
-                "--compile-invocation-id", "w8a8_w16a16", "--components", "backbone,decoder"]
+CLI_IDENTITY = [
+    "--model-id",
+    "rf_detr_small",
+    "--build-profile-id",
+    "w8a8_w16a16",
+    "--compile-invocation-id",
+    "w8a8_w16a16",
+    "--components",
+    "backbone,decoder",
+]
 
 
 @pytest.mark.parametrize("field", ["runtime_files", "derived_graphs"])

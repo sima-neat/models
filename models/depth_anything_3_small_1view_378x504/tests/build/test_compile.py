@@ -36,8 +36,17 @@ def test_compile_main_rejects_an_invocation_the_runner_would_not_make(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["compile.py", "--model", str(tmp_path / source), "--output-dir", str(tmp_path / "out"),
-         "--build-profile", "w8a16", "--compile-invocation", invocation],
+        [
+            "compile.py",
+            "--model",
+            str(tmp_path / source),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--build-profile",
+            "w8a16",
+            "--compile-invocation",
+            invocation,
+        ],
     )
 
     with pytest.raises(SystemExit) as stopped:

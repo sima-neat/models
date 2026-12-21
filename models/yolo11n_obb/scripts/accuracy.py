@@ -138,9 +138,7 @@ def class_ap(best: np.ndarray, truth: np.ndarray, truth_difficult: np.ndarray, p
     return voc07_ap(hits / positives, hits / np.maximum(hits + misses, np.finfo(np.float64).eps))
 
 
-def score(
-    detections: dict[str, OrientedDetections], label_dir: Path
-) -> tuple[dict[str, float], dict[str, float]]:
+def score(detections: dict[str, OrientedDetections], label_dir: Path) -> tuple[dict[str, float], dict[str, float]]:
     """Return dota_obb_map50 and dota_obb_map over the classes with labelled objects, and each class's AP50."""
     found = {label: [] for label in range(len(CLASSES))}
     difficult_flags, positives, offset = [], np.zeros(len(CLASSES), dtype=np.int64), 0
@@ -239,19 +237,23 @@ def main(argv: list[str] | None = None) -> int:
     metrics, class_ap50 = score(detections, dataset / LABELS)
     scoring_seconds = time.monotonic() - started
 
-    report = model_report.from_accuracy({
-        dataset_id: {
-            "metrics": {name: metrics[name] for name in METRICS},
-            "split": "val", "evaluated_samples": len(names), "available_samples": available,
-            "details": {
-                "tiles": tiles,
-                "detections": sum(len(predicted.scores) for predicted in detections.values()),
-                "class_ap50": class_ap50,
-                "inference_seconds": round(inference_seconds, 1),
-                "scoring_seconds": round(scoring_seconds, 1),
+    report = model_report.from_accuracy(
+        {
+            dataset_id: {
+                "metrics": {name: metrics[name] for name in METRICS},
+                "split": "val",
+                "evaluated_samples": len(names),
+                "available_samples": available,
+                "details": {
+                    "tiles": tiles,
+                    "detections": sum(len(predicted.scores) for predicted in detections.values()),
+                    "class_ap50": class_ap50,
+                    "inference_seconds": round(inference_seconds, 1),
+                    "scoring_seconds": round(scoring_seconds, 1),
+                },
             },
-        },
-    })
+        }
+    )
     report.save(args.output)
     measured = report.document["datasets"][dataset_id]["metrics"]
     print(json.dumps({name: round(value, 4) for name, value in measured.items()}))

@@ -40,8 +40,9 @@ def select_names(dataset: Path, seed: int, offset: int, samples: int) -> list[st
     names = image_names(dataset, IMAGE_SUFFIXES)
     names = [name for name in names if PurePosixPath(name).parent.name == CALIBRATION_SPLIT]
     if offset + samples > len(names):
-        raise ValueError(f"the selection needs {offset + samples} images, but {dataset} has {len(names)} under "
-                         f"{CALIBRATION_SPLIT}/")
+        raise ValueError(
+            f"the selection needs {offset + samples} images, but {dataset} has {len(names)} under {CALIBRATION_SPLIT}/"
+        )
     random.Random(seed).shuffle(names)
     return names[offset : offset + samples]
 

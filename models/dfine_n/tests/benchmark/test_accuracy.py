@@ -19,7 +19,16 @@ from model_registry.model_tests import measured_shortfalls
 MPKS = ("dfine_n_w16a16_backbone_mpk.tar.gz", "dfine_n_w16a16_decoder_mpk.tar.gz")
 OTHER_DECODER = "dfine_n_w8a8_mixed_w16a16_decoder_mpk.tar.gz"
 COCO_CATEGORY_IDS = [
-    *range(1, 12), *range(13, 26), 27, 28, *range(31, 45), *range(46, 66), 67, 70, *range(72, 83), *range(84, 91)
+    *range(1, 12),
+    *range(13, 26),
+    27,
+    28,
+    *range(31, 45),
+    *range(46, 66),
+    67,
+    70,
+    *range(72, 83),
+    *range(84, 91),
 ]
 
 

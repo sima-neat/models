@@ -111,7 +111,7 @@ def embedding_model(dinov3):
 
         def forward(self, pixel_values):
             tokens = self.dinov3.forward_features(pixel_values)
-            return tokens[:, 0], tokens[:, self.prefix:]
+            return tokens[:, 0], tokens[:, self.prefix :]
 
     return Embeddings(dinov3).eval()
 

@@ -27,7 +27,7 @@ performance:
     w8a8:
       throughput_fps: 100.0
 """
-PERFORMANCE_TESTS = '''
+PERFORMANCE_TESTS = """
 def test_needs_no_output() -> None:
     assert True
 
@@ -35,7 +35,7 @@ def test_needs_no_output() -> None:
 def test_throughput_meets_its_minimum(performance, build_profile) -> None:
     assert build_profile == "w8a8"
     assert performance["metrics"]["throughput_fps"] >= 100
-'''
+"""
 
 
 @pytest.fixture
@@ -210,8 +210,10 @@ def accuracy_model_dir(directory: Path, expected: dict, reference_metrics: list[
         ({"imagenet-val": {"top1_accuracy": 0.7601, "top5_accuracy": 0.95}, "coco-val": {"coco_map": 0.4}}, []),
         (
             {"imagenet-val": {"top1_accuracy": 0.7599, "top5_accuracy": 0.95}, "coco-val": {"coco_map": 0.3}},
-            ["imagenet-val: top1_accuracy 0.7599 is below 0.8 by more than 5%",
-             "coco-val: coco_map 0.3 is below 0.4 by more than 5%"],
+            [
+                "imagenet-val: top1_accuracy 0.7599 is below 0.8 by more than 5%",
+                "coco-val: coco_map 0.3 is below 0.4 by more than 5%",
+            ],
         ),
         (
             {"imagenet-val": {"top1_accuracy": 0.80}, "coco-val": {"coco_map": 0.4}},
@@ -234,10 +236,12 @@ def test_measured_shortfalls_compare_each_expected_value_on_each_dataset(
 def test_measured_shortfalls_replay_the_live_onnx_sample_check(tmp_path: Path) -> None:
     model_dir = accuracy_model_dir(tmp_path, {"imagenet-val": {"top1_accuracy": 0.8}})
     metrics = {"metrics": {"top1_accuracy": 0.8}}
-    report = {"datasets": {
-        "imagenet-val": {**metrics, "evaluated_samples": 4999, "available_samples": 5000},
-        "coco-val": {**metrics, "evaluated_samples": 5001, "available_samples": 5000},
-    }}
+    report = {
+        "datasets": {
+            "imagenet-val": {**metrics, "evaluated_samples": 4999, "available_samples": 5000},
+            "coco-val": {**metrics, "evaluated_samples": 5001, "available_samples": 5000},
+        }
+    }
 
     assert measured_shortfalls(model_dir, "accuracy", "w8a8", report) == [
         f"{name}: evaluated {count} of 5000 samples; accuracy.samples in model.yaml must declare a subset"
@@ -326,10 +330,12 @@ def test_accuracy_sample_shortfalls_need_a_declared_subset(
 
 
 def test_speech_sample_check_keeps_a_smaller_dataset_whole() -> None:
-    report = {"datasets": {
-        "fleurs-en-us-test": {"evaluated_samples": 647, "available_samples": 647},
-        "librispeech-val": {"evaluated_samples": 2000, "available_samples": 2939},
-    }}
+    report = {
+        "datasets": {
+            "fleurs-en-us-test": {"evaluated_samples": 647, "available_samples": 647},
+            "librispeech-val": {"evaluated_samples": 2000, "available_samples": 2939},
+        }
+    }
 
     assert accuracy_sample_shortfalls(ROOT / "models/parakeet_tdt_0_6b_v3", report) == []
 
@@ -343,9 +349,12 @@ def test_sample_check_leaves_window_exclusions_to_the_deployment() -> None:
 
 ACCURACY_MODEL = {
     "build_profiles": [{"id": "w8a8"}],
-    "accuracy": {"datasets": {
-        "imagenet": {"required_metrics": ["top1_accuracy"]}, "coco": {"required_metrics": ["coco_map"]},
-    }},
+    "accuracy": {
+        "datasets": {
+            "imagenet": {"required_metrics": ["top1_accuracy"]},
+            "coco": {"required_metrics": ["coco_map"]},
+        }
+    },
 }
 COCO = {"coco": {"coco_map": 0.4}}
 
@@ -419,8 +428,11 @@ def test_performance_expects_throughput_and_for_a_speech_model_rtfx(
 
 
 def test_accuracy_expectations_reject_a_declared_profile_that_is_not_measured(model_dir: Path) -> None:
-    model = {**ACCURACY_MODEL, "build_profiles": [{"id": "w8a8"}, {"id": "w16a16"}],
-             "accuracy": {**ACCURACY_MODEL["accuracy"], "build_profiles": ["w8a8"]}}
+    model = {
+        **ACCURACY_MODEL,
+        "build_profiles": [{"id": "w8a8"}, {"id": "w16a16"}],
+        "accuracy": {**ACCURACY_MODEL["accuracy"], "build_profiles": ["w8a8"]},
+    }
     tests = model_dir / "tests"
     (tests / "build").mkdir()
     (tests / "build" / "test_compile.py").write_text("", encoding="utf-8")
@@ -447,14 +459,27 @@ def test_accuracy_expectations_may_be_skipped_explicitly(model_dir: Path) -> Non
 
 
 def test_component_expectations_gate_each_result_without_combining(model_dir):
-    tests = {"performance": {"run_tests": True, "expected": {"w8a16": {"components": {
-        "image_encoder": {"throughput_fps": 200.0}, "text_encoder": {"throughput_fps": 600.0},
-    }}}}}
+    tests = {
+        "performance": {
+            "run_tests": True,
+            "expected": {
+                "w8a16": {
+                    "components": {
+                        "image_encoder": {"throughput_fps": 200.0},
+                        "text_encoder": {"throughput_fps": 600.0},
+                    }
+                }
+            },
+        }
+    }
     (model_dir / "tests/tests.yaml").write_text(yaml.safe_dump(tests))
-    report = {"scope": "components", "components": {
-        "image_encoder": {"metrics": {"throughput_fps": 195.0}},
-        "text_encoder": {"metrics": {"throughput_fps": 500.0}},
-    }}
+    report = {
+        "scope": "components",
+        "components": {
+            "image_encoder": {"metrics": {"throughput_fps": 195.0}},
+            "text_encoder": {"metrics": {"throughput_fps": 500.0}},
+        },
+    }
     shortfalls = measured_shortfalls(model_dir, "performance", "w8a16", report)
     assert len(shortfalls) == 1 and shortfalls[0].startswith("text_encoder: throughput_fps")
     report["components"]["text_encoder"]["metrics"]["throughput_fps"] = 600.0
@@ -601,20 +626,36 @@ def test_measured_shortfalls_hold_measured_accuracy_to_a_comparable_reference(
 
 
 def test_whole_model_expectations_also_gate_each_component_measured_alone(model_dir):
-    tests = {"performance": {"run_tests": True, "expected": {"w8a8": {"throughput_fps": 30.0, "components": {
-        "backbone": {"throughput_fps": 120.0}, "decoder": {"throughput_fps": 300.0},
-    }}}}}
+    tests = {
+        "performance": {
+            "run_tests": True,
+            "expected": {
+                "w8a8": {
+                    "throughput_fps": 30.0,
+                    "components": {
+                        "backbone": {"throughput_fps": 120.0},
+                        "decoder": {"throughput_fps": 300.0},
+                    },
+                }
+            },
+        }
+    }
     (model_dir / "tests/tests.yaml").write_text(yaml.safe_dump(tests))
-    report = {"metrics": {"throughput_fps": 30.0}, "components": {
-        "backbone": {"metrics": {"throughput_fps": 120.0}}, "decoder": {"metrics": {"throughput_fps": 250.0}},
-    }}
+    report = {
+        "metrics": {"throughput_fps": 30.0},
+        "components": {
+            "backbone": {"metrics": {"throughput_fps": 120.0}},
+            "decoder": {"metrics": {"throughput_fps": 250.0}},
+        },
+    }
     assert measured_shortfalls(model_dir, "performance", "w8a8", report) == [
         "decoder: throughput_fps 250 is below 300 by more than 10%"
     ]
     report["metrics"]["throughput_fps"] = 20.0
     report["components"]["decoder"] = {}
     assert measured_shortfalls(model_dir, "performance", "w8a8", report) == [
-        "throughput_fps 20 is below 30 by more than 10%", "decoder was not measured"
+        "throughput_fps 20 is below 30 by more than 10%",
+        "decoder was not measured",
     ]
     # Whole-model expectations cannot hold a report of independent components.
     assert measured_shortfalls(model_dir, "performance", "w8a8", {**report, "scope": "components"}) == [
@@ -653,9 +694,15 @@ def test_performance_expectations_follow_the_models_scope(model_dir, model, valu
     tests = model_dir / "tests"
     (tests / "build").mkdir()
     (tests / "build" / "test_compile.py").write_text("", encoding="utf-8")
-    (tests / "tests.yaml").write_text(yaml.safe_dump({
-        "compile": {"run_tests": True}, "performance": {"run_tests": True, "expected": {"w8a8": values}},
-    }), encoding="utf-8")
+    (tests / "tests.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "compile": {"run_tests": True},
+                "performance": {"run_tests": True, "expected": {"w8a8": values}},
+            }
+        ),
+        encoding="utf-8",
+    )
     schema = ROOT / "schemas" / "model-tests.schema.json"
     if error is None:
         validate_model_tests(model_dir, model, schema)

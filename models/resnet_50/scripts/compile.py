@@ -120,9 +120,7 @@ def main() -> int:
 
     component_dir = arguments.output_dir / COMPONENT_ID
     candidate, input_name = compile_model(model, component_dir, arguments.build_profile, arguments.dataset)
-    compared = compare_with_onnx(
-        model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"]
-    )
+    compared = compare_with_onnx(model, candidate, fidelity_samples(arguments.fidelity_dataset), input_name, ["logits"])
     write_fidelity_report(MODEL_DIR, arguments.build_profile, compared, arguments.output_dir)
     return 0
 

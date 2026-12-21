@@ -50,7 +50,10 @@ PACKAGE_INPUT_TOOLING = "tools/model_inputs/package.py"
 # run the source on a host, the conversion, accuracy and performance helpers serve only their stages, and
 # utils/__init__.py holds only its docstring; none changes compilation. utils/compile_helpers.py stays a compile input.
 NON_COMPILE_SCRIPTS = {
-    *SCRIPTS.values(), BASELINE_SCRIPT, INFERENCE_SCRIPT, *CONVERSION_FILES,
+    *SCRIPTS.values(),
+    BASELINE_SCRIPT,
+    INFERENCE_SCRIPT,
+    *CONVERSION_FILES,
     *(f"{SCRIPTS_DIR}/{helper}" for helper in {*STAGE_HELPERS, HELPER_PACKAGE} - {"utils/compile_helpers.py"}),
 }
 
@@ -194,20 +197,10 @@ def _component_compile_projection(component: dict[str, Any]) -> dict[str, Any]:
     return {"id": component["id"], "source": source}
 
 
-def _binding_compile_projection(
-    model: dict[str, Any], binding: dict[str, Any]
-) -> dict[str, Any]:
+def _binding_compile_projection(model: dict[str, Any], binding: dict[str, Any]) -> dict[str, Any]:
     return {
-        **{
-            key: binding[key]
-            for key in ("id", "parameters")
-            if key in binding
-        },
-        **(
-            {"calibration": _calibration_projection(model, binding)}
-            if binding.get("calibration") is not None
-            else {}
-        ),
+        **{key: binding[key] for key in ("id", "parameters") if key in binding},
+        **({"calibration": _calibration_projection(model, binding)} if binding.get("calibration") is not None else {}),
     }
 
 
@@ -228,13 +221,9 @@ def compile_fingerprint(
     model = load_and_validate_model(root / "models" / model_id, root / "schemas" / "model.schema.json")
     try:
         profile = next(item for item in model["build_profiles"] if item["id"] == profile_id)
-        invocation = next(
-            item for item in compile_invocations_for(profile) if item["id"] == compile_invocation_id
-        )
+        invocation = next(item for item in compile_invocations_for(profile) if item["id"] == compile_invocation_id)
     except StopIteration as exc:
-        raise ValidationError(
-            f"unknown compile invocation: {model_id}/{profile_id}/{compile_invocation_id}"
-        ) from exc
+        raise ValidationError(f"unknown compile invocation: {model_id}/{profile_id}/{compile_invocation_id}") from exc
     from .conversion import apply_selection
 
     apply_selection(model, conversion_sources, root=root)
@@ -242,17 +231,19 @@ def compile_fingerprint(
     bindings = {item["id"]: item for item in profile["components"]}
     if any(components[item]["interface"]["format"] == "huggingface" for item in invocation["components"]):
         # LLiMa recipes orchestrate a pinned compiler; graph options belong in parameters.
-        return _fingerprint({
-            "compiler_version": compiler,
-            "target": profile["target"],
-            "components": [
-                {
-                    "source_sha256": source_identity(components[component_id]["source"]),
-                    "parameters": bindings[component_id]["parameters"],
-                }
-                for component_id in invocation["components"]
-            ],
-        })
+        return _fingerprint(
+            {
+                "compiler_version": compiler,
+                "target": profile["target"],
+                "components": [
+                    {
+                        "source_sha256": source_identity(components[component_id]["source"]),
+                        "parameters": bindings[component_id]["parameters"],
+                    }
+                    for component_id in invocation["components"]
+                ],
+            }
+        )
     identity = {
         "model_id": model_id,
         "compile_invocation": {
@@ -273,10 +264,20 @@ def compile_fingerprint(
         "fidelity": model.get("numerical_fidelity"),
         # Packages are assembled only when their profile compiles, so a changed resource must recompile it.
         # Models without resources keep their fingerprints.
-        **({"resources": [
-            {"id": item["id"], "source_sha256": source_identity(item["source"]), "install_path": item["install_path"]}
-            for item in package_resources(model)
-        ]} if model.get("resources") else {}),
+        **(
+            {
+                "resources": [
+                    {
+                        "id": item["id"],
+                        "source_sha256": source_identity(item["source"]),
+                        "install_path": item["install_path"],
+                    }
+                    for item in package_resources(model)
+                ]
+            }
+            if model.get("resources")
+            else {}
+        ),
         "compiler_version": compiler,
         # convert.py exports the graph compile.py compiles at this opset.
         "onnx_opset": onnx_opset_version(root),
@@ -348,24 +349,33 @@ def benchmark_fingerprint(
     if baseline:
         reference = load_and_validate_model(root / "models" / baseline["model_id"])
         invocation = compile_invocations_for(build_profile_for(reference, baseline["build_profile"]))[0]
-        baseline = {**baseline, "compile_fingerprint": compile_fingerprint(
-            root, reference["id"], baseline["build_profile"], invocation["id"],
-            resolve_model_compiler(root)["identity"])}
-    return _fingerprint({
-        "stage": stage,
-        "model_id": model_id,
-        "build_profile_id": build_profile_id,
-        "builds": {
-            component_id: {
-                "compile_run_id": builds[component_id]["run_id"],
-                # Completed native runs are immutable; selection records identify them without file digests.
-                **({} if native else {"artifact_sha256": builds[component_id]["artifact_sha256"]}),
-            }
-            for component_id in components
-        },
-        stage: {key: value for key, value in model[stage].items() if key != "build_profiles"},
-        **({"performance_input": performance_input} if performance_input else {}),
-        **({"benchmark_baseline": baseline} if baseline else {}),
-        "files": _file_digests(root, required, optional),
-        "runtime": runtime,
-    })
+        baseline = {
+            **baseline,
+            "compile_fingerprint": compile_fingerprint(
+                root,
+                reference["id"],
+                baseline["build_profile"],
+                invocation["id"],
+                resolve_model_compiler(root)["identity"],
+            ),
+        }
+    return _fingerprint(
+        {
+            "stage": stage,
+            "model_id": model_id,
+            "build_profile_id": build_profile_id,
+            "builds": {
+                component_id: {
+                    "compile_run_id": builds[component_id]["run_id"],
+                    # Completed native runs are immutable; selection records identify them without file digests.
+                    **({} if native else {"artifact_sha256": builds[component_id]["artifact_sha256"]}),
+                }
+                for component_id in components
+            },
+            stage: {key: value for key, value in model[stage].items() if key != "build_profiles"},
+            **({"performance_input": performance_input} if performance_input else {}),
+            **({"benchmark_baseline": baseline} if baseline else {}),
+            "files": _file_digests(root, required, optional),
+            "runtime": runtime,
+        }
+    )

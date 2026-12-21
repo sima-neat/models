@@ -157,6 +157,7 @@ def predict(model: YoloxM, image_dir: Path, records: list[dict], categories: np.
     The runner returns results in push order, so each result belongs to the oldest frame in flight.
     The timed loop includes image loading, runner startup, inference and decoding.
     """
+
     def load_image(record: dict) -> np.ndarray:
         path = image_dir / record["file_name"]
         return decode_rgb(path.read_bytes())

@@ -11,6 +11,7 @@ vectors across model sizes. Set YOLO_WORLD_PROMPT_CACHE to share its directory.
 compile.py calibrates the detector on prepare_calibration_data, which alone imports AFE, so the FP32 baseline and
 host tests import the preprocessing without the Model Compiler.
 """
+
 import fcntl
 import hashlib
 import importlib.metadata
@@ -30,15 +31,88 @@ PROMPT_ROWS = 32
 CALIBRATION_SEED = 20260930
 CALIBRATION_SPLIT = "cal2017"
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".webp")
-COCO_PROMPTS = ('person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat', 'traffic light',
- 'fire hydrant', 'stop sign', 'parking meter', 'bench', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow',
- 'elephant', 'bear', 'zebra', 'giraffe', 'backpack', 'umbrella', 'handbag', 'tie', 'suitcase', 'frisbee',
- 'skis', 'snowboard', 'sports ball', 'kite', 'baseball bat', 'baseball glove', 'skateboard', 'surfboard',
- 'tennis racket', 'bottle', 'wine glass', 'cup', 'fork', 'knife', 'spoon', 'bowl', 'banana', 'apple',
- 'sandwich', 'orange', 'broccoli', 'carrot', 'hot dog', 'pizza', 'donut', 'cake', 'chair', 'couch',
- 'potted plant', 'bed', 'dining table', 'toilet', 'tv', 'laptop', 'mouse', 'remote', 'keyboard', 'cell phone',
- 'microwave', 'oven', 'toaster', 'sink', 'refrigerator', 'book', 'clock', 'vase', 'scissors', 'teddy bear',
- 'hair drier', 'toothbrush')
+COCO_PROMPTS = (
+    "person",
+    "bicycle",
+    "car",
+    "motorcycle",
+    "airplane",
+    "bus",
+    "train",
+    "truck",
+    "boat",
+    "traffic light",
+    "fire hydrant",
+    "stop sign",
+    "parking meter",
+    "bench",
+    "bird",
+    "cat",
+    "dog",
+    "horse",
+    "sheep",
+    "cow",
+    "elephant",
+    "bear",
+    "zebra",
+    "giraffe",
+    "backpack",
+    "umbrella",
+    "handbag",
+    "tie",
+    "suitcase",
+    "frisbee",
+    "skis",
+    "snowboard",
+    "sports ball",
+    "kite",
+    "baseball bat",
+    "baseball glove",
+    "skateboard",
+    "surfboard",
+    "tennis racket",
+    "bottle",
+    "wine glass",
+    "cup",
+    "fork",
+    "knife",
+    "spoon",
+    "bowl",
+    "banana",
+    "apple",
+    "sandwich",
+    "orange",
+    "broccoli",
+    "carrot",
+    "hot dog",
+    "pizza",
+    "donut",
+    "cake",
+    "chair",
+    "couch",
+    "potted plant",
+    "bed",
+    "dining table",
+    "toilet",
+    "tv",
+    "laptop",
+    "mouse",
+    "remote",
+    "keyboard",
+    "cell phone",
+    "microwave",
+    "oven",
+    "toaster",
+    "sink",
+    "refrigerator",
+    "book",
+    "clock",
+    "vase",
+    "scissors",
+    "teddy bear",
+    "hair drier",
+    "toothbrush",
+)
 LOGGER = logging.getLogger(__name__)
 LOGGER.setLevel(logging.INFO)
 
@@ -51,8 +125,10 @@ def prepare_calibration_data(dataset, sample_count, text_graph, tokenizer_json, 
     images = calibration_images(dataset, sample_count)
     embeddings = cached_prompt_vectors(list(COCO_PROMPTS), text_graph, tokenizer_json, table, create_text_model)[None]
     mask = np.ones((1, len(COCO_PROMPTS)), np.float32)
-    return [{InputName("images"): image[None], InputName("text_embeddings"): embeddings,
-             InputName("prompt_mask"): mask} for image in images]
+    return [
+        {InputName("images"): image[None], InputName("text_embeddings"): embeddings, InputName("prompt_mask"): mask}
+        for image in images
+    ]
 
 
 def calibration_images(dataset: Path, count: int) -> np.ndarray:
@@ -91,7 +167,7 @@ def letterbox_geometry(width, height):
     gain = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
     resized = round(width * gain), round(height * gain)
     dx, dy = (IMAGE_SIZE - resized[0]) / 2, (IMAGE_SIZE - resized[1]) / 2
-    return gain, resized, (round(dx - .1), round(dy - .1), round(dx + .1), round(dy + .1))
+    return gain, resized, (round(dx - 0.1), round(dy - 0.1), round(dx + 0.1), round(dy + 0.1))
 
 
 def cached_prompt_vectors(prompts, graph, tokenizer_json, table, create_model, cache_dir=None):
@@ -105,8 +181,12 @@ def cached_prompt_vectors(prompts, graph, tokenizer_json, table, create_model, c
         fcntl.flock(lock, fcntl.LOCK_EX)
         if path.exists():
             vectors = np.load(path, allow_pickle=False)
-            if (vectors.shape != (len(prompts), 512) or vectors.dtype != np.float32
-                    or not np.isfinite(vectors).all() or np.any(abs(np.linalg.norm(vectors, axis=1) - 1) > 1e-5)):
+            if (
+                vectors.shape != (len(prompts), 512)
+                or vectors.dtype != np.float32
+                or not np.isfinite(vectors).all()
+                or np.any(abs(np.linalg.norm(vectors, axis=1) - 1) > 1e-5)
+            ):
                 raise ValueError(f"invalid calibration prompt cache: {path}")
             LOGGER.info("Reusing %d cached BF16 prompt embeddings", len(prompts))
             return vectors
@@ -125,13 +205,22 @@ def prompt_cache_key(prompts, graph, tokenizer_json, table):
             versions[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
             versions[package] = None
+
     def file_hash(path):
         with Path(path).open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
-    identity = {"version": 1, "rows": PROMPT_ROWS, "precision": "bf16-sima", "matmul_precision": "highest",
-                "graph": file_hash(graph), "tokenizer": file_hash(tokenizer_json), "versions": versions,
-                "table": hashlib.sha256(memoryview(np.ascontiguousarray(table)).cast("B")).hexdigest(),
-                "prompts": prompts}
+
+    identity = {
+        "version": 1,
+        "rows": PROMPT_ROWS,
+        "precision": "bf16-sima",
+        "matmul_precision": "highest",
+        "graph": file_hash(graph),
+        "tokenizer": file_hash(tokenizer_json),
+        "versions": versions,
+        "table": hashlib.sha256(memoryview(np.ascontiguousarray(table)).cast("B")).hexdigest(),
+        "prompts": prompts,
+    }
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
@@ -147,14 +236,16 @@ def execute_prompt_rows(model, prompts, tokenizer_json, table):
             count = min(PROMPT_ROWS, len(prompts) - start)
             # Repeat the last prompt to retain one static shape, including the final partial group.
             indices = np.minimum(np.arange(start, start + PROMPT_ROWS), len(prompts) - 1)
-            inputs = {InputName("token_embeddings"): np.ascontiguousarray(lookup[indices].transpose(1, 0, 2, 3)),
-                      InputName("eos_selector"): np.ascontiguousarray(selectors[indices].transpose(1, 0, 2, 3))}
+            inputs = {
+                InputName("token_embeddings"): np.ascontiguousarray(lookup[indices].transpose(1, 0, 2, 3)),
+                InputName("eos_selector"): np.ascontiguousarray(selectors[indices].transpose(1, 0, 2, 3)),
+            }
             (result,) = model.execute(inputs=inputs, use_jax=True)
             vectors.append(np.asarray(result, np.float32).reshape(PROMPT_ROWS, 512)[:count])
             LOGGER.info("Calibration prompt embeddings: %d/%d", start + count, len(prompts))
     vectors = np.concatenate(vectors)
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    if not np.isfinite(vectors).all() or np.any(abs(norms - 1) > .02):
+    if not np.isfinite(vectors).all() or np.any(abs(norms - 1) > 0.02):
         raise ValueError("invalid BF16 calibration prompt embeddings")
     # Preserve the original per-prompt FP32 normalization order.
     return np.stack([vector / np.linalg.norm(vector) for vector in vectors])

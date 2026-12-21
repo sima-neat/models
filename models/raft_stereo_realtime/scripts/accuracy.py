@@ -136,6 +136,7 @@ def predict(model: RaftStereoRealtime, dataset: Path, pairs: list[Pair]) -> Iter
     The runner returns results in push order, so each result belongs to the oldest pair in flight. Close the
     generator to release the runner when scoring stops early.
     """
+
     def load_pair(pair: Pair) -> tuple[Any, np.ndarray]:
         left, right, truth = read_pair(dataset, pair)
         return model.stereo_tensor(left, right), truth

@@ -36,8 +36,12 @@ class Selection:
 
 
 def decode_dfl(
-    box_heads: list[np.ndarray], class_heads: list[np.ndarray], strides: tuple[int, ...], selection: Selection,
-    *, logits: bool,
+    box_heads: list[np.ndarray],
+    class_heads: list[np.ndarray],
+    strides: tuple[int, ...],
+    selection: Selection,
+    *,
+    logits: bool,
 ) -> np.ndarray:
     """Return letterbox [x1, y1, x2, y2, score, class] rows from NCHW DFL and class heads, one level per stride.
 

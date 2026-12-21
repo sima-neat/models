@@ -97,7 +97,9 @@ def _imported_only(scripts: Path, path: Path) -> bool:
     """Whether a file under scripts/ is a conversion input only when conversion imports it."""
     relative = path.relative_to(scripts)
     return (relative.parent == Path() and relative.suffix == ".py") or relative.as_posix() in {
-        *STAGE_HELPERS, HELPER_PACKAGE}
+        *STAGE_HELPERS,
+        HELPER_PACKAGE,
+    }
 
 
 def conversion_fingerprint(root: Path, model: dict) -> str:
@@ -336,11 +338,7 @@ def _verify_bundle(directory: Path, source: dict | None = None) -> None:
             if json.load(archive.extractfile("manifest.json")) != manifest:
                 raise ValidationError("Cached conversion manifest differs from the verified bundle")
     names = [item["path"] for item in manifest["files"]]
-    if (
-        manifest["version"] != 1
-        or manifest["entrypoint"] not in names
-        or len(names) != len(set(names))
-    ):
+    if manifest["version"] != 1 or manifest["entrypoint"] not in names or len(names) != len(set(names)):
         raise ValidationError("Invalid conversion bundle manifest")
     actual = {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()}
     if set(names) | {"manifest.json"} | ({".bundle.tar.gz"} if source else set()) != actual:

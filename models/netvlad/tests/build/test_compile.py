@@ -315,9 +315,7 @@ def test_every_build_calibrates_ahead_of_the_fidelity_images_and_a_mixed_one_com
     )
     monkeypatch.setattr(recipe, "require_bf16_pooling", lambda quantized: calls.append("int8 encoder"))
     graphs = []
-    monkeypatch.setattr(
-        recipe, "onnx_source", lambda graph, **kwargs: graphs.append((graph, onnx.load(graph), kwargs))
-    )
+    monkeypatch.setattr(recipe, "onnx_source", lambda graph, **kwargs: graphs.append((graph, onnx.load(graph), kwargs)))
 
     with pytest.raises(RuntimeError, match="expected one MPK"):
         recipe.compile_model(model, tmp_path / "out", profile_id, tmp_path / "cal")

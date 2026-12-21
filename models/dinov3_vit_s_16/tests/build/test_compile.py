@@ -82,11 +82,14 @@ def test_preprocessing_follows_metas_antialiased_bilinear_resize(load_script: Ca
     pixels = np.random.default_rng(0).integers(0, 256, (333, 500, 3), dtype=np.uint8)
     stream = io.BytesIO()
     Image.fromarray(pixels).save(stream, format="PNG")
-    meta = transforms.Compose([
-        transforms.ToImage(), transforms.Resize((224, 224), antialias=True),
-        transforms.ToDtype(torch.float32, scale=True),
-        transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
-    ])
+    meta = transforms.Compose(
+        [
+            transforms.ToImage(),
+            transforms.Resize((224, 224), antialias=True),
+            transforms.ToDtype(torch.float32, scale=True),
+            transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+        ]
+    )
 
     expected = meta(Image.fromarray(pixels)).numpy().transpose(1, 2, 0)
 
@@ -120,8 +123,9 @@ def test_the_rebuilt_encoder_equals_timms_dinov3(load_script: Callable[[str], Mo
     timm = pytest.importorskip("timm")
     surgery = load_script("surgery")
     torch.manual_seed(0)
-    model = timm.create_model("vit_small_patch16_dinov3", pretrained=False, num_classes=0, img_size=224,
-                              dynamic_img_size=False).eval()
+    model = timm.create_model(
+        "vit_small_patch16_dinov3", pretrained=False, num_classes=0, img_size=224, dynamic_img_size=False
+    ).eval()
     with torch.no_grad():
         for name, value in model.named_parameters():
             if name.endswith(("gamma_1", "gamma_2", "norm1.weight", "norm2.weight", "norm.weight")):
@@ -138,10 +142,11 @@ def test_the_rebuilt_encoder_equals_timms_dinov3(load_script: Callable[[str], Mo
     with torch.inference_mode():
         tokens = model.forward_features(pixels)
         class_embedding, patch_embeddings = surgery.build_encoder(
-            {name: value.to(torch.float64) for name, value in weights.items()})(pixels)
+            {name: value.to(torch.float64) for name, value in weights.items()}
+        )(pixels)
 
     torch.testing.assert_close(class_embedding, tokens[:, 0], rtol=0, atol=1e-4)
-    torch.testing.assert_close(patch_embeddings, tokens[:, surgery.PREFIX:], rtol=0, atol=1e-4)
+    torch.testing.assert_close(patch_embeddings, tokens[:, surgery.PREFIX :], rtol=0, atol=1e-4)
 
 
 def test_rotate_half_is_timms_on_each_heads_channels(load_script: Callable[[str], ModuleType]) -> None:
@@ -150,7 +155,8 @@ def test_rotate_half_is_timms_on_each_heads_channels(load_script: Callable[[str]
     surgery = load_script("surgery")
     # Unique values show any slip in the pairing or the signs; timm rotates the last axis, surgery.py axis 1.
     heads = torch.arange(surgery.HEAD_SIZE * surgery.HEADS * 3, dtype=torch.float64).reshape(
-        1, surgery.HEAD_SIZE, surgery.HEADS, 3)
+        1, surgery.HEAD_SIZE, surgery.HEADS, 3
+    )
 
     expected = pos_embed_sincos.rope_rotate_half(heads.movedim(1, -1)).movedim(-1, 1)
     torch.testing.assert_close(surgery.rotate_half(heads), expected)
@@ -178,8 +184,9 @@ def test_weights_must_be_dinov3_vit_s_16(
 
 def _export_like_model(surgery: ModuleType, case: str) -> onnx.ModelProto:
     helper = onnx.helper
-    values = [helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
-              for name, shape in surgery.INTERFACE.items()]
+    values = [
+        helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape) for name, shape in surgery.INTERFACE.items()
+    ]
     if case == "order":
         values[1], values[2] = values[2], values[1]
     elif case == "shape":
@@ -212,8 +219,11 @@ def test_the_export_must_keep_the_references_embeddings(load_script: Callable[[s
     expected = [rng.normal(size=shape).astype(np.float32) for shape in surgery.OUTPUTS.values()]
 
     surgery.compare_embeddings(expected, [value * 1.01 + 1e-4 for value in expected])
-    for broken in ([expected[0], -expected[1]], [expected[0], expected[1][:, 1:]],
-                   [np.full_like(expected[0], np.nan), expected[1]]):
+    for broken in (
+        [expected[0], -expected[1]],
+        [expected[0], expected[1][:, 1:]],
+        [np.full_like(expected[0], np.nan), expected[1]],
+    ):
         with pytest.raises(ValueError):
             surgery.compare_embeddings(expected, broken)
 
@@ -253,8 +263,11 @@ def test_bf16_activations_skip_calibration(
     assert int8_weights == {
         "calibration_method": ("SkipCalibration", (), {}),
         "activation_quantization_scheme": ("bfloat16_scheme", (), {}),
-        "weight_quantization_scheme": ("quantization_scheme", (), {"asymmetric": False, "per_channel": True,
-                                                                   "bits": 8}),
+        "weight_quantization_scheme": (
+            "quantization_scheme",
+            (),
+            {"asymmetric": False, "per_channel": True, "bits": 8},
+        ),
         "per_token_quant": True,
     }
     with pytest.raises(ValueError, match="only the declared Modalix BF16-activation builds"):
@@ -313,10 +326,13 @@ def test_bf16_builds_quantize_without_calibration_data_and_check_fidelity_before
     assert [step for step, _ in build.steps] == ["import", "quantize", "fidelity", "report", "compile", "audit"]
     arguments = dict(build.steps)
     assert arguments["import"] == {
-        "shape_dict": {"pixel_values": (1, 3, 224, 224)}, "layout": "NCHW", "flexible_batch_size": True
+        "shape_dict": {"pixel_values": (1, 3, 224, 224)},
+        "layout": "NCHW",
+        "flexible_batch_size": True,
     }
     assert (arguments["quantize"]["calibration_data"], arguments["quantize"]["quantization_config"]) == (
-        None, f"{profile} config"
+        None,
+        f"{profile} config",
     )
     assert arguments["quantize"]["model_name"] == f"dinov3_vit_s_16_{profile}"
     assert arguments["fidelity"] == ("samples of cal", "pixel_values", list(recipe.OUTPUTS))

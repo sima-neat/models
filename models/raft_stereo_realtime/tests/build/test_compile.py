@@ -449,9 +449,7 @@ def afe_build(
     """compile.py with AFE stand-ins that record each step."""
     compile_module = load_script("compile")
     events: list[str] = []
-    build = SimpleNamespace(
-        compile=compile_module, events=events, source=tmp_path / "model.onnx", calibration=[]
-    )
+    build = SimpleNamespace(compile=compile_module, events=events, source=tmp_path / "model.onnx", calibration=[])
 
     def prepare_calibration_data(dataset: Path, count: int, seed: int, input_name: str) -> str:
         build.calibration.append((dataset, count, seed, input_name))

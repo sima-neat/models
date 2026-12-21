@@ -350,7 +350,7 @@ def _prompt_list(text: str) -> list[str]:
         raise argparse.ArgumentTypeError(f"not valid JSON ({error})") from None
 
     if not isinstance(prompts, list) or not all(isinstance(prompt, str) for prompt in prompts):
-        raise argparse.ArgumentTypeError('expected a JSON array of strings, such as \'["a photo of a cat"]\'')
+        raise argparse.ArgumentTypeError("expected a JSON array of strings, such as '[\"a photo of a cat\"]'")
 
     return prompts
 
@@ -362,7 +362,7 @@ def _parse_args(argv: list[str] | None) -> tuple[argparse.ArgumentParser, argpar
     )
     parser.add_argument("--input", type=Path, required=True, help="image to compare with the prompts")
     parser.add_argument(
-        "--prompts", type=_prompt_list, required=True, help='JSON array of prompts, e.g. \'["a photo of a cat"]\''
+        "--prompts", type=_prompt_list, required=True, help="JSON array of prompts, e.g. '[\"a photo of a cat\"]'"
     )
     args = parser.parse_args(argv)
 

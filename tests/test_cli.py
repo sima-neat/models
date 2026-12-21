@@ -27,14 +27,17 @@ def test_author_parser_exposes_only_supported_model_contributor_commands() -> No
     assert set(subcommands.choices) == cli.AUTHOR_COMMANDS
 
 
-@pytest.mark.parametrize("model,profile,stages,backend,runner,baseline,timeout", [
-    ("resnet_50", "w8a8", "performance,accuracy", "core", "pyneat", "false", "45"),
-    ("qwen3_5_0_8b", "w4a16", "performance", "llima", "mole", "false", "90"),
-    ("gemma_4_e2b_it_mtp", "w4a16", "performance", "llima", "mole", "true", "4320"),
-    ("gemma_4_e2b_it_mtp", "w4a16", "accuracy", "llima", "mole", "false", "45"),
-    # A speech model is packaged as a deployment folder, and PyNeat measures it.
-    ("whisper_small", "w8a16", "accuracy", "llima", "pyneat", "false", "45"),
-])
+@pytest.mark.parametrize(
+    "model,profile,stages,backend,runner,baseline,timeout",
+    [
+        ("resnet_50", "w8a8", "performance,accuracy", "core", "pyneat", "false", "45"),
+        ("qwen3_5_0_8b", "w4a16", "performance", "llima", "mole", "false", "90"),
+        ("gemma_4_e2b_it_mtp", "w4a16", "performance", "llima", "mole", "true", "4320"),
+        ("gemma_4_e2b_it_mtp", "w4a16", "accuracy", "llima", "mole", "false", "45"),
+        # A speech model is packaged as a deployment folder, and PyNeat measures it.
+        ("whisper_small", "w8a16", "accuracy", "llima", "pyneat", "false", "45"),
+    ],
+)
 def test_benchmark_job_scopes_baseline_and_timeout(model, profile, stages, backend, runner, baseline, timeout, capsys):
     assert main(["benchmark-job", str(ROOT / "models" / model), "--build-profile", profile, "--stages", stages]) == 0
     assert capsys.readouterr().out == (
@@ -94,17 +97,30 @@ def test_promoted_benchmark_planning_command_reads_the_selected_catalog(monkeypa
     monkeypatch.setattr(registry, "_public_registry_json", read)
     assert main(["plan-promoted-benchmarks", "--api-url", "https://registry.example.invalid", "--branch", "main"]) == 0
     assert json.loads(capsys.readouterr().out) == {
-        "source_branch": "main", "source_sha": "a" * 40, "include": [], "skipped": [],
+        "source_branch": "main",
+        "source_sha": "a" * 40,
+        "include": [],
+        "skipped": [],
     }
 
 
-@pytest.mark.parametrize(("blockers", "exit_code", "last_line"), [
-    ([], 0, "main takes every build and result from develop"),
-    (["x/w8a8 has no accuracy result on develop"], 1,
-     "blocked: this merge would change what customers see on main"),
-])
+@pytest.mark.parametrize(
+    ("blockers", "exit_code", "last_line"),
+    [
+        ([], 0, "main takes every build and result from develop"),
+        (
+            ["x/w8a8 has no accuracy result on develop"],
+            1,
+            "blocked: this merge would change what customers see on main",
+        ),
+    ],
+)
 def test_main_merge_check_command_prints_each_reason_and_fails_on_a_blocker(
-    blockers, exit_code, last_line, monkeypatch, capsys,
+    blockers,
+    exit_code,
+    last_line,
+    monkeypatch,
+    capsys,
 ):
     def find(repository, *, head, read, read_api_url):
         assert (repository, head, read_api_url) == (ROOT, "a" * 40, "https://registry.example.invalid")
@@ -114,7 +130,9 @@ def test_main_merge_check_command_prints_each_reason_and_fails_on_a_blocker(
     arguments = ["--repository", str(ROOT), "--head", "a" * 40, "--api-url", "https://registry.example.invalid"]
     assert main(["check-main-merge", *arguments]) == exit_code
     assert capsys.readouterr().out.splitlines() == [
-        "warning: y/w8a8 is promoted to another build on develop", *blockers, last_line,
+        "warning: y/w8a8 is promoted to another build on develop",
+        *blockers,
+        last_line,
     ]
 
 
@@ -129,9 +147,19 @@ def test_verify_artifact_dispatches_to_the_generic_verifier(entrypoint, monkeypa
 
     monkeypatch.setattr(cli, "verify_artifact", verify)
 
-    assert entrypoint([
-        "verify-artifact", str(tmp_path), "--write-manifest", "--json", "--model-id", "qwen3_5_0_8b",
-    ]) == 0
+    assert (
+        entrypoint(
+            [
+                "verify-artifact",
+                str(tmp_path),
+                "--write-manifest",
+                "--json",
+                "--model-id",
+                "qwen3_5_0_8b",
+            ]
+        )
+        == 0
+    )
     assert calls == [(tmp_path, True, {"model_id": "qwen3_5_0_8b"})]
     assert json.loads(capsys.readouterr().out) == result
 
@@ -145,10 +173,14 @@ def test_verify_artifact_preserves_runner_provenance(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli, "verify_artifact", verify)
     expected = {
-        "requested_runner_market": "on-demand", "runner_market": "on-demand",
-        "runner_actual_market": "on-demand", "runner_name": "ephemeral-test",
-        "runner_instance_id": "i-test", "runner_instance_type": "c8gd.4xlarge",
-        "runner_approval_id": "sima-neat/models:test", "runner_approval_spec_revision": "a" * 64,
+        "requested_runner_market": "on-demand",
+        "runner_market": "on-demand",
+        "runner_actual_market": "on-demand",
+        "runner_name": "ephemeral-test",
+        "runner_instance_id": "i-test",
+        "runner_instance_type": "c8gd.4xlarge",
+        "runner_approval_id": "sima-neat/models:test",
+        "runner_approval_spec_revision": "a" * 64,
     }
     flags = [value for key, item in expected.items() for value in ("--" + key.replace("_", "-"), item)]
     assert main(["verify-artifact", str(tmp_path), "--write-manifest", *flags]) == 0
@@ -161,8 +193,10 @@ def test_publish_candidate_forwards_workflow_arguments_and_writes_summary(
 ) -> None:
     calls = []
     result = {
-        "deployment_id": "candidate-id", "manifest_digest": "b" * 64,
-        "git_ref": "refs/heads/feature/llima-models", "commit_sha": "a" * 40,
+        "deployment_id": "candidate-id",
+        "manifest_digest": "b" * 64,
+        "git_ref": "refs/heads/feature/llima-models",
+        "commit_sha": "a" * 40,
         "protection": [{"reason": "latest_successful", "expires_at": None}],
     }
 
@@ -173,22 +207,63 @@ def test_publish_candidate_forwards_workflow_arguments_and_writes_summary(
     monkeypatch.setattr("model_registry.candidates.publish_candidate", publish)
     summary = tmp_path / "summary.md"
     expected = {
-        "repository": tmp_path, "dist_dir": tmp_path / "compiled", "output_dir": tmp_path / "candidate",
-        "model_id": "qwen3_5_0_8b", "build_profile_id": "w4a16", "api_url": "https://registry.example.invalid",
-        "aws_region": "us-west-2", "bucket": "models", "kms_key_id": "key",
-        "environment": environment, "branch": "feature/llima-models", "git_sha": "a" * 40,
-        "github_run_id": "123", "github_run_attempt": "1", "github_run_url": "https://example.invalid/run/123",
+        "repository": tmp_path,
+        "dist_dir": tmp_path / "compiled",
+        "output_dir": tmp_path / "candidate",
+        "model_id": "qwen3_5_0_8b",
+        "build_profile_id": "w4a16",
+        "api_url": "https://registry.example.invalid",
+        "aws_region": "us-west-2",
+        "bucket": "models",
+        "kms_key_id": "key",
+        "environment": environment,
+        "branch": "feature/llima-models",
+        "git_sha": "a" * 40,
+        "github_run_id": "123",
+        "github_run_attempt": "1",
+        "github_run_url": "https://example.invalid/run/123",
     }
-    assert main([
-        "publish-candidate", "--repository", str(expected["repository"]),
-        "--dist-dir", str(expected["dist_dir"]), "--output-dir", str(expected["output_dir"]),
-        "--model", expected["model_id"], "--build-profile", expected["build_profile_id"],
-        "--api-url", expected["api_url"], "--aws-region", expected["aws_region"],
-        "--bucket", expected["bucket"], "--kms-key-id", expected["kms_key_id"],
-        "--environment", expected["environment"], "--branch", expected["branch"], "--git-sha", expected["git_sha"],
-        "--github-run-id", expected["github_run_id"], "--github-run-attempt", expected["github_run_attempt"],
-        "--github-run-url", expected["github_run_url"], "--summary", str(summary), "--json",
-    ]) == 0
+    assert (
+        main(
+            [
+                "publish-candidate",
+                "--repository",
+                str(expected["repository"]),
+                "--dist-dir",
+                str(expected["dist_dir"]),
+                "--output-dir",
+                str(expected["output_dir"]),
+                "--model",
+                expected["model_id"],
+                "--build-profile",
+                expected["build_profile_id"],
+                "--api-url",
+                expected["api_url"],
+                "--aws-region",
+                expected["aws_region"],
+                "--bucket",
+                expected["bucket"],
+                "--kms-key-id",
+                expected["kms_key_id"],
+                "--environment",
+                expected["environment"],
+                "--branch",
+                expected["branch"],
+                "--git-sha",
+                expected["git_sha"],
+                "--github-run-id",
+                expected["github_run_id"],
+                "--github-run-attempt",
+                expected["github_run_attempt"],
+                "--github-run-url",
+                expected["github_run_url"],
+                "--summary",
+                str(summary),
+                "--json",
+            ]
+        )
+        == 0
+    )
     assert calls == [expected]
     assert json.loads(capsys.readouterr().out) == result
     text = summary.read_text()
@@ -474,11 +549,13 @@ def test_devkit_accuracy_datasets_prints_each_pin_without_reading_an_archive(mon
     assert main(["devkit-accuracy-datasets", str(ROOT / "models" / "resnet_50"), "--build-profile", "w8a8"]) == 0
 
     # One JSON line per dataset model.yaml's accuracy names.
-    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [{
-        "name": "imagenet-2012-val",
-        "sha256": "018bf95eb75b8b7f1d7766303cdecf3c45ecb02ccf4cf161122ae885c4d7a36f",
-        "size_bytes": 6666407650,
-    }]
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [
+        {
+            "name": "imagenet-2012-val",
+            "sha256": "018bf95eb75b8b7f1d7766303cdecf3c45ecb02ccf4cf161122ae885c4d7a36f",
+            "size_bytes": 6666407650,
+        }
+    ]
 
 
 def test_devkit_accuracy_datasets_skips_a_profile_without_accuracy(capsys, tmp_path: Path) -> None:
@@ -516,10 +593,18 @@ def test_unpack_shared_dataset_exits_1_when_the_share_cannot_give_the_dataset(
 
     monkeypatch.setattr("model_registry.cli.unpack_shared_dataset", unpack)
 
-    assert main([
-        "unpack-shared-dataset", str(ROOT / "models" / "resnet_50"), "--dataset", "imagenet-2012-val",
-        "--shared-archives", str(tmp_path / "share"), "--destination", str(tmp_path / "datasets" / "imagenet"),
-    ]) == (0 if unpacked else 1)
+    assert main(
+        [
+            "unpack-shared-dataset",
+            str(ROOT / "models" / "resnet_50"),
+            "--dataset",
+            "imagenet-2012-val",
+            "--shared-archives",
+            str(tmp_path / "share"),
+            "--destination",
+            str(tmp_path / "datasets" / "imagenet"),
+        ]
+    ) == (0 if unpacked else 1)
     # The share is asked by the pin, and the shell falls back to the Dataset Registry on exit status 1.
     assert calls == [(RESNET_50_PIN, tmp_path / "share", tmp_path / "datasets" / "imagenet")]
 
@@ -535,10 +620,19 @@ def test_resolve_accuracy_dataset_prints_the_archive_the_dataset_registry_resolv
 
     monkeypatch.setattr("model_registry.cli.resolve_dataset", resolve)
 
-    assert main([
-        "resolve-accuracy-dataset", str(ROOT / "models" / "resnet_50"), "--dataset", "imagenet-2012-val",
-        "--cache-dir", str(tmp_path / "cache"),
-    ]) == 0
+    assert (
+        main(
+            [
+                "resolve-accuracy-dataset",
+                str(ROOT / "models" / "resnet_50"),
+                "--dataset",
+                "imagenet-2012-val",
+                "--cache-dir",
+                str(tmp_path / "cache"),
+            ]
+        )
+        == 0
+    )
     assert calls == [(RESNET_50_PIN, tmp_path / "cache")]
     assert capsys.readouterr().out == f"{tmp_path / 'cache' / 'val.tgz'}\n"
 
@@ -580,12 +674,15 @@ def test_download_build_downloads_each_staged_file_by_compile_run(monkeypatch, t
     assert capsys.readouterr().out == "Downloaded and verified 1 file(s) of resnet_50/w8a8\n"
 
 
-@pytest.mark.parametrize(("mismatch", "error"), [
-    ("registry_sha256", "does not record the SHA-256 and size staged for model/resnet_50_w8a8.tar.gz"),
-    ("registry_size", "does not record the SHA-256 and size staged for model/resnet_50_w8a8.tar.gz"),
-    ("served_bytes", "failed SHA-256 verification"),
-    ("served_size", "exceeds its declared size"),
-])
+@pytest.mark.parametrize(
+    ("mismatch", "error"),
+    [
+        ("registry_sha256", "does not record the SHA-256 and size staged for model/resnet_50_w8a8.tar.gz"),
+        ("registry_size", "does not record the SHA-256 and size staged for model/resnet_50_w8a8.tar.gz"),
+        ("served_bytes", "failed SHA-256 verification"),
+        ("served_size", "exceeds its declared size"),
+    ],
+)
 def test_download_build_rejects_a_file_that_differs_from_the_staged_build(
     monkeypatch, tmp_path: Path, capsys, mismatch: str, error: str
 ) -> None:
@@ -661,24 +758,40 @@ def test_check_accuracy_samples_fails_an_undeclared_subset(tmp_path: Path, capsy
 def test_check_report_accepts_independent_components_without_top_level_metrics(monkeypatch, tmp_path, capsys):
     fixture = json.loads((ROOT / "artifact-browser/fixtures/model-report-performance.json").read_text())
     report = {key: fixture[key] for key in ("schema", "schema_version", "stage", "runtime")}
-    report.update(scope="components", components={
-        name: {
-            **fixture["components"]["model"],
-            "metrics": {**fixture["metrics"], "throughput_fps": rate},
-            "workload": name,
-            "telemetry": {},
-        }
-        for name, rate in (("image_encoder", 230.5), ("text_encoder", 643.9))
-    })
+    report.update(
+        scope="components",
+        components={
+            name: {
+                **fixture["components"]["model"],
+                "metrics": {**fixture["metrics"], "throughput_fps": rate},
+                "workload": name,
+                "telemetry": {},
+            }
+            for name, rate in (("image_encoder", 230.5), ("text_encoder", 643.9))
+        },
+    )
     path = tmp_path / "model-report.json"
     content = json.dumps(report)
     path.write_text(content)
     monkeypatch.setattr("model_registry.report_publication.runner_environment", lambda: {"board_model": "Modalix"})
 
-    assert main([
-        "check-report", str(tmp_path), "--repository", str(ROOT), "--stage", "performance",
-        "--model", "clip_vit_b_16", "--build-profile", "w8a16",
-    ]) == 0
+    assert (
+        main(
+            [
+                "check-report",
+                str(tmp_path),
+                "--repository",
+                str(ROOT),
+                "--stage",
+                "performance",
+                "--model",
+                "clip_vit_b_16",
+                "--build-profile",
+                "w8a16",
+            ]
+        )
+        == 0
+    )
 
     assert path.read_text() == content
     assert json.loads((tmp_path / "environment.json").read_text()) == {"board_model": "Modalix"}
@@ -774,7 +887,8 @@ def publish_report(monkeypatch, stage: str, *extra: str) -> list[dict]:
     def publish(**kwargs):
         calls.append(kwargs)
         return {
-            "benchmark_fingerprint": "k", "model_id": kwargs["model_id"],
+            "benchmark_fingerprint": "k",
+            "model_id": kwargs["model_id"],
             "build_profile_id": kwargs["build_profile_id"],
         }
 
@@ -797,7 +911,9 @@ def test_publishing_a_report_sends_its_stage_and_test_status(monkeypatch, capsys
         (Path(f"_{stage}"), stage, status)
     ]
     assert (calls[0]["compiled_dir"], calls[0]["model_id"], calls[0]["build_profile_id"]) == (
-        Path("_compiled"), "resnet_50", "w8a8",
+        Path("_compiled"),
+        "resnet_50",
+        "w8a8",
     )
     assert capsys.readouterr().out == f"Published {stage} k for resnet_50/w8a8\n"
 
@@ -808,7 +924,6 @@ def test_publishing_a_report_requires_a_test_outcome(monkeypatch, extra: tuple[s
         publish_report(monkeypatch, "performance", *extra)
 
     assert raised.value.code == 2
-
 
 
 @pytest.mark.parametrize(
@@ -825,10 +940,19 @@ def test_publish_catalog_passes_optional_base_branches(monkeypatch, argument, ba
 
     monkeypatch.setattr("model_registry.registry.publish_catalog", publish)
     args = [
-        "publish-catalog", "--api-url", "https://writer.example.invalid",
-        "--read-api-url", "https://reader.example.invalid", "--branch", "feat/names",
-        "--git-sha", "a" * 40, "--bucket", "model-artifacts",
-        "--environment", "staging",
+        "publish-catalog",
+        "--api-url",
+        "https://writer.example.invalid",
+        "--read-api-url",
+        "https://reader.example.invalid",
+        "--branch",
+        "feat/names",
+        "--git-sha",
+        "a" * 40,
+        "--bucket",
+        "model-artifacts",
+        "--environment",
+        "staging",
     ]
     if force_rebuild_all:
         args.append("--force-rebuild-all")
@@ -854,10 +978,12 @@ def test_publish_conversion_cli_forwards_arguments_and_workflow(monkeypatch, tmp
     calls = []
     client, store = object(), object()
     monkeypatch.setattr(
-        "model_registry.registry.SigV4RegistryClient", lambda api, region: calls.append((api, region)) or client,
+        "model_registry.registry.SigV4RegistryClient",
+        lambda api, region: calls.append((api, region)) or client,
     )
     monkeypatch.setattr(
-        "model_registry.registry.S3ArtifactStore", lambda bucket, **kw: calls.append((bucket, kw)) or store,
+        "model_registry.registry.S3ArtifactStore",
+        lambda bucket, **kw: calls.append((bucket, kw)) or store,
     )
     monkeypatch.setattr(
         "model_registry.conversion.publish_conversion",
@@ -865,22 +991,68 @@ def test_publish_conversion_cli_forwards_arguments_and_workflow(monkeypatch, tmp
     )
     for key, value in {"GITHUB_REF_NAME": "canary", "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "123"}.items():
         monkeypatch.setenv(key, value)
-    assert main(["publish-conversion", "yolo26n", str(tmp_path / "onnx"),
-                 "--repository", str(tmp_path), "--api-url", "https://registry.test",
-                 "--bucket", "artifacts", "--kms-key-id", "key", "--aws-region", "us-west-2",
-                 "--environment", environment, "--validation", "passed"]) == 0
-    assert calls == [("https://registry.test", "us-west-2"), ("artifacts", {"kms_key_id": "key"}),
-                     ((tmp_path, "yolo26n", tmp_path / "onnx"), {
-                         "client": client, "store": store, "bucket": "artifacts", "environment": environment,
-                         "branch": "canary", "git_sha": "a" * 40, "workflow": "123", "validation": "passed"})]
+    assert (
+        main(
+            [
+                "publish-conversion",
+                "yolo26n",
+                str(tmp_path / "onnx"),
+                "--repository",
+                str(tmp_path),
+                "--api-url",
+                "https://registry.test",
+                "--bucket",
+                "artifacts",
+                "--kms-key-id",
+                "key",
+                "--aws-region",
+                "us-west-2",
+                "--environment",
+                environment,
+                "--validation",
+                "passed",
+            ]
+        )
+        == 0
+    )
+    assert calls == [
+        ("https://registry.test", "us-west-2"),
+        ("artifacts", {"kms_key_id": "key"}),
+        (
+            (tmp_path, "yolo26n", tmp_path / "onnx"),
+            {
+                "client": client,
+                "store": store,
+                "bucket": "artifacts",
+                "environment": environment,
+                "branch": "canary",
+                "git_sha": "a" * 40,
+                "workflow": "123",
+                "validation": "passed",
+            },
+        ),
+    ]
     assert json.loads(capsys.readouterr().out) == {"run_id": "converted"}
 
 
 @pytest.mark.parametrize("validation", ["failed", "skipped"])
 def test_publish_conversion_cli_rejects_unvalidated_output(validation):
     with pytest.raises(SystemExit) as error:
-        main(["publish-conversion", "yolo26n", "output", "--api-url", "https://registry.test",
-              "--bucket", "artifacts", "--environment", "production", "--validation", validation])
+        main(
+            [
+                "publish-conversion",
+                "yolo26n",
+                "output",
+                "--api-url",
+                "https://registry.test",
+                "--bucket",
+                "artifacts",
+                "--environment",
+                "production",
+                "--validation",
+                validation,
+            ]
+        )
     assert error.value.code == 2
 
 
@@ -894,9 +1066,13 @@ def test_model_runtime_directory_verifies_assets_and_omits_unneeded_arguments(tm
     assert capsys.readouterr().out == ""
     asset = profile / "tokenizer.json"
     asset.write_text("{}")
-    (profile / "compile-outputs.json").write_text(json.dumps({
-        "runtime_files": [{"path": asset.name, "sha256": hashlib.sha256(asset.read_bytes()).hexdigest()}],
-    }))
+    (profile / "compile-outputs.json").write_text(
+        json.dumps(
+            {
+                "runtime_files": [{"path": asset.name, "sha256": hashlib.sha256(asset.read_bytes()).hexdigest()}],
+            }
+        )
+    )
     assert main(arguments) == 0
     assert capsys.readouterr().out.strip() == str(profile)
     asset.write_text("corrupted")

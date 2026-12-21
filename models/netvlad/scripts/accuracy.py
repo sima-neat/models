@@ -185,6 +185,7 @@ def describe(model: Netvlad, dataset: Path, names: Sequence[str], label: str) ->
 
     The runner returns results in push order, so each descriptor belongs to the oldest image in flight.
     """
+
     def load_image(name: str) -> np.ndarray:
         with Image.open(dataset / IMAGES / name) as source:
             return np.array(source.convert("RGB"), dtype=np.uint8)

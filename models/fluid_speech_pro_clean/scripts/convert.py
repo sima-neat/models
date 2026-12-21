@@ -68,7 +68,14 @@ NEMO_FRONTEND_TENSORS = {"preprocessor.featurizer.fb": "mel_filters", "preproces
 NEMO_FRONTEND_ATOL = 1e-6
 FRAME_CLEANER_PREFIX = "encoder.fv_insert."
 FRAME_CLEANER_TENSORS = (
-    "ln.weight", "ln.bias", "down.weight", "down.bias", "mix.weight", "mix.bias", "up.weight", "up.bias"
+    "ln.weight",
+    "ln.bias",
+    "down.weight",
+    "down.bias",
+    "mix.weight",
+    "mix.bias",
+    "up.weight",
+    "up.bias",
 )
 CLEAN_MODE_PREFIX = "clean_mode."
 # Each module clean mode adapts in every Conformer block, by its NeMo name, and the transformers weight its adapter
@@ -131,7 +138,11 @@ PREPROCESSOR_FIELDS = {"sample_rate": "sampling_rate", "n_fft": "n_fft", "featur
 # The NeMo preprocessor settings the feature extractor has no field for, at the values it applies. Dither is left
 # out: NeMo adds it only while training.
 FIXED_PREPROCESSOR_SETTINGS = {
-    "window": "hann", "normalize": "per_feature", "log": True, "frame_splicing": 1, "pad_to": 0
+    "window": "hann",
+    "normalize": "per_feature",
+    "log": True,
+    "frame_splicing": 1,
+    "pad_to": 0,
 }
 # NeMo's pre-emphasis when its configuration leaves preemph out, as the pinned one does.
 NEMO_DEFAULT_PREEMPHASIS = 0.97
@@ -332,10 +343,14 @@ def check_frame_cleaner(frame_cleaner, spec, hidden_size):
     """Check that the frame cleaner's tensors have the sizes NeMo's fluid_speech configuration declares."""
     dim, kernel_size = spec["insert_dim"], spec["insert_kernel"]
     expected = {
-        "ln.weight": [hidden_size], "ln.bias": [hidden_size],
-        "down.weight": [dim, hidden_size], "down.bias": [dim],
-        "mix.weight": [dim, 1, kernel_size], "mix.bias": [dim],
-        "up.weight": [hidden_size, dim], "up.bias": [hidden_size],
+        "ln.weight": [hidden_size],
+        "ln.bias": [hidden_size],
+        "down.weight": [dim, hidden_size],
+        "down.bias": [dim],
+        "mix.weight": [dim, 1, kernel_size],
+        "mix.bias": [dim],
+        "up.weight": [hidden_size, dim],
+        "up.bias": [hidden_size],
     }
     found = {name: list(tensor.shape) for name, tensor in frame_cleaner.items()}
     # fluid_speech.py runs the block on the subsampling's output, before the first Conformer block.

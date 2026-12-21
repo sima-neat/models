@@ -82,8 +82,15 @@ def rotate_intrinsics(K: np.ndarray, width: int, height: int, rotation: int) -> 
 def rotate_pose_inplane(i_T_w: np.ndarray, rotation: int) -> np.ndarray:
     """SuperGlue's utils.rotate_pose_inplane, float32 rotation matrices included."""
     matrices = [
-        np.array([[np.cos(r), -np.sin(r), 0.0, 0.0], [np.sin(r), np.cos(r), 0.0, 0.0],
-                  [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]], dtype=np.float32)
+        np.array(
+            [
+                [np.cos(r), -np.sin(r), 0.0, 0.0],
+                [np.sin(r), np.cos(r), 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            dtype=np.float32,
+        )
         for r in [np.deg2rad(d) for d in (0, 270, 180, 90)]
     ]
 
@@ -208,8 +215,9 @@ def load_dataset(directory: Path) -> Dataset:
         pair = (position[line[0]], position[line[1]])
         for image, rotation in zip(pair, (int(line[2]), int(line[3]))):
             if images.rotations[image] != rotation:
-                raise SystemExit(f"{images.names[image]} was detected with rotation {images.rotations[image]}, "
-                                 f"not {rotation}")
+                raise SystemExit(
+                    f"{images.names[image]} was detected with rotation {images.rotations[image]}, not {rotation}"
+                )
 
         pose = np.array(line[22:], dtype=np.float64).reshape(4, 4)
         cameras, camera_T_world = [], []
@@ -272,8 +280,9 @@ def estimate_pose(points0: np.ndarray, points1: np.ndarray, K0: np.ndarray, K1: 
     return pose
 
 
-def epipolar_errors(points0: np.ndarray, points1: np.ndarray, T_0to1: np.ndarray, K0: np.ndarray,
-                    K1: np.ndarray) -> np.ndarray:
+def epipolar_errors(
+    points0: np.ndarray, points1: np.ndarray, T_0to1: np.ndarray, K0: np.ndarray, K1: np.ndarray
+) -> np.ndarray:
     """SuperGlue's utils.compute_epipolar_error: the symmetric epipolar distance in normalized coordinates."""
     points0 = np.hstack([_normalize(points0, K0), np.ones((len(points0), 1))])
     points1 = np.hstack([_normalize(points1, K1), np.ones((len(points1), 1))])

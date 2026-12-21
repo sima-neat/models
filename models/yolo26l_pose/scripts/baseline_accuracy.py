@@ -28,8 +28,14 @@ CONDITIONS = (
 
 def main(argv: list[str] | None = None) -> int:
     return yolo_instance_baseline.pose(
-        __file__, __doc__, argv,
-        accuracy=accuracy, calibration=calibration, surgery=surgery, model=Yolo26lPose, conditions=CONDITIONS,
+        __file__,
+        __doc__,
+        argv,
+        accuracy=accuracy,
+        calibration=calibration,
+        surgery=surgery,
+        model=Yolo26lPose,
+        conditions=CONDITIONS,
     )
 
 

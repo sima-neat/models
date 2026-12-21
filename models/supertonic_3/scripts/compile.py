@@ -230,9 +230,10 @@ def _metrics(reference: np.ndarray, candidate: np.ndarray) -> dict[str, Any]:
         raise RuntimeError(f"verification shape mismatch: {np.shape(reference)} != {np.shape(candidate)}")
     if not result["finite"]:
         raise RuntimeError("verification produced a non-finite tensor")
-    return {name: result[name] for name in (
-        "shape", "cosine_similarity", "relative_l2", "mean_absolute_error", "max_absolute_error"
-    )}
+    return {
+        name: result[name]
+        for name in ("shape", "cosine_similarity", "relative_l2", "mean_absolute_error", "max_absolute_error")
+    }
 
 
 def _to_nchw(value: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:

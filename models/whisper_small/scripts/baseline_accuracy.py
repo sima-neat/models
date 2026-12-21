@@ -60,9 +60,7 @@ DECODE_OPTIONS = {
     "logprob_threshold": -1.0,
     "no_speech_threshold": 0.6,
 }
-DECODING = (
-    "OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection)"
-)
+DECODING = "OpenAI standard decoding (beam size 5, timestamps, temperature fallback, automatic language detection)"
 NOTE = (
     "The Modalix deployment uses greedy decoding without timestamps or temperature fallback, so the gap includes "
     "decoding differences as well as quantization."

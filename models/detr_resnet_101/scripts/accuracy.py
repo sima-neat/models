@@ -157,6 +157,7 @@ def predict(model: DetrResnet101, image_dir: Path, records: list[dict]) -> tuple
     The runner returns results in push order, so each result belongs to the oldest image in flight.
     The timed loop includes image loading, the runner build, inference and decoding.
     """
+
     def load_image(record: dict) -> np.ndarray:
         path = image_dir / record["file_name"]
         return read_rgb(path, record)

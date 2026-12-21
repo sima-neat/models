@@ -160,6 +160,7 @@ def predict(model: RfDetrLarge, image_dir: Path, records: list[dict]) -> tuple[n
     result belongs to the oldest image it holds. The timed loop includes image loading, runner builds, inference
     and decoding.
     """
+
     def load_image(record: dict) -> np.ndarray:
         path = image_dir / record["file_name"]
         return read_rgb(path, record)

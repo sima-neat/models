@@ -137,8 +137,13 @@ def test_bf16_activations_skip_calibration_and_int8_ones_calibrate_with_histogra
 ) -> None:
     recipe, quantize = load_script("compile"), load_script("quantize")
     # Each AFE constructor returns its name and arguments, so the test reads the recipe without the Model Compiler.
-    for name in ("QuantizationParams", "SkipCalibration", "HistogramMSEMethod", "bfloat16_scheme",
-                 "quantization_scheme"):
+    for name in (
+        "QuantizationParams",
+        "SkipCalibration",
+        "HistogramMSEMethod",
+        "bfloat16_scheme",
+        "quantization_scheme",
+    ):
         monkeypatch.setattr(
             sys.modules["afe.apis.defines"], name, lambda *args, _name=name, **kwargs: (_name, args, kwargs)
         )
@@ -152,10 +157,16 @@ def test_bf16_activations_skip_calibration_and_int8_ones_calibrate_with_histogra
 
     assert int8 == {
         "calibration_method": ("HistogramMSEMethod", (2048,), {}),
-        "activation_quantization_scheme": ("quantization_scheme", (), {"asymmetric": True, "per_channel": False,
-                                                                       "bits": 8}),
-        "weight_quantization_scheme": ("quantization_scheme", (), {"asymmetric": False, "per_channel": True,
-                                                                   "bits": 8}),
+        "activation_quantization_scheme": (
+            "quantization_scheme",
+            (),
+            {"asymmetric": True, "per_channel": False, "bits": 8},
+        ),
+        "weight_quantization_scheme": (
+            "quantization_scheme",
+            (),
+            {"asymmetric": False, "per_channel": True, "bits": 8},
+        ),
     }
     assert bf16 == {
         "calibration_method": ("SkipCalibration", (), {}),
@@ -165,8 +176,11 @@ def test_bf16_activations_skip_calibration_and_int8_ones_calibrate_with_histogra
     assert int8_weights == {
         "calibration_method": ("SkipCalibration", (), {}),
         "activation_quantization_scheme": ("bfloat16_scheme", (), {}),
-        "weight_quantization_scheme": ("quantization_scheme", (), {"asymmetric": False, "per_channel": True,
-                                                                   "bits": 8}),
+        "weight_quantization_scheme": (
+            "quantization_scheme",
+            (),
+            {"asymmetric": False, "per_channel": True, "bits": 8},
+        ),
         "per_token_quant": True,
     }
 
@@ -190,8 +204,13 @@ def test_bf16_regions_must_be_known_regions_of_a_mixed_w8a8_profile(
 
 @pytest.mark.parametrize(
     ("regions", "softmaxes", "accepted"),
-    [(["attention"], 36, True), (["attention", "residual"], 36, True), (["attention"], 0, False),
-     (["residual"], 0, True), (["attention", "residual"], 38, False)],
+    [
+        (["attention"], 36, True),
+        (["attention", "residual"], 36, True),
+        (["attention"], 0, False),
+        (["residual"], 0, True),
+        (["attention", "residual"], 38, False),
+    ],
 )
 def test_a_mixed_build_must_hold_its_regions_bf16_softmaxes(
     load_script: Callable[[str], ModuleType], regions: list[str], softmaxes: int, accepted: bool
@@ -327,8 +346,7 @@ def test_fidelity_compares_the_quantized_assignment_with_the_onnx_source(
 
     assert onnx_inputs == [{name: tuple(shape) for name, shape in recipe.INPUTS.items()}] * 2
     assert compiler_inputs == [recipe.INPUT_SHAPES] * 2
-    assert (report["model_id"], report["build_profile_id"], report["samples"]) == (
-        "lightglue_sima", "w8a8", 2)
+    assert (report["model_id"], report["build_profile_id"], report["samples"]) == ("lightglue_sima", "w8a8", 2)
     (metric,) = report["metrics"]
     assert metric["name"] == "assignment"
     assert metric["max_absolute_error"] == pytest.approx(0.9)
@@ -375,14 +393,19 @@ def test_the_rebuilt_matcher_equals_transformers_lightglue(load_script: Callable
     lightglue.positional_encoder.projector.weight.data = torch.from_numpy(surgery.KEYPOINT_PROJECTION)
     captured = {}
     lightglue.match_assignment_layers[-1].register_forward_hook(
-        lambda module, inputs, scores: captured.update(scores=scores))
+        lambda module, inputs, scores: captured.update(scores=scores)
+    )
     pair = surgery.sample_pair(123)
     (pixels0, descriptors0), (pixels1, descriptors1) = pair
 
     with torch.inference_mode():
-        lightglue._match_image_pair(torch.from_numpy(np.stack([pixels0, pixels1]))[None],
-                                    torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
-                                    surgery.IMAGE_HEIGHT, surgery.IMAGE_WIDTH, mask=torch.ones((1, 2, 512)))
+        lightglue._match_image_pair(
+            torch.from_numpy(np.stack([pixels0, pixels1]))[None],
+            torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
+            surgery.IMAGE_HEIGHT,
+            surgery.IMAGE_WIDTH,
+            mask=torch.ones((1, 2, 512)),
+        )
         inputs = [torch.from_numpy(value) for value in surgery.onnx_inputs(pair).values()]
         rebuilt = surgery.build_matcher(lightglue)(*inputs).numpy()
 
@@ -488,9 +511,7 @@ def test_calibration_and_the_fidelity_gate_come_before_the_mla_compile(
     )
     monkeypatch.setattr(recipe, "_require_bf16_regions", lambda quantized, regions: calls.append(("regions", regions)))
     report = {"metrics": [{"name": "assignment", "cosine_similarity": 1.0, "max_absolute_error": 0.0}]}
-    monkeypatch.setattr(
-        recipe, "measure_fidelity", lambda *args: calls.append(("fidelity", args[-1])) or (report, 1.0)
-    )
+    monkeypatch.setattr(recipe, "measure_fidelity", lambda *args: calls.append(("fidelity", args[-1])) or (report, 1.0))
     quantized = recipe.load_model.return_value.quantize.return_value
     quantized.compile.side_effect = lambda **kwargs: calls.append(("compile", kwargs))
 

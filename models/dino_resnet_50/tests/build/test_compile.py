@@ -298,9 +298,7 @@ def _plugins(sizes: tuple[int, ...] = (2048 * 4, 49 * 2048 * 4)) -> list[dict]:
         {
             "processor": "EV74",
             "input_nodes": [{"name": f"MLA_0_{index}"} for index in range(len(sizes))],
-            "output_nodes": [
-                {"name": f"pass_through_out_{index}", "size": size} for index, size in enumerate(sizes)
-            ],
+            "output_nodes": [{"name": f"pass_through_out_{index}", "size": size} for index, size in enumerate(sizes)],
         },
     ]
 

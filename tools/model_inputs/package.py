@@ -13,9 +13,7 @@ from pathlib import Path
 BUILD_ARCHIVE = re.compile(r"(?P<model_id>.+?)_w\d+a\d+(?:_.+)?_mpk\.tar\.gz")
 
 
-def runtime_directory(
-    mpk: Path, resources: Path | None, *, component: str, folder: str, marker: str
-) -> Path:
+def runtime_directory(mpk: Path, resources: Path | None, *, component: str, folder: str, marker: str) -> Path:
     """Find runtime files in the supplied resources, installed package or local build."""
     # A stage may receive only licenses under --resources. A local build splits MPKs by component.
     roots = [resources, mpk.parent]

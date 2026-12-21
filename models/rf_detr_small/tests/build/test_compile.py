@@ -342,8 +342,19 @@ def test_compile_main_rejects_an_invocation_not_named_after_the_build_profile(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["compile.py", "--model", str(tmp_path / "model.onnx"), "--fidelity-dataset", str(tmp_path / "images"),
-         "--output-dir", str(tmp_path / "out"), "--build-profile", "w8a16_w16a16", "--compile-invocation", "rf_detr"],
+        [
+            "compile.py",
+            "--model",
+            str(tmp_path / "model.onnx"),
+            "--fidelity-dataset",
+            str(tmp_path / "images"),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--build-profile",
+            "w8a16_w16a16",
+            "--compile-invocation",
+            "rf_detr",
+        ],
     )
 
     with pytest.raises(SystemExit) as stopped:

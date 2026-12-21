@@ -105,7 +105,8 @@ def _cal_archive(path: Path, images: dict[str, bytes], labels: dict[str, bytes],
 
 
 def test_calibration_names_are_the_first_listed_images(
-    tmp_path: Path, load_script: Callable[[str], ModuleType],
+    tmp_path: Path,
+    load_script: Callable[[str], ModuleType],
 ) -> None:
     calibration = load_script("calibration")
     archive = tmp_path / "dota.tgz"

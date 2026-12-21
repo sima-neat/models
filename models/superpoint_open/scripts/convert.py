@@ -168,8 +168,13 @@ def export_dense(upstream, model, export):
 
     with torch.inference_mode():
         torch.onnx.export(
-            build_dense(upstream, model), torch.zeros(INPUT_SHAPE), str(export), input_names=[INPUT],
-            output_names=list(SOURCE_OUTPUT_SHAPES), opset_version=onnx_opset_version(), do_constant_folding=True,
+            build_dense(upstream, model),
+            torch.zeros(INPUT_SHAPE),
+            str(export),
+            input_names=[INPUT],
+            output_names=list(SOURCE_OUTPUT_SHAPES),
+            opset_version=onnx_opset_version(),
+            do_constant_folding=True,
             dynamo=False,
         )
     validate_export(export)

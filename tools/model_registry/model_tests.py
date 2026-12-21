@@ -147,7 +147,8 @@ def _sample_shortfalls(model: dict[str, Any], report: dict[str, Any]) -> list[st
         if evaluated != expected or evaluated > available:
             reason = (
                 "accuracy.samples in model.yaml must declare a subset"
-                if declared is None else f"accuracy.samples in model.yaml declares {declared}"
+                if declared is None
+                else f"accuracy.samples in model.yaml declares {declared}"
             )
             shortfalls.append(f"{name}: evaluated {evaluated} of {available} samples; {reason}")
     return shortfalls

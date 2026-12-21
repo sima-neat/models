@@ -17,8 +17,9 @@ from . import onnx_baseline
 GRAPH = "model.onnx"
 
 
-def main(script: str, description: str, argv: list[str] | None, accuracy: ModuleType, calibration: ModuleType,
-         extractor: str) -> int:
+def main(
+    script: str, description: str, argv: list[str] | None, accuracy: ModuleType, calibration: ModuleType, extractor: str
+) -> int:
     """Score the declared dataset's usable pairs, extractor naming the keypoints the dataset stores."""
     args = onnx_baseline.parse_args(script, description, argv)
 

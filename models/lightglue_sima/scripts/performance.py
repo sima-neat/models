@@ -59,9 +59,7 @@ def load_inputs(dataset: Path) -> tuple[Pair, Features, Features]:
     return pair, features_a, features_b
 
 
-def benchmark(
-    matcher: LightglueSima, pair: Pair, features_a: Features, features_b: Features
-) -> model_report.Report:
+def benchmark(matcher: LightglueSima, pair: Pair, features_a: Features, features_b: Features) -> model_report.Report:
     options = pyneat.BenchmarkOptions()
     options.num_samples = 1_000
     options.min_duration_ms = 60_000

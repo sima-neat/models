@@ -192,6 +192,7 @@ def predict(
     are collected in the same order. The timed loop includes image loading, runner startup, inference, decoding and
     the decoder processes' startup and shutdown.
     """
+
     def load_image(record: dict) -> np.ndarray:
         image = decode_image((image_dir / record["file_name"]).read_bytes())
 

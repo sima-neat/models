@@ -136,7 +136,11 @@ def main(argv: list[str] | None = None) -> int:
         f"first-frame mask, its first object pointer from the mask's box; {len(object_scores)} objects"
     )
     onnx_baseline.save(
-        args, {graphs[component]: sessions[component] for component in COMPONENTS}, sequences, available, metrics,
+        args,
+        {graphs[component]: sessions[component] for component in COMPONENTS},
+        sequences,
+        available,
+        metrics,
         conditions,
     )
 

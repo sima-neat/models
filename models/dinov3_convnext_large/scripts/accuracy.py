@@ -197,6 +197,7 @@ def predict(model: Dinov3ConvnextLarge, dataset: Path, names: Sequence[str]) -> 
     The runner returns results in push order, so each result belongs to the oldest image in flight.
     The timed loop includes image loading, runner startup, inference and reading the embeddings.
     """
+
     def load_inputs(name: str) -> list[Any]:
         with Image.open(dataset / name) as source:
             image = np.array(source.convert("RGB"), dtype=np.uint8)

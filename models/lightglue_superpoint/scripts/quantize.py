@@ -144,10 +144,16 @@ def _annotate(model: onnx.ModelProto, marks: dict[str, str]) -> None:
         if node.name in marks:
             value = node.output[0]
             node.output[0] = f"{value}/unannotated"
-            nodes.append(onnx.helper.make_node(
-                "AnnotatePrecision", [node.output[0]], [value], name=f"{node.name}/AnnotatePrecision",
-                domain="ai.sima", precision=marks[node.name],
-            ))
+            nodes.append(
+                onnx.helper.make_node(
+                    "AnnotatePrecision",
+                    [node.output[0]],
+                    [value],
+                    name=f"{node.name}/AnnotatePrecision",
+                    domain="ai.sima",
+                    precision=marks[node.name],
+                )
+            )
     del model.graph.node[:]
     model.graph.node.extend(nodes)
     model.opset_import.append(onnx.helper.make_opsetid("ai.sima", 1))

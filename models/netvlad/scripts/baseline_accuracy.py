@@ -42,8 +42,11 @@ def describe(session: ort.InferenceSession, dataset: Path, names: list[str], lab
     with contextlib.closing(accuracy.prefetched(load_image, names)) as images:
         for index, image in enumerate(images):
             (descriptor,) = session.run([OUTPUT], {INPUT: image})
-            if (descriptor.shape != tuple(INTERFACE[OUTPUT]) or not descriptor.any()
-                    or not np.isfinite(descriptor).all()):
+            if (
+                descriptor.shape != tuple(INTERFACE[OUTPUT])
+                or not descriptor.any()
+                or not np.isfinite(descriptor).all()
+            ):
                 raise ValueError(f"{names[index]}: expected a finite nonzero {INTERFACE[OUTPUT]} descriptor")
 
             descriptors[index] = descriptor[0]
@@ -80,7 +83,13 @@ def main(argv: list[str] | None = None) -> int:
         f"{len(listing.database)} database images, {accuracy.POSITIVE_METERS:g} m tolerance"
     )
     onnx_baseline.save(
-        args, {graph: session}, measured, len(listing.queries), metrics, conditions, split=accuracy.SPLIT,
+        args,
+        {graph: session},
+        measured,
+        len(listing.queries),
+        metrics,
+        conditions,
+        split=accuracy.SPLIT,
     )
 
     return 0

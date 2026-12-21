@@ -67,8 +67,14 @@ def prepare_model(source, output_dir):
     encoder = build_encoder(load_weights(source))
     with torch.inference_mode():
         torch.onnx.export(
-            encoder, (torch.from_numpy(synthetic_pixels(SEEDS.start)),), str(output), input_names=list(INPUTS),
-            output_names=list(OUTPUTS), opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+            encoder,
+            (torch.from_numpy(synthetic_pixels(SEEDS.start)),),
+            str(output),
+            input_names=list(INPUTS),
+            output_names=list(OUTPUTS),
+            opset_version=onnx_opset_version(),
+            do_constant_folding=True,
+            dynamo=False,
         )
     fold_constants(output)
     validate_export(output)
@@ -88,13 +94,19 @@ def weight_shapes():
     }
     for index in range(DEPTH):
         block = {
-            "norm1.weight": [HIDDEN_SIZE], "norm1.bias": [HIDDEN_SIZE],
+            "norm1.weight": [HIDDEN_SIZE],
+            "norm1.bias": [HIDDEN_SIZE],
             "attn.qkv.weight": [3 * HIDDEN_SIZE, HIDDEN_SIZE],
-            "attn.proj.weight": [HIDDEN_SIZE, HIDDEN_SIZE], "attn.proj.bias": [HIDDEN_SIZE],
-            "gamma_1": [HIDDEN_SIZE], "gamma_2": [HIDDEN_SIZE],
-            "norm2.weight": [HIDDEN_SIZE], "norm2.bias": [HIDDEN_SIZE],
-            "mlp.fc1.weight": [MLP_SIZE, HIDDEN_SIZE], "mlp.fc1.bias": [MLP_SIZE],
-            "mlp.fc2.weight": [HIDDEN_SIZE, MLP_SIZE], "mlp.fc2.bias": [HIDDEN_SIZE],
+            "attn.proj.weight": [HIDDEN_SIZE, HIDDEN_SIZE],
+            "attn.proj.bias": [HIDDEN_SIZE],
+            "gamma_1": [HIDDEN_SIZE],
+            "gamma_2": [HIDDEN_SIZE],
+            "norm2.weight": [HIDDEN_SIZE],
+            "norm2.bias": [HIDDEN_SIZE],
+            "mlp.fc1.weight": [MLP_SIZE, HIDDEN_SIZE],
+            "mlp.fc1.bias": [MLP_SIZE],
+            "mlp.fc2.weight": [HIDDEN_SIZE, MLP_SIZE],
+            "mlp.fc2.bias": [HIDDEN_SIZE],
         }
         shapes.update({f"blocks.{index}.{name}": shape for name, shape in block.items()})
     return shapes
@@ -119,8 +131,9 @@ def load_weights(checkpoint):
 
     weights = {**load_file(checkpoint), ROTARY_EMBEDDING: rotary_embedding()}
     expected = weight_shapes()
-    differing = sorted(name for name in {*weights, *expected}
-                       if name not in weights or list(weights[name].shape) != expected.get(name))
+    differing = sorted(
+        name for name in {*weights, *expected} if name not in weights or list(weights[name].shape) != expected.get(name)
+    )
     if differing:
         raise ValueError(f"the checkpoint is not timm's DINOv3 ViT-B/16; it differs at {differing[:4]}")
     return {name: value.to(torch.float64) for name, value in weights.items()}
@@ -168,8 +181,11 @@ def build_encoder(weights):
     class Block(nn.Module):
         def __init__(self, index):
             super().__init__()
-            weight = {name.removeprefix(f"blocks.{index}."): value for name, value in weights.items()
-                      if name.startswith(f"blocks.{index}.")}
+            weight = {
+                name.removeprefix(f"blocks.{index}."): value
+                for name, value in weights.items()
+                if name.startswith(f"blocks.{index}.")
+            }
             query, key, value = weight["attn.qkv.weight"].chunk(3)
             query = query * HEAD_SIZE**-0.5
             self.norm1, self.norm2 = Norm(f"blocks.{index}.norm1"), Norm(f"blocks.{index}.norm2")
@@ -216,8 +232,10 @@ def build_encoder(weights):
             for block in self.blocks:
                 hidden = block(hidden)
             hidden = self.norm(hidden)
-            return (hidden[..., 0].reshape(1, HIDDEN_SIZE),
-                    hidden[..., PREFIX:].reshape(1, HIDDEN_SIZE, PATCHES).transpose(1, 2))
+            return (
+                hidden[..., 0].reshape(1, HIDDEN_SIZE),
+                hidden[..., PREFIX:].reshape(1, HIDDEN_SIZE, PATCHES).transpose(1, 2),
+            )
 
     return Encoder().eval()
 

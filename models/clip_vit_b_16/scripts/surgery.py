@@ -258,8 +258,7 @@ def seeded_pixel_values(processor):
 
     rng = np.random.RandomState(0)
     images = [
-        Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8))
-        for h, w in ((300, 400), (400, 300), (224, 224))
+        Image.fromarray(rng.randint(0, 256, (h, w, 3), dtype=np.uint8)) for h, w in ((300, 400), (400, 300), (224, 224))
     ]
     return processor(images=images, return_tensors="pt")["pixel_values"]
 

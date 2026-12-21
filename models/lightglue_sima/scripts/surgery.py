@@ -74,8 +74,14 @@ def prepare_model(checkpoint, output_dir):
     matcher = build_matcher(load_lightglue(checkpoint))
     example = tuple(torch.from_numpy(value) for value in onnx_inputs(sample_pair(SEEDS.start)).values())
     torch.onnx.export(
-        matcher, example, str(graph), input_names=list(INPUTS), output_names=list(OUTPUT),
-        opset_version=onnx_opset_version(), do_constant_folding=True, dynamo=False,
+        matcher,
+        example,
+        str(graph),
+        input_names=list(INPUTS),
+        output_names=list(OUTPUT),
+        opset_version=onnx_opset_version(),
+        do_constant_folding=True,
+        dynamo=False,
     )
     fold_constants(graph)
     validate_export(graph)
@@ -131,8 +137,11 @@ def rotation(rotate_half, head_dim):
     matrix = rotate_half(torch.eye(head_dim, dtype=torch.float64)).T
     channels = torch.arange(1, head_dim + 1, dtype=torch.float64)
     ones = torch.ones(head_dim, dtype=torch.float64)
-    if (not torch.equal(matrix.abs().sum(0), ones) or not torch.equal(matrix.abs().sum(1), ones)
-            or not torch.equal(matrix @ channels, rotate_half(channels))):
+    if (
+        not torch.equal(matrix.abs().sum(0), ones)
+        or not torch.equal(matrix.abs().sum(1), ones)
+        or not torch.equal(matrix @ channels, rotate_half(channels))
+    ):
         raise ValueError("transformers' rotate_half is not a fixed signed permutation of each head's channels")
     return matrix.float()
 
@@ -232,8 +241,10 @@ def build_matcher(lightglue):
             hidden0 = hidden0 + self.self_mlp(torch.cat([hidden0, self.self_attention(hidden0, hidden0, *rotary0)], 1))
             hidden1 = hidden1 + self.self_mlp(torch.cat([hidden1, self.self_attention(hidden1, hidden1, *rotary1)], 1))
             attended0, attended1 = self.cross_attention(hidden0, hidden1), self.cross_attention(hidden1, hidden0)
-            return (hidden0 + self.cross_mlp(torch.cat([hidden0, attended0], 1)),
-                    hidden1 + self.cross_mlp(torch.cat([hidden1, attended1], 1)))
+            return (
+                hidden0 + self.cross_mlp(torch.cat([hidden0, attended0], 1)),
+                hidden1 + self.cross_mlp(torch.cat([hidden1, attended1], 1)),
+            )
 
     class Matcher(nn.Module):
         def __init__(self):
@@ -308,8 +319,10 @@ def compare_assignment(expected, actual):
     if len(reference) < KEYPOINTS // 4:
         raise ValueError(f"transformers found only {len(reference)} matches in a pair built to have hundreds")
     if len(reference ^ exported) > len(reference) // 100:
-        raise ValueError(f"The export matches {len(exported)} pairs and transformers {len(reference)}; "
-                         f"{len(reference ^ exported)} differ")
+        raise ValueError(
+            f"The export matches {len(exported)} pairs and transformers {len(reference)}; "
+            f"{len(reference ^ exported)} differ"
+        )
     return float(np.abs(actual - expected).max())
 
 
@@ -331,16 +344,21 @@ def upstream_parity_errors(lightglue, graph):
     # transformers' own matcher keeps its log assignment in the last match assignment layer's output.
     captured = {}
     lightglue.match_assignment_layers[-1].register_forward_hook(
-        lambda module, inputs, scores: captured.update(scores=scores))
+        lambda module, inputs, scores: captured.update(scores=scores)
+    )
     session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
     errors = []
     for seed in SEEDS:
         pair = sample_pair(seed)
         (pixels0, descriptors0), (pixels1, descriptors1) = pair
         with torch.inference_mode():
-            lightglue._match_image_pair(torch.from_numpy(np.stack([pixels0, pixels1]))[None],
-                                        torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
-                                        IMAGE_HEIGHT, IMAGE_WIDTH, mask=torch.ones((1, 2, KEYPOINTS)))
+            lightglue._match_image_pair(
+                torch.from_numpy(np.stack([pixels0, pixels1]))[None],
+                torch.from_numpy(np.stack([descriptors0, descriptors1]))[None],
+                IMAGE_HEIGHT,
+                IMAGE_WIDTH,
+                mask=torch.ones((1, 2, KEYPOINTS)),
+            )
         expected = captured["scores"][0, :-1, :-1].exp().numpy()
         errors.append(compare_assignment(expected, assignment_matrix(session.run(None, onnx_inputs(pair))[0])))
     return errors

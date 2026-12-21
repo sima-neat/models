@@ -73,13 +73,18 @@ def parse_arguments(description: str, model_dir: Path, argv: Sequence[str] | Non
     # The runner passes the invocation, which a profile names after itself.
     parser.add_argument("--compile-invocation", help=argparse.SUPPRESS)
     parser.add_argument(
-        "--dataset", type=_path,
+        "--dataset",
+        type=_path,
         help="calibration data: " + ", ".join(calibrations) if calibrations else argparse.SUPPRESS,
     )
     parser.add_argument(
-        "--fidelity-dataset", type=_path,
-        help=(f"required for fidelity: {fidelity['dataset']['id']} {fidelity['dataset']['variant']}"
-              if fidelity else argparse.SUPPRESS),
+        "--fidelity-dataset",
+        type=_path,
+        help=(
+            f"required for fidelity: {fidelity['dataset']['id']} {fidelity['dataset']['variant']}"
+            if fidelity
+            else argparse.SUPPRESS
+        ),
     )
     args = parser.parse_args(argv)
     if args.compile_invocation not in (None, args.build_profile):

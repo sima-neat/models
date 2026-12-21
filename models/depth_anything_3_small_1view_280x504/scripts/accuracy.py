@@ -153,6 +153,7 @@ def predict(model: DepthAnything3Small1view280x504, images: list[Path]) -> Itera
     The runner returns results in push order, so each result belongs to the oldest image in flight. Close the
     generator to release the runner when scoring stops early.
     """
+
     def load_sample(frame: Path) -> tuple[Any, np.ndarray]:
         image, truth = read_sample(frame)
         return model.image_tensor(image), truth

@@ -157,8 +157,12 @@ def test_runtime_config_declares_the_encoder_tensors_channels_last(load_script):
     surgery = load_script("surgery")
     window = surgery.Window(left_seconds=10, chunk_seconds=2, right_seconds=2)
     config = SimpleNamespace(
-        decoder_hidden_size=640, num_decoder_layers=2, vocab_size=8193, durations=[0, 1, 2, 3, 4],
-        blank_token_id=8192, max_symbols_per_step=10,
+        decoder_hidden_size=640,
+        num_decoder_layers=2,
+        vocab_size=8193,
+        durations=[0, 1, 2, 3, 4],
+        blank_token_id=8192,
+        max_symbols_per_step=10,
     )
 
     runtime = surgery.runtime_config(SimpleNamespace(config=config), window)

@@ -4,6 +4,7 @@ Source-equivalent rewrites: fused evaluation BN; bounded, masked maximum of
 sigmoids in the neck; shared text normalization; raw DFL heads and sigmoid
 probabilities for Neat's GroupedByRoleProbability YOLOv8 decoder.
 """
+
 from pathlib import Path
 
 import numpy as np
@@ -74,8 +75,11 @@ def example_inputs(table):
     rng = np.random.default_rng(SEED)
     embeddings = rng.normal(size=(1, SLOTS, 512)).astype(np.float32)
     embeddings /= np.linalg.norm(embeddings, axis=-1, keepdims=True)
-    detector_inputs = {"images": rng.random(DETECTOR_INPUTS["images"], dtype=np.float32),
-                       "text_embeddings": embeddings, "prompt_mask": np.ones((1, SLOTS), np.float32)}
+    detector_inputs = {
+        "images": rng.random(DETECTOR_INPUTS["images"], dtype=np.float32),
+        "text_embeddings": embeddings,
+        "prompt_mask": np.ones((1, SLOTS), np.float32),
+    }
     ids = np.full((1, 77), 49407, np.int64)
     ids[0, :3] = [49406, 2533, 49407]  # "person", padded to the fixed context
     selector = np.zeros(TEXT_INPUTS["eos_selector"], np.float32)
@@ -83,10 +87,14 @@ def example_inputs(table):
     text_inputs = {"token_embeddings": table[ids].transpose(0, 2, 1)[:, :, None, :], "eos_selector": selector}
     # Simulation-only graph: independent prompts occupy rows, keeping batch one.
     # The separately compiled text_encoder.onnx and its application contract stay unchanged.
-    calibration_inputs = {name: np.repeat(value, CALIBRATION_PROMPT_ROWS, axis=2)
-                          for name, value in text_inputs.items()}
-    return {TEXT_ENCODER_GRAPH: text_inputs, DETECTOR_GRAPH: detector_inputs,
-            TEXT_CALIBRATION_GRAPH: calibration_inputs}
+    calibration_inputs = {
+        name: np.repeat(value, CALIBRATION_PROMPT_ROWS, axis=2) for name, value in text_inputs.items()
+    }
+    return {
+        TEXT_ENCODER_GRAPH: text_inputs,
+        DETECTOR_GRAPH: detector_inputs,
+        TEXT_CALIBRATION_GRAPH: calibration_inputs,
+    }
 
 
 def graph_modules(state):
@@ -95,8 +103,11 @@ def graph_modules(state):
     from detector import Detector, OUTPUTS
 
     encoder = TextEncoder(state)
-    return {TEXT_ENCODER_GRAPH: (encoder, ["text_embeddings"]), DETECTOR_GRAPH: (Detector(state), OUTPUTS),
-            TEXT_CALIBRATION_GRAPH: (encoder, ["text_embeddings"])}
+    return {
+        TEXT_ENCODER_GRAPH: (encoder, ["text_embeddings"]),
+        DETECTOR_GRAPH: (Detector(state), OUTPUTS),
+        TEXT_CALIBRATION_GRAPH: (encoder, ["text_embeddings"]),
+    }
 
 
 def export(module, inputs, outputs, output):
@@ -105,8 +116,16 @@ def export(module, inputs, outputs, output):
 
     example = tuple(torch.from_numpy(value) for value in inputs.values())
     with torch.inference_mode():
-        torch.onnx.export(module, example, str(output), input_names=list(inputs), output_names=outputs,
-                          opset_version=onnx_opset_version(), dynamo=False, do_constant_folding=True)
+        torch.onnx.export(
+            module,
+            example,
+            str(output),
+            input_names=list(inputs),
+            output_names=outputs,
+            opset_version=onnx_opset_version(),
+            dynamo=False,
+            do_constant_folding=True,
+        )
     graph, valid = simplify(onnx.load(output))
     if not valid:
         raise RuntimeError("ONNX simplification failed")
@@ -128,8 +147,13 @@ def compare_with_pytorch(module, inputs, outputs, graph):
     if isinstance(expected, torch.Tensor):
         expected = (expected,)
     for i, (actual, reference) in enumerate(zip(session.run(None, inputs), expected, strict=True)):
-        np.testing.assert_allclose(actual, reference.numpy(), atol=0.01 if i < 3 and len(outputs) == 6 else 0.0002,
-                                   rtol=0.001, err_msg=outputs[i])
+        np.testing.assert_allclose(
+            actual,
+            reference.numpy(),
+            atol=0.01 if i < 3 and len(outputs) == 6 else 0.0002,
+            rtol=0.001,
+            err_msg=outputs[i],
+        )
 
 
 def pytorch_parity(source, graphs):
