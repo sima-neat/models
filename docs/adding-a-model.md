@@ -105,7 +105,7 @@ selection and the transfer to the decoder.
 | File | What it owns |
 | --- | --- |
 | `inference.py` | The class loads the components and releases their runners. Its `infer()` method prepares the input, runs one step and returns the decoded result. Keep file handling and display filters in the example outside the class. |
-| `performance.py` | Measure the configured model. When running components concurrently, reuse the class's intermediate operations. Name any work outside the timed interval in `workload`. |
+| `performance.py` | Time one [complete result](benchmarking.md#what-one-sample-covers) from the frame to the final predictions. Measure the configured model with Core when it covers that path. Otherwise time the class's own operations. Name any work outside the timed interval in `workload`. |
 | `accuracy.py` | Score the predictions the class's `infer()` returns, with its defaults. It may prefetch samples or queue them on the class's configured components ([schedule predictions](local-accuracy-development.md#schedule-predictions)). Map predictions to the evaluator's format and score them before any display filter. |
 
 Give the constructor one directory, `model_package_dir`. It holds one unzipped
@@ -540,6 +540,7 @@ them for the models it builds, and for every other model when CI next builds it.
 | the shared speech performance code: `speech_performance.py` or `speech_transcript.py` under `tools/model_report/`, or `tools/model_inputs/fleurs.py` (`SPEECH_PERFORMANCE_TOOLING` in `fingerprints.py`) | the performance stages of models with the task `automatic_speech_recognition` |
 | a dataset reader that only some speech models use: `tools/model_inputs/librispeech.py` (`DATASET_READER_TOOLING` in `fingerprints.py`) | the accuracy stages of models whose accuracy datasets include `librispeech` |
 | the GenAI server client `tools/model_inputs/genai_transcription.py` (`GENAI_TRANSCRIPTION_TOOLING` in `fingerprints.py`) | the performance and accuracy stages of models with the task `automatic_speech_recognition` packaged as a deployment folder, such as the Whisper models |
+| the serial timing helper `tools/model_report/pipeline.py` (`PIPELINE_TIMING_TOOLING`) | only stages whose scripts import it |
 | the speech timing adapter `tools/model_report/speech_timing.py` (`SPEECH_TIMING_TOOLING` in `fingerprints.py`) | the performance and accuracy stages of models whose stage scripts import it, such as Parakeet TDT 0.6B v3 |
 | a source, a component's `parameters`, the profile's calibration, or `numerical_fidelity` | that model's affected builds, then their benchmarks |
 | an ONNX compile script or other ONNX compile input | that model's affected builds, then their benchmarks |

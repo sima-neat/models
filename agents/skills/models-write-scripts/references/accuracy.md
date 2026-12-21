@@ -20,8 +20,9 @@ It owns dataset selection, conversion to the scorer's format and scoring. The mo
 prediction ([`rules.md` "Benchmark"](../../../rules.md#benchmark)). The customer reference is
 [the accuracy script](../../../../skills/sima-benchmark-model/references/accuracy.md#the-accuracy-script).
 
-Priorities, in order: a correct evaluation, then CI wall time, then readability. Never trade
-samples, metrics or prediction parity for speed.
+Use the Neat preprocessing and decoder selected in `inference.py` wherever supported.
+A queue can overlap predictions. It must keep the same transforms, thresholds and postprocessing
+as a single call to `infer()`. Compare both paths on the same input before scoring a full split.
 
 ## Interfaces
 
@@ -79,7 +80,7 @@ custom result pairing or runner failure handling. Keep the helper private to acc
 verified package → inference class → configured component handles
     ├─ infer()          synchronous, one input: the customer path
     ├─ accuracy.py      local CPU prefetch → local bounded push/pull → ordered metrics
-    └─ performance.py   unchanged
+    └─ performance.py   times the same steps
 ```
 
 Accuracy scores the predictions a customer gets from `infer()`, but need not call `infer()` per

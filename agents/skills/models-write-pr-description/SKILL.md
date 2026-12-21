@@ -48,12 +48,12 @@ Read the guides that govern each part of the description before drafting:
 
 The description is done when:
 
-- Each changed model has its block and flowgraph (with timing boundary and excluded CPU steps
+- Each changed model has its block and flowgraph (with the timed steps
   noted under the graph), or a tooling/docs pull request uses the shared tooling template.
 - Every declared build profile has its own status across venues (published CI, fresh local
   DevKit, saved-report replay, and host tests), with spot checks distinguished from full
   per-build qualification.
-- Any changed methodology, timing exclusions, measured deltas, effects on `expected` values
+- Any changed methodology, timing, measured deltas, effects on `expected` values
   and gates, and earlier failures or skips are recorded separately and accurately.
 - Every skipped stage (`run_tests: false`), unrun build or stage, fidelity-only output, and
   missing proof appears under `Not verified`, broken down by build and venue.
@@ -123,9 +123,9 @@ evidence:
   preprocessing, image reader, crop, Neat preset, ranking, or decoder settings, and any
   difference from the separate baseline run (`baseline_accuracy.py`) (including host-op
   substitutions).
-- **Timing exclusions:** what input check or warm-up runs before
-  timing, where performance timing ends, and every CPU step left outside the timed interval
-  (`Not timed:` in `workload`), matching the note under the flowgraph.
+- **Timing:** what input check or warm-up runs before timing, whether `Model.benchmark` or a
+  timed loop measures the whole prediction, what one sample is, and what `workload` names after
+  `Not timed:`, matching the note under the flowgraph.
 - **Measured deltas and expected values:** per-build deltas against the base branch and, when
   processing or decoding changed, paired before/after DevKit deltas on the same MPKs and
   inputs (with image library versions when image loading changed), plus the effect on
@@ -163,7 +163,7 @@ its line.
 | Accuracy | the model's first `accuracy` dataset and its split. The published score's page and conditions are the `source` and `conditions` of its `reference_metrics` entry ([reference metrics](../../../docs/metadata-schema.md#reference-metrics)). The reference is the baseline when `reference_metrics` declares one for that dataset; otherwise an ONNX model has none and another format uses the published score ([comment out a variant far below its reference score](../../../docs/adding-a-model.md#comment-out-a-variant-far-below-its-reference-score)). Compare the dataset with the one the source's paper or model card reports its score on, and say so when they differ |
 | Other changes | each changed file outside `models/`, from the diff |
 | Surgery | the rewrites `prepare_model` in `surgery.py` runs, each with the purpose its docstring or comment states |
-| Components | `components` and `pipeline` in `model.yaml`. Trace host steps in the scripts that run them, including `inference.py` when present, and note the timed boundary and any excluded CPU steps under the flowgraph. |
+| Components | `components` and `pipeline` in `model.yaml`. Trace host steps in the scripts that run them, including `inference.py` when present, and note under the flowgraph what timing covers. |
 | Compile | each component's `parameters` in the build profile and the quantization configuration `quantization_config` in `quantize.py` builds from them, the regions `apply_mixed_precision` marks for that profile, and the profile's `calibration_dataset` |
 | Builds | `build-on-demand: true` in `model.yaml` is `on demand`. Otherwise `every push` when `representative-models.yaml` lists the model, and `when it changes` when it does not ([which models a push plans](../../references/branch-catalogs.md#which-models-a-push-plans)) |
 | Compile time | **Compile recipe duration** in the build's Details in the [model browser](../../../docs/model-browser.md)'s developer view. It shows the compile run's `compile_timing`, which `scripts/run_model_compilation.sh` records around the recipe alone ([duration reporting](../../../artifact-browser/README.md#duration-reporting)). Components compiled together share one value. |

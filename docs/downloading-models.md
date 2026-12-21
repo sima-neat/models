@@ -107,9 +107,21 @@ outside the repository:
    unzip ~/neat-models/rf_detr_nano/w8a16_w16a16/rf_detr_nano_w8a16_w16a16_default.zip -d rf_detr_nano
    ```
 
-2. Copy `models/rf_detr_nano/scripts/inference.py` from the revision that built
-   the package into this folder. If that `scripts/` folder also holds
-   `requirements-performance.txt`, copy it too. The
+2. Download the matching `inference.py` into this folder. Open RF-DETR Nano in the
+   [Model Browser](https://developer.sima.ai/models/) and follow the GitHub link in the
+   page header. Copy the 40-character commit after `/tree/` in its address, and put it in
+   place of `<commit>`. If you downloaded from another branch, take the script from that
+   branch instead.
+
+   ```bash
+   commit="<commit>"
+   curl -fL -o inference.py \
+     "https://raw.githubusercontent.com/sima-neat/models/$commit/models/rf_detr_nano/scripts/inference.py"
+   ```
+
+   If `curl` reports error 404, that revision has no `inference.py` for the model.
+   RF-DETR Nano needs no extra packages. For a model whose `scripts/` folder also holds
+   `requirements-performance.txt`, download that file the same way. The
    [DevKit inference examples](getting-started.md#try-another-model) install it.
 3. Copy the folder to the DevKit and pass `--model-package-dir rf_detr_nano`.
 

@@ -27,13 +27,14 @@ pinned ONNX without conversion (ResNet-50) → compile.py, one profile
   → AFE quantize with quantize.quantization_config
   → check precision when applicable → compile → audit MPKs
   → package MPKs and runtime assets
-  → inference.py class
-      ├─ standalone CLI for one prediction
-      ├─ accuracy.py scores predictions
-      └─ performance.py times the workload
+  → inference.py class: customer input → Neat preprocessing where supported → model
+      → Neat BoxDecode where supported → required CPU work → final prediction
+      ├─ standalone CLI returns one prediction
+      ├─ accuracy.py scores those predictions
+      └─ performance.py times those same steps
 
-host: baseline_accuracy.py scores the unquantized model with the
-      evaluation steps it shares with accuracy.py
+host: baseline_accuracy.py scores the original FP32 model through host
+      stand-ins for Neat's steps and accuracy.py's scoring
 ```
 
 Read it as one chain: verified source → convert (+ surgery) → compile (+ calibration and
@@ -51,7 +52,7 @@ any differences, such as a host resize that interpolates logits before choosing 
 | `compile.py` | the AFE workflow for one build profile, precision and fidelity checks, the MPK audit | [compile.md](compile.md) |
 | `inference.py` | the configured model and one prediction | [inference.md](inference.md) |
 | `accuracy.py` | the scored protocol | [accuracy.md](accuracy.md) |
-| `performance.py` | the timed workload | [performance.md](performance.md) |
+| `performance.py` | timing the whole prediction | [performance.md](performance.md) |
 
 Shared and local helpers follow [helpers.md](helpers.md). Each file puts its entry function first, then `main()`, then helpers ([every script](../../../coding-style.md#every-script)).
 

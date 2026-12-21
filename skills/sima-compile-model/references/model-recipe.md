@@ -34,7 +34,7 @@ model.yaml + pinned official checkpoint or ONNX
   → audited MPKs, one per component
   → inference.py, the standalone model class
        ├─ accuracy.py     scores its predictions
-       └─ performance.py  times its configured model
+       └─ performance.py  times the same path, from input to final predictions
 
 host: baseline_accuracy.py scores the unquantized model with the same
       defaults, preprocessing, decoding and scoring as accuracy.py

@@ -406,9 +406,9 @@ and their answers match their ordinary model's.
 The model page compares DevKit scores only with a baseline: what the unquantized
 source model scores on the package's own inputs (and normally the same protocol).
 For an ONNX model the baseline is also the only reference of the 8% check. Scores
-the model's authors published stay in `model.yaml` as diagnostics of conversion,
-surgery or runtime differences; the page never shows them and an ONNX model's checks
-never use them. Run the model's `scripts/baseline_accuracy.py` on a host. Check the samples,
+the model's authors published stay in `model.yaml`. For an ONNX model they only help
+diagnose conversion, surgery or runtime differences: the page never shows them and the
+checks never use them. Run the model's `scripts/baseline_accuracy.py` on a host. Check the samples,
 preprocessing, decoding and scorer before attributing a score difference to
 quantization. A shared scorer alone does not establish that the predictions
 were produced the same way.
@@ -416,8 +416,10 @@ were produced the same way.
 For an LLM or VLM, follow [GenAI baseline](#genai-baseline). For an ONNX model, the
 baseline runs the converted ONNX files, or the pinned source graph for a model
 without a conversion, with the same graph topology, sample IDs, inputs, decoding rules
-and scorer as `accuracy.py`, with host operations standing in for Neat kernels such as
-BoxDecode. It runs in FP32 with ONNX Runtime: on CUDA with TF32 disabled when
+and scorer as `accuracy.py`, with host operations standing in for Neat kernels. Those
+are generic host preprocessing matched to the model's settings and a decoder that follows
+BoxDecode's selection rules. They are not a second implementation of the DevKit pipeline,
+so small differences remain. It runs in FP32 with ONNX Runtime: on CUDA with TF32 disabled when
 `onnxruntime-gpu` is installed, otherwise on the CPU. It needs no PyNeat. From the
 repository root, with `$dataset` the extracted COCO val2017 directory:
 
@@ -471,11 +473,8 @@ the precision that checkpoint declares, with the same `--dataset`, `--output` an
 checkpoint. For Whisper, check the checkpoint identity, file hashes and device in
 `reference.json`. Check the precision and decoding settings in `conditions`.
 
-A `reference_metrics` entry measured before its model's script took this form keeps
-its values and `conditions`. Some of those score more samples than the accuracy stage
-does: RF-DETR Seg Nano and Small score all 5,000 COCO val2017 images, where the
-accuracy stage scores a seeded 2,000. A rerun scores the declared samples, so compare
-the `conditions` of both before comparing their values. The model browser and
+A baseline scores the same samples as the accuracy stage. RF-DETR Seg Nano and Small, for
+example, score the same seeded 2,000 COCO val2017 images on both sides. The model browser and
 the 8% check match baselines by dataset ID. They cannot tell whether the sample
 draw or decoding changed. Review those differences before recording a new score.
 

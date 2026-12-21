@@ -23,8 +23,21 @@ same class ([`rules.md` "Benchmark"](../../../rules.md#benchmark)).
 extracted model_package_dir → standalone model → infer(one logical input) → owned result
 main()         → read one input → infer → print or save
 accuracy.py    → load samples → public predictions → score
-performance.py → image or features: infer on one selected sample → close runners → time components or pipeline
+performance.py → image or features: infer on one selected sample → time the same steps
                → speech: warm up on recordings → measure transcription
+```
+
+`infer()` starts from the input a customer has, such as an RGB image, and returns the final
+prediction. Let Neat preprocess and run BoxDecode when they support what the checkpoint needs.
+Do the rest on the CPU inside the class, such as a center crop, mask decoding or a window merge.
+A model needs no particular kernel: a step Neat cannot reproduce stays on the CPU.
+
+```python
+# Bad: the customer gets raw heads and must write the decoder.
+return [output.to_numpy(copy=True) for output in outputs]
+
+# Good: Neat decodes these heads, so the constructor selects its decoder and infer() returns boxes.
+options.decode_type = pyneat.BoxDecodeType.YoloV26
 ```
 
 [One inference pipeline](../../../references/architecture.md#one-inference-pipeline) shows how the

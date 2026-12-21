@@ -6,15 +6,11 @@ To see predictions for one image, start with the
 [inference example](getting-started.md#run-inference-on-one-image).
 
 The Core performance stage measures each build profile's whole model on a Modalix
-DevKit, including every compiled MPK and the CPU work between them. Each model's
-`scripts/performance.py` sets up the benchmark. Most image models use
-a 1280×720 frame and time Neat preprocessing. Others take a prepared tensor
-or a set of tensors. See [Benchmark input](#benchmark-input) for the differences.
-Single-component image models load the MPK with `pyneat.Model` and use Core's
-benchmark API. RF-DETR times the whole pipeline in Python, then calls Core for
-each component. Read `workload` in the report to see which steps the timer covers.
-For example, the keypoint matchers exclude encoding, Sinkhorn iterations and
-match extraction.
+DevKit, including every compiled MPK and the CPU work the result needs. Each model's
+`scripts/performance.py` sets up the benchmark. One sample is one complete result, from
+the application's input to the final predictions ([what one sample
+covers](#what-one-sample-covers)). A script that measures less names the steps it leaves
+out after `Not timed` in the report's `workload`.
 
 Speech models time transcription on recordings. Nemotron 80 ms reports the
 seconds of audio transcribed per second (RTFx). Its streaming graph cannot use
@@ -68,10 +64,7 @@ takes an unzipped model package. The benchmarks take the component archives
 and runtime files explicitly so they can also run on a local build.
 
 An image benchmark that imports a model class [runs the selected frame through it once](#check-inference-before-timing)
-before timing. RF-DETR Nano times the backbone, CPU proposal selection
-and decoder. The CPU prepares the 720p frame before timing and decodes the final
-boxes afterward.
-Nemotron 80 ms uses recordings instead. It warms up with two passes over the
+before timing. Nemotron 80 ms uses recordings instead. It warms up with two passes over the
 recordings before timing. Each transcription starts with fresh state.
 
 Keep the input, warm-up, pass settings and timed call in `performance.py`, so
@@ -82,13 +75,11 @@ imports it.
 
 Copy the model folder, `tools/model_report` and `tools/model_inputs` to the
 DevKit. Extract the model's accuracy dataset and run the script with PyNeat.
-For ResNet-18, install Pillow for the image transform. From the directory
+ResNet-18 needs no extra packages. From the directory
 containing `models/` and `tools/` on the DevKit, run
 
 ```bash
-~/pyneat/bin/python -m pip install --only-binary=:all: --no-deps --target ./site-packages \
-  -r models/resnet_18/scripts/requirements-performance.txt
-export PYTHONPATH="$PWD/tools:$PWD/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
 ~/pyneat/bin/python models/resnet_18/scripts/performance.py \
   --mpk /workspace/resnet_18_w8a8_mpk.tar.gz \
   --dataset imagenet-2012-val=/media/nvme/datasets/imagenet-2012-val \
@@ -105,6 +96,15 @@ The script takes:
   declares no accuracy dataset takes no `--dataset`; and
 - `--output <directory>`.
 
+If a model's `scripts/` folder holds `requirements-performance.txt`, as ResNet-50's does,
+install it before you run the benchmark:
+
+```bash
+~/pyneat/bin/python -m pip install --only-binary=:all: --no-deps --target ./site-packages \
+  -r models/resnet_50/scripts/requirements-performance.txt
+export PYTHONPATH="$PWD/tools:$PWD/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+```
+
 For another model, run its `performance.py --help` after the export for the
 arguments it takes. Check the script and any model class it imports for the exact settings.
 For example, `models/yolo26n/scripts/inference.py` selects
@@ -116,10 +116,13 @@ excludes unpacking detections, copying them to NumPy and validating them.
 A timer around `infer()` includes those last three steps.
 
 Single-component image models request at least 1,000 samples and 60 seconds
-per pass, plus MLA layer and stage statistics. To change these settings,
-edit `BenchmarkOptions` in the model's `performance.py`.
+per pass, plus MLA layer and stage statistics. For Core timing, the settings
+are in `BenchmarkOptions` in the model's `performance.py`. For serial timing,
+[the shared helper](../tools/model_report/pipeline.py) sets the sample count
+and duration. It measures complete predictions and collects MLA statistics
+in a separate Core run.
 
-The script hands what Core returned to `model_report.from_performance()`:
+For Core timing, the script passes the result to `model_report.from_performance()`:
 
 ```python
 report = model_report.from_performance(
@@ -173,6 +176,42 @@ successful benchmark. Keep archives and results outside Git.
 
 The script runs once per benchmarked build profile, with every component's MPK.
 
+### What one sample covers
+
+The timed path is the one the standalone `inference.py` runs. `accuracy.py` scores the
+predictions at its end, and `performance.py` measures how fast they arrive:
+
+```text
+RGB image
+  → inference.py: Neat preprocessing, MPKs and decoding where Neat supports them,
+                  plus the CPU work the result still needs
+  → final outputs, such as boxes, masks or keypoints in image pixels
+      ├─ accuracy.py scores these outputs
+      └─ performance.py times this path from the RGB frame to its result
+
+host: baseline_accuracy.py → original FP32 model, matched preprocessing and decoding → same scoring
+```
+
+Write a new benchmark to these rules:
+
+- Time every step the predictions need, on the CPU too: a crop, a resize, mask decoding,
+  match extraction or a merge.
+- Count one frame as one sample, however many inferences it takes. A YOLO oriented detector
+  splits a 1280×720 frame into two 1024×1024 windows. Its sample holds both windows, their
+  decoding and the merge.
+- Use Core's `Model.benchmark()` when the configured model covers the whole path, as
+  YOLO26n's does with native decoding.
+- When the CPU has work left in a single-component model, pass the class's `infer()` to
+  `benchmark_pipeline()` from
+  [`tools/model_report/pipeline.py`](../tools/model_report/pipeline.py), as YOLOv8n Seg
+  does. It runs one prediction at a time, so its throughput includes no overlap between
+  frames. A [multi-component model](#multi-component-models) can overlap its stages.
+- Leave out reading and decoding the file, fitting the image into the 720p frame, opening
+  the model, and display. After Core's benchmark, copying the decoded result to NumPy is also
+  outside.
+
+Compare two reports only when their `workload` lines cover the same steps.
+
 ### Check inference before timing
 
 An image benchmark that imports the model class from `inference.py` first runs the
@@ -183,16 +222,19 @@ scoring the result against labels.
 
 EdgeTAM checks a click on the first frame and tracks it on the next.
 Supertonic 3 synthesizes one sentence with a packaged voice before timing.
+Each timed sentence includes noise generation and ends with the validated
+audio trimmed to its predicted duration. Saving a WAV file is outside timing.
 A keypoint matcher checks one pair of stored feature sets with `infer()`.
 Neither matcher benchmark runs the extractor. To run both models on two photos,
 see [Match two images](getting-started.md#match-two-images).
 
-The script then closes the class's runners and measures. A single-component model
-passes the class's configured `model` to Core's benchmark. A model with several
+The script then measures. When Neat covers the whole path, a single-component model closes
+its runner and passes the class's configured `model` to Core's benchmark. When the CPU has
+work left, the script times `infer()` itself. A model with several
 components, such as [RF-DETR Nano](#multi-component-models), times its own pipeline
-from the same components. YOLO-World S uses one prompt set for the check. Its component
-measurements time one prepared prompt and one prepared image with 80 cached class
-vectors separately. Adding these rates does not give a rate for the whole application.
+from the same components. YOLO-World S uses one prompt set for the check. It times its
+text encoder from one prompt to its normalized vector, including tokenization and lookup. It times its detector separately from the 720p RGB
+frame to the final boxes, with 80 class vectors encoded beforehand. Adding these rates does not give a rate for the whole application.
 The report excludes the check. If CI reuses a completed performance result, it skips
 the entire script.
 
@@ -227,15 +269,8 @@ These environment variables set the locations:
 
 `NVME_MOUNT`, by default `/media/nvme`, moves `DATASET_CACHE` and `DATASET_LOCK` together.
 
-On the image route, the benchmark repeats one prepared 720p frame. Timing includes Neat's
-input processing. The last timed operation depends on the model. Read the
-report's `workload` to see which steps an application must still perform.
-
-YOLO-World uses tensor input. It reads the selected COCO image at its
-original size, fits it into a 640×640 square with padding and scales the pixels
-on the CPU before timing the detector.
-
-For the image route, the script prepares and submits the frame as follows.
+A new image benchmark starts from one 1280×720 RGB frame and repeats it. The script
+prepares and submits the frame as follows.
 
 1. The script picks one image from the dataset's validation split with
    `random.Random(0)`, so every run measures the same image. Pose models pick
@@ -244,7 +279,8 @@ For the image route, the script prepares and submits the frame as follows.
    1280x720 frame with `letterbox_to_720p`: scaled to fit, centered, and padded
    with grey (114). Both come from `model_inputs.frame`, a shared module of
    OpenCV and NumPy code under `tools/`.
-3. It passes the frame to Core in `BenchmarkOptions.inputs` as an RGB
+3. When Neat's preprocessing matches the model's transform, it passes the frame to
+   Core in `BenchmarkOptions.inputs` as an RGB
    `pyneat.Tensor`. The Model uses the image route
    (`preprocess.kind = InputKind.Image`), so Neat's preprocessing resizes,
    normalizes, quantizes and tessellates the frame in every timed inference.
@@ -257,6 +293,10 @@ For the image route, the script prepares and submits the frame as follows.
    resize with `ResizeMode.Stretch` and set `preprocess.preset =
    NormalizePreset.ImageNet`. Without a preset or explicit statistics,
    Neat does not normalize the frame.
+   ResNet-18, DINO, DINOv3 and RF-DETR Seg set
+   `resize.interpolation = ResizeInterpolation.BilinearAntialiased`, because their
+   accuracy transforms antialias. ResNet-18 also resizes the shorter side and crops the
+   center in Neat.
    Each script sets `resize.enable = AutoFlag.On` beside the resize mode, so
    the resize runs with that mode. It leaves the other `enable` switches at `Auto` and the resize
    size unset: the formats, the preset and the statistics turn their steps
@@ -267,61 +307,34 @@ decoder settings. Preprocessing is part of the measurement and can bound
 throughput. Use one frame size throughout the measurement because Core builds
 the benchmark runner for the frame it receives.
 
-Several models instead take a tensor prepared on the CPU. Their reported
-throughput excludes that preparation and any CPU decoding after the MPK.
+When Neat cannot reproduce the transform that accuracy uses, the CPU does the missing part
+inside the sample. ResNet-50 resizes the shorter side to 256 pixels with Pillow's
+antialiased bicubic filter and crops the center 224×224 on the CPU. Neat then normalizes
+the crop.
 
-- ResNet-18, ResNet-34, ResNet-50, DenseNet-121 and DLA-34 resize the
-  shorter side to 256 pixels and crop the center 224×224 pixels. Wide
-  ResNet-50-2 uses 232 pixels before the same crop. Inception v3 uses
-  341 pixels and a 299×299 crop. Stretching would classify a different view.
-- ViT-B/16 stretches to 224×224 and normalizes each channel with mean and
-  standard deviation 0.5.
-- DINO ResNet-50, DINOv3 and RF-DETR Seg use Pillow's bilinear resize to
-  preserve the antialiasing used for accuracy. The DINO models take 224×224 inputs.
-  RF-DETR Seg Nano, Small and Medium take square inputs of 312, 384 and
-  432 pixels per side, respectively.
-- Depth Anything V2 Small resizes to 686×518 with bicubic interpolation.
-  Depth Anything 3 Small crops to 504×280 or 504×378, depending on the build.
-- YOLO26 Pose, YOLO26 Seg and YOLOv8 Seg measure one 640×640 input through
-  the raw outputs. Decoding keypoints or masks takes additional CPU time.
-  YOLOv8n Seg w8a8 stops at the ten int8 outputs. Its throughput also
-  excludes dequantizing those outputs on the CPU.
-- YOLOv8, YOLO11 and YOLO26 oriented detectors measure one 1024×1024
-  window. A large aerial image takes several windows and a merge.
-- LightStereo joins the left and right 960×540 views in that order and
-  applies ImageNet normalization on the CPU. Timing includes quantization.
-
-RAFT Stereo takes its pair as one side-by-side frame, so it skips the
-letterbox: it picks one pair from the dataset's test list with
-`random.Random(0)` (for Scene Flow, `sceneflow_finalpass_test.txt`),
-reads both views as RGB, and passes them as one frame, the left view beside
-the right one (1920x540 for Scene Flow). Its Model resizes with
-`ResizeMode.Stretch` and sets the ImageNet preset, and the workload names the
-pair's left image.
-
-SuperPoint and SuperPoint Open take a grayscale tensor. Before timing, the
-script resizes the selected frame to 640×480, scales the pixels to 0–1
-and combines the RGB channels with the same weights used for accuracy.
-Timing includes the native keypoint and descriptor decoder.
+LightStereo and RAFT Stereo use a pair from Scene Flow's test list.
+The scripts fit each view into a 1280×720 RGB frame before timing. The
+timed prediction joins the two frames on the CPU, left view first. Neat
+stretches the joined frame to 1920×540 and applies ImageNet normalization.
+One sample ends with a complete disparity map.
 
 A model whose inputs are not images, such as a keypoint matcher, measures one
 sample of its accuracy dataset instead of a frame. The script picks the sample
 from the dataset's validation list with `random.Random(0)` (for SuperGlue, one
-pair of `pairs_val.txt` whose images both hold 512 keypoints), prepares its
-arrays once before the measurement, passes them to Core as `pyneat.Tensor`
-inputs on the tensor route (`preprocess.kind = InputKind.Tensor`, with resizing,
-color conversion and normalization off), and measures them with one
-`Model.benchmark()` call, as an image model does. Its throughput and latency
-cover the Model only. The CPU steps an application runs before or after it, such
-as LightGlue's keypoint encoding and match extraction or SuperGlue's Sinkhorn
-iterations and match extraction, run in `inference.py`. The report lists
-these steps under `Not timed`. The shared dataset-image test in
+pair of `pairs_val.txt` whose images both hold 512 keypoints) and passes its
+arrays as `pyneat.Tensor` inputs on the tensor route (`preprocess.kind = InputKind.Tensor`, with resizing,
+color conversion and normalization off). `Model.benchmark()` covers the Model only. The
+matcher scripts therefore time `infer()`, which adds the CPU steps the matches need, such
+as LightGlue's keypoint encoding and match extraction or SuperGlue's Sinkhorn iterations.
+The extractor is not timed. The shared dataset-image test in
 `tests/test_model_report.py` skips a model without an image input, so its own
 `tests/benchmark/test_performance.py` checks the sample, the tensors and the
 benchmark request.
 
-A speech recognition model measures recordings of its first accuracy dataset, and
-every speech model times them with the same shared code. Parakeet TDT 0.6B v3,
+A speech recognition model, Whisper included, measures recordings of the first dataset
+`model.yaml` lists under `accuracy`. Its accuracy stage scores that dataset too, and any
+others listed. MoLE measures neither. Every speech model times its recordings with the
+same shared code. Parakeet TDT 0.6B v3,
 Nemotron 3.5 ASR Streaming 0.6B 320 ms, Fluid Speech Pro, and the Whisper models
 read FLEURS en-US test here, and their accuracy also scores LibriSpeech test-other;
 Nemotron 80 ms scores FLEURS alone.
@@ -410,7 +423,7 @@ RF-DETR Nano reuses the backbone and decoder that ran the
 [benchmark frame](#benchmark-input) to 384×384 and applies ImageNet
 normalization. In both timed passes, the same `decoder_inputs()` used by
 `infer()` selects 300 proposals on the CPU and copies them to EV74 memory.
-Timing ends at the decoder output, before the CPU converts boxes to pixels.
+Timing includes the final CPU box decoding.
 Each pass measures at least
 1000 frames over at least 60 seconds after 100 warm-up frames. The latency pass
 sends one frame at a time with `run()`. The throughput pass uses `push()` and
@@ -534,12 +547,13 @@ The model page shows a component selector and the selected component's
 metric cards. The catalog table lists each component separately. CSV downloads
 identify the selected component and contain its readings.
 
-CLIP ViT-B/16 and SigLIP 2 ViT-B/16 time each encoder on prepared inputs.
-Both use a 224×224 image crop. CLIP resizes the shorter side to 224 with
-bicubic interpolation. SigLIP 2 uses a bilinear resize to 256×256. Each
-script prints the mean CPU transform time separately. The text encoder
-takes embeddings for 77 tokens for CLIP or 64 for SigLIP 2. Tokenization,
-lookup, embedding normalization and cosine scoring are outside the timings.
+CLIP ViT-B/16 and SigLIP 2 ViT-B/16 time each encoder from its real input to its
+normalized embedding. The image sample starts from the 720p RGB frame and includes the
+CPU resize and 224×224 crop. CLIP resizes the shorter side to 224 with bicubic
+interpolation. SigLIP 2 resizes to 256×256 with bilinear interpolation and no
+antialiasing. The text sample starts from one prompt and includes tokenization and token
+lookup, padded to 77 tokens for CLIP or 64 for SigLIP 2. Cosine scoring is outside
+the timings.
 
 ## MLA profiling
 

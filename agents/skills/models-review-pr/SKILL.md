@@ -251,10 +251,11 @@ the introduction says, and check the change against every requirement they state
     new timer boundaries.
   - For image and feature models with `inference.py`, check that `performance.py`
     selects a real frame or prepared feature sample, runs
-    `infer()` once with any prepared input, closes its runners and measures the configured
-    components or specialized pipeline while keeping `model_package` alive through timing.
-    Keep RF-DETR's timed overlapped multi-component pipeline and board telemetry, stopping
-    timing at the decoder outputs before CPU box decoding, then measuring each component alone.
+    `infer()` once with any prepared input, then times every step of that prediction
+    ([what to time](../models-write-scripts/references/performance.md#what-to-time)). Report
+    `Model.benchmark` as the headline when the CPU prepares, connects or decodes, and a sample
+    smaller than one whole 720p frame, such as a single window. A timed loop keeps serial
+    latency, overlapped throughput where possible, and telemetry over the same span.
     Flag any leftover queue comparison (`validate_inference`, `run_sync`, or `run_async`). A
     reused performance result provides no new execution evidence, and a single-frame precheck
     does not replace ground-truth accuracy.
@@ -262,9 +263,9 @@ the introduction says, and check the change against every requirement they state
     same packages and inputs for every affected build. When image loading changes, check RGB
     and EXIF behavior, the library versions used, and the recorded score changes. Keep
     saved-report replay checks separate from fresh runs.
-  - Follow the timer through the last measured operation and flag any undocumented exclusion:
-    every CPU preprocessing, unpacking, copy, or postprocessing step outside the timed
-    interval must appear after `Not timed:` in `workload`. Keep `model_package` alive through
+  - Follow the timer from the input in memory to the final prediction. Naming a CPU
+    preprocessing, decoding or merging step after `Not timed:` does not excuse leaving it out.
+    Keep `model_package` alive through
     timing, check `performance.py` compatibility with `runpy` tests, and flag pass-through
     wrappers that hide what runs.
   - Verify the scripts follow the

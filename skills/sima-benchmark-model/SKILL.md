@@ -12,7 +12,9 @@ hand measurements to `model_report`, which writes `model-report.json`.
 The report writer runs in PyNeat's environment with the Python standard library.
 
 This skill measures MPKs. Compiling a model belongs to the `sima-compile-model`
-skill. Language and vision-language models run MoLE workloads instead, which
+skill. Whisper and other speech models use their own `performance.py` and `accuracy.py`.
+Performance measures the first dataset in `model.yaml`, and accuracy scores every one. Language and vision-language models run MoLE
+workloads instead, which
 [DevKit performance](https://github.com/sima-neat/models/blob/main/docs/benchmarking.md#llima-text-and-image-performance)
 describes, and [their accuracy](references/generation-accuracy.md) is scored
 with MoLE too.
@@ -24,9 +26,9 @@ Choose the path that matches the request.
   Python dependencies. Otherwise check the model README for entry points.
   For predictions alone, skip clock setup, datasets and reports.
 - **Write a benchmark.** When the model provides an [inference class](references/inference-script.md#measure-performance-or-accuracy),
-  reuse its configured components for [performance](references/performance-script.md)
-  and its predictions and operations for [accuracy](references/accuracy.md). Keep display filters
-  outside scoring. For a script-only request, skip DevKit setup and measurement.
+  time its path from the input to the final predictions for
+  [performance](references/performance-script.md#what-one-sample-covers) and score those
+  predictions for [accuracy](references/accuracy.md). Keep display filters outside scoring. For a script-only request, skip DevKit setup and measurement.
 - **Reproduce a result.** Use the scripts from the measured revision. Follow
   the steps for the requested stage. For accuracy alone, go from step 1 to
   step 5. For performance alone, stop after step 4. To read a saved report,

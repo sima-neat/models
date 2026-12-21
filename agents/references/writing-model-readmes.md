@@ -97,8 +97,8 @@ A sibling can use a different decoder, a different threshold or a different inpu
 
 1. Follow one real input. Check dimensions, channel order, range and padding against
    preprocessing. Trace the component outputs through the decoder to the result the caller
-   receives. Separate raw tensors from predictions. If accuracy and performance use
-   different thresholds, limits or decoding, say which steps each uses. Compare the
+   receives. Separate raw tensors from predictions. Accuracy and performance use the same
+   thresholds, limits and decoding. Fix the script when they differ. Compare the
    active profiles in `model.yaml` with the examples before promising a feature.
 2. Read only the overview and answer: what does it do, where would I use it, what do I get? If one answer is missing, rewrite it.
 3. Follow the preprocessing and postprocessing lists as if implementing them. Fix each step where you would have to guess.

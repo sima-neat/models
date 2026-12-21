@@ -117,7 +117,7 @@ a value outside its bounds.
 | `delta1` | depth estimation on NYU Depth V2 | ratio | higher |
 | `abs_rel` | depth estimation on NYU Depth V2 | ratio, no upper bound | lower |
 | `epe`, `d1_all` | stereo depth on Scene Flow | px, % | lower |
-| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS | ratio, no upper bound | lower |
+| `wer`, `wer_as_written`, `cer` | automatic speech recognition on FLEURS and LibriSpeech | ratio, no upper bound | lower |
 | `gsm8k_exact_match` | text generation on GSM8K, by a language model | ratio | higher |
 | `realworldqa_accuracy` | visual question answering on RealWorldQA, by a vision-language model | ratio | higher |
 | `ifeval_prompt_strict_accuracy` | instruction following on IFEval, by a language model | ratio | higher |

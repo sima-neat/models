@@ -1,9 +1,10 @@
 # Accuracy
 
 Accuracy asks how well the compiled model does its task, such as top-1 accuracy
-for a classifier or COCO mAP for a detector. It needs the model's own decoding
-and scoring, so a model's `scripts/accuracy.py` runs every compiled MPK of a
-build on the DevKit with PyNeat. A language or vision-language model is scored
+for a classifier or COCO mAP for a detector. It scores the final predictions of
+the path `inference.py` runs, the same path
+[performance](performance-script.md#what-one-sample-covers) times. A model's
+`scripts/accuracy.py` runs every compiled MPK of a build on the DevKit with PyNeat. A language or vision-language model is scored
 with MoLE instead ([accuracy of an LLM or VLM](generation-accuracy.md)). Two
 other measurements are not accuracy:
 
@@ -368,7 +369,8 @@ mode.
 
 The model page compares DevKit accuracy only with a baseline measured with the
 unquantized source model on a host; it does not show scores the model's authors
-published. Check the
+published. For an ONNX model, use a published score only to diagnose conversion,
+surgery or runtime differences. Check the
 model's `scripts/baseline_accuracy.py` for the source and scoring protocol. For example, SuperGlue
 Outdoor runs the FP32 graph with ONNX Runtime and reuses scoring from `accuracy.py`.
 
@@ -380,7 +382,9 @@ writes `reference.json`, which records each graph's sha256 and the evaluated
 sample count, and `reference-metrics.yaml`, a candidate `reference_metrics` entry.
 Check both before trusting the score; the script does not edit `model.yaml`.
 
-Follow `accuracy.py` as closely as possible when selecting samples, preprocessing
+The baseline runs no Neat code. It uses generic host preprocessing matched to the model's
+settings and a decoder that follows BoxDecode's selection rules, not a copy of the DevKit
+pipeline. Follow `accuracy.py` as closely as possible when selecting samples, preprocessing
 inputs, decoding predictions and scoring results. Report any differences that
 could affect the scores. The gap alone cannot isolate quantization loss.
 
@@ -390,12 +394,13 @@ without NMS. Ranking every class at every cell can raise small-object recall eve
 with the same network outputs. Compare both paths on the same images before
 attributing a change in recall to the model.
 
-Use the same seeded sample and limit for the baseline and the DevKit. When a greedy
+Use the same seeded sample and limit for the baseline and the DevKit. RF-DETR Seg Nano and
+Small score the same 2,000 COCO images on both. When a greedy
 decoder loops on a few recordings, including those recordings can shift the score.
 For example,
 Whisper Small's FP32 word error rate on LibriSpeech test-other is 0.1148 for all
 2,939 recordings and 0.0957 for the seeded sample of 2,000. When a published
-score uses a different protocol, declare a matched baseline before the first run.
+score uses a different protocol, measure a matched baseline before the first run.
 
 A model packaged as a deployment folder has no ONNX to run on a host. Its
 `baseline_accuracy.py` takes no `--model-dir` and runs the pinned checkpoint in

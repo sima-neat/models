@@ -32,8 +32,19 @@ DevKit with PyNeat, and no dataset or repository tools.
    sima-cli models download --id yolo26n --variant w8a8 --output .
    ```
 
-2. Copy `models/yolo26n/scripts/inference.py` from the revision that built the
-   package into this folder. YOLO26n has no `requirements-performance.txt`.
+2. Download the `inference.py` that matches the package. Open YOLO26n in the
+   [Model Browser](https://developer.sima.ai/models/) and follow the GitHub link in the
+   page header. Copy the 40-character commit after `/tree/` in its address, and put it in
+   place of `<commit>`.
+
+   ```bash
+   commit="<commit>"
+   curl -fL -o inference.py \
+     "https://raw.githubusercontent.com/sima-neat/models/$commit/models/yolo26n/scripts/inference.py"
+   ```
+
+   If `curl` reports error 404, that revision has no `inference.py` for the model, so this
+   example cannot run with that package.
 3. Download one COCO validation photo, of two cats on a couch.
 
    ```bash
@@ -165,20 +176,22 @@ after later calls.
 ### What the published FPS covers
 
 The
-[performance benchmark](benchmarking.md#the-performance-script) loads the model
-once and repeats one prepared frame. It measures Neat's preprocessing, the
-compiled model and the decoding that the report's `workload` names.
-It leaves out these costs, which your application pays:
+[performance benchmark](benchmarking.md#what-one-sample-covers) loads the model
+once and repeats one 720p RGB frame. It times the path from that frame to the result,
+and the report's `workload` names each step.
+For YOLO26n it leaves out these costs, which your application pays:
 
 - Opening the model and the first `infer()` call, which prepares the model to run.
   Open the model once and reuse it, as the loop above does.
 - Reading and decoding the image, converting BGR to RGB and fitting it into a 720p frame.
 - Copying each frame into a Neat tensor. `infer()` copies the frame so that
   you can reuse your array right away.
-- The Python steps after decoding that `workload` lists as outside the timed interval.
-  For YOLO26n these are unpacking the detections, copying them to NumPy and checking them.
+- The Python steps after decoding: unpacking the detections, copying them to NumPy and checking them.
 
-The benchmark also keeps several frames in flight to measure throughput.
+A model that needs CPU work for its result, such as YOLOv8n Seg's mask restoration,
+includes that work in its published numbers.
+
+For YOLO26n, the benchmark also keeps several frames in flight to measure throughput.
 The loop above waits for each result, so its frame rate can be lower.
 If you process many files, measure how long reading and decoding take.
 When those steps leave the device waiting, prepare a few frames ahead on
@@ -186,7 +199,9 @@ a worker thread. Keep the queue small so memory use stays bounded.
 
 ## Try another model
 
-For a single ONNX model, copy `scripts/inference.py` to the DevKit. The script
+For a single ONNX model, [download the matching
+`inference.py`](#run-inference-on-one-image) with the model's own ID in the address, and
+copy it to the DevKit. The script
 imports its packages before it reads any argument, so install them before you run
 it, even with `--help`. A script that imports `cv2` needs the OpenCV check from the
 [one-image example](#run-inference-on-one-image). If the model's `scripts/` folder
@@ -795,7 +810,7 @@ The DevKit needs only `model_report` and `model_inputs` from the repository's to
 The first writes the report. The second fits one `val2017` image into a 1280×720 frame.
 The script first [runs that frame through the model once](benchmarking.md#check-inference-before-timing).
 Then `Model.benchmark()` times the same frame. Read `workload` in the report to see
-[where timing ends](benchmarking.md#the-performance-script). The latency pass and the
+[what was timed](benchmarking.md#what-one-sample-covers). The latency pass and the
 throughput pass each start with a warm-up, then time at least 1,000 inferences
 over at least 60 seconds.
 The script writes `results/performance/model-report.json`.
@@ -899,7 +914,8 @@ The DevKit commands in steps 7 and 8 expect MPKs. For a deployment folder,
 pass `--deployment` to `performance.py` and choose the report directory with
 `--output`. See [LLiMa text and image performance](benchmarking.md#llima-text-and-image-performance)
 for language and vision-language models. Whisper also provides `accuracy.py`.
-Both Whisper benchmarks take `--deployment` and `--dataset`.
+Both Whisper benchmarks take `--deployment` and `--dataset`, and both use FLEURS, the first
+dataset in `model.yaml`. Accuracy also scores LibriSpeech.
 
 ## If something fails
 

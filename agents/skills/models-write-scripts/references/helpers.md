@@ -23,6 +23,7 @@ calibration samples, the prediction and the timed loop, stay in the stage script
 | ONNX-vs-quantized comparison and `fidelity.json` | `tools/model_utils/fidelity.py` |
 | dataset, frame and package inputs for the DevKit | `tools/model_inputs/` |
 | measurements and report contracts | `tools/model_report/` |
+| generic host versions of Neat's preprocessing and BoxDecode, for baselines only | `tools/model_report/preproc.py`, `tools/model_report/boxdecode.py` |
 | one model's support code that one stage uses | `models/<id>/scripts/utils/<stage>_helpers.py` |
 | a few lines of support code | inline in the stage script |
 
