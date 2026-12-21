@@ -20,22 +20,7 @@ on:
 permissions:
   contents: read
 jobs:
-  reference:
-    if: >-
-      github.repository == 'sima-neat/models' &&
-      github.ref == 'refs/heads/test/1671-yolov8-seg-baselines' &&
-      inputs.conversion == 'gpu-reference' &&
-      contains(fromJSON('["yolov8n_seg","yolov8s_seg","yolov8m_seg","yolov8l_seg","yolov8x_seg"]'), inputs.model)
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/yolov8-seg-reference.yml
-    with:
-      environment: ${{ inputs.environment }}
-      model: ${{ inputs.model }}
-      mode: score
   config:
-    if: inputs.conversion != 'gpu-reference'
     permissions:
       contents: read
       id-token: write
