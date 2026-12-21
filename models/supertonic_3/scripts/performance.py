@@ -1,12 +1,13 @@
 r"""Benchmark Supertonic 3 with Neat Core and save its report.
 
-The script times one 192-character sentence with real text and voice conditioning: the duration predictor and text
-encoder on the CPU, real masks and RoPE tables from the predicted duration, eight denoising steps of the vector
-estimator with classifier-free guidance and the masked Euler update on the CPU between them, then the vocoder. A batch-2
+The script times one 192-character sentence from its text to its waveform, as infer() returns it: the duration predictor
+and text encoder on the CPU, real masks and RoPE tables from the predicted duration, fresh seeded noise, eight denoising
+steps of the vector estimator with classifier-free guidance and the masked Euler update on the CPU between them, the
+vocoder, then the check and trim of its audio to the predicted duration. Writing a WAV file is not timed. A batch-2
 vector estimator runs both guidance branches of a step in one call, and a batch-1 one in two calls. The latency pass
 runs one sentence at a time. The throughput pass keeps up to four sentences in flight with one thread per stage: the CPU
-front end, the vector estimator with its updates, and the vocoder. Throughput is sentences per second. Each component is
-then measured alone with Core's benchmark on synthetic inputs.
+front end, the vector estimator with its noise and updates, and the vocoder with the trim. Throughput is finished
+waveforms per second. Each component is then measured alone with Core's benchmark on synthetic inputs.
 
 It takes no --dataset. Put the Supertone/supertonic-3 files that model.yaml lists under resources in
 package/supertonic-3/, as the unzipped model package holds them. Then run it in the DevKit shell from steps 7 and 8 of
@@ -164,9 +165,8 @@ class Pipeline:
         self.batch = tts.vector_batch_size
         self.calls_per_step = 1 if self.batch == 2 else 2
 
-        self.base_noise = np.random.default_rng(tts.seed).standard_normal(LATENT_SHAPE, dtype=np.float32)
         seed_prepared = self.front_end()
-        seed_latent = self.initial_latent(seed_prepared)
+        seed_latent = tts.initial_latent(seed_prepared)
 
         # Every in-flight sentence may have one step's calls queued, so a push never waits on a full queue.
         depth = IN_FLIGHT * self.calls_per_step
@@ -182,14 +182,10 @@ class Pipeline:
         """Runs the real CPU duration predictor and text encoder and builds real masks and RoPE tables."""
         return self.tts.prepare_sentence(SENTENCE, self.voice, LANGUAGE)
 
-    def initial_latent(self, prepared: PreparedSentence) -> np.ndarray:
-        """Applies the predicted-duration latent mask to the seeded base noise."""
-        return np.ascontiguousarray(self.base_noise * prepared.latent_mask, dtype=np.float32)
-
-    def run(self) -> None:
-        """One sentence through CPU front end, eight dependent vector-estimator steps, and vocoder."""
+    def run(self) -> np.ndarray:
+        """One sentence from its text to the trimmed waveform, through the same operations as infer()."""
         prepared = self.front_end()
-        latent = self.initial_latent(prepared)
+        latent = self.tts.initial_latent(prepared)
 
         for step in range(STEPS):
             velocities: list[np.ndarray] = []
@@ -200,9 +196,9 @@ class Pipeline:
 
             latent = Supertonic3.guided_update(latent, velocities, prepared.latent_mask)
 
-        vocoder_result = self.vocoder.run([Supertonic3.tensor(latent)], timeout_ms=TIMEOUT_MS)
-        if not getattr(vocoder_result, "tensors", vocoder_result):
-            raise RuntimeError(f"vocoder returned nothing within {TIMEOUT_MS} ms")
+        result = self.vocoder.run([Supertonic3.tensor(latent)], timeout_ms=TIMEOUT_MS)
+        waveform = Supertonic3.first_output(result, "vocoder", TIMEOUT_MS)
+        return Supertonic3.trim_waveform(waveform, prepared.duration_s)
 
     def close(self) -> None:
         try:
@@ -228,8 +224,8 @@ def measure_latency(pipeline: Pipeline) -> list[float]:
 
 @dataclass(frozen=True)
 class Throughput:
-    """The measured span of the throughput pass: the sentences the vocoder output, how long they took, and the
-    board telemetry sampled over the same span."""
+    """The measured span of the throughput pass: the finished waveforms, how long they took, and the board
+    telemetry sampled over the same span."""
 
     sentences: int
     seconds: float
@@ -277,12 +273,13 @@ def run_together(*stages: Callable[[], None], stop: threading.Event, runners: tu
 
 def measure_throughput(pipeline: Pipeline) -> Throughput:
     """Sentences per second and board telemetry with up to IN_FLIGHT sentences in flight. The measured span starts
-    after WARMUP_SENTENCES outputs and lasts at least MEASURED_SENTENCES sentences and MIN_DURATION_S seconds."""
+    after WARMUP_SENTENCES waveforms and lasts at least MEASURED_SENTENCES sentences and MIN_DURATION_S seconds."""
     monitor = pyneat.TelemetryMonitor()
     stop = threading.Event()
     # Prepared sentences from the CPU front end, then None once the front end stops.
     ready: queue.Queue[PreparedSentence | None] = queue.Queue(maxsize=IN_FLIGHT)
-    finished = {"vocoder_pushed": 0}
+    # The vocoder returns waveforms in the order the sentences were pushed.
+    durations: deque[float] = deque()
     throughput: Throughput | None = None
 
     def front_end() -> None:
@@ -322,7 +319,7 @@ def measure_throughput(pipeline: Pipeline) -> Throughput:
                     if prepared is None:
                         accepting = False
                         break
-                    start(InFlight(prepared, pipeline.initial_latent(prepared)))
+                    start(InFlight(prepared, pipeline.tts.initial_latent(prepared)))
                     in_flight += 1
 
                 if not in_flight:
@@ -342,8 +339,8 @@ def measure_throughput(pipeline: Pipeline) -> Throughput:
                 if sentence.step < STEPS:
                     start(sentence)
                 else:
+                    durations.append(sentence.prepared.duration_s)
                     push(pipeline.vocoder, [Supertonic3.tensor(sentence.latent)], "vocoder")
-                    finished["vocoder_pushed"] += 1
                     in_flight -= 1
         finally:
             pipeline.vocoder.close_input()
@@ -352,8 +349,9 @@ def measure_throughput(pipeline: Pipeline) -> Throughput:
         nonlocal throughput
         outputs, started = 0, 0.0
 
-        while tensors := pipeline.vocoder.pull(TIMEOUT_MS).tensors:
-            del tensors
+        while (result := pipeline.vocoder.pull(TIMEOUT_MS)).tensors:
+            waveform = Supertonic3.first_output(result, "vocoder", TIMEOUT_MS)
+            Supertonic3.trim_waveform(waveform, durations.popleft())
             outputs += 1
             if outputs == WARMUP_SENTENCES:
                 monitor.start()
@@ -364,8 +362,8 @@ def measure_throughput(pipeline: Pipeline) -> Throughput:
                     throughput = Throughput(sentences, seconds, monitor.stop())
                     stop.set()
 
-        if outputs != finished["vocoder_pushed"]:
-            raise RuntimeError(f"the vocoder stalled: {outputs} of {finished['vocoder_pushed']} sentences came out")
+        if durations:
+            raise RuntimeError(f"the vocoder stalled: {outputs} of {outputs + len(durations)} sentences came out")
 
         if throughput is None:
             raise RuntimeError("the pipeline stopped before the measured span ended")
@@ -414,10 +412,11 @@ def save_report(
     workload = (
         f"A {Supertonic3.MAX_LENGTH}-character {LANGUAGE} sentence with voice {VOICE}: "
         f"the duration predictor and text encoder on the CPU, real masks and RoPE tables from the predicted "
-        f"duration, {STEPS} vector-estimator steps of {calls} each with guidance and the masked Euler update on "
-        f"the CPU, then the vocoder. Latency is one sentence at a time; throughput, in sentences per second, "
-        f"keeps up to {IN_FLIGHT} sentences in flight with one thread per stage. "
-        "Not timed: loading the voice, sampling the base noise, trimming the vocoder output, and WAV encoding."
+        f"duration, fresh seeded noise, {STEPS} vector-estimator steps of {calls} each with guidance and the masked "
+        f"Euler update on the CPU, the vocoder, then the check and trim of its audio to the predicted duration. "
+        f"Latency is one sentence at a time; throughput, in sentences per second, keeps up to {IN_FLIGHT} "
+        "sentences in flight with one thread per stage. "
+        "Not timed: loading the voice and WAV encoding."
     )
     report = model_report.from_performance(
         benchmark_report,

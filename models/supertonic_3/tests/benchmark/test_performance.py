@@ -436,6 +436,17 @@ def test_performance_prechecks_reuses_handles_and_runs_real_conditioning(
     recorded = _install_fake_runtime(monkeypatch, vector_batch_size=2)
     performance = load_script("performance")
 
+    waveforms = []
+    trim = performance.Supertonic3.trim_waveform
+
+    def capture_audio(waveform, duration_s):
+        audio = trim(waveform, duration_s)
+        assert audio.size == int(duration_s * 44_100)
+        waveforms.append(audio)
+        return audio
+
+    monkeypatch.setattr(performance.Supertonic3, "trim_waveform", staticmethod(capture_audio))
+
     # Simulate CI layout: MPKs in component subdirectories, runtime data in profile dir, resources separate.
     profile_dir = tmp_path / "compiled" / "supertonic_3" / "w8a16_w16a16"
     source_pkg = _make_package(tmp_path / "source_pkg")
@@ -502,6 +513,10 @@ def test_performance_prechecks_reuses_handles_and_runs_real_conditioning(
     assert [name for name, _ in measured_components] == ["vector_estimator", "vocoder"]
     assert measured_components[0][1] is recorded["models"][0]
     assert measured_components[1][1] is recorded["models"][1]
+
+    # Every vocoder output, including the queued pass, becomes audio with fresh noise.
+    assert len(waveforms) == sum(len(runner.calls) for runner in recorded["runners"] if runner.component == "vocoder")
+    assert not np.array_equal(waveforms[-2], waveforms[-1])
 
     # Real CPU front-end ran for precheck + seed + latency + throughput.
     assert len(recorded["duration_calls"]) >= 5

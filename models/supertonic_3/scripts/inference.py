@@ -222,7 +222,7 @@ class Supertonic3:
             Owned 1-D float32 mono waveform at 44,100 Hz, trimmed to the predicted duration.
         """
         prepared = self.prepare_sentence(sentence, voice, language)
-        latent = self._rng.standard_normal(self.LATENT_SHAPE, dtype=np.float32) * prepared.latent_mask
+        latent = self.initial_latent(prepared)
 
         # A runner that failed or returned malformed tensors may hold a request in flight, so a failure closes
         # both runners and the next call builds fresh ones. A failure to close does not hide the original error.
@@ -342,6 +342,10 @@ class Supertonic3:
             raise RuntimeError(f"text encoder returned shape {text_emb.shape}, expected finite {expected_emb_shape}")
 
         return self._build_prepared_sentence(duration_s, frames, text_emb, voice)
+
+    def initial_latent(self, prepared: PreparedSentence) -> np.ndarray:
+        """Draws the sentence's noise from the seeded generator and masks it to the predicted duration."""
+        return self._rng.standard_normal(self.LATENT_SHAPE, dtype=np.float32) * prepared.latent_mask
 
     def vector_inputs(self, prepared: PreparedSentence, latent: np.ndarray, step: int) -> list[list[Any]]:
         """Builds PyNeat tensors for one denoising step (one batch-2 call or two batch-1 calls)."""
