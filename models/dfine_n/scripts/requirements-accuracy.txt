@@ -1,2 +1,2 @@
 faster-coco-eval==1.8.0
-Pillow==12.3.0
+Pillow==13.0.0

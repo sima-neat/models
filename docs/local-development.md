@@ -109,12 +109,11 @@ Then validate every model:
 model-registry validate-models --repository .
 ```
 
-Run the model's tests from a virtual environment with this checkout's
-development extra installed. The extra holds the test dependencies, such as
-pytest and OpenCV, and matches what CI installs:
+Use Python 3.12 to match CI. The development extra requires Python 3.11 or
+later for Pillow 13 and includes pytest and OpenCV.
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 .venv/bin/python -m pip install '.[dev]'
 .venv/bin/python -m pytest models/<model-id>/tests
 ```

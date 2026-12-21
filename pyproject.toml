@@ -18,7 +18,7 @@ dependencies = [
 # What a stage runner needs to run a model's tests on that stage's output.
 tests = [
   "numpy>=1.26,<3",
-  "pytest>=8,<9",
+  "pytest>=9.0.3,<10",
 ]
 dev = [
   "build>=1.2,<2",
@@ -26,9 +26,9 @@ dev = [
   "onnx>=1.16,<2",
   "onnxruntime==1.21.1",
   "onnxsim==0.7.3",
-  "opencv-python-headless>=4.10,<5",
-  "Pillow>=10,<13",
-  "pytest>=8,<9",
+  "opencv-python-headless>=4.14.0.94,<5",
+  "Pillow>=13,<14",
+  "pytest>=9.0.3,<10",
   "pytest-xdist>=3.6,<4",
   "ruff==0.17.4",
   "scipy>=1.14,<2",

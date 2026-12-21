@@ -411,5 +411,12 @@ the baseline of
 on 5,000 ImageNet validation images moved from 0.8002 to 0.8000, because one
 image's k-NN result changed.
 
+When OpenCV estimates camera pose from matched points, compare the pose
+metrics after an upgrade even if the matches agree. On 3,978 image pairs,
+OpenCV 4.11.0.86 and 4.14.0.94 produced the same 553,779 matches and
+confidence values with
+[SuperGlue Outdoor](https://github.com/sima-neat/models/tree/develop/models/superglue_outdoor).
+The area under the pose error curve at 20° rose from 0.66475024 to 0.66489674.
+
 Before you record a speech baseline, read the transcripts with the most errors
 to verify that no recording hit a decoding failure or truncation.

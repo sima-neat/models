@@ -1,2 +1,2 @@
 # CPU image preparation on the DevKit; NumPy and OpenCV come from PyNeat.
-pillow==12.3.0
+pillow==13.0.0
