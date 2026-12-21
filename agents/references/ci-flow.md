@@ -10,7 +10,7 @@ is in [branch catalogs](branch-catalogs.md).
 
 | Workflow | File | Trigger | Does |
 | --- | --- | --- | --- |
-| Target Branch Checks | `target-branch-checks.yml` | pull request | Lints, tests, builds the author package, and checks the model browser. |
+| Target Branch Checks | `target-branch-checks.yml` | pull request | Lints, checks Python formatting, tests, builds the author package, and checks the model browser. |
 | PR Sanitization | `pr-sanitization.yml` | pull request opened, edited, reopened, or updated | Calls the `pr-sanitization.yml` workflow of `sima-neat/.github`. What it checks is defined there. |
 | Vulcan Model Orchestrator | `vulcan-model-orchestrator.yml` | every push, manual dispatch | Plans, compiles, benchmarks, and publishes the branch catalog. On `main` it also publishes the selection. Only the first attempt of a production push to `main` deploys the customer browser. |
 | Vulcan Model Compile | `vulcan-model-compile.yml` | called by the orchestrator | Compiles, tests, publishes, and benchmarks one build. |
@@ -34,9 +34,13 @@ is in [branch catalogs](branch-catalogs.md).
 
 | Job | Calls | Runs |
 | --- | --- | --- |
-| `package` | `model-registry-package.yml`, job `build` | `ruff check .`, `python -m pytest -n auto` (one worker per runner core), a collect-only pass over every model's stage-output tests, `packaging/model-registry/build.sh`, and `verify_package.sh` |
+| `package` | `model-registry-package.yml`, job `build` | `ruff check .`, `scripts/check_python_format.py`, `python -m pytest -n auto` (one worker per runner core), a collect-only pass over every model's stage-output tests, `packaging/model-registry/build.sh`, and `verify_package.sh` |
 | `portal` | `developer-docs.yml`, job `build` | `npm ci`, the TypeScript check, `npm run build:portal`, `node --test tests/browser/*.test.mjs`, and the Chromium smoke test |
 | `main-merge` | `main-merge-check.yml`, job `check`, only when the base branch is `main` | `scripts/check_main_merge.sh` with the pull request's head commit |
+
+Only pull requests run the [formatting check](../../docs/local-development.md#check-python-formatting).
+The script compares the merge result with the pull request's base SHA. Ruff marks
+the files and lines that need formatting on GitHub.
 
 A passing pull request shows that the definitions validate, the host tests pass, and the
 package and portal build. It compiles nothing, verifies no MPK, and measures nothing.

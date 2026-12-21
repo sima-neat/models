@@ -159,7 +159,7 @@ provenance and are reserved for CI.
 
 A pull request runs `Target Branch Checks` on the merge result:
 
-- `ruff check .`
+- [Ruff lint for the repository and formatting for changed Python files](local-development.md#check-python-formatting)
 - the repository tests and each model's tests that need no stage output, which
   also validate the complete catalog and taxonomy, resolve the compiler pin,
   and reject the committed files described above

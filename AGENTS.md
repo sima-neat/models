@@ -118,9 +118,9 @@ When a lesson cannot be written without one of these, leave it out and tell the 
 Read [what a pull request submits](docs/contributing.md). Before you request
 review of any change, run `models-review-pr` on it in a fresh session or subagent.
 
-Before a push, run `ruff check .`, `python -m pytest`, and
-`model-registry validate models/<model_id>`, and report which stages you ran and where. CI
-publishes the results.
+Before a push, run [both Ruff checks](docs/local-development.md#check-python-formatting),
+`python -m pytest` and `model-registry validate models/<model_id>`. Report which stages
+you ran and where. CI publishes the results.
 
 A pull request runs only `Target Branch Checks` and `PR Sanitization`, on GitHub-hosted
 runners. Every push to a branch of this repository runs `Vulcan Model Orchestrator`. It plans

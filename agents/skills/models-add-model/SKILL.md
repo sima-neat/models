@@ -134,10 +134,11 @@ or the files in its package, check how [`sima-cli`](https://github.com/sima-neat
    and the related guides still apply. For docs edits, follow the
    [page checks](../../references/writing-docs.md#before-a-page-merges).
    Report any examples you could not run as `not verified`.
-8. Run `ruff check .`, `python -m pytest` and `model-registry validate models/<model_id>`.
+8. Run [both Ruff checks](../../../docs/local-development.md#check-python-formatting),
+   `python -m pytest` and `model-registry validate models/<model_id>`.
    `tests/test_target_branch_checks.py` rejects a committed file that `.gitignore` excludes or
    that is larger than [`rules.md` "Limits"](../../rules.md#limits) allows, unless
-   `ALLOWED_FILES` lists it. The step is done when all four pass.
+   `ALLOWED_FILES` lists it. The step is done when all checks pass.
 9. For a benchmark-only change, reuse the verified package for each unchanged
    compile fingerprint. For a changed compile fingerprint, compile the build in
    the pinned Model Compiler and check each artifact with

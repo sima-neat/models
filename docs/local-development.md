@@ -120,8 +120,6 @@ python3 -m venv .venv
 ```
 
 `.venv/bin/python -m pytest` with no path runs the whole repository suite.
-Pull requests also run `.venv/bin/python -m ruff check .`; run it before you
-commit.
 
 Run a stage's tests on an output you produced with
 `scripts/run_model_tests.sh <stage> models/<model-id> <output> [<profile-id>]`,
@@ -130,6 +128,33 @@ where the output is a build's compile output directory or a DevKit
 `REGISTRY_PYTHON` names that environment's Python. [Write the model's
 tests](adding-a-model.md#10-write-the-models-tests) explains the files and
 where each test runs.
+
+### Check Python formatting
+
+Before compiling or measuring, stage any new Python files and run both Ruff
+checks. If your pull request targets another branch, replace `origin/develop`
+with its remote branch, such as `origin/main`.
+
+```bash
+.venv/bin/python -m ruff check .
+.venv/bin/python scripts/check_python_format.py origin/develop
+```
+
+The first command lints the repository. The second checks the full contents
+of each tracked `.py` file you added, edited or renamed since your branch
+diverged from the target. It includes unstaged edits and flags old formatting
+issues in those files. It skips symbolic links, ignored files and the upstream
+copies in `skills/sima-compile-model/scripts/`.
+
+If Ruff reports formatting issues, apply its fixes to the same files.
+
+```bash
+.venv/bin/python scripts/check_python_format.py origin/develop --fix
+```
+
+Review the diff, stage the fixes and rerun both checks. Reformatting a script
+changes the [fingerprint](adding-a-model.md#9-know-what-a-change-reruns) of
+each stage that hashes it.
 
 ## Fetch and verify immutable inputs
 

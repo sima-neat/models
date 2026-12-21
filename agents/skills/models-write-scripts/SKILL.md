@@ -79,11 +79,12 @@ Check the [README](../../references/writing-model-readmes.md) again after the ch
 
 ## Verify
 
-1. Run `ruff check` on the changed scripts and `python -m pytest` on the model's tests. Run
+1. Run [both Ruff checks](../../../docs/local-development.md#check-python-formatting)
+   and `python -m pytest` on the model's tests. Run
    `tests/test_inference_scripts.py` for an `inference.py` change. After a change to
    `calibration.py`, `surgery.py` or `quantize.py`, import it on a host without AFE
    ([host imports](references/workflow.md#host-imports-stay-compiler-free)).
-2. **Check coding style even when lint passes.** Work through the applicable sections
+2. **Check coding style even when Ruff passes.** Work through the applicable sections
    of [Coding style](../../coding-style.md) for each changed script. Read the module
    and each changed function in full. Trace one input through validation, processing
    and the result. Check the script against its guide's **Checks**. After any edits,

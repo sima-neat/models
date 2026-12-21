@@ -173,7 +173,7 @@ its line.
 | Benchmark time | the durations of the `Measure performance on DevKit` and `Measure accuracy on DevKit` steps of the build's `Benchmark on DevKit` job, as `<performance> + <accuracy>`. No registry run records them. The job's own duration adds the DevKit setup: tooling, the build's download from the registry, the dataset unpacked for the job, Core, and MoLE for a model it measures ([benchmark workflow](../../references/ci-flow.md#benchmark-workflow)). |
 | Reruns, the first line under `Risk` | [`rules.md` "Stages and fingerprints"](../../rules.md#stages-and-fingerprints) and [what a change reruns](../../../docs/adding-a-model.md#9-know-what-a-change-reruns), per model and build profile, with the input that causes each. Distinguish invalidated stage fingerprints (such as zero conversion or compile reruns for an inference-only change) from dispatched CI jobs. When a shared file reruns models the pull request is not about, the line opens with that: the file, the stages, and all models or how many ([`rules.md` "Before a push"](../../rules.md#before-a-push)). Name the [models the push plans](../../references/branch-catalogs.md#which-models-a-push-plans) and any builds that need a separate request. |
 | `sima-cli`, a line under `Risk` | for a change to a catalog field, a published run or report, or a package's files: the code in `sima_cli/models/` of [`sima-cli`](https://github.com/sima-neat/sima-cli) the author read, what the installed release and an older catalog do with the change, and the `sima-cli` pull request when one is needed ([`rules.md` "Publication and approval"](../../rules.md#publication-and-approval)) |
-| Tested locally | the checks and stages run before the push, separated by venue: host checks (`ruff check .`, `python -m pytest` with any skipped tests explained, `model-registry validate`, and browser or docs checks), compile, `verify-artifact`, compile tests, saved-report replays, and fresh DevKit performance and accuracy runs per build |
+| Tested locally | the checks and stages run before the push, separated by venue: host checks ([Ruff lint and formatting](../../../docs/local-development.md#check-python-formatting), `python -m pytest` with any skipped tests explained, `model-registry validate`, and browser or docs checks), compile, `verify-artifact`, compile tests, saved-report replays, and fresh DevKit performance and accuracy runs per build |
 | Links | the pull request that published the conversion when that was a separate one, and the Dataset Registry change when the change adds data |
 
 The existing description is a claim to check, never a source. A value taken from it is checked
@@ -294,7 +294,7 @@ Results from commit 0123abc.
 ## Not verified
 `w8a8` performance stage tests are skipped (`run_tests: false` in `tests/tests.yaml`), and `w8a8` did not run on a second DevKit.
 
-Tested locally: host (`ruff check .`, `python -m pytest`, `model-registry validate models/yolo26n`), compile, `verify-artifact`, compile tests, and fresh DevKit accuracy passed for `w8a8`. Performance ran with its stage test skipped.
+Tested locally: host (Ruff lint and formatting, `python -m pytest`, `model-registry validate models/yolo26n`), compile, `verify-artifact`, compile tests, and fresh DevKit accuracy passed for `w8a8`. Performance ran with its stage test skipped.
 
 Rule, skill, and knowledge updates: none, because the change applies the existing calibration guidance.
 Refs #<issue>
